@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test"
-import { SERVER, project } from "../utils/app"
-import { mockWorkspace, newSessionLocation } from "../utils/workspace"
+import { SERVER, draftHref, project } from "../utils/app"
+import { withHubCatalog } from "../utils/hub-catalog"
+import { gateScreenshot } from "../utils/loginom-gate"
+import { mockWorkspace, newSessionLocation, openDraft } from "../utils/workspace"
 
 const mockModel = {
   all: [{ id: "test", name: "Test", models: { catalog: { id: "catalog", name: "Catalog test" } } }],
@@ -102,3 +104,100 @@ test("a fresh profile can choose a folder and gets the catalog draft prompt", as
   await expect(picker).toBeHidden()
   await expect(page.locator('[data-component="composer-editor"]')).toHaveText("Помоги создать дашборд Loginom.")
 })
+
+for (const width of [1440, 390]) {
+  test(`Loginom Hub exposes only the verified online release at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 })
+    await withHubCatalog(async (hub) => {
+      const view = await openDraft(page, {
+        name: "SignedHub",
+        provider: mockModel,
+        seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+        onRpc: (request) => request.rpcID === "loginom.hub-catalog" && request.method === "list"
+          ? hub.list()
+          : undefined,
+      })
+
+      const bundledTitle = "Документировать"
+      const skillTitle = "Проверить качество данных"
+      const actionTitle = "Проверить сценарий продаж"
+      const skills = page.getByRole("article").filter({ has: page.getByRole("heading", { name: skillTitle, exact: true }) })
+      const actions = page.getByRole("article").filter({ has: page.getByRole("heading", { name: actionTitle, exact: true }) })
+
+      await page.locator('[data-action="composer-attach"]').click()
+      await page.getByRole("menuitem", { name: "Каталог…", exact: true }).click()
+      await expect(skills.getByText("Сообщество", { exact: true })).toBeVisible()
+      await expect(actions.getByText("Проверено Loginom", { exact: true })).toBeVisible()
+      await expect(page.getByRole("heading", { name: bundledTitle, exact: true })).toBeVisible()
+      await expect(page.getByRole("article")).toHaveCount(7)
+
+      if (width === 1440) {
+        await actions.scrollIntoViewIfNeeded()
+        await gateScreenshot(page, info, "hub-catalog")
+      }
+
+      const tiers = page.getByRole("group", { name: "Кто подготовил" })
+      const types = page.getByRole("group", { name: "Тип", exact: true })
+      const search = page.getByRole("searchbox", { name: "Поиск в каталоге" })
+      await tiers.getByRole("button", { name: "Сообщество", exact: true }).click()
+
+      if (width === 390) {
+        await expect(skills).toBeVisible()
+        await skills.scrollIntoViewIfNeeded()
+        await gateScreenshot(page, info, "hub-catalog")
+      }
+
+      await types.getByRole("button", { name: "Действия", exact: true }).click()
+      await expect(page.getByRole("article")).toHaveCount(0)
+      await page.getByRole("button", { name: "Сбросить фильтры" }).click()
+      await expect(page.getByRole("article")).toHaveCount(7)
+      await search.fill("группировки продаж")
+      await expect(page.getByRole("article").getByRole("heading")).toHaveText([actionTitle])
+      await actions.getByRole("button", { name: "В избранное", exact: true }).click()
+      await expect(actions.getByRole("button", { name: "Убрать из избранного" })).toHaveAttribute("aria-pressed", "true")
+      await actions.getByRole("button", { name: "Подробнее" }).click()
+      const detail = page.getByRole("dialog", { name: actionTitle })
+      await expect(detail.getByText("Проверено Loginom · Мария Соколова")).toBeVisible()
+      await expect(detail.getByText("Проверено на примере · 2026-11-18 · М. Орлова")).toBeVisible()
+      await expect(detail.getByText("1.2.0", { exact: true })).toBeVisible()
+      await expect(detail.getByText("Loginom >=7.4.2")).toBeVisible()
+      await expect(detail.getByText("Работает без интернета")).toBeVisible()
+      await gateScreenshot(page, info, "hub-detail")
+      await page.keyboard.press("Escape")
+      await expect(detail).toBeHidden()
+
+      await page.getByRole("button", { name: "Установленные", exact: true }).click()
+      await expect(search).toBeEmpty()
+      await expect(page.getByRole("article")).toHaveCount(4)
+      await page.goto(draftHref(view.draftID))
+      await expect(page.getByRole("textbox", { name: "Промпт" })).toBeEditable()
+      await expect(page.getByRole("button", { name: "Подключение Loginom" })).toBeVisible()
+
+      const nav = width === 390
+        ? page.locator('[data-slot="mobile-tabs-drawer"]').getByRole("navigation")
+        : page.getByRole("navigation")
+
+      if (width === 390) await page.getByRole("button", { name: "Вкладки", exact: true }).click()
+      await expect(nav.getByRole("button", { name: "Каталог", exact: true })).toBeVisible()
+      await nav.getByRole("button", { name: "Каталог", exact: true }).click()
+      await expect(actions.getByRole("button", { name: "Убрать из избранного" })).toHaveAttribute("aria-pressed", "true")
+
+      for (const release of ["broken", "foreign", "rollback"] as const) {
+        await hub.publish(release)
+        await page.reload()
+        await expect(page.getByRole("alert")).toContainText("Не удалось проверить каталог Loginom Hub.")
+        await expect(page.getByRole("article")).toHaveCount(4)
+        await expect(actions).toHaveCount(0)
+        await expect(skills).toHaveCount(0)
+        await expect(page.getByRole("heading", { name: bundledTitle, exact: true })).toBeVisible()
+
+        if (release === "broken") await gateScreenshot(page, info, "hub-refused")
+      }
+
+      await hub.publish("valid")
+      await page.getByRole("button", { name: "Повторить", exact: true }).click()
+      await expect(actions.getByRole("button", { name: "Убрать из избранного" })).toBeVisible()
+      await expect(page.getByRole("alert")).toHaveCount(0)
+    })
+  })
+}

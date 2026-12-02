@@ -1,0 +1,97 @@
+import { mkdir, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { Effect } from "effect"
+import { testCatalog } from "../../../loginom-agent/test/fixture/hub"
+import { serveRoutes } from "./routes"
+
+const [root, model] = Bun.argv.slice(2)
+if (!root || model !== "test/hub" || !process.send) throw new Error("Expected an isolated Hub test profile")
+const closed = Promise.withResolvers<void>()
+process.once("disconnect", closed.resolve)
+
+const build = testCatalog()
+const rollback = await build(1)
+const valid = await build(2)
+const broken = await build(3)
+const foreign = await build(3, { foreignVerifiedKey: true })
+broken.files.set("metadata/3.verified.json", Buffer.from("damaged"))
+const releases = new Map([
+  ["valid", valid.files],
+  ["broken", broken.files],
+  ["foreign", foreign.files],
+  ["rollback", rollback.files],
+])
+
+const resources = join(root, "resources")
+const directory = join(root, "workspace")
+await Promise.all([mkdir(join(resources, "hub"), { recursive: true }), mkdir(directory, { recursive: true })])
+await writeFile(join(resources, "hub", "root.json"), valid.root)
+process.env.LOGINOM_AI_AGENT_RESOURCES = resources
+
+let files = valid.files
+const hub = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(request) {
+    const path = new URL(request.url).pathname
+    const release = releases.get(path.slice("/fixture/".length))
+    if (path.startsWith("/fixture/") && request.method === "POST" && release) {
+      files = release
+      return new Response(null, { status: 204 })
+    }
+    const bytes = files.get(path.slice(1))
+    return bytes ? new Response(Buffer.from(bytes)) : new Response(null, { status: 404 })
+  },
+})
+
+const networkFetch = globalThis.fetch
+globalThis.fetch = Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+  const url = new URL(input instanceof Request ? input.url : input)
+  if (url.origin === "https://hub.loginom.ai") return networkFetch(new URL(url.pathname, hub.url), init)
+  if (url.origin === hub.url.origin) return networkFetch(input, init)
+  return Promise.reject(new Error("Unexpected request outside the Hub fixture"))
+}, networkFetch)
+
+try {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const routes = yield* serveRoutes({
+          app: { channel: "dev", version: "test" },
+          database: { path: ":memory:" },
+          models: { fetch: false, snapshot: false },
+          fs: { filewatcher: false, fff: false },
+          pluginPackages: false,
+          config: {
+            project: false,
+            content: JSON.stringify({
+              model,
+              providers: {
+                test: {
+                  package: "@opencode/ai/providers/openai-compatible",
+                  settings: { apiKey: "fixture", baseURL: new URL("v1", hub.url).href },
+                  models: { hub: { name: "Hub fixture" } },
+                },
+              },
+            }),
+          },
+        })
+        yield* routes.pluginsLoaded(directory)
+        const api = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => routes.handler(request) })
+        try {
+          process.send?.({
+            rpc: new URL("api/rpc/loginom.hub-catalog/list", api.url).href,
+            hub: hub.url.href,
+            directory,
+          })
+          yield* Effect.promise(() => closed.promise)
+        } finally {
+          yield* Effect.promise(() => api.stop(true))
+        }
+      }),
+    ),
+  )
+} finally {
+  globalThis.fetch = networkFetch
+  await hub.stop(true)
+}
