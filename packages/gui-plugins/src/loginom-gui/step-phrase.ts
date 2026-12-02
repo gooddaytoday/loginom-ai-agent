@@ -1,7 +1,8 @@
-import { Effect, Option, Schema } from "effect"
+import { LoginomEvidence, LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
+import { Effect, Function, Option, Schema } from "effect"
 import type { Plugin } from "@opencode/plugin/gui"
-import type { LoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import type definition from "./index"
+import { guid, type StepNode } from "./package-schema/contract"
 
 type Copy = Pick<Parameters<Plugin.Setup<typeof definition>>[0], "t">
 
@@ -9,76 +10,28 @@ const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 const positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 
-const text = Schema.NonEmptyString
-
+// Keep independently valid fields readable in older or partially recorded history.
 const displayField = <S extends Schema.Constraint>(schema: S) =>
-  Schema.catchDecoding<Schema.optional<S>>(() => Effect.succeed(Option.none()))(Schema.optional(schema))
+  Schema.catchDecoding<S>(() => Effect.succeed(Option.none()))(schema)
 
-type ReceiptFields = Pick<
-  LoginomMetadata,
-  "v" | "operationId" | "state" | "status" | "kind" | "node" | "attempt" | "error" | "ports" | "files"
->
+const { v, operationId, state, status, kind, node, attempt, error, ports, files, busy, upload, step } = LoginomMetadata.fields
 
-type Evidence = NonNullable<LoginomMetadata["evidence"]>[number]
-
-// Keep the browser decoder limited to display fields. The producer enforces the full receipt and its byte budget.
 const Receipt = Schema.Struct({
-  v: Schema.Literal(1),
-  operationId: text,
-  state: Schema.Literals(["running", "settled"]),
-  status: displayField(Schema.Literals(["SUCCEEDED", "FAILED", "NOT_APPLIED", "AMBIGUOUS"])),
-  kind: displayField(Schema.Literals(["add", "configure", "execute", "export", "read", "save"])),
-  node: displayField(Schema.Struct({ guid: text, label: Schema.String, type: text })),
-  attempt: displayField(positive),
-  error: displayField(
-    Schema.Struct({
-      code: Schema.String,
-      message: Schema.String,
-      source: Schema.Literals(["loginom", "runtime", "host"]),
-    }),
-  ),
-  ports: displayField(
-    Schema.Array(
-      Schema.Struct({
-        guid: text,
-        index: count,
-        rowCount: count,
-        columnCount: count,
-      }),
-    ),
-  ),
-  files: displayField(Schema.Array(Schema.Struct({ artifactId: text, name: Schema.String, bytes: count }))),
-  manualEdits: displayField(Schema.Struct({ omitted: count })),
-  evidence: displayField(Schema.Array(Schema.Unknown)),
-}) satisfies Schema.Decoder<ReceiptFields>
-
-const Saved = Schema.Struct({
-  kind: Schema.Literal("saved"),
-  path: text,
-}) satisfies Schema.Decoder<Extract<Evidence, { kind: "saved" }>>
-
-const TableRead = Schema.Struct({
-  kind: Schema.Literal("tableRead"),
-  port: count,
-  portGuid: text,
-  rowsRead: count,
-  rowCount: count,
-  executionId: Schema.optional(text),
-}).check(Schema.makeFilter((read) => read.rowsRead <= read.rowCount)) satisfies Schema.Decoder<
-  Extract<Evidence, { kind: "tableRead" }>
->
-
-const ReopenedGraphRead = Schema.Struct({
-  kind: Schema.Literal("reopenedGraphRead"),
-  nodeCount: count,
-  scope: Schema.Literals(["activeWorkflow", "package"]),
-}) satisfies Schema.Decoder<Extract<Evidence, { kind: "reopenedGraphRead" }>>
-
-export const decodeTableRead = Schema.decodeUnknownOption(TableRead)
-
-const decodeSaved = Schema.decodeUnknownOption(Saved)
-
-const decodeDetailEvidence = Schema.decodeUnknownOption(Schema.Union([TableRead, ReopenedGraphRead]))
+  v,
+  operationId,
+  state,
+  status: displayField(status),
+  kind: displayField(kind),
+  node: displayField(node),
+  attempt: displayField(attempt),
+  error: displayField(error),
+  ports: displayField(ports),
+  upload: displayField(upload),
+  step: displayField(step),
+  files: displayField(files),
+  manualEdits: displayField(Schema.optional(Schema.Struct({ omitted: count }))),
+  evidence: displayField(Schema.optional(Schema.Array(Schema.Unknown))),
+})
 
 const Progress = Schema.Struct({
   version: Schema.Literal(1),
@@ -95,18 +48,67 @@ const Progress = Schema.Struct({
   ),
 })
 
+// The live progress producer also sends the busy field before a terminal receipt exists.
+export const busySnapshot = Function.flow(
+  Schema.decodeUnknownOption(Schema.Struct({ busy })),
+  Option.getOrUndefined,
+  (metadata) => metadata?.busy,
+)
+
 export const decodeFacts = Schema.decodeUnknownOption(Receipt)
 
 export const decodeProgress = Schema.decodeUnknownOption(Progress)
 
 type Facts = Option.Option.Value<ReturnType<typeof decodeFacts>>
 
+type Evidence = typeof LoginomEvidence.Type
+
+const decodeEvidence = Schema.decodeUnknownOption(LoginomEvidence)
+
+export const decodeTableRead = Function.flow(decodeEvidence, (evidence) =>
+  Option.filter(evidence, (fact) => fact.kind === "tableRead"),
+)
+
 function savedPath(facts?: Facts) {
   for (const item of facts?.evidence ?? []) {
-    const saved = decodeSaved(item)
+    const fact = Option.getOrUndefined(decodeEvidence(item))
 
-    if (Option.isSome(saved)) return saved.value.path
+    if (fact?.kind === "saved") return fact.path
   }
+}
+
+export function nativeFailure(facts?: Facts) {
+  const error = facts?.error
+
+  if (
+    facts?.state !== "settled" ||
+    facts.status === "SUCCEEDED" ||
+    error?.source !== "loginom" ||
+    error.code !== "NODE_EXECUTION_FAILED" ||
+    !error.message.trim()
+  )
+    return
+
+  if (error.attribution === "after_launch") return { kind: "post_launch_message", message: error.message } as const
+
+  if (error.attribution === "verified_node")
+    return { kind: "node_failed", message: error.message, node: error.node } as const
+}
+
+export function verifiedFailureNode(failure: ReturnType<typeof nativeFailure>): StepNode | undefined {
+  if (failure?.kind !== "node_failed" || !failure.node) return
+  const node_id = guid(failure.node.node_id)
+
+  if (node_id) return { ...failure.node, node_id }
+}
+
+export function completedUpload(facts?: Facts) {
+  // This field is projected only from a confirmed transfer, independently of the companion operation.
+  return facts?.upload
+}
+
+export function uploadPhrase(copy: Copy, upload: NonNullable<Facts["upload"]>) {
+  return copy.t("step.upload", { name: upload.name, directory: upload.folder })
 }
 
 function operation(facts?: Facts) {
@@ -118,12 +120,35 @@ function operation(facts?: Facts) {
 /** Formats the outcome of a completed call, for either a step row or a turn summary. */
 export function loginomStepPhrase(
   copy: Copy,
-  input: ReturnType<typeof decodeFacts>,
-  options?: { pending?: boolean; lowercase?: boolean },
+  input: ReturnType<typeof decodeFacts> | Evidence,
+  options?: { pending?: boolean; lowercase?: boolean; savePathConfirmed?: true },
 ) {
-  const phrase = completedTitle(copy, input, options?.pending)
+  const phrase =
+    "kind" in input ? evidenceTitle(copy, input, options?.savePathConfirmed) : completedTitle(copy, input, options?.pending)
 
   return options?.lowercase ? phrase.replace(/^\p{Lu}/u, (first) => first.toLowerCase()) : phrase
+}
+
+function evidenceTitle(copy: Copy, evidence: Evidence, savePathConfirmed?: true) {
+  switch (evidence.kind) {
+    case "tableRead":
+      return copy.t(evidence.executionId ? "verified.resultRead" : "verified.tableRead", {
+        rowsRead: evidence.rowsRead,
+        rowCount: evidence.rowCount,
+      })
+    case "executed":
+      return copy.t(`verified.executed.${evidence.scope}`)
+    case "saved":
+      return savePathConfirmed ? copy.t("verified.saved", { path: evidence.path }) : copy.t("verified.saveCompleted")
+    case "reopenedGraphRead":
+      return copy.t(`verified.reopenedGraphRead.${evidence.scope}`, { nodeCount: evidence.nodeCount })
+    case "savedFilePresence":
+      if (evidence.fileExists === null) return copy.t("verified.savedFilePresence.unknown")
+
+      return copy.t(evidence.fileExists ? "verified.savedFilePresence.found" : "verified.savedFilePresence.missing")
+    case "savedFileRead":
+      return copy.t("verified.savedFileRead", { nodeCount: evidence.nodeCount })
+  }
 }
 
 function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pending = false) {
@@ -137,6 +162,11 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
   const kind = operation(facts)
 
   switch (kind) {
+    case "upload": {
+      const upload = completedUpload(facts)
+      if (upload) return uploadPhrase(copy, upload)
+      break
+    }
     case "import":
       return copy.t("step.import")
     case "save": {
@@ -173,8 +203,32 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
   return copy.t("step.done")
 }
 
+export function hostFailureTitle(copy: Copy, error: unknown) {
+  switch (error) {
+    case "LOGINOM_CALL_BUSY":
+      return copy.t("failure.host.busy")
+    case "LOGINOM_HOST_CLOSED":
+    case "LOGINOM_HOST_NOT_READY":
+    case "LOGINOM_RUNTIME_UNAVAILABLE":
+      return copy.t("failure.host.unavailable")
+    case "LOGINOM_HOST_REQUEST_FAILED":
+    case "LOGINOM_REPLY_INVALID":
+      return copy.t("failure.host.request")
+  }
+}
+
+function manualEdit(facts?: Facts) {
+  return facts?.state === "settled" && facts.step?.outcome !== "completed" && facts.step?.manualEditObserved === true
+}
+
 export function failureReason(copy: Copy, facts?: Facts) {
+  if (manualEdit(facts)) return copy.t("failure.manualEdit")
+
   const error = facts?.error
+
+  if (error?.code === "NODE_GRAPH_CONFLICT") return copy.t("failure.graphConflict")
+
+  if (error?.source === "host") return hostFailureTitle(copy, error.code)
 
   const message = error?.message.trim().split(/\r?\n/, 1)[0]?.trim()
 
@@ -187,6 +241,10 @@ export function failureReason(copy: Copy, facts?: Facts) {
 }
 
 export function failureTitle(copy: Copy, facts?: Facts) {
+  if (manualEdit(facts)) return copy.t("failure.manualEdit")
+
+  if (facts?.error?.source === "host") return failureReason(copy, facts) ?? copy.t("failure.generic")
+
   const action = (() => {
     const kind = operation(facts)
 
@@ -215,26 +273,25 @@ export function failureTitle(copy: Copy, facts?: Facts) {
   return action
 }
 
-export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>) {
+export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>, graphEditsShown = false) {
   if (!facts) return []
 
   const path = savedPath(facts)
-  const omittedEdits = facts.manualEdits?.omitted
+  const omittedEdits = graphEditsShown ? undefined : facts.manualEdits?.omitted
 
-  const evidence = (facts.evidence ?? []).flatMap((entry) => {
-    const decoded = decodeDetailEvidence(entry)
+  const evidence = (facts.evidence ?? []).flatMap((item) => {
+    const fact = Option.getOrUndefined(decodeEvidence(item))
 
-    if (Option.isNone(decoded)) return []
+    switch (fact?.kind) {
+      case "tableRead":
+        if (shownPorts?.has(fact.portGuid)) return []
 
-    const fact = decoded.value
-
-    if (fact.kind === "tableRead") {
-      if (shownPorts?.has(fact.portGuid)) return []
-
-      return [copy.t("field.tableRead", { port: fact.port + 1, read: fact.rowsRead, total: fact.rowCount })]
+        return [copy.t("field.tableRead", { port: fact.port + 1, read: fact.rowsRead, total: fact.rowCount })]
+      case "reopenedGraphRead":
+        return [copy.t(`field.reopenedGraphRead.${fact.scope}`, { count: fact.nodeCount })]
+      default:
+        return []
     }
-
-    return [copy.t(`field.reopenedGraphRead.${fact.scope}`, { count: fact.nodeCount })]
   })
 
   return [

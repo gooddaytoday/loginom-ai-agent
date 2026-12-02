@@ -1,3 +1,5 @@
+import { TimelineInstructionSource } from "@opencode/plugin/gui/builtin"
+import { usePluginHost } from "@/runtime/plugin/host"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { DialogFooter, DialogHeader, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { Button } from "@opencode/ui/button"
@@ -84,6 +86,8 @@ export function createTimelineController(input: {
   const data = server.ctx.data
   const toolRenderers = useData().toolRenderers
   const settings = useSettings()
+  const plugins = usePluginHost()
+  const instructionSources = createMemo(() => new Set(plugins.items(TimelineInstructionSource).map((item) => item.value)))
   const tabs = useTabs()
   const dialog = useDialog()
   const language = useLanguage()
@@ -123,9 +127,10 @@ export function createTimelineController(input: {
   )
 
   // A handoff projects after visibility: its prompt commits any staged revert, so the boundary does not hide it.
-  const projectedMessages = createMemo(() =>
-    applyTimelineMessageHandoff(visibleMessages(), handoffItem()!.value, input.session.data.info()),
-  )
+  const projectedMessages = createMemo(() => {
+    const messages = applyTimelineMessageHandoff(visibleMessages(), handoffItem()!.value, input.session.data.info())
+    return toolRenderers?.project?.(messages) ?? messages
+  })
 
   // Inputs that wait behind the active turn. A starting steer opens the next turn instead, so the turn before it
   // stays finished, as it will once the steer is delivered.
@@ -216,6 +221,7 @@ export function createTimelineController(input: {
     queuedCompactionIDs,
     turnDiffs: settings.general.showTurnDiffs,
     toolSeparate: toolRenderers?.separate,
+    instructionSources,
   }
 
   const projection = input.next

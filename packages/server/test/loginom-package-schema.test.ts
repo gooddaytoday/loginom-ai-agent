@@ -9,10 +9,14 @@ import { WorkspaceID } from "@opencode/schema/workspace-id"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
+import { savedPackageSchema } from "../../loginom-host/src/package-schema"
 import { LanguageModel, LLMClient } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { llmClient } from "../../core/src/effect/app-node-platform"
+import { LocationServiceMap } from "../../core/src/location-service-map"
+import { Plugin } from "../../core/src/plugin"
+import { Rpc } from "../../core/src/rpc"
 import { KV } from "../../core/src/kv"
 import { PluginHost } from "../../core/src/plugin/host"
 import { Session } from "../../core/src/session"
@@ -25,7 +29,7 @@ import { rememberSavedPackage } from "../../loginom-agent/src/package-schema"
 
 const fixture = join(import.meta.dir, "../../../evals/tasks/filter-active-rows/reference.lgp")
 
-test("loginom.package.schema reads the requested source and confines it to the conversation's location", async () => {
+test("package RPCs confine window, path and saved snapshots to the full Location", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-schema-rpc-"))
   try {
     const project = join(root, "project")
@@ -35,6 +39,14 @@ test("loginom.package.schema reads the requested source and confines it to the c
     await copyFile(fixture, path)
     const host = scriptedHost()
     const requests: unknown[] = []
+    const state = {
+      open: true, path: "/user/result.lgp", modified: false, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+      copy: { document_id: "doc", workflow_id: "workflow", workflow_ids: ["workflow"], path: "/user/result.lgp", lastSave: false },
+    }
+    let schemaReply: unknown
+    const storedRequests: unknown[] = []
+    const stored = await savedPackageSchema("Archive.lgp", await readFile(fixture))
+    let generation = 1
     const seen = {
       source: "window",
       observed_at: "2026-11-27T00:00:00.000Z",
@@ -71,9 +83,19 @@ test("loginom.package.schema reads the requested source and confines it to the c
             connect: async () => ({
               ...(await host.connect()),
               request: async (method, input) => {
+                if (method === "connection.settings.turn") return true
+                if (method === "connection.status") return { generation, state: "ready", url: "https://loginom.test" }
+                if (method === "packages.schema") {
+                  storedRequests.push(input)
+                  if (storedRequests.length === 1) throw Error("LOGINOM_SESSION_LIMIT")
+                  if (storedRequests.length === 3) generation++
+                  return stored
+                }
+                requests.push({ method, input })
+                if (method === "package.state") return state
                 expect(method).toBe("package.schema")
-                requests.push(input)
-                return seen
+
+                return schemaReply === undefined ? seen : schemaReply
               },
             }),
           }),
@@ -132,13 +154,11 @@ test("loginom.package.schema reads the requested source and confines it to the c
         location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
         model: model.ref,
       })
-      const otherWorkspace = yield* sessions.create({
-        location: Location.Ref.make({
-          directory: AbsolutePath.make(project),
-          workspaceID: WorkspaceID.make("wrk_schema_other"),
-        }),
-        model: model.ref,
-      })
+      const directory = AbsolutePath.make(project)
+      const workspace = Location.Ref.make({ directory, workspaceID: WorkspaceID.create() })
+      const otherWorkspace = Location.Ref.make({ directory, workspaceID: WorkspaceID.create() })
+      const ownWorkspaceChat = yield* sessions.create({ location: workspace, model: model.ref })
+      const otherWorkspaceChat = yield* sessions.create({ location: otherWorkspace, model: model.ref })
       yield* sessions.prompt({ sessionID: session.id, text: "Schema", files: [{ uri: pathToFileURL(path).href }] })
       yield* sessions.wait(session.id)
       expect((yield* llm.requests()).length).toBeGreaterThan(0)
@@ -146,29 +166,58 @@ test("loginom.package.schema reads the requested source and confines it to the c
       const handler = Context.get(context, HttpRouter.HttpRouter)
         .asHttpEffect()
         .pipe(HttpEffect.toWebHandlerWith(context))
-      const call = (directory: string, source?: "window" | "saved", sessionID = session.id) =>
+      const call = (directory: string, rpc: string, input: object) =>
         Effect.promise(async () => {
           const response = await handler(
             new Request(
-              `http://opencode.local/api/rpc/loginom.package/schema?location[directory]=${encodeURIComponent(directory)}`,
+              `http://opencode.local/api/rpc/${rpc}?location[directory]=${encodeURIComponent(directory)}`,
               {
                 method: "POST",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({ input: { sessionID, source } }),
+                body: JSON.stringify({ input }),
               },
             ),
           )
           return { status: response.status, body: await response.json() }
         })
-
-      expect(yield* call(other, "window")).toEqual({ status: 200, body: { output: { snapshot: null } } })
-      expect(yield* call(project, "window", otherWorkspace.id)).toEqual({
-        status: 200, body: { output: { snapshot: null } },
-      })
+      const schema = "loginom.package/schema"
+      const packageState = "loginom.package-state/snapshot"
+      const own = { sessionID: session.id }
+      const foreign = { sessionID: otherWorkspaceChat.id }
+      const denied = { status: 400, body: { type: "invalid_session" } }
+      expect(yield* call(other, schema, { ...own, source: "window" })).toMatchObject(denied)
+      expect(yield* call(project, schema, foreign)).toMatchObject(denied)
+      expect(yield* call(project, packageState, foreign)).toMatchObject(denied)
       expect(requests).toEqual([])
-      expect(yield* call(project)).toEqual({ status: 200, body: { output: { snapshot: seen } } })
-      expect(requests).toEqual([{ sessionID: session.id }])
-      expect(yield* call(project, "saved")).toMatchObject({
+
+      const locations = Context.get(context, LocationServiceMap.Service)
+      yield* Effect.gen(function* () {
+        yield* Plugin.awaitActivation
+        const rpc = yield* Rpc.Service
+        const workspaceOwn = { sessionID: ownWorkspaceChat.id }
+
+        for (const chat of [foreign, own]) {
+          expect(yield* rpc.call("loginom.package", "schema", chat).pipe(Effect.flip)).toMatchObject({
+            type: "invalid_session",
+          })
+          expect(yield* rpc.call("loginom.package-state", "snapshot", chat).pipe(Effect.flip)).toMatchObject({
+            type: "invalid_session",
+          })
+        }
+        expect(yield* rpc.call("loginom.package", "schema", workspaceOwn)).toEqual({ snapshot: seen })
+        expect(yield* rpc.call("loginom.package-state", "snapshot", workspaceOwn)).toEqual(state)
+      }).pipe(Effect.provide(locations.get(workspace)))
+
+      expect(yield* call(project, schema, own)).toEqual({ status: 200, body: { output: { snapshot: seen } } })
+      expect(yield* call(project, packageState, own)).toEqual({ status: 200, body: { output: state } })
+      expect(requests).toEqual([
+        { method: "package.schema", input: { sessionID: ownWorkspaceChat.id } },
+        { method: "package.state", input: { sessionID: ownWorkspaceChat.id } },
+        { method: "package.schema", input: own },
+        { method: "package.state", input: own },
+      ])
+      const count = requests.length
+      expect(yield* call(project, schema, { ...own, source: "saved" })).toMatchObject({
         status: 200,
         body: {
           output: {
@@ -199,35 +248,62 @@ test("loginom.package.schema reads the requested source and confines it to the c
       const unavailable = { status: 200, body: { output: { snapshot: null } } }
       for (const action of ["external_directory", "read"] as const) {
         yield* permissions(action)
-        expect(yield* call(project, "saved")).toEqual(unavailable)
+        expect(yield* call(project, schema, { ...own, source: "saved" })).toEqual(unavailable)
       }
       yield* permissions()
-      expect(yield* call(project, "saved")).toMatchObject({
+      expect(yield* call(project, schema, { ...own, source: "saved" })).toMatchObject({
         status: 200, body: { output: { snapshot: { source: "saved" } } },
       })
       const original = yield* Effect.promise(() => readFile(path))
       const preparedPath = join(other, "prepared.lgp")
       yield* Effect.promise(() => copyFile(fixture, preparedPath))
       const storage = PluginHost.storage(Context.get(context, KV.Service), "loginom.product")
+      const windowBinding = { source: "window" as const, generation: 1, document_id: "doc", workflow_id: "workflow" }
       yield* Effect.promise(() => rememberSavedPackage(
         { set: (key, value) => Effect.runPromise(storage.set(key, value)) },
         session.id,
         { canonicalPath: preparedPath, sourcePath: preparedPath, file: { data: original.toString("base64") } },
+        windowBinding,
       ))
       for (const action of ["external_directory", "read"] as const) {
         yield* permissions(action)
-        expect(yield* call(project, "saved")).toEqual(unavailable)
+        expect(yield* call(project, schema, { ...own, source: "saved" })).toEqual(unavailable)
       }
       yield* permissions()
-      expect(yield* call(project, "saved")).toMatchObject({
+      expect(yield* call(project, schema, { ...own, source: "saved" })).toMatchObject({
         status: 200, body: { output: { snapshot: { source: "saved" } } },
       })
+      expect(requests).toHaveLength(count)
+      schemaReply = null
+      const preparedTarget = { document_id: windowBinding.document_id, workflow_id: windowBinding.workflow_id }
+      expect(yield* call(project, schema, { ...own, target: preparedTarget })).toMatchObject({
+        status: 200, body: { output: { snapshot: { source: "saved", target: preparedTarget } } },
+      })
+      expect(yield* call(project, schema, { ...own, target: { ...preparedTarget, workflow_id: "other" } })).toEqual(unavailable)
       yield* Effect.promise(() => writeFile(preparedPath, Buffer.concat([original, Buffer.of(0)])))
-      expect(yield* call(project, "saved")).toEqual(unavailable)
+      expect(yield* call(project, schema, { ...own, target: preparedTarget })).toEqual(unavailable)
+      expect(yield* call(project, schema, { ...own, source: "saved" })).toEqual(unavailable)
       yield* storage.remove("package-schema:" + session.id)
       yield* Effect.promise(() => writeFile(path, Buffer.concat([original, Buffer.of(0)])))
-      expect(yield* call(project, "saved")).toEqual({ status: 200, body: { output: { snapshot: null } } })
-      expect(requests).toEqual([{ sessionID: session.id }])
+      expect(yield* call(project, schema, { ...own, source: "saved" })).toEqual({ status: 200, body: { output: { snapshot: null } } })
+      expect(requests).toHaveLength(count + 3)
+      schemaReply = { source: "save_required" }
+      const target = { document_id: "doc", workflow_id: "historical-workflow" }
+      expect(yield* call(project, schema, { ...own, target })).toEqual({
+        status: 200, body: { output: { snapshot: null, reason: "saveRequired" } },
+      })
+      expect(requests.at(-1)).toEqual({ method: "package.schema", input: { ...own, target } })
+      const selected = { path: "/user/Archive.lgp", generation: 1 }
+      const readStored = (input: typeof selected) => call(project, "loginom.package/storedSchema", input)
+      expect(yield* readStored({ ...selected, path: "/user/../Archive.lgp" })).toEqual(unavailable)
+      expect(yield* readStored({ ...selected, generation: 2 })).toEqual(unavailable)
+      expect(storedRequests).toEqual([])
+      expect(yield* readStored(selected)).toMatchObject({
+        status: 400, body: { _tag: "RpcError", type: "session_limit" },
+      })
+      expect(yield* readStored(selected)).toEqual({ status: 200, body: { output: { snapshot: stored } } })
+      expect(yield* readStored(selected)).toEqual(unavailable)
+      expect(storedRequests).toEqual([selected, selected, selected])
     })
     await Effect.runPromise(run.pipe(Effect.scoped))
   } finally {

@@ -1,6 +1,4 @@
-import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { Rpc } from "@opencode/schema/rpc"
-import { SessionID } from "@opencode/schema/session-id"
 import { Schema } from "effect"
 
 const standard = Schema.toStandardSchemaV1
@@ -22,12 +20,4 @@ export const Windows = Rpc.define({
   id: "loginom.windows",
   methods: { list: { input: empty, output: standard(WindowList) } },
   events: { changed: { schema: empty } },
-})
-
-export const BusySnapshot = Schema.Struct({ busy: Schema.NullOr(Busy) })
-
-export const Work = Rpc.define({
-  id: "loginom.work",
-  methods: { busy: { input: standard(Schema.Struct({ sessionID: SessionID })), output: standard(BusySnapshot) } },
-  events: {},
 })

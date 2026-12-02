@@ -953,9 +953,11 @@ export function createData(config: CreateDataInput) {
         compacting.get(event.data.sessionID)?.observed.add(event.data.inboxID)
         return
       }
-      case "session.inbox.edited":
-        updatePending(event.data.sessionID, event.data.inboxID, { payload: event.data.payload })
+      case "session.inbox.edited": {
+        const { sessionID, inboxID, ...patch } = event.data
+        updatePending(sessionID, inboxID, patch)
         return
+      }
       case "session.inbox.delivery.changed":
         updatePending(event.data.sessionID, event.data.inboxID, { delivery: event.data.delivery })
         return
@@ -982,6 +984,16 @@ export function createData(config: CreateDataInput) {
         }
         return
       }
+      case "session.permission.replied":
+        message.insert(event.data.sessionID, {
+          id: SessionMessage.ID.fromEvent(event.id),
+          type: "system",
+          text: "",
+          description: event.data.description,
+          metadata: { notice: "permission-replied" },
+          time: { created: event.created },
+        })
+        return
       case "session.instructions.updated":
         // Mirror the projector: the initial baseline and empty-rendering deltas carry no text
         // and produce no transcript message.
@@ -1074,6 +1086,7 @@ export function createData(config: CreateDataInput) {
       case "session.step.first-token":
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.time.firstToken = event.created
+          if (event.metadata) assistant.metadata = { ...assistant.metadata, ...event.metadata }
         })
         return
       case "session.step.ended": {
@@ -1418,6 +1431,7 @@ export function createData(config: CreateDataInput) {
     switch (event.type) {
       case "provider.updated":
         refreshLocation("provider", result.location.provider, location)
+        refreshLocation("integration", result.location.integration, location)
         break
       case "model.updated":
         refreshLocation("model", result.location.model, location)
@@ -2096,22 +2110,46 @@ export function createData(config: CreateDataInput) {
       },
     },
     project: {
-      list() {
+      list(options?: { includeHidden?: boolean }) {
         return Object.values(store.project.info)
-          .filter((project) => project.time.archived === undefined)
+          .filter(
+            (project) =>
+              project.time.archived === undefined && (!project.experimental?.hidden || options?.includeHidden),
+          )
           .toSorted((a, b) => b.time.active - a.time.active)
       },
       get(projectID: string) {
         return store.project.info[projectID]
       },
-      sync() {
-        return sync.run("project", async () => {
-          const projects = await api().project.list()
-          setStore("project", "info", reconcile(Object.fromEntries(projects.map((project) => [project.id, project]))))
+      remember(project: Project) {
+        setStore("project", "info", project.id, project)
+      },
+      forget(projectID: string) {
+        setStore(
+          "project",
+          "info",
+          produce((projects) => {
+            delete projects[projectID]
+          }),
+        )
+      },
+      sync(options?: { includeHidden?: boolean }) {
+        const includeHidden = options?.includeHidden
+        return sync.run(includeHidden ? "project.experimental" : "project", async () => {
+          const projects = await (includeHidden ? api().experimental.project.list() : api().project.list())
+          const retained = includeHidden
+            ? []
+            : Object.values(store.project.info).filter((project) => project.experimental?.hidden)
+          setStore(
+            "project",
+            "info",
+            reconcile(Object.fromEntries([...retained, ...projects].map((project) => [project.id, project]))),
+          )
         })
       },
       invalidate() {
         sync.invalidate("project")
+        sync.invalidate("project.experimental")
       },
       permission: {
         list(projectID: string) {

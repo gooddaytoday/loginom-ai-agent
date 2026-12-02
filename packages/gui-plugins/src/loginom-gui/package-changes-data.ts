@@ -105,13 +105,16 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     const hasPortSnapshots = hasSnapshots && changes.schemas?.scope === "changed_nodes"
     const fallback = hasPortSnapshots ? undefined : linkFallback(row.links, t)
     const settings = hasSnapshots ? compareFacts(before?.settings, after?.settings) : []
+
     const settingsUnavailable = row.kind === "changed"
       ? row.reasons.some((reason) => reason.kind === "configured") && !settings.some((fact) => !fact.same)
       : !hasSnapshots
+
     const facts = [
       ...settings,
       ...(hasPortSnapshots ? compareFacts(before?.ports, after?.ports) : (fallback?.facts ?? [])),
     ]
+
     const linkChanges = fallback?.events ?? []
 
     if (row.move) {
@@ -143,15 +146,18 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
 
 function linkFallback(links: LinkChange[], t: TranslateFacts) {
   const inputs = new Map<string, LinkChange[]>()
+
   for (const link of links) {
     if (link.direction !== "input" || !link.soleInputLink || !link.peerPortName) continue
     const matches = inputs.get(link.port)
+
     if (matches) matches.push(link)
     else inputs.set(link.port, [link])
   }
 
   const paired = new Set<LinkChange>()
   const facts: FactRow[] = []
+
   const peer = (link: LinkChange) => t(link.direction === "input" ? "facts.from" : "facts.to", {
     nodes: peerLabel(link.peer || t("facts.node"), t, link.peerPortName),
   })
@@ -160,6 +166,7 @@ function linkFallback(links: LinkChange[], t: TranslateFacts) {
     if (links.length !== 2) continue
     const before = links.find((link) => link.kind === "link_removed")
     const after = links.find((link) => link.kind === "link_added")
+
     if (!before || !after) continue
     facts.push({
       label: portLabel("input", t, after.portName || before.portName),
@@ -171,12 +178,13 @@ function linkFallback(links: LinkChange[], t: TranslateFacts) {
     paired.add(after)
   }
 
-  const events = links.filter((link) => !paired.has(link)).map((link) =>
-    t(link.kind === "link_added" ? "facts.linkAdded" : "facts.linkRemoved", {
+  const events = links.flatMap((link) =>
+    paired.has(link) ? [] : [t(link.kind === "link_added" ? "facts.linkAdded" : "facts.linkRemoved", {
       port: portLabel(link.direction, t, link.portName),
       peer: peer(link),
-    }),
+    })],
   )
+
   return { facts, events }
 }
 

@@ -260,6 +260,10 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
       installerHeaderIcon: `resources/icons/icon.ico`,
       shortcutName: productName(channel),
     },
+    appImage: {
+      // AppRun checks whether user namespaces are available before adding a sandbox fallback.
+      executableArgs: [],
+    },
     linux: {
       // Loginom AI Agent (B4.6): the 0.4 Linux sizes, which script/copy-icons.ts stages in linux/.
       icon: `resources/icons/linux`,

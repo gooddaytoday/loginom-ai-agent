@@ -2,11 +2,18 @@ import { Rpc } from "@opencode/schema/rpc"
 import { Schema, Struct } from "effect"
 import { Loginom } from "./loginom"
 
+export const connectionRequiredTool = "loginom_connection_required"
+
 export const Status = Loginom.View.mapFields((fields) => ({
   ...Struct.pick(fields, [
     "revision", "generation", "url", "username", "folder", "hasPassword", "state", "application", "pendingNotice",
   ]),
   failed: Schema.Boolean,
+  browserFailed: Schema.optionalKey(Schema.Literal(true)),
+  publicStandDisabled: Schema.optionalKey(Schema.Literal(true)),
+  recoveryPending: Schema.optionalKey(Schema.Boolean),
+  recoveryToken: Schema.optionalKey(Schema.String),
+  secretServiceKeyMissing: Schema.optionalKey(Schema.Literal(true)),
   pendingCleanupFailed: Schema.optionalKey(Schema.Literal(true)),
   pendingOutcome: Schema.optionalKey(Schema.Literals([
     "pendingResumeFailed", "pendingNotApplied", "pendingWriteFailed", "pendingCleanupFailed",
@@ -32,10 +39,15 @@ export function settingsAddress(value: string) {
 
 const Candidate = Loginom.Candidate.mapFields((fields) => Struct.omit(fields, ["apiKey"]))
 const Validation = Loginom.Validation.mapFields((fields) => Struct.pick(fields, ["validationId", "expiresAt"]))
+const Recovery = Loginom.AcknowledgeRecovery.mapFields((fields) => ({
+  revision: fields.revision,
+  token: Schema.String,
+}))
 const applicationEvent = { schema: Schema.toStandardSchemaV1(Loginom.ConnectionApplication) }
 export type Status = typeof Status.Type
 export type Candidate = typeof Candidate.Type
 export type Validation = typeof Validation.Type
+export type Recovery = typeof Recovery.Type
 
 export const Issue = Schema.Literals([
   "unavailable",
@@ -52,6 +64,7 @@ export const Issue = Schema.Literals([
   "saveFailed",
   "secretServiceUnavailable",
   "acknowledgeFailed",
+  "recoverFailed",
 ])
 export type Issue = typeof Issue.Type
 
@@ -59,6 +72,7 @@ const failure = Schema.Struct({ ok: Schema.Literal(false), issue: Issue })
 const result = <S extends Schema.ConstraintDecoder<unknown>>(value: S) =>
   Schema.Union([Schema.Struct({ ok: Schema.Literal(true), value }), failure])
 const statusResult = result(Status)
+export const ConnectionProbe = Schema.Struct({ reachable: Schema.Boolean })
 const hostStarting = Schema.Struct({ ok: Schema.Literal(true), state: Schema.Literal("starting") })
 const hostUnavailable = Schema.Struct({ ok: Schema.Literal(false), issue: Schema.Literal("unavailable"), reason: Schema.String })
 const safeInput = {
@@ -72,14 +86,22 @@ export const ConnectionSettingsRpc = Rpc.define({
   id: "loginom.connection",
   methods: {
     status: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({})),
+      input: Schema.toStandardSchemaV1(Schema.Struct({ retryProfile: Schema.optionalKey(Schema.Literal(true)) })),
       output: Schema.toStandardSchemaV1(Schema.Union([hostUnavailable, statusResult, hostStarting])),
+    },
+    probe: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({})),
+      output: Schema.toStandardSchemaV1(ConnectionProbe),
     },
     check: { input: safeInput, output: Schema.toStandardSchemaV1(result(Validation)) },
     save: { input: Schema.toStandardSchemaV1(Loginom.Save), output: Schema.toStandardSchemaV1(statusResult) },
     acknowledgePendingNotice: {
       input: Schema.toStandardSchemaV1(Loginom.AcknowledgePendingNotice),
       output: Schema.toStandardSchemaV1(result(Status)),
+    },
+    recover: {
+      input: Schema.toStandardSchemaV1(Recovery),
+      output: Schema.toStandardSchemaV1(statusResult),
     },
   },
   events: { applied: applicationEvent, failed: applicationEvent, ready: applicationEvent },
@@ -106,6 +128,17 @@ export const InstructionsDefinition = Rpc.define({
   methods: {
     read: { input: Schema.toStandardSchemaV1(Schema.Struct({})), output: instructions },
     save: { input: saveInstructions, output: instructions },
+  },
+  events: {},
+})
+
+export const TerminalPolicyRpc = Rpc.define({
+  id: "loginom.permission",
+  methods: {
+    terminalPolicy: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({})),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ disabled: Schema.Boolean })),
+    },
   },
   events: {},
 })

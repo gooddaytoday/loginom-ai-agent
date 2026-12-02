@@ -114,9 +114,18 @@ export function timelineCategory(
   return "tools"
 }
 
+/** Decisions and application actions explicitly recorded as standalone timeline notices. */
+export function standaloneNotice(message: SessionMessageInfo) {
+  return (
+    (message.type === "system" && message.metadata?.notice === "permission-replied") ||
+    (message.type === "synthetic" && message.metadata?.noticePlacement === "separate")
+  )
+}
+
 // Like the TUI, background work reports its outcome as its own row where it finished, never folded into a group.
 // A subagent's outcome follows the subagent setting, so it shows wherever its launch does.
 export function timelineNoticePlacement(message: SessionMessageInfo, detail: TimelineDetail): TimelinePlacement {
+  if (standaloneNotice(message)) return "separate"
   const source = message.type === "synthetic" ? message.metadata?.source : undefined
   const placement = source === "subagent" ? detail.subagents.placement : detail.notices.placement
 

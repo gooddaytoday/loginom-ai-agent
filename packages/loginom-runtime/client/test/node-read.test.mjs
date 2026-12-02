@@ -7,7 +7,7 @@ import {preflightSortingSource,preflightTabularSource} from '../lib/sorting-pref
 import {resolveSortingParameters} from '../lib/sorting-parameters.mjs';
 import {createNodeReadDrivers} from '../lib/node-read-driver.mjs';
 import {resolveCrossTableSchema} from '../lib/crosstable-schema.mjs';
-import {buildNodeReadRequest,alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
+import {buildNodeReadRequest,planNodeRead,alignReadSchema,isUnchangedTextImportExecution,isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
 import {applyNode,releaseNodeApply,validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {dispatchNodeApi,nodeApiTools} from '../lib/node-api.mjs';
 import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
@@ -25,6 +25,13 @@ test('output reading preserves the current execution unless Execute is explicitl
  assert.equal(current.target.label,undefined,'A read must not restore an old caption');
  assert.equal(buildNodeReadRequest({...args,execution:'execute'},source()).parameters.execution_policy,'execute');
  assert.equal(buildNodeReadRequest({...args,execution:'execute'},source()).target.label,'Calculation');
+});
+test('a subset read keeps the source defaults separately from the selected output',()=>{
+ const prior=source();
+ prior.outcome.output.output.ports.push({port:1,schema});
+ const {request,defaults}=planNodeRead({...args,read:{ports:[0]}},prior);
+ assert.deepEqual(request.read.ports,[0]);
+ assert.deepEqual(defaults,{ports:[0,1],variablePorts:[]});
 });
 const handlers=new Map([['transform.calculator',{revision:'1',modes:['expression'],validate(){throw Error('Configuration validation must not run');},configure(){throw Error('Configuration must not run');},configurationReadback(){throw Error('No configuration readback');}}]]);
 for(const fault of [null,'cleanup','owner','transport','journal'])test('cancelled JavaScript reread releases only confirmed owned cleanup: '+fault,async()=>{

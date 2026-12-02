@@ -34,7 +34,7 @@ for (const { id } of bundledItems) {
     const rules = permissions[id].map((prefix) => lines.find((line) => line.startsWith(prefix)))
     expect(rules).not.toContain(undefined)
 
-    const copy = (locale: typeof en) => ({
+    const copy = (locale: typeof en | typeof ru) => ({
       can: locale[`catalog.item.${id}.can`],
       cannot: locale[`catalog.item.${id}.cannot`],
       compatibility: locale[`catalog.item.${id}.compatibility`],

@@ -1,12 +1,12 @@
 import { documentName, type Format } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
-import type { PackageInput } from "./contract"
+import { PackagePicker, type PackageInput } from "./contract"
 import { formats, type ChatAction } from "./documentation-run"
 import { documentationDriver } from "./documentation-driver"
 import { initial, view, type State } from "./documentation-machine"
 import type definition from "./index"
-import { loginomServer } from "./server"
+import { profileService } from "./profile-service"
 
 const steps = ["docs.parameters", "docs.access", "docs.execution", "docs.result"] as const
 
@@ -22,22 +22,47 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
   const { dispatch, start, stop, check, dispose } = documentationDriver(state, write)
   onCleanup(dispose)
 
-  const server = createMemo(() => loginomServer(ctx))
+  const server = createMemo(() => profileService(ctx))
 
-  // An attached .lgp already has a path the generator can read. A package from Loginom or a file picked in the browser
-  // does not, so the wizard names it and asks for the local file instead of downloading it itself.
-  createKeyed(
-    () => (props.source?.kind === "path" ? props.source : undefined),
-    (source) => dispatch({ type: "edit", form: { path: source.path } }),
-  )
+  const picker = ctx.use(PackagePicker)
+  const source = () => wizard().form.source
 
-  const sourceHint = () => {
-    const source = props.source
+  const remote = () => {
+    const current = source()
 
-    if (source?.kind === "loginom") return ctx.t("docs.fromLoginom", { name: source.package.name })
-
-    if (source?.kind === "file") return ctx.t("docs.fromFile", { name: source.file.name })
+    if (current.kind === "loginom") return current.package
   }
+
+  const local = () => {
+    const current = source()
+
+    if (current.kind === "local") return current
+  }
+
+  createKeyed(() => props.source, (input) => dispatch({ type: "source", source: input }))
+
+  function chooseLocal() {
+    if (remote()) dispatch({ type: "local", path: "" })
+
+    if (ctx.desktop) void pick()
+  }
+
+  function choosePackage() {
+    const current = picker()
+
+    if (current.status !== "active") return
+
+    current.value.open({
+      id: "document-package",
+      title: ctx.t("docs.action"),
+      acceptsFile: true,
+      chooseLocal,
+      run: (source) => dispatch({ type: "source", source }),
+    })
+  }
+
+  const stageLabel = (label: (typeof stages)[number]) =>
+    ctx.t(label === "docs.prepare" && remote() ? "docs.readPackage" : label)
 
   const models = createLatest(
     () => wizard().step === 1 && server(),
@@ -128,23 +153,39 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
         <div class="mt-5 flex flex-col gap-5 rounded-lg border border-border-weak-base p-4 sm:p-5">
           <Switch>
             <Match when={wizard().step === 0}>
-              <Show when={!wizard().form.path.trim() && sourceHint()}>
-                {(hint) => <p role="status">{hint()}</p>}
-              </Show>
-              <label class="flex flex-col gap-2">
-                {ctx.t("docs.package")}
-                <input
-                  class="rounded border border-border-base bg-background-base p-2"
-                  value={wizard().form.path}
-                  onInput={(event) => dispatch({ type: "edit", form: { path: event.currentTarget.value } })}
-                  placeholder={ctx.t("docs.pathHint")}
-                />
-              </label>
-              <Show when={ctx.desktop}>
+              <div class="flex flex-col gap-2">
+                <Show when={remote()}>
+                  {(entry) => (
+                    <p class="break-words">{ctx.t("docs.fromLoginom", { name: entry().name, folder: entry().folder })}</p>
+                  )}
+                </Show>
                 <div>
-                  <Button onClick={pick}>{ctx.t("docs.pick")}</Button>
+                  <Button onClick={choosePackage} disabled={picker().status !== "active"}>{ctx.t("docs.choosePackage")}</Button>
                 </div>
-              </Show>
+                <Show when={local()}>
+                  {(local) => (
+                    <>
+                      <Show when={local().name}>
+                        {(name) => <p role="status">{ctx.t("docs.fromFile", { name: name() })}</p>}
+                      </Show>
+                      <label class="flex flex-col gap-2">
+                        {ctx.t("docs.package")}
+                        <input
+                          class="rounded border border-border-base bg-background-base p-2"
+                          value={local().path}
+                          onInput={(event) => dispatch({ type: "local", path: event.currentTarget.value })}
+                          placeholder={ctx.t("docs.pathHint")}
+                        />
+                      </label>
+                      <Show when={ctx.desktop}>
+                        <div>
+                          <Button onClick={pick}>{ctx.t("docs.pick")}</Button>
+                        </div>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+              </div>
               <Show when={wizard().pickFailed}>
                 <p role="alert">{ctx.t("docs.pickFailed")}</p>
               </Show>
@@ -204,7 +245,9 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
               <p>{ctx.t("docs.oneRun")}</p>
               <div class="rounded-md bg-surface-base-hover p-3">
                 <h2 class="font-semibold">{ctx.t("docs.app")}</h2>
-                <p>{ctx.t("docs.appBody")}</p>
+                <Show when={remote()} fallback={<p>{ctx.t("docs.appBody")}</p>}>
+                  {(entry) => <p class="break-words">{ctx.t("docs.appDownload", { name: entry().name, folder: entry().folder })}</p>}
+                </Show>
               </div>
               <div class="grid gap-3 sm:grid-cols-2">
                 <div class="rounded-md border border-border-weak-base p-3">
@@ -247,24 +290,29 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
                 <For each={stages}>
                   {(label, index) => (
                     <li aria-current={index() === wizard().stage ? "step" : undefined}>
-                      {index() < wizard().stage ? "✓" : `${index() + 1}.`} {ctx.t(label)}
+                      {index() < wizard().stage ? "✓" : `${index() + 1}.`} {stageLabel(label)}
                     </li>
                   )}
                 </For>
               </ol>
+              <Show when={wizard().downloading && remote()}>
+                {(entry) => <p role="status" class="break-words">{ctx.t("docs.download", { name: entry().name })}</p>}
+              </Show>
               <details>
                 <summary>{ctx.t("docs.details")}</summary>
                 <Show when={wizard().run}>
                   <Button onClick={() => conversation()}>{ctx.t("docs.fullChat")}</Button>
                 </Show>
-                <p>{ctx.t(stages[wizard().stage] ?? "docs.prepare")}</p>
+                <p>{stageLabel(stages[wizard().stage] ?? "docs.prepare")}</p>
               </details>
               <p aria-live="polite">{ctx.t(wizard().stopping ? "docs.stopping" : "docs.stopHint")}</p>
             </Match>
             <Match when={wizard().outcome}>
               {(result) => (
                 <div class="flex flex-col gap-3" role="status">
-                  <h2 class="text-16-medium">{ctx.t(`docs.${result()}`)}</h2>
+                  <h2 class="text-16-medium">
+                    {ctx.t(result() === "cleanupPending" && wizard().checking ? "docs.cleaning" : `docs.${result()}`)}
+                  </h2>
                   <p>
                     {ctx.t(result() === "stopped" && !wizard().run ? "docs.stoppedBeforeRun" : `docs.${result()}Body`)}
                   </p>
@@ -312,7 +360,11 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
                 const target = server()
                 const chosen = model()
 
-                if (target && chosen) void start(target, chosen, ctx.t("docs.title"))
+                if (target && chosen) {
+                  const language = ctx.locale.locale().startsWith("ru") ? "ru" : "en"
+
+                  void start(target, chosen, ctx.t("docs.title"), language)
+                }
               }}
             >
               {ctx.t("docs.start")}
@@ -329,18 +381,22 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
                 {ctx.t(wizard().outcome === "ready" ? "docs.discuss" : "docs.fullChat")}
               </Button>
             </Show>
-            <Show
-              when={wizard().outcome === "unknown"}
-              fallback={<Button onClick={() => dispatch({ type: "again" })}>{ctx.t("docs.again")}</Button>}
-            >
-              <Button
-                variant="contrast"
-                disabled={wizard().checking || !wizard().run}
-                onClick={() => check((id) => ctx.servers.get(id))}
-              >
-                {ctx.t(wizard().checking ? "docs.checking" : "docs.checkState")}
-              </Button>
-            </Show>
+            <Switch fallback={<Button onClick={() => dispatch({ type: "again" })}>{ctx.t("docs.again")}</Button>}>
+              <Match when={wizard().outcome === "cleanupPending"}>
+                <Button variant="contrast" disabled={wizard().checking} onClick={() => check((id) => ctx.servers.get(id))}>
+                  {ctx.t(wizard().checking ? "docs.cleaning" : "docs.retryCleanup")}
+                </Button>
+              </Match>
+              <Match when={wizard().outcome === "unknown"}>
+                <Button
+                  variant="contrast"
+                  disabled={wizard().checking || !wizard().run}
+                  onClick={() => check((id) => ctx.servers.get(id))}
+                >
+                  {ctx.t(wizard().checking ? "docs.checking" : "docs.checkState")}
+                </Button>
+              </Match>
+            </Switch>
           </Match>
         </Switch>
       </footer>

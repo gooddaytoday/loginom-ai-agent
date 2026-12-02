@@ -6,6 +6,7 @@ import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
+import { InstructionEntry } from "../instruction-entry.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
@@ -33,6 +34,8 @@ import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
+import { PluginProduct } from "../../plugin/product.js"
+import { Rpc } from "../../rpc.js"
 import { MAX_STEPS_PROMPT } from "./max-steps.js"
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
@@ -52,6 +55,7 @@ const layer = Layer.effect(
     const compaction = yield* SessionCompaction.Service
     const plugins = yield* Plugin.Service
     const hooks = yield* PluginHooks.Service
+    const rpc = yield* Rpc.Service
     const jobs = yield* Job.Service
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
@@ -196,6 +200,7 @@ const layer = Layer.effect(
                     bus,
                     sessionID,
                     entering && !continuing ? promotable : "steer",
+                    (metadata) => PluginProduct.checkPromptDelivery(rpc, sessionID, metadata),
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
@@ -268,7 +273,9 @@ const layer = Layer.effect(
           initial: loaded.initial,
           messages: loaded.messages,
           includeMetadataOnly: true,
+          includeTurnScopedSkills: true,
         })
+        const before = transcript.system.map((part) => ({ ...part }))
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -308,6 +315,11 @@ const layer = Layer.effect(
             // A tool call can arrive during a reload; its permission check reads the session's agent.
             executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
           },
+          instructionSources: InstructionEntry.sourcesInSystem({
+            initial: loaded.initial,
+            before,
+            system: prepared.request.system,
+          }),
           retryAttempt,
           retry: (cause, error, proposed) =>
             retry.decide({
@@ -463,6 +475,7 @@ export const node = makeLocationNode({
     SessionCompaction.node,
     Plugin.node,
     PluginHooks.node,
+    Rpc.node,
     Job.node,
     SessionTitle.node,
     Snapshot.node,

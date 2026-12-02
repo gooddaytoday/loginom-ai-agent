@@ -1,6 +1,8 @@
 import { permissionAutoApproveEnabled } from "../../src/settings/pages"
-import type { OpenCodeEvent } from "@opencode/client/promise"
+import type { FormInfo, OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test, type Page } from "@playwright/test"
+import { Option, Schema } from "effect"
+import { ConflictError, PermissionNotFoundError, RpcError } from "../../../protocol/src/errors"
 import { SERVER, sessionHref } from "../utils/app"
 import { installSseTransport } from "../utils/sse-transport"
 import { expectSessionTitle } from "../utils/waits"
@@ -191,7 +193,7 @@ test("keeps a choice when a custom answer with its value is turned off, and repl
         custom: true,
       },
     ],
-  }
+  } satisfies FormInfo
 
   const replies: unknown[] = []
   const transport = await installSseTransport(page, { server: SERVER, retry: 20 })
@@ -246,7 +248,7 @@ test("keeps a choice when a custom answer with its value is turned off, and repl
   expect(replies).toEqual([{ answer: { q0: ["files"] } }])
 })
 
-test("shows a pending permission dock", async ({ page }) => {
+test("offers only one-time consent for a terminal permission", async ({ page }) => {
   const replies: { sessionID: string; permissionID: string; body: unknown }[] = []
   await mockServer(page, {
     onPermissionReply: (reply) => replies.push(reply),
@@ -258,7 +260,7 @@ test("shows a pending permission dock", async ({ page }) => {
           permission: "shell",
           patterns: ["git status", "git diff"],
           metadata: {},
-          always: [],
+          always: ["git status"],
         },
       ],
     },
@@ -271,18 +273,109 @@ test("shows a pending permission dock", async ({ page }) => {
   await expect(permission).toBeVisible()
   await expect(permission.getByText("git status")).toBeVisible()
   await expect(permission.getByText("git diff")).toBeVisible()
-  await expect(permission.locator('[data-slot="permission-footer-actions"] button')).toHaveCount(3)
+  await expect(permission.getByRole("button", { name: "Allow once" })).toBeVisible()
+  await expect(permission.getByRole("button", { name: "Decline" })).toBeVisible()
+  const feedback = permission.getByRole("textbox", { name: "What to do instead" })
+  const discloseFeedback = permission.getByRole("button", { name: "Say what to do instead", exact: true })
+  await expect(feedback).toHaveCount(0)
+  await discloseFeedback.click()
+  await expect(feedback).toBeFocused()
+  await expect(permission.getByRole("button", { name: /Allow in this conversation/ })).toHaveCount(0)
   await expect(page.locator('[data-component="composer"]')).toHaveCount(0)
 
   const reply = page.waitForResponse((response) => response.request().method() === "POST")
   await permission.getByRole("button", { name: "Allow once" }).click()
   const response = await reply
   expect(new URL(response.url()).pathname).toBe(`/api/session/${sessionID}/permission/permission-request/reply`)
-  expect(response.request().postDataJSON()).toEqual({ decision: "once" })
+  const body = { decision: "once", notice: "You allowed once: Run shell commands" }
+  expect(response.request().postDataJSON()).toEqual(body)
   expect(response.status()).toBe(204)
-  expect(replies).toEqual([{ sessionID, permissionID: "permission-request", body: { decision: "once" } }])
+  expect(replies).toEqual([{ sessionID, permissionID: "permission-request", body }])
   await expect(permission).toHaveCount(0)
   await expect(page.locator('[data-component="composer"]')).toBeVisible()
+})
+
+test("offers conversation consent when reading project files requires approval", async ({ page }, info) => {
+  const request = { id: "per_project_read", sessionID, action: "read", resources: ["inside.txt"] }
+  const grants: unknown[] = []
+  await mockServer(page, {
+    sessionPermissions: { [sessionID]: [request] },
+    onRpc({ rpcID, method, body }) {
+      if (rpcID !== "loginom.permission" || method !== "conversation") return
+
+      grants.push(body)
+
+      return { output: { kind: "read" } }
+    },
+  })
+
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const allowOnce = dock.getByRole("button", { name: "Allow once", exact: true })
+  const allowConversation = dock.getByRole("button", { name: "Allow in this conversation", exact: true })
+  await expect(allowOnce).toBeEnabled()
+  await expect(allowConversation).toHaveAccessibleDescription("In this conversation: read project files")
+  await dock.getByText("Permission details", { exact: true }).click()
+  await expect(dock.getByText("inside.txt", { exact: true })).toBeVisible()
+
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await expect(allowOnce).toBeInViewport({ ratio: 1 })
+    await expect(allowConversation).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath(`project-read-${width}x${height}.png`), animations: "disabled" })
+  }
+
+  await allowConversation.click()
+  await expect(dock).toHaveCount(0)
+  expect(grants).toEqual([
+    {
+      input: {
+        sessionID,
+        requestID: request.id,
+        notice: "You allowed in this conversation: Reading a file (matches the file path). Permission scope: read project files.",
+        onceNotice: "You allowed once: Reading a file (matches the file path)",
+      },
+    },
+  ])
+})
+
+test("requests one-time consent for access outside the project directory", async ({ page }) => {
+  const request = {
+    id: "per_external_directory",
+    sessionID,
+    action: "external_directory",
+    resources: ["C:/Shared/report.csv"],
+    save: ["C:/Shared/*"],
+  }
+
+  const replies: { sessionID: string; permissionID: string; body: unknown }[] = []
+
+  await mockServer(page, {
+    onPermissionReply: (reply) => replies.push(reply),
+    sessionPermissions: { [sessionID]: [request] },
+  })
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const allow = dock.getByRole("button", { name: "Allow once", exact: true })
+  await expect(dock.getByText("Access files outside the project directory?", { exact: true })).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Allow in this conversation", exact: true })).toHaveCount(0)
+  await expect(dock.getByText(request.resources[0], { exact: true })).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Decline", exact: true })).toBeEnabled()
+  await allow.click()
+  await expect(dock).toHaveCount(0)
+  expect(replies).toEqual([
+    {
+      sessionID,
+      permissionID: request.id,
+      body: { decision: "once", notice: "You allowed once: Access files outside the project directory" },
+    },
+  ])
 })
 
 test("sends one permission reply and closes the dock when it lands, before permission.replied", async ({ page }) => {
@@ -295,7 +388,7 @@ test("sends one permission reply and closes the dock when it lands, before permi
           permission: "shell",
           patterns: ["git status"],
           metadata: {},
-          always: [],
+          always: ["git status"],
         },
       ],
     },
@@ -318,14 +411,62 @@ test("sends one permission reply and closes the dock when it lands, before permi
   await permission.getByRole("button", { name: "Allow once" }).dblclick()
   await expect.poll(() => replies.length).toBe(1)
 
-  for (const name of ["Deny", "Allow always", "Allow once"])
-    await expect(actions.getByRole("button", { name, exact: true })).toBeDisabled()
+  await expect(actions.getByRole("button", { name: "Allow once", exact: true })).toBeDisabled()
 
   released.resolve()
   await expect(permission).toHaveCount(0)
   await expect(page.locator('[data-component="composer"]')).toBeVisible()
   await expect(page.getByText("Request failed", { exact: true })).toHaveCount(0)
-  expect(replies).toEqual([{ decision: "once" }])
+  expect(replies).toEqual([{ decision: "once", notice: "You allowed once: Run shell commands" }])
+})
+
+test("asks for every terminal permission with auto-accept enabled", async ({ page }) => {
+  test.skip(!permissionAutoApproveEnabled, "C1.2 disables automatic permission approval")
+
+  const initialShell = { id: "per_manual_shell", sessionID, action: "shell", resources: ["git status"] }
+  const nextShell = { id: "per_next_shell", sessionID, action: "shell", resources: ["git diff"] }
+  const edit = { id: "per_auto_edit", sessionID, action: "edit", resources: ["notes.md"] }
+  const replies: { permissionID: string; body: unknown }[] = []
+
+  const { push } = await mockWorkspace(page, {
+    name: "RequestDocks",
+    directory,
+    sessions: [{ id: sessionID, title }],
+    seed: { settings: { permissions: { autoApprove: true } } },
+    sessionPermissions: { [sessionID]: [initialShell, edit] },
+    onPermissionReply: ({ permissionID, body }) => replies.push({ permissionID, body }),
+  })
+
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const allow = dock.getByRole("button", { name: "Allow once", exact: true })
+  await expect.poll(() => replies).toEqual([{ permissionID: edit.id, body: { decision: "once" } }])
+  await expect(dock.getByText("git status", { exact: true })).toBeVisible()
+  await allow.click()
+  await expect(dock).toHaveCount(0)
+
+  await push([
+    {
+      id: "evt_next_shell",
+      created: 1700000001000,
+      type: "permission.asked",
+      location: { directory },
+      data: nextShell,
+    },
+  ])
+  await expect(dock.getByText("git diff", { exact: true })).toBeVisible()
+  expect(replies).toEqual([
+    { permissionID: edit.id, body: { decision: "once" } },
+    { permissionID: initialShell.id, body: { decision: "once", notice: "You allowed once: Run shell commands" } },
+  ])
+  await dock.getByRole("button", { name: "Decline", exact: true }).click()
+  await expect(dock).toHaveCount(0)
+  expect(replies.at(-1)).toEqual({
+    permissionID: nextShell.id,
+    body: { decision: "reject", notice: "You declined: Run shell commands" },
+  })
 })
 
 test("shows an auto-accepted permission in the dock once its replies stop answering", async ({ page }) => {
@@ -339,7 +480,7 @@ test("shows an auto-accepted permission in the dock once its replies stop answer
     sessions: [{ id: sessionID, title }],
     sessionPermissions: {
       [sessionID]: [
-        { id: permissionID, sessionID, action: "shell", resources: ["git status"], metadata: {}, save: [] },
+        { id: permissionID, sessionID, action: "read", resources: ["notes.md"], metadata: {}, save: [] },
       ],
     },
     seed: { settings: { permissions: { autoApprove: true } } },
@@ -365,7 +506,7 @@ test("shows an auto-accepted permission in the dock once its replies stop answer
   await expect(permission).toHaveCount(0)
 
   await page.clock.fastForward(15_000)
-  await expect(permission.getByText("git status")).toBeVisible()
+  await expect(permission.getByText("notes.md")).toBeVisible()
   expect(attempts.count).toBe(3)
 })
 
@@ -378,7 +519,7 @@ test("keeps a typed MCP elicitation answer across a session switch and submits i
     title: "Deploy",
     metadata: { kind: "mcp-elicitation", server: "release" },
     fields: [{ key: "env", type: "string", title: "Environment" }],
-  }
+  } satisfies FormInfo
 
   const replies: unknown[] = []
   await mockWorkspace(page, {
@@ -416,7 +557,7 @@ test("gives a Location elicitation's hung reply back after 30 s and closes it on
     title: "Deploy",
     metadata: { kind: "mcp-elicitation", server: "release" },
     fields: [{ key: "env", type: "string", title: "Environment" }],
-  }
+  } satisfies FormInfo
 
   const replies: { body: unknown; directory: string | undefined }[] = []
   const transport = await installSseTransport(page, { server: SERVER, retry: 20 })
@@ -488,9 +629,60 @@ test("names the MCP tool, the hook's message and the full input in the permissio
   // The user approves these arguments, so a long one stays whole and scrolls inside the dock instead of being cut
   await expect(input.getByText(`body: ${body}`, { exact: true })).toBeVisible()
   await expect.poll(() => input.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
-  // "Allow always" saves the wildcard, so its scope stays visible next to this call's input
+  // The effective resource stays visible next to the call input.
   await expect(permission.locator('[data-slot="permission-patterns"]').getByText("*", { exact: true })).toBeVisible()
 })
+
+for (const width of [1280, 390]) {
+  test(`labels a conversation-only package permission at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 })
+    const grants: unknown[] = []
+    const { push } = await mockWorkspace(page, {
+      name: "RequestDocks",
+      directory,
+      sessions: [{ id: sessionID, title }],
+      seed: { locale: "ru" },
+      sessionPermissions: {
+        [sessionID]: [
+          {
+            id: "copy-permission",
+            sessionID,
+            action: "loginom_dock_prepare:copy",
+            resources: ["*"],
+            save: [],
+            metadata: { approvalScope: "conversation", loginom: { path: "/user/Демо.lgp" } },
+            message: "Сделать копию «Демо.lgp» в «Копии агента»?",
+          },
+        ],
+      },
+    })
+
+    await page.route("**/api/rpc/loginom.permission/conversation**", async (route) => {
+      grants.push(route.request().postDataJSON().input)
+      await push([
+        {
+          id: "evt_copy_permission_replied",
+          created: Date.now(),
+          type: "permission.replied",
+          location: { directory },
+          data: { sessionID, requestID: "copy-permission", reply: "once" },
+        },
+      ])
+      await route.fulfill({ json: { output: { kind: "save" } } })
+    })
+    await page.goto(sessionHref(sessionID))
+    const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+    await expect(permission.getByText("Сделать копию «Демо.lgp» в «Копии агента»?", { exact: true })).toBeVisible()
+    const allow = permission.getByRole("button", { name: "Разрешать в этом разговоре", exact: true })
+    await expect(allow).toBeInViewport({ ratio: 1 })
+    await expect(permission.getByRole("button", { name: "Разрешить один раз", exact: true })).toBeInViewport({ ratio: 1 })
+    await expect(permission.getByRole("button", { name: "Отклонить", exact: true })).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: testInfo.outputPath(`package-permission-${width}.png`) })
+    await allow.click()
+    await expect(permission).toHaveCount(0)
+    expect(grants).toEqual([expect.objectContaining({ sessionID, requestID: "copy-permission" })])
+  })
+}
 
 test("loads a running subagent's question without polling idle subagents on every update", async ({ page }) => {
   const runningID = "ses_request_running_subagent"
@@ -624,6 +816,619 @@ test("restores the draft caret before typing after a request dock closes", async
   await expect(editor).toHaveText(`${draft.slice(0, cursor)}x${draft.slice(cursor)}`)
 })
 
-function mockServer(page: Page, requests: Pick<WorkspaceInput, "sessionPermissions" | "onPermissionReply" | "forms">) {
+function mockServer(
+  page: Page,
+  requests: Pick<WorkspaceInput, "sessionPermissions" | "onPermissionReply" | "forms" | "onRpc">,
+) {
   return mockWorkspace(page, { name: "RequestDocks", directory, sessions: [{ id: sessionID, title }], ...requests })
 }
+
+const decodeNotice = Schema.decodeUnknownOption(Schema.Struct({ notice: Schema.String }))
+
+for (const [file, serverName, action] of [
+  ["sales#2025.csv", "sales_2025.csv", "loginom_dock_artifact_deliver"],
+  ["sales#2025.tsv", "sales_2025.tsv", "loginom_dock_artifact_deliver"],
+  ["Analysis.lgp", "Analysis.lgp", "loginom_dock_prepare"],
+] as const) {
+  for (const width of [1280, 390]) {
+    test(`Loginom product upload permission records a one-time decision for ${file} at ${width}px`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: 844 })
+      const locale = width === 1280 ? "en" : "ru"
+      const destination = `/user/${"a".repeat(64)}-0-${serverName}`
+      const id = "per_product_upload"
+      const history: SessionMessageInfo[] = [
+        { id: "msg_before", type: "user", text: "Upload file", time: { created: 1700000000000 } },
+      ]
+      const replies: unknown[] = []
+      const { push } = await mockWorkspace(page, {
+        name: "RequestDocks",
+        directory,
+        sessions: [{ id: sessionID, title }],
+        seed: { locale, settings: { permissions: { autoApprove: true } } },
+        sessionPermissions: {
+          [sessionID]: [
+            {
+              id,
+              sessionID,
+              action,
+              resources: [action === "loginom_dock_prepare" ? "local_package" : destination],
+              save: [],
+              metadata: { requireUserDecision: true, input: { file, destination } },
+            },
+          ],
+        },
+        pageMessages: () => ({ items: history }),
+        onPermissionReply: ({ body }) => {
+          replies.push(body)
+          const description = Option.getOrThrow(decodeNotice(body)).notice
+          const created = 1700000001000
+          history.push({
+            id: "msg_permission_receipt",
+            type: "system",
+            time: { created },
+            description,
+            text: "",
+            metadata: { notice: "permission-replied" },
+          })
+          void push([
+            {
+              id: "evt_permission_receipt",
+              created,
+              type: "session.permission.replied",
+              location: { directory },
+              durable: { aggregateID: sessionID, seq: 0, version: 1 },
+              data: { sessionID, requestID: id, description },
+            },
+          ])
+        },
+      })
+
+      await page.goto(sessionHref(sessionID))
+      await expectSessionTitle(page, title)
+      const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+      const uploadLabel = action === "loginom_dock_prepare"
+        ? (locale === "ru" ? `Загрузить копию «${file}» в Loginom` : `Upload a copy of “${file}” to Loginom`)
+        : `${locale === "ru" ? "Загрузить в Loginom" : "Upload to Loginom"} «${file}»`
+      const fileLabel = locale === "ru" ? "Файл" : "File"
+      const destinationLabel = locale === "ru" ? "Место назначения" : "Destination"
+      await expect(dock.getByText(`${uploadLabel}?`, { exact: true })).toBeVisible()
+      await expect(dock.getByRole("row", { name: new RegExp(fileLabel) })).toHaveText(`${fileLabel}${file}`)
+      await expect(
+        dock.getByRole("row", { name: new RegExp(destinationLabel) }).getByText(destination, { exact: true }),
+      ).toBeInViewport({ ratio: 1 })
+      await expect(dock.getByText(destination, { exact: true })).toHaveCount(1)
+      await expect(dock.getByText(action, { exact: true })).toHaveCount(0)
+      await expect(dock.getByRole("button", {
+        name: /Allow always|Allow in this conversation|Разрешить всегда|Разрешать в этом разговоре/,
+      })).toHaveCount(0)
+      const once = dock.getByRole("button", { name: locale === "ru" ? "Разрешить один раз" : "Allow once", exact: true })
+      await expect(once).toBeInViewport({ ratio: 1 })
+      await page.screenshot({ path: info.outputPath(`product-upload-${file.split(".").at(-1)}-${width}.png`) })
+      const notice = `${locale === "ru" ? "Вы разрешили один раз" : "You allowed once"}: ${uploadLabel}`
+      const receipt = page.getByText(notice, { exact: true })
+      const delivered = page.getByText(
+        locale === "ru" ? `Загрузил «${file}» в /user` : `Uploaded “${file}” to /user`,
+        { exact: true },
+      )
+      expect(replies).toEqual([])
+      await expect(receipt).toHaveCount(0)
+      await expect(delivered).toHaveCount(0)
+      await once.click()
+      await expect(receipt).toHaveCount(1)
+      await expect(receipt).toBeVisible()
+      expect(replies).toEqual([{ decision: "once", notice }])
+      await expect(delivered).toHaveCount(0)
+
+      const operationId = "transfer:upload"
+      const created = 1700000002000
+      history.push({
+        id: "msg_upload_verified",
+        type: "assistant",
+        agent: "build",
+        model: { id: "test-model", providerID: "test" },
+        time: { created, completed: created + 1 },
+        content: [{
+          id: "call_verified_upload",
+          type: "tool",
+          name: action === "loginom_dock_prepare" ? action : "loginom_dock_artifact_delivery_status",
+          time: { created, ran: created, completed: created + 1 },
+          state: {
+            status: "completed",
+            input: {},
+            content: [{ type: "text", text: "Upload confirmed." }],
+            metadata: { loginom: {
+              v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId,
+              upload: { operationId, name: file, folder: "/user", destination },
+            } },
+          },
+        }],
+      })
+      await page.reload()
+      await expect(receipt).toBeVisible()
+      await expect(receipt).toHaveCount(1)
+      await expect(delivered).toBeVisible()
+      await expect(delivered).toHaveCount(1)
+      await page.screenshot({ path: info.outputPath(`product-upload-verified-${file.split(".").at(-1)}-${width}.png`) })
+    })
+  }
+}
+
+test("shows the Loginom upload folder before asking to upload a local package copy", async ({ page }, info) => {
+  const replies: unknown[] = []
+  await mockWorkspace(page, {
+    name: "RequestDocks",
+    directory,
+    sessions: [{ id: sessionID, title }],
+    seed: { locale: "ru" },
+    onPermissionReply: (reply) => replies.push(reply.body),
+    sessionPermissions: {
+      [sessionID]: [
+        {
+          id: "per_upload_package",
+          sessionID,
+          action: "loginom_dock_prepare",
+          resources: ["local_package"],
+          save: ["*"],
+          metadata: {
+            loginom: {
+              path: "C:\\Исходники\\Продажи.lgp",
+              upload: { name: "Продажи.lgp", folder: "/sales-user" },
+            },
+          },
+        },
+      ],
+    },
+  })
+
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const once = dock.getByRole("button", { name: "Разрешить один раз", exact: true })
+  const folder = dock.getByText("Папка в Loginom: /sales-user", { exact: true })
+  await expect(dock.getByText("Загрузить копию «Продажи.lgp» в Loginom?", { exact: true })).toBeVisible()
+  await expect(folder).toBeVisible()
+  await expect(dock.getByText(/Исходники/)).toHaveCount(0)
+  await expect(dock.getByRole("button", { name: "Разрешать в этом разговоре" })).toHaveCount(0)
+
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await expect(folder).toBeInViewport({ ratio: 1 })
+    await expect(once).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath(`package-upload-${width}x${height}.png`), animations: "disabled" })
+  }
+
+  await once.click()
+  await expect(dock).toHaveCount(0)
+  expect(replies).toEqual([
+    { decision: "once", notice: "Вы разрешили один раз: Загрузить копию «Продажи.lgp» в Loginom" },
+  ])
+})
+
+for (const decision of [
+  "once",
+  "conversation",
+  "copy-conversation",
+  "conversation-save-failed",
+  "conversation-closed",
+  "reject",
+  "feedback",
+] as const) {
+  const name =
+    decision === "conversation-closed"
+      ? "dismisses a cancelled permission without reporting a one-time approval"
+      : `answers package permission with ${decision} and records it in the conversation`
+
+  test(name, async ({ page }, info) => {
+    const id = "per_save_package"
+    const copying = decision === "copy-conversation"
+    const copyQuestion = "Сделать копию «Продажи.lgp» в «Копии агента»?"
+    const conflictPolicy = decision === "once" ? "replace" : "fail"
+    const replies: unknown[] = []
+
+    const history: SessionMessageInfo[] = [
+      { id: "msg_before", type: "user", text: "Before permission", time: { created: 1700000000000 } },
+    ]
+
+    const { push } = await mockWorkspace(page, {
+      name: "RequestDocks",
+      directory,
+      sessions: [{ id: sessionID, title }],
+      seed: { locale: "ru" },
+      pageMessages: () => ({ items: history }),
+      onPermissionReply: (reply) => {
+        replies.push(reply.body)
+
+        const answer = Option.getOrThrow(decodeNotice(reply.body))
+        record(answer.notice)
+      },
+      sessionPermissions: {
+        [sessionID]: [
+          {
+            id,
+            sessionID,
+            action: copying ? "loginom_dock_prepare:copy" : "loginom_dock_action_run",
+            resources: ["*"],
+            save: copying ? [] : ["*"],
+            message: copying ? copyQuestion : undefined,
+            metadata: copying
+              ? {
+                  approvalScope: "conversation",
+                  loginomQuestion: copyQuestion,
+                  input: { Пакет: "/user/Продажи.lgp", Папка: "Копии агента" },
+                }
+              : { loginom: { path: "C:\\Проекты\\ABC-анализ.lgp", operation: "package.save_as", conflictPolicy } },
+          },
+        ],
+      },
+    })
+
+    const created = 1700000001000
+
+    function record(description: string) {
+      history.push({
+        id: "msg_permission_receipt",
+        type: "system",
+        time: { created },
+        description,
+        text: "",
+        metadata: { notice: "permission-replied" },
+      })
+      void push([
+        {
+          id: "evt_permission_receipt",
+          created,
+          type: "session.permission.replied",
+          location: { directory },
+          durable: { aggregateID: sessionID, seq: 0, version: 1 },
+          data: { sessionID, requestID: id, description },
+        },
+      ])
+    }
+
+    const grants: unknown[] = []
+    const releaseFailedGrant = Promise.withResolvers<void>()
+    await page.route("**/api/rpc/loginom.permission/conversation**", async (route) => {
+      const body = route.request().postDataJSON()
+      grants.push(body)
+
+      if (decision === "conversation-closed") {
+        const error = new RpcError({
+          type: "request_closed",
+          message: "Permission request is no longer pending",
+          data: { requestID: id },
+        })
+
+        await route.fulfill({
+          status: 400,
+          json: Schema.encodeSync(Schema.toCodecJson(RpcError))(error),
+        })
+
+        return
+      }
+
+      const failed = decision === "conversation-save-failed"
+
+      if (failed) {
+        await push([
+          {
+            id: "evt_permission_replied",
+            created,
+            type: "permission.replied",
+            location: { directory },
+            data: { sessionID, requestID: id, reply: "once" },
+          },
+        ])
+      }
+
+      record(failed ? body.input.onceNotice : body.input.notice)
+
+      if (failed) {
+        await push([
+          {
+            id: "evt_followup_permission",
+            created: created + 1,
+            type: "permission.asked",
+            location: { directory },
+            data: { id: "per_followup_shell", sessionID, action: "shell", resources: ["git status --short"] },
+          },
+        ])
+        await releaseFailedGrant.promise
+      }
+
+      await route.fulfill({ json: { output: failed ? { kind: "save", saved: false } : { kind: "save" } } })
+    })
+    await page.goto(sessionHref(sessionID))
+    await expectSessionTitle(page, title)
+    const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+    const details = dock.getByText("Подробности разрешения", { exact: true })
+    const allowOnce = dock.getByRole("button", { name: "Разрешить один раз", exact: true })
+    const allowConversation = dock.getByRole("button", { name: "Разрешать в этом разговоре", exact: true })
+    const deny = dock.getByRole("button", { name: "Отклонить", exact: true })
+    const scope = copying
+      ? "делать копии пакетов для редактирования"
+      : "сохранять пакеты в Loginom и публиковать дашборды"
+    const scopeDescription = `В этом разговоре: ${scope}`
+    await expect(page.getByText("Жду вашего разрешения — внизу")).toBeVisible()
+    await expect(details).toBeVisible()
+    await expect(dock.getByRole("table")).toBeHidden()
+    await expect(dock.getByText(scopeDescription, { exact: true })).toBeHidden()
+    await expect(allowConversation).toHaveAccessibleDescription(scopeDescription)
+    await expect(page.locator('[data-component="composer"]')).toHaveCount(0)
+
+    const saveAction =
+      conflictPolicy === "replace"
+        ? "Сохранить или заменить пакет в Loginom «ABC-анализ.lgp»"
+        : "Сохранить пакет в Loginom «ABC-анализ.lgp»"
+
+    const action = copying ? "Сделать копию пакета" : saveAction
+    const conversationNotice = `Вы разрешили в этом разговоре: ${action}. Область разрешения: ${scope}.`
+    await expect(dock.getByText(copying ? copyQuestion : `${action}?`, { exact: true })).toBeVisible()
+
+    if (copying) {
+      await details.click()
+      await expect(dock.getByText(scopeDescription, { exact: true })).toBeVisible()
+
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 900 })
+        await expect(allowConversation).toBeInViewport({ ratio: 1 })
+        await page.screenshot({ path: info.outputPath(`copy-permission-${width}.png`), animations: "disabled" })
+      }
+    }
+
+    if (decision === "once") {
+      for (const [width, height] of [
+        [1440, 900],
+        [390, 844],
+      ]) {
+        await page.setViewportSize({ width, height })
+
+        for (const response of [allowOnce, allowConversation, deny])
+          await expect(response).toBeInViewport({ ratio: 1 })
+
+        await page.screenshot({ path: info.outputPath(`permission-${width}x${height}.png`), animations: "disabled" })
+      }
+
+      await details.click()
+      await expect(dock.getByRole("table")).toBeVisible()
+      await expect(dock.getByRole("table")).toContainText("ABC-анализ.lgp")
+      await expect(dock.getByRole("table")).toContainText("C:\\Проекты")
+      await expect(dock.getByRole("row", { name: /Изменится/ })).toContainText(
+        "Если пакет по этому пути уже существует, он будет заменён",
+      )
+      await expect(dock.getByText(scopeDescription, { exact: true })).toBeVisible()
+      await expect(allowOnce).toBeInViewport({ ratio: 1 })
+      await details.click()
+      await expect(dock.getByRole("table")).toBeHidden()
+
+      await allowOnce.click()
+      await expect(page.getByText(/^Вы разрешили один раз:/)).toBeVisible()
+      expect(replies).toEqual([{ decision: "once", notice: `Вы разрешили один раз: ${action}` }])
+    } else if (
+      decision === "conversation" ||
+      copying ||
+      decision === "conversation-save-failed" ||
+      decision === "conversation-closed"
+    ) {
+      if (decision === "conversation") {
+        await details.click()
+        await expect(dock.getByRole("row", { name: /Изменится/ })).toContainText(
+          "Пакет будет сохранён, если по этому пути ещё нет пакета",
+        )
+        await details.click()
+      }
+
+      await allowConversation.click()
+
+      if (decision === "conversation-save-failed") {
+        const nextPermission = dock.getByText("git status --short", { exact: true })
+        const toast = page.getByText("Разрешение на разговор не сохранилось. Действие разрешено один раз.")
+
+        try {
+          await expect(nextPermission).toBeVisible()
+          await expect(dock.getByText(`${action}?`, { exact: true })).toHaveCount(0)
+          await expect(page.getByText(/^Вы разрешили один раз:/)).toBeVisible()
+          await expect(page.getByText(/^Вы разрешили в этом разговоре:/)).toHaveCount(0)
+          await expect(toast).toHaveCount(0)
+        } finally {
+          releaseFailedGrant.resolve()
+        }
+
+        await expect(toast).toBeVisible()
+        await expect(nextPermission).toBeVisible()
+      } else if (decision === "conversation-closed") {
+        await expect(page.getByText("Запрос разрешения уже закрыт. Ваш ответ не применён.")).toBeVisible()
+        await expect(page.getByText(/Вы разрешили|Действие разрешено один раз/)).toHaveCount(0)
+      } else {
+        await expect(page.getByText(conversationNotice, { exact: true })).toBeVisible()
+      }
+
+      expect(grants).toEqual([
+        {
+          input: {
+            sessionID,
+            requestID: id,
+            notice: conversationNotice,
+            onceNotice: `Вы разрешили один раз: ${action}`,
+          },
+        },
+      ])
+      expect(replies).toEqual([])
+    } else if (decision === "feedback") {
+      const feedback = dock.getByRole("textbox", { name: "Что сделать иначе" })
+      await expect(feedback).toHaveCount(0)
+      await dock.getByRole("button", { name: "Сказать, что сделать иначе", exact: true }).click()
+      await expect(feedback).toBeFocused()
+      const send = dock.getByRole("button", { name: "Отправить", exact: true })
+      const receipt = (message: string) => `Вы попросили иначе: «${message}»`
+      const message = "😀".repeat(2000 - [...receipt("")].length)
+      const tooLong = `${message}😀`
+      await feedback.fill(tooLong)
+      await expect(dock.getByRole("alert")).toHaveText(/Сократите указание.*2000/)
+      await expect(send).toBeDisabled()
+      await feedback.press("Enter")
+      await expect(feedback).toHaveValue(tooLong)
+      await expect(dock.getByRole("button", { name: "Отклонить" })).toBeEnabled()
+      expect(replies).toEqual([])
+
+      await feedback.fill(message)
+      await expect(dock.getByRole("alert")).toHaveCount(0)
+      await send.click()
+      await expect(page.getByText(receipt(message), { exact: true })).toBeVisible()
+      expect(replies).toEqual([{ decision: "reject", message, notice: receipt(message) }])
+    } else {
+      await dock.getByRole("button", { name: "Отклонить" }).click()
+      await expect(page.getByText(/^Вы отклонили:/)).toBeVisible()
+      expect(replies).toEqual([{ decision: "reject", notice: `Вы отклонили: ${action}` }])
+    }
+
+    if (decision !== "conversation-save-failed") await expect(dock).toHaveCount(0)
+
+    if (copying) {
+      await page.reload()
+      await expect(page.getByText(conversationNotice, { exact: true })).toBeVisible()
+    }
+
+    if (decision === "once") {
+      history.push({ id: "msg_later", type: "user", text: "After permission", time: { created: created + 1 } })
+      await page.reload()
+      const earlier = page.getByText("Before permission", { exact: true })
+      const receipt = page.getByText(/^Вы разрешили один раз:/)
+      const later = page.getByText("After permission", { exact: true })
+      await expect(earlier).toBeVisible()
+      await expect(receipt).toBeVisible()
+      await expect(later).toBeVisible()
+      expect((await earlier.boundingBox())!.y).toBeLessThan((await receipt.boundingBox())!.y)
+      expect((await receipt.boundingBox())!.y).toBeLessThan((await later.boundingBox())!.y)
+    }
+  })
+}
+
+test("explains a policy lock and lets the user retry a one-time answer", async ({ page }) => {
+  const replies: unknown[] = []
+  await mockServer(page, {
+    onPermissionReply: (reply) => replies.push(reply.body),
+    sessionPermissions: {
+      [sessionID]: [{ id: "per_locked", sessionID, action: "webfetch", resources: ["https://example.test"] }],
+    },
+  })
+  await page.route("**/api/rpc/loginom.permission/conversation**", (route) =>
+    route.fulfill({ status: 400, json: { type: "not_grantable", message: "locked", data: { action: "webfetch" } } }),
+  )
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  await expect(dock.getByText("Fetch content from a URL?")).toBeVisible()
+  const grant = dock.getByRole("button", { name: /Allow in this conversation/ })
+  await grant.click()
+  await expect(dock.getByRole("alert")).toContainText("Administrator policy")
+  await expect(grant).toHaveCount(0)
+  const once = dock.getByRole("button", { name: "Allow once" })
+  await expect(once).toBeEnabled()
+  await expect(dock.getByRole("button", { name: "Decline" })).toBeEnabled()
+
+  await page.route(/\/permission\/per_locked\/reply(\?|$)/, (route) => route.fulfill({ status: 500 }), { times: 1 })
+  await once.click()
+  await expect(dock.getByRole("alert").filter({ hasText: "Could not submit the response" })).toBeVisible()
+  await expect(dock.getByRole("alert").filter({ hasText: "Administrator policy" })).toBeVisible()
+  await expect(grant).toHaveCount(0)
+  await once.click()
+  await expect(dock).toHaveCount(0)
+  expect(replies).toEqual([{ decision: "once", notice: "You allowed once: Fetch content from a URL" }])
+})
+
+for (const choice of ["Allow once", "Allow in this conversation"]) {
+  test(`re-enables permission actions after a stalled ${choice} reply`, async ({ page }) => {
+    await page.clock.install()
+    const permissionID = "per_hung_reply"
+    const replies: unknown[] = []
+    const stalled = Promise.withResolvers<void>()
+    await mockServer(page, {
+      onPermissionReply: (reply) => replies.push(reply.body),
+      sessionPermissions: {
+        [sessionID]: [{ id: permissionID, sessionID, action: "webfetch", resources: ["https://example.test"] }],
+      },
+    })
+    const replyURL = new RegExp(`/permission/${permissionID}/reply(\\?|$)`)
+    const stalledURL = choice === "Allow once" ? replyURL : "**/api/rpc/loginom.permission/conversation**"
+    await page.route(
+      stalledURL,
+      async (route) => {
+        await stalled.promise
+        await route.abort()
+      },
+      { times: 1 },
+    )
+
+    try {
+      await page.goto(sessionHref(sessionID))
+      await expectSessionTitle(page, title)
+      const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+      const submitted = page.waitForRequest(stalledURL)
+      const allow = dock.getByRole("button", { name: choice, exact: true })
+      const decline = dock.getByRole("button", { name: "Decline", exact: true })
+      await allow.click()
+      await submitted
+      await expect(allow).toBeDisabled()
+      await expect(decline).toBeDisabled()
+
+      await page.clock.fastForward(15_000)
+      await expect(dock.getByRole("alert")).toContainText("Could not submit the response")
+      await expect(allow).toBeEnabled()
+      await expect(decline).toBeEnabled()
+
+      if (choice === "Allow in this conversation") {
+        await page.route(replyURL, (route) =>
+          route.fulfill({
+            status: 409,
+            json: Schema.encodeSync(Schema.toCodecJson(ConflictError))(
+              new ConflictError({ resource: permissionID, message: "Permission reply is in progress" }),
+            ),
+          }),
+          { times: 1 },
+        )
+        await decline.click()
+        await expect(dock.getByRole("alert")).toHaveText("A response to this request is already being processed.")
+        await expect(page.locator('[data-component="composer"]')).toHaveCount(0)
+        await expect(decline).toBeEnabled()
+      }
+
+      await decline.click()
+      await expect(dock).toHaveCount(0)
+      expect(replies).toEqual([{ decision: "reject", notice: "You declined: Fetch content from a URL" }])
+    } finally {
+      stalled.resolve()
+    }
+  })
+}
+
+test("closes a permission request already answered elsewhere before the stream catches up", async ({ page }) => {
+  const permissionID = "per_answered_elsewhere"
+  await mockServer(page, {
+    sessionPermissions: {
+      [sessionID]: [{ id: permissionID, sessionID, action: "edit", resources: ["test.md"], save: ["test.md"] }],
+    },
+  })
+  const replyURL = new RegExp(`/permission/${permissionID}/reply(\\?|$)`)
+  await page.route(replyURL, (route) =>
+    route.fulfill({
+      status: 404,
+      json: Schema.encodeSync(Schema.toCodecJson(PermissionNotFoundError))(
+        new PermissionNotFoundError({ requestID: permissionID, message: "Permission request not found" }),
+      ),
+    }),
+  )
+
+  await page.goto(sessionHref(sessionID))
+  await expectSessionTitle(page, title)
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  const reply = page.waitForResponse(replyURL)
+  await dock.getByRole("button", { name: "Allow once", exact: true }).click()
+  expect((await reply).status()).toBe(404)
+  await expect(dock).toHaveCount(0)
+  await expect(page.locator('[data-component="composer"]')).toBeVisible()
+})

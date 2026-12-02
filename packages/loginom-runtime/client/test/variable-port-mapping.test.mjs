@@ -6,6 +6,7 @@ import {validateNodeApplyRequest} from '../lib/node-apply.mjs';
 import {makeVariablePortMappingCode,configureVariablePortMapping} from '../lib/variable-port-mapping.mjs';
 import {decodePortCell} from '../lib/node-port-output.mjs';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 const ref={document_id:'doc',workflow_id:'wf',node_id:'node'};
 const workflow={workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'path',label:'Scenario'}]};
 const request=()=>({operation_id:'map',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,target:{kind:'existing',type:'transform.calculator',ref},inputs:[],mode:'expression',parameters:{},
@@ -115,7 +116,7 @@ for(const fault of ['unknown','source-type','index','null-flag','real-precision'
 test('W1 serializes native Date through the W2 civil decoder in the browser timezone',{
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Pinned Chromium required',timeout:30000,
 },async()=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
  try{
   const context=await browser.newContext({timezoneId:'Europe/Moscow'}),page=await context.newPage();
   await page.evaluate(({workflow,ref})=>{

@@ -124,6 +124,7 @@ export function peerLabel(label: string, t: TranslateFacts, portName?: string) {
 
 function portFact(direction: Direction, peers: readonly Peer[], t: TranslateFacts, name?: string): Fact {
   const ordered = peers.toSorted((a, b) => a.node.localeCompare(b.node) || a.port.localeCompare(b.port))
+
   const peersText = (includePorts: boolean) =>
     t(direction === "input" ? "facts.from" : "facts.to", {
       nodes: ordered

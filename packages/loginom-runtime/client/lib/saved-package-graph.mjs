@@ -1,6 +1,5 @@
 import {createHash} from 'node:crypto';
-import {DOMParser} from '@xmldom/xmldom';
-import {Uint8ArrayReader, Uint8ArrayWriter, ZipReader} from '@zip.js/zip.js';
+import {child, items, readSavedWorkflow, withSavedPackage} from './saved-package-reader.mjs';
 
 const maxBytes = 2 * 1024 * 1024;
 const guid = value => {
@@ -109,17 +108,46 @@ async function inSavedFileTab(page, options) {
       const session = connection?.Session;
       let pack = card?.Controller?.Node?.data?.node;
       for (let depth = 0; pack && !(pack instanceof app.PackageTreeNode) && depth < 32; depth++) pack = pack.ParentNode;
+      const target = options.target;
+      // Historical workflow ownership is independent of the currently selected
+      // tab. That tab may have been opened by the user after the last preparation.
+      const ownsWorkflow = receipt => ['verified', 'superseded'].includes(receipt?.phase) && receipt.packageNode === pack
+        && JSON.parse(receipt.request).session === options.sessionId
+        && (receipt.stepSession?.connection ?? receipt.openConnection) === connection
+        && (receipt.stepSession?.nativeSession ?? receipt.openServerSession) === session;
+      const ownsPackage = receipts => target
+        ? ownsWorkflow(receipts.get(target.preparationId))
+          && [...receipts.values()].some(receipt => receipt.workflowId === target.workflowId && ownsWorkflow(receipt))
+        : [...receipts.values()].some(receipt => receipt.phase === 'verified' && receipt.packageNode === pack
+          && JSON.parse(receipt.request).session === options.sessionId);
       const verify = () => {
         if (location.origin !== options.origin || app?.Version !== options.build || app.Version !== '7.4.2'
           || globalThis.__loginomDockPreparationV1 !== prep || prep?.document !== document || prep.id !== options.documentId
-          || ![...prep.receipts.values()].some(receipt => receipt.phase === 'verified' && receipt.packageNode === pack
-            && JSON.parse(receipt.request).session === options.sessionId)
+          || !ownsPackage(prep.receipts)
           || form.FReconnecting === true || form.FMapTree.FServerConnection !== connection
           || connection?.Connected !== true || connection.UserName !== options.account || connection.Session !== session
           || !(pack instanceof app.PackageTreeNode) || pack.HasRunningNodes() !== false
           || '/' + pack.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '') !== options.path
           || !Array.from({length: form.FMapTree.PackageNodes.Count}, (_, index) => form.FMapTree.PackageNodes.Items(index)).includes(pack))
           throw Error('Saved package owner changed');
+      };
+      const readModified = async () => {
+        verify();
+        const proxy = pack.Package;
+        if (!proxy || prep.packageStateRead) return null;
+        let timer;
+        try {
+          const pending = Promise.resolve(session.IsPackageModified(proxy)).finally(() => { delete prep.packageStateRead; });
+          prep.packageStateRead = pending;
+          const modified = await Promise.race([
+            pending,
+            new Promise(resolve => { timer = setTimeout(resolve, 3000, null); }),
+          ]);
+          verify();
+          return pack.Package === proxy ? modified : null;
+        } finally {
+          clearTimeout(timer);
+        }
       };
       verify();
       const cards = workspace.items?.items;
@@ -136,17 +164,27 @@ async function inSavedFileTab(page, options) {
         if (added.length > 1) throw Error('Ambiguous new Files tabs');
         return added[0];
       };
-      return {verify, workspace, card, isFiles, inventory, openedFiles, path: options.path, limit: options.limit, release};
+      return {verify, readModified, workspace, card, isFiles, inventory, openedFiles, path: options.path, limit: options.limit, release};
     } catch (error) {
       release.released = true;
       throw error;
     }
   }, options);
-  const tab = page.locator('[data-tid='+JSON.stringify(options.tabTid)+']');
   let files, attempted = false, readerStarted = false;
   try {
+    const tabTid = options.target ? await owner.evaluate(owner => owner.card.tab?.el?.dom?.getAttribute('data-tid')) : options.tabTid;
+    if (!tabTid) throw Error('Save workflow tab is unavailable');
+    const tab = page.locator('[data-tid='+JSON.stringify(tabTid)+']');
+    if (options.target) {
+      const modified = await owner.evaluate(owner => owner.readModified());
+      if (modified === true) return {saveRequired:true};
+      if (modified !== false) throw Error('Saved package modified state unavailable');
+      if (await page.locator('[role="dialog"]:visible,.x-window:visible,.bg-dialog:visible').count())
+        throw Error('Saved package window is blocked');
+    }
     if (await tab.count() !== 1 || !await tab.evaluate((element, owner) =>
-      owner.card.tab?.el?.dom === element && element.classList.contains('x-tab-active'), owner))
+      owner.workspace.getActiveTab() === owner.card && owner.card.tab?.el?.dom === element
+      && element.classList.contains('x-tab-active'), owner))
       throw Error('Save workflow tab is not active');
     attempted = true;
     await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage"]').click({timeout: 1500});
@@ -156,7 +194,7 @@ async function inSavedFileTab(page, options) {
       return controller?.constructor?.name === 'FileStorageForm' && controller.FFileStorage ? card : null;
     }, owner, {timeout: 2500});
     readerStarted = true;
-    return await page.evaluate(async ({owner, files}) => {
+    return await page.evaluate(async ({owner, files, requireClean}) => {
       const verify = () => {
         owner.verify();
         if (owner.workspace.getActiveTab() !== files) throw Error('Saved package Files tab changed');
@@ -231,6 +269,12 @@ async function inSavedFileTab(page, options) {
           bytes.set(chunk, offset);
         }
         verify();
+        if (requireClean) {
+          const modified = await Promise.race([owner.readModified(), deadline]);
+          verify();
+          if (modified === true) return {saveRequired:true};
+          if (modified !== false) throw Error('Saved package modified state unavailable');
+        }
         return {fileExists:true, mtime, size, base64:bytes.toBase64()};
       } finally {
         clearTimeout(readTimer);
@@ -240,7 +284,7 @@ async function inSavedFileTab(page, options) {
         try { await Promise.race([dispose(), cleanupDeadline]); }
         finally { clearTimeout(cleanupTimer); }
       }
-    }, {owner, files});
+    }, {owner, files, requireClean: !!options.target});
   } finally {
     try {
       if (!readerStarted) await owner.evaluate(owner => { owner.release.released = true; });
@@ -320,8 +364,12 @@ export function parseSavedPackageRead(response) {
     if (block.type !== 'text' || typeof block.text !== 'string') continue;
     const text = resultText(block);
     if (text.length > Math.ceil(maxBytes / 3) * 4 + 160) continue;
+    let result;
+    try { result = JSON.parse(text); }
+    catch { continue; }
+    if (result?.saveRequired === true) throw Object.assign(Error('Save the package first'), {code:'PACKAGE_SCHEMA_SAVE_REQUIRED'});
     try {
-      const {base64, fileExists, mtime, size} = JSON.parse(text);
+      const {base64, fileExists, mtime, size} = result;
       if ((fileExists === false || fileExists === null) && base64 === undefined) return {fileExists};
       if (typeof base64 !== 'string') continue;
       const bytes = Buffer.from(base64, 'base64');
@@ -340,40 +388,24 @@ export function parseSavedPackageBytes(response) {
   return bytes;
 }
 
-const child = (parent, name) => Array.from(parent?.childNodes ?? []).find(element => element.nodeType === 1 && element.localName === name);
-const items = parent => Array.from(parent?.childNodes ?? []).filter(element => element.nodeType === 1 && element.localName === 'Item');
 const type = element => element?.getAttributeNS('http://www.w3.org/2001/XMLSchema-instance', 'type');
 const names = columns => items(columns).map(column => column.getAttribute('Name'));
 
 async function savedGraphs(bytes) {
   if (bytes.length > maxBytes) throw Error('Saved package size outside bound');
-  const archive = new ZipReader(new Uint8ArrayReader(new Uint8Array(bytes)), {useWebWorkers:false});
-  try {
-    const entries = await archive.getEntries();
-    const units = entries.filter(entry => /^Unit_\d+[\\/]Unit\.xml$/.test(entry.filename));
-    if (!units.length || new Set(units.map(unit => unit.filename.replaceAll('\\', '/'))).size !== units.length
-      || units.reduce((size, unit) => size + unit.uncompressedSize, 0) > 8 * maxBytes)
-      throw Error('Saved package XML inventory outside bound');
+  return withSavedPackage(bytes, 8 * maxBytes, async ({xml, units}) => {
+    // Enumerate the actual entries so an incomplete index cannot hide another matching workflow.
+    const paths = await units({usePackageIndex:false});
+    if (!paths.length) throw Error('Saved package XML inventory outside bound');
     const graphs = [];
-    const walk = (workflow, depth=0) => {
-      if (!workflow || depth > 32) throw Error('Invalid package workflow');
-      const graph = {nodes:items(child(workflow, 'Nodes')),
-        links:[...items(child(workflow, 'Links')), ...items(child(workflow, 'ServiceLinks'))]};
-      graphs.push(graph);
-      for (const node of graph.nodes) {
-        const unit = child(child(child(node, 'Component'), 'Engine'), 'ModelUnit');
-        if (unit) walk(child(unit, 'WorkFlow'), depth+1);
-      }
+    const walk = workflow => {
+      if (!workflow.root) throw Error('Invalid package workflow');
+      graphs.push(workflow);
+      for (const node of workflow.nodes) if (node.submodel) walk(node.submodel);
     };
-    for (const unit of units) {
-      const xml = new TextDecoder('utf-8', {fatal:true}).decode(await unit.getData(new Uint8ArrayWriter(), {checkSignature:true}));
-      const fail = () => { throw Error('Invalid saved package XML'); };
-      if (/<!DOCTYPE/i.test(xml)) fail();
-      const doc = new DOMParser({errorHandler:{warning:fail, error:fail, fatalError:fail}}).parseFromString(xml, 'application/xml');
-      walk(child(doc.documentElement, 'WorkFlow'));
-    }
+    for (const path of paths) walk(readSavedWorkflow(child(await xml(path+'/Unit.xml'), 'WorkFlow'), 32));
     return graphs;
-  } finally { await archive.close(); }
+  }, 'Saved package XML inventory outside bound');
 }
 
 export async function readSavedPackageFacts({file, before}) {
@@ -385,7 +417,7 @@ export async function readSavedPackageFacts({file, before}) {
   let workflowGuidMatch = null;
   if (before) try {
     const expected = new Set(before.nodes.map(node => guid(node.id)));
-    const candidates = graphs.map(({nodes}) => ({count:nodes.length, ids:new Set(nodes.map(node => guid(node.getAttribute('Guid'))))}));
+    const candidates = graphs.map(({nodes}) => ({count:nodes.length, ids:new Set(nodes.map(node => guid(node.guid)))}));
     const matching = candidates.length === 1 ? candidates : candidates.filter(({ids}) => [...expected].some(id => ids.has(id)));
     if (expected.size === before.nodes.length && matching.length === 1 && matching[0].count === matching[0].ids.size) {
       const [{ids}] = matching;
@@ -400,17 +432,17 @@ export async function readSavedPackageFacts({file, before}) {
 export async function compareSavedPackageGraph({bytes, graphs, before, intendedLabels = new Map()}) {
   const expected = new Map(before.nodes.map(node => [guid(node.id), node]));
   if (!expected.size || expected.size !== before.nodes.length) throw Error('Pre-save node identity unavailable');
-  const matching = (graphs ?? await savedGraphs(bytes)).filter(({nodes}) => nodes.some(node => expected.has(guid(node.getAttribute('Guid')))));
+  const matching = (graphs ?? await savedGraphs(bytes)).filter(({nodes}) => nodes.some(node => expected.has(guid(node.guid))));
   if (matching.length !== 1) throw Error('Saved workflow identity unavailable');
   const {nodes, links} = matching[0];
-  const observed = new Map(nodes.map(node => [guid(node.getAttribute('Guid')), node]));
+  const observed = new Map(nodes.map(node => [guid(node.guid), node]));
   if (observed.size !== nodes.length) throw Error('Duplicate saved node GUID');
   const changes = [], uncheckedSorting = [];
   const savedLabels = [];
   for (const [id, previous] of expected) {
     const node = observed.get(id);
     if (!node) { changes.push({kind:'node_missing', node_id:id, before:previous.label}); continue; }
-    const label = node.getAttribute('DisplayName') || node.getAttribute('Name');
+    const {label,element} = node;
     if (!label) throw Error('Saved node name unavailable');
     savedLabels.push({node_id:id, label});
     const previousLabel = intendedLabels.get(id) ?? previous.label;
@@ -421,7 +453,7 @@ export async function compareSavedPackageGraph({bytes, graphs, before, intendedL
     }
     if (!previous.sorting) continue;
     const prior = previous.sortingOrder;
-    const component = child(node, 'Component'), engine = child(component, 'Engine');
+    const component = child(element, 'Component'), engine = child(component, 'Engine');
     const keys = child(engine, 'SortingColumns');
     const sheet = section => child(child(items(child(component, section)).find(socket => socket.getAttribute('Name') === 'DataSource'), 'Socket'), 'DataSource');
     const output = sheet('OutputSockets'), input = sheet('InputSockets');
@@ -439,10 +471,9 @@ export async function compareSavedPackageGraph({bytes, graphs, before, intendedL
   }
   const edge = values => values.map(guid).join('/');
   const oldLinks = new Set(before.links.map(edge));
-  const savedLinks = new Set(links.map(link => ['SourcePort','TargetPort'].flatMap(endpoint => {
-    const port = child(link, endpoint);
-    return [port?.getAttribute('NodeGuid'), port?.getAttribute('PortGuid')];
-  })).filter(([source,,target]) => observed.has(source?.toLowerCase()) && observed.has(target?.toLowerCase())).map(edge));
+  const savedLinks = new Set(links.map(link => [
+    link.source_node_guid, link.source_port_guid, link.target_node_guid, link.target_port_guid,
+  ]).filter(([source,,target]) => observed.has(source.toLowerCase()) && observed.has(target.toLowerCase())).map(edge));
   for (const [kind, left, right] of [['link_removed', oldLinks, savedLinks], ['link_added', savedLinks, oldLinks]])
     for (const link of left) if (!right.has(link)) changes.push({kind, endpoints:link.split('/')});
   for (const id of observed.keys()) if (!expected.has(id)) changes.push({kind:'node_added', node_id:id});

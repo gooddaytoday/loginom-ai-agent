@@ -15,6 +15,7 @@ test("default removes the profile pair rather than writing an explicit Ask", () 
 
 test("shows a saved denial of package saves from before agent copies", () => {
   const loading = transitionPermissions(initialPermissions, { type: "load" })
+
   const ready = transitionPermissions(loading, {
     type: "loaded",
     attempt: loading.attempt,

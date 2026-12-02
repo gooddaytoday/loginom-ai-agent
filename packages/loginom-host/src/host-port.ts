@@ -1,13 +1,16 @@
 import { createHash, randomUUID } from "node:crypto"
+import { Product } from "@loginom-ai-agent/product"
 import type { createLoginomHost } from "./host"
-import type { InputFile } from "./inputs"
+import { packageUploadDestination, PackageUploadTarget, type InputFile } from "./inputs"
 import type { FileReference } from "./file-reference"
 import { hostException, hostFailure, uncertainCall } from "./errors"
-import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
-import { StepCheckRequest, StepMetadata, StepOperationId } from "./step-state"
+import { runtimeCallTimeout, writeOutcomePrepareTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
+import { StepCheckRequest, StepFields, StepOperationId } from "./step-state"
 import { stepWriteTool } from "../../loginom-runtime/client/lib/step-retry.mjs"
+import { isReadCall } from "../../loginom-runtime/client/lib/write-outcome.mjs"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
+import { NodeOutputReceipt } from "./node-output"
 import { PackageRecheck } from "./package-access"
 import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
 import { Schema } from "effect"
@@ -15,9 +18,11 @@ import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
 import { WriteIntent, type WriteRecord } from "./connection/write-outcomes"
 import { graphSteps } from "./manual-edits"
+import { DockReply, LoginomReceiptIdentity, loginomReceiptId, loginomResultState } from "./loginom-result"
+import { Invocation } from "./step-progress"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
-const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomStep: StepMetadata }) })
+const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomFields: StepFields }) })
 const Admissions = Schema.Array(
   Schema.Struct({
     userMessage: HostTaskScope.Info.fields.taskMessageID,
@@ -27,11 +32,16 @@ const Admissions = Schema.Array(
 const PackageInput = Schema.Struct({
   admissionID: Schema.NonEmptyString,
   file: Schema.Struct({ name: Schema.String, data: Schema.String }),
+  target: PackageUploadTarget,
 })
+const PackagePreview = Schema.Struct({ admissionID: Schema.NonEmptyString, name: Schema.NonEmptyString })
+const ArtifactPreview = Schema.Struct({ artifactId: Schema.NonEmptyString, grantId: Schema.NonEmptyString })
 const PackageAdmission = Schema.Tuple([
-  Schema.Struct({ artifact_id: Schema.NonEmptyString, upload: Schema.Struct({ grant_id: Schema.NonEmptyString }) }),
+  Schema.Struct({
+    artifact_id: Schema.NonEmptyString,
+    upload: Schema.Struct({ grant_id: Schema.NonEmptyString, destination: Schema.NonEmptyString }),
+  }),
 ])
-const Invocation = Schema.Struct({ turn: Schema.NonEmptyString, call: Schema.NonEmptyString })
 const diagnosticTool = {
   name: "dock_diagnostics",
   description:
@@ -267,6 +277,16 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       return
     }
     try {
+      if (data.method === "nodeOutput") {
+        const request = Schema.decodeUnknownSync(Schema.Struct({ session: Schema.NonEmptyString, receipt: NodeOutputReceipt }))(input)
+        const chat = createHash("sha256").update(request.session).digest("hex")
+        const busy = [...acquiring.values()].includes(chat) || [...runs.values()].some((run) => run.chat === chat && run.calls > 0)
+        const result = busy || service.recoveries.has(chat) || service.journal.pending().length || service.writes?.pending(chat).length
+          ? null
+          : await service.readNodeOutput(chat, request.receipt)
+        reply({ id: data.id, result })
+        return
+      }
       const hasPackageInput = "packageInput" in input && input.packageInput !== undefined
       if (hasPackageInput && (data.method !== "call" || !("name" in input) || input.name !== prepareTool.name))
         throw new Error("LOGINOM_SCOPE_DENIED")
@@ -328,6 +348,28 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       }
       const run = runs.get(input.run)
       if (!run || run.released) throw new Error("LOGINOM_RUN_INVALID")
+      if (data.method === "packageUploadTarget") {
+        if (run.scope?.profile !== "loginom-automation" || run.applyingScope) throw Error("LOGINOM_SCOPE_DENIED")
+        const preview = Schema.decodeUnknownSync(PackagePreview)(input)
+        const connection = await service.api.status()
+        if (!connection.generation) throw Error("LOGINOM_CONFIG_REQUIRED")
+        if (state.closed || run.released) throw Error("LOGINOM_RUN_ABORTED")
+        if (run.lease && run.lease.generation !== connection.generation) throw Error("LOGINOM_CONNECTION_NOT_READY")
+        const folder = service.uploadDirectory(connection.generation)
+        const destination = packageUploadDestination({
+          ...preview,
+          generation: connection.generation,
+          chat: run.chat,
+          folder,
+        })
+        const publicStand = new URL(connection.url).hostname === new URL(Product.connection.url).hostname
+        const result = {
+          generation: connection.generation, folder, destination,
+          ...(!publicStand && { approvalScope: "conversation" }),
+        }
+        reply({ id: data.id, result }, connection.generation)
+        return
+      }
       if (data.method === "release") {
         run.released = true
         run.packagePreparation?.abort()
@@ -469,14 +511,18 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const mutation = request.action === "check-save"
             ? { action: "save-version" as const, revision: request.revision }
             : request
-          const copyRetryKey = createHash("sha256").update(JSON.stringify(["packageCopy", mutation])).digest("hex")
           let legacyID: string | undefined
-          if (writes && request.action !== "open") {
+          if (writes && mutation.action !== "open") {
             try {
+              const { legacyRecord, ...target } = await service.copyWriteTarget(lease.generation, run.chat, mutation)
+              // Older Host receipts omitted the ID of an older Runtime record.
+              const key = JSON.stringify(["packageCopy", mutation], (field, value) =>
+                legacyRecord && field === "recordID" ? undefined : value)
+              const copyRetryKey = createHash("sha256").update(key).digest("hex")
               write = await writes.begin({
                 chat: run.chat, server: service.writeServer(lease.generation), generation: lease.generation,
                 turn: data.id, call: data.id, effect: "package", operation: `packageCopy.${mutation.action}`,
-                copyRetryKey, ...await service.copyWriteTarget(lease.generation, run.chat, mutation),
+                copyRetryKey, ...target,
                 receipt: { owner: randomUUID(), operationID: null, fresh: false },
                 baseline: { document: null, workflow: null, packagePath: null, savedDigest: null, draft: false },
               })
@@ -531,7 +577,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if ("failure" in result && result.failure.code === "package_busy") {
             const candidate = { sessionID: run.sessionID, packagePath: result.failure.data.packagePath }
             const access = Schema.is(PackageRecheck)(candidate)
-              ? await service.packageAccess(candidate, lease.generation, true).catch(() => undefined)
+              ? await service.packageAccess(candidate, { chat: run.chat, generation: lease.generation }, true).catch(() => undefined)
               : undefined
             if (access?.kind === "other_conversation") {
               const dataForCopy = { packagePath: access.packagePath, kind: access.kind, sessionID: access.sessionId }
@@ -558,11 +604,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         !knowledgeTools.has(input.name) &&
         input.name !== diagnosticTool.name
       const referenceCall = ["referenceReserve", "referenceAdmit", "referenceDiscard"].includes(data.method)
+      const artifactPreview = data.method === "artifactUploadTarget"
       if (
-        (data.method === "admit" || referenceCall || browserCall) &&
+        (data.method === "admit" || referenceCall || artifactPreview || browserCall) &&
         (run.applyingScope ||
           run.scope?.profile !== "loginom-automation" ||
-          ((data.method === "admit" || referenceCall) && !service.hasRuntime(run.lease?.generation ?? -1, run.chat)) ||
+          ((data.method === "admit" || referenceCall || artifactPreview) &&
+            !service.hasRuntime(run.lease?.generation ?? -1, run.chat)) ||
+          (artifactPreview && !run.catalog.has("dock_artifact_deliver")) ||
           (browserCall &&
             "name" in input &&
             typeof input.name === "string" &&
@@ -573,6 +622,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
       // Refuse competing calls before durable admission. The active call keeps its
       // own journal and lease; a known no-dispatch refusal is not uncertainty.
       if ((data.method === "call" || referenceCall) && run.dispatching) throw new Error("LOGINOM_CALL_BUSY")
+      const releaseBrowser = browserCall ? service.reserveBrowserDispatch(run.chat) : undefined
+      if (browserCall && !releaseBrowser) throw new Error("LOGINOM_CALL_BUSY")
       if (data.method === "call" || referenceCall) run.dispatching = true
       const preparing = data.method === "call" && "name" in input && input.name === prepareTool.name
       if (packageInput || preparing) run.packagePreparation = new AbortController()
@@ -678,6 +729,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           )
           return
         }
+        if (artifactPreview) {
+          const target = Schema.decodeUnknownSync(ArtifactPreview)(input)
+          const lease = await connectionLease(input.run, run)
+          if (!service.hasRuntime(lease.generation, run.chat)) throw Error("LOGINOM_SCOPE_DENIED")
+          const runtime = await service.runtime(lease.generation, run.chat)
+          reply({ id: data.id, result: await runtime.request("artifactUploadTarget", target) }, lease.generation)
+          return
+        }
         if (referenceCall) {
           const lease = await connectionLease(input.run, run)
           const owner = {
@@ -780,6 +839,20 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         if (admissions.some((admission) => admission.files.some((file) => file.name.toLowerCase().endsWith(".lgp"))))
           throw new Error("LOGINOM_SCOPE_DENIED")
         const lease = await connectionLease(input.run, run, preparation)
+        const target = packageInput?.target
+        if (
+          target &&
+          (target.generation !== lease.generation || target.folder !== service.uploadDirectory(lease.generation))
+        )
+          throw Error("LOGINOM_CONNECTION_NOT_READY")
+
+        if (packageInput && target && target.destination !== packageUploadDestination({
+          generation: lease.generation,
+          chat: run.chat,
+          admissionID: packageInput.admissionID,
+          name: packageInput.file.name,
+          folder: target.folder,
+        })) throw Error("LOGINOM_INPUT_INVALID")
         if (input.name !== prepareTool.name && !service.hasRuntime(lease.generation, run.chat))
           throw new Error("LOGINOM_SCOPE_DENIED")
         const stepWrite = stepWriteTool(input.name, args)
@@ -795,6 +868,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         const recovery = { id: undefined as string | undefined }
         const writes = service.writes
         let write: WriteRecord | undefined
+        let resumingWrite = false
         let dispatched = false
         try {
           const packageAdmission = packageInput
@@ -812,9 +886,12 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           const runtime = await service.runtime(lease.generation, run.chat, run.sessionID, preparation)
           if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
-          const packageArtifact = packageAdmission
+          const packageArtifact = packageAdmission && target
             ? await runtime.request("admit", packageAdmission).then((value) => {
                 const [artifact] = Schema.decodeUnknownSync(PackageAdmission)(value)
+                if (artifact.upload.destination !== target.destination)
+                  throw Error("LOGINOM_INPUT_INVALID")
+
                 return { artifactID: artifact.artifact_id, uploadGrantID: artifact.upload.grant_id }
               })
             : undefined
@@ -826,34 +903,47 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             run.admitted.add(admission.userMessage)
           }
           if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
+          await service.assertBrowserDispatchIdle(runtime)
           if (
             preparation?.waited &&
             (state.closed || run.released || preparation.signal.aborted || Date.now() >= preparation.deadline)
           )
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
+          const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation) : undefined
           const server = writes ? service.writeServer(lease.generation) : undefined
           if (writes && server) {
             const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {
               name: input.name, arguments: callArgs, ...(packageArtifact ? { packageArtifact } : {}),
-            }, 8_000))
+            }, writeOutcomePrepareTimeout))
             if (intent.effect === "control") {
               const pending = writes.pending(run.chat)
               if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&
                 entry.receipt.owner === intent.owner && entry.receipt.operationID === intent.operationId)) throw uncertainCall()
             } else if (intent.effect !== "read") {
-              const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation)
-                : { turn: input.userMessage, call: data.id }
-              const editsCopy = input.name === prepareTool.name && callArgs && typeof callArgs === "object"
-                && "copy_for_edit" in callArgs && callArgs.copy_for_edit === true
-              const packagePath = editsCopy && "package_path" in callArgs ? callArgs.package_path : null
-              const copyTarget = editsCopy ? {
-                copyRetryKey: createHash("sha256").update(JSON.stringify(["prepareCopy", "intent" in callArgs ? callArgs.intent : null,
-                  packagePath, "operation_id" in callArgs ? callArgs.operation_id : null])).digest("hex"),
-                ...await service.copyWriteTarget(lease.generation, run.chat, { action: "begin", originalPath: packagePath }),
-              } : undefined
-              write = await writes.begin({ ...intent, ...invocation, generation: lease.generation, chat: run.chat, server,
-                ...copyTarget,
-              })
+              // Resume stays under the same durable record. Runtime checks the
+              // original receipt before it can perform more work.
+              const original = input.name === "dock_node_resume" && stepId === intent.receipt.operationID
+                ? writes.pending(run.chat).find(entry => entry.generation === lease.generation &&
+                    entry.receipt.owner === intent.receipt.owner && entry.receipt.operationID === stepId)
+                : undefined
+              if (original) {
+                if (!writes.reserveCheck(original)) throw Error("LOGINOM_CALL_BUSY")
+                write = original
+                resumingWrite = true
+              } else {
+                const editsCopy = input.name === prepareTool.name && callArgs && typeof callArgs === "object"
+                  && "copy_for_edit" in callArgs && callArgs.copy_for_edit === true
+                const packagePath = editsCopy && "package_path" in callArgs ? callArgs.package_path : null
+                const copyTarget = editsCopy ? {
+                  copyRetryKey: createHash("sha256").update(JSON.stringify(["prepareCopy", "intent" in callArgs ? callArgs.intent : null,
+                    packagePath, "operation_id" in callArgs ? callArgs.operation_id : null])).digest("hex"),
+                  ...await service.copyWriteTarget(lease.generation, run.chat, { action: "begin", originalPath: packagePath }),
+                } : undefined
+                write = await writes.begin({ ...intent, ...(invocation ?? { turn: input.userMessage, call: data.id }),
+                  generation: lease.generation, chat: run.chat, server,
+                  ...copyTarget,
+                })
+              }
             }
           } else {
             recovery.id = await service.journal.begin(run.chat, lease.generation)
@@ -882,15 +972,24 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const requestID = data.id
           const stepProgress = "stepProgress" in input && input.stepProgress === true
           if (writes && write) {
-            await writes.dispatch(write)
+            if (!resumingWrite) await writes.dispatch(write)
             if (state.closed || run.released || run.packagePreparation?.signal.aborted ||
               (preparation?.waited && Date.now() >= preparation.deadline) || !service.hasRuntime(lease.generation, run.chat)) {
-              if (write.status !== "unknown") await writes.finish(write, "not_applied")
+              if (!resumingWrite && write.status !== "unknown") await writes.finish(write, "not_applied")
               throw Error("LOGINOM_WRITE_NOT_DISPATCHED")
             }
           }
           dispatched = true
           const graph = graphStep(run.chat, run.scope!.taskMessageID, lease.generation)
+          const reopensWorkflow =
+            input.name === prepareTool.name && packageArtifact === undefined &&
+            typeof callArgs === "object" && callArgs !== null && "intent" in callArgs &&
+            (callArgs.intent === "open_package" || callArgs.intent === "existing_workflow")
+          const opensSavedPackage = reopensWorkflow && callArgs.intent === "open_package"
+          const readCall = isReadCall({ name: input.name, arguments: callArgs, packageArtifact })
+          // A lost write reply can leave agent changes in the graph.
+          if (!readCall) graph.invalidateComparison()
+          let observedBefore: unknown
           const result = await runtime.request(
             "call",
             {
@@ -900,11 +999,30 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(packageArtifact ? { packageArtifact } : {}),
               ...(input.name === "dock_node_apply" && "scanReceipt" in input ? { scanReceipt: input.scanReceipt } : {}),
               ...(stepProgress ? { stepProgress: true } : {}),
+              ...(invocation ? { invocation } : {}),
               ...(write ? { writeReceipt: write.receipt } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,
-            stepProgress ? (progress) => reply({ id: requestID, progress }) : undefined,
+            stepProgress || graph.readBefore
+              ? (progress) => {
+                  if (progress && typeof progress === "object" && "graphBefore" in progress) {
+                    observedBefore = progress.graphBefore
+                    // A reopen needs the resulting saved workflow before edits can be attributed.
+                    const manualEdits = stepProgress && !reopensWorkflow ? graph.edits(observedBefore) : undefined
+                    if (manualEdits) {
+                      reply({ id: requestID, progress: { loginomFields: { manualEdits, verificationStale: true } } })
+                    }
+                    return
+                  }
+                  if (stepProgress) reply({
+                    id: requestID,
+                    progress: progress && typeof progress === "object" && "upload" in progress
+                      ? { upload: progress.upload, generation: lease.generation }
+                      : progress,
+                  })
+                }
+              : undefined,
           )
           if (
             !result ||
@@ -916,7 +1034,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           )
             throw new Error("LOGINOM_REPLY_INVALID")
           if (writes) {
-            const step = Schema.is(StepReply)(result.result) ? result.result._meta.loginomStep : undefined
+            const step = Schema.is(StepReply)(result.result) ? result.result._meta.loginomFields : undefined
             if (write && !result.recoveryPending) {
               if (stepWrite && step && step.operationId === stepId && step.step.outcome !== "check_required")
                 await writes.finish(write, step.step.outcome === "completed" ? "applied" : "not_applied", step.step)
@@ -948,15 +1066,17 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
-          const manualEdits = graph.settle(
-            "graphBefore" in result ? result.graphBefore : undefined,
-            !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined,
-          )
+          const graphAfter = !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined
+          const graphBefore = observedBefore ?? (reopensWorkflow && !opensSavedPackage ? graphAfter : undefined)
+          const pendingEdits = graph.settle(graphBefore, graphAfter, {
+            openedSavedPackage: opensSavedPackage,
+            stableRead: readCall && !reopensWorkflow && !result.recoveryPending,
+          })
           const candidate = input.name === prepareTool.name && "packagePath" in result
             ? { sessionID: run.sessionID, packagePath: result.packagePath }
             : undefined
           const packageAccess = Schema.is(PackageRecheck)(candidate)
-            ? await service.packageAccess(candidate, lease.generation).catch(() => undefined)
+            ? await service.packageAccess(candidate, { chat: run.chat, generation: lease.generation }).catch(() => undefined)
             : undefined
           const packageReview = "packageCopyReview" in result
             ? await import("./package-review-project")
@@ -964,7 +1084,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               .catch(() => undefined)
             : undefined
           const body = result.result
-          if ((packageAccess || packageReview || manualEdits) && body && typeof body === "object") {
+          const manualEdits =
+            pendingEdits && Schema.is(DockReply)(body) && loginomResultState(body) !== "failed" &&
+            (Schema.is(LoginomReceiptIdentity)(body._meta?.loginom) ||
+              Schema.is(StepFields)(body._meta?.loginomFields) ||
+              loginomReceiptId(body))
+              ? pendingEdits
+              : undefined
+          if ((packageAccess || manualEdits || packageReview) && body && typeof body === "object") {
             const meta = "_meta" in body && body._meta && typeof body._meta === "object" ? body._meta : {}
             const fields =
               "loginomFields" in meta && meta.loginomFields && typeof meta.loginomFields === "object"
@@ -974,21 +1101,28 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...body,
               _meta: {
                 ...meta,
-                ...(packageAccess || manualEdits ? {
-                  loginomFields: {
-                    ...fields,
-                    ...(packageAccess ? { packageAccess } : {}),
-                    ...(manualEdits ? { manualEdits, verificationStale: true } : {}),
-                  },
-                } : {}),
                 ...(packageReview ? { packageCopyReview: packageReview } : {}),
+                loginomFields: {
+                  ...fields,
+                  ...(packageAccess ? { packageAccess } : {}),
+                  ...(manualEdits ? { manualEdits, verificationStale: true } : {}),
+                },
               },
             }
             reply({ id: data.id, result: enriched }, lease.generation)
-          } else {
-            reply({ id: data.id, result: body }, lease.generation)
+            if (manualEdits) graph.delivered()
+            return
           }
+          reply({ id: data.id, result: body }, lease.generation)
         } catch (error) {
+          if (error instanceof Error && error.message === "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED") {
+            if (writes && write) await writes.finish(write, "not_applied")
+            if (recovery.id) {
+              await service.journal.settle(recovery.id, true)
+              run.active.delete(recovery.id)
+            }
+            throw error
+          }
           if (writes && dispatched && write) {
             service.markRuntimeStale(run.chat)
             throw uncertainCall(stepId)
@@ -1010,6 +1144,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (write) writes?.release(write)
         }
       } finally {
+        releaseBrowser?.()
         if (data.method === "call" || referenceCall) {
           run.dispatching = false
           run.packagePreparation = undefined

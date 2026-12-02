@@ -1,7 +1,7 @@
 import type { ToolSeparation } from "../context/data"
 import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import { currentToolFailed, currentToolGroupedRead, currentToolInput, currentToolMetadata } from "../message/current-tool-state"
-import { timelineNoticeRequired, type TimelineDetail, type TimelinePlacement } from "../timeline/detail"
+import { standaloneNotice, timelineNoticeRequired, type TimelineDetail, type TimelinePlacement } from "../timeline/detail"
 import { isInterruptedError } from "../timeline/turn-phase-machine"
 import { Predicate } from "effect"
 
@@ -242,7 +242,8 @@ export function sessionEvent(message: SessionMessageInfo) {
     message.type === "agent-switched" ||
     message.type === "model-switched" ||
     message.type === "location-switched" ||
-    message.type === "compaction"
+    message.type === "compaction" ||
+    standaloneNotice(message)
   )
     return true
 

@@ -10,6 +10,7 @@ const codes = new Set([
   "DASHBOARD_DELETE_UNKNOWN",
   "DASHBOARD_CANCELLED",
   "LOGINOM_RUNTIME_CLEANUP_FAILED",
+  "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED",
   "LOGINOM_REPLY_INVALID",
   "DASHBOARD_INPUT_INVALID",
   "LOGINOM_GENERATION_UNAVAILABLE",
@@ -48,6 +49,7 @@ const codes = new Set([
   "LOGINOM_SESSION_LIMIT",
   "LOGINOM_PACKAGE_FOLDER_INVALID",
   "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE",
+  "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED",
   "LOGINOM_PACKAGE_FOLDER_CANCELLED",
   "LOGINOM_PACKAGE_UPLOAD_UNCONFIRMED",
   "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN",
@@ -66,6 +68,7 @@ const codes = new Set([
   "LOGINOM_PENDING_RESUME_FAILED",
   "LOGINOM_PENDING_NOT_APPLIED",
   "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE",
+  "LOGINOM_CREDENTIAL_KEY_MISSING",
   "LOGINOM_CREDENTIAL_FORMAT_INVALID",
   "LOGINOM_HOST_CLOSED",
   "LOGINOM_HOST_NOT_READY",
@@ -79,6 +82,7 @@ const codes = new Set([
   "LOGINOM_FILE_NOT_REGULAR",
   "LOGINOM_FILE_ACCESS_DENIED",
   "LOGINOM_FILE_CHANGED",
+  "LOGINOM_UPLOAD_GRANT_NOT_FOUND",
   "LOGINOM_UPLOAD_CANCELLED",
   "LOGINOM_UPLOAD_UNCERTAIN",
 ])
@@ -94,6 +98,7 @@ export function hostError(value: unknown) {
 }
 
 const reasons: Record<string, string> = {
+  LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED: "Освобождение источника образца ещё не подтверждено. Повторите вызов для проверки. Не закрывайте браузер, не сохранив пакет.",
   DASHBOARD_CANCELLED: "Операция dashboard отменена.",
   DASHBOARD_WRITE_UNKNOWN: "Результат публикации неизвестен. Проверьте версию на стенде; повторная запись автоматически не выполняется.",
   DASHBOARD_DELETE_BUSY: "Этот дашборд уже удаляется. Повторите запрос после завершения операции.",
@@ -108,6 +113,7 @@ const reasons: Record<string, string> = {
   LOGINOM_FILE_NOT_REGULAR: "Нужен обычный файл, а не каталог или специальный файл.",
   LOGINOM_FILE_ACCESS_DENIED: "Доступ к файлу запрещён. Не повторяйте чтение обходным путём.",
   LOGINOM_FILE_CHANGED: "Файл изменился. Заново выберите и подтвердите актуальный файл.",
+  LOGINOM_UPLOAD_GRANT_NOT_FOUND: "Вызовите dock_action_describe и скопируйте из одной записи input_artifacts точные значения artifact_id и upload.grant_id. Передайте их как artifact_id и upload_grant_id.",
   LOGINOM_UPLOAD_CANCELLED: "Загрузка отменена.",
   LOGINOM_UPLOAD_UNCERTAIN: "Остановка или уборка загрузки не подтверждена. Не отправляйте файл повторно.",
 }

@@ -8,6 +8,7 @@ import { createPathHelpers, decodeFilePath, stripFileProtocol, stripQueryAndHash
 import { Skill } from "@opencode/schema/skill"
 import { Session } from "@opencode/schema/session"
 import { sessionMentions } from "@opencode/util/session-mention"
+import { isTurnScopedSkill } from "@opencode/util/skill-attachment-scope"
 
 type Inline =
   | { type: "session"; start: number; end: number; value: string; id: Session.ID; title?: string }
@@ -42,6 +43,7 @@ type Inline =
       value: string
       id: Skill.ID
       name: Skill.Name
+      trial?: true
     }
 
 function selectionFromFileUrl(url: string): Extract<Inline, { type: "file" }>["selection"] {
@@ -169,7 +171,13 @@ export function extractPromptFromMessage(
 
   for (const attached of message.skills ?? []) {
     const mention = attached.mention
-    const part = { type: "skill" as const, id: Skill.ID.make(attached.id), name: Skill.Name.make(attached.name) }
+
+    const part = {
+      type: "skill" as const,
+      id: Skill.ID.make(attached.id),
+      name: Skill.Name.make(attached.name),
+      ...(isTurnScopedSkill(message.metadata, attached.id) && { trial: true as const }),
+    }
 
     if (!mention) trailing.push({ ...part, start: -1, end: -1, value: `@${attached.id}` })
 
@@ -195,7 +203,12 @@ export function extractPromptFromMessage(
  * The composer context a sent prompt restores: its comments, and the files it attached without a mention. Like the
  * TUI, an unmentioned file keeps its URI rather than becoming text; comment files are regenerated from the comments.
  */
-export function extractPromptContext(message: PromptSource, opts?: { directory?: string }) {
+export function extractPromptContext(
+  message: Pick<PromptSource, "metadata"> & {
+    files?: readonly Pick<PromptAttachment, "source" | "mention" | "name" | "description">[]
+  },
+  opts?: { directory?: string },
+) {
   const comments = (readPromptPresentation(message.metadata)?.comments ?? []).map(commentContextItem)
   const directory = opts?.directory
 
@@ -281,7 +294,7 @@ function buildPrompt(
     }
 
     if (item.type === "skill") {
-      result.push({ type: "skill", id: item.id, name: item.name, ...span })
+      result.push({ type: "skill", id: item.id, name: item.name, ...(item.trial && { trial: item.trial }), ...span })
 
       return
     }

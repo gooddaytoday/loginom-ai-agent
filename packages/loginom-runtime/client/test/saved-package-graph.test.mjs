@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import {createHash} from 'node:crypto';
+import {verifyColdPackageFile} from '../../../../scripts/node-acceptance/cold-reader-policy.mjs';
 import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromium} from 'playwright';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, parseSavedPackageBytes, parseSavedPackageRead, readSavedPackageFacts, readSaveGraph, savedGraphMessage} from '../lib/saved-package-graph.mjs';
 
 const join = '4527f5b0-c77f-4fcc-91be-fccae0406581';
@@ -36,6 +39,32 @@ async function compare({graph=before,intendedLabels,...options}={}) {
   const bytes = parseSavedPackageBytes(await fixture(options));
   return {status:'compared', ...await compareSavedPackageGraph({bytes,before:graph,intendedLabels})};
 }
+
+test('cold reread verifies the actual native release contract and archive version', async t => {
+  const {bytes} = parseSavedPackageRead(await fixture());
+  const native = {fileExists:true, mtime, size:bytes.length, base64:bytes.toString('base64')};
+  const version = {mtime, size:bytes.length, hash:createHash('sha256').update(bytes).digest('hex')};
+  const owner = {token:'fixture-owner'};
+  const load = () => import('../lib/saved-package-graph.mjs');
+  for (const [state, expected, reason] of [
+    ['released', version, null],
+    ['released', {...version, mtime:'2026-11-27T15:00:01.000Z'}, 'CASE_PORT_OPENED_FILE_VERSION_CHANGED'],
+    ['pending', version, 'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],
+    ['unavailable', version, 'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],
+  ]) await t.test(state+' / '+(reason ?? 'verified'), async () => {
+    const document = {};
+    const read = {document, token:owner.token, released:state==='released'};
+    const context = vm.createContext({document, __loginomDockSavedFileReadV1:state==='unavailable'?undefined:read});
+    const page = {evaluate:(fn, token) => vm.runInContext('('+fn.toString()+')',context)(token)};
+    let calls = 0;
+    const execute = async code => ++calls===1 ? native : vm.runInNewContext('('+code+')')(page);
+    const proof = await verifyColdPackageFile({load,execute,owner,expected});
+    assert.equal(calls,2);
+    if (reason===null) assert.deepEqual(proof, {file:version,reason});
+    else if (state==='released') assert.deepEqual(proof, {file:version,reason,diagnostic:{stage:'compare',release_state:state}});
+    else assert.deepEqual(proof, {reason,diagnostic:{stage:'release',release_state:state}});
+  });
+});
 
 test('a saved rename follows the node GUID and offers a request, not a mutation', async () => {
   const report = await compare({label:'Левое'});
@@ -131,6 +160,16 @@ test('an unverified archive cannot be reported as an unchanged graph', async () 
   assert.match(savedGraphMessage({status:'unavailable'}), /Пакет сохранён, но/);
 });
 
+test('a saved workflow match must be unique even when the package index omits a unit', async () => {
+  const archive = new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false});
+  await archive.add('PackageIndex.xml', new TextReader('<PackageIndex><Units><Item BasePath="Unit_0"/></Units></PackageIndex>'));
+  const xml = `<Unit><WorkFlow><Nodes><Item Guid="${join}" DisplayName="Слияние"/></Nodes></WorkFlow></Unit>`;
+  await archive.add('Unit_0/Unit.xml', new TextReader(xml));
+  await archive.add('Unit_1/Unit.xml', new TextReader(xml));
+  const bytes = await archive.close();
+  await assert.rejects(compareSavedPackageGraph({bytes,before}), /Saved workflow identity unavailable/);
+});
+
 test('the same package node count can have a different workflow GUID inventory', async () => {
   const {evidence} = await readSavedPackageFacts({file:parseSavedPackageRead(await fixture()),before});
   assert.equal(evidence.kind,'savedFileRead');
@@ -143,23 +182,32 @@ test('the same package node count can have a different workflow GUID inventory',
   assert.notEqual(changed.evidence.file.hash,evidence.file.hash);
 });
 
-test('saved-file read releases the file for the next Save and closes only its own Files tab', async () => {
+const noStream = ['missing','listing failed','access unknown'];
+for (const [title, scenarios] of [
+  ['saved-file read releases the file for the next Save and closes only its own Files tab',
+    ['success','owner check failed','read failed','return failed','read stalled','open stalled',
+      'release stalled','dispose stalled','reload stalled','existing',...noStream]],
+  ['historical step reads from a manually opened tab of the same package and restores it',
+    ['manual tab','dirty before read','dirty during read','different package','different session']],
+]) test(title, async () => {
   const origin='https://loginom.invalid', path='/account/saved.lgp', tabTid='fixture-workflow';
-  const browser=await chromium.launch({chromiumSandbox:true, executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER, args:['--no-proxy-server']});
+  const browser=await chromium.launch({chromiumSandbox, executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER, args:['--no-proxy-server']});
   try {
     const page=await browser.newPage();
     await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:
       '<div data-tid="fixture-workflow" class="x-tab-active">Workflow</div><button data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage">Files</button>'}));
     const token='owned-read';
-    const execute=Function('return '+makeSavedPackageGraphCode({origin,path,tabTid,build:'7.4.2',documentId:'doc',sessionId:'session',account:'account',token}))();
+    const options={origin,path,tabTid,build:'7.4.2',documentId:'doc',sessionId:'session',account:'account',token};
+    const execute=Function('return '+makeSavedPackageGraphCode(options))();
+    const executeTarget=Function('return '+makeSavedPackageGraphCode({...options,tabTid:undefined,
+      target:{preparationId:'current',workflowId:'historical'}}))();
     const releaseStatus=Function('return '+makeSavedPackageReleaseCode(token))();
-    const noStream = ['missing','listing failed','access unknown'];
-    for (const scenario of ['success','owner check failed','read failed','return failed','read stalled','open stalled',
-      'release stalled','dispose stalled','reload stalled','existing',...noStream]) {
+    const historical = scenarios.includes('manual tab');
+    for (const scenario of scenarios) {
       await page.goto(origin);
       await page.evaluate(({scenario,path,tabTid})=>{
         const workflow=document.querySelector('[data-tid="'+tabTid+'"]');
-        class PackageTreeNode { PackageFileName=path; HasRunningNodes(){return false;} }
+        class PackageTreeNode { PackageFileName=path; Package={}; HasRunningNodes(){return false;} }
         const stat={Time:new Date('2026-11-27T15:00:00.000Z'),Size:1};
         const lookupMiss=['missing','listing failed','access unknown'].includes(scenario);
         const listing=scenario==='access unknown'?[{FileName:'SAVED.LGP'}]:[];
@@ -208,7 +256,12 @@ test('saved-file read releases the file for the next Save and closes only its ow
           }
           IsStreamReleased(){return !this.stream;}
         }
-        const FMapTree={FServerConnection:{Connected:true,UserName:'account',Session:{}},PackageNodes:{Count:1,Items:()=>pack}};
+        const session={IsPackageModified:async proxy=>{
+          if(proxy!==pack.Package)throw Error('Incorrect native package');
+          return scenario==='dirty before read'||scenario==='dirty during read'&&readStarted;
+        }};
+        const connection={Connected:true,UserName:'account',Session:session};
+        const FMapTree={FServerConnection:connection,PackageNodes:{Count:1,Items:()=>pack}};
         const Workspace={getActiveTab(){
           if(scenario==='owner check failed')throw Error('Owner check refused');
           return active;
@@ -217,14 +270,33 @@ test('saved-file read releases the file for the next Save and closes only its ow
           TBGFileOpenMode:{fomRead:0},TBGFileInfoAttributes:{fiaNormalFilesOnly:1,fiaHidden:4},
           selectAllAsync:async rows=>accept=>accept(rows),forEach:(rows,accept)=>rows.forEach(accept),filestorage:{FileDownloader}};
         globalThis.ReleaseObject=()=>{};
-        globalThis.__loginomDockPreparationV1={document,id:'doc',receipts:new Map([['save',
-          {phase:'verified',packageNode:pack,request:'{"session":"session"}'}]])};
+        const owner={packageNode:pack,request:'{"session":"session"}'};
+        globalThis.__loginomDockPreparationV1={document,id:'doc',receipts:new Map([
+          ['current',{...owner,phase:'verified',workflowId:'module-b',stepSession:{connection,nativeSession:session}}],
+          ['older',{...owner,phase:'superseded',workflowId:'historical',openConnection:connection,
+            openServerSession:scenario==='different session'?{}:session,
+            packageNode:scenario==='different package'?new PackageTreeNode():pack}],
+        ])};
         globalThis.observedTabs=()=>({active:active===card?'workflow':'files',files:cards.includes(files),readStarted});
         globalThis.trySave=()=>locked?'locked':'saved';
         globalThis.finishOpening=()=>{finishOpening();};
         globalThis.finishRelease=()=>{finishRelease();};
         globalThis.finishDisposal=()=>{finishDisposal();};
       },{scenario,path,tabTid});
+      if (historical) {
+        if (scenario.startsWith('different')) await assert.rejects(executeTarget(page), /Saved package owner changed/);
+        else if (scenario.startsWith('dirty')) {
+          const result = await executeTarget(page);
+          assert.deepEqual(result, {saveRequired:true});
+          assert.throws(() => parseSavedPackageBytes({content:[{type:'text',text:JSON.stringify(result)}]}),
+            {code:'PACKAGE_SCHEMA_SAVE_REQUIRED'});
+        } else assert.deepEqual(await executeTarget(page), {fileExists:true,mtime,size:1,base64:'Kg=='});
+        assert.deepEqual(await releaseStatus(page),{state:'released'},scenario);
+        assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{
+          active:'workflow',files:false,readStarted:scenario==='manual tab'||scenario==='dirty during read',
+        },scenario);
+        continue;
+      }
       if (scenario.endsWith('failed') || scenario.endsWith('stalled')) await assert.rejects(execute(page), /Owner check refused|Read refused|Listing refused|Timeout|timed out/);
       else if(noStream.includes(scenario)) assert.deepEqual(await execute(page), {fileExists:scenario==='missing'?false:null});
       else assert.deepEqual(await execute(page), {fileExists:true,mtime,size:1,base64:'Kg=='});

@@ -4,7 +4,7 @@ import { ModelRetry, ModelStop, readModelContinuation, stopReason } from "./mode
 import { MODEL_STOP_ACTION_TIMEOUT_MS } from "./model-stop-machine"
 import { sameModel } from "../free-limit-reset"
 import { modelConnectionRestricted, useSessionConfig } from "../config"
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Accessor, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, For, Show, type Accessor, type JSX } from "solid-js"
 import { Predicate } from "effect"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { abort } from "@opencode/util/abort"
@@ -108,6 +108,7 @@ type MessageTimelineProps = {
   setPage?: (fn: (direction: 1 | -1) => void) => void
   reveal?: TimelineRouteReveal
   search?: JSX.Element
+  footer?: JSX.Element
 }
 
 export function MessageTimeline(props: MessageTimelineProps) {
@@ -211,6 +212,7 @@ function MessageTimelineView(
     presentationKey: () => `${props.next ? "next:" : ""}${JSON.stringify(props.data.timelineDetail())}`,
     keepsDisclosure: props.next,
     projection,
+    working: () => sessionStatus().type !== "idle",
     showHeader,
     extraHeaderHeight,
     follow: props.follow,
@@ -318,7 +320,9 @@ function MessageTimelineView(
   const api = useServerSDK().api
   const history = props.session.history.messages
   const config = useSessionConfig(sessionDirectory)
-  const modelsManaged = createMemo(() => config.isSuccess && modelConnectionRestricted(config.data))
+  const [modelsManaged, setModelsManaged] = createSignal(false)
+  // A new timeline's config observer can suspend even with cached data. Keep that read off the render path.
+  createEffect(() => setModelsManaged(config.isSuccess && modelConnectionRestricted(config.data)))
 
   const modelName = (model: ModelRef | undefined) =>
     model ? (models.find({ modelID: model.id, providerID: model.providerID })?.name ?? model.id) : "—"
@@ -353,6 +357,23 @@ function MessageTimelineView(
     }
   }
 
+  const turnResultPrompt = (row: TimelineRow.AssistantPart | TimelineRow.Worked, settled: boolean) => {
+    const promptID = row.userMessageID
+
+    if (!settled || !promptID) return
+
+    const lastGroup = projection.lastAssistantGroupKey().get(promptID)
+    const assistant = Predicate.isTagged(row, "AssistantPart")
+
+    if (!lastGroup || (assistant && row.group.key !== lastGroup)) return
+
+    const grouped = virtualized.workedSteps(promptID)?.some(
+      (step) => Predicate.isTagged(step, "AssistantPart") && step.group.key === lastGroup,
+    )
+
+    if (assistant ? !grouped : grouped) return promptID
+  }
+
   const rowInput = {
     foldUserMessages: settings.general.foldUserMessages,
     sessionID: () => sessionID()!,
@@ -382,17 +403,20 @@ function MessageTimelineView(
 
         return !!model && freeModelLimits.canSend(model)
       }
+
       const candidates = createMemo(() =>
         !canContinue()
           ? []
           : models.list().flatMap((item) => {
               const model = { id: item.id, providerID: item.provider.id }
+
               if (
                 !models.visible({ modelID: model.id, providerID: model.providerID }) ||
                 sameModel(model, presentation().model) ||
                 !freeModelLimits.canSend(model)
               )
                 return []
+
               return [{ model, name: item.name }]
             }),
       )
@@ -464,15 +488,8 @@ function MessageTimelineView(
     padding: turnPadding,
     anchor: props.anchor,
     revealPart: virtualized.revealPart,
-    renderTurnResult: (row: Accessor<TimelineRow.AssistantPart>, settled: Accessor<boolean>) => (
-      <Show
-        when={
-          settled() &&
-          projection.lastAssistantGroupKey().get(row().userMessageID) === row().group.key &&
-          row().userMessageID
-        }
-        keyed
-      >
+    renderTurnResult: (row: Accessor<TimelineRow.AssistantPart | TimelineRow.Worked>, settled: Accessor<boolean>) => (
+      <Show when={turnResultPrompt(row(), settled())} keyed>
         {(promptID) => (
           <For each={pluginHost.items(TurnResultRenderer)}>
             {(item) => (
@@ -486,7 +503,7 @@ function MessageTimelineView(
                     get messages() {
                       return projection.assistantMessagesByParent().get(promptID) ?? []
                     },
-                    revealTool: virtualized.revealPart,
+                    revealTool: (call) => virtualized.revealPart(call.toolCallID, call.messageID),
                   })
                 }
               </Contribution>
@@ -495,6 +512,18 @@ function MessageTimelineView(
         )}
       </Show>
     ),
+    work: {
+      grouped: (turnID: string) => virtualized.workedSteps(turnID) !== undefined,
+      render: (turnID: string, onSizeChange?: () => void): JSX.Element => (
+        <For each={virtualized.workedSteps(turnID)}>
+          {(step) => (
+            <li>
+              <rowRenderer.Row row={() => step} onSizeChange={onSizeChange} />
+            </li>
+          )}
+        </For>
+      ),
+    },
   }
 
   const rowRenderer = props.next
@@ -719,7 +748,30 @@ function MessageTimelineView(
 
   return (
     <VirtualizedTimeline
-      bottomSpacer={activity(() => !activityRow())}
+      bottomContent={
+        <div class={`w-full min-w-0 ${turnPadding()}`} classList={{ "md:max-w-session md:mx-auto": props.centered }}>
+          <PluginSlot
+            at="session.timeline.end"
+            input={{
+              get session() {
+                return props.view
+              },
+              get active() {
+                return props.active !== false
+              },
+              get busy() {
+                return sessionStatus().type === "busy"
+              },
+            }}
+          />
+        </div>
+      }
+      bottomSpacer={
+        <>
+          {props.footer}
+          {activity(() => !activityRow())}
+        </>
+      }
       deferred={(row) => {
         if (!Predicate.isTagged(row, "AssistantPart") || row.group.type !== "part") return false
         const content = Timeline.resolveContent(messageByID().get(row.group.ref.messageID), row.group.ref.partID)

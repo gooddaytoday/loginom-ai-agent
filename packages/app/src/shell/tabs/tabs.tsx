@@ -26,6 +26,7 @@ import {
   createDraftComposerState,
   createMemoryComposerState,
   type ComposerState,
+  type Prompt,
   type PromptModel,
 } from "@/composer/state"
 import { appendPrompt, promptLength } from "@/composer/prompt-parts"
@@ -108,6 +109,8 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
     const servers = useServers()
     const pluginServers = usePluginServers()
     const platform = usePlatform()
+    const draftDisposers = new Set<(draft: DraftTab) => void>()
+    const notifyDraftDisposed = (draft: DraftTab) => draftDisposers.forEach((dispose) => dispose(draft))
     const [store, setStore, _, ready] = persisted(Persist.window("tabs"), TabStorage.Tabs, [])
 
     const [recent, setRecent, , recentReady] = persisted(Persist.window("tabs.recent"), TabStorage.Recent, {
@@ -293,6 +296,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
       memory.remove(tabKey(effect.draft))
       removeDraftPersisted(effect.draft.draftID)
+      notifyDraftDisposed(effect.draft)
     }
 
     onCleanup(memory.dispose)
@@ -347,18 +351,19 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       if (next.length !== closed.length) setClosed(() => next)
     })
 
-    const navigateTab = (tab: Tab) => {
+    const navigateTab = (tab: Tab, options?: { messageID?: string }) => {
+      const href = options?.messageID ? `${tabHref(tab)}#message-${options.messageID}` : tabHref(tab)
+
       if (preview.current()) {
         void startTransition(() => {
           preview.clear()
           setRecentKey(tabKey(tab))
-          navigate(tabHref(tab))
+          navigate(href)
         })
 
         return
       }
 
-      const href = tabHref(tab)
       setRecentKey(tabKey(tab))
       navigate(href)
     }
@@ -370,7 +375,10 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       removeInfo(key)
       removeRegions(key)
 
-      if (tab.type === "draft") removeDraftPersisted(tab.draftID)
+      if (tab.type === "draft") {
+        removeDraftPersisted(tab.draftID)
+        notifyDraftDisposed(tab)
+      }
     }
 
     const preview = createSessionPreview({
@@ -506,10 +514,17 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
         return tab
       },
+      onDraftDisposed(dispose: (draft: DraftTab) => void) {
+        draftDisposers.add(dispose)
+
+        return () => {
+          draftDisposers.delete(dispose)
+        }
+      },
       /** Opens a draft tab; pass `draftID` to know it before the draft opens. */
       async newDraft(
         draft: Omit<DraftTab, "type" | "draftID"> & { draftID?: string },
-        prompt?: string,
+        prompt?: string | Prompt,
         model?: PromptModel,
       ) {
         const draftID = draft.draftID ?? uuid()
@@ -529,6 +544,10 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       },
       updateDraft(draftID: string, draft: Partial<Omit<DraftTab, "type" | "draftID">>) {
         void startTransition(() => {
+          const previous = store.find((tab): tab is DraftTab => tab.type === "draft" && tab.draftID === draftID)
+
+          if (previous && draft.directory && draft.directory !== previous.directory) notifyDraftDisposed(previous)
+
           setStore(
             (tab) => tab.type === "draft" && tab.draftID === draftID,
             produce((tab) => Object.assign(tab, draft)),

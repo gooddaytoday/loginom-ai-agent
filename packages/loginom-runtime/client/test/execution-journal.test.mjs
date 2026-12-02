@@ -1,19 +1,80 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createExecutionJournal } from '../lib/execution-journal.mjs';
+import { createExecutionJournal, journalCopy } from '../lib/execution-journal.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 
 test('JSON business text retains its exact whitespace in durable evidence and ACK',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'dock-json-text-'));
  t.after(()=>rm(directory,{recursive:true,force:true}));
  const record=createExecutionJournal({directory,metadata:{}});
- const value=' {\n  "args": {"Code": "CHK12", "Route": "west"},\n  "message": "quoted \\\" space ",\n  "method": "GET"\n}\n';
+ const value=' {\n  "args": {"Code": "CHK12", "Route": "west"},\n  "message": "quoted \\\" space ",\n  "ui": {"messages": [{"text": "business text"}]},\n  "method": "GET"\n}\n';
  const saved=await record({phase:'node_phase_completed',receipt:{value}});
  assert.equal(saved.receipt.value,value);
  assert.equal(JSON.parse((await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim()).receipt.value,value);
+});
+
+test('LAB-2760 journal strips UI blocker text from every receipt while keeping readback evidence',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'dock-ui-text-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const record=createExecutionJournal({directory,metadata:{}});
+  const output={ui:{
+    dialogs:[{ref:'window',title:'popup-title-canary',text:'popup-body-canary',
+      error_toast:{kind:'error',caption:'popup-title-canary',message:'popup-body-canary'}}],
+    messages:[{ref:'message',text:'popup-message-canary'}],
+    masks:[{ref:'mask',kind:'modal_background',text:'popup-mask-canary'}],
+    elements:[{ref:'message',label:'popup-message-canary',signature:{label:'popup-message-canary',dialog_ref:'window'}},
+      {ref:'field',label:'Field',value:'business readback'}],
+  },wizard:{root_ref:'owner'}};
+  for(const [status,phase] of [['SUCCEEDED','node_step_completed'],['AMBIGUOUS','browser_recovery_receipt'],
+    ['NOT_APPLIED','node_observation_context_refused']]){
+    const receipt={status,output};
+    const event={phase,receipt,nested:{outcome:JSON.stringify(receipt)}};
+    const ack=await record(event);
+    assert.deepEqual(Object.fromEntries(Object.keys(event).map(key=>[key,ack[key]])),{...journalCopy(event)});
+    assert.equal(ack.receipt.status,status);
+    assert.deepEqual(JSON.parse(ack.nested.outcome),JSON.parse(JSON.stringify(ack.receipt)));
+    assert.equal(ack.receipt.output.ui.dialogs[0].ref,'window');
+    assert.equal(ack.receipt.output.ui.masks[0].kind,'modal_background');
+    assert.equal(ack.receipt.output.ui.elements[1].value,'business readback');
+    assert.equal(ack.receipt.output.wizard.root_ref,'owner');
+  }
+  const saved=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  assert.doesNotMatch(saved,/popup-(?:title|body|message|mask)-canary/);
+  assert.equal(output.ui.dialogs[0].title,'popup-title-canary');
+});
+
+test('calculator dialog text is omitted from the rollback proof and propagated error',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'calculator-proof-journal-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const record=createExecutionJournal({directory,metadata:{},redactor:createRedactor([],{sanitizeNativeErrors:true})});
+  const message='calculator-dialog-canary',code='WIZARD_CALCULATOR_VALIDATION_FAILED';
+  const validation_receipt={
+    error:{code,message},
+    output:{wizard:{calculator_validation:{source:'loginom_calculator_preview_error_dialog',field_name:'Expr1',message}}},
+    trace:['wizard_calculator_preview_error_dismissed','wizard_calculator_validation_failed'].map(event=>({event,root_ref:'owner',message})),
+  };
+  const refusal={phase:'node_phase_refused',receipt:{proof:{validation_receipt}}};
+  const saved=await record(refusal);
+  assert.deepEqual(saved.receipt,journalCopy(refusal).receipt);
+  assert.equal(saved.receipt.proof.validation_receipt.error.code,code);
+  assert.equal(saved.receipt.proof.validation_receipt.output.wizard.calculator_validation.field_name,'Expr1');
+  assert.equal(saved.receipt.proof.validation_receipt.trace[1].root_ref,'owner');
+  const outcome={error:{code:'NODE_APPLY_STOPPED',message:'Node procedure refused: '+message,cause:{code,message}}};
+  await record({phase:'completed',outcome});
+  const inline=await record({phase:'node_step_completed',outcome:{
+    error:{code,message:'Unknown MID'},
+    output:{wizard:{calculator_validation:{source:'loginom_wizard_error_tooltip',message:'Unknown MID'}}},
+    trace:[{event:'wizard_calculator_validation_failed',message:'Unknown MID'}],
+  }});
+  assert.equal(inline.outcome.error.message,'Unknown MID');
+  assert.equal(inline.outcome.trace[0].message,'Unknown MID');
+  assert.doesNotMatch(await readFile(join(directory,'execution-events.jsonl'),'utf8'),/calculator-dialog-canary/);
+  assert.equal(validation_receipt.trace[1].message,message);
 });
 
 for(const value of ['{ "password": "first-private", "password": "safe-value" }',
@@ -54,6 +115,32 @@ test('operation evidence is durable, ordered and redacted independently of trans
   if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
 });
 
+test('journal masks browser cookie arrays and URL sessions while keeping its Dock ID', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-session-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const record = createExecutionJournal({ directory, metadata: { sessionId: 'fixture-dock-id' } });
+  const cookie = 'fixture-cookie-"quoted"';
+  const session = 'fixture-browser-session';
+  const payload = {
+    cookies: [{name:'LGSID', value:cookie}],
+    url: 'https://app.loginom.ai/app/?sessionid=' + session + '&view=tree',
+  };
+  const escaped = JSON.stringify({
+    cookies: [{name:'LGSID', value:encodeURIComponent(cookie)}],
+    url: 'https://app.loginom.ai/app/?%73id=' + encodeURIComponent(session+' "quoted"') + '&view=tree',
+  });
+  await record({phase:'node_step_completed', payload, escaped});
+  const bytes = await readFile(join(directory,'execution-events.jsonl'), 'utf8');
+  const entry = JSON.parse(bytes);
+  assert.equal(entry.session_id,'fixture-dock-id');
+  assert.equal(entry.payload.cookies,'[redacted]');
+  assert.equal(entry.payload.url,'https://app.loginom.ai/app/?sessionid=%5Bredacted%5D&view=tree');
+  assert.deepEqual(JSON.parse(entry.escaped),{
+    cookies:'[redacted]', url:'https://app.loginom.ai/app/?%73id=%5Bredacted%5D&view=tree',
+  });
+  assert.doesNotMatch(bytes,/fixture-cookie-|fixture-browser-session/);
+});
+
 test('journal fails before mutation when evidence cannot be persisted safely', async t => {
   if (process.platform === 'win32') return t.skip('POSIX symlink protection');
   const directory = await mkdtemp(join(tmpdir(), 'dock-execution-symlink-'));
@@ -64,4 +151,25 @@ test('journal fails before mutation when evidence cannot be persisted safely', a
   const record = createExecutionJournal({ directory, metadata: {} });
   await assert.rejects(record({ phase: 'intent' }));
   assert.equal(await readFile(target, 'utf8'), 'unchanged');
+});
+
+test('a cancelled append to a stalled journal does not hold the process exit', async t => {
+  if (process.platform === 'win32') return t.skip('POSIX FIFO');
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-fifo-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  // A FIFO without a reader blocks open() like an unresponsive disk.
+  assert.equal(spawnSync('mkfifo', [join(directory, 'execution-events.jsonl')]).status, 0);
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    const { createExecutionJournal } = await import(${JSON.stringify(new URL('../lib/execution-journal.mjs', import.meta.url).href)});
+    const record = createExecutionJournal({ directory: ${JSON.stringify(directory)}, metadata: {} });
+    const controller = new AbortController();
+    const writing = record({ phase: 'native_connection_timeline' }, { signal: controller.signal });
+    // The caller stops waiting at its deadline, then exits with the cleanup failure.
+    await Promise.race([writing, new Promise(resolve => setTimeout(resolve, 100))]).catch(() => {});
+    controller.abort();
+    process.exit(1);
+  `], { stdio: 'ignore' });
+  const outcome = await once(child, 'exit', { signal: AbortSignal.timeout(5000) })
+    .catch(error => { child.kill('SIGKILL'); return error.code; });
+  assert.deepEqual(outcome, [1, null], 'the exit must not wait for a stalled journal request');
 });

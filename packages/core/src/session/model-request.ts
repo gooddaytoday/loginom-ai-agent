@@ -33,6 +33,7 @@ import type { Content } from "@opencode/schema/tool"
 import { Cause, Context, Effect, Layer, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { isTurnScopedSkill } from "@opencode/util/skill-attachment-scope"
 import { App } from "../app.js"
 import { Instructions } from "../instructions/index.js"
 import { Permission } from "../permission.js"
@@ -110,8 +111,11 @@ export const baseTranscript = (input: {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
   readonly includeMetadataOnly?: boolean
+  readonly includeTurnScopedSkills?: boolean
 }) => {
   const providerMetadataKey = input.model.model.route.providerMetadataKey ?? input.model.model.provider
+  // The runner can reuse a trial across tool steps. History-only requests omit its instructions.
+  const active = input.includeTurnScopedSkills ? input.messages.findLast((message) => message.type === "user") : undefined
   return {
     providerMetadataKey,
     system: [
@@ -127,7 +131,11 @@ export const baseTranscript = (input: {
     ].filter((part) => part.text.length > 0),
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
     messages: input.messages.flatMap((message): SessionRequestMessage[] => {
-      const lowered = toLLMMessages([message], input.model.ref, providerMetadataKey)
+      const source =
+        message.type === "user" && message !== active && message.metadata?.turnScopedSkills !== undefined
+          ? { ...message, skills: message.skills?.filter((skill) => !isTurnScopedSkill(message.metadata, skill.id)) }
+          : message
+      const lowered = toLLMMessages([source], input.model.ref, providerMetadataKey)
       if (input.includeMetadataOnly && lowered.length === 0 && message.type === "user" && message.metadata)
         return [{ ...Message.make({ id: message.id, role: "user", content: [] }), metadata: message.metadata }]
       return lowered.map(

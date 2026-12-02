@@ -11,6 +11,7 @@ const items = [
 ] satisfies SessionInboxInfo[]
 
 const steers: { inboxID: string; settle: () => void }[] = []
+
 const toasts: string[] = []
 
 let createSessionQueue: (typeof import("@/session/composer/queue"))["createSessionQueue"]
@@ -32,6 +33,7 @@ beforeAll(async () => {
   mock.module("@/runtime/server/client", () => ({
     ...real.client,
     useServerSDK: () => ({
+      event: { listen: () => () => undefined },
       api: {
         session: {
           inbox: {
