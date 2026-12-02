@@ -11,6 +11,11 @@ export function startupPolicy() {
 export function disableExternalStartup() {
   app.commandLine.appendSwitch("no-proxy-server")
   app.commandLine.appendSwitch("disable-background-networking")
+  // The default Chromium session can resolve its spellcheck download before its request handlers are installed.
+  app.commandLine.appendSwitch(
+    "host-resolver-rules",
+    "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.*, EXCLUDE [::1]",
+  )
   Object.assign(process.env, { NO_PROXY: "*", no_proxy: "*" })
 }
 
