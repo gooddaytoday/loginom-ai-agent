@@ -119,6 +119,7 @@ export function profileService(
             ...options,
             headers: { [LONG_REQUEST_HEADER]: "1" },
           }).catch(() => undefined))
+
           dispatch({ type: "checked", attempt: effect.attempt, result: result ?? { ok: false, issue: "unavailable" } })
           break
         }

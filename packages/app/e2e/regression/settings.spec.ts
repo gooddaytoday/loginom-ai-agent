@@ -1011,9 +1011,12 @@ const loginomPassword = "fixture-wrong-password"
 test("Loginom saves a new account after a slow check and ignores the superseded check", async ({ page }) => {
   const fixture = loginomSettingsFixture()
   await page.clock.install()
+
   const form = await openLoginomSettings(page, (request) => {
     const reply = fixture.onRpc?.(request)
+
     if (request.rpcID !== "loginom.connection" || request.method !== "save") return reply
+
     return {
       output: {
         ok: true,
@@ -1021,6 +1024,7 @@ test("Loginom saves a new account after a slow check and ignores the superseded 
       },
     }
   })
+
   await expect(form.getByText("Connected as analyst · folder /analyst", { exact: true })).toBeVisible()
   const checkPath = /\/api\/rpc\/loginom\.connection\/check(?:\?|$)/
   const held = await holdRoute(page, checkPath, { method: "POST" })
