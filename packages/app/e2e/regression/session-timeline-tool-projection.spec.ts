@@ -1607,16 +1607,21 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
         rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
     })
 
+    const summary = page.getByRole("button", { name: /^Работал / })
     const row = page.locator('[data-timeline-part-id="prt_paged_retry"]')
     const confirmed = row.getByText("Вы повторили шаг", { exact: true })
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await summary.click()
     await expect(row).toBeVisible()
     await expect.poll(() => lookups).toBeGreaterThan(0)
     await expect(confirmed).toHaveCount(0)
+    await summary.click()
 
     result = terminal(node.guid)
     const previousLookups = lookups
     await page.reload()
     await expect(confirmed).toBeVisible()
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(page.locator('[data-timeline-part-id="prt_old_read"]')).toHaveCount(0)
     expect(lookups).toBeGreaterThan(previousLookups)
     expect(prepends).toBe(0)
