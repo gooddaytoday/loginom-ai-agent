@@ -1,5 +1,7 @@
 import { Argument, Flag, GlobalFlag } from "effect/cli"
 import { Schema } from "effect"
+import { basename } from "node:path"
+import { Product } from "@loginom-ai-agent/product"
 import { CliFlag } from "../framework/flag"
 import { Spec } from "../framework/spec"
 import { Updater } from "../services/updater"
@@ -46,7 +48,14 @@ const PermissionParams = {
   ),
 }
 
-const Root = Spec.make(typeof LOGINOM_AI_AGENT_CLI_NAME === "string" ? LOGINOM_AI_AGENT_CLI_NAME : "opencode", {
+// Desktop copies the shared build under the product executable's name.
+const executable = basename(process.execPath)
+const bundled =
+  process.platform === "win32"
+    ? executable.toLowerCase() === `${Product.cliExecutable}.exe`
+    : executable === Product.cliExecutable
+const buildName = typeof LOGINOM_AI_AGENT_CLI_NAME === "string" ? LOGINOM_AI_AGENT_CLI_NAME : "opencode"
+const Root = Spec.make(bundled ? Product.cliExecutable : buildName, {
   description: "Loginom AI Agent command line interface",
   params: {
     ...ServerParams,
