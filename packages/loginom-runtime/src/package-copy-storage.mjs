@@ -63,16 +63,23 @@ export function packageCopyStorage(page, {url, account}) {
       throw error;
     }
   }
+  async function reconcileCapturedStage(part, expected, tombstone) {
+    const captured = await digest(tombstone).catch(error => {
+      // Publication cannot produce a stage larger than the package limit.
+      if (error instanceof PackageCopyError && error.code === 'package_too_large') return false;
+      throw error;
+    });
+    if (captured === null || captured === expected) return captured;
+    await restoreStagedCopy(part, tombstone);
+    throw uncertain();
+  }
   async function removeStagedCopy(part, expected, tombstone) {
     if (!await evaluate('exists', tombstone)) {
       if (await digest(part) !== expected) throw uncertain();
       await evaluate('move', part, {target:tombstone});
     } else if (await evaluate('exists', part)) throw uncertain();
     // Verify what MoveFile captured. All later deletes address the private name.
-    if (await digest(tombstone) !== expected) {
-      await restoreStagedCopy(part, tombstone);
-      throw uncertain();
-    }
+    if (await reconcileCapturedStage(part, expected, tombstone) === null) throw uncertain();
     await evaluate('delete', tombstone);
     if (await evaluate('exists', tombstone) || await evaluate('exists', part)) throw uncertain();
   }
@@ -159,7 +166,7 @@ export function packageCopyStorage(page, {url, account}) {
       return publication.hash === hash && staged.size < publication.bytes.length &&
         createHash('sha256').update(publication.bytes.subarray(0, staged.size)).digest('hex') === partHash;
     },
-    restoreStagedCopy,
+    reconcileCapturedStage,
     removeStagedCopy,
     async remove(path, expected, part, {resume = false} = {}) {
       const publicHash = await digest(path);

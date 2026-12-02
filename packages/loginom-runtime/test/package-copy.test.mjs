@@ -1207,18 +1207,21 @@ test('rollback resumes after the move to the cleanup name succeeded without a re
   assert.deepEqual(await status(revision), {kind:'draft'});
 });
 
-for (const destination of ['free', 'occupied', 'occupied during restore']) {
+for (const destination of ['free', 'occupied', 'occupied during restore', 'free with oversized capture', 'occupied by oversized file']) {
   test(`rollback after a lost capture reply preserves foreign bytes (${destination})`, async t => {
     const state = await fixture(t);
-    const {files, native, runtime, server, status, storage} = state;
+    const {files, native, runtime, server, status, storage, copy} = state;
     const published = await server.execute('save-version');
     const originalHash = await storage.digest(original);
     const publishedHash = await storage.digest(published.path);
     const {part, revision} = await interruptedUpload(t, 2, 0, state);
     const retryKey = createHash('sha256').update(JSON.stringify(['packageCopy', {action:'save-version', revision}])).digest('hex');
     const request = {id:randomUUID(), action:'save-version', retryKey};
-    const foreign = Buffer.from('foreign bytes captured after the staging hash');
-    const replacement = Buffer.from('another client occupied the original path');
+    const oversized = 32 * 1024 * 1024 + 1;
+    const foreign = destination === 'free with oversized capture'
+      ? Buffer.alloc(oversized, 0x61) : Buffer.from('foreign bytes captured after the staging hash');
+    const replacement = destination === 'occupied by oversized file'
+      ? Buffer.alloc(oversized, 0x62) : Buffer.from('another client occupied the original path');
     const move = native.MoveFile;
     const remove = native.DeleteFile;
     let captured;
@@ -1238,15 +1241,22 @@ for (const destination of ['free', 'occupied', 'occupied during restore']) {
     assert.equal(files.has(part), false);
     assert.deepEqual(files.bytes(captured), foreign);
     native.MoveFile = move;
+    const info = native.GetFileInfo;
+    let inspectedOriginalStage = false;
+    native.GetFileInfo = path => {
+      if (path === part) inspectedOriginalStage = true;
+      return info(path);
+    };
 
-    if (destination !== 'free') {
-      if (destination === 'occupied') files.set(part, replacement);
+    if (!destination.startsWith('free')) {
+      if (destination !== 'occupied during restore') files.set(part, replacement);
       else native.MoveFile = (from, to, overwrite) => {
         assert.deepEqual([from, to, overwrite], [captured, part, false]);
         files.set(part, replacement);
         return false;
       };
-      await assert.rejects(runtime().rollback(request), {code:'rollback_path_occupied', data:{path:part}});
+      const retry = destination === 'occupied by oversized file' ? runtime().guard(copy) : runtime().rollback(request);
+      await assert.rejects(retry, {code:'rollback_path_occupied', data:{path:part}});
       assert.deepEqual(files.bytes(part), replacement);
       assert.deepEqual(files.bytes(captured), foreign);
     } else {
@@ -1254,6 +1264,7 @@ for (const destination of ['free', 'occupied', 'occupied during restore']) {
       assert.equal(files.has(captured), false);
       assert.deepEqual(files.bytes(part), foreign);
     }
+    assert.equal(inspectedOriginalStage, false);
     assert.equal(deletions, 0);
     assert.equal(await storage.digest(original), originalHash);
     assert.equal(await storage.digest(published.path), publishedHash);

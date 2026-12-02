@@ -91,7 +91,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
   }
   const event = (pending, phase, details) => record({phase, operation_id:pending.id,
     action:pending.action, paths:pending.paths, ...details});
-  async function rollbackStagedWrite(state, {observed, writeID, requireStage = true} = {}) {
+  async function rollbackStagedWrite(state, {writeID, requireStage = true} = {}) {
     const {pending, ...previous} = state;
     const [source, target, part] = pending.paths;
     const hash = pending.after[target];
@@ -100,19 +100,14 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         || !/^\.agent-copy-[a-f0-9-]{36}\.part$/.test(posix.basename(part))) throw uncertain();
 
     const tombstone = cleanupPath(part, pending.id);
-    const movedHash = observed ? observed[tombstone] : await storage.digest(tombstone);
     const verifiedPart = pending.unpublishedPartHash;
     // The capture may have committed even if MoveFile never replied.
-    if (movedHash !== null && movedHash !== (verifiedPart ?? hash)) {
-      await storage.restoreStagedCopy(part, tombstone);
-      throw uncertain();
-    }
-    const partHash = observed ? observed[part] : await storage.digest(part);
-    if (partHash !== null && movedHash !== null) throw uncertain();
-    const stagedHash = partHash ?? movedHash;
+    const movedHash = await storage.reconcileCapturedStage(part, verifiedPart ?? hash, tombstone);
+    if (movedHash !== null && await storage.exists(part)) throw uncertain();
+    const stagedHash = movedHash ?? await storage.digest(part);
     if (requireStage && stagedHash === null && !verifiedPart) return;
-    const targetHash = observed ? observed[target] : await storage.digest(target);
-    if (stagedHash === null && targetHash === hash) return;
+    const targetHash = await storage.digest(target);
+    if (requireStage && stagedHash === null && targetHash === hash) return;
     const version = pending.action === 'save-version' && pending.next.versions?.[target];
     const marked = version?.recordID && version.hash === hash && version.sourceHash === pending.before[source];
     const canSettle = value => value === null || (marked && (stagedHash || verifiedPart) && value !== hash);
@@ -154,6 +149,11 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
             fingerprint !== selection.fingerprint || recordID !== selection.recordID) throw uncertain();
       }
     }
+    // Recover the captured file before any snapshot can read a competing file at the original name.
+    if (autoRollback && !signal?.aborted && isStagedCopyWrite(pending.action)) {
+      const rolledBack = await rollbackStagedWrite(state).catch(rollbackFailure);
+      if (rolledBack) return rolledBack;
+    }
     const backupStage = pending.nativeSave && !pending.nativeSave.restore && pending.backupOnly;
     const part = isStagedCopyWrite(pending.action) || backupStage ? pending.paths.at(-1) : undefined;
     const paths = Object.keys(pending.before);
@@ -172,10 +172,6 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       || observed[verification.path] !== pending.before[verification.path]);
     const before = stagingSettled && matches(pending.before);
     const backupOnly = stagingSettled && matches(pending.backupOnly);
-    if (autoRollback && !applied && !signal?.aborted && isStagedCopyWrite(pending.action)) {
-      const rolledBack = await rollbackStagedWrite(state, {observed}).catch(rollbackFailure);
-      if (rolledBack) return rolledBack;
-    }
     if (!applied && (!before && !backupOnly || pending.closesDraft)) {
       if (retry?.action !== pending.action || signal?.aborted ||
           pending.review && ['discard', 'save-version'].includes(pending.action) && retry.input.revision !== pending.review ||
@@ -216,7 +212,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       }
       if (!isStagedCopyWrite(pending.action)
           || pending.action === 'begin' && retry.input.originalPath !== pending.next.copy.original) throw uncertain();
-      return rollbackStagedWrite(state, {observed, requireStage:false}).catch(rollbackFailure);
+      return rollbackStagedWrite(state, {requireStage:false}).catch(rollbackFailure);
     }
     const next = applied ? pending.next : previous;
     if (!applied && backupOnly) {
