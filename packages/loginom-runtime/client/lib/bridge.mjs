@@ -1271,7 +1271,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Knowledge/journal failure cannot erase a completed browser receipt.
               reply.content.push({ type: 'text', text: 'Recovery context unavailable; keep the operation receipt and inspect the actual state.' });
             }
-            if (presentCopyReview && copies && userProfile && !copyAction && admission &&
+            if (presentCopyReview && copies && userProfile && !copyAction && ownedConfirmation &&
                 lastConfirmedSave?.operation_id === confirmedSave.operation_id &&
                 session.metadata.workspacePreparation?.state?.package_ref?.path === admission.path) {
               try {
@@ -1391,8 +1391,10 @@ export async function createBridge(config, session, { browserTransport: managedB
       async packageState(page, busy, inventory = false) {
         const save = lastSavedPackage?.sequence > packageSaveFloor ? lastSavedPackage : null;
         const state = await readPackageState(page, lastConfirmedSave, busy, inventory, false, { save, openedPackage });
-        if (state || !inventory) return state;
-        return (await readDeferredClose(page, busy))?.inventory ?? null;
+        if (state && state.open !== null) return state;
+        const closed = await readDeferredClose(page, busy);
+        if (!closed) return state;
+        return inventory ? closed.inventory : { ...state, open: false };
       },
       async packageAction(page, { decision, path, close, targetId }) {
         if (decision === 'discard' && !targetId) return { status: 'blocked' };
@@ -1460,6 +1462,13 @@ export async function createBridge(config, session, { browserTransport: managedB
         return browserGate(async () => {
           const blocked = { ...result, status: 'blocked' };
           if (packageBusy() || page && !ownsAllPages(page) || !(await savedFileReleased())) return blocked;
+          if (decision === 'clean' && targetId === undefined) {
+            const closed = await readDeferredClose(page, false);
+            if (closed && (path === null || path === closed.receipt.package_path)) {
+              userCloseReceipt = closed.receipt;
+              return { status: 'closed' };
+            }
+          }
           const metadata = session.metadata;
           const target = ownedPackage(page);
           if (!target) {
@@ -1580,6 +1589,14 @@ export async function createBridge(config, session, { browserTransport: managedB
         const closing = action === 'undo-save' && input.path === active
           || action === 'discard' && await copies.draftFor(active);
         const result = await copies.execute(action, input, signal);
+        if (action === 'open') {
+          if (active && active !== result.path && (await copyStorage.workspace(active))?.modified) throw notApplied();
+          const response = await invokeCopyTool('dock_prepare', {
+            operation_id:'package-copy-view-' + randomUUID(), intent:'open_package', package_path:result.path,
+          }, signal);
+          const proof = JSON.parse(response.content[0].text);
+          if (proof.prepared !== true || proof.workspace?.package_ref?.path !== result.path) throw notApplied();
+        }
         if (closing) forgetCopyPreparation();
         return result;
       },

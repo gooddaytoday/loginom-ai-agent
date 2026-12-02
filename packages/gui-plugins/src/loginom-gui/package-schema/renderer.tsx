@@ -1,11 +1,11 @@
-import { CodeBlock, Slot, Style, createKeyed, createLatest, type MountedSession, type Plugin } from "@opencode/plugin/gui"
+import { CodeBlock, Slot, Style, createKeyed, createLatest, type MountedSession, type Plugin, type ServerRef } from "@opencode/plugin/gui"
 import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { uuid } from "@opencode/util/uuid"
 import { Option } from "effect"
 import { createMemo, createResource, lazy, Suspense, untrack } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
-import { PackageSchema, readFinding, type StepNode } from "./contract"
+import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
 import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
 import { createSchemaModel } from "./model"
 import type definition from "../index"
@@ -15,6 +15,8 @@ import styles from "./schema.css?inline"
 const pageID = "package-schema"
 
 const SchemaPage = lazy(() => import("./page"))
+
+type SchemaPreview = { client: ServerRef["client"]; snapshot: Extract<Snapshot, { source: "saved" }> }
 
 function packageWorkflow(state: State) {
   if (state.status !== "ready") return
@@ -41,11 +43,11 @@ function workflowKey(node: StepNode) {
 function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   ctx.add(Style, styles)
   const { router, timeline } = builtinContext(ctx)
-  const visits = new Map<string, SessionRequest>()
+  const visits = new Map<string, { request: SessionRequest; preview?: SchemaPreview }>()
 
-  const open = (session: MountedSession, target: SessionTarget = {}) => {
+  const open = (session: MountedSession, target: SessionTarget = {}, preview?: SchemaPreview) => {
     const visit = uuid()
-    visits.set(visit, { ...sessionRequest(session), ...target })
+    visits.set(visit, { request: { ...sessionRequest(session), ...target }, preview })
     const oldest = visits.keys().next()
 
     if (visits.size > 32 && !oldest.done) visits.delete(oldest.value)
@@ -168,6 +170,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
 
         for (const part of message.content) {
           if (part.type !== "tool" || !part.name.startsWith("loginom_")) continue
+
           if (part.state.status !== "error" && part.state.status !== "completed") continue
           const node = verifiedFailureNode(nativeFailure(Option.getOrUndefined(decodeFacts(part.state.metadata?.loginom))))
 
@@ -220,18 +223,34 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
       return ctx.t("schema")
     },
     render() {
-      const model = createSchemaModel((request, signal) =>
-        "sessionID" in request ? readSchema(request, signal) : Promise.resolve({ snapshot: null }),
-      )
+      const visit = () => visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? "")
+
+      const model = createSchemaModel(async (request, signal) => {
+        signal.throwIfAborted()
+
+        if (!("sessionID" in request)) return { snapshot: null }
+        const preview = visit()?.preview
+
+        if (preview)
+          return { snapshot: ctx.servers.get(request.serverID)?.client === preview.client ? preview.snapshot : null }
+
+        return readSchema(request, signal)
+      })
 
       createKeyed(
-        () => visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? ""),
-        (request) => model.load({ ...request }),
+        () => {
+          const current = visit()
+
+          if (!current?.preview || ctx.servers.get(current.request.serverID)?.client === current.preview.client)
+            return current
+        },
+        ({ request }) => model.load({ ...request }),
         { otherwise: model.close },
       )
 
       const [copy, { refetch, mutate }] = createResource(
         () => {
+          if (visit()?.preview) return
           const current = model.state()
 
           if (current.status === "closed" || !("sessionID" in current.request)) return
@@ -334,8 +353,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
 
   return {
     preview,
-    openNode: (session: MountedSession, node: StepNode | string) =>
-      open(session, typeof node === "string" ? { targetGuid: node } : { node }),
+    openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview) =>
+      open(session, typeof node === "string" ? { targetGuid: node } : { node }, preview),
     canOpen(sessionKey: string | undefined, node: StepNode) {
       const target = availabilityTarget()
       const value = availability.latest

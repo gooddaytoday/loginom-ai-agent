@@ -59,6 +59,29 @@ test("a storage stream without Size reads the file's bytes while its size holds"
   }
 })
 
+for (const stage of ["before", "during"]) {
+  test(`rejects a stored package whose open stream disagrees with metadata ${stage} the read`, async () => {
+    const browser = fixture()
+    const info = { Size: stage === "before" ? 5 : 12 }
+    let read = false
+    const stream = {
+      Size: 12,
+      ReadBuffer(chunk) {
+        read = true
+        chunk.fill(1, 0, 5)
+        this.Size = 5
+      },
+    }
+    browser.storage.OpenFile = () => stream
+    browser.storage.GetFileInfo = () => info
+    assert.equal(await readStoredPackage(browser.page, {
+      origin, username, path: "/common/Report.lgp", deadline: Date.now() + 20_000,
+    }), null)
+    assert.equal(read, stage === "during")
+    assert.deepEqual(browser.released, [info, stream])
+  })
+}
+
 test("uploads exact bytes as a copy and never overwrites an existing package", async () => {
   const files = new Map()
   const bytes = Buffer.concat([Buffer.alloc(512 * 1024, 47), Buffer.from("demo")])

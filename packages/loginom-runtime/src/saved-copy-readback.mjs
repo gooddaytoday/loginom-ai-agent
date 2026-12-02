@@ -37,7 +37,8 @@ export function readSavedBytes(page, input) {
       if ((streamSize === undefined ? !unsizedStream : streamSize !== size) || !ownsSession()) return null;
       const bytes = new Uint8Array(size);
       await stream.ReadBuffer(bytes);
-      if (streamSize === undefined && await fileSize() !== size) return null;
+      const sizeAfterRead = streamSize === undefined ? await fileSize() : await stream.Size;
+      if (sizeAfterRead !== size || !ownsSession()) return null;
       let binary = '';
       for (let offset = 0; offset < bytes.length; offset += 16384)
         binary += String.fromCharCode(...bytes.subarray(offset, offset + 16384));
