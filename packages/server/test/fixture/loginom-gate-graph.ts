@@ -5,6 +5,42 @@ import { prepareNodeTarget } from "../../../loginom-runtime/client/lib/node-targ
 import { doc, nodeRef, originalEdge, salesCsv, workflowRef } from "./loginom-gate-scenarios"
 
 type Edge = typeof originalEdge
+const [header, ...sales] = salesCsv
+  .trim()
+  .split("\n")
+  .map((line) => line.split(";"))
+const years = sales.map(([year]) => Number(year))
+const schema = header.map((name, index) => ({ index, name, label: name, type: "integer", data_kind: "Дискретный" }))
+
+function resultExecution(operationId: string, rows: string[][], sampleRows: number) {
+  const receipt = output(operationId, "result", rows.length)
+  const execution_id = `${operationId}:execution`
+  const sample = rows.slice(0, sampleRows).map((row) =>
+    row.map((value) => ({ type: "integer", value: Number(value), is_null: false, precision: "exact" })),
+  )
+  return {
+    ...receipt,
+    output: {
+      ...receipt.output,
+      cleanup_complete: true,
+      execution: { execution_id, status: "completed" },
+      output: {
+        ports: [
+          {
+            ...receipt.output.output.ports[0],
+            execution_id,
+            freshness_basis: "completed_execution_port_source",
+            schema,
+            sample,
+            sample_rows: sample.length,
+            sample_complete: sample.length === rows.length,
+            precision: { numbers_verified: true, limitations: [], strings: "as_delivered" },
+          },
+        ],
+      },
+    },
+  }
+}
 const inputLink = Schema.decodeUnknownSync(
   Schema.Tuple([
     Schema.Struct({ source: Schema.Struct({ node_id: Schema.String }), output: Schema.Number, input: Schema.Number }),
@@ -54,12 +90,18 @@ export function gateGraph() {
     ],
     links,
   }
-  const years = salesCsv
-    .trim()
-    .split("\n")
-    .slice(1)
-    .map((line) => Number(line.split(";")[0]))
   const rows = new Map<string, number>()
+  let filterYear: number | undefined
+  let reopened: { links: Edge[]; filterYear: number | undefined } | undefined
+
+  const executeResult = (state: { links: Edge[]; filterYear: number | undefined }) => {
+    assert.deepEqual(state.links, [
+      { source: "import", output: 0, target: "filter", input: 0 },
+      { source: "filter", output: 0, target: "result", input: 0 },
+    ])
+    assert(typeof state.filterYear === "number")
+    return sales.filter(([year]) => Number(year) === state.filterYear)
+  }
   const imported = graph.nodes[0]
 
   const connect = (target: string, input: unknown) => {
@@ -84,6 +126,14 @@ export function gateGraph() {
         importLabel: imported.label,
       }
     },
+    reopenSaved() {
+      // Reopening retains graph configuration and discards the native output cache.
+      reopened = { links: structuredClone(graph.links), filterYear }
+    },
+    readReopenedResult(operationId: string, sampleRows: number) {
+      assert(reopened, "The saved package must be reopened before the verification run")
+      return resultExecution(operationId, executeResult(reopened), sampleRows)
+    },
     async apply(request: Record<string, unknown>) {
       switch (request.operation_id) {
         case "gate-import":
@@ -96,7 +146,9 @@ export function gateGraph() {
           const [[condition]] = validateFilterConditions(request.parameters).groups
           assert.equal(condition.field.name, "year")
           assert.equal(condition.operator, "=")
-          const count = years.filter((year) => year === condition.value).length
+          assert(typeof condition.value === "number")
+          filterYear = condition.value
+          const count = years.filter((year) => year === filterYear).length
           connect("filter", request.inputs)
           rows.set("filter", count)
           return output(request.operation_id, "filter", count)
@@ -154,7 +206,8 @@ export function gateGraph() {
             }
           }
           assert.equal(target.status, "SUCCEEDED", target.error)
-          return output(request.operation_id, "result", resultRows(), target.replaced_links)
+          const receipt = resultExecution(request.operation_id, executeResult({ links: graph.links, filterYear }), 0)
+          return { ...receipt, output: { ...receipt.output, replaced_links: target.replaced_links } }
         }
         default:
           throw Error("Unexpected graph request")

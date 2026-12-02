@@ -16,6 +16,12 @@ const chip =
 
 type CatalogItem = (typeof bundledItems)[number] | HubCard
 
+const skillOriginLabels = {
+  scratch: "catalog.kind.skill",
+  file: "catalog.own.file",
+  conversation: "conversationSkill.source",
+} as const
+
 type Copy = {
   title: string
   description: string
@@ -414,7 +420,7 @@ export default function CatalogPage() {
                     <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-v2-background-bg-layer-03">
                       <Icon name="file-document" />
                     </span>
-                    {t(skill.origin === "file" ? "catalog.own.file" : "catalog.kind.skill")}
+                    {t(skillOriginLabels[skill.origin])}
                   </div>
                   <h2 class="text-16-medium text-v2-text-text-base">{skill.name}</h2>
                   <p class="flex-1 text-sm leading-5 text-v2-text-text-muted">{skill.description}</p>

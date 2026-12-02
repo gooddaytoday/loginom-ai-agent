@@ -24,7 +24,7 @@
 - For an already authorized XLSX up to 16 MiB with only timestamp differences, the backend may confirm the attachment again. The canonical path, exact file ID and size must match, and a stable reread and the admitted bytes must match the session's exact-scan SHA-256.
 - Keep cancellation, parent death and runtime cleanup reliable. An uncertain operation is not replayed. Advisory mode drops its journal lock; strict mode still surfaces it for explicit acknowledgement.
 - Call timeout policy is shared with runtime `../loginom-runtime/src/call-timeout.mjs`: synchronous source/context reads may consume300000/600000ms by default, up to1800000ms diagnostically. MCP receives budget+15000ms, HostPort adds15000ms for runtime IPC, and adapter adds another15000ms with the existing180000ms minimum. Cursor continuation uses the bounded maximum transport allowance without changing the reader's original deadline. Other MCP/IPC/outer calls keep105000/120000/180000ms; cancellation and unknown effects retain their existing ownership rules.
-- Run `LOGINOM_AI_AGENT_TEST_NODE=/absolute/path/to/pinned/node bun test` and `bun typecheck` from this directory. Process/host tests require the explicit pinned Node executable; an unset variable is a test configuration failure. Desktop integration tests live in `../desktop/test/loginom`; real runtime/browser acceptance needs the pinned resources.
+- See [Host tests](#host-tests) for the isolated runner and pinned inputs. Desktop integration tests live in `../desktop/test/loginom`.
 - See [desktop connection ownership](../desktop/src/main/loginom/AGENTS.md), [runtime contracts](../loginom-runtime/AGENTS.md), and [canonical checkpoint](../../docs/migration/linux-implementation-checkpoint.md).
 
 - `script/stage-resources.ts` owns shared build-time staging for Desktop/CLI. Callers supply explicit target/output and pinned Node/browser inputs; unsupported native targets fail closed. Never import this installer into runtime code.
@@ -78,6 +78,32 @@
 - `script/bun-notices.ts generate <version> <cache> <new-output>` rebuilds `licenses/bun` from the exact upstream pins of one Bun release (B1.6); run it on Linux with that pinned Bun and replace the directory with the output. Recipes are parsed as data, never executed, and checked against `process.versions`; another Bun revision is refused. The cache keeps every download, so a rerun works offline, and its top level is the input of `build-bun-source-companion.ts`. `verify [<bundle>] [<companion-input>]` checks the bundle and the archives offline. The result stays `incomplete`: it is not a legal or relinking audit.
 
 - Private supervisor shutdown diagnostics are `runtime-close-<pid>-<uuid>.json` under the runtime state directory (0600): bounded request error class, ACK boolean and actual exit code/signal only. Never serialize remote replies or error messages. Diagnostic write failure must not change cleanup outcome; these records do not replace native package cleanup or process acceptance.
+
+## Host tests
+
+Use Bun and Node from the repository pins in `package.json` and `../product/loginom-release.json`. Export `LOGINOM_AI_AGENT_TEST_NODE` with the absolute path of that Node binary. Run the command below from the repository root after `bun install --frozen-lockfile` to use an isolated HOME.
+
+```sh
+(cd packages/loginom-host && bun run test test/managed-work-entry.test.ts)
+```
+
+This file runs the real managed entry and reply formatter with fixture browser and MCP transports. The pinned Node binary and the Bun workspace dependencies are sufficient.
+
+Run the full Linux suite as an ordinary user with Chromium's OS libraries and a working sandbox. Xvfb provides the display for the window tests. Export an absolute `PLAYWRIGHT_BROWSERS_PATH` before installing Chromium. The commands below run from the repository root and use the same locked client dependencies and Chromium pin as [Loginom CI setup](../../.github/actions/setup-loginom-inputs/action.yml).
+
+```sh
+node="$LOGINOM_AI_AGENT_TEST_NODE"
+npm="$(dirname "$node")/../lib/node_modules/npm/bin/npm-cli.js"
+(cd packages/loginom-runtime/client && "$node" "$npm" ci --ignore-scripts --omit=dev --no-audit --fund=false --workspaces=false)
+"$node" packages/loginom-runtime/client/node_modules/playwright/cli.js install chromium
+export LOGINOM_AI_AGENT_TEST_BROWSERS="$PLAYWRIGHT_BROWSERS_PATH"
+export LOGINOM_DOCK_TEST_BROWSER="$("$node" -p 'require("./packages/loginom-runtime/client/node_modules/playwright").chromium.executablePath()')"
+(cd packages/loginom-host && xvfb-run -a env GITHUB_ACTIONS=false bun run test)
+```
+
+If Chromium reports `No usable sandbox!`, check whether the host permits user namespaces for that binary. On a host with a compatible administrator-installed SUID sandbox helper, copy the pinned Chromium directory to a temporary directory, add a `chrome-sandbox` symlink beside `chrome` pointing to the root-owned helper, and set `LOGINOM_DOCK_TEST_BROWSER` to that copy of `chrome`. Keep `LOGINOM_AI_AGENT_TEST_BROWSERS` on the original browser cache for the separate resource-staging test.
+
+Run `bun run typecheck` from `packages/loginom-host`.
 
 ## Уточнение области ветки node-javascript (2026-10-14)
 

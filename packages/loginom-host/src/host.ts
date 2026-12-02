@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
 import { PackageObservation, PackagePath, type PackageAccess, type PackageRecheck } from "./package-access"
-import { CopyStatus, type CopyRequest, type CopyStatusRequest } from "./package-copy"
+import { CopyRollbackBlocked, CopyStatus, type CopyRequest, type CopyStatusRequest } from "./package-copy"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
 import { WindowSnapshot } from "./windows"
@@ -1228,6 +1228,31 @@ export async function createLoginomHost(options: {
       const current = generations.get(generation)
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
       return writeServer(current.connection.url)
+    },
+    async rollbackPackageCopy(generation: number, chat: string, runtime: Runtime) {
+      if (!writes) return
+      const current = generations.get(generation)
+      if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+      const scope = packageCopyScope(current.connection)
+      const server = writeServer(current.connection.url)
+      for (const entry of writes.pending(chat)) {
+        const action = entry.operation === "dock_prepare" ? "begin"
+          : entry.operation === "packageCopy.save-version" ? "save-version" : undefined
+        if (!action || !entry.copyRetryKey || entry.copyScope !== scope || entry.server !== server ||
+            !writes.reserveCheck(entry)) continue
+        try {
+          const result = await runtime.request("packageCopy.rollback", {
+            id: entry.id, action, retryKey: entry.copyRetryKey, operationId: entry.receipt.operationID,
+          }, 75_000).catch(() => undefined)
+          if (result === "rolled_back") await writes.finish(entry, "not_applied")
+          else if (result !== "not_applicable") {
+            if (Schema.is(Schema.Struct({ failure: CopyRollbackBlocked }))(result)) return result.failure
+            return { code: "state_check_required" as const, data: {} }
+          }
+        } finally {
+          writes.release(entry)
+        }
+      }
     },
     async copyWriteTarget(
       generation: number,
