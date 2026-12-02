@@ -53,6 +53,16 @@ export function packageCopyStorage(page, {url, account}) {
       finally { await handle.dispose(); }
     }
   }
+  async function restoreStagedCopy(part, tombstone) {
+    try {
+      await evaluate('move', tombstone, {target:part});
+    } catch (error) {
+      if (error instanceof PackageCopyError && (error.code === 'path_exists' ||
+          error.code === 'state_check_required' && await evaluate('exists', part) && await evaluate('exists', tombstone)))
+        throw new PackageCopyError('rollback_path_occupied', {path:part});
+      throw error;
+    }
+  }
   async function removeStagedCopy(part, expected, tombstone) {
     if (!await evaluate('exists', tombstone)) {
       if (await digest(part) !== expected) throw uncertain();
@@ -60,7 +70,7 @@ export function packageCopyStorage(page, {url, account}) {
     } else if (await evaluate('exists', part)) throw uncertain();
     // Verify what MoveFile captured. All later deletes address the private name.
     if (await digest(tombstone) !== expected) {
-      if (!await evaluate('exists', part)) await evaluate('move', tombstone, {target:part});
+      await restoreStagedCopy(part, tombstone);
       throw uncertain();
     }
     await evaluate('delete', tombstone);
@@ -149,6 +159,7 @@ export function packageCopyStorage(page, {url, account}) {
       return publication.hash === hash && staged.size < publication.bytes.length &&
         createHash('sha256').update(publication.bytes.subarray(0, staged.size)).digest('hex') === partHash;
     },
+    restoreStagedCopy,
     removeStagedCopy,
     async remove(path, expected, part, {resume = false} = {}) {
       const publicHash = await digest(path);

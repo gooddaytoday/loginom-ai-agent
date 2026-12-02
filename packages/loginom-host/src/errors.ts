@@ -1,4 +1,6 @@
 import { stepOperationIdPattern } from "./step-operation-id"
+import { CopyRollbackPath } from "./package-copy"
+import { Schema } from "effect"
 
 const codes = new Set([
   "DASHBOARD_ORIGIN_MISMATCH",
@@ -12,6 +14,7 @@ const codes = new Set([
   "LOGINOM_RUNTIME_CLEANUP_FAILED",
   "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED",
   "LOGINOM_COPY_ROLLBACK_UNCONFIRMED",
+  "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED",
   "LOGINOM_REPLY_INVALID",
   "DASHBOARD_INPUT_INVALID",
   "LOGINOM_GENERATION_UNAVAILABLE",
@@ -101,6 +104,7 @@ export function hostError(value: unknown) {
 const reasons: Record<string, string> = {
   LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED: "Освобождение источника образца ещё не подтверждено. Повторите вызов для проверки. Не закрывайте браузер, не сохранив пакет.",
   LOGINOM_COPY_ROLLBACK_UNCONFIRMED: "Не удалось подтвердить удаление временного файла копии. Следующая операция записи снова проверит состояние файла.",
+  LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED: "Исходный путь временного файла копии занят. Оба файла сохранены.",
   DASHBOARD_CANCELLED: "Операция dashboard отменена.",
   DASHBOARD_WRITE_UNKNOWN: "Результат публикации неизвестен. Проверьте версию на стенде; повторная запись автоматически не выполняется.",
   DASHBOARD_DELETE_BUSY: "Этот дашборд уже удаляется. Повторите запрос после завершения операции.",
@@ -120,8 +124,7 @@ const reasons: Record<string, string> = {
   LOGINOM_UPLOAD_UNCERTAIN: "Остановка или уборка загрузки не подтверждена. Не отправляйте файл повторно.",
 }
 
-// Private IPC carries only these fields. Never forward an exception's message,
-// path, cause, stack, file bytes or arbitrary details across the trust boundary.
+// Private IPC carries only these fields. Only a validated copy staging path may cross this boundary.
 export function hostFailure(value: unknown) {
   const error = hostError(value)
   const source = value && typeof value === "object" && "details" in value ? value.details : undefined
@@ -137,6 +140,8 @@ export function hostFailure(value: unknown) {
   }
   const reason = reasons[error]
   if (!reason) return { error }
+  if (error === "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED" && Schema.is(CopyRollbackPath)(source))
+    return { error, details: { reason, path: source.path } }
   const details: { reason: string; actual?: number; limit?: number; hint?: string } = { reason }
   if (error === "LOGINOM_FILE_TOO_LARGE") {
     const fields: { actual?: unknown; limit?: unknown } = source && typeof source === "object" ? source : {}

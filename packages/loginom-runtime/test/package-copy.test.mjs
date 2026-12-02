@@ -1199,6 +1199,60 @@ test('rollback resumes after the move to the cleanup name succeeded without a re
   assert.deepEqual(await status(revision), {kind:'draft'});
 });
 
+for (const destination of ['free', 'occupied', 'occupied during restore']) {
+  test(`rollback after a lost capture reply preserves foreign bytes (${destination})`, async t => {
+    const state = await fixture(t);
+    const {files, native, runtime, server, status, storage} = state;
+    const published = await server.execute('save-version');
+    const originalHash = await storage.digest(original);
+    const publishedHash = await storage.digest(published.path);
+    const {part, revision} = await interruptedUpload(t, 2, 0, state);
+    const retryKey = createHash('sha256').update(JSON.stringify(['packageCopy', {action:'save-version', revision}])).digest('hex');
+    const request = {id:randomUUID(), action:'save-version', retryKey};
+    const foreign = Buffer.from('foreign bytes captured after the staging hash');
+    const replacement = Buffer.from('another client occupied the original path');
+    const move = native.MoveFile;
+    const remove = native.DeleteFile;
+    let captured;
+    let deletions = 0;
+    native.DeleteFile = path => {
+      deletions++;
+      return remove(path);
+    };
+    native.MoveFile = (from, to, overwrite) => {
+      assert.equal(from, part);
+      files.set(from, foreign);
+      assert.equal(move(from, to, overwrite), true);
+      captured = to;
+      throw Error('reply lost after MoveFile committed');
+    };
+    await assert.rejects(runtime().rollback(request), {code:'state_check_required'});
+    assert.equal(files.has(part), false);
+    assert.deepEqual(files.bytes(captured), foreign);
+    native.MoveFile = move;
+
+    if (destination !== 'free') {
+      if (destination === 'occupied') files.set(part, replacement);
+      else native.MoveFile = (from, to, overwrite) => {
+        assert.deepEqual([from, to, overwrite], [captured, part, false]);
+        files.set(part, replacement);
+        return false;
+      };
+      await assert.rejects(runtime().rollback(request), {code:'rollback_path_occupied', data:{path:part}});
+      assert.deepEqual(files.bytes(part), replacement);
+      assert.deepEqual(files.bytes(captured), foreign);
+    } else {
+      await assert.rejects(runtime().rollback(request), {code:'state_check_required'});
+      assert.equal(files.has(captured), false);
+      assert.deepEqual(files.bytes(part), foreign);
+    }
+    assert.equal(deletions, 0);
+    assert.equal(await storage.digest(original), originalHash);
+    assert.equal(await storage.digest(published.path), publishedHash);
+    assert.deepEqual(await status(revision), {kind:'pending', action:'save-version'});
+  });
+}
+
 test('the host can read back the same confirmed rollback after losing the reply', async t => {
   const {files, runtime, part, revision, status} = await interruptedUpload(t, 2);
   const key = value => createHash('sha256').update(JSON.stringify(['packageCopy', {action:'save-version', revision:value}])).digest('hex');

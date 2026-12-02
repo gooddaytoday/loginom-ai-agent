@@ -1324,6 +1324,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         });
       } catch (error) {
         const message = config.apiKey ? String(error.message).replaceAll(config.apiKey, '[redacted]') : String(error.message);
+        if (error instanceof PackageCopyError && error.code === 'rollback_path_occupied')
+          return {isError:true,content:[{type:'text',text:JSON.stringify({
+            code:error.code, path:error.data.path, message:'Исходный путь временного файла копии занят. Оба файла сохранены.',
+          })}]};
         if (!copyOpened && request.params.name === 'dock_prepare' && request.params.arguments?.copy_for_edit === true
             && (!copyStarted || error instanceof PackageCopyError && error.code !== 'state_check_required'))
           return {isError:true,content:[{type:'text',text:JSON.stringify({

@@ -104,6 +104,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const droppedReply = join(directory, "dropped-reply")
   const entry = join(directory, "drop-reply.mjs")
   const target = "/fixture/packages/original.lgp"
+  const rollbackPart = "/fixture/packages/.agent-copy-a8fc69de-390b-4d18-8026-2a2432906c84.part"
   await writeFile(entry, `
     import {writeFileSync} from 'node:fs';
     const send = process.send.bind(process);
@@ -121,7 +122,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({}))
   await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
     import { randomUUID } from 'node:crypto';
-    import { appendFileSync, existsSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync } from 'node:fs';
     import { writeIntent } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/write-outcome.mjs")).href)};
     const owner = randomUUID(), receipts = new Map();
     let path, validation, interruptedSave = false, interruptedBegin = false, discardRequested = false, readCleanupPending = false;
@@ -167,8 +168,12 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
           : {output:{path:input.sourcePath,backupPath:'/fixture/packages/backup.lgp',recordID:'d'.repeat(64)}});
       }
       if (operation === 'packageCopy.rollback') {
-        if (input.action === 'save-version' && interruptedSave)
-          return reply(existsSync(${JSON.stringify(rollbackReady)}) ? 'rolled_back' : 'unconfirmed');
+        if (input.action === 'save-version' && interruptedSave) {
+          if (!existsSync(${JSON.stringify(rollbackReady)})) return reply('unconfirmed');
+          if (readFileSync(${JSON.stringify(rollbackReady)}, 'utf8') === 'occupied')
+            return reply({failure:{code:'rollback_path_occupied',data:{path:${JSON.stringify(rollbackPart)}}}});
+          return reply('rolled_back');
+        }
         if (input.action === 'begin' && interruptedBegin && input.operationId === 'interrupted-copy-prepare')
           return reply('rolled_back');
         return reply('not_applicable');
@@ -379,6 +384,12 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await check()).toEqual(interruptedSave)
     for (const name of ["dock_workspace_observe", "dock_node_wait", "dock_workspace_observe"])
       expect(await call("one", name)).toMatchObject({ path: target })
+    expect(await check()).toEqual(interruptedSave)
+    await writeFile(rollbackReady, "occupied")
+    await expect(write("blocked-by-occupied-path")).rejects.toMatchObject({
+      message: "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED", details: { path: rollbackPart },
+    })
+    expect(await copy(discard)).toEqual({ failure: { code: "rollback_path_occupied", data: { path: rollbackPart } } })
     expect(await check()).toEqual(interruptedSave)
     await writeFile(rollbackReady, "available")
     expect(await call("one", "dock_workspace_observe")).toMatchObject({ path: target })
