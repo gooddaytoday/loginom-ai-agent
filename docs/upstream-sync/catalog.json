@@ -374,6 +374,9 @@
     {
       "id": "CAT-34",
       "title": "Desktop quit confirmation before stopping the background service (S10-11)",
+      "notes": {
+        "packages/desktop/src/main/lifecycle/index.ts": "LAB-2869: close the renderer windows before stopping the service on quit so they release their event streams and pending requests."
+      },
       "note": "Shared Russian runtime strings are classified by CAT-25; keep the S10-11 keys documented here.",
       "paths": [
         "packages/desktop/src/main/lifecycle/index.ts",
