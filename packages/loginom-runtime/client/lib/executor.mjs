@@ -2657,7 +2657,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const state=operation.nodeApply;
     operation.lastReceipt = { id, signature, action_key: key, operation_id: id };
     return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature,
-      ...(retainedWorkspace&&key==='ui.act'&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
+      ...(retainedWorkspace&&['ui.act','node.input_port.open.internal'].includes(key)&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
         binding:{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}}}:{}),
       ...(operation.releaseDraftKey&&key==='ui.act'?{release_draft:{ticket:operation.releaseDraftKey,action_key:key}}:{}),
       ...(operation.retainedContinuation?{retained_step:{ticket:operation.retainedContinuation.ticket,action_key:key}}:{}) };
@@ -3234,14 +3234,26 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const operation=operations.get(id);
     if(operation)operation.retainedDraftChanged=true;
   };
-  const draftReceiptKey=operation=>receiptNamespace+'/'+operation.lastReceipt.id;
+  const draftReceiptKey=reference=>receiptNamespace+'/'+reference.id;
+  const readRetainedDraft=(key,signal)=>{
+    const code=`async page=>({status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
+      phase:'observed',effect_possible:false,error:null,trace:[],output:{
+        draft:await page.evaluate(${verifyRetainedDraft.toString()},${JSON.stringify(key)})}})`;
+    return execute(code,{timeout:6000,signal}).catch(()=>null);
+  };
   const checkDraftBeforeRelease=async(operation,signal)=>{
+    const opening=operation.inputOpeningRelease?.reference??operation.lastReceipt;
+    if(!operation.retainedDraftChanged&&opening?.action_key==='node.input_port.open.internal'){
+      if(!retainedWorkspace)return;
+      const key=draftReceiptKey(opening),checked=await readRetainedDraft(key,signal);
+      signal?.throwIfAborted();
+      // The input release driver may still verify a graph after manual Close.
+      if(checked?.status==='SUCCEEDED'&&checked.output?.draft===true)return key;
+      return;
+    }
     if(!operation.retainedDraftChanged&&retainedWorkspace&&operation.lastReceipt?.action_key==='ui.act'){
-      const key=draftReceiptKey(operation);
-      const code=`async page=>({status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
-        phase:'observed',effect_possible:false,error:null,trace:[],output:{
-          draft:await page.evaluate(${verifyRetainedDraft.toString()},${JSON.stringify(key)})}})`;
-      const checked=await execute(code,{timeout:6000,signal}).catch(()=>null);
+      const key=draftReceiptKey(operation.lastReceipt);
+      const checked=await readRetainedDraft(key,signal);
       if(checked?.status==='SUCCEEDED'&&checked.output?.draft==='RETAINED_DRAFT_CHANGED')markEditedDraft(operation.id);
       signal?.throwIfAborted();
       if(checked?.output?.draft===true)return key;

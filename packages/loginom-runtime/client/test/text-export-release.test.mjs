@@ -4,7 +4,10 @@ import {AjvJsonSchemaValidator} from '@modelcontextprotocol/sdk/validation/ajv';
 import {createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {releaseNodeApply} from '../lib/node-apply.mjs';
 import {nodeApplyResultSchema} from '../lib/node-result-schema.mjs';
-import {createActionRuntime} from '../lib/executor.mjs';
+import {createActionRuntime,withBrowserReceipt} from '../lib/executor.mjs';
+import {chromium} from 'playwright';
+import {runInNewContext} from 'node:vm';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {actions} from './support/executor-fixture.mjs';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -124,9 +127,9 @@ test('text export release checks cancellation before observing or closing',async
  await assert.rejects(f.run(c.signal),/release cancelled/);assert.deepEqual(f.gestures,[]);assert.equal(f.operation.deadline,1);
 });
 
-async function stoppedRuntime(phase,{browserRecovery=false,blocked=false,record=async e=>e,lostOpening}={}) {
+async function stoppedRuntime(phase,{browserRecovery=false,blocked=false,record=async e=>e,lostOpening,missingDraft=false}={}) {
  const calls=[],events=[];
- const state={blocked,open:false};
+ const state={blocked,open:false,draft:'original'};
  const graph={complete:true,document_id:'doc',workflow_ref:workflow,nodes:[{
   ref:node,type:'exports.text',label:'Export',position:{x:320,y:280},inputs:[0],outputs:[]}],links:[],foreign_links:[]};
  const support=createCandidateNodeSupport({targetOrigin:'http://test',targetBuild:'7.4.2'});
@@ -137,7 +140,11 @@ async function stoppedRuntime(phase,{browserRecovery=false,blocked=false,record=
  const stop=name=>{calls.push(name);if(name===phase)throw Error('Stopped export '+phase);};
  const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,browserRecovery,
   targetOrigin:'http://test',targetBuild:'7.4.2',onRecord:async e=>{events.push(e);return record(e);},
+  retainedWorkspace:{origin:'http://test',pathname:'/app',expectedBuild:'7.4.2',sessionId:'session'},
   execute:async code=>{
+   if(code.includes("action_key:'workspace.step'")&&code.includes('verifyRetainedDraft'))
+    return {status:'SUCCEEDED',output:{draft:state.open&&state.capturedDraft!==undefined
+     ?state.draft===state.capturedDraft||'RETAINED_DRAFT_CHANGED':false}};
    if(state.blocked)throw Error('Blocking dialog');
    const step=events.find(e=>e.phase==='node_step_prepared'&&e.action.verb==='open_input_port');
    const port={...node,direction:'input',port:0,native_index:0,port_guid:'input',opening_operation_id:step?.internal_operation_id};
@@ -170,9 +177,11 @@ async function stoppedRuntime(phase,{browserRecovery=false,blocked=false,record=
     calls.push(action.action.verb);
     if(action.action.verb==='open_input_port'){
      state.open=['wizard','click-timeout','opened'].includes(lostOpening);
+     if(state.open&&!missingDraft&&code.includes('"retained_workspace"'))state.capturedDraft=state.draft;
      throw Error('MCP error -32001: Request timed out');
     }
     assert.deepEqual(action.action,{verb:'click',ref:'ui-close'});
+    if(state.capturedDraft!==undefined)assert.ok(code.includes('"release_draft"'));
     assert.equal(state.open,true);state.open=false;
     state.closeReceipt={status:'SUCCEEDED',operation_id:action.internal_operation_id,action_key:'ui.act',action_revision:'1',
      phase:'verified',cleanup_complete:true,effect_possible:true,output:structuredClone(snapshot),error:null,trace:[]};
@@ -248,6 +257,100 @@ const recoverClosedExport=async f=>{
  assert.equal((await f.runtime.browserRecoveryHandoff('apply-export')).stopped,true);
  return f.runtime.verifyBrowserRecovery({operationId:'apply-export',step,attested:{actions_performed:['checked the graph']}});
 };
+
+for(const missingDraft of [false,true])test('LAB-2875 keeps the edited input wizard after a lost opening reply, missing snapshot='+missingDraft,async()=>{
+ const f=await stoppedRuntime('input_mapping',{lostOpening:'opened',missingDraft,browserRecovery:true});
+ f.state.draft='manual value';
+ assert.deepEqual((await f.runtime.inspect({operationId:'apply-export'})).output.recovery_options,['abandon_operation']);
+ const refused=await abandonExport(f,'keep-edited-draft');
+ assert.equal(refused.error?.code,'NODE_RELEASE_REFUSED',JSON.stringify(refused));
+ assert.equal(f.state.open,true);
+ assert.equal(f.state.draft,'manual value');
+ assert.equal(f.runtime.hasUnsettledWork(),true);
+ assert.equal((await f.runtime.browserRecoveryHandoff('apply-export')).stopped,false);
+ f.state.open=false;
+ assert.equal((await abandonExport(f,'after-user-close')).status,'SUCCEEDED');
+ assert.equal(f.runtime.hasUnsettledWork(),false);
+ assert.deepEqual(f.calls,['open_input_port']);
+});
+
+test('LAB-2875 browser receipt snapshots the original input wizard before a lost reply', {
+ skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,
+},async t=>{
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox});
+ t.after(()=>browser.close());
+ const origin='http://loginom.test',sessionId='session',build='7.4.2',openingId='apply-export:n1';
+ const binding={document_id:node.document_id,node,workflow_ref:{...workflow,navigation_path:['Server','Package','Workflow']
+  .map((label,i)=>({label,tid:workflow.prefix+';cnrNaviMode;b.s_'+i}))}};
+ for(const fault of ['unchanged','edited','absent opening'])await t.test(fault,async t=>{
+  const page=await browser.newPage();
+  t.after(()=>page.close());
+  await page.route(origin+'/app',route=>route.fulfill({contentType:'text/html',body:
+   '<div class="x-tab-active" data-tid="'+workflow.tab_tid+'">tab</div>'
+   +binding.workflow_ref.navigation_path.map(({tid,label})=>'<span data-tid="'+tid+'">'+label+'</span>').join('')
+   +'<div id="wizard" data-tid="'+workflow.prefix+';WizrdMCF"><input id="setting" value="original"></div>'}));
+  await page.goto(origin+'/app');
+  await page.evaluate(({binding,build,sessionId,openingId,hasOpening})=>{
+   class PackageTreeNode {}
+   class WorkFlowTreeNode {}
+   class ModelNodeTreeNode {}
+   class ModelInputPortsTreeNode {}
+   class ModelPortTreeNode {}
+   class WizardTreeNode {}
+   class ModelForm {}
+   class WizardModelComponentForm {}
+   const tab=document.querySelector('.x-tab-active'),root=document.querySelector('#wizard');
+   const pkg=Object.assign(new PackageTreeNode(),{Package:{},HasRunningNodes:()=>false});
+   const scenario=Object.assign(new WorkFlowTreeNode(),{ParentNode:pkg});
+   const nodeTree=Object.assign(new ModelNodeTreeNode(),{ParentNode:scenario,FGuid:binding.node.node_id,FModelNode:{}});
+   const group=Object.assign(new ModelInputPortsTreeNode(),{ParentNode:nodeTree});
+   const port={FGuid:'input',FPortIndex:0,data:{},parent:{FGuid:nodeTree.FGuid,data:nodeTree.FModelNode,FIconCls:'bg-vendor-icon-exporttextfile'}};
+   const portTree=Object.assign(new ModelPortTreeNode(),{ParentNode:group,FIndex:0,FModelNodePort:port.data});
+   const collection={FItems:[portTree],FParentNode:group};
+   group.FSubNodes=collection;nodeTree.FInputPortsRootNode=group;portTree.FCollection=collection;
+   const wizardTree=Object.assign(new WizardTreeNode(),{ParentNode:portTree});
+   const socket={},wizard=Object.assign(new WizardModelComponentForm(),{FModelSocket:socket,FView:{el:{dom:root}}});
+   const card={Controller:{Node:{data:{node:wizardTree}},FController:wizard}};
+   const connection={Connected:true,UserName:'test',Session:{}};
+   globalThis.bg={app:{Version:build,PackageTreeNode,WorkFlowTreeNode,ModelNodeTreeNode,ModelInputPortsTreeNode,
+    ModelPortTreeNode,WizardTreeNode,ModelForm,Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection},
+     Items:{Workspace:{getActiveTab:()=>card}}}}}}};
+   const scope={document_id:binding.document_id,workflow_id:binding.workflow_ref.workflow_id,node_id:binding.node.node_id};
+   globalThis.__loginomDockPreparationV1={document,id:binding.document_id,receipts:new Map([['prepare',{
+    phase:'verified',workflowId:scope.workflow_id,tab,packageNode:pkg,nodeTargetWorkflowNode:scenario,
+    request:JSON.stringify({session:sessionId}),crumbs:binding.workflow_ref.navigation_path,
+    stepSession:{connection,nativeSession:connection.Session,account:connection.UserName},
+   }]]),inputPortOpenReceipts:new Map(hasOpening?[[openingId,{...scope,operation_id:openingId,phase:'verified',
+    direction:'input',portIndex:0,nativeIndex:0,portGuid:port.FGuid,port,node:port.parent,nodeData:nodeTree.FModelNode,
+    portData:port.data,workflow:scenario,packageNode:pkg,wizard,wizardRoot:root,portTree,nodeTree,
+    portCollection:collection,wizardIndex:0,enginePort:socket}]]:[])};
+   const ui={document,epoch:'ui-doc',ids:new WeakMap([[tab,'tab']]),revision:0,
+    captureMutations(records){this.revision+=records.length;}};
+   ui.observer=new MutationObserver(records=>ui.captureMutations(records));
+   ui.observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,characterData:true});
+   globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]=ui;
+  },{binding,build,sessionId,openingId,hasOpening:fault!=='absent opening'});
+  const execute=code=>runInNewContext('('+code+')')(page);
+  const options={receipt_namespace:'draft',receipt_id:openingId,receipt_signature:'opening',operation_id:openingId};
+  const receipt={status:'SUCCEEDED',action_key:'node.input_port.open.internal',action_revision:'1',phase:'port_open',
+   operation_id:openingId,cleanup_complete:true,output:{verified:true,port:0,native_index:0,port_guid:'input'}};
+  await execute(withBrowserReceipt('('+JSON.stringify(receipt)+')',{...options,
+   retained_workspace:{origin,pathname:'/app',expectedBuild:build,sessionId,binding}}));
+  if(fault==='edited')await page.locator('#setting').fill('manual value');
+  const recovered=await execute(withBrowserReceipt('null',{...options,receipt_read:true}));
+  assert.equal(recovered.output.state,'completed');
+  const closed=await execute(withBrowserReceipt("page.locator('#wizard').evaluate(root=>{root.remove();return {status:'SUCCEEDED'};})",{
+   ...options,receipt_id:'close',receipt_signature:'close',
+   release_draft:{ticket:'draft/'+openingId,action_key:'ui.act'}}));
+  if(fault==='unchanged'){
+   assert.equal(closed.status,'SUCCEEDED');
+   assert.equal(await page.locator('#wizard').count(),0);
+  }else{
+   assert.equal(closed.status,'NOT_APPLIED');
+   assert.equal(await page.locator('#setting').inputValue(),fault==='edited'?'manual value':'original');
+  }
+ });
+});
 
 for(const browserRecovery of [false,true])test('public export review checks the original input after successful opening and wizard closure: browser='+browserRecovery,async()=>{
  const f=await stoppedRuntime('input_mapping',{lostOpening:'opened',browserRecovery});

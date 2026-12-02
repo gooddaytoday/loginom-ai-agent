@@ -56,6 +56,7 @@ for(const fault of ['none','transport','pending','receipt','action','phase','tra
   operation.nodeApply.pending.phase=fault==='phase'?'finish':'input_mapping';
   operation.nodeApply.request.target={type};
   operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key:'node.input_port.open.internal'};
+  operation.releaseDraftKey='draft/apply:n7';
   operation.transportUncertain=fault==='transport';
   operation.receipt={state:fault==='pending'?'pending':'completed',receipt:{
    operation_id:fault==='receipt'?'foreign':'apply:n7',action_key:fault==='action'?'ui.act':'node.input_port.open.internal',
@@ -79,7 +80,8 @@ for(const fault of ['none','transport','pending','receipt','action','phase','tra
    assert.equal(release,reconciliations===2);
    assert.equal(opening.port_guid,'port');
    if(fault==='owner')throw Error('Opened port wizard owner differs');
-   return {verified:true,opening_operation_id:'apply:n7',port_guid:fault==='port-guid'?'foreign':'port',port:0,native_index:0};
+   return {verified:true,opening_operation_id:'apply:n7',port_guid:fault==='port-guid'?'foreign':'port',port:0,native_index:0,
+    surface:release?'graph':'wizard'};
   };
   if(fault==='graph')operation.nodeTargetAdapter.observe=async()=>({...graphOf(),complete:false});
   if(fault==='close-lost')ui.channel.perform=async()=>{throw Error('Close reply lost');};
@@ -390,7 +392,7 @@ test('browser recovery refuses a graph that changes after manual cleanup',async(
 const request=()=>({operation_id:'apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
  target:{kind:'new',type:'imports.text',label:'Source',position:{x:320,y:280}},inputs:[],mode:'delimited',parameters:{},mappings:[],finish:'execute',
  read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
-function fixture({release:releaseDriver,type='imports.text',browserRecovery=false,receiptSequence,protectOperation,execute=async()=>{throw Error('Unexpected public transport');}}={}) {
+function fixture({release:releaseDriver,type='imports.text',browserRecovery=false,receiptSequence,protectOperation,retainedWorkspace,execute=async()=>{throw Error('Unexpected public transport');}}={}) {
  const calls=[],events=[],graph={complete:true,document_id:'doc',workflow_ref:workflow,nodes:[],links:[],foreign_links:[]};
  const adapter={observe:async()=>structuredClone(graph),preflight:async()=>{},positionMatches:(n,p)=>JSON.stringify(n.position)===JSON.stringify(p),
   reconcile:async()=>({verified:true,cleanup_complete:true}),mutate:async e=>{calls.push(e.kind);if(e.kind==='create')graph.nodes.push({ref:node,
@@ -404,7 +406,7 @@ function fixture({release:releaseDriver,type='imports.text',browserRecovery=fals
   ...(releaseDriver?{releasePending:async state=>{calls.push('release:'+state.pending.phase);return releaseDriver(state);}}:{})};
  const handler={revision:'1',modes:['delimited'],validate:()=>{},configure:ok('configure')};
  let context;
- const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,execute,browserRecovery,receiptSequence,protectOperation,
+ const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,execute,browserRecovery,receiptSequence,protectOperation,retainedWorkspace,
   nodeTargetAdapterFactory:()=>adapter,nodeApplyHandlers:new Map([[type,handler]]),nodeApplyDriverFactory:value=>{context=value;return drivers;},
   onRecord:async e=>{events.push(e);return e;}});
  return {runtime,calls,events,drivers,handler,adapter,context:()=>context};
@@ -552,6 +554,10 @@ for(const fault of [null,'foreign wizard','lost browser reply','changed connecti
  if(!fault)assert.equal(released.output.original_outcome.output.configuration.status,'discarded');
 });
 
+const retainedWorkspace={origin:'http://test',pathname:'/app',expectedBuild:'7.4.2',sessionId:'session'};
+const checksDraft=code=>code.includes("action_key:'workspace.step'")&&code.includes('verifyRetainedDraft');
+const unchangedDraft={status:'SUCCEEDED',output:{draft:true}};
+
 for(const [type,stage,port,nativeIndex] of [
  ['exports.text','wizard',0,0],['exports.excel','wizard',0,0],['exports.lgd','wizard',0,0],
  ['transform.sorting','wizard',0,0],['transform.join_data','wizard',1,2],
@@ -576,7 +582,8 @@ for(const foreign of [false,true])test('abandon_operation after '+type+' input '
   }
   return s;
  };
- const f=fixture({type,execute:async code=>{
+ const f=fixture({type,retainedWorkspace,execute:async code=>{
+  if(checksDraft(code))return unchangedDraft;
   assert.ok(code.includes('"receipt_read":true'));
   return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',operation_id:'apply',phase:'observed',
    effect_possible:false,error:null,trace:[],output:{state:'completed',receipt}};
@@ -709,8 +716,11 @@ for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu',
   action:{action_key:'node.apply',revision:'1'}},preparedNodeContext:binding,targetOrigin:'http://test',targetBuild:'7.4.2',
   record:async e=>e,execute:code=>vm.runInNewContext('('+code+')',{Date})(native.page)});
  ui.channel.reconcileInputPortOpening=(...args)=>channel.reconcileInputPortOpening(...args);
- const f=fixture({type,browserRecovery:reopenedInput,execute:async()=>({status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',
-  operation_id:'apply',phase:'observed',effect_possible:false,error:null,trace:[],output:{state:'completed',receipt}}),
+ const f=fixture({type,browserRecovery:reopenedInput,retainedWorkspace,execute:async code=>{
+  if(checksDraft(code))return unchangedDraft;
+  return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',
+   operation_id:'apply',phase:'observed',effect_possible:false,error:null,trace:[],output:{state:'completed',receipt}};
+ },
  release:()=>{const release=manual?verifyRecoveredPendingNode:releasePendingNode;
   return release({operation:f.context().operation,channel:ui.channel,readReceipt:f.context().readReceipt,deadline:Date.now()+10000});}});
  f.drivers.mapPorts=async()=>{
@@ -921,7 +931,8 @@ for(const fault of [
   if(quiet)throw Error('Opened port wizard owner differs');
   return {verified:true,...port,surface:'wizard'};
  };
- const f=fixture({type:'programming.python',execute:async code=>{
+ const f=fixture({type:'programming.python',retainedWorkspace,execute:async code=>{
+  if(checksDraft(code))return unchangedDraft;
   assert.ok(code.includes('"receipt_read":true'));assert.ok(code.includes('"receipt_id":"apply:n7"'));
   assert.ok(code.includes('"receipt_signature":"opening-signature"'));
   return {status:'SUCCEEDED',action_key:'operation.inspect',action_revision:'1',operation_id:'apply',phase:'observed',
