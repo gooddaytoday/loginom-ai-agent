@@ -10,7 +10,7 @@ import { getFilename } from "@opencode/util/path"
 import { Option, Predicate, Schema } from "effect"
 import type definition from "./index"
 import { documentationOutput } from "./documentation-run"
-import { completedUpload, confirmedSavedPackagePath, decodeFacts, loginomStepPhrase, uploadPhrase } from "./step-phrase"
+import { confirmedSavedPackagePath, decodeFacts, loginomStepPhrase } from "./step-phrase"
 
 type Copy = Pick<Parameters<Plugin.Setup<typeof definition>>[0], "t"> & {
   toolTitle: (tool: SessionMessageAssistantTool) => string
@@ -51,7 +51,6 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
   const created = new Map<string, FileEntry>()
   const journal: string[] = []
   const instructions = new Set<string>()
-  const uploads = new Set<string>()
 
   function addFile(path: string, name = getFilename(path)) {
     if (name) created.set(path, { name, path })
@@ -90,21 +89,13 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
       if (tool.type !== "tool" || tool.name === "todowrite") continue
       const state = tool.state
 
-      if (state.status !== "completed" && state.status !== "error") continue
+      if (state.status !== "completed") continue
 
       if (tool.name.startsWith("loginom_")) {
         const receipt = decodeFacts(state.metadata?.loginom)
         const facts = Option.getOrUndefined(receipt)
-        const upload = completedUpload(facts)
-        const transfer = upload && `${upload.runtimeId ?? ""}:${upload.operationId}:${upload.destination}`
 
-        if (upload && transfer && !uploads.has(transfer)) {
-          uploads.add(transfer)
-
-          journal.push(uploadPhrase(copy, upload))
-        }
-
-        if (facts?.state !== "settled" || facts.status !== "SUCCEEDED" || state.status !== "completed") continue
+        if (facts?.state !== "settled" || facts.status !== "SUCCEEDED" || facts.kind === "upload") continue
 
         if (facts.kind === "save") {
           const path = confirmedSavedPackagePath(facts)
@@ -124,7 +115,7 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
           continue
         }
 
-        if (facts.kind !== "upload") journal.push(loginomStepPhrase(copy, receipt))
+        journal.push(loginomStepPhrase(copy, receipt))
 
         const exported = Option.getOrUndefined(decodeExport(state.metadata?.loginom))?.export
 
@@ -134,7 +125,6 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
         continue
       }
 
-      if (state.status !== "completed") continue
       const write = tool.name === "write" && !tool.executed ? localWrite(state) : undefined
 
       if (write?.path) {

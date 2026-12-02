@@ -4,6 +4,7 @@ import { base64Encode } from "@opencode/util/encode"
 import { Schema } from "effect"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { SERVER, holdRoute, project, provider, session } from "../utils/app"
+import { loginomProductPlugin, loginomSettingsFixture } from "../utils/loginom-settings"
 import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { browseFiles, openFileLauncher, openReviewLauncher, reviewTabs } from "../utils/side-panel"
 import { mockOpenCodeServer } from "../utils/mock-server"
@@ -286,6 +287,75 @@ for (const width of [1440, 900, 390]) {
       const created = review.getByRole("list", { name: "Создано" }).getByRole("listitem")
       await expect(created).toHaveText(["continued.lgp"])
       await expect(created).toHaveAttribute("title", path)
+    })
+
+    test("omits a transfer to the public stand from the journal", async ({ page }) => {
+      const { status } = loginomSettingsFixture()
+      const stand = { ...status, url: "https://app.loginom.ai/", username: "user", folder: "/user", hasPassword: false }
+      const upload = { operationId: "review-upload", name: "sales.csv", folder: "/user", destination: "/user/sales.csv" }
+
+      const connection = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/api/rpc/loginom.connection/status" && response.ok(),
+      )
+
+      await openSession(page, {
+        name: "ReviewPublic",
+        sessions: [{ id: "ses_review_public", title: "Импорт продаж" }],
+        seed: { locale: "ru" },
+        plugins: [loginomProductPlugin],
+        onRpc: (request) => {
+          if (request.rpcID === "loginom.connection" && request.method === "status")
+            return { output: { ok: true, value: stand } }
+
+          if (request.rpcID === "loginom.appVerified" && request.method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+
+          return idleLoginomHeaderRpc(request)
+        },
+        pageMessages: () => ({
+          items: [
+            userMessage([userText("Загрузи таблицу и выполни узел «Продажи»")]),
+            assistantMessage([
+              toolPart("tool_review_upload", "loginom_dock_artifact_delivery_status", "completed", {}, {
+                metadata: {
+                  generation: stand.generation,
+                  loginom: { v: 1, operationId: upload.operationId, state: "settled", status: "SUCCEEDED", kind: "upload", upload },
+                },
+              }),
+              toolPart("tool_review_import", "loginom_dock_node_apply", "completed", {}, {
+                metadata: {
+                  generation: stand.generation,
+                  loginom: {
+                    v: 1, operationId: "review-import", state: "settled", status: "SUCCEEDED", kind: "execute", upload,
+                    node: { guid: "sales", label: "Продажи", type: "transformations.filter" },
+                  },
+                },
+              }),
+            ]),
+          ],
+        }),
+      })
+
+      const ready = await connection
+      expect(await ready.json()).toMatchObject({ output: { ok: true, value: stand } })
+
+      const uploadTitle = "Загрузил «sales.csv» в /user"
+      await expect(page.getByText(uploadTitle, { exact: true })).toBeVisible()
+
+      const panel = "Файлы и шаги"
+
+      if (mobile) {
+        await page.getByRole("tab", { name: "Ещё…", exact: true }).click()
+        await page.getByRole("dialog", { name: "Дополнительные опции" }).getByRole("button", { name: panel }).click()
+      } else {
+        await page.getByRole("button", { name: panel, exact: true }).click()
+      }
+
+      const review = page.getByRole("region", { name: panel, exact: true })
+      await review.getByRole("button", { name: "Журнал", exact: true }).click()
+      const journal = review.getByRole("list", { name: "Журнал" })
+      await expect(journal.getByText(uploadTitle, { exact: true })).toHaveCount(0)
+      await expect(journal.getByRole("listitem")).toHaveText(["Выполнил узел «Продажи»"])
     })
   })
 }
