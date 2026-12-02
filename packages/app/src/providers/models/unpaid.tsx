@@ -144,7 +144,7 @@ export const DialogSelectModelUnpaid: Component<{ model?: ModelState }> = (props
                 <div class="grid w-full grid-cols-1 gap-y-1.5 gap-x-2 sm:grid-cols-2">
                   <For
                     each={integrations
-                      .list()
+                      .modelProviders()
                       .filter((provider) => featuredProviders.includes(provider.id))
                       .sort((a, b) => featuredProviders.indexOf(a.id) - featuredProviders.indexOf(b.id))}
                   >
