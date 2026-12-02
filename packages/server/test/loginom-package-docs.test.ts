@@ -328,6 +328,7 @@ describe("package_docs_run (B2.5c)", () => {
         const remote = { path: "/user/Качество данных.lgp", generation: 1 }
         const bytes = yield* Effect.promise(() => fs.readFile(fixture))
         const downloads: typeof remote[] = []
+        let logoutUnconfirmed = false
         const host = scriptedHost()
         yield* Effect.acquireRelease(
           Effect.promise(() => ServiceHost.start({
@@ -339,6 +340,7 @@ describe("package_docs_run (B2.5c)", () => {
                 if (method !== "packages.download") throw Error("Unexpected Host request: " + method)
                 expect(input).toEqual(remote)
                 downloads.push(remote)
+                if (logoutUnconfirmed) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
                 return bytes.toString("base64")
               },
             }),
@@ -354,7 +356,8 @@ describe("package_docs_run (B2.5c)", () => {
           await expect(runner.prepareDocumentation({ loginom: remote, runID: cancelledID }, origin)).rejects.toBeDefined()
         })
 
-        for (const outcome of ["reload", "denied", "report"]) {
+        for (const outcome of ["reload", "denied", "logout", "collision", "report"]) {
+          logoutUnconfirmed = outcome === "logout"
           const denied = outcome === "denied"
           const previousDownloads = downloads.length
           const runID = crypto.randomUUID()
@@ -380,6 +383,19 @@ describe("package_docs_run (B2.5c)", () => {
             expect(downloads.slice(previousDownloads)).toEqual([])
             yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: false }, origin))
             yield* Effect.promise(async () => { await expect(fs.stat(prepared.directory)).rejects.toMatchObject({ code: "ENOENT" }) })
+            continue
+          }
+
+          if (logoutUnconfirmed || outcome === "collision") {
+            const existing = outcome === "collision" ? Buffer.from("existing") : undefined
+            if (existing) yield* Effect.promise(() => fs.writeFile(copy, existing))
+            yield* Effect.promise(async () => { await expect(transfer()).rejects.toBeDefined() })
+            yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: true }, origin))
+            yield* Effect.promise(() => test.client.session.remove({ sessionID: session.id }))
+            expect(yield* Effect.promise(() => fs.readdir(prepared.directory))).toEqual(existing ? [prepared.filename] : [])
+            if (existing) expect(yield* Effect.promise(() => fs.readFile(copy))).toEqual(existing)
+            expect(downloads.slice(previousDownloads)).toEqual([remote])
+            expect(yield* test.llm.requests()).toEqual([])
             continue
           }
 
@@ -460,6 +476,10 @@ describe("package_docs_run (B2.5c)", () => {
         yield* Effect.promise(() => waitForRunner(() => test.client.rpc(Runner).ready({}, { location })))
         const copy = path.join(prepared.directory, prepared.filename)
         const hash = createHash("sha256").update(copy).digest("hex").slice(0, 8)
+        const externalReference = path.join(resources, "skills/package-docs/references/hierarchy-json.md")
+        const references = ["hierarchy-json.md", "report-template.md"].map(
+          (file) => `skill://package-docs/references/${file}`,
+        )
         const report = `# Памятка для коллеги\n\nПроверьте входные данные.\n`
         const session = yield* Effect.promise(() =>
           test.client.session.create({
@@ -478,6 +498,9 @@ describe("package_docs_run (B2.5c)", () => {
               documentationFile: prepared.filename,
               customDocumentation: true,
               text: script(
+                { tool: "skill", input: { id: "package-docs" } },
+                ...references.map((path) => ({ tool: "read", input: { path } })),
+                { tool: "read", input: { path: externalReference } },
                 { tool: "write", input: { path: prepared.filename, content: "no" } },
                 { tool: "package_docs_run", input: { operation: "extract", lgp: prepared.filename } },
                 { tool: "write", input: { path: `.work/package-docs/demo-${hash}/report.md`, content: report } },
@@ -493,6 +516,28 @@ describe("package_docs_run (B2.5c)", () => {
         const messages = yield* Effect.promise(() => test.client.session.context({ sessionID: session.id }))
         expect(messages.at(-1)).toMatchObject({ type: "idle", outcome: "succeeded" })
         const emitted = messages.flatMap((message) => (message.type === "assistant" ? message.content : []))
+        expect(emitted).toContainEqual(expect.objectContaining({
+          name: "skill",
+          state: expect.objectContaining({
+            status: "completed",
+            metadata: expect.objectContaining({ directory: "skill://package-docs" }),
+            content: expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining(references[0]) })]),
+          }),
+        }))
+        for (const [index, title] of ["Hierarchy JSON", "Report template"].entries()) {
+          expect(emitted).toContainEqual(expect.objectContaining({
+            name: "read",
+            state: expect.objectContaining({
+              status: "completed",
+              input: { path: references[index] },
+              content: expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining(title) })]),
+            }),
+          }))
+        }
+        expect(emitted).toContainEqual(expect.objectContaining({
+          name: "read",
+          state: expect.objectContaining({ status: "error", input: { path: externalReference } }),
+        }))
         expect(emitted).toContainEqual(
           expect.objectContaining({
             name: "package_docs_run",

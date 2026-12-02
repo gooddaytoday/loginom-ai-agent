@@ -420,7 +420,13 @@ export async function createLoginomHost(options: {
       return false
     }
   }
-  type PackagePurpose = "packageScan" | { packageFolder: string; packageQuery?: string; packageUpload?: UploadInput; packagePath?: string }
+  type PackagePurpose = "packageScan" | {
+    packageFolder: string
+    packageQuery?: string
+    packageUpload?: UploadInput
+    packagePath?: string
+    packageDownload?: true
+  }
   async function launch(
     connection: ActiveConnection,
     chat: string,
@@ -555,6 +561,7 @@ export async function createLoginomHost(options: {
         packageQuery: typeof purpose === "object" ? purpose.packageQuery : undefined,
         packageUpload: typeof purpose === "object" ? purpose.packageUpload : undefined,
         packagePath: typeof purpose === "object" ? purpose.packagePath : undefined,
+        packageDownload: typeof purpose === "object" ? purpose.packageDownload : undefined,
         validationHttpCache: httpCache,
         validationLogout,
         // CLI supplies its explicit browser policy for background launches too.
@@ -835,18 +842,18 @@ export async function createLoginomHost(options: {
       await retainPackageDiagnostics().catch(() => undefined)
     }
   }
-  function packageStorage(input: ReadFolder | UploadInput | StoredPackage, signal?: AbortSignal) {
-    const purpose = "folder" in input
+  function packageStorage(input: ReadFolder | UploadInput | StoredPackage, signal?: AbortSignal, packageDownload?: true) {
+    const purpose: PackagePurpose = "folder" in input
       ? { packageFolder: input.folder, packageQuery: input.query }
       : "path" in input
-        ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path }
+        ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path, packageDownload }
         : { packageFolder: "/user", packageUpload: input }
     return enqueuePackageStorage("folder" in input, (operation) =>
       withPackageRuntime(input.generation, purpose, operation, async ({ ready }) => ready), signal)
   }
-  async function storedPackageBytes(input: StoredPackage, signal?: AbortSignal) {
+  async function storedPackageBytes(input: StoredPackage, signal?: AbortSignal, packageDownload?: true) {
     if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
-    const ready = await packageStorage(input, signal)
+    const ready = await packageStorage(input, signal, packageDownload)
     const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
     if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
     const bytes = Buffer.from(encoded, "base64")
@@ -1098,7 +1105,7 @@ export async function createLoginomHost(options: {
         throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
       return uploaded
     },
-    storedPackageBytes,
+    downloadStoredPackage: (input: StoredPackage, signal?: AbortSignal) => storedPackageBytes(input, signal, true),
     async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
       const bytes = await storedPackageBytes(input, signal)
       return bytes ? savedPackageSchema(basename(input.path), bytes) : null
