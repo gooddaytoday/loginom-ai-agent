@@ -9,7 +9,8 @@ if (!root || model !== "test/hub" || !process.send) throw new Error("Expected an
 const closed = Promise.withResolvers<void>()
 process.once("disconnect", closed.resolve)
 
-const build = testCatalog()
+const build = testCatalog(join(root, "hub-versions.sqlite"))
+await build(1)
 const valid = await build(2)
 const broken = await build(3)
 const foreign = await build(4, { foreignVerifiedKey: true })

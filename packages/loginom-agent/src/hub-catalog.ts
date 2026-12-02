@@ -46,7 +46,23 @@ class CatalogFetcher extends BaseFetcher {
       if (!noNewRoot) this.unavailable = true
       throw new DownloadHTTPError("Hub file unavailable", response.status)
     }
-    return response.body
+    const body = response.body.getReader()
+    return new ReadableStream<Uint8Array<ArrayBuffer>>({
+      pull: async (stream) => {
+        const chunk = await body.read().catch((error: Error) => {
+          this.unavailable = true
+          body.releaseLock()
+          throw error
+        })
+        if (chunk.done) {
+          body.releaseLock()
+          stream.close()
+        } else {
+          stream.enqueue(chunk.value)
+        }
+      },
+      cancel: (reason) => body.cancel(reason).finally(() => body.releaseLock()),
+    })
   }
 
   override downloadBytes(url: string, maxLength: number) {

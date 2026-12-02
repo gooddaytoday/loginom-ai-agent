@@ -18,7 +18,7 @@ const presets = {
 
 type Build = Parameters<typeof buildCatalog>[0]
 
-export function testCatalog() {
+export function testCatalog(historyFile: string) {
   const signers = {
     root: signer(),
     timestamp: signer(),
@@ -83,6 +83,7 @@ export function testCatalog() {
   const build = (version: number, patch: Partial<Build> & { foreignVerifiedKey?: boolean } = {}) =>
     buildCatalog({
       entries,
+      historyFile,
       revoked: [],
       signers: patch.foreignVerifiedKey
         ? { ...signers, verified: { ...signers.verified, sign: signers.community.sign } }

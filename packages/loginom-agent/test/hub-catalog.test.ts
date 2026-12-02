@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { once } from "node:events"
+import { createServer } from "node:http"
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -9,29 +11,44 @@ async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "loginom-hub-"))
   const trustedRoot = join(directory, "root.json")
   const profile = join(directory, "profile")
-  const build = testCatalog()
+  const build = testCatalog(join(directory, "versions.sqlite"))
   const first = await build(1)
   await writeFile(trustedRoot, first.root)
   let files = first.files
   let requests = 0
   let unavailable: string | undefined
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request) {
-      requests++
-      const path = new URL(request.url).pathname.slice(1)
-      if (path === unavailable) return new Response(null, { status: 503 })
-      const bytes = files.get(path)
-      return bytes ? new Response(Buffer.from(bytes)) : new Response(null, { status: 404 })
-    },
+  let truncate: string | undefined
+  const server = createServer((request, response) => {
+    requests++
+    const path = request.url?.slice(1) ?? ""
+    const bytes = files.get(path)
+    if (path === unavailable || !bytes) {
+      response.writeHead(path === unavailable ? 503 : 404).end()
+      return
+    }
+    if (path === truncate) {
+      const headers = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Length: ${bytes.length}\r\nConnection: close\r\n\r\n`)
+      request.socket.end(Buffer.concat([headers, bytes.subarray(0, 8)]))
+      return
+    }
+    response.end(bytes)
   })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Expected a loopback Hub address")
+  const baseURL = new URL(`http://127.0.0.1:${address.port}/`)
   return {
     build,
+    baseURL,
+    independentRelease: () => testCatalog(join(directory, "independent.sqlite"))(1),
     profile,
     installRoot: (root: Uint8Array) => writeFile(trustedRoot, root),
     interruptAt(path?: string) {
       unavailable = path
+    },
+    truncateAt(path?: string) {
+      truncate = path
     },
     file(path: string, bytes: Uint8Array) {
       files.set(path, bytes)
@@ -42,7 +59,7 @@ async function fixture() {
     requests: () => requests,
     list: (options?: { online?: boolean; trustedRoot?: string }) =>
       readOnlineCatalog({
-        baseURL: server.url,
+        baseURL,
         profile,
         online: true,
         trustedRoot,
@@ -50,7 +67,8 @@ async function fixture() {
         ...options,
       }),
     async [Symbol.asyncDispose]() {
-      await server.stop(true)
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
       await rm(directory, { recursive: true, force: true })
     },
   }
@@ -93,7 +111,7 @@ test("a community signature cannot authorize the verified role, even in a signed
 
 test("a catalog signed under a different root cannot take over an empty profile", async () => {
   await using hub = await fixture()
-  hub.publish(await testCatalog()(1))
+  hub.publish(await hub.independentRelease())
   expect(await hub.list()).toEqual({ status: "invalid" })
 })
 
@@ -110,7 +128,7 @@ test("replacing the installed root makes an existing profile reject the former r
   await using hub = await fixture()
   expect((await hub.list()).status).toBe("ready")
 
-  const replacement = await testCatalog()(1)
+  const replacement = await hub.independentRelease()
   await hub.installRoot(replacement.root)
   expect(await hub.list()).toEqual({ status: "invalid" })
 
@@ -175,6 +193,26 @@ test("an accepted timestamp prevents rollback even when loading its snapshot was
   hub.interruptAt("metadata/2.snapshot.json")
   expect(await hub.list()).toEqual({ status: "unavailable" })
   hub.interruptAt()
+
+  hub.publish(old)
+  expect(await hub.list()).toEqual({ status: "invalid" })
+  hub.publish(next)
+  expect((await hub.list()).status).toBe("ready")
+})
+
+test("a response cut short after its headers is unavailable and retains rollback protection", async () => {
+  await using hub = await fixture()
+  const old = await hub.build(1)
+  const next = await hub.build(2)
+  expect((await hub.list()).status).toBe("ready")
+
+  hub.publish(next)
+  hub.truncateAt("metadata/2.snapshot.json")
+  const partial = await fetch(new URL("metadata/2.snapshot.json", hub.baseURL))
+  expect(partial.status).toBe(200)
+  await expect(partial.arrayBuffer()).rejects.toThrow()
+  expect(await hub.list()).toEqual({ status: "unavailable" })
+  hub.truncateAt()
 
   hub.publish(old)
   expect(await hub.list()).toEqual({ status: "invalid" })
