@@ -591,7 +591,7 @@ async function managedDock(
       },
       model: { list: async () => { throw Error("No model access in fixture") } },
       session: { context: async () => [], get: async () => { throw Error("Unexpected session lookup") } },
-      storage: { set: async () => undefined },
+      storage: { get: async () => undefined, set: async () => undefined },
     },
     files: { ask: async () => undefined, snapshot: async () => { throw Error("Unexpected file snapshot") } },
     profiles: directory,
