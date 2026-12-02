@@ -62,10 +62,10 @@ const success = (action_key: string, operation_id: string, output: object, phase
   effect_possible: false,
   cleanup_complete: true,
   error: null,
-  trace: [],
+  trace: new Array<object>(),
   output,
 })
-const saveBrowser = () => {
+const saveBrowser = (graph?: ReturnType<typeof gateGraph>) => {
   const calls: string[] = []
   const completed = new Map<string, ReturnType<typeof success>>()
   return {
@@ -101,11 +101,26 @@ const saveBrowser = () => {
         ...success(checkpoint.action_key, operation, {
           package_ref: { kind: "package", path: packagePath, active_identity: packagePath },
           save_completed: true,
-          reopened: false,
-          workflow_preserved: true,
+          reopened: Boolean(graph),
+          workflow_preserved: !graph,
           persisted_content_verified: false,
         }),
         effect_possible: true,
+      }
+      // Scenario 10 models the checkpoint that reopens the package to verify the saved graph.
+      if (graph) {
+        outcome.trace.push({
+          event: "reopened_package_observed",
+          requested_path: packagePath,
+          actual_path: packagePath,
+          path_matches: true,
+          graph_matches: true,
+          graph: {
+            nodes: graph.nodes().map((node) => `@${node.id}:${encodeURIComponent(node.label)}`),
+            ports: [],
+            links: graph.snapshot().links,
+          },
+        })
       }
       completed.set(operation, outcome)
       if (operation === "gate-write") throw Error("Browser transport disconnected after Save")
@@ -135,7 +150,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
   let reads = 0
   let currentPath: string | null = null
   let lastSave: { path: string; confirmedAt: number } | null = null
-  const browser = saveBrowser()
+  const browser = saveBrowser(graph)
   const runtimeId = randomUUID()
   const archiveIDs = new Map(graph?.nodes().map(({ id }) => [id, randomUUID()]))
   const saveRuntime = createActionRuntime({
