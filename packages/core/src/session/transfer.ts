@@ -104,7 +104,7 @@ const layer = Layer.effect(
             location: input.location,
             subpath,
           }))
-        yield* bus
+        const publish = bus
           .publish(
             SessionEvent.Created,
             {
@@ -189,7 +189,10 @@ const layer = Layer.effect(
                 : Effect.die(defect),
             ),
           )
-        return yield* sessions.get(sessionID).pipe(Effect.orDie)
+        return yield* sessions.withExistingParent(
+          input.data.info.parentID,
+          publish.pipe(Effect.andThen(sessions.get(sessionID).pipe(Effect.orDie))),
+        )
       }),
     })
   }),

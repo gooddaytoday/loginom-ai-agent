@@ -4,7 +4,8 @@ import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { exportReceipts } from "../src/export-receipts"
+import { exportReceipts, profileExportReceipts, removeExportReceipts } from "../src/export-receipts"
+import { ServiceHost } from "../src/host"
 import { temporaryData } from "./fixture/temporary-data"
 
 const node = { document_id: "doc", workflow_id: "workflow", node_id: "node" }
@@ -17,6 +18,23 @@ const receipt = {
   name: "отчёт.txt",
   node,
 }
+
+test("a CLI profile keeps reading and deleting receipts already stored under its data directory", async () => {
+  await using temp = await temporaryData()
+  const previous = exportReceipts(join(temp.directory, "loginom", "export-receipts"))
+  const sessionID = Session.ID.create()
+  const messageID = SessionMessage.ID.make("msg_previous")
+  expect(previous.record(sessionID, messageID, receipt)).toBe("recorded")
+
+  const host = await ServiceHost.start({ data: join(temp.directory, "cli-profile") })
+  try {
+    expect(profileExportReceipts().turn({ sessionID, messageID })).toEqual({ files: [receipt] })
+    removeExportReceipts(sessionID)
+    expect(previous.turn({ sessionID, messageID })).toBeUndefined()
+  } finally {
+    await host.close()
+  }
+})
 
 test("the first confirming turn keeps the artifact; a recreated runtime can reuse its native verification ID", async () => {
   await using temp = await temporaryData()
@@ -95,6 +113,60 @@ test("journal removal reports unavailable storage so deletion can be retried", a
   expect(store.record(sessionID, messageID, receipt)).toBeUndefined()
   expect(store.turn({ sessionID, messageID })).toBeUndefined()
   expect(() => store.remove(sessionID)).toThrow("Loginom export journal unavailable")
+})
+
+test("the first confirmed receipt survives reopening when its tool result could not be published", async () => {
+  await using temp = await temporaryData()
+  const sessionID = Session.ID.create()
+  const first = SessionMessage.ID.make("msg_first")
+  const next = SessionMessage.ID.make("msg_next")
+  const store = exportReceipts(temp.directory)
+  store.start(sessionID, first)
+  {
+    using lock = new Database(join(temp.directory, "exports.sqlite"))
+    lock.exec("BEGIN IMMEDIATE")
+    // The refused write has no journal row and the caller abandons the result before publishing a tool step.
+    expect(store.record(sessionID, first, receipt)).toBeUndefined()
+  }
+  const reopened = exportReceipts(temp.directory)
+  expect(reopened.record(sessionID, next, { ...receipt, destination: "/exports/later.txt" })).toBe("duplicate")
+  expect(reopened.turn({ sessionID, messageID: first })).toEqual({ files: [receipt] })
+  expect(reopened.turn({ sessionID, messageID: next })).toEqual({ files: [] })
+  using confirmations = new Database(join(temp.directory, "export-confirmations.sqlite"), { readonly: true })
+  expect(confirmations.query("SELECT COUNT(*) AS count FROM export_artifacts").get()).toEqual({ count: 0 })
+})
+
+test("the journal records exports while confirmations are locked and deletion remains retryable", async () => {
+  await using temp = await temporaryData()
+  const sessionID = Session.ID.create()
+  const first = SessionMessage.ID.make("msg_first")
+  const next = SessionMessage.ID.make("msg_next")
+  const store = exportReceipts(temp.directory)
+  store.start(sessionID, first)
+  {
+    using lock = new Database(join(temp.directory, "exports.sqlite"), { create: false })
+    lock.exec("BEGIN IMMEDIATE")
+    expect(store.record(sessionID, first, { ...receipt, artifact_id: "pending" })).toBeUndefined()
+  }
+  {
+    using lock = new Database(join(temp.directory, "export-confirmations.sqlite"), { create: false })
+    lock.exec("BEGIN IMMEDIATE")
+    expect(store.record(sessionID, first, receipt)).toBe("recorded")
+    expect(() => store.remove(sessionID)).toThrow("Loginom export journal unavailable")
+    expect(store.turn({ sessionID, messageID: first })).toEqual({ files: [receipt] })
+  }
+  {
+    // The main journal alone owns this receipt. An unreadable journal cannot establish a new owner.
+    using lock = new Database(join(temp.directory, "exports.sqlite"), { create: false })
+    lock.exec("BEGIN EXCLUSIVE")
+    expect(store.record(sessionID, next, receipt)).toBe("unavailable")
+  }
+  expect(store.record(sessionID, next, receipt)).toBe("duplicate")
+  expect(store.turn({ sessionID, messageID: next })).toEqual({ files: [] })
+  expect(store.turn({ sessionID, messageID: first })).toEqual({ files: [receipt] })
+  store.remove(sessionID)
+  expect(store.turn({ sessionID, messageID: first })).toBeUndefined()
+  expect(store.record(sessionID, next, receipt)).toBe("recorded")
 })
 
 test("the shared journal preserves earlier Location receipts and removes only the deleted session", async () => {

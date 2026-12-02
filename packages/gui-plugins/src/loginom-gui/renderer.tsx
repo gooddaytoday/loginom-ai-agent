@@ -18,6 +18,8 @@ import {
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
+import setupAppVerified from "./app-verified"
+import closeConversation from "./close-conversation"
 import { registerComposer } from "./composer"
 import {
   DashboardLink,
@@ -34,7 +36,7 @@ import type definition from "./index"
 import setupPackageSchema from "./package-schema/renderer"
 import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
-import { watchPackageSelection } from "./package-selection"
+import { watchPackageSelection, watchPackageVariables } from "./package-selection"
 import PermissionPrompt from "./permission-dock"
 import { permissionDescription } from "./permission-model"
 import { LoginomRepeatDock } from "./repeat-dock"
@@ -42,8 +44,10 @@ import { registerPackageWindows } from "./package-windows"
 import { profileService } from "./profile-service"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
+import setupPackageChanges from "./package-changes-renderer"
 import { registerStepFailure } from "./step-failure/register"
-import setupSteps from "./step-renderer"
+import { createStepProtection } from "./step-busy"
+import { registerSteps } from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
 import { createConnection } from "./connection"
@@ -106,13 +110,18 @@ function Navigation(props: {
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  setupAppVerified(ctx)
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
   const failure = registerStepFailure(ctx)
-  setupSteps(ctx, setupPackageSchema(ctx), failure.confirmed)
+  const protection = createStepProtection(() => ctx.sessions.current())
+  const packageSchema = setupPackageSchema(ctx)
+  registerSteps(ctx, protection, failure.confirmed, packageSchema)
+  setupPackageChanges(ctx)
+  closeConversation(ctx)
   registerNodeContext(ctx)
   windowSetup(ctx)
-  registerPackageWindows(ctx)
+  registerPackageWindows(ctx, () => protection.active() !== undefined, packageSchema.openNode)
 
   const connection = createConnection(ctx)
 
@@ -277,6 +286,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
 
   const Catalog = lazy(() => import("./catalog-page"))
+  const NewSkill = lazy(() => import("./new-skill-page"))
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
   const history = ctx.stores.recent
@@ -380,6 +390,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => {
       const guard = watchPackageSelection(ctx, selected, () => setSelected(undefined), connectionCheck)
+      const variables = watchPackageVariables(ctx, guard)
 
       return (
         <Suspense>
@@ -388,6 +399,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             actions={actions()}
             choose={() => open({ select: setSelected })}
             upload={upload}
+            variables={variables}
             run={async (action, selection) => {
               if ((await guard.verify(selection)) && selected() === selection) run(action, selection)
             }}
@@ -406,6 +418,18 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     render: () => (
       <Suspense>
         <Catalog />
+      </Suspense>
+    ),
+  })
+
+  ctx.add(Page, {
+    id: "new-skill",
+    get title() {
+      return ctx.t("catalog.own.new")
+    },
+    render: () => (
+      <Suspense>
+        <NewSkill />
       </Suspense>
     ),
   })

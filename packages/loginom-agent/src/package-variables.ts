@@ -3,37 +3,9 @@ import { extname, relative, resolve } from "node:path"
 import { fileError, hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { FSUtil } from "@opencode/util/fs-util"
-import { Schema } from "effect"
 import { MAX_BYTE_ADMISSION } from "./file-profile-core"
 import { fileSnapshot } from "./file-snapshot"
-import { LoginomPackageVariables } from "./loginom-metadata"
-
-const snapshot = Schema.Struct({
-  ...LoginomPackageVariables.fields,
-  truncated: Schema.Boolean,
-})
-
-const empty = Schema.toStandardSchemaV1(Schema.Struct({}))
-export const packageVariablesRpc = {
-  id: "loginom.package-variables",
-  methods: {
-    variables: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({
-        sessionID: Schema.NonEmptyString,
-        localPath: Schema.optional(Schema.NonEmptyString),
-      })),
-      output: Schema.toStandardSchemaV1(Schema.Union([
-        Schema.Struct({ snapshot }),
-        Schema.Struct({ snapshot: Schema.Null, reason: Schema.Literal("server_snapshot_unavailable") }),
-      ])),
-      errors: {
-        invalid_session: empty, invalid_path: empty, access_denied: empty, file_not_found: empty,
-        file_changed: empty, package_too_large: empty, invalid_package: empty, unreadable_package: empty,
-      },
-    },
-  },
-  events: {},
-}
+import type { packageVariablesRpc } from "./package-variables-contract"
 
 export function packageVariablesHandler(input: {
   directory: string

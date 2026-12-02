@@ -32,6 +32,7 @@ import { useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
 import { sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { pathKey } from "@/workspaces/path-key"
 import { createSessionExporter } from "@/session/commands/export-session"
+import { createSessionDeleteGuard } from "@/session/delete-guard"
 import {
   createSessionDeleteState,
   selectSessionDeleteView,
@@ -444,7 +445,12 @@ export function createHomeSessionsController(home: HomeController) {
       return ctx ? { removedIDs: sessionTreeIDs(ctx.data.session.list(), props.session.id) } : undefined
     }
 
+    const guard = createSessionDeleteGuard(dispatch)
+
     function run(effect: SessionDeleteEffect) {
+      if (effect.type === "guard.run")
+        return guard(effect, (id, options) => serverContext(props.server)?.ctx.prepareSessionRemove(id, options))
+
       if (effect.type === "delete.run") {
         const target = serverContext(props.server)
 
@@ -452,7 +458,7 @@ export function createHomeSessionsController(home: HomeController) {
         const rows = homeRowTops()
         // The data layer hides the session at once, keeps it hidden after session.deleted, and shows it again if the
         // request fails, so the cached index drops it only once the server has.
-        const request = Promise.try(() => target.ctx.data.session.remove(effect.sessionID))
+        const request = Promise.try(effect.remove)
         animateHomeRowsUp(rows)
         void request
           .finally(() => void queryClient.invalidateQueries({ queryKey: ["home-sessions", target.conn], exact: true }))
@@ -501,11 +507,10 @@ export function createHomeSessionsController(home: HomeController) {
       )
     }
 
-    onCleanup(() => dispatch({ type: "disposed" }))
-    const busy = () => selectSessionDeleteView(deleteState()).busy
+    const view = () => selectSessionDeleteView(deleteState())
 
     return (
-      <Dialog fit>
+      <Dialog fit preventEscapeDismiss={view().committing} preventBackdropDismiss={view().committing}>
         <DialogHeader hideClose>
           <DialogTitleGroup
             title={language.t("session.delete.title")}
@@ -513,12 +518,17 @@ export function createHomeSessionsController(home: HomeController) {
           />
         </DialogHeader>
         <DialogFooter>
-          <Button variant="ghost" autofocus disabled={busy()} onClick={() => dispatch({ type: "cancel.requested" })}>
+          <Button
+            variant="ghost"
+            autofocus
+            disabled={!view().canCancel}
+            onClick={() => dispatch({ type: "cancel.requested" })}
+          >
             {language.t("common.cancel")}
           </Button>
           <Button
             variant="danger"
-            disabled={busy()}
+            disabled={view().busy}
             onClick={() => dispatch({ type: "confirm.requested", target: deleteTarget() })}
           >
             {language.t("session.delete.button")}

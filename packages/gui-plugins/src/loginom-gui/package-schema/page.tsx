@@ -1,7 +1,7 @@
 import { usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
-import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from "solid-js"
 import type { PackageSelection } from "../contract"
 import type { PackageCopy } from "../copy"
 import { profileDirectory } from "../profile-service"
@@ -9,7 +9,7 @@ import { PackageSchema, type Node, type Port } from "./contract"
 import { buildDiagram, cardHeight, cardWidth, componentKey, componentName, nativePortKey, type Diagram } from "./graph"
 import { settings } from "./settings"
 import type definition from "../index"
-import type { Event, State } from "./machine"
+import { locateSavedNode, type Event, type State } from "./machine"
 import { createSchemaModel } from "./model"
 
 type Translate = Parameters<Plugin.Setup<typeof definition>>[0]["t"]
@@ -264,7 +264,10 @@ function WorkflowView(props: {
                 observer.observe(element)
                 onCleanup(() => observer.disconnect())
                 queueMicrotask(() => {
-                  if (!element.isConnected || !finding()) return
+                  const request = props.state.request
+                  const focused = "sessionID" in request && (request.finding || request.targetGuid)
+
+                  if (!element.isConnected || !focused) return
                   const initial = current.nodes.find((node) => "index" in node && node.index === props.state.selected)
 
                   if (initial && initial.x + cardWidth > element.clientWidth) element.scrollLeft = initial.x - 28
@@ -508,8 +511,12 @@ export default function SchemaPage(props: DiagramProps) {
   )
 }
 
-export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
+export function SelectedPackageDiagram(props: {
+  entry: PackageSelection
+  renderVariables: (nodeAction: (guid: string) => (() => void) | undefined) => JSX.Element
+}) {
   const ctx = usePlugin<typeof definition>()
+  let diagram: HTMLDivElement | undefined
 
   const model = createSchemaModel(async (request, lifetime) => {
     if ("file" in request) {
@@ -552,5 +559,21 @@ export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
       : { serverID: entry.connection.server, generation: entry.connection.generation, path: entry.package.path })
   })
 
-  return <SchemaDiagram {...model} t={ctx.t} embedded />
+  function nodeAction(guid: string) {
+    const state = model.state()
+
+    if (state.status !== "ready" || !locateSavedNode(state.snapshot, guid)) return
+
+    return () => {
+      model.dispatch({ type: "focus", guid })
+      diagram?.scrollIntoView({ block: "start" })
+    }
+  }
+
+  return (
+    <>
+      <div ref={diagram}><SchemaDiagram {...model} t={ctx.t} embedded /></div>
+      {props.renderVariables(nodeAction)}
+    </>
+  )
 }

@@ -10,6 +10,7 @@ import { hostFailure } from "./errors"
 import { DashboardRead } from "./dashboard"
 import { PackageSchemaSession } from "./package-schema"
 import { ReadFolder, StoredPackage } from "./package-folder"
+import { ReadReferences } from "./package-references-contract"
 import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
 import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
@@ -231,16 +232,21 @@ async function dispatch(message: unknown) {
       }) })
       return
     }
-    if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.schema" || message.method === "packages.download") {
+    if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.schema" ||
+        message.method === "packages.download" || message.method === "packages.variables" || message.method === "packages.references") {
       const host = state.host
-      const run = message.method === "packages.list"
+      const method = message.method
+      const run = method === "packages.list"
         ? Schema.is(ReadFolder)(input) && ((signal: AbortSignal) => host.readPackageFolders(input, signal))
-        : message.method === "packages.schema"
-          ? Schema.is(StoredPackage)(input) && ((signal: AbortSignal) => host.storedPackageSchema(input, signal))
-          : message.method === "packages.download"
-            ? Schema.is(StoredPackage)(input) && (async (signal: AbortSignal) =>
-              (await host.storedPackageBytes(input, signal))?.toString("base64") ?? null)
-            : Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+        : method === "packages.upload"
+          ? Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+          : method === "packages.references"
+            ? Schema.is(ReadReferences)(input) && ((signal: AbortSignal) => host.readPackageReferences(input, signal))
+            : Schema.is(StoredPackage)(input) && (async (signal: AbortSignal) => {
+                if (method === "packages.schema") return host.storedPackageSchema(input, signal)
+                if (method === "packages.variables") return host.storedPackageVariables(input, signal)
+                return (await host.storedPackageBytes(input, signal))?.toString("base64") ?? null
+              })
       if (!run) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const controller = new AbortController()
       cancellable.set(message.id, controller)

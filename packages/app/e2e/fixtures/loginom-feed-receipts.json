@@ -4,7 +4,18 @@
     "output": "#1504 e887158b278e68369950078ff137099851e02ace: nodeResultReply, loginomFeedMetadata",
     "save": "#1484 632435e9c0a3a14b7d7099440a1a44406add82b8: loginomSaveMetadata",
     "node, output, failure, save": "#1471 c67339391b7faacd6d96b2628eaebc3c76a58259: withLoginomMetadata, decodeLoginomMetadata",
-    "waiting, configuring, reading": "#1471 c67339391b7faacd6d96b2628eaebc3c76a58259: withStepProgress"
+    "waiting, configuring, reading": "#1471 c67339391b7faacd6d96b2628eaebc3c76a58259: withStepProgress",
+    "saveGraph": "#1477 merge 2a01380c4b41627d691b41e5c78057af018a3385: compareSavedPackageGraph, loginomSaveMetadata, withSavedPackageGraph, dockToolResult",
+    "busyStart, busyEnd": "#1487: createProtectedOperation",
+    "stalled, resumed, waitingRecently": "#1460: withStepProgress with a simulated clock",
+    "nativeNodeFailure": "#1514 e883d3c378: loginomFeedMetadata; composed with #1471 withLoginomMetadata",
+    "nativeFailureWithoutNode, nativeLaunchMessage, graphConflict": "#1471 c67339391b: nodeResultReply, loginomFeedMetadata, withLoginomMetadata",
+    "pending": "#1487: nodeResultReply, loginomFeedMetadata and dockToolResult with _meta.loginomFields.busy",
+    "hostFailure": "dockHostFailure with a LOGINOM_CALL_BUSY exception from the host",
+    "failure": "#1471 c67339391b: nodeResultReply, loginomFeedMetadata, withLoginomMetadata",
+    "busyProgressStart, busyProgressEnd": "#1566: withLoginomMetadata, as called by the host adapter",
+    "readAfterBusy": "#1566: withLoginomMetadata with a settled read and the inactive busy snapshot",
+    "ambiguousSave": "executor.test.mjs lost Save checkpoint (AMBIGUOUS and active tracker), projected through loginomSaveMetadata, withLoginomMetadata and dockToolResult"
   },
   "node": {
     "v": 1,
@@ -121,12 +132,11 @@
     "v": 1,
     "operationId": "failure",
     "state": "settled",
-    "kind": "execute",
     "attempt": 1,
     "status": "FAILED",
     "phase": "node_ready",
     "node": {
-      "guid": "node-guid",
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
       "label": "Импорт CSV",
       "type": "imports.text"
     },
@@ -142,9 +152,9 @@
     "error": {
       "code": "NODE_EXECUTION_FAILED",
       "message": "Loginom не ответил",
-      "source": "loginom",
-      "attribution": "verified_node"
-    }
+      "source": "runtime"
+    },
+    "kind": "execute"
   },
   "save": {
     "v": 1,
@@ -204,5 +214,292 @@
     "startedAt": 1700000000000,
     "lastReplyAt": null,
     "stalledSince": null
+  },
+  "busyStart": {
+    "version": 1,
+    "windowId": "85401f5f-cc15-4fd3-a2cb-5ad0d67d97c6",
+    "operationId": "sales-run",
+    "active": true
+  },
+  "busyEnd": {
+    "version": 1,
+    "windowId": "85401f5f-cc15-4fd3-a2cb-5ad0d67d97c6",
+    "operationId": "sales-run",
+    "active": false
+  },
+  "stalled": {
+    "version": 1,
+    "phase": "executing",
+    "nodeType": "transform.group_data",
+    "substep": null,
+    "startedAt": 1700000078000,
+    "lastReplyAt": 1700000080000,
+    "stalledSince": 1700000110000
+  },
+  "resumed": {
+    "version": 1,
+    "phase": "executing",
+    "nodeType": "transform.group_data",
+    "substep": null,
+    "startedAt": 1700000078000,
+    "lastReplyAt": 1700000200000,
+    "stalledSince": null
+  },
+  "nativeNodeFailure": {
+    "v": 1,
+    "operationId": "native-node",
+    "state": "settled",
+    "attempt": 1,
+    "status": "FAILED",
+    "phase": "node_ready",
+    "node": {
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
+      "label": "Импорт CSV",
+      "type": "imports.text"
+    },
+    "executionId": "exec",
+    "executionStatus": "failed",
+    "effectPossible": true,
+    "cleanupComplete": true,
+    "limitations": [],
+    "nextStep": {
+      "tool": "dock_operation_inspect",
+      "instruction": "Inspect the original operation; do not repeat an unresolved effect."
+    },
+    "error": {
+      "code": "NODE_EXECUTION_FAILED",
+      "message": "В источнике отсутствует столбец «Дата»",
+      "source": "loginom",
+      "attribution": "verified_node",
+      "node": {
+        "document_id": "sales",
+        "workflow_id": "main",
+        "node_id": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}"
+      }
+    },
+    "kind": "execute"
+  },
+  "nativeFailureWithoutNode": {
+    "v": 1,
+    "operationId": "native-no-node",
+    "state": "settled",
+    "attempt": 1,
+    "status": "FAILED",
+    "phase": "node_ready",
+    "node": {
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
+      "label": "Импорт CSV",
+      "type": "imports.text"
+    },
+    "executionId": "exec",
+    "executionStatus": "failed",
+    "effectPossible": true,
+    "cleanupComplete": true,
+    "limitations": [],
+    "nextStep": {
+      "tool": "dock_operation_inspect",
+      "instruction": "Inspect the original operation; do not repeat an unresolved effect."
+    },
+    "error": {
+      "code": "NODE_EXECUTION_FAILED",
+      "message": "Поле «Выручка» не найдено",
+      "source": "loginom",
+      "attribution": "verified_node"
+    },
+    "kind": "execute"
+  },
+  "nativeLaunchMessage": {
+    "v": 1,
+    "operationId": "native-after-launch",
+    "state": "settled",
+    "attempt": 1,
+    "status": "FAILED",
+    "phase": "node_ready",
+    "node": {
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
+      "label": "Импорт CSV",
+      "type": "imports.text"
+    },
+    "executionId": "exec",
+    "executionStatus": "failed",
+    "effectPossible": true,
+    "cleanupComplete": true,
+    "limitations": [],
+    "nextStep": {
+      "tool": "dock_operation_inspect",
+      "instruction": "Inspect the original operation; do not repeat an unresolved effect."
+    },
+    "error": {
+      "code": "NODE_EXECUTION_FAILED",
+      "message": "Нет доступа к источнику",
+      "source": "loginom",
+      "attribution": "after_launch"
+    },
+    "kind": "execute"
+  },
+  "graphConflict": {
+    "v": 1,
+    "operationId": "sales-run",
+    "state": "settled",
+    "attempt": 1,
+    "status": "NOT_APPLIED",
+    "phase": "node_ready",
+    "node": {
+      "guid": "{fc94c88b-6b37-451b-9d57-a9378122d8a3}",
+      "label": "Импорт CSV",
+      "type": "imports.text"
+    },
+    "executionId": "exec",
+    "executionStatus": "failed",
+    "effectPossible": true,
+    "cleanupComplete": true,
+    "limitations": [],
+    "nextStep": {
+      "tool": "dock_operation_inspect",
+      "instruction": "Inspect the original operation; do not repeat an unresolved effect."
+    },
+    "error": {
+      "code": "NODE_GRAPH_CONFLICT",
+      "message": "The live workflow changed before the action was verified.",
+      "source": "runtime"
+    },
+    "kind": "execute"
+  },
+  "pending": {
+    "generation": 1,
+    "loginom": {
+      "v": 1,
+      "operationId": "sales-run",
+      "state": "running",
+      "busy": {
+        "version": 1,
+        "windowId": "85401f5f-cc15-4fd3-a2cb-5ad0d67d97c6",
+        "operationId": "sales-run",
+        "active": true
+      },
+      "limitations": []
+    },
+    "loginomPending": true
+  },
+  "hostFailure": {
+    "error": "LOGINOM_CALL_BUSY",
+    "metadata": {
+      "generation": 1,
+      "isError": true,
+      "loginomHostError": "LOGINOM_CALL_BUSY"
+    }
+  },
+  "waitingRecently": {
+    "version": 1,
+    "phase": "waiting",
+    "nodeType": null,
+    "substep": null,
+    "startedAt": 1700000078000,
+    "lastReplyAt": 1700000190000,
+    "stalledSince": null
+  },
+  "busyProgressStart": {
+    "v": 1,
+    "operationId": "sales-run",
+    "state": "running",
+    "busy": {
+      "version": 1,
+      "windowId": "85401f5f-cc15-4fd3-a2cb-5ad0d67d97c6",
+      "operationId": "sales-run",
+      "active": true
+    }
+  },
+  "busyProgressEnd": {
+    "v": 1,
+    "operationId": "sales-run",
+    "state": "settled",
+    "busy": {
+      "version": 1,
+      "windowId": "85401f5f-cc15-4fd3-a2cb-5ad0d67d97c6",
+      "operationId": "sales-run",
+      "active": false
+    }
+  },
+  "readAfterBusy": {
+    "operationId": "sales-run",
+    "state": "settled",
+    "status": "SUCCEEDED",
+    "node": {
+      "guid": "sales-node",
+      "label": "Продажи",
+      "type": "transform.group_data"
+    },
+    "v": 1,
+    "kind": "read",
+    "busy": {
+      "version": 1,
+      "windowId": "85401f5f-cc15-4fd3-a2cb-5ad0d67d97c6",
+      "operationId": "sales-run",
+      "active": false
+    }
+  },
+  "ambiguousSave": {
+    "generation": 1,
+    "loginom": {
+      "v": 1,
+      "operationId": "lost-save",
+      "state": "settled",
+      "kind": "save",
+      "busy": {
+        "version": 1,
+        "windowId": "7db847df-b788-4b97-868f-5b3dcde0bda0",
+        "operationId": "lost-save",
+        "active": true
+      },
+      "verificationRequest": {
+        "kind": "save",
+        "original": true,
+        "runtimeId": "7db847df-b788-4b97-868f-5b3dcde0bda0",
+        "documentId": "save-fixture",
+        "startSequence": 1
+      },
+      "status": "AMBIGUOUS"
+    },
+    "isError": true
+  },
+  "saveGraph": {
+    "v": 1,
+    "operationId": "save-fixture",
+    "state": "settled",
+    "kind": "save",
+    "savedPackageGraph": {
+      "saveOperationId": "save-fixture",
+      "packagePath": "/user/Продажи.lgp",
+      "status": "compared",
+      "scope": "activeWorkflow",
+      "savedLabels": [
+        {
+          "nodeId": "4527f5b0-c77f-4fcc-91be-fccae0406581",
+          "label": "Левое"
+        }
+      ],
+      "changes": [
+        {
+          "kind": "node_renamed",
+          "nodeId": "4527f5b0-c77f-4fcc-91be-fccae0406581",
+          "before": "Слияние",
+          "saved": "Левое",
+          "observedBeforeSave": "Слияние",
+          "repair": {
+            "label": "Попросить исправить",
+            "prompt": "Проверьте, можно ли восстановить имя \"Слияние\" у узла 4527f5b0-c77f-4fcc-91be-fccae0406581, сейчас сохранённого как \"Левое\"."
+          }
+        }
+      ],
+      "uncheckedSorting": [],
+      "renameAttribution": "unconfirmed"
+    },
+    "evidence": [
+      {
+        "kind": "saved",
+        "path": "/user/Продажи.lgp"
+      }
+    ],
+    "status": "SUCCEEDED"
   }
 }

@@ -1,5 +1,6 @@
 export * as SessionRecentText from "./recent-text.js"
 
+import { isTurnScopedSkill } from "@opencode/util/skill-attachment-scope"
 import type { SessionMessage } from "./message.js"
 import type { SessionStored } from "./stored.js"
 
@@ -23,7 +24,9 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
     case "user": {
       const skills =
         message.skills?.flatMap((skill) =>
-          skill.text === undefined ? [] : [`[Skill activated: ${skill.name}]\n${skill.text}`],
+          skill.text === undefined || isTurnScopedSkill(message.metadata, skill.id)
+            ? []
+            : [`[Skill activated: ${skill.name}]\n${skill.text}`],
         ) ?? []
       const files =
         message.files?.map((file) => {

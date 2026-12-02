@@ -1,18 +1,22 @@
-import { CodeBlock, Slot, Style, createKeyed, type MountedSession, type Plugin } from "@opencode/plugin/gui"
+import { CodeBlock, Slot, Style, createKeyed, createLatest, type MountedSession, type Plugin, type ServerRef } from "@opencode/plugin/gui"
 import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { uuid } from "@opencode/util/uuid"
-import { createResource, lazy, Suspense, untrack } from "solid-js"
+import { Option } from "effect"
+import { createMemo, createResource, lazy, Suspense, untrack } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
-import { PackageSchema, readFinding, type StepNode } from "./contract"
-import type { SessionRequest, State } from "./machine"
+import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
+import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
 import { createSchemaModel } from "./model"
 import type definition from "../index"
+import { decodeFacts, nativeFailure, verifiedFailureNode } from "../step-phrase"
 import styles from "./schema.css?inline"
 
 const pageID = "package-schema"
 
 const SchemaPage = lazy(() => import("./page"))
+
+type SchemaPreview = { client: ServerRef["client"]; snapshot: Extract<Snapshot, { source: "saved" }> }
 
 function packageWorkflow(state: State) {
   if (state.status !== "ready") return
@@ -20,20 +24,198 @@ function packageWorkflow(state: State) {
   return state.snapshot.source === "window" ? state.snapshot.workflow : state.snapshot.target
 }
 
+function sessionRequest(session: MountedSession) {
+  return {
+    sessionID: session.id,
+    serverID: session.server.id,
+    directory: session.directory,
+  }
+}
+
+function nodeRequest(session: MountedSession, node: StepNode): SessionRequest {
+  return { ...sessionRequest(session), node }
+}
+
+function workflowKey(node: StepNode) {
+  return JSON.stringify([node.document_id, node.workflow_id])
+}
+
 function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   ctx.add(Style, styles)
-  const router = builtinContext(ctx).router
-  const visits = new Map<string, SessionRequest>()
+  const { router, timeline } = builtinContext(ctx)
+  const visits = new Map<string, { request: SessionRequest; preview?: SchemaPreview }>()
 
-  const open = (session: MountedSession, target?: Pick<SessionRequest, "finding" | "node">) => {
+  const open = (session: MountedSession, target: SessionTarget = {}, preview?: SchemaPreview) => {
     const visit = uuid()
-    const request = { sessionID: session.id, serverID: session.server.id, directory: session.directory }
-    visits.set(visit, target?.finding ? { ...request, finding: target.finding } : target?.node ? { ...request, node: target.node } : request)
+    visits.set(visit, { request: { ...sessionRequest(session), ...target }, preview })
     const oldest = visits.keys().next()
 
     if (visits.size > 32 && !oldest.done) visits.delete(oldest.value)
     router.openPage(pageID, new URLSearchParams({ visit }))
   }
+
+  const pending = new Map<string, Promise<LoadResult>>()
+
+  function readSchema(request: SessionRequest, signal: AbortSignal) {
+    const key = JSON.stringify([request.serverID, request.sessionID])
+    const start = () => {
+      signal.throwIfAborted()
+      return fetchSchema(request, signal)
+    }
+
+    // The managed window accepts one schema read at a time, including reads from a previous revision.
+    const result = Promise.resolve(pending.get(key)).then(start, start)
+    const done = () => {
+      if (pending.get(key) === result) pending.delete(key)
+    }
+
+    pending.set(key, result)
+    void result.then(done, done)
+    return result
+  }
+
+  async function fetchSchema(request: SessionRequest, signal: AbortSignal): Promise<LoadResult> {
+    const server = ctx.servers.get(request.serverID)
+
+    if (!server) throw Error("Server unavailable")
+
+    const input = request.finding
+      ? { sessionID: request.sessionID, source: "saved" as const }
+      : request.node
+        ? {
+            sessionID: request.sessionID,
+            target: { document_id: request.node.document_id, workflow_id: request.node.workflow_id },
+          }
+        : { sessionID: request.sessionID }
+
+    try {
+      return await server.client.rpc(PackageSchema).schema(input, {
+        location: { directory: request.directory },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(request.node ? 43_000 : 15_000)]),
+      })
+    } catch (error) {
+      if (isInvalidSession(error)) return { snapshot: null, reason: "workspaceUnavailable" }
+      throw error
+    }
+  }
+
+  const previewScope = createMemo(
+    () => {
+      const session = ctx.sessions.current()
+
+      if (!session || timeline.detail() !== "detailed") return
+
+      return {
+        sessionID: session.id,
+        serverID: session.server.id,
+        directory: session.directory,
+        visit: session.visit,
+        client: session.server.client,
+        key: session.key,
+      }
+    },
+    undefined,
+    {
+      equals: (a, b) => a?.visit === b?.visit && a?.directory === b?.directory && a?.client === b?.client,
+    },
+  )
+
+  type PreviewRead = Promise<LoadResult["snapshot"]>
+
+  type Preview = { scope: NonNullable<ReturnType<typeof previewScope>>; key: symbol; load(): PreviewRead }
+
+  const preview = createMemo<Preview | undefined>((previous) => {
+    const scope = previewScope()
+
+    if (!scope) return
+
+    const active = ctx.servers.get(scope.serverID)?.data.session.status(scope.sessionID)
+
+    // Keep an existing preview during the turn. Settling the turn starts a new revision.
+    if (active === "running") return previous?.scope === scope ? previous : undefined
+
+    const key = Symbol()
+    let snapshot: PreviewRead | undefined
+
+    return {
+      scope,
+      key,
+      load() {
+        if (snapshot) return snapshot
+
+        snapshot = Promise.resolve().then(() => {
+          if (ctx.signal.aborted || preview()?.key !== key) return null
+
+          return readSchema(scope, ctx.signal).then(({ snapshot }) => snapshot)
+        })
+
+        return snapshot
+      },
+    }
+  })
+
+  const availabilityTarget = createMemo(
+    () => {
+      const session = ctx.sessions.current()
+
+      if (!session?.location || !session.server.connected || session.server.data.session.status(session.id) !== "idle")
+        return
+
+      const messages = session.server.data.session.message.list(session.id)
+      const latest = messages.findLast((message) => message.type === "assistant")
+      const targets = new Map<string, StepNode>()
+
+      for (const message of messages) {
+        if (message.type !== "assistant") continue
+
+        for (const part of message.content) {
+          if (part.type !== "tool" || !part.name.startsWith("loginom_")) continue
+
+          if (part.state.status !== "error" && part.state.status !== "completed") continue
+          const node = verifiedFailureNode(nativeFailure(Option.getOrUndefined(decodeFacts(part.state.metadata?.loginom))))
+
+          if (node) targets.set(workflowKey(node), node)
+        }
+      }
+
+      if (targets.size)
+        return {
+          session,
+          client: session.server.client,
+          location: session.location,
+          latest: latest?.id,
+          completed: latest?.time.completed,
+          signature: JSON.stringify([...targets.keys()]),
+          targets,
+        }
+    },
+    undefined,
+    {
+      equals: (a, b) =>
+        a?.session.visit === b?.session.visit &&
+        a?.client === b?.client &&
+        a?.location.directory === b?.location.directory &&
+        a?.location.workspaceID === b?.location.workspaceID &&
+        a?.latest === b?.latest &&
+        a?.completed === b?.completed &&
+        a?.signature === b?.signature,
+    },
+  )
+
+  const availability = createLatest(availabilityTarget, async (target, signal) => {
+    const snapshots = new Map<string, LoadResult>()
+
+    // Runtime has one read at a time. Errors in the same workflow share a snapshot.
+    for (const [key, node] of target.targets) {
+      signal.throwIfAborted()
+      const request = nodeRequest(target.session, node)
+      const result = await readSchema(request, signal).catch(() => undefined)
+
+      if (result) snapshots.set(key, result)
+    }
+
+    return { current: () => availabilityTarget() === target, snapshots }
+  })
 
   ctx.add(Page, {
     id: pageID,
@@ -41,40 +223,34 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
       return ctx.t("schema")
     },
     render() {
+      const visit = () => visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? "")
+
       const model = createSchemaModel(async (request, signal) => {
+        signal.throwIfAborted()
+
         if (!("sessionID" in request)) return { snapshot: null }
-        const server = ctx.servers.get(request.serverID)
+        const preview = visit()?.preview
 
-        if (!server) throw Error("Server unavailable")
+        if (preview)
+          return { snapshot: ctx.servers.get(request.serverID)?.client === preview.client ? preview.snapshot : null }
 
-        const input = request.finding
-          ? { sessionID: request.sessionID, source: "saved" as const }
-          : request.node
-            ? {
-                sessionID: request.sessionID,
-                target: { document_id: request.node.document_id, workflow_id: request.node.workflow_id },
-              }
-            : { sessionID: request.sessionID }
-
-        try {
-          return await server.client.rpc(PackageSchema).schema(input, {
-            location: { directory: request.directory },
-            signal: AbortSignal.any([signal, AbortSignal.timeout(request.node ? 43_000 : 15_000)]),
-          })
-        } catch (error) {
-          if (isInvalidSession(error)) return { snapshot: null, reason: "workspaceUnavailable" }
-          throw error
-        }
+        return readSchema(request, signal)
       })
 
       createKeyed(
-        () => visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? ""),
-        (request) => model.load({ ...request }),
+        () => {
+          const current = visit()
+
+          if (!current?.preview || ctx.servers.get(current.request.serverID)?.client === current.preview.client)
+            return current
+        },
+        ({ request }) => model.load({ ...request }),
         { otherwise: model.close },
       )
 
       const [copy, { refetch, mutate }] = createResource(
         () => {
+          if (visit()?.preview) return
           const current = model.state()
 
           if (current.status === "closed" || !("sessionID" in current.request)) return
@@ -175,7 +351,25 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
     },
   })
 
-  return (session: MountedSession, node: StepNode) => open(session, { node })
+  return {
+    preview,
+    openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview) =>
+      open(session, typeof node === "string" ? { targetGuid: node } : { node }, preview),
+    canOpen(sessionKey: string | undefined, node: StepNode) {
+      const target = availabilityTarget()
+      const value = availability.latest
+
+      if (!target || target.session.key !== sessionKey || !value?.current()) return false
+      const result = value.snapshots.get(workflowKey(node))
+
+      if (!result) return false
+      const request = nodeRequest(target.session, node)
+
+      return transition({ status: "loading", request }, { type: "loaded", request, ...result }).status === "ready"
+    },
+  }
 }
+
+export type PackageSchemaNavigation = ReturnType<typeof setup>
 
 export default setup

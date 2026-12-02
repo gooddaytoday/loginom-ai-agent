@@ -1,6 +1,8 @@
 import { packageAccessRpc } from "@loginom-ai-agent/loginom-agent/package-access"
 import { PackageSnapshot, packageStateRpc } from "@loginom-ai-agent/loginom-agent/package-state-contract"
+import { packageVariablesRpc } from "@loginom-ai-agent/loginom-agent/package-variables"
 import { PackageAccess, PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
+import { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { createKeyed, createLatest, Slot, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
@@ -8,18 +10,21 @@ import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { getFilename } from "@opencode/util/path"
 import { Effect, Schema } from "effect"
-import { batch, createSignal, For, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { LoginomWindow, type WindowFeedback } from "./contract"
 import { copyText, reportUnavailableCopy, samePackage } from "./copy"
 import type definition from "./index"
+import { PackageSchema } from "./package-schema/contract"
+import { locateSavedNode } from "./package-schema/machine"
+import type setupPackageSchema from "./package-schema/renderer"
+import { watchVariables } from "./package-selection"
+import { PackageVariables, PackageVariablesUnread } from "./package-variables"
 import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage } from "./package-window-machine"
-import { BusySnapshot, WindowList, Windows, Work, type ListedWindow } from "./package-window-rpc"
+import { WindowList, Windows, type ListedWindow } from "./package-window-rpc"
 import { showWindowFeedback } from "./window-renderer"
 import { windowTarget } from "./window-request"
 
 const decodeSnapshot = Schema.decodeUnknownSync(PackageSnapshot)
-
-const decodeBusy = Schema.decodeUnknownSync(BusySnapshot)
 
 const decodeAccess = Schema.decodeUnknownSync(PackageAccess)
 
@@ -29,7 +34,7 @@ const pollDelay = 2_000
 
 const accessRetryDelays = [0, 2_000, 4_000]
 
-function observe(session: MountedSession) {
+function observe(session: MountedSession, busy: () => boolean) {
   const lifetime = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const [copyState, setCopyState] = createSignal(initialCopy)
@@ -43,7 +48,6 @@ function observe(session: MountedSession) {
 
   const [revision, refresh] = createSignal(0)
   const [state, setState] = createSignal(initial)
-  const [busy, setBusy] = createSignal(false)
   const target = { sessionID: session.id }
 
   const request = (signal: AbortSignal, sessionID = session.id, location = session.location) => ({
@@ -110,11 +114,23 @@ function observe(session: MountedSession) {
 
   const listed = createLatest(
     () => (session.location && session.server.connected ? revision() : undefined),
-    (_revision, signal) => list(signal),
+    async (_revision, signal) => {
+      const client = session.server.client
+      const directory = session.location?.directory
+      const windows = await list(signal)
+
+      return { windows, matches: () => session.server.client === client && session.location?.directory === directory }
+    },
   )
 
+  const windows = () => {
+    const current = listed.latest
+
+    if (current?.matches()) return current.windows
+  }
+
   createKeyed(
-    () => listed.latest,
+    windows,
     (entries) => {
       const data = session.server.data.session
 
@@ -143,26 +159,11 @@ function observe(session: MountedSession) {
       return
     }
 
-    const client = session.server.client
-
-    const options = request(lifetime.signal)
-
-    const [snapshot, work] = await Promise.all([
-      readSnapshot(session.id, options),
-      client
-        .rpc(Work)
-        .busy(target, options)
-        .then(decodeBusy)
-        .catch(() => undefined),
-    ])
+    const snapshot = await readSnapshot(session.id, request(lifetime.signal))
 
     if (lifetime.signal.aborted) return
 
-    batch(() => {
-      setState((previous) => updatePackage(previous, snapshot, Date.now()))
-
-      if (work) setBusy(work.busy?.active === true)
-    })
+    setState((previous) => updatePackage(previous, snapshot, Date.now()))
   }
 
   function tick() {
@@ -198,7 +199,7 @@ function observe(session: MountedSession) {
         current.kind === "other_loginom_session"
       )
     },
-    windows: () => listed.latest,
+    windows,
     async peerSaveStatus(window: ListedWindow, signal: AbortSignal) {
       if (!window.package) return
 
@@ -247,7 +248,11 @@ function observe(session: MountedSession) {
   }
 }
 
-export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
+export function registerPackageWindows(
+  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  busy: () => boolean,
+  openNode: ReturnType<typeof setupPackageSchema>["openNode"],
+) {
   const [observation, setObservation] = createSignal<ReturnType<typeof observe>>()
   const ipc = ctx.use(LoginomWindow)
   createKeyed(
@@ -256,8 +261,11 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
 
       if (session && !session.pending) return session
     },
-    (session) => setObservation(observe(session)),
-    { equals: (previous, next) => previous.visit === next.visit, otherwise: () => setObservation(undefined) },
+    (session) => setObservation(observe(session, busy)),
+    {
+      equals: (previous, next) => previous.visit === next.visit && previous.directory === next.directory,
+      otherwise: () => setObservation(undefined),
+    },
   )
 
   function data(input: { session: MountedSession; active?: boolean }) {
@@ -286,6 +294,74 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
 
         if (value && "snapshot" in value) return value.snapshot
       }
+
+      const variableTarget = createMemo(
+        () => {
+          const session = input.session
+          const observer = current()
+          const item = window()
+          const observed = snapshot()
+          const location = session.location
+          const path = observed?.path
+
+          if (!observer || !session.server.connected || !location || !observed?.open || !path || item?.package?.path !== path)
+            return
+
+          const stored = { path, generation: item.generation }
+
+          if (!Schema.is(StoredPackage)(stored)) return
+
+          return {
+            input: stored,
+            client: session.server.client,
+            location,
+            openedAt: item.openedAt,
+            signal: observer.signal,
+          }
+        },
+        undefined,
+        {
+          equals: (previous, next) =>
+            previous === next || (
+              !!previous && !!next &&
+              previous.client === next.client &&
+              previous.location.directory === next.location.directory &&
+              previous.location.workspaceID === next.location.workspaceID &&
+              previous.signal === next.signal &&
+              previous.openedAt === next.openedAt &&
+              previous.input.generation === next.input.generation &&
+              previous.input.path === next.input.path
+            ),
+        },
+      )
+
+      const variables = watchVariables(variableTarget, async (target, signal) => {
+        const { snapshot } = await target.client.rpc(packageVariablesRpc).stored(target.input, {
+          location: target.location,
+          signal: AbortSignal.any([signal, target.signal]),
+        })
+
+        return snapshot
+      })
+
+      const schema = createLatest(
+        () => {
+          const target = variableTarget()
+
+          if (!target) return
+          const state = variables.state(target)
+
+          if (state.kind === "ready" && state.snapshot.usages.some((usage) => usage.scope === "package")) return target
+        },
+        async (target, signal) => {
+          const { snapshot } = await target.client.rpc(PackageSchema).storedSchema(target.input, {
+            location: target.location,
+            signal: AbortSignal.any([signal, target.signal, AbortSignal.timeout(145_000)]),
+          })
+
+          return { snapshot, target: () => target }
+        },
+      )
 
       const saved = () => {
         const value = snapshot()
@@ -395,6 +471,43 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
               <strong>{ctx.t("package.busy")}</strong>
             </Show>
           </div>
+          <Show when={snapshot()?.open === true}>
+            <div class="mx-3 max-h-[50dvh] min-w-0 overflow-y-auto px-2 pb-2 md:mx-6">
+              <Show when={variableTarget()} fallback={<PackageVariablesUnread />} keyed>
+                {(target) => (
+                  <PackageVariables
+                    state={variables.state(target)}
+                    toggle={(open) => variables.toggle(target, open)}
+                    retry={() => variables.retry(target)}
+                    nodeAction={(usage) => {
+                      const diagram = schema.latest
+                      const snapshot = diagram?.snapshot
+
+                      if (schema.loading || schema.error || diagram?.target() !== target || snapshot?.source !== "saved") return
+                      const match = locateSavedNode(snapshot, usage.nodeId)
+                      const workflow = match?.path.at(-1)
+                      const nodeID = match && workflow?.nodes[match.selected]?.guid
+
+                      if (!nodeID || !workflow) return
+
+                      const owner = {
+                        document_id: JSON.stringify(["saved", target.input.generation, target.input.path]),
+                        workflow_id: JSON.stringify(workflow.key),
+                      }
+
+                      return () => {
+                        if (variableTarget() === target)
+                          openNode(input.session, { ...owner, node_id: nodeID }, {
+                            client: target.client,
+                            snapshot: { ...snapshot, target: owner },
+                          })
+                      }
+                    }}
+                  />
+                )}
+              </Show>
+            </div>
+          </Show>
         </Show>
       )
     },

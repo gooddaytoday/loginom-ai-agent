@@ -22,3 +22,13 @@ test("routes under /api/experimental, and only those, have experimental.* identi
   expect(operations.length).toBeGreaterThan(100)
   expect(offenders).toEqual([])
 })
+
+test("checked session tree routes are exposed only as experimental", () => {
+  const paths = OpenApi.fromApi(ClientApi).paths
+  const tree = paths["/api/experimental/session/{sessionID}/tree"]
+  const description = "Experimental: may change without compatibility guarantees."
+
+  expect(paths["/api/session/{sessionID}/tree"]).toBeUndefined()
+  expect(tree?.get).toMatchObject({ operationId: "experimental.session.tree.get", description })
+  expect(tree?.delete).toMatchObject({ operationId: "experimental.session.tree.remove", description })
+})

@@ -1,0 +1,52 @@
+import { expect, test } from "bun:test"
+import { canRecover, initial, loadedOutcome, transition, type Outcome } from "./package-changes-machine"
+
+const ready = (outcome: Outcome) => transition(initial, { kind: "loaded", outcome })
+const version = "/user/Продажи — v2.lgp"
+const backupPath = "/user/Продажи — до правки.lgp"
+const versionID = "b".repeat(64)
+const backupID = "c".repeat(64)
+const replacement = { sourcePath: version, fingerprint: "a".repeat(64), recordID: versionID }
+
+// Every write of the card: where it starts, its exact retry, and the status a reload reads while it is pending.
+const writes = [
+  { action: "save", from: { kind: "draft" }, retry: "checkSave", status: { kind: "pending", action: "save-version" } },
+  {
+    action: "undo",
+    from: { kind: "saved", path: version, name: "Продажи — v2.lgp", recordID: versionID },
+    retry: "undo",
+    status: { kind: "pending", action: "undo-save", path: version, recordID: versionID },
+  },
+  {
+    action: "replace",
+    from: { kind: "saved", path: version, name: "Продажи — v2.lgp", recordID: versionID, fingerprint: replacement.fingerprint },
+    retry: "replace",
+    status: { kind: "pending", action: "replace-original", ...replacement },
+  },
+  {
+    action: "restore",
+    from: { kind: "replaced", path: "/user/Продажи.lgp", backupPath, recordID: backupID },
+    retry: "restore",
+    status: { kind: "pending", action: "restore-previous", backupPath, recordID: backupID },
+  },
+  { action: "discard", from: { kind: "draft" }, retry: "discard", status: { kind: "pending", action: "discard" } },
+] as const
+
+test("the recovery table covers every write of the card", () => {
+  expect(writes.map((write) => write.action).toSorted()).toEqual(["discard", "replace", "restore", "save", "undo"])
+})
+
+test.each(writes)("a lost $action reply keeps its exact retry in the card and after a reload", (write) => {
+  const working = transition(ready(write.from), { kind: "start", action: write.action })
+  expect(working.kind).toBe("working")
+  const lost = transition(working, { kind: "failure", failure: "unconfirmed", replacement })
+  expect(canRecover(lost.outcome, write.retry)).toBe(true)
+  expect(transition(lost, { kind: "start", action: write.retry }).kind).toBe("working")
+
+  const reloaded = ready(loadedOutcome(write.status))
+  expect(reloaded.outcome).toEqual(lost.outcome.kind === "pendingDiscard" ? { kind: "pendingDiscard", recorded: true } : lost.outcome)
+  const retrying = transition(reloaded, { kind: "start", action: write.retry })
+  expect(retrying.kind).toBe("working")
+  const lostAgain = transition(retrying, { kind: "failure", failure: "unconfirmed", replacement })
+  expect(canRecover(lostAgain.outcome, write.retry)).toBe(true)
+})

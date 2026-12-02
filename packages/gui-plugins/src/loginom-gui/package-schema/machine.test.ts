@@ -77,3 +77,41 @@ test("a finding opens its nested saved workflow, not an identically labelled nod
     status: "empty",
   })
 })
+
+test("a node reference binds to one matching node in its observed workflow or verified saved package", () => {
+  const target = { document_id: "document", workflow_id: "workflow", node_id: nodeGuid }
+  const node = { guid: nodeGuid, label: "Filter", type: "TBGFilterDataEngine", ports: [], position: null }
+  const observed = { document_id: target.document_id, workflow_id: target.workflow_id }
+  const window = {
+    source: "window",
+    scope: "active_workflow",
+    complete: false,
+    observed_at: "2026-11-27T00:00:00.000Z",
+    package: { name: "Sales" },
+    workflow: { ...observed, navigation_path: [], nodes: [node], links: [] },
+  } satisfies Snapshot
+  const workflow = { key: ["workflow"], label: "Workflow", nodes: [node], links: [], submodels: [] }
+  const saved = {
+    source: "saved",
+    scope: "package",
+    complete: true,
+    observed_at: window.observed_at,
+    package: { name: "Sales", guid: packageGuid },
+    workflows: [workflow],
+  } satisfies Snapshot
+  const bound = { ...saved, target: observed }
+  const opened = { ...request, node: target }
+  const loading = transition({ status: "closed" }, { type: "open", request: opened })
+  const load = (snapshot: Snapshot) => transition(loading, { type: "loaded", request: opened, snapshot })
+
+  expect(load(window)).toMatchObject({ status: "ready", selected: 0, path: [] })
+  expect(load(bound)).toMatchObject({ status: "ready", selected: 0, path: [workflow] })
+  expect(load(saved)).toMatchObject({ status: "missing", reason: "otherSnapshot" })
+  expect(load({ ...window, workflow: { ...window.workflow, workflow_id: "other" } })).toMatchObject({
+    status: "missing", reason: "otherSnapshot",
+  })
+  expect(load({ ...bound, target: { ...observed, document_id: "other" } })).toMatchObject({
+    status: "missing", reason: "otherSnapshot",
+  })
+  expect(load({ ...bound, workflows: [workflow, workflow] })).toMatchObject({ status: "missing", reason: "unavailable" })
+})

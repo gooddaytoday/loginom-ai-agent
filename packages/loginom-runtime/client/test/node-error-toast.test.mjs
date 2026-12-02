@@ -323,6 +323,58 @@ for(const [label,message,expected,secrets] of [...nativeDriverAddressCases,...na
  assert.equal(released.result.error.native.message,expected);
 });
 
+for(const [label,message,expected,hidden] of [
+ ['multiword directory',String.raw`Open C:\Program Files (x86)\Private\sales.csv permission-canary`,
+  'Open [путь скрыт]',['Program Files','Private','permission-canary']],
+ ['filename followed by a relative path','Open /srv/private/sales.csv access/denied',
+  'Open [путь скрыт]',['/srv/private','access/denied']],
+ ['encoded known value','Open file:///srv/private/fixture%2bkey',
+  'Open [путь скрыт]/[redacted]',['/srv/private','fixture%2bkey']],
+ ['dotted directory with a qualifier',String.raw`Open C:\Data\Jane.Doe (Finance)\Private\sales.csv permission-canary`,
+  'Open [путь скрыт]',['Jane.Doe','Finance','Private','permission-canary']],
+ ['directory with square brackets',String.raw`Open C:\Data\Q1 [Archive]\Private\sales.csv permission-canary`,
+  'Open [путь скрыт]',['Q1','Archive','Private','permission-canary']],
+ ['dotted directory with nested parentheses',String.raw`Open C:\Data\Jane.Doe (Finance (West))\Private\sales.csv`,
+  'Open [путь скрыт]',['Jane.Doe','Finance','West','Private']],
+ ['file URI with parentheses in the filename and an ordinary query',
+  'Open file:///srv/private/sales(2026).csv?view=quarterly#internal-notes',
+  'Open [путь скрыт]/sales(2026).csv',['/srv/private','quarterly','internal-notes']],
+ ['file URI with parentheses in the filename and a credential query',
+  'Open file:///srv/private/sales(2026).csv?token=fixture-query#internal-notes',
+  'Open [путь скрыт]/sales(2026).csv',['/srv/private','fixture-query','internal-notes']],
+ ['encoded ordinary letters in a known value','Open file:///srv/private/%66ixture%2Bkey',
+  'Open [путь скрыт]/[redacted]',['/srv/private','%66ixture%2Bkey']],
+ ['file URI with ordinary query and fragment','Open file:///srv/private/sales.csv?view=quarterly#internal-notes',
+  'Open [путь скрыт]/sales.csv',['/srv/private','quarterly','internal-notes']],
+ ['file URI with a credential query','Open file:///srv/private/sales.csv?token=fixture-query#internal-notes',
+  'Open [путь скрыт]/sales.csv',['/srv/private','fixture-query','internal-notes']],
+ ['encoded URL tail','https%3A%2F%2Ffixture.test%2Fprivate@example.test',
+  'https%3A%2F%2Ffixture.test',['private@example.test']],
+])test('a confirmed native failure stays masked in the model reply, v1 and JSONL: '+label,async context=>{
+ const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
+ context.after(()=>rm(directory,{recursive:true,force:true}));
+ const redactor=createRedactor(['fixture+key'],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
+ const fixture=replay(undefined,'execute_graph_node',{preProcess:true,settleReportedErrorToast:true,redactor,record,message});
+ const result=await applyToast(fixture,record);
+ assert.equal(result.status,'FAILED');
+ assert.equal(result.cleanup_complete,true);
+ const reply=waitReply(result);
+ const modelText=reply.content[0].text;
+ const modelError=JSON.parse(modelText).error;
+ assert.equal(modelError.native.message,expected);
+ assert.equal(modelError.message,'Loginom сообщил после запуска: '+expected);
+ assert.deepEqual(reply._meta.loginom.error,
+  {code:'NODE_EXECUTION_FAILED',source:'loginom',attribution:'after_launch',message:expected});
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ for(const fragment of hidden) {
+  assert.ok(!modelText.includes(fragment),fragment);
+  assert.ok(!journal.includes(fragment),fragment);
+ }
+ const released=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_operation_released');
+ assert.equal(released.result.error.message,'Loginom сообщил после запуска: '+expected);
+ assert.equal(released.result.error.native.message,expected);
+});
+
 const jsonValue='qz7private';
 const jsonToastCases=['masterKey','api_key','password','secretkey',...nativeJsonKeyRegressionNames].map(key=>
  ['JSON key '+key,'{'+JSON.stringify(key)+':'+JSON.stringify(jsonValue)+' ,"status":403}',[jsonValue],{[key]:'[redacted]',status:403}]);
@@ -359,7 +411,7 @@ test('an owned failed child yields a redacted native error and exact node identi
  const reply=waitReply(result),native=reply._meta?.loginom?.error;
  assert.equal(reply._meta.loginom.v,1);
  assert.equal(native?.attribution,'verified_node');assert.deepEqual(native.node,fixture.node);
- assert.match(native.message,/^Сбой:.*\[путь скрыт\].*\[URL скрыт\]/);
+ assert.equal(native.message,'Сбой: [redacted]; "[путь скрыт]/session.json"; "[путь скрыт]\\cache"; https://example.test token= [redacted]');
  assert.doesNotMatch(JSON.stringify(reply),/fixture-known-value|Profile One|Fixture's Profile|fixture-url-value|path-value|query-value|bare-value/);
 });
 
