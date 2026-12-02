@@ -744,9 +744,9 @@ export interface TurnResultProps {
   readonly messages: readonly SessionMessageAssistant[]
   /**
    * Reveals a tool call in the same timeline. Returns whether the call is in the timeline.
-   * @param id - The tool call's transcript ID.
+   * @param call - The owning assistant message ID and the original tool call ID within it.
    */
-  revealTool(id: string): boolean
+  revealTool(call: Pick<NonNullable<ToolRendererProps["call"]>, "messageID" | "toolCallID">): boolean
 }
 
 /** A built-in plugin's optional content under the last assistant row of a settled turn. */

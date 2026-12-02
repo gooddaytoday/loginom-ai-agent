@@ -88,8 +88,9 @@ test.describe("application verification", () => {
     counts?: { read: number; total: number }
     startSequence?: number
     failed?: boolean
+    label?: string
   }) {
-    const { kind, counts, startSequence, failed } = input
+    const { kind, counts, startSequence, failed, label = "Фильтр" } = input
     const id = failed ? "failed" : startSequence ? `execution_${startSequence}` : kind
     const tool = kind === "read" ? "dock_node_read" : "dock_node_apply"
     const node = { document_id: documentId, workflow_id: "workflow", node_id: "filter" }
@@ -138,7 +139,7 @@ test.describe("application verification", () => {
       inputReceipt: undefined,
       facts: {
         kind,
-        node: { ref: node, label: "Фильтр", type: "transform.filter_data" },
+        node: { ref: node, label, type: "transform.filter_data" },
         launchedExecutionId: execution.execution_id,
         executionWindow: startSequence && { runtimeId, documentId, startSequence, confirmedSequence: startSequence + 1 },
         verificationRequest: { kind: "node", execute: kind === "execute", tableRead: Boolean(counts) },
@@ -485,6 +486,85 @@ test.describe("application verification", () => {
     })
   }
 
+
+  for (const width of [1280, 390]) {
+    test(`verification links reveal the owning message when call IDs repeat at ${width}px`, async ({ page }, testInfo) => {
+      const callID = "call_0"
+
+      const sources = [
+        {
+          link: readTitle,
+          title: "Прочитал результат узла «Таблица выручки»",
+          step: nodeStep({ kind: "read", counts: { read: 12, total: 80 }, label: "Таблица выручки" }),
+        },
+        {
+          link: "после сохранения",
+          title: "Сохранил «Продажи и прибыль.lgp» в /user",
+          step: saveStep(false, { fileExists: null }),
+        },
+        {
+          link: failedRun,
+          title: /EXECUTION_REFUSED/,
+          step: nodeStep({ kind: "execute", failed: true }),
+        },
+      ]
+
+      const filler = Array.from({ length: 60 }, (_, i) => `Пояснение по результату ${i + 1}.`).join("\n\n")
+
+      const history = [
+        userMessage(),
+        ...sources.map(({ step }, i) =>
+          assistantMessage([{ ...step, id: callID }], {
+            id: `msg_verification_source_${i}`,
+            created: 1700000001000 + i * 2000,
+          }),
+        ),
+        assistantMessage(
+          [
+            textPart("prt_verification_filler", filler),
+            { ...nodeStep({ kind: "execute", label: "Расчёт остатков", startSequence: 12 }), id: callID },
+            textPart("prt_verification_tail", "Итог работы с таблицей готов."),
+          ],
+          { created: 1700000007000 },
+        ),
+      ]
+
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 900 },
+        settings: { newTimeline: width === 390 },
+        sessionMessages: history,
+        onRpc: ({ rpcID, method, body }) => {
+          if (rpcID !== "loginom.appVerified" || method !== "summary") return
+
+          return { output: appVerifiedSummary(history, decodeCall(body).input.promptID) }
+        },
+      })
+
+      const card = page.getByRole("region", { name: "Проверено приложением" })
+      const later = page.getByText("Выполнил узел «Расчёт остатков»", { exact: true })
+
+      for (const [index, source] of sources.entries()) {
+        if (index > 0) await page.getByRole("button", { name: "Перейти к последнему", exact: true }).click()
+
+        const step = page.getByText(source.title, { exact: true })
+        const link = card.getByRole("button", { name: source.link, exact: true })
+
+        await expect(link).toBeInViewport()
+        await expect(step).not.toBeInViewport()
+        await link.click()
+        await expect(step).toBeInViewport()
+        await expect(later).not.toBeInViewport()
+
+        if (index === 0) {
+          await page.screenshot({
+            path: testInfo.outputPath(`verification-call-source-${width}.png`),
+            animations: "disabled",
+          })
+        }
+      }
+    })
+  }
 
   test("a verification request without a response times out and can be retried", async ({ page }) => {
     const answer = "Итог работы с таблицей готов."

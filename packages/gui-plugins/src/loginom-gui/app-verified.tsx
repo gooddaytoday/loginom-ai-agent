@@ -84,7 +84,7 @@ function AppVerified(input: TurnResultProps) {
                             <button
                               type="button"
                               class={verificationLink}
-                              onClick={() => input.revealTool(fact.source.toolCallID)}
+                              onClick={() => input.revealTool(fact.source)}
                             >
                               {loginomStepPhrase(ctx, fact.evidence, { savePathConfirmed: fact.savePathConfirmed })}
                             </button>
@@ -95,7 +95,7 @@ function AppVerified(input: TurnResultProps) {
                                   <button
                                     type="button"
                                     class={verificationLink}
-                                    onClick={() => input.revealTool(save().source.toolCallID)}
+                                    onClick={() => input.revealTool(save().source)}
                                   >
                                     {ctx.t(`verified.saveTiming.${save().timing}`)}
                                   </button>
@@ -125,7 +125,7 @@ function AppVerified(input: TurnResultProps) {
                                   <button
                                     type="button"
                                     class={verificationLink}
-                                    onClick={() => input.revealTool(call().toolCallID)}
+                                    onClick={() => input.revealTool(call())}
                                   >
                                     {label}
                                   </button>

@@ -544,17 +544,19 @@ export function createTimelineVirtualizer(input: Input) {
     return false
   }
 
-  // Scrolls to a tool call, named by its ID or by the shell ID a backgrounded shell call reports, and expands it and
-  // the collapsed context group that hides it. Returns whether the call is in the list.
-  function revealPart(target: string) {
+  // Scrolls to a tool call and expands it and its context group. Unscoped jumps also accept a background shell ID.
+  function revealPart(target: string, messageID?: string) {
     if (!active()) return false
 
     const matches = (ref: { messageID: string; partID: string }) => {
+      if (messageID !== undefined && ref.messageID !== messageID) return false
+
       const content = Timeline.resolveContent(input.projection.messageByID().get(ref.messageID), ref.partID)
 
       return (
         content?.type === "tool" &&
-        (content.id === target || (content.state.status !== "streaming" && content.state.metadata?.shellID === target))
+        (content.id === target ||
+          (messageID === undefined && content.state.status !== "streaming" && content.state.metadata?.shellID === target))
       )
     }
 

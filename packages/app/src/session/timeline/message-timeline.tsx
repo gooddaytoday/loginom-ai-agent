@@ -492,7 +492,7 @@ function MessageTimelineView(
                     get messages() {
                       return projection.assistantMessagesByParent().get(promptID) ?? []
                     },
-                    revealTool: virtualized.revealPart,
+                    revealTool: (call) => virtualized.revealPart(call.toolCallID, call.messageID),
                   })
                 }
               </Contribution>
