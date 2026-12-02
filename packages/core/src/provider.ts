@@ -317,6 +317,10 @@ export interface Editor {
   }) => void
   readonly update: (providerID: ID, update: (provider: MutableInfo) => void) => void
   readonly remove: (providerID: ID) => void
+  readonly applyModelPolicy: (policy: {
+    readonly provider: (provider: Info) => { integrationID: string; denied: boolean }
+    readonly integrationDenied: (integrationID: string) => boolean
+  }) => readonly ID[]
   readonly models: {
     readonly set: (providerID: ID, models: readonly Model.Info[]) => void
     readonly update: (providerID: ID, modelID: Model.ID, update: (model: DeepMutable<Model.Info>) => void) => void
@@ -334,6 +338,8 @@ export interface Interface extends State.Transformable<Editor> {
   readonly get: (providerID: ID) => Effect.Effect<Info | undefined>
   readonly all: () => Effect.Effect<readonly Info[]>
   readonly available: () => Effect.Effect<readonly Info[]>
+  /** Model recommendation eligibility before requiring a connection. */
+  readonly modelUseDenied: () => Effect.Effect<(integrationID: string) => boolean>
   /** Internal definition/access snapshot; raw model inventories never cross the HTTP API. */
   readonly snapshot: () => Effect.Effect<Snapshot>
 }
@@ -362,20 +368,23 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const integrations = yield* Integration.Service
     const location = yield* Location.Service
-    const state = State.create<
-      Map<
+    type Catalog = {
+      records: Map<
         ID,
         {
           provider: MutableInfo
           models: ReadonlyMap<Model.ID, Model.Info>
           sourceConnection?: IntegrationConnection.Info
         }
-      >,
-      Editor
-    >({
+      >
+      modelUseDenied: (integrationID: string) => boolean
+    }
+    const state = State.create<Catalog, Editor>({
       name: "provider",
-      initial: () => new Map(),
-      editor: (records) => {
+      // The integration catalog can answer before plugins load. Wait for the policy before recommending its rows.
+      initial: () => ({ records: new Map(), modelUseDenied: () => true }),
+      editor: (catalog) => {
+        const records = catalog.records
         const maps = new WeakSet<ReadonlyMap<Model.ID, Model.Info>>()
         const models = new WeakSet<Model.Info>()
         const entry = (id: ID) => {
@@ -417,6 +426,21 @@ const layer = Layer.effect(
           },
           remove: (id) => {
             records.delete(id)
+          },
+          applyModelPolicy: (policy) => {
+            const denied: ID[] = []
+            const deniedByIntegration = new Map<string, boolean>()
+            for (const [id, record] of records) {
+              const decision = policy.provider(record.provider)
+              const deniedSoFar = deniedByIntegration.get(decision.integrationID) ?? true
+              deniedByIntegration.set(decision.integrationID, deniedSoFar && decision.denied)
+              if (!decision.denied) continue
+              records.delete(id)
+              // Avoid logging the unconfigured catalog under a deny-all rule.
+              if (record.provider.activation === "enabled") denied.push(id)
+            }
+            catalog.modelUseDenied = (id) => deniedByIntegration.get(id) ?? policy.integrationDenied(id)
+            return denied
           },
           models: {
             set: (id, values) => {
@@ -463,11 +487,11 @@ const layer = Layer.effect(
     const snapshot = Effect.fn("Provider.snapshot")(function* () {
       while (true) {
         const revision = integrations.revision()
-        const records = state.get()
+        const records = state.get().records
         // Connection presence decides availability; resolving OAuth tokens belongs to execution.
         const connections = yield* integrations.list()
         // Either fold can disable a plugin that also contributed to the other domain.
-        if (revision !== integrations.revision() || records !== state.get()) continue
+        if (revision !== integrations.revision() || records !== state.get().records) continue
         const byID = new Map(connections.map((integration) => [integration.id, integration]))
         const available = Array.from(records.values()).filter((record) => {
           if (record.provider.activation === "disabled") return false
@@ -515,11 +539,12 @@ const layer = Layer.effect(
     return Service.of({
       transform: state.transform,
       reload: state.reload,
-      get: Effect.fn("Provider.get")((id) => Effect.sync(() => freeze(state.get().get(id)?.provider, true))),
+      get: Effect.fn("Provider.get")((id) => Effect.sync(() => freeze(state.get().records.get(id)?.provider, true))),
       all: Effect.fn("Provider.all")(() =>
-        Effect.sync(() => Array.from(state.get().values(), (record) => freeze(record.provider, true))),
+        Effect.sync(() => Array.from(state.get().records.values(), (record) => freeze(record.provider, true))),
       ),
       available: Effect.fn("Provider.available")(() => snapshot().pipe(Effect.map((value) => value.providers))),
+      modelUseDenied: Effect.fn("Provider.modelUseDenied")(() => Effect.sync(() => state.get().modelUseDenied)),
       snapshot,
     })
   }),
