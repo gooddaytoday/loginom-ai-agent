@@ -302,7 +302,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
           },
           "observed",
         )
-        if (reads > 1)
+        if (args.scope === "graph" && reads > 1)
           receipt = {
             ...success("workspace.observe", receipt.operation_id, {}, "failed"),
             status: "FAILED",

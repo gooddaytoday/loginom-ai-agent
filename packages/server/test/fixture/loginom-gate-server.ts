@@ -5,12 +5,13 @@ import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
 import { Session } from "@opencode/core/session"
+import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Schema } from "effect"
-import { LanguageModel, LLMClient } from "../../../ai/src/effect"
+import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
+import { LanguageModel, LLMClient, LLMEvent } from "../../../ai/src/effect"
 import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../../ai/src/testing"
 import { ServiceHost } from "../../../loginom-agent/src/host"
@@ -20,7 +21,7 @@ import { reservedSkillNames } from "../../../product/src/skills"
 import { scriptedHost } from "./loginom-dock-host"
 import { gateGraph } from "./loginom-gate-graph"
 import { gateRuntime } from "./loginom-gate-runtime"
-import { catalogSkill, gateScenarios, modelCalls, salesFile } from "./loginom-gate-scenarios"
+import { catalogSkill, gateRestart, gateScenarios, modelCalls, salesFile } from "./loginom-gate-scenarios"
 import { serveRoutes } from "./routes"
 
 const toolFailure = Schema.decodeUnknownSync(
@@ -45,6 +46,7 @@ const runtime = gateRuntime(resources, graph)
 const expectedCalls = turns.flatMap((turn) => turn.calls)
 const activeRead = Promise.withResolvers<void>()
 let waitingRead = false
+let interruptedRequests = 0
 let received = 0
 const host = scriptedHost({
   catalog: runtime.catalog,
@@ -154,6 +156,22 @@ await Effect.runPromise(
         const prompt = request.messages[user]?.content
           .flatMap((item) => (item.type === "text" ? [item.text] : []))
           .join("\n")
+        if (scenario === "8" && request.tools.length) {
+          if (prompt === gateRestart.prompt) {
+            interruptedRequests++
+            const id = crypto.randomUUID()
+            return TestLLM.hangAfter(LLMEvent.textStart({ id }), LLMEvent.textDelta({ id, text: gateRestart.partial }))
+          }
+          if (prompt?.startsWith(gateRestart.resume)) {
+            assert(prompt.includes("Сначала проверь текущее состояние в Loginom"))
+            assert(
+              request.messages.slice(0, user).some((message) =>
+                message.role === "user" &&
+                message.content.some((part) => part.type === "text" && part.text.includes(gateRestart.prompt)),
+              ),
+            )
+          }
+        }
         const turn = turns.find((item) => prompt?.includes(item.prompt))
         if (!turn && request.tools.length === 0) return TestLLM.text(title, "title")
         if (scenario === "7") {
@@ -254,10 +272,11 @@ await Effect.runPromise(
         return TestLLM.text(turn.reply, crypto.randomUUID())
       })
 
-      const routes = yield* serveRoutes(
+      const openRoutes = serveRoutes(
         {
           app: { channel: "dev", version: "test" },
-          database: { path: ":memory:" },
+          database: { path: scenario === "8" ? path.join(root, "data", "gate.db") : ":memory:" },
+          resumeTurns: false,
           models: { fetch: false, snapshot: false },
           fs: { filewatcher: false, fff: false },
           pluginPackages: false,
@@ -289,6 +308,9 @@ await Effect.runPromise(
           ),
         ],
       )
+      const gateScope = yield* Effect.scope
+      let routeScope = yield* Scope.fork(gateScope)
+      let routes = yield* openRoutes.pipe(Effect.provideService(Scope.Scope, routeScope))
       yield* routes.pluginsLoaded(directory)
       const sessions = Context.get(routes.context, Session.Service)
       const session = yield* sessions.create({
@@ -311,12 +333,21 @@ await Effect.runPromise(
           if (url.pathname === "/__gate" && request.method === "GET")
             return Response.json({
               waitingRead,
+              interruptedRequests,
               saveBrowserCalls: runtime.saveBrowserCalls,
               calls: host.requests("call").map((call) => call.name),
               graph: graph?.snapshot(),
             })
           if (url.pathname === "/__gate/release" && request.method === "POST") {
             activeRead.resolve()
+            return new Response(null, { status: 204 })
+          }
+          if (scenario === "8" && url.pathname === "/__gate/restart" && request.method === "POST") {
+            // Restart the application services at the same origin so the browser can reopen the same session.
+            await Effect.runPromise(Scope.close(routeScope, Exit.void))
+            routeScope = await Effect.runPromise(Scope.fork(gateScope))
+            routes = await Effect.runPromise(openRoutes.pipe(Effect.provideService(Scope.Scope, routeScope)))
+            await Effect.runPromise(Context.get(routes.context, SessionRestart.Service).resumeSuspendedSessions)
             return new Response(null, { status: 204 })
           }
           const headers = {

@@ -22,10 +22,18 @@
         "packages/app/e2e/utils/loginom-gate.ts",
         "packages/app/e2e/regression/loginom-catalog.spec.ts",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts",
+        "packages/server/test/fixture/loginom-gate-runtime.ts",
         "packages/server/test/fixture/loginom-gate-server.ts",
         "packages/server/test/fixture/loginom-gate-scenarios.ts"
       ],
-      "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes."
+      "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes.",
+      "notes": {
+        "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2926: scenario 8 verifies the interruption notice and a new prompt in the same conversation after recovery.",
+        "packages/app/e2e/utils/loginom-gate.ts": "LAB-2926: request fixture restart and reopen the same conversation.",
+        "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2926: script a workspace read after recovery and preserve the separate graph outage scenario.",
+        "packages/server/test/fixture/loginom-gate-server.ts": "LAB-2926: reopen the fixture database with the production restart sweep and verify the continuation with the loopback test model.",
+        "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2926: script a state read from the continuation prompt."
+      }
     },
     {
       "id": "CAT-28",
@@ -143,7 +151,7 @@
         "packages/core/test/config/reload.test.ts": "LAB-2840: verify that a policy-only edit updates integration recommendations.",
         "packages/server/src/handlers/integration.ts": "LAB-2840: include current recommendation eligibility in the integration response.",
         "packages/server/test/integration-policy.test.ts": "LAB-2840: compare model availability and integration recommendations through HTTP, including a well-known gateway.",
-        "packages/client/src/solid/data.ts": "LAB-2840: refresh loaded integration recommendations when the provider catalog changes.",
+        "packages/client/src/solid/data.ts": "LAB-2840: refresh loaded integration recommendations when the provider catalog changes. LAB-2926: preserve the interruption reason and last-known activity in the live transcript.",
         "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions.",
         "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions.",
         "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
@@ -240,6 +248,7 @@
         "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts"
       ],
       "notes": {
+        "packages/app/src/runtime/server/data.test.ts": "LAB-2926: assert that a restart event populates the live transcript interruption alongside the refreshed session.",
         "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries.",
         "packages/server/test/loginom-package-state.test.ts": "LAB-2856: validate and forward the approved conversation scope on prepareQuit.",
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",

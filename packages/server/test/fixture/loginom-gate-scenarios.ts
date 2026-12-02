@@ -30,6 +30,13 @@ export const gatePrompts = {
   save: "Сохрани учебный пакет продаж в Loginom.",
 }
 
+export const gateRestart = {
+  prompt: "Начни сверку пакета Продажи.lgp.",
+  partial: "Сверяю состояние пакета Продажи.lgp.",
+  resume: "Продолжи прерванный ход.",
+  reply: "Проверил состояние пакета Продажи.lgp. Сверка завершена.",
+}
+
 export const catalogSkill = {
   name: "Проверка условий фильтрации",
   description: "Когда проверяешь условия в компоненте Фильтр строк",
@@ -223,6 +230,22 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
       repeatStop: true,
       calls: [describe(filterNode, "conditions"), repeatApply, repeatApply],
       reply: "",
+    },
+    {
+      prompt: gateRestart.resume,
+      automation: true,
+      calls: [
+        {
+          name: "dock_workspace_observe",
+          input: { scope: "all" },
+          expected: {
+            status: "SUCCEEDED",
+            action_key: "workspace.observe",
+            output: { package_identity: { path: packagePath } },
+          },
+        },
+      ],
+      reply: gateRestart.reply,
     },
     {
       prompt: gatePrompts.outage,

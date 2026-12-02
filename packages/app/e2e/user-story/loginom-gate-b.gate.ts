@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Schema } from "effect"
-import { catalogSkill, gatePrompts, salesCsv, salesFile } from "../../../server/test/fixture/loginom-gate-scenarios"
+import { catalogSkill, gatePrompts, gateRestart, salesCsv, salesFile } from "../../../server/test/fixture/loginom-gate-scenarios"
 import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
 
 const savedSkill = Schema.decodeUnknownSync(
@@ -441,7 +441,41 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       "LAB-2199, LAB-2228 · кнопки проверки, блокировка повтора записи и повтор чтения",
       async () => {},
     )
-    await test.step.skip("Б4 · UI «Ход прерван» и «Продолжить» (ядро LAB-2208 уже в базе)", async () => {})
+    await test.step("Б4 · UI «Ход прерван» и «Продолжить» после перезапуска", async () => {
+      const heading = page.getByRole("heading", { name: "Ход прерван", exact: true })
+      await expect(heading).toHaveCount(0)
+      await gate.editor.fill(gateRestart.prompt)
+      await gate.submit.click()
+      await expect(page.getByText(gateRestart.partial, { exact: true })).toBeVisible()
+
+      const sessionURL = page.url()
+      await gate.restart()
+      await expect(page).toHaveURL(sessionURL)
+      await expect(page.getByText(gateRestart.partial, { exact: true })).toBeVisible()
+      const notice = page.getByRole("status").filter({ has: heading })
+      await expect(notice.getByText("Причина — перезапуск.", { exact: false })).toBeVisible()
+      await expect(notice.getByText(/^Последняя активность — /)).toBeVisible()
+      const recovered = await gate.status()
+      expect(recovered.interruptedRequests).toBe(1)
+      const resume = page.getByRole("button", { name: "Продолжить", exact: true })
+      await expect(resume).toBeEnabled()
+      await resume.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "08-turn-interrupted")
+
+      await resume.click()
+      await expect(page.getByText("Продолжить прерванный ход", { exact: true })).toHaveCount(1)
+      const reply = page.getByText(gateRestart.reply, { exact: true })
+      await expect(reply).toBeVisible()
+      await expect(page).toHaveURL(sessionURL)
+      await expect(heading).toHaveCount(0)
+      await expect(resume).toHaveCount(0)
+      expect(await gate.status()).toMatchObject({
+        interruptedRequests: 1,
+        calls: [...recovered.calls, "dock_workspace_observe"],
+      })
+      await reply.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "08-turn-continued")
+    })
     await test.step.skip(
       "LAB-2216, LAB-2228 · один автоповтор чтения, затем остановка после второго отказа",
       async () => {
