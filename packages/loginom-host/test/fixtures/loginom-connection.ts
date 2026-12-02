@@ -97,14 +97,24 @@ export async function loginomConnectionFixture(
       )
       return
     }
-    if (request.method === "GET" && path === "/package" && options.packages) {
-      const file = searchParams.get("path") ?? ""
+    if ((request.method === "GET" || request.method === "HEAD") && path === "/package" && options.packages) {
       const owner = logins.find((login) => login.cookie === cookie)?.username
+      if (!owner) return response.writeHead(404).end()
+      const requested = searchParams.get("path") ?? ""
+      const download = searchParams.get("download") === "1"
+      const file = download ? requested.replace(/^\/user\//, `/${owner}/`) : requested
       const pkg = Object.hasOwn(options.packages, file) ? options.packages[file] : undefined
-      if (!owner || !file.startsWith(`/${owner}/`) || !pkg) return response.writeHead(404).end()
+      if (!file.startsWith(`/${owner}/`) || !pkg) return response.writeHead(404).end()
+      if (request.method === "HEAD" && download) {
+        void stat(pkg.file).then(
+          ({ size }) => response.writeHead(200, { "Content-Length": size }).end(),
+          () => response.writeHead(500).end(),
+        )
+        return
+      }
       void readFile(pkg.file).then(
         (contents) => {
-          if (searchParams.get("download") === "1") {
+          if (download) {
             return response.writeHead(200, { "Content-Type": "application/octet-stream" }).end(contents)
           }
           options.onOpen?.(file)
@@ -259,14 +269,30 @@ const packagesScript = `
         return response.json();
       },
     };
+    const downloadURL = (path) => "/package?" + new URLSearchParams({ path, download: "1" });
+    const storage = {
+      FileInfoList: fileInfoList,
+      async GetFileInfo(path) {
+        const response = await fetch(downloadURL(path), { method: "HEAD" });
+        return response.ok ? { Size: Number(response.headers.get("Content-Length")) } : null;
+      },
+      async OpenFile(path, mode) {
+        if (mode !== bg.TBGFileOpenMode.fomRead) return null;
+        const response = await fetch(downloadURL(path));
+        if (!response.ok) return null;
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        return { Size: bytes.length, ReadBuffer: (target) => target.set(bytes) };
+      },
+    };
     Object.assign(window.bg, {
+      TBGFileOpenMode: { fomRead: "read" },
       selectAllAsync: async (rows) => (receive) => receive(rows),
       forEach: (rows, receive) => rows.forEach(receive),
     });
     window.ReleaseObject = () => {};
     Object.assign(main.FMapTree.FServerConnection, {
       Connected: true,
-      Session: { get_FileStorage: () => ({ FileInfoList: fileInfoList }) },
+      Session: { get_FileStorage: () => storage },
       FSession: {},
       FRemoteSession: {},
     });
