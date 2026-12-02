@@ -607,10 +607,20 @@ test("E8 · экспорт требует исправить секреты и �
     const placeholder = ["e8", "fictional", "451"].join("-")
     const unixPath = "/srv/e8-fixture/input.csv"
     const windowsPath = String.raw`D:\E8-fixture\report.txt`
+    const powerShellInstructions = String.raw`Прочти ~\Documents\review-fixture\input.csv.`
     const description = page.getByLabel("Когда агент его применяет", { exact: true })
     const instructions = page.getByLabel("Что делать", { exact: true })
     const folder = info.outputPath("skill")
     const reference = "references/rules.txt"
+    const exportButton = card.getByRole("button", { name: "Сохранить в файл" })
+    const editButton = card.getByRole("button", { name: "Изменить" })
+    const requestExport = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.own-skills/export"),
+        exportButton.click(),
+      ])
+      return response
+    }
 
     await mkdir(path.join(folder, "references"), { recursive: true })
     await Promise.all([
@@ -627,10 +637,7 @@ test("E8 · экспорт требует исправить секреты и �
     await expect(instructions).toHaveValue(`Прочти ${unixPath}.`)
     await button("Сохранить черновик").click()
 
-    const [rejected] = await Promise.all([
-      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.own-skills/export"),
-      card.getByRole("button", { name: "Сохранить в файл" }).click(),
-    ])
+    const rejected = await requestExport()
     expect(rejected.status()).toBe(400)
     expect(await rejected.json()).toEqual({
       _tag: "RpcError",
@@ -646,17 +653,31 @@ test("E8 · экспорт требует исправить секреты и �
       "Справочный файл 1",
     ])
 
-    await card.getByRole("button", { name: "Изменить" }).click()
+    await editButton.click()
     await description.fill("Когда сверяешь типы полей")
-    await instructions.fill("Сверь типы по текстовой справке.")
+    await instructions.fill(powerShellInstructions)
     await page.getByText(`1. ${reference}`, { exact: true }).click()
     await page.getByLabel(`Содержимое файла ${reference}`).fill("Типы перечислены в справке: https://example.invalid/docs/types")
+    await button("Сохранить").click()
+
+    const powerShellExport = await requestExport()
+    expect(powerShellExport.status()).toBe(400)
+    expect(await powerShellExport.json()).toEqual({
+      _tag: "RpcError",
+      type: "sensitive",
+      message: expect.any(String),
+      data: { locations: [{ part: "instructions" }] },
+    })
+    await expect(warning.getByRole("listitem")).toHaveText(["Что делать"])
+    await editButton.click()
+    await expect(instructions).toHaveValue(powerShellInstructions)
+    await instructions.fill("Сверь типы по текстовой справке.")
     await button("Сохранить").click()
     await expect(card.getByText("Из файла", { exact: true })).toBeVisible()
 
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      card.getByRole("button", { name: "Сохранить в файл" }).click(),
+      exportButton.click(),
     ])
     const file = info.outputPath(download.suggestedFilename())
     await download.saveAs(file)
