@@ -11,24 +11,31 @@ export async function savedCopyDigest(context, path, { limit = 1_048_576, ...bin
   return encoded ? createHash('sha256').update(Buffer.from(encoded, 'base64')).digest('hex') : null;
 }
 
-// A confirmed Save may outlive its IPC reply. Keep the already observed file
-// hash with the exact write admission, outside the browser profile.
+// A confirmed Save may outlive its IPC reply. A file hash can settle it only
+// when the first read also matches the graph bound to the exact Save admission.
 export async function recordSavedWriteProof(directory, receipt, reply) {
   const proof = receipt?.saveProof;
   const operationId = receipt?.operationID;
   const fields = reply?._meta?.loginomFields;
   const metadata = reply?._meta?.loginom;
-  const readback = Array.isArray(metadata?.evidence) && metadata.evidence.find(item => item?.kind === 'savedFileRead');
   if (!proof || !/^[a-f0-9-]{36}$/.test(proof.id) || !receipt.fresh || !savedPackagePath(proof.path)
     || typeof operationId !== 'string' || fields?.state !== 'settled' || fields.operationId !== operationId
     || fields.step?.outcome !== 'completed' || fields.step.save?.operationId !== operationId
     || fields.step.save.path !== proof.path
-    || metadata?.kind !== 'save' || metadata.status !== 'SUCCEEDED' || metadata.operationId !== operationId
-    || !/^[a-f0-9]{64}$/.test(readback?.file?.hash ?? '')) return;
+    || metadata?.kind !== 'save' || metadata.status !== 'SUCCEEDED' || metadata.operationId !== operationId) return;
+  const readback = Array.isArray(metadata.evidence) && metadata.evidence.find(item => item?.kind === 'savedFileRead');
+  const graph = fields.savedPackageGraph;
+  const matched = readback?.scope === 'package' && readback.workflowGuidMatch === true
+    && graph?.status === 'compared' && graph.scope === 'activeWorkflow'
+    && graph.saveOperationId === operationId && graph.packagePath === proof.path
+    && Array.isArray(graph.changes) && graph.changes.length === 0 && !fields.omitted?.['savedPackageGraph.changes']
+    && Array.isArray(graph.uncheckedSorting) && graph.uncheckedSorting.length === 0
+    && !fields.omitted?.['savedPackageGraph.uncheckedSorting'];
+  const digest = matched && /^[a-f0-9]{64}$/.test(readback.file?.hash ?? '') ? readback.file.hash : undefined;
   const destination = join(directory, 'saved-write-' + proof.id + '.json');
   const temporary = destination + '.' + randomUUID() + '.tmp';
   try {
-    await writeFile(temporary, JSON.stringify({ digest: readback.file.hash, step: fields.step }),
+    await writeFile(temporary, JSON.stringify({ version: 1, step: fields.step, ...(digest && { digest }) }),
       { flag: 'wx', mode: 0o600, flush: true });
     await rename(temporary, destination);
   } finally {

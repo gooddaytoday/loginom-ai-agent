@@ -13,6 +13,7 @@ import { cliCredentials } from "../src/connection/cli-credentials"
 import { stageHeldKnowledge, stageKnowledgeFixture } from "./fixtures/knowledge"
 import { secretTool } from "./fixtures/secret-tool"
 import { constants } from "node:fs"
+import { TextReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js"
 import { packageCopyJournal } from "../../loginom-runtime/src/package-copy-source.mjs"
 
 const fixture = { directory: "", entry: "", node: process.env.LOGINOM_AI_AGENT_TEST_NODE ?? "" }
@@ -105,7 +106,25 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const target = "/fixture/packages/original.lgp"
   const restartPath = "/fixture/packages/restart.lgp"
   const replacedPath = "/fixture/packages/replaced.lgp"
-  const savedCopies = { [restartPath]: join(directory, "restart.lgp"), [replacedPath]: join(directory, "replaced.lgp") }
+  const foreignPath = "/fixture/packages/foreign.lgp"
+  const editedPath = "/fixture/packages/edited.lgp"
+  const savedCopies = {
+    [restartPath]: join(directory, "restart.lgp"),
+    [replacedPath]: join(directory, "replaced.lgp"),
+    [foreignPath]: join(directory, "foreign.lgp"),
+    [editedPath]: join(directory, "edited.lgp"),
+  }
+  const nodeId = "4527f5b0-c77f-4fcc-91be-fccae0406581"
+  async function packageBytes(id: string, label: string) {
+    const archive = new ZipWriter(new Uint8ArrayWriter())
+    await archive.add("Unit_0/Unit.xml", new TextReader(
+      `<Unit><WorkFlow><Nodes><Item Guid="${id}" DisplayName="${label}"/></Nodes></WorkFlow></Unit>`,
+    ), { useWebWorkers: false })
+    return Buffer.from(await archive.close())
+  }
+  const expectedCopy = await packageBytes(nodeId, "Source")
+  const foreignCopy = await packageBytes("39cf4420-a2c9-4455-8868-ea2605be1ae7", "Source")
+  const editedCopy = await packageBytes(nodeId, "Renamed")
   const holdReadback = join(directory, "hold-readback")
   const readbackStarted = join(directory, "readback-started")
   const readbackClosed = join(directory, "readback-closed")
@@ -131,8 +150,16 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     import { join } from 'node:path';
     import { writeIntent } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/write-outcome.mjs")).href)};
     import { recordSavedWriteProof, savedCopyDigest } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/src/saved-copy-readback.mjs")).href)};
+    import { compareSavedPackageGraph, readSavedPackageFacts } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/saved-package-graph.mjs")).href)};
+    import { loginomSaveMetadata, withSavedPackageGraph } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/user-results.mjs")).href)};
     const owner = randomUUID(), receipts = new Map();
     const savedCopies = ${JSON.stringify(savedCopies)};
+    const expectedCopy = Buffer.from(${JSON.stringify(expectedCopy.toString("base64"))}, 'base64');
+    const firstReadReplacements = new Map(${JSON.stringify([
+      [foreignPath, foreignCopy.toString("base64")],
+      [editedPath, editedCopy.toString("base64")],
+    ])});
+    const before = {nodes:[{id:${JSON.stringify(nodeId)}, label:'Source'}], links:[]};
     const digest = packagePath => savedCopies[packagePath]
       ? createHash('sha256').update(readFileSync(savedCopies[packagePath])).digest('hex') : undefined;
     let path, directory, validation, blockedReadback, readCleanupPending = false;
@@ -189,15 +216,26 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       const answer = (result, recoveryPending = false) => reply({result,recoveryPending,
         activeWork:recoveryPending,readCleanupPending,writeVerdict:'applied',...(input.observeOnly ? {writeOwner:owner} : {})});
       const operationID=input.arguments.operation_id;
-      if (['restart-save', 'restart-replaced'].includes(operationID)) {
+      if (input.name === 'dock_action_run' && savedCopies[path]) {
         appendFileSync(${JSON.stringify(effects)}, JSON.stringify({path,operationID})+'\\n');
-        writeFileSync(savedCopies[path], 'bytes after save ' + operationID);
+        writeFileSync(savedCopies[path], expectedCopy);
+        const replacement = firstReadReplacements.get(path);
+        if (replacement) writeFileSync(savedCopies[path], Buffer.from(replacement, 'base64'));
         mkdirSync(directory,{recursive:true,mode:0o700});
-        void recordSavedWriteProof(directory, input.writeReceipt, { _meta: {
-          loginomFields:{operationId:operationID,state:'settled',step:step(operationID,'completed')},
-          loginom:{kind:'save',operationId:operationID,status:'SUCCEEDED',
-            evidence:[{kind:'savedFileRead',file:{hash:digest(path)}}]},
-        } }).then(() => process.send({id,error:'LOGINOM_RUNTIME_FAILED'}));
+        const bytes = readFileSync(savedCopies[path]);
+        const save = { action_key:'package.save_checkpoint', operation_id:operationID, status:'SUCCEEDED',
+          output:{package_ref:{path,active_identity:path}} };
+        void readSavedPackageFacts({file:{fileExists:true,mtime:'2026-12-02T00:00:00.000Z',bytes},before})
+          .then(async ({graphs,evidence,fileExists}) => {
+            const comparison = await compareSavedPackageGraph({bytes,graphs,before})
+              .then(graph => ({status:'compared',...graph})).catch(() => ({status:'unavailable'}));
+            const graph = {save_operation_id:operationID,package_path:path,...comparison};
+            const result = withSavedPackageGraph({_meta:{
+              loginomFields:{operationId:operationID,state:'settled',step:step(operationID,'completed')},
+              loginom:loginomSaveMetadata(save,{savedFile:{fileExists,evidence}}),
+            }},save,graph,value => value);
+            await recordSavedWriteProof(directory, input.writeReceipt, result);
+          }).then(() => process.send({id,error:'LOGINOM_RUNTIME_FAILED'}));
         return;
       }
       const [scenario, phase]=operationID?.split(':')??[];
@@ -419,7 +457,13 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await expect(write("restart-save", "restart-save")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     await prepare("restart-replaced", "restart-replaced-chat", replacedPath)
     await expect(write("restart-replaced", "restart-replaced")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-    expect(await readFile(savedCopies[restartPath], "utf8")).toBe("bytes after save restart-save")
+    await prepare("restart-foreign", "restart-foreign-chat", foreignPath)
+    await expect(write("restart-foreign", "restart-foreign")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await prepare("restart-edited", "restart-edited-chat", editedPath)
+    await expect(write("restart-edited", "restart-edited")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect(await readFile(savedCopies[restartPath])).toEqual(expectedCopy)
+    expect(await readFile(savedCopies[foreignPath])).toEqual(foreignCopy)
+    expect(await readFile(savedCopies[editedPath])).toEqual(editedCopy)
     await host.close()
     expect(await host.exited).toEqual({ code: 0, signal: null })
     await writeFile(savedCopies[replacedPath], "replacement from another session")
@@ -433,6 +477,10 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await check("restart-replaced-chat", "restart-replaced")).toMatchObject({
       status: "unknown", readback: "changed",
     })
+    for (const operation of ["restart-foreign", "restart-edited"]) {
+      expect(await checkBeforeContinue(`${operation}-chat`)).toEqual({ ready: false })
+      expect(await check(`${operation}-chat`, operation)).toMatchObject({ status: "unknown", readback: "changed" })
+    }
     expect(await checkBeforeContinue()).toEqual({ ready: false })
     expect(await check()).toMatchObject({ status: "unknown", writeID: expect.any(String), readback: "changed" })
     expect(await check("chat", "committed")).toMatchObject({ status: "applied", step: { outcome: "completed", save: { path: target } } })
@@ -442,7 +490,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await expect(write("blocked-restart")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
       .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", ...readbackEffects,
-        "unrelated-to-copy", "committed", "partial", "unrelated", "undelivered", "dead", "restart-save", "restart-replaced"])
+        "unrelated-to-copy", "committed", "partial", "unrelated", "undelivered", "dead", "restart-save", "restart-replaced",
+        "restart-foreign", "restart-edited"])
     await writeFile(holdReadback, "")
     async function waitForReadbackMarker(file: string) {
       const deadline = AbortSignal.timeout(5_000)
