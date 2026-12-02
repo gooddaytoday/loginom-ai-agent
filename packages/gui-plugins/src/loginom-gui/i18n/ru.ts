@@ -896,7 +896,7 @@ export default {
   "catalog.own.editPage": "Редактирование навыка",
   "catalog.own.export": "Сохранить в файл",
   "catalog.own.exportBlocked":
-    "Файл не сохранён. Нажмите «Изменить» и уберите пароли, ключи доступа и абсолютные пути из указанных полей или справок.",
+    "Файл не сохранён. Нажмите «Изменить» и уберите пароли, ключи доступа и локальные пути из указанных полей или справок.",
   "catalog.own.exportReference": "Справочный файл {{number}}",
   "catalog.own.referenceContents": "Содержимое файла {{path}}",
   "catalog.own.removeReference": "Убрать справку",

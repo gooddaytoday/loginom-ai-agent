@@ -4,9 +4,10 @@ import type { SkillDraft, SkillExportLocation } from "./own-skills-contract"
 const redactor = createRedactor([], { logQueries: true })
 const fileUri = /\bfile:[\\/]+/iu
 const unixPath = /(?<![\p{L}\p{N}_.~$%@\\/<-])\/(?=[\p{L}\p{N}_.%+~-])/u
+const homePath = /(?<![\p{L}\p{N}_.~$%@\\/<-])~[\p{L}\p{N}_.-]*\//u
 const windowsDrive = /(?<![\p{L}\p{N}_.~$%@\\/-])[a-z]:[\\/]/iu
 const windowsShare = /(?<![\p{L}\p{N}_.~$%@\\/:-])(?:\\{2,}|\/\/|\\(?:users|documents and settings)[\\/])(?=[^\s\\/])/iu
-const localPaths = [fileUri, unixPath, windowsDrive, windowsShare]
+const localPaths = [fileUri, unixPath, homePath, windowsDrive, windowsShare]
 const secret = /\[redacted\]|\[credential operation omitted\]/
 
 function sensitive(text: string) {

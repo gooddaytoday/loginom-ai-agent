@@ -892,7 +892,8 @@ export default {
   "catalog.own.edit": "Edit",
   "catalog.own.editPage": "Edit skill",
   "catalog.own.export": "Save to file",
-  "catalog.own.exportBlocked": "File not saved. Edit the skill and remove credentials and absolute paths from the following fields or references.",
+  "catalog.own.exportBlocked":
+    "File not saved. Edit the skill and remove credentials and local paths from the following fields or references.",
   "catalog.own.exportReference": "Reference file {{number}}",
   "catalog.own.referenceContents": "Contents of {{path}}",
   "catalog.own.removeReference": "Remove reference",
