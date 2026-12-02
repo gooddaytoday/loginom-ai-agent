@@ -1053,9 +1053,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (writes) {
             const step = Schema.is(StepReply)(result.result) ? result.result._meta.loginomFields : undefined
             if (write && !result.recoveryPending) {
-              if (stepWrite && step && step.operationId === stepId && step.step.outcome !== "check_required")
-                await writes.finish(write, step.step.outcome === "completed" ? "applied" : "not_applied", step.step)
-              if (!stepWrite && "writeVerdict" in result && (result.writeVerdict === "applied"
+              if (stepWrite) {
+                if (step && step.operationId === stepId && step.step.outcome !== "check_required") {
+                  await writes.finish(write, step.step.outcome === "completed" ? "applied" : "not_applied", step.step)
+                } else if (!step && write.status !== "unknown" && "writeVerdict" in result && result.writeVerdict === "not_applied") {
+                  // A resumed record still needs proof of its earlier dispatch.
+                  await writes.finish(write, "not_applied")
+                }
+              } else if ("writeVerdict" in result && (result.writeVerdict === "applied"
                 || result.writeVerdict === "not_applied" && (!write.copyRetryKey || write.status !== "unknown")))
                 await writes.finish(write, result.writeVerdict)
             }

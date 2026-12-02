@@ -49,16 +49,19 @@ export function writeIntent(input, workspace, { owner, uploadPath, knownOperatio
   };
 }
 
-export function writeReplyVerdict(reply, name, args) {
-  if (stepWriteTool(name, args)) return;
+export function writeReplyVerdict(reply, name, args, beforeDispatch = false) {
+  const stepWrite = stepWriteTool(name, args);
+  // A dispatched step must settle through its step receipt.
+  if (stepWrite && !beforeDispatch) return;
   let result = reply.structuredContent;
   if (!result && reply.content?.[0]?.type === 'text') {
     try { result = JSON.parse(reply.content[0].text); } catch { return name?.startsWith('browser_') && !reply.isError ? 'applied' : undefined; }
   }
   const outcome = result?.outcome ?? result?.output?.outcome ?? result;
   if (['AMBIGUOUS', 'unresolved', 'pending'].includes(outcome?.status)) return;
-  if (outcome?.status === 'FAILED' || outcome?.status === 'NOT_APPLIED')
+  if (outcome?.status === 'NOT_APPLIED' || (!stepWrite && outcome?.status === 'FAILED'))
     return outcome.effect_possible === false && outcome.cleanup_complete === true ? 'not_applied' : undefined;
+  if (stepWrite) return;
   if (result?.state && result.state !== 'settled') return;
   if (result?.prepared === false || outcome?.cleanup_complete === false || outcome?.pending_phase) return;
   return reply.isError ? undefined : 'applied';

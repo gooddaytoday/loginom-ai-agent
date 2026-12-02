@@ -967,12 +967,14 @@ async function handle(message) {
       if (graphBefore) send({ id: message.id, progress: { graphBefore } })
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
+      let dispatched = false
       const reply = await toolInvocation.run(message.input.invocation, () => withStepProgress({
         name,
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,
         send: message.input.stepProgress === true ? progress => send({ id: message.id, progress }) : undefined,
       }, () => state.bridge.trackedStep(name, args, continuation => {
+        dispatched = true
         if (continuation) return state.bridge.resumeCheckedStep(args, continuation, {
           ...options, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeout)]),
         })
@@ -1004,7 +1006,9 @@ async function handle(message) {
       const packagePath = message.input.name === "dock_prepare" && result.isError !== true
         && state.session.metadata.workspaceReady === true && pkg?.persisted === true && pkg.read_only === true
         ? pkg.path : undefined
-      const writeVerdict = writeReceipt ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args) : undefined
+      const writeVerdict = writeReceipt
+        ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args, !dispatched)
+        : undefined
       const recoveryPending = state.bridge.hasUnsettledWork()
       const graphAfter = recoveryPending ? null : await snapshot()
       const node = name.startsWith("dock_node_")

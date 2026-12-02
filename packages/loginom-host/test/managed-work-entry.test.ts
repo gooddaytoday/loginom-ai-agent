@@ -75,6 +75,7 @@ async function managedFixture() {
       new URL("../../loginom-runtime/src/package-copy-storage.mjs", import.meta.url),
       "utf8",
     ),
+    "runtime/src/saved-copy-readback.mjs": `export const savedCopyDigest = async (_browser, path) => path ? 'a'.repeat(64) : null;`,
     "runtime/client/lib/package-copy.mjs": await readFile(
       new URL("../../loginom-runtime/client/lib/package-copy.mjs", import.meta.url),
       "utf8",
@@ -338,7 +339,9 @@ async function managedFixture() {
           return { staleForSeconds: busy ? 2 : null };
         },
         applyWithScanReceipt: nodeReply,
-        trackedStep: async (name, args, dispatch, signal) => {
+        trackedStep: async (name, args, dispatch, signal, checkedCopy) => {
+          if (name === 'dock_action_run' && checkedCopy && work().checkedSave === 'before-dispatch')
+            return work().refusal;
           if (name !== 'dock_node_apply' || args.operation_id !== 'export-operation') return dispatch();
           const admitted = retry.admit(name, args);
           const execution_id = 'export-execution';
@@ -401,6 +404,7 @@ async function managedFixture() {
         async connect() {} async close() {}
         async listTools() {
           return { tools: ['fixture', 'dock_node_apply', 'dock_workspace_observe', 'dock_action_describe', 'dock_node_read']
+            .concat(JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).checkedSave ? ['dock_action_run'] : [])
             .map(name => ({ name, inputSchema: { type: 'object' } })) };
         }
         async callTool(input, _unused, { signal }) {
@@ -410,6 +414,14 @@ async function managedFixture() {
             markPrepared();
           }
           if (input.name === 'dock_action_run') {
+            const state = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
+            if (state.checkedSave === 'allowed') {
+              const { operation_id: operationId, parameters: { path } } = input.arguments;
+              return { content: [{type:'text',text:'Saved'}], _meta:{loginomFields:{
+                operationId,state:'settled',step:{outcome:'completed',retryAvailable:false,persistence:'saved_through',
+                  save:{operationId,path,throughStep:{operationId,label:'Save'}}},
+              }} };
+            }
             const { saveReply } = await import('../../../../lib/bridge.mjs');
             return saveReply(input.arguments);
           }
@@ -1517,6 +1529,52 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       await manualRun.release()
     }
   } finally {
+    await close()
+  }
+}, 30_000)
+
+test("Desktop can save the same copy after Runtime refuses a checked Save before dispatch", async () => {
+  const { node, directory, work } = await managedFixture()
+  const { host, sharedPort, close } = await managedHost(directory, node, false, true)
+  const client = transport(sharedPort)
+  const sessionID = "ses_checked_save"
+  const run = "checked-save"
+  const checkedCopy = { path: "/user/Sales.lgp", sha256: "b".repeat(64) }
+  const path = "/user/Копии агента/Sales — правка агента.lgp"
+  const refusal = {
+    isError: true,
+    content: [{ type: "text", text: JSON.stringify({
+      status: "NOT_APPLIED", effect_possible: false, cleanup_complete: true, prepared: false,
+      error: { code: "checked_source_changed", message: "Проверьте пакет заново." },
+    }) }],
+  }
+  const state = (checkedSave: string) => Bun.write(work, JSON.stringify({
+    activeWork: false, unsettledWork: false, prepared: true, checkedSave, refusal,
+  }))
+  const call = (name: string, args: object, guard?: typeof checkedCopy) => client.request("call", {
+    run, name, args, userMessage: "msg_original", ...(guard ? { checkedCopy: guard } : {}),
+  })
+  const save = (operationId: string, guard?: typeof checkedCopy) => call("dock_action_run", {
+    action_key: "package.save_checkpoint", operation_id: operationId, parameters: { path },
+  }, guard)
+  const check = (operationID: string) => host.writes?.find(chatId(sessionID), undefined, operationID)
+  try {
+    await waitForKnowledge(host)
+    await state("before-dispatch")
+    await client.request("acquire", { run, session: sessionID })
+    await client.request("scope", { run, mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" } })
+    await call("dock_prepare", { intent: "open_package", package_path: path })
+    await client.request("tools", { run })
+
+    expect(await save("stale-source", checkedCopy)).toEqual(refusal)
+    expect(check("stale-source")).toMatchObject({ status: "not_applied", receipt: { operationID: "stale-source" } })
+    await state("allowed")
+    expect(await save("corrected-save")).toMatchObject({ content: [{ type: "text", text: "Saved" }] })
+    expect(check("corrected-save")).toMatchObject({ status: "applied", receipt: { operationID: "corrected-save" } })
+
+    await client.request("release", { run })
+  } finally {
+    client.close()
     await close()
   }
 }, 30_000)

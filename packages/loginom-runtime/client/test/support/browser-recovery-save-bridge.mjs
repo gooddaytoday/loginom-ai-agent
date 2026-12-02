@@ -830,7 +830,7 @@ test('the bridge restores the backup in the same window after confirmed replacem
     assert.deepEqual(Buffer.from(review.original,'base64'),originalArchive);
     assert.deepEqual(Buffer.from(review.copy,'base64'),editedArchive);
 
-    const confirmedReview=review;
+    let confirmedReview=review;
     const savedDigest=await digest(draft);
     files.set(original,editedArchive);
     const stale=await saveDraft('stale-review-save');
@@ -840,6 +840,10 @@ test('the bridge restores the backup in the same window after confirmed replacem
     assert.equal(await digest(draft),savedDigest);
     assert.equal(review,confirmedReview);
     files.set(original,originalArchive);
+    const retried=await saveDraft('retry-after-refusal');
+    assert.equal(JSON.parse(retried.content[0].text).status,'SUCCEEDED',JSON.stringify(retried));
+    assert.equal(retried._meta?.loginom?.operationId,'retry-after-refusal');
+    confirmedReview=review;
     review=undefined;
     f.lost=true;
     const interrupted=await client.callTool({name:'dock_action_run',arguments:{
