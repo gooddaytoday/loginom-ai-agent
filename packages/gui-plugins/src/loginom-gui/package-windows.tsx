@@ -8,19 +8,16 @@ import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { getFilename } from "@opencode/util/path"
 import { Effect, Schema } from "effect"
-import { batch, createSignal, For, onCleanup, Show } from "solid-js"
+import { createSignal, For, onCleanup, Show } from "solid-js"
 import { LoginomWindow, type WindowFeedback } from "./contract"
 import { copyText, reportUnavailableCopy, samePackage } from "./copy"
 import type definition from "./index"
 import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage } from "./package-window-machine"
-import { BusySnapshot, WindowList, Windows, Work, type ListedWindow } from "./package-window-rpc"
+import { WindowList, Windows, type ListedWindow } from "./package-window-rpc"
 import { showWindowFeedback } from "./window-renderer"
 import { windowTarget } from "./window-request"
 
 const decodeSnapshot = Schema.decodeUnknownSync(PackageSnapshot)
-
-const decodeBusy = Schema.decodeUnknownSync(BusySnapshot)
-
 const decodeAccess = Schema.decodeUnknownSync(PackageAccess)
 
 const decodeWindows = Schema.decodeUnknownSync(WindowList)
@@ -29,7 +26,7 @@ const pollDelay = 2_000
 
 const accessRetryDelays = [0, 2_000, 4_000]
 
-function observe(session: MountedSession) {
+function observe(session: MountedSession, busy: () => boolean) {
   const lifetime = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const [copyState, setCopyState] = createSignal(initialCopy)
@@ -43,7 +40,6 @@ function observe(session: MountedSession) {
 
   const [revision, refresh] = createSignal(0)
   const [state, setState] = createSignal(initial)
-  const [busy, setBusy] = createSignal(false)
   const target = { sessionID: session.id }
 
   const request = (signal: AbortSignal, sessionID = session.id, location = session.location) => ({
@@ -143,26 +139,11 @@ function observe(session: MountedSession) {
       return
     }
 
-    const client = session.server.client
-
-    const options = request(lifetime.signal)
-
-    const [snapshot, work] = await Promise.all([
-      readSnapshot(session.id, options),
-      client
-        .rpc(Work)
-        .busy(target, options)
-        .then(decodeBusy)
-        .catch(() => undefined),
-    ])
+    const snapshot = await readSnapshot(session.id, request(lifetime.signal))
 
     if (lifetime.signal.aborted) return
 
-    batch(() => {
-      setState((previous) => updatePackage(previous, snapshot, Date.now()))
-
-      if (work) setBusy(work.busy?.active === true)
-    })
+    setState((previous) => updatePackage(previous, snapshot, Date.now()))
   }
 
   function tick() {
@@ -247,7 +228,10 @@ function observe(session: MountedSession) {
   }
 }
 
-export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
+export function registerPackageWindows(
+  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  busy: () => boolean,
+) {
   const [observation, setObservation] = createSignal<ReturnType<typeof observe>>()
   const ipc = ctx.use(LoginomWindow)
   createKeyed(
@@ -256,7 +240,7 @@ export function registerPackageWindows(ctx: Parameters<Plugin.Setup<typeof defin
 
       if (session && !session.pending) return session
     },
-    (session) => setObservation(observe(session)),
+    (session) => setObservation(observe(session, busy)),
     { equals: (previous, next) => previous.visit === next.visit, otherwise: () => setObservation(undefined) },
   )
 

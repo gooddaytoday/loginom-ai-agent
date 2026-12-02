@@ -1194,11 +1194,13 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Promise.race([entered.promise, running])
     const active = await LoginomHost.busy(sessionID)
     if (!active) throw Error("Protected operation did not publish a live snapshot")
-    expect(active).toMatchObject({ version: 1, windowId: expect.any(String), operationId: "progress-operation", active: true })
+    const { invocation, ...busy } = active
+    expect(invocation).toEqual({ turn: messageID, call: "fixture" })
+    expect(busy).toMatchObject({ version: 1, windowId: expect.any(String), operationId: "progress-operation", active: true })
     const result = await running
     const settled = { ...active, active: false }
-    const runningMetadata = { v: 1, operationId: active.operationId, state: "running", busy: active }
-    const settledMetadata = { v: 1, operationId: active.operationId, state: "settled", busy: settled }
+    const runningMetadata = { v: 1, operationId: busy.operationId, state: "running", busy }
+    const settledMetadata = { v: 1, operationId: busy.operationId, state: "settled", busy: { ...busy, active: false } }
     expect(await LoginomHost.busy(sessionID)).toEqual(settled)
     expect(result).toEqual({ content: "original model result", metadata: { generation: 1 } })
     expect(updates).toEqual([
