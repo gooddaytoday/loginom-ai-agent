@@ -16,7 +16,7 @@ type Evidence = ReturnType<typeof historyResult>
 
 type Activity = { attempt: string; run: Run; evidence?: Evidence }
 
-export type PendingCleanup = { server: string; copyPending: boolean; sessionID?: string }
+export type PendingCleanup = { server: string; copy?: "keep" | "discard"; sessionID?: string }
 
 type PreRunFailure = "prepareFailed" | "downloadFailed"
 
@@ -144,7 +144,7 @@ export function transition(state: State, event: Event): State {
 
       if (event.type !== "cleaned" || event.attempt !== state.attempt || !state.busy) return state
 
-      if (event.pending.copyPending || event.pending.sessionID) {
+      if (event.pending.copy || event.pending.sessionID) {
         return { ...state, pending: event.pending, busy: false }
       }
 

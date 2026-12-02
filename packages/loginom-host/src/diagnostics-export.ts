@@ -4,7 +4,7 @@ import { isIPv6 } from "node:net"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Product } from "@loginom-ai-agent/product"
-import { createRedactor } from "../../loginom-runtime/client/lib/redact.mjs"
+import { caseVariantEdits, createCaseByteMatcher, createRedactor, trackedRedaction, type TextEdit, type TrackedRedaction } from "../../loginom-runtime/client/lib/redact.mjs"
 import { connectionStore } from "./connection/connection-store"
 import type { CredentialCodec } from "./connection/credentials"
 
@@ -235,41 +235,72 @@ export function hasExportSecret(text: string) {
     hasAssignment(text.replace(/%([\da-f]{2})/gi, (_match, byte: string) => String.fromCharCode(parseInt(byte, 16))))
 }
 
-export function exportHome(text: string, home = homedir()) {
+export function exportHome(input: string | TrackedRedaction, home = homedir()) {
+  const text = typeof input === "string" ? trackedRedaction(input) : input
   // Tool output can embed a Windows path inside a second JSON string.
   for (const value of new Set([home, home.replace(/\\/g, "/")])) {
     if (!value) continue
     const json = JSON.stringify(value).slice(1, -1)
     const forms = [value, json, JSON.stringify(json).slice(1, -1), encodeURI(value), encodeURIComponent(value)]
-    for (const variant of new Set(forms)) text = text.replace(new RegExp(escapeRegExp(variant), "giu"), "~")
+    for (const variant of new Set(forms)) text.replace(new RegExp(escapeRegExp(variant), "giu"), () => "~")
   }
-  return text
-    .replace(/[A-Za-z]:(?:\\+|\/)Users(?:\\+|\/)[^\\/"'\r\n]+/gi, "~")
-    .replace(/(?:\/Users\/|\/home\/)[^/\\"'\r\n]+/gi, "~")
+  text.replace(/[A-Za-z]:(?:\\+|\/)Users(?:\\+|\/)[^\\/"'\r\n]+/gi, () => "~")
+  text.replace(/(?:\/Users\/|\/home\/)[^/\\"'\r\n]+/gi, () => "~")
+  return text.value
 }
 
-// Spellings in which a known value reaches journals: raw, URL and form
-// encoding, single and double JSON escaping, standard and URL-safe base64.
-function variants(value: string) {
+function textVariants(value: string) {
   const json = JSON.stringify(value).slice(1, -1)
-  const base64 = Buffer.from(value).toString("base64")
-  const base64url = Buffer.from(value).toString("base64url")
-  return new Set([
+  return [
     value,
     encodeURIComponent(value),
     new URLSearchParams({ v: value }).toString().slice(2),
     json,
     JSON.stringify(json).slice(1, -1),
-    base64,
-    base64.replace(/=+$/, ""),
-    base64url,
-  ])
+  ]
 }
 
-export function maskValues(text: string, values: string[], marker: string) {
-  for (const value of [...new Set(values)].filter((item) => item.length >= 4).sort((a, b) => b.length - a.length))
-    for (const variant of variants(value)) text = text.replaceAll(variant, marker)
-  return text
+function variants(value: string) {
+  const base64 = Buffer.from(value).toString("base64")
+  return new Set([...textVariants(value), base64, base64.replace(/=+$/, ""), Buffer.from(value).toString("base64url")])
+}
+
+function archiveSecretMask(values: string[], users: string[], allowed: readonly string[]) {
+  const secrets = [...new Set(values)].sort((a, b) => b.length - a.length)
+  const exact = secrets.flatMap((secret) => [...variants(secret)])
+  const textual = secrets.flatMap(textVariants)
+  const matchBytes = createCaseByteMatcher(secrets)
+
+  function* edits(raw: string): Iterable<TextEdit> {
+    yield* caseVariantEdits(raw, textual)
+    if (!secrets.length) return
+    // At each Base64 alignment, match the decoded secret. Re-encoding
+    // validates the exact alphabet and trailing bits of the source slice.
+    for (const match of raw.matchAll(/[A-Za-z0-9+/_-]{6,}={0,2}/g)) {
+      for (let phase = 0; phase < 4 && phase < match[0].length; phase++) {
+        const bytes = Buffer.from(match[0].slice(phase), "base64")
+        for (const span of matchBytes(bytes)) {
+          if (span.start % 3) continue
+          const value = bytes.subarray(span.start, span.end)
+          const standard = value.toString("base64")
+          const start = match.index + phase + span.start / 3 * 4
+          const spelling = [standard, standard.replace(/=+$/, ""), value.toString("base64url")]
+            .find((candidate) => raw.startsWith(candidate, start))
+          if (spelling) yield { start, end: start + spelling.length, replacement: "[redacted]" }
+        }
+      }
+    }
+  }
+
+  return {
+    edits,
+    apply(text: TrackedRedaction, insideJSON: boolean) {
+      for (const variant of exact) text.replace(variant, () => "[redacted]")
+      maskLogins(text, users)
+      exportHome(text)
+      maskHosts(text, allowed, insideJSON)
+    },
+  }
 }
 
 // Product defaults and role words are not personal and must keep chat roles intact.
@@ -277,12 +308,13 @@ const GENERIC_LOGINS = new Set(["user", "users", "admin", "administrator", "gues
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 // A login is masked only as a whole token, so `ivan` does not damage `ivanov`.
-export function maskLogins(text: string, logins: string[]) {
+export function maskLogins(input: string | TrackedRedaction, logins: string[]) {
+  const text = typeof input === "string" ? trackedRedaction(input) : input
   const names = [...new Set(logins)].filter((item) => item.length >= 3 && !GENERIC_LOGINS.has(item.toLowerCase()))
   for (const name of names.sort((a, b) => b.length - a.length))
     for (const variant of variants(name))
-      if (text.toLowerCase().includes(variant.toLowerCase())) text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}_.@%-])${escapeRegExp(variant)}(?![\\p{L}\\p{N}_@%-]|\\.[\\p{L}\\p{N}])`, "giu"), "[user]")
-  return text
+      if (text.value.toLowerCase().includes(variant.toLowerCase())) text.replace(new RegExp(`(?<![\\p{L}\\p{N}_.@%-])${escapeRegExp(variant)}(?![\\p{L}\\p{N}_@%-]|\\.[\\p{L}\\p{N}])`, "giu"), () => "[user]")
+  return text.value
 }
 
 // Every IPv4 address identifies a network except loopback and the unspecified one.
@@ -313,21 +345,23 @@ const hostLabel = (host: string) => "host-" + sha256(host.toLowerCase()).slice(0
 // Internal server addresses: URL hosts and bare `name:port` outside the public
 // list, IPv4/IPv6 literals except loopback and intranet-only names. URL user
 // info is always removed. Scheme and port remain readable.
-export function maskHosts(text: string, allowed: readonly string[] = PUBLIC_HOSTS) {
-  text = text.replace(
+export function maskHosts(input: string | TrackedRedaction, allowed: readonly string[] = PUBLIC_HOSTS, insideJSON = false) {
+  const text = typeof input === "string" ? trackedRedaction(input) : input
+  text.replace(
     /\b([a-z][a-z0-9+.-]*:\/\/)(?:([^\s/?#@"'<>\\`[\]]*)@)?(\[[0-9a-f:.%\w]+\]|[^\s/?#:"'<>\\`@[\]]+)/gi,
     (_match, scheme: string, userinfo: string | undefined, host: string) =>
       scheme + (userinfo === undefined ? "" : "[redacted]@") + (publicHost(host, allowed) ? host : hostLabel(host)),
+    true,
   )
   // Journals hold megabytes of long tokens: one linear pass over whole tokens
   // with anchored checks instead of scanning every offset per pattern.
   if (
     !/\d\.\d{1,3}\.\d{1,3}\.\d|\.(?:local|lan|corp|internal|intranet|arpa)(?![\w-])|[a-z0-9-]\.[a-z][a-z0-9-]*:\d|::|(?:[0-9a-f]{1,4}:){7}/i.test(
-      text,
+      text.value,
     )
   )
-    return text
-  return text.replace(/[\w.:%-]+/g, (token: string, offset: number, source: string) => {
+    return text.value
+  text.replace(/[\w.:%-]+/g, (token: string, offset: number, source: string) => {
     const body = token.replace(/[.:]+$/, "")
     const tail = token.slice(body.length)
     // IPv6 literals are validated, so times and MAC addresses stay intact.
@@ -339,12 +373,15 @@ export function maskHosts(text: string, allowed: readonly string[] = PUBLIC_HOST
     if (/^(?:[a-z0-9-]+\.)+(?:local|lan|corp|internal|intranet|home\.arpa)$/i.test(host) && !host.startsWith("-"))
       return hostLabel(host) + suffix
     // Bare `name.with.dots:port`, as Desktop logs a proxy authority; not paths or user info.
-    if (port === undefined || Number(port) > 65535 || "@/\\".includes(source[offset - 1] ?? "")) return token
+    // A JSON string had a preceding quote in the original archive scan.
+    const preceding = source[offset - 1] ?? (insideJSON ? '"' : "")
+    if (port === undefined || Number(port) > 65535 || "@/\\".includes(preceding)) return token
     if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(host) || host.startsWith("host-")) return token
     const tld = host.slice(host.lastIndexOf(".") + 1).toLowerCase()
     if (!/^[a-z][a-z0-9-]*$/.test(tld) || FILE_EXTENSIONS.has(tld) || publicHost(host, allowed)) return token
     return hostLabel(host) + suffix
-  })
+  }, true)
+  return text.value
 }
 
 // The OpenCode 2 CLI logs each command line (`cli starting … args=[…]`, cli/src/index.ts): the prompt of `run` and the
@@ -406,9 +443,7 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
   const allowed = [...PUBLIC_HOSTS, ...(input.publicHosts ?? [])]
   const secrets = (input.knownSecrets ?? []).filter((value) => typeof value === "string" && value.length >= 4)
   const users = (input.users ?? []).filter((value) => typeof value === "string" && value.length >= 3)
-  const redactor = createRedactor(secrets, { logQueries: true })
-  const scrub = (text: string) =>
-    maskHosts(exportHome(maskLogins(maskValues(text, secrets, "[redacted]"), users)), allowed)
+  const redactor = createRedactor(secrets, { logQueries: true, maskKnownNumbers: true, extraMask: archiveSecretMask(secrets, users, allowed) })
 
   // Runtime keys attempts by sha256(sessionID) (loginom-host/src/host-port.ts).
   const chat = input.sessionID ? sha256(input.sessionID) : undefined
@@ -447,7 +482,7 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
   }> = []
   let selectedBytes = 0
   for (const source of sources.slice(0, limits.files)) {
-    const name = scrub(redactor.text(source.name))
+    const name = redactor.text(source.name)
     const record: Record<string, unknown> = {
       name: hasExportSecret(name) ? `omitted-${files.length + 1}` : name,
       status: "omitted",
@@ -527,19 +562,18 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
           record.reason = "archive-budget"
           continue
         }
-        const name = scrub(redactor.text(source.name))
+        const name = redactor.text(source.name)
         record.name = name
         await writer.add(name, new BlobReader(new Blob([new Uint8Array(binary)])))
         total += binary.length
         Object.assign(record, { status: "included", size: binary.length, sha256: sha256(binary) })
         continue
       }
-      let cleaned = rows
+      const cleaned = rows
         ? rows.map((row) => JSON.stringify(redactor.redact(row))).join("\n") + "\n"
         : json !== undefined
           ? JSON.stringify(redactor.redact(json))
           : redactor.text(withoutCommandLines(text))
-      cleaned = scrub(cleaned)
       if (hasExportSecret(cleaned)) {
         record.reason = "secret-after-redaction"
         continue
@@ -553,7 +587,7 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
         record.reason = "archive-budget"
         continue
       }
-      const name = scrub(redactor.text(source.name))
+      const name = redactor.text(source.name)
       record.name = name
       await writer.add(name, new BlobReader(new Blob([new Uint8Array(data)])))
       total += data.length
@@ -570,7 +604,7 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
     limits: { archiveBytes: limits.archiveBytes, fileBytes: limits.fileBytes, recentAttempts: limits.recentAttempts },
     files,
   }
-  const summary = scrub(JSON.stringify(redactor.redact(manifest), null, 2))
+  const summary = JSON.stringify(redactor.redact(manifest), null, 2)
   if (hasExportSecret(summary)) throw Error("LOG_EXPORT_MANIFEST_REDACTION_FAILED")
   await writer.add("manifest.json", new BlobReader(new Blob([summary])))
   const zip = new Uint8Array(await (await writer.close()).arrayBuffer())

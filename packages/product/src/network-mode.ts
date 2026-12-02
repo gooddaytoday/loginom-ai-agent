@@ -2,8 +2,10 @@ export * as NetworkMode from "./network-mode"
 
 import fs from "node:fs/promises"
 import path from "node:path"
+import { Option, Schema } from "effect"
 import { parse, type ParseError } from "jsonc-parser"
 import { MachinePolicy } from "./policy"
+import { Info, LegacyInfo } from "./service-config"
 
 export type Mode = typeof MachinePolicy.Network.Type
 
@@ -20,6 +22,19 @@ export async function read(config: string, policy?: MachinePolicy.Result): Promi
     if (value !== undefined) return value
   }
   return "online"
+}
+
+const serviceConfig = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Union([Info, LegacyInfo])))
+
+export async function readService(config: string, filename: string, policy: MachinePolicy.Result): Promise<Mode> {
+  const locked = managedMode(policy)
+
+  if (locked) return locked
+
+  const saved = await fs.readFile(path.join(config, filename), "utf8").catch(() => undefined)
+  const env = Option.getOrUndefined(serviceConfig(saved))?.env
+
+  return read(env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? config, policy)
 }
 
 export function managedMode(policy: MachinePolicy.Result) {
