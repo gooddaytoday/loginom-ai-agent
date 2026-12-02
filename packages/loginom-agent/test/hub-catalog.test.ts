@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { readOnlineCatalog } from "../src/hub-catalog"
@@ -8,22 +8,31 @@ import { testCatalog } from "./fixture/hub"
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "loginom-hub-"))
   const trustedRoot = join(directory, "root.json")
+  const profile = join(directory, "profile")
   const build = testCatalog()
   const first = await build(1)
   await writeFile(trustedRoot, first.root)
   let files = first.files
   let requests = 0
+  let unavailable: string | undefined
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       requests++
-      const bytes = files.get(new URL(request.url).pathname.slice(1))
+      const path = new URL(request.url).pathname.slice(1)
+      if (path === unavailable) return new Response(null, { status: 503 })
+      const bytes = files.get(path)
       return bytes ? new Response(Buffer.from(bytes)) : new Response(null, { status: 404 })
     },
   })
   return {
     build,
+    profile,
+    installRoot: (root: Uint8Array) => writeFile(trustedRoot, root),
+    interruptAt(path?: string) {
+      unavailable = path
+    },
     file(path: string, bytes: Uint8Array) {
       files.set(path, bytes)
     },
@@ -34,7 +43,7 @@ async function fixture() {
     list: (options?: { online?: boolean; trustedRoot?: string }) =>
       readOnlineCatalog({
         baseURL: server.url,
-        profile: join(directory, "profile"),
+        profile,
         online: true,
         trustedRoot,
         signal: AbortSignal.timeout(10_000),
@@ -95,6 +104,92 @@ test("the persisted profile rejects a rollback after the first refresh completed
   expect((await hub.list()).status).toBe("ready")
   hub.publish(old)
   expect(await hub.list()).toEqual({ status: "invalid" })
+})
+
+test("replacing the installed root makes an existing profile reject the former repository", async () => {
+  await using hub = await fixture()
+  expect((await hub.list()).status).toBe("ready")
+
+  const replacement = await testCatalog()(1)
+  await hub.installRoot(replacement.root)
+  expect(await hub.list()).toEqual({ status: "invalid" })
+
+  hub.publish(replacement)
+  expect((await hub.list()).status).toBe("ready")
+})
+
+test("the legacy profile cache retains rollback protection when migrated", async () => {
+  await using hub = await fixture()
+  const current = await hub.build(2)
+  await mkdir(hub.profile)
+  const files = Object.fromEntries(
+    [...current.files].flatMap(([key, bytes]) => {
+      if (!key.startsWith("metadata/")) return []
+      return [[key.slice("metadata/".length).replace(/^\d+\./u, ""), Buffer.from(bytes).toString()]]
+    }),
+  )
+  await writeFile(join(hub.profile, "online.json"), JSON.stringify(files))
+
+  expect(await hub.list()).toEqual({ status: "invalid" })
+  hub.publish(current)
+  expect((await hub.list()).status).toBe("ready")
+})
+
+test("normal root rotation preserves rollback protection through a packaged root update", async () => {
+  await using hub = await fixture()
+  const old = await hub.build(1)
+  hub.publish(await hub.build(2))
+  expect((await hub.list()).status).toBe("ready")
+
+  const rotated = await hub.build.rotateRoot(2)
+  hub.publish(rotated)
+  expect((await hub.list()).status).toBe("ready")
+  await hub.installRoot(rotated.root)
+
+  hub.publish(old)
+  expect(await hub.list()).toEqual({ status: "invalid" })
+  hub.publish(rotated)
+  expect((await hub.list()).status).toBe("ready")
+})
+
+test("rotating online signing keys recovers from older version floors established by the previous keys", async () => {
+  await using hub = await fixture()
+  hub.publish(await hub.build(50))
+  expect((await hub.list()).status).toBe("ready")
+
+  hub.publish(await hub.build.rotateRoot(1, true))
+  expect((await hub.list()).status).toBe("ready")
+
+  hub.publish(await hub.build(51))
+  expect(await hub.list()).toEqual({ status: "invalid" })
+})
+
+test("an accepted timestamp prevents rollback even when loading its snapshot was interrupted", async () => {
+  await using hub = await fixture()
+  const old = await hub.build(1)
+  const next = await hub.build(2)
+  hub.publish(old)
+  expect((await hub.list()).status).toBe("ready")
+
+  hub.publish(next)
+  hub.interruptAt("metadata/2.snapshot.json")
+  expect(await hub.list()).toEqual({ status: "unavailable" })
+  hub.interruptAt()
+
+  hub.publish(old)
+  expect(await hub.list()).toEqual({ status: "invalid" })
+  hub.publish(next)
+  expect((await hub.list()).status).toBe("ready")
+})
+
+test("opening the catalog removes only abandoned refresh directories", async () => {
+  await using hub = await fixture()
+  await mkdir(join(hub.profile, "refresh-a1b2c3"), { recursive: true })
+  await mkdir(join(hub.profile, "refresh-not-tuf"))
+
+  expect((await hub.list()).status).toBe("ready")
+  expect(await readdir(hub.profile)).toContain("refresh-not-tuf")
+  expect(await readdir(hub.profile)).not.toContain("refresh-a1b2c3")
 })
 
 test("expired metadata cannot show cards on a fresh profile", async () => {

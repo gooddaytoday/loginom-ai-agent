@@ -10,16 +10,16 @@ const closed = Promise.withResolvers<void>()
 process.once("disconnect", closed.resolve)
 
 const build = testCatalog()
-const rollback = await build(1)
 const valid = await build(2)
 const broken = await build(3)
-const foreign = await build(3, { foreignVerifiedKey: true })
+const foreign = await build(4, { foreignVerifiedKey: true })
+const recovered = await build(5)
 broken.files.set("metadata/3.verified.json", Buffer.from("damaged"))
 const releases = new Map([
-  ["valid", valid.files],
+  ["recovered", recovered.files],
   ["broken", broken.files],
   ["foreign", foreign.files],
-  ["rollback", rollback.files],
+  ["rollback", valid.files],
 ])
 
 const resources = join(root, "resources")

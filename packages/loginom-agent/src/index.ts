@@ -1,3 +1,4 @@
+import { Product } from "@loginom-ai-agent/product"
 import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
@@ -1161,7 +1162,7 @@ export default (
         const { readOnlineCatalog } = await import("./hub-catalog")
         const network = await ServiceHost.networkMode(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? Global.Path.config)
         return readOnlineCatalog({
-          baseURL: new URL("https://hub.loginom.ai/"),
+          baseURL: new URL(Product.hub.url),
           trustedRoot: resources && isAbsolute(resources) ? join(resources, "hub", "root.json") : undefined,
           profile: join(Global.Path.data, "hub"),
           online: !options.terminalDisabled && network === "online",

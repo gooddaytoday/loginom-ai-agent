@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { join } from "node:path"
 import {
   Card,
@@ -17,27 +17,26 @@ import { Schema } from "effect"
 import { BaseFetcher, Updater } from "tuf-js"
 import { DownloadHTTPError } from "tuf-js/dist/error"
 import type { CatalogResult, HubCard } from "./hub-catalog-contract"
+import { readOptional, stageCatalogTrust } from "./hub-catalog-trust"
 
 const delegated = [...itemRoles, "revocations"] as const
 const metadataFiles = ["root", "timestamp", "snapshot", "targets", ...delegated].map((role) => `${role}.json`)
-const savedFiles = Schema.Record(Schema.String, Schema.String)
 const decodeCard = Schema.decodeUnknownSync(Card)
 const decodeRevocations = Schema.decodeUnknownSync(Revocations, { onExcessProperty: "error" })
 const sha256 = /^[a-f0-9]{64}$/u
 const byteLimit = 5 * 1024 * 1024
 
-function missing(error: Error) {
-  return "code" in error && error.code === "ENOENT"
-}
-
 class CatalogFetcher extends BaseFetcher {
   unavailable = false
+  checkpoint?: () => Promise<void>
 
   constructor(private signal: AbortSignal) {
     super()
   }
 
   async fetch(url: string) {
+    // Commit the roles tuf-js has already accepted before it starts a later download.
+    await this.checkpoint?.()
     const response = await fetch(url, { signal: this.signal, redirect: "error" }).catch((error: Error) => {
       this.unavailable = true
       throw error
@@ -68,43 +67,35 @@ export async function readOnlineCatalog(input: {
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(8_000)])
   const fetcher = new CatalogFetcher(signal)
   try {
-    const anchor = await readFile(input.trustedRoot, "utf8").catch((error: Error) => {
-      if (!missing(error)) throw error
-    })
+    const anchor = await readOptional(input.trustedRoot)
     if (anchor === undefined) return { status: "unconfigured" }
     await mkdir(input.profile, { mode: 0o700, recursive: true })
     return await Flock.withLock(
       "online-catalog",
       async () => {
+        const abandoned = (await readdir(input.profile, { withFileTypes: true })).filter(
+          (entry) => entry.isDirectory() && /^refresh-[a-zA-Z0-9]{6}$/u.test(entry.name),
+        )
+        await Promise.all(
+          abandoned.map((entry) => rm(join(input.profile, entry.name), { recursive: true, force: true })),
+        )
         const dir = await mkdtemp(join(input.profile, "refresh-"))
         try {
-          const cache = join(input.profile, "online.json")
-          const saved = await readFile(cache, "utf8").catch((error: Error) => {
-            if (!missing(error)) throw error
+          const checkpoint = await stageCatalogTrust({
+            anchor,
+            dir,
+            cache: join(input.profile, "online.json"),
+            metadataFiles,
           })
-          if (saved === undefined) {
-            await writeFile(join(dir, "root.json"), anchor)
-          } else {
-            const files = Schema.decodeUnknownSync(savedFiles)(JSON.parse(saved))
-            await Promise.all(
-              metadataFiles.map((file) => {
-                const content = files[file]
-                if (!content) throw new Error("Missing trusted Hub metadata")
-                return writeFile(join(dir, file), content)
-              }),
-            )
+          fetcher.checkpoint = checkpoint
+          try {
+            const cards = await verifyCatalog(dir, input.baseURL, fetcher)
+            signal.throwIfAborted()
+            return { status: "ready", cards } satisfies CatalogResult
+          } finally {
+            // Keep any accepted roles even if validation of the rest of the catalog failed or the caller left.
+            await checkpoint()
           }
-
-          const cards = await verifyCatalog(dir, input.baseURL, fetcher)
-          const records = await Promise.all(
-            metadataFiles.map(async (file) => [file, await readFile(join(dir, file), "utf8")] as const),
-          )
-          signal.throwIfAborted()
-          // The Updater writes individual metadata files. Publish a complete verified set to the profile atomically.
-          const next = join(dir, "online.json")
-          await writeFile(next, JSON.stringify(Object.fromEntries(records)), { mode: 0o600 })
-          await rename(next, cache)
-          return { status: "ready", cards } satisfies CatalogResult
         } finally {
           await rm(dir, { recursive: true, force: true })
         }

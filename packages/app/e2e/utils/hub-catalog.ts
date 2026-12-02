@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
 import { isolatedEnv } from "../../../cli/test/fixture/environment"
+import { APP_READY_TIMEOUT } from "./waits"
 
 const backend = fileURLToPath(new URL("../../../server/test/fixture/loginom-hub-server.ts", import.meta.url))
 
@@ -20,7 +21,7 @@ const ready = Schema.decodeUnknownSync(
 export async function withHubCatalog(
   run: (fixture: {
     list: () => Promise<{ output: unknown }>
-    publish: (name: "valid" | "broken" | "foreign" | "rollback") => Promise<void>
+    publish: (name: "recovered" | "broken" | "foreign" | "rollback") => Promise<void>
   }) => Promise<void>,
 ) {
   const root = await mkdtemp(join(tmpdir(), "loginom-hub-browser-"))
@@ -45,7 +46,7 @@ export async function withHubCatalog(
     })
 
     const closed = once(child, "close")
-    const started = once(child, "message", { signal: AbortSignal.timeout(20_000) })
+    const started = once(child, "message", { signal: AbortSignal.timeout(APP_READY_TIMEOUT) })
 
     try {
       const fixture = await Promise.race([
