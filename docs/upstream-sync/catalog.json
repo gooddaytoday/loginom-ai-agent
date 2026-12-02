@@ -129,6 +129,8 @@
         "packages/server/src/handlers/integration.ts", "packages/server/test/integration-policy.test.ts",
         "packages/core/src/session/projector.ts", "packages/core/src/session/runner/to-llm-message.ts",
         "packages/core/test/fixture/policy.ts", "packages/core/test/plugin/host.ts", "packages/core/test/plugin/plan.test.ts",
+        "packages/core/src/file-mutation.ts", "packages/core/src/tool/plugin/edit.ts", "packages/core/src/tool/plugin/patch.ts",
+        "packages/core/test/tool-edit.test.ts", "packages/core/test/tool-patch.test.ts",
         "packages/core/test/permission.test.ts", "packages/schema/src/permission.ts", "packages/schema/src/session-event.ts",
         "packages/schema/test/event-manifest.test.ts", "packages/protocol/src/groups/permission.ts", "packages/protocol/openapi.json",
         "packages/server/src/handlers/permission.ts", "packages/server/test/loginom-permissions.test.ts",
