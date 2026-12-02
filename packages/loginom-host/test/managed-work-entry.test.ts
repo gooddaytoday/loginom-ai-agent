@@ -75,7 +75,6 @@ async function managedFixture() {
       new URL("../../loginom-runtime/src/package-copy-storage.mjs", import.meta.url),
       "utf8",
     ),
-    "runtime/src/saved-copy-readback.mjs": `export const savedCopyDigest = async (_browser, path) => path ? 'a'.repeat(64) : null;`,
     "runtime/client/lib/package-copy.mjs": await readFile(
       new URL("../../loginom-runtime/client/lib/package-copy.mjs", import.meta.url),
       "utf8",
@@ -170,8 +169,10 @@ async function managedFixture() {
         const page = Object.assign(new EventEmitter(), {
           isClosed: () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).closedWindow === true,
           context: () => context,
-          evaluate: async (_fn, { mode, packagePath }) =>
-            mode === "exists" ? true : ({ packages: [{ path: packagePath, readOnly: true }] }),
+          evaluate: async (_fn, { mode, packagePath, path }) => {
+            if (path !== undefined) return null;
+            return mode === "exists" ? true : ({ packages: [{ path: packagePath, readOnly: true }] });
+          },
           waitForFunction: async () => ({ async dispose() {} }),
         });
         pages.push(page);
@@ -299,6 +300,7 @@ async function managedFixture() {
           }),
         }),
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
+        verifiedSavedCopyDigest: () => undefined,
         async packageCopy(action, input, signal) {
           signal.throwIfAborted();
           if (action === 'save-version' && (typeof input.operationId === 'string' || typeof input.revision === 'string')) {
