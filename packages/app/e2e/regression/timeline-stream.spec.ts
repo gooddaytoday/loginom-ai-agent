@@ -4540,7 +4540,7 @@ for (const width of [1280, 390]) {
             { metadata: { loginom: receipts.nativeFailureWithoutNode } },
           ),
           toolPart("prt_graph_conflict", tool, "error", {}, { metadata: { loginom: receipts.graphConflict } }),
-          toolPart("prt_manual_edit", tool, "error", {}, { metadata: { loginom: manualEdit } }),
+          toolPart("prt_manual_edit", tool, "error", {}, { metadata: decodeToolMetadata({ loginom: manualEdit }) }),
           toolPart("prt_old_pending", tool, "completed", {}, { metadata: receipts.pending }),
         ]),
       ],
