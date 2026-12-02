@@ -1,16 +1,15 @@
 import { usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
-import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from "solid-js"
 import type { PackageSelection } from "../contract"
 import type { PackageCopy } from "../copy"
-import { profileDirectory } from "../profile-service"
-import { PackageSchema, type Node, type Port } from "./contract"
+import type { Node, Port } from "./contract"
 import { buildDiagram, cardHeight, cardWidth, componentKey, componentName, nativePortKey, type Diagram } from "./graph"
 import { settings } from "./settings"
 import type definition from "../index"
 import type { Event, State } from "./machine"
-import { createSchemaModel } from "./model"
+import { createSchemaModel, readStoredSchema } from "./model"
 
 type Translate = Parameters<Plugin.Setup<typeof definition>>[0]["t"]
 
@@ -499,12 +498,13 @@ function SchemaDiagram(props: DiagramProps) {
   )
 }
 
-export default function SchemaPage(props: DiagramProps) {
+export default function SchemaPage(props: DiagramProps & { packageView?: JSX.Element }) {
   return (
     <main class="loginom-schema-page">
       <div class="loginom-schema-content">
         <p class="loginom-schema-muted">{props.t("loginom")}</p>
         <h1>{props.t("packages")}</h1>
+        {props.packageView}
         <SchemaDiagram {...props} />
       </div>
     </main>
@@ -530,21 +530,7 @@ export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
     }
 
     if (!("path" in request)) return { snapshot: null }
-    const server = ctx.servers.get(request.serverID)
-
-    if (!server) throw Error("Server unavailable")
-    const client = server.client
-    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(145_000)])
-    const directory = await profileDirectory(server, signal)
-
-    if (!directory) throw Error("Loginom location unavailable")
-    const location = { directory }
-
-    const { snapshot } = await client
-      .rpc(PackageSchema)
-      .storedSchema({ path: request.path, generation: request.generation }, { location, signal })
-
-    return { snapshot: ctx.servers.get(request.serverID)?.client === client ? snapshot : null }
+    return readStoredSchema(() => ctx.servers.get(request.serverID), request, lifetime)
   })
 
   onMount(() => {

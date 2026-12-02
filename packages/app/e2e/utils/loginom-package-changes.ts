@@ -1,6 +1,8 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import type { Page } from "@playwright/test"
 import { MockRpcError } from "./mock-api"
+import type { MockServerConfig } from "./mock-server"
+import { loginomProductPlugin } from "./loginom-settings"
 import {
   assistantID,
   assistantMessage,
@@ -58,6 +60,7 @@ export async function setupPackageChanges(
     renames?: number
     newTimeline?: boolean
     state?: ReturnType<typeof packageChangesState>
+    onRpc?: MockServerConfig["onRpc"]
   } = {},
 ) {
   const calls: { method: string; input: unknown }[] = []
@@ -140,6 +143,7 @@ export async function setupPackageChanges(
     viewport: { width: options.width ?? 1280, height: 900 },
     settings: { newTimeline: options.newTimeline ?? false },
     messages,
+    ...(options.onRpc ? { plugins: [loginomProductPlugin] } : {}),
     ...(options.running ? {
       sessionStatus: { [sessionID]: { type: "busy" } },
       pageMessages: () => ({ items: history }),
@@ -153,8 +157,9 @@ export async function setupPackageChanges(
         },
       ],
     } : {}),
-    onRpc({ rpcID, method, body }) {
-      if (rpcID !== "loginom.package-copy") return
+    onRpc(request) {
+      const { rpcID, method, body } = request
+      if (rpcID !== "loginom.package-copy") return options.onRpc?.(request)
       const input = body && typeof body === "object" && "input" in body ? body.input : undefined
       if (method === "status") {
         statusReads++

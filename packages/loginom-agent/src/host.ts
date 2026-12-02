@@ -15,7 +15,7 @@ import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import type { PackageWorkflow } from "@loginom-ai-agent/loginom-host/package-schema"
 import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
-import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
+import { PackageRecheck, type PackageViewRequest, PackageViewStatus } from "@loginom-ai-agent/loginom-host/package-access"
 import { CopyStatus, type CopyStatusRequest } from "@loginom-ai-agent/loginom-host/package-copy"
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
@@ -28,6 +28,7 @@ import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
 import { PackageSnapshot } from "./package-state-contract"
+import { packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 
 export type Lease = NonNullable<Awaited<ReturnType<typeof LoginomHost.acquire>>>
 export type Connection = {
@@ -345,6 +346,13 @@ async function request(method: string, input: unknown, timeout?: number, signal?
 export async function windowRequest(method: "window.place" | "window.show", input: unknown) {
   if (!connected()) return
   return request(method, input).catch(() => undefined)
+}
+
+export async function openPackageView(input: typeof PackageViewRequest.Type): Promise<typeof PackageViewStatus.Type> {
+  if (!connected()) return "unavailable"
+  const result = await request("window.openPackage", input, packageViewStartupTimeout + shortLoginShutdownTimeout)
+    .catch(() => undefined)
+  return Schema.is(PackageViewStatus)(result) ? result : "unavailable"
 }
 
 export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type): Promise<typeof WriteOutcomeResult.Type> {

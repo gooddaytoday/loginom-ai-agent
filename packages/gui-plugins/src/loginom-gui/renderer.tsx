@@ -115,15 +115,14 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const failure = registerStepFailure(ctx)
   const protection = createStepProtection(() => ctx.sessions.current())
-  const packageSchema = setupPackageSchema(ctx)
+  const connection = createConnection(ctx)
+  const packageSchema = setupPackageSchema(ctx, connection.packageViewConnection)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
-  setupPackageChanges(ctx)
+  setupPackageChanges(ctx, connection.packageViewConnection, packageSchema.openPackage)
   closeConversation(ctx)
   registerNodeContext(ctx)
   windowSetup(ctx)
   registerPackageWindows(ctx, () => protection.active() !== undefined)
-
-  const connection = createConnection(ctx)
 
   const Documentation = lazy(() => import("./documentation"))
   const [chatAction, setChatAction] = createSignal<ChatAction>()

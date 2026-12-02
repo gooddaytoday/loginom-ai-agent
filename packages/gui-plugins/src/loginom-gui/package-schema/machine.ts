@@ -8,7 +8,7 @@ export type SessionTarget =
 
 export type SessionRequest = { sessionID: string; serverID: string; directory: string } & SessionTarget
 
-export type StoredRequest = { serverID: string; path: string; generation: number }
+export type StoredRequest = { serverID: string; path: string; generation: number; returnSessionID?: string }
 
 export type Request = SessionRequest | StoredRequest | { file: File }
 

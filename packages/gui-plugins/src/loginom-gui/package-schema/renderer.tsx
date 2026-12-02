@@ -5,9 +5,10 @@ import { uuid } from "@opencode/util/uuid"
 import { Option } from "effect"
 import { createMemo, createResource, lazy, Suspense, untrack } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
+import { PackageViewButton, type PackageViewConnection } from "../package-view"
 import { PackageSchema, readFinding, type StepNode } from "./contract"
-import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
-import { createSchemaModel } from "./model"
+import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State, type StoredRequest } from "./machine"
+import { createSchemaModel, readStoredSchema } from "./model"
 import type definition from "../index"
 import { decodeFacts, nativeFailure, verifiedFailureNode } from "../step-phrase"
 import styles from "./schema.css?inline"
@@ -38,19 +39,20 @@ function workflowKey(node: StepNode) {
   return JSON.stringify([node.document_id, node.workflow_id])
 }
 
-function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], connected: PackageViewConnection) {
   ctx.add(Style, styles)
   const { router, timeline } = builtinContext(ctx)
-  const visits = new Map<string, SessionRequest>()
+  const visits = new Map<string, SessionRequest | StoredRequest>()
 
-  const open = (session: MountedSession, target: SessionTarget = {}) => {
+  const openVisit = (request: SessionRequest | StoredRequest) => {
     const visit = uuid()
-    visits.set(visit, { ...sessionRequest(session), ...target })
+    visits.set(visit, request)
     const oldest = visits.keys().next()
 
     if (visits.size > 32 && !oldest.done) visits.delete(oldest.value)
     router.openPage(pageID, new URLSearchParams({ visit }))
   }
+  const open = (session: MountedSession, target: SessionTarget = {}) => openVisit({ ...sessionRequest(session), ...target })
 
   const pending = new Map<string, Promise<LoadResult>>()
 
@@ -220,9 +222,15 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
       return ctx.t("schema")
     },
     render() {
-      const model = createSchemaModel((request, signal) =>
-        "sessionID" in request ? readSchema(request, signal) : Promise.resolve({ snapshot: null }),
-      )
+      const model = createSchemaModel((request, signal) => {
+        if ("sessionID" in request) return readSchema(request, signal)
+        if (!("path" in request)) return Promise.resolve({ snapshot: null })
+        const connection = connected(request.serverID)
+        if (!connection || connection.generation !== request.generation) return Promise.resolve({ snapshot: null })
+        const home = `/${connection.username}/`
+        const path = request.path.startsWith(home) ? "/user/" + request.path.slice(home.length) : request.path
+        return readStoredSchema(() => ctx.servers.get(request.serverID), { ...request, path }, signal)
+      })
 
       createKeyed(
         () => visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? ""),
@@ -278,6 +286,17 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
         reportUnavailableCopy(ctx, fresh)
       }
 
+      const packageView = createMemo(() => {
+        const current = model.state()
+        if (current.status === "closed" || !("serverID" in current.request)) return
+        const request = current.request
+        const generation = connected(request.serverID)?.generation
+        const server = ctx.servers.get(request.serverID)
+        if ("path" in request) return { path: request.path, server, generation: generation === request.generation ? generation : undefined }
+        const copy = verifiedCopy()
+        if (copy && copy !== "workspaceUnavailable") return { path: copy.path, server, generation }
+      })
+
       return (
         <Suspense fallback={<p role="status">{ctx.t("schemaLoading")}</p>}>
           <SchemaPage
@@ -286,11 +305,14 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
             packageCopy={verifiedCopy}
             copyPackage={() => void copyPackage()}
             copyText={(text) => void copyText(ctx, text)}
+            packageView={<PackageViewButton {...packageView()} />}
             back={() => {
               const current = untrack(model.state)
 
-              if (current.status === "closed" || !("sessionID" in current.request)) return
-              ctx.tabs.open({ server: current.request.serverID, id: current.request.sessionID }, { focus: true })
+              if (current.status === "closed" || !("serverID" in current.request)) return
+              const { request } = current
+              const id = "sessionID" in request ? request.sessionID : request.returnSessionID
+              if (id) ctx.tabs.open({ server: request.serverID, id }, { focus: true })
             }}
           />
         </Suspense>
@@ -334,6 +356,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
 
   return {
     preview,
+    openPackage: (session: MountedSession, path: string, connection: { generation: number }) =>
+      openVisit({ serverID: session.server.id, path, generation: connection.generation, returnSessionID: session.id }),
     openNode: (session: MountedSession, node: StepNode | string) =>
       open(session, typeof node === "string" ? { targetGuid: node } : { node }),
     canOpen(sessionKey: string | undefined, node: StepNode) {

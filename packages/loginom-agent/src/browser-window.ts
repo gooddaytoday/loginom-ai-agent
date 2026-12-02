@@ -9,6 +9,7 @@ import { Location, Rpc, type Plugin } from "@opencode/plugin/effect"
 import { SessionID } from "@opencode/schema/session-id"
 import { Effect, Schema } from "effect"
 import { ServiceHost } from "./host"
+import { openPackageView, packageViewRpc } from "./package-view-contract"
 
 const Target = Schema.Struct({
   ...WindowChat.fields,
@@ -20,10 +21,11 @@ const errors = { invalid_session: Schema.Struct({}) }
 const WorkspaceUnavailable = Schema.Literal("workspace-unavailable")
 
 const windowRpc = Rpc.define({
-  id: "loginom.window",
+  id: packageViewRpc.id,
   methods: {
     place: { input: Placement, output: Schema.Union([PlacementStatus, WorkspaceUnavailable]), errors },
     show: { input: Target, output: Schema.Union([WindowStatus, WorkspaceUnavailable]), errors },
+    openPackage: openPackageView,
   },
   events: {},
 })
@@ -53,6 +55,7 @@ export function registerWindowRpc(ctx: Pick<Plugin.Context, "location" | "sessio
   })
 
   return ctx.rpc.register(windowRpc, {
+    openPackage: (input) => Effect.promise(() => ServiceHost.openPackageView(input)),
     place: (input, call) =>
       Effect.gen(function* () {
         const status = yield* access(input)

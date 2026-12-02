@@ -318,11 +318,12 @@ for (const viewport of [
       },
     })
 
-    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload|package)\//, async (route) => {
+    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload|package|window)\//, async (route) => {
       const url = new URL(route.request().url())
       expect(url.searchParams.get("location[directory]")).toBe(directory)
       const method = url.pathname.split("/").at(-1)
       const answer = (output: Schema.Json) => route.fulfill({ json: { output } })
+      if (url.pathname.includes("/loginom.window/") && method !== "openPackage") return route.fallback()
 
       if (method === "status") {
         await holdStatus
@@ -357,6 +358,7 @@ for (const viewport of [
         })
       }
 
+      if (method === "openPackage") return answer("opened")
       if (method === "storedSchema") {
         const selected = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input)
 
@@ -457,6 +459,8 @@ for (const viewport of [
     await page.getByRole("button", { name: "Схема пакета" }).click()
     await expect(page).toHaveURL(/\/page\/loginom-gui\/packages$/)
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
+    await page.getByRole("button", { name: "Посмотреть в Loginom" }).click()
+    await expect.poll(() => calls).toContainEqual({ path: archive.path, generation })
     const graph = page.getByRole("region", { name: "Схема пакета" })
 
     await expect(page.getByText("Не удалось загрузить схему пакета.")).toBeVisible()

@@ -4,13 +4,19 @@ import { Option } from "effect"
 import { createMemo, lazy, Show, Suspense } from "solid-js"
 import type definition from "./index"
 import { decodePackageChanges } from "./package-changes-data"
+import type { PackageViewConnection } from "./package-view"
+import type { PackageSchemaNavigation } from "./package-schema/renderer"
 
 const Card = lazy(async () => {
   const { PackageChangesCard } = await import("./package-changes")
   return { default: PackageChangesCard }
 })
 
-const setup: Plugin.Setup<typeof definition> = (ctx) => {
+function setup(
+  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  connection: PackageViewConnection,
+  openSchema: PackageSchemaNavigation["openPackage"],
+) {
   ctx.add(TurnResultRenderer, {
     render(props) {
       const changes = createMemo(() => {
@@ -30,7 +36,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         <Show when={changes()?.key} keyed>
           {(key) => (
             <Show when={changes()?.key === key && changes()?.review}>
-              {(review) => <Suspense><Card changes={review()} session={props.session} /></Suspense>}
+              {(review) => (
+                <Suspense>
+                  <Card changes={review()} session={props.session} connection={connection} openSchema={openSchema} />
+                </Suspense>
+              )}
             </Show>
           )}
         </Show>

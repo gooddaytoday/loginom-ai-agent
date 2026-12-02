@@ -15,7 +15,7 @@ import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
 import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
 import { StepOperationId } from "./step-state"
-import { PackageRecheck } from "./package-access"
+import { PackageRecheck, PackageViewRequest } from "./package-access"
 import { PackageQuitAttempt, PreparePackageQuit } from "./package-quit"
 
 declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
@@ -182,6 +182,11 @@ async function dispatch(message: unknown) {
     if (message.method === "window.show") {
       const target = Schema.decodeUnknownSync(WindowChat)(input)
       reply({ id: message.id, result: await state.host.showWindow(target.sessionID, target.identity) })
+      return
+    }
+    if (message.method === "window.openPackage") {
+      const { generation, path } = Schema.decodeUnknownSync(PackageViewRequest)(input)
+      reply({ id: message.id, result: await state.host.openPackageView(generation, path) })
       return
     }
     if (message.method === "dashboard.read") {

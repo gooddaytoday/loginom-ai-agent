@@ -4,6 +4,8 @@ import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import type definition from "./index"
+import { PackageViewButton, type PackageViewConnection } from "./package-view"
+import type { PackageSchemaNavigation } from "./package-schema/renderer"
 import { canRecover, initial, loadedOutcome, transition, type Action, type Outcome, type Replacement } from "./package-changes-machine"
 import { comparisonRows, type PackageChanges } from "./package-changes-data"
 import {
@@ -52,7 +54,12 @@ async function latestReview(client: MountedSession["server"]["client"], sessionI
   } while (cursor && !signal.aborted)
 }
 
-export function PackageChangesCard(props: { changes: PackageChanges; session: MountedSession }) {
+export function PackageChangesCard(props: {
+  changes: PackageChanges
+  session: MountedSession
+  connection: PackageViewConnection
+  openSchema: PackageSchemaNavigation["openPackage"]
+}) {
   const ctx = usePlugin<typeof definition>()
   const card = () => props.changes
   const [state, setState] = createSignal(initial)
@@ -82,6 +89,12 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
   const counts = createMemo(() => card().summary ?? nodeCounts(rows()))
   const comparison = createMemo(() => comparisonRows(card().comparison))
   const outcome = () => state().outcome
+  const viewPath = () => {
+    const value = outcome()
+    if (value.kind === "draft") return card().copyPath
+    if (value.kind === "saved" || value.kind === "replaced") return value.path
+  }
+  const connected = () => props.connection(props.session.server.id)
   const saved = () => {
     const value = outcome()
     if (value.kind === "saved") return value
@@ -287,13 +300,24 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
               </Button>
             </Match>
           </Switch>
-          <Show when={webUrl(card().schemaUrl)}>
-            {(url) => (
-              <Button size="small" onClick={() => ctx.system.openExternal(url())}>
-                {ctx.t("changes.schema")}
-              </Button>
-            )}
+          <Show when={webUrl(card().schemaUrl) || (connected() && viewPath())}>
+            <Button size="small" onClick={() => {
+              const url = webUrl(card().schemaUrl)
+              const owner = session()
+              const path = viewPath()
+              const connection = connected()
+              if (url) ctx.system.openExternal(url)
+              else if (owner && path && connection) props.openSchema(owner, path, connection)
+            }}>
+              {ctx.t("changes.schema")}
+            </Button>
           </Show>
+          <PackageViewButton
+            server={session()?.server}
+            path={viewPath()}
+            generation={connected()?.generation}
+            disabled={state().kind === "working"}
+          />
           <Show when={outcome().kind === "draft" || saved()?.fingerprint}>
             <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("replace")}>
               {ctx.t("changes.replace")}
