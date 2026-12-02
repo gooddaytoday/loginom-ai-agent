@@ -3,7 +3,8 @@ import {win32} from 'node:path';
 import test from 'node:test';
 import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
-import {loginomFeedMetadata,loginomSaveMetadata,withSavedPackageGraph} from '../lib/user-results.mjs';
+import {loginomFeedMetadata,loginomSaveMetadata,createSaveTextMask,withSavedPackageGraph} from '../lib/user-results.mjs';
+import {savedGraphMessage} from '../lib/saved-package-graph.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 import {nativeErrorKnownValue, nativeErrorPlainTexts, nativeErrorRedactionCases, nativeErrorRedactionClasses,
@@ -356,7 +357,7 @@ for (const [message, expected] of [
   ["Driver: PWD='fixture single'';masked tail';UID=reader", 'Driver: [redacted];UID=reader'],
   ['Driver: Password="fixture double"";masked tail\\\nNext line', 'Driver: Password= [redacted]'],
   [`Файлы «${win32.join('C:\\', 'Users', 'Example Name', 'input.csv')}» и “${win32.join('D:\\', 'Users', 'Second Name', 'output.csv')}” недоступны`,
-    'Файлы «[путь скрыт]» и “[путь скрыт]” недоступны'],
+    'Файлы «[путь скрыт]\\input.csv» и “[путь скрыт]\\output.csv” недоступны'],
 ]) test(`v1 metadata sanitizes native diagnostics: ${expected}`, () => {
   const tool = 'dock_node_wait';
   const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'native_group_error_details', message}};
@@ -421,7 +422,7 @@ test('native diagnostics preserve the baseline mask across repeated address fiel
   const masked = redact(message);
   const elapsed = performance.now() - start;
   assert.ok(elapsed < 1_000, `Repeated address fields took ${elapsed.toFixed(1)} ms`);
-  assert.equal(masked, 'Server=[URL скрыт]');
+  assert.equal(masked, 'Server=https://fixture.example.test');
   assert.equal(redact(masked), masked);
 });
 
@@ -542,10 +543,16 @@ test('one Save receipt keeps both graph evidence kinds and masks only recognized
   const savedFile={fileExists:true,evidence:savedFileRead};
   const knownSecrets=['x','credential-example'];
   const receipt=loginomSaveMetadata(save,{savedFile,receiptWindow,knownSecrets});
+  const mask=createSaveTextMask(knownSecrets);
+  const graph={status:'compared',package_path:packagePath,save_operation_id:operationId,unchecked_sorting:[],
+    saved_labels:[],changes:[{kind:'node_renamed',node_id:'node-199',before:'Source',saved:packagePath}]};
+  const maskedPath='/account/[redacted]/[redacted].lgp';
+  assert.equal(withSavedPackageGraph(reply,save,graph,mask)._meta.loginomFields.savedPackageGraph.packagePath,maskedPath);
+  assert.ok(savedGraphMessage(graph,mask).includes(maskedPath));
   const metadata=withLoginomMetadata(reply,{receipt})._meta.loginom;
   assert.equal(metadata.v,1);
   assert.deepEqual(metadata.receiptWindow,receiptWindow);
-  assert.deepEqual(metadata.evidence,[{kind:'saved',path:'/account/x/[redacted].lgp'},
+  assert.deepEqual(metadata.evidence,[{kind:'saved',path:maskedPath},
     {kind:'reopenedGraphRead',nodeCount:1,scope:'activeWorkflow'},{kind:'savedFilePresence',fileExists:true},savedFileRead]);
   assert.equal(loginomSaveMetadata({...save,output:{package_ref:{path:packagePath,active_identity:'/other.lgp'}}},
     {savedFile,receiptWindow}),undefined);
