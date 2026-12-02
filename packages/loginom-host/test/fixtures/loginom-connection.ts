@@ -232,7 +232,7 @@ export async function serveLoginomConnection(options: {
 const loginPage = `<!doctype html>
 <form id="login">
   <label data-tid="LoginForm;Login;edtUsername">Username <input name="username"></label>
-  <label data-tid="LoginForm;Login;edtPassword">Password <input name="password" type="password"></label>
+  <label id="password-field" data-tid="LoginForm;Login;edtPassword">Password <input name="password" type="password"></label>
   <button data-tid="LoginForm;Login;btnLogin">Login</button>
 </form>
 <div id="workspace" hidden>
@@ -242,13 +242,19 @@ const loginPage = `<!doctype html>
 <script>
   const ownerKey = "fixture-owner";
   let live;
+  let rejected = false;
+  window.Ext = { getCmp: (id) => id === "password-field" ? {
+    isVisible: () => !login.hidden,
+    getActiveErrors: () => rejected ? ["Invalid credentials"] : [],
+  } : undefined };
   login.onsubmit = async (event) => {
     event.preventDefault();
+    rejected = false;
     const fields = new FormData(login);
     fields.set("localOwner", localStorage.getItem(ownerKey) ?? "");
     fields.set("sessionOwner", sessionStorage.getItem(ownerKey) ?? "");
     const response = await fetch("/login", { method: "POST", body: new URLSearchParams(fields) });
-    if (!response.ok) return;
+    if (!response.ok) { rejected = true; return; }
     const username = fields.get("username");
     localStorage.setItem(ownerKey, username);
     sessionStorage.setItem(ownerKey, username);
@@ -303,7 +309,8 @@ const packagesScript = `
     picker.id = "package-picker";
     picker.hidden = true;
     const dialog = { $className: "bg.filedialog.view.OpenDialogForm", el: { dom: picker }, hidden: true };
-    window.Ext = { getCmp: (id) => id === picker.id ? dialog : undefined };
+    const loginComponent = window.Ext.getCmp;
+    window.Ext.getCmp = (id) => id === picker.id ? dialog : loginComponent(id);
     open.onclick = () => { picker.hidden = dialog.hidden = false; };
     class PackageTreeNode {}
     const active = { Controller: { Node: { data: {} } } };

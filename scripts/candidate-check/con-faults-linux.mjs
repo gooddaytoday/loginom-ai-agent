@@ -87,6 +87,18 @@ async function poll(callback, expected, timeout = 120_000) {
   await expect.poll(callback, { timeout, intervals: [300, 600, 1000] }).toEqual(expected)
 }
 
+async function oracleCall(name, args) {
+  let timer
+  try {
+    return await Promise.race([
+      provider.request("call", { name, arguments: args }),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error(`No oracle reply for ${name}`)), 120_000) }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function screenshot(label) {
   for (const [width, height] of [[1280, 800], [800, 750]]) {
     await page.setViewportSize({ width, height })
@@ -202,21 +214,21 @@ async function con08(name) {
 async function con07() {
   const { data: session } = await call("/api/session", { title: "CON-07 · interrupted copy", agent: "build", model,
     location: { directory: workspace } })
-  await page.getByText(/^(Back to app|Назад в приложение)$/).click()
+  await page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
   await page.evaluate((route) => {
     localStorage.setItem(`opencode.desktop.window.${window.electron.windowID}.last-active-url`, route)
   }, `/server/local/session/${session.id}`)
   await page.reload()
-  const skill = provider.request("call", { name: "skill", arguments: { id: "loginom-automation" } })
+  const skill = oracleCall("skill", { id: "loginom-automation" })
   void skill.catch(() => {})
   await call(`/api/session/${session.id}/prompt`, {
     text: `Open ${packagePath} as a copy for editing. Do not retry.`,
   })
   await skill
   fixture.disconnectNextMove()
-  const result = await provider.request("call", { name: "dock_prepare", arguments: {
+  const result = await oracleCall("dock_prepare", {
     intent: "open_package", package_path: packagePath, copy_for_edit: true, operation_id: operationId,
-  } })
+  })
   provider.finish()
   assert.equal(fixture.moves.length, 1, JSON.stringify(result))
   assert.equal(fixture.moves[0].response, "dropped")
