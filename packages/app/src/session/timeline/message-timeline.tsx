@@ -815,6 +815,7 @@ function MessageTimelineView(
       renderRow={(row, onSizeChange) => {
         const summary = () => {
           const current = row()
+
           return Predicate.isTagged(current, "TurnPresentation") ? current : undefined
         }
 
