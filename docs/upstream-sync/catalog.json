@@ -228,6 +228,7 @@
       "paths": [
         "packages/core/src/plugin/internal.ts", "packages/core/src/plugin/supervisor.ts", "packages/server/src/options.ts",
         "packages/server/src/routes.ts", "packages/server/test/loginom-window.test.ts",
+        "packages/server/test/loginom-app-verified.test.ts",
         "packages/server/test/loginom-package-state.test.ts", "packages/server/test/loginom-package-schema.test.ts",
         "packages/server/test/loginom-package-variables-scope.test.ts",
         "packages/server/test/loginom-host-lease.test.ts",
@@ -334,7 +335,7 @@
     },
     {
       "id": "CAT-14",
-      "title": "Built-in GUI tool renderers and timeline controls (C3.0, C3.18, C3.18b), provider setup (C2.6), and session header slots (S10-6/S10-10)",
+      "title": "Built-in GUI renderers and timeline controls (C3.0, C3.18, C3.18b, S10-9), provider setup (C2.6), and session header slots (S10-6/S10-10)",
       "paths": [
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts",
         "packages/app/e2e/utils/mock-server.ts",
@@ -356,6 +357,9 @@
         "packages/app/src/session/timeline/cache.ts",
         "packages/app/src/session/timeline/controller.tsx",
         "packages/app/src/session/timeline/message-timeline.tsx",
+        "packages/app/e2e/utils/timeline.ts",
+        "packages/session-ui/src/timeline-next/row.tsx",
+        "packages/session-ui/src/timeline/session-timeline-row.tsx",
         "packages/app/src/session/timeline/virtualizer.tsx",
         "packages/app/src/shell/titlebar/project-session-row.tsx",
         "packages/app/src/shell/titlebar/tab-nav.tsx",

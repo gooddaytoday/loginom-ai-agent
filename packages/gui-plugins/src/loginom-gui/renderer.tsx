@@ -18,6 +18,7 @@ import {
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
+import setupAppVerified from "./app-verified"
 import { registerComposer } from "./composer"
 import {
   DashboardLink,
@@ -108,6 +109,7 @@ function Navigation(props: {
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  setupAppVerified(ctx)
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
   const failure = registerStepFailure(ctx)

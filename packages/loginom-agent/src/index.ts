@@ -30,7 +30,8 @@ import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Predicate, Schema } from "effect"
 import { next, permits, type Profile } from "./access"
-import { appVerifiedHandler, appVerifiedRpc } from "./app-verified"
+import { appVerifiedHandler } from "./app-verified"
+import { AppVerifiedRpc } from "./app-verified-contract"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
 import { Dashboard } from "./dashboard"
@@ -817,7 +818,7 @@ export default (
       }
     })
 
-    await ctx.rpc.register(appVerifiedRpc, {
+    await ctx.rpc.register(AppVerifiedRpc, {
       summary: appVerifiedHandler(ctx.session, ownsSession),
     })
     await ctx.rpc.register(exportReceiptsRpc, {

@@ -862,6 +862,9 @@ function createHost(input: HostInput) {
 
         if (registryID === PermissionDock.id && !builtin) throw new Error("Only built-in plugins can add permission docks")
 
+        if (registryID === TurnResultRenderer.id && !builtin)
+          throw new Error("Only built-in plugins can add turn result renderers")
+
         if (registryID === ComposerNoteHandler.id && !builtin)
           throw new Error("Only built-in plugins can add composer note handlers")
 

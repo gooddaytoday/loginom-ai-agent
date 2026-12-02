@@ -1,7 +1,13 @@
 // The parts of the SDK only the app's built-in plugins use, for workspace imports only: `tsconfig.build.json` leaves it
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
-import type { FormAnswer, FormInfo, JsonValue, SessionMessageAssistant, SessionMessageAssistantTool } from "@opencode/client/promise"
+import type {
+  FormAnswer,
+  FormInfo,
+  JsonValue,
+  SessionMessageAssistant,
+  SessionMessageAssistantTool,
+} from "@opencode/client/promise"
 import type { Schema } from "effect"
 import type { OpenCodeClient, OpenCodeEvent, PermissionRequest, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
@@ -753,9 +759,9 @@ export interface TurnResultProps {
   readonly messages: readonly SessionMessageAssistant[]
   /**
    * Reveals a tool call in the same timeline. Returns whether the call is in the timeline.
-   * @param id - The tool call's transcript ID.
+   * @param call - The owning assistant message ID and the original tool call ID within it.
    */
-  revealTool(id: string): boolean
+  revealTool(call: Pick<NonNullable<ToolRendererProps["call"]>, "messageID" | "toolCallID">): boolean
 }
 
 /** A built-in plugin's optional content under the last assistant row of a settled turn. */
