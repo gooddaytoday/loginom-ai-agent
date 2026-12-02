@@ -105,26 +105,29 @@ export function ToolDisplay(props: ToolProps & { id: string }) {
               }
 
               return (
-                <ErrorCard
-                  tool={props.tool}
-                  error={error()}
-                  title={renderer.title()}
-                  defaultOpen={props.defaultOpen}
-                  open={props.open}
-                  onOpenChange={props.onOpenChange}
-                  subtitle={taskSubtitle() ?? errorSubtitle()}
-                  href={taskHref()}
-                  onSubtitleClick={(event) => {
-                    if (!data.navigateToSession) return
+                <>
+                  {renderer.renderBeforeError(props)}
+                  <ErrorCard
+                    tool={props.tool}
+                    error={error()}
+                    title={renderer.title()}
+                    defaultOpen={props.defaultOpen}
+                    open={props.open}
+                    onOpenChange={props.onOpenChange}
+                    subtitle={taskSubtitle() ?? errorSubtitle()}
+                    href={taskHref()}
+                    onSubtitleClick={(event) => {
+                      if (!data.navigateToSession) return
 
-                    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-                    const id = taskId()
+                      if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                      const id = taskId()
 
-                    if (!id) return
-                    event.preventDefault()
-                    data.navigateToSession(id)
-                  }}
-                />
+                      if (!id) return
+                      event.preventDefault()
+                      data.navigateToSession(id)
+                    }}
+                  />
+                </>
               )
             }}
           </Match>

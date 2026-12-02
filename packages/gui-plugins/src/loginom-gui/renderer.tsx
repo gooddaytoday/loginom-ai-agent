@@ -20,6 +20,8 @@ import {
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
+import setupAppVerified from "./app-verified"
+import closeConversation from "./close-conversation"
 import { checkAction, documentAction, isReady } from "./catalog"
 import { registerComposer } from "./composer"
 import {
@@ -113,6 +115,7 @@ function Navigation(props: {
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  setupAppVerified(ctx)
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
   const failure = registerStepFailure(ctx)
@@ -120,6 +123,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const packageSchema = setupPackageSchema(ctx)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
   setupPackageChanges(ctx)
+  closeConversation(ctx)
   registerNodeContext(ctx)
   windowSetup(ctx)
   registerPackageWindows(ctx, () => protection.active() !== undefined)
