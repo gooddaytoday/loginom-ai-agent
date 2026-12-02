@@ -105,7 +105,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
   const failure = () => {
     const value = state()
 
-    if (value.kind === "ready" || value.kind === "opening") return value.failure
+    if (value.kind === "ready" || value.kind === "opening" || value.kind === "confirming") return value.failure
   }
 
   const recoveryWarning = () =>
@@ -113,9 +113,15 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
 
   const ready = () => state().kind === "ready"
 
-  const disabled = (action?: Action) =>
-    !session() || editing() || !ready() || failure() === "stale" ||
-    (failure() === "unconfirmed" && !canRecover(outcome(), action))
+  const disabled = (action?: Action) => {
+    const value = state()
+
+    // The dialog restores focus to its opener, which must stay enabled.
+    if (value.kind === "confirming") return action !== value.action
+
+    return !session() || editing() || !ready() || failure() === "stale" ||
+      (failure() === "unconfirmed" && !canRecover(outcome(), action))
+  }
 
   async function openPackage(path: string) {
     const current = session()
@@ -135,45 +141,44 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
     }
   }
 
-  let confirming = false
-
   async function act(action: Action) {
     const current = session()
 
-    if (!current || confirming || disabled(action)) return
-    const before = state()
-    const working = transition(before, { kind: "start", action })
+    if (!current || !ready() || disabled(action)) return
 
-    if (working.kind !== "working" || working === before) return
-
-    const replacing = action === "replace" && working.outcome.kind !== "pendingReplace"
-    const restoring = action === "restore" && working.outcome.kind === "replaced"
+    let actionState = send({ kind: "start", action })
     let replacement: Replacement | undefined
 
     try {
-      if (replacing || restoring) {
-        confirming = true
-        try {
-          const confirmed = await ctx.dialogs.confirm({
-            title: ctx.t(restoring ? "changes.restoreTitle" : "changes.confirmTitle"),
-            description: ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName }),
-            confirm: ctx.t(restoring ? "changes.restore" : "changes.confirmReplace"),
-            danger: true,
-          })
+      if (actionState.kind === "confirming") {
+        const restoring = actionState.action === "restore"
 
-          if (!confirmed || state() !== before || session()?.visit !== current.visit || disabled(action)) return
-        } finally {
-          confirming = false
+        const confirmed = await ctx.dialogs.confirm({
+          title: ctx.t(restoring ? "changes.restoreTitle" : "changes.confirmTitle"),
+          description: ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName }),
+          confirm: ctx.t(restoring ? "changes.restore" : "changes.confirmReplace"),
+          danger: true,
+        })
+
+        if (state() !== actionState || controller.signal.aborted) return
+
+        if (!confirmed || session()?.visit !== current.visit || editing()) {
+          send({ kind: "cancel" })
+
+          return
         }
+
+        actionState = send({ kind: "confirmed" })
       }
 
-      send({ kind: "start", action })
+      if (actionState.kind !== "working") return
+
       const client = current.server.client
       const sessionID = current.id
       const revision = card().revision
 
-      const mutatesCopy = action === "save" || (action === "replace" && working.outcome.kind === "draft") ||
-        (action === "discard" && !(working.outcome.kind === "pendingDiscard" && working.outcome.recorded))
+      const mutatesCopy = action === "save" || (action === "replace" && actionState.outcome.kind === "draft") ||
+        (action === "discard" && !(actionState.outcome.kind === "pendingDiscard" && actionState.outcome.recorded))
 
       if (editing()) {
         send({ kind: "cancel" })
@@ -209,14 +214,14 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
           case "checkSave":
             return decodeSaveCheck(await rpc["check-save"]({ sessionID, revision, copyPath: card().copyPath }, options))
           case "undo":
-            if (working.outcome.kind !== "saved" && working.outcome.kind !== "pendingUndo") return working.outcome
+            if (actionState.outcome.kind !== "saved" && actionState.outcome.kind !== "pendingUndo") return actionState.outcome
             decodeEmpty(await rpc["undo-save"]({
-              sessionID, path: working.outcome.path, recordID: working.outcome.recordID,
+              sessionID, path: actionState.outcome.path, recordID: actionState.outcome.recordID,
             }, options))
 
             return { kind: "draft" }
           case "replace": {
-            const from = working.outcome
+            const from = actionState.outcome
 
             if (from.kind === "pendingReplace") replacement = from.selection
 
@@ -236,13 +241,13 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
           }
 
           case "restore":
-            if (working.outcome.kind !== "replaced" && working.outcome.kind !== "pendingRestore") return working.outcome
+            if (actionState.outcome.kind !== "replaced" && actionState.outcome.kind !== "pendingRestore") return actionState.outcome
 
             return {
               kind: "restored",
               ...decodeRestored(
                 await rpc["restore-previous"]({
-                  sessionID, backupPath: working.outcome.backupPath, recordID: working.outcome.recordID,
+                  sessionID, backupPath: actionState.outcome.backupPath, recordID: actionState.outcome.recordID,
                 }, options),
               ),
             }
@@ -255,6 +260,12 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
 
       send({ kind: "success", outcome: result })
     } catch (error) {
+      if (state().kind === "confirming") {
+        send({ kind: "cancel" })
+
+        return
+      }
+
       send({ kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))), replacement })
     }
   }
@@ -389,7 +400,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
             </Button>
           </Show>
           <Show when={outcome().kind === "draft" || saved()?.fingerprint}>
-            <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("replace")}>
+            <Button size="small" variant="ghost" disabled={disabled("replace")} onClick={() => void act("replace")}>
               {ctx.t("changes.replace")}
             </Button>
           </Show>
@@ -415,7 +426,7 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
               </Button>
             </Match>
             <Match when={outcome().kind === "replaced"}>
-              <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("restore")}>
+              <Button size="small" variant="ghost" disabled={disabled("restore")} onClick={() => void act("restore")}>
                 {ctx.t("changes.restore")}
               </Button>
             </Match>

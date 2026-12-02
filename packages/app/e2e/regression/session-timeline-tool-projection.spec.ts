@@ -250,10 +250,12 @@ test("confirms replacement on a narrow screen and restores the previous version"
   await expect(
     restoreDialog.getByText("Текущая версия исходного пакета «Продажи.lgp» будет перезаписана резервной копией."),
   ).toBeVisible()
+  await expect(page.getByRole("region", { name: "Изменения пакета", includeHidden: true })).toHaveAttribute("aria-busy", "true")
   await page.screenshot({ path: testInfo.outputPath("restore-390.png"), animations: "disabled" })
   await page.keyboard.press("Escape")
   await expect(restoreDialog).toHaveCount(0)
   await expect(restore).toBeFocused()
+  await expect(card).toHaveAttribute("aria-busy", "false")
   expect(calls.map(({ method }) => method)).toEqual(["replace-original"])
 
   await restore.click()
@@ -705,14 +707,27 @@ for (const reload of [false, true]) {
 for (const newTimeline of [false, true]) {
   test(`keeps the confirmation active while the final reply is updated (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
     const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, { newTimeline })
-    await card.getByRole("button", { name: "Заменить исходный…" }).click()
+    const replace = card.getByRole("button", { name: "Заменить исходный…" })
     const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
     const backgroundCard = page.getByRole("region", { name: "Изменения пакета", includeHidden: true })
+
+    await replace.click()
+    await expect(dialog).toBeVisible()
+    await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
+    await expect(backgroundCard.getByRole("button", { name: "Посмотреть в Loginom", includeHidden: true })).toBeDisabled()
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+    await expect(replace).toBeFocused()
+    await expect(card).toHaveAttribute("aria-busy", "false")
+    expect(calls).toEqual([])
+
+    await replace.click()
     await expect(dialog).toBeVisible()
     await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
     await timeline.send(partUpdated({ ...textPart(finalPartID, "Сценарий продаж обновлён."), messageID: finalMessageID }))
     await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeAttached()
     await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
+    expect(calls).toEqual([])
     await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
     await expect(card.getByRole("status")).toContainText("Исходный пакет заменён.")
     expect(statusReads()).toBe(1)
