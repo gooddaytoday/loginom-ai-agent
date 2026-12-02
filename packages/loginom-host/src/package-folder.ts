@@ -1,24 +1,43 @@
 import { Option, Schema } from "effect"
-import { packageFolderPath } from "../../loginom-runtime/src/package-folder-path.mjs"
+import { packageFolderPath, packageStoragePath } from "../../loginom-runtime/src/package-folder-path.mjs"
 
-export const Folder = Schema.String.check(Schema.isMaxLength(1024), Schema.isPattern(packageFolderPath))
+const StoragePath = Schema.String.check(Schema.isMaxLength(1024), Schema.isPattern(packageStoragePath))
+export const StoragePackagePath = StoragePath.check(Schema.isPattern(/\.lgp$/i))
+export const Folder = StoragePath.check(Schema.isPattern(packageFolderPath))
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))
 const Bytes = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
-const Directory = Schema.Struct({ kind: Schema.Literal("folder"), name: Name, path: Folder })
-export const Package = Schema.Struct({
+const directory = { kind: Schema.Literal("folder"), name: Name }
+const pkg = {
   kind: Schema.Literal("package"),
   name: Name,
-  path: Folder.check(Schema.isPattern(/\.lgp$/i)),
   modifiedAt: Schema.String,
   sizeBytes: Bytes,
-})
+}
+export const Package = Schema.Struct({ ...pkg, path: Folder.check(Schema.isPattern(/\.lgp$/i)) })
 export const FolderListing = Schema.Struct({
   folder: Folder,
-  entries: Schema.Array(Schema.Union([Directory, Package])),
+  entries: Schema.Array(Schema.Union([Schema.Struct({ ...directory, path: Folder }), Package])),
   slow: Schema.Boolean,
 })
 export type FolderListing = typeof FolderListing.Type
+const decodeStorageListing = Schema.decodeUnknownOption(Schema.Struct({
+  folder: Schema.Union([Schema.Literal("/"), StoragePath]),
+  entries: Schema.Array(Schema.Union([
+    Schema.Struct({ ...directory, path: StoragePath }),
+    Schema.Struct({ ...pkg, path: StoragePackagePath }),
+  ])),
+  slow: Schema.Boolean,
+}), { onExcessProperty: "error" })
+
+export function decodePackageStorageListing(value: unknown, folder: string): FolderListing {
+  const result = decodeStorageListing(value)
+  const prefix = folder === "/" ? "/" : folder + "/"
+  if (Option.isNone(result) || result.value.folder !== folder ||
+    result.value.entries.some(({ name, path }) => name.includes("/") || path !== prefix + name))
+    throw Error("LOGINOM_REPLY_INVALID")
+  return result.value
+}
 
 export const ReadFolder = Schema.Struct({
   folder: Folder,

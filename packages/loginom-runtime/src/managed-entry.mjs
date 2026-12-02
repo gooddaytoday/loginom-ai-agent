@@ -7,6 +7,7 @@ import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { AsyncLocalStorage, createHook } from "node:async_hooks"
+import { once } from "node:events"
 import { verifyResources } from "./resources.mjs"
 import { validateStartInput } from "./start-input.mjs"
 import { closeManagedResources, writeCloseDiagnostics } from "./managed-resources-close.mjs"
@@ -72,6 +73,7 @@ const state = {
   updateWindow: undefined,
   session: undefined,
   browser: undefined,
+  packageStorage: undefined,
   packageAction: false,
   packageReleased: false,
   packageQuit: undefined,
@@ -232,17 +234,22 @@ async function handle(message) {
       state.starting = true
       const input = message.input
       const { acceptanceCleanupPackage, closeSavedPackageOnShutdown, browserRecovery, validationHttpCache, validationLogout } = validateStartInput(input)
-      state.shortLogin = validationLogout || input.packageFolder !== undefined
-      const packageReader = input.packageFolder === undefined ? undefined : await import("./package-folder.mjs")
-      if (input.packageQuery !== undefined && (!packageReader || typeof input.packageQuery !== "string" || input.packageQuery.length > 1024))
+      if (input.packageScan !== undefined && typeof input.packageScan !== "boolean") throw Error("LOGINOM_START_INVALID")
+      const packageScan = input.packageScan === true
+      const packageStorage = packageScan || input.packageFolder !== undefined
+      state.shortLogin = validationLogout || packageStorage
+      const packageReader = packageStorage ? await import("./package-folder.mjs") : undefined
+      if (input.packageQuery !== undefined && (packageScan || !packageReader || typeof input.packageQuery !== "string" || input.packageQuery.length > 1024))
         throw Error("LOGINOM_START_INVALID")
-      if (input.packageUpload !== undefined && (!packageReader || input.packageFolder !== "/user" || input.packageQuery !== undefined))
+      if (input.packageUpload !== undefined && (!packageReader || packageScan || input.packageFolder !== "/user" || input.packageQuery !== undefined))
         throw Error("LOGINOM_START_INVALID")
-      if (input.packagePath !== undefined && (!packageReader || input.packageQuery !== undefined || input.packageUpload !== undefined
-          || !packageReader.isPackageFolder(input.packagePath) || !input.packagePath.startsWith(input.packageFolder + "/")
-          || !/\.lgp$/i.test(input.packagePath))) throw Error("LOGINOM_START_INVALID")
-      if (packageReader && (!packageReader.isPackageFolder(input.packageFolder) || input.validation === true
-          || acceptanceCleanupPackage || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
+      if (input.packagePath !== undefined && (!packageReader || packageScan || input.packageQuery !== undefined
+          || input.packageUpload !== undefined || !packageReader.isPackageFolder(input.packagePath)
+          || !input.packagePath.startsWith(input.packageFolder + "/") || !/\.lgp$/i.test(input.packagePath)))
+        throw Error("LOGINOM_START_INVALID")
+      if (packageReader && ((packageScan ? input.packageFolder !== undefined : !packageReader.isPackageFolder(input.packageFolder))
+          || input.validation === true || (packageScan && input.desktopWindow) || acceptanceCleanupPackage
+          || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
       if (input.packageBrowserProfile !== undefined && (!packageReader || process.platform !== "win32"
           || typeof input.packageBrowserProfile !== "string" || !isAbsolute(input.packageBrowserProfile)))
         throw Error("LOGINOM_START_INVALID")
@@ -323,15 +330,32 @@ async function handle(message) {
           send({ id: message.id, result: { uploaded, protocol: 1, generation: input.generation } })
           return
         }
+        let scanReady = false
         const { readResult, readMs } = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
           readAuthenticated: async (page, readDeadline) => {
+            const signal = state.startupController.signal
+            if (packageScan) {
+              signal.throwIfAborted()
+              const finished = once(signal, "abort")
+              state.packageStorage = packageReader.packageScanStorage(page, { ...owner, signal })
+              scanReady = true
+              send({ id: message.id, result: { packageScan: true, protocol: 1, generation: input.generation } })
+              await finished
+              state.packageStorage = undefined
+              return {}
+            }
             const started = performance.now()
             const readResult = await packageReader.readPackageFolders(page, {
               folder: input.packageFolder, query: input.packageQuery, ...owner,
-              signal: state.startupController.signal, deadline: readDeadline,
+              signal, deadline: readDeadline,
             })
             return { readResult, readMs: Math.round(performance.now() - started) }
-          } })
+          } }).catch(error => {
+            if (!scanReady) throw error
+            state.startupCleanupFailed = true
+            return {}
+          })
+        if (scanReady) return
         await startupPhase({ phase: "packages.read", status: "ready", duration_ms: readMs })
         send({ id: message.id, result: { ...readResult, protocol: 1, generation: input.generation } })
         return
@@ -499,6 +523,12 @@ async function handle(message) {
       return
     }
     if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
+    if (state.packageStorage) {
+      if (message.operation !== "packageList" && message.operation !== "packageRead") throw Error("LOGINOM_REQUEST_INVALID")
+      const result = await state.packageStorage[message.operation === "packageList" ? "list" : "read"](message.input)
+      send({ id: message.id, result })
+      return
+    }
     if (!state.client) throw Error("LOGINOM_NOT_READY")
     if (message.operation === "packageAccess") {
       const { observePackages } = await import("./package-access.mjs")

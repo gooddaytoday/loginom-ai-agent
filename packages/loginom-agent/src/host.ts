@@ -17,6 +17,7 @@ import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
+import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
@@ -291,6 +292,15 @@ export const packageFolders = {
     signal.throwIfAborted()
     return decodeFolderListings(reply, input)
   },
+}
+
+export async function readPackageReferences(input: ReadReferences, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const reply = await request("packages.references", input, undefined, signal)
+  signal.throwIfAborted()
+  const decoded = Schema.decodeUnknownOption(ReferenceResult, { onExcessProperty: "error" })(reply)
+  if (Option.isNone(decoded)) throw Error("LOGINOM_REPLY_INVALID")
+  return decoded.value
 }
 
 export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
