@@ -1134,9 +1134,10 @@ export async function createBridge(config, session, { browserTransport: managedB
             let workspaceBindingAdvice = null;
             const saveContinuations = savedOutcome.output?.workflow_continuations
               ?? savedOutcome.trace?.find(e => e.event === 'save_continuations_observed' && e.native_identity_verified === true)?.continuations ?? [];
-            if (newlyConfirmed
-                && savedOutcome.trace?.some(e => e.event === 'save_continuations_observed' && e.native_identity_verified === true
-                  && (savedOutcome.output?.reopened === true && e.reopened === true || e.recovered_reopen === true))) {
+            const verifiedReopen = savedOutcome.trace?.find(e => e.event === 'save_continuations_observed'
+              && e.native_identity_verified === true
+              && (savedOutcome.output?.reopened === true && e.reopened === true || e.recovered_reopen === true));
+            if (newlyConfirmed && verifiedReopen) {
               const beforeBinding = Object.fromEntries(['workspacePreparation','workspaceReady','targetIdentity','workflowRef']
                 .map(key => [key,session.metadata[key]]));
               const previous = beforeBinding.workspacePreparation?.state;
@@ -1161,6 +1162,18 @@ export async function createBridge(config, session, { browserTransport: managedB
                     return state;
                   },assertTarget:target=>assertCatalogTarget(pinnedActions,target),record:recordExecution,save:()=>session.save(catalog)});
                 if(userProfile)userWorkflows.remember({...normalizedWorkspace,previous_workflow_ref:previous.workflow_ref});
+                if (quitSave?.close && lastConfirmedSave?.operation_id === operationId
+                    && verifiedReopen.continuations?.some(({document_id, workflow_ref}) =>
+                      document_id === normalizedWorkspace.document_id
+                      && workflow_ref.workflow_id === normalizedWorkspace.workflow_ref.workflow_id
+                      && workflow_ref.tab_tid === normalizedWorkspace.workflow_ref.tab_tid)) {
+                  const preparation = session.metadata.workspacePreparation;
+                  const target = ownedPackage(quitSave.page);
+                  const observed = await target?.page.evaluate(readOwnedPackage, target.owner).catch(() => null);
+                  const id = target && packageQuitTarget(receiptSequence.id, target.owner.documentId, observed);
+                  if (id && observed.path === admission.path)
+                    quitSave.reopenedTarget = { preparation, id };
+                }
               } catch {
                 // The bind is read-only. Keep the prior preparation so an
                 // explicit existing_workflow request can replace it normally.
@@ -1385,12 +1398,19 @@ export async function createBridge(config, session, { browserTransport: managedB
       async packageAction(page, { decision, path, close, targetId }) {
         if (decision === 'discard' && !targetId) return { status: 'blocked' };
         let result = { status: 'clean' };
+        let reopenedTarget;
         if (decision === 'save') {
           result = { status: 'not_attempted' };
           const operationId = randomUUID();
           const deadline = Date.now() + 40000;
+          const directories = config.storageDirectories;
+          const destination = path ?? (close && directories
+            ? requireStorageDestination(`${directories.packages}/package-${operationId}.lgp`, directories, 'packages')
+            : null);
           const quitSave = {
             deadline,
+            close,
+            page,
             async admit() {
               if (packageBusy()) return false;
               const target = ownedPackage(page);
@@ -1406,7 +1426,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 return false;
               }
               if (observed.modified !== true) return false;
-              if (path !== null) {
+              if (destination !== null) {
                 quitSave.package = { documentId: target.owner.documentId, packageId: observed.packageId, path };
                 return true;
               }
@@ -1417,12 +1437,14 @@ export async function createBridge(config, session, { browserTransport: managedB
           };
           let saveProjection;
           await callTool({params:{name:'dock_action_run',arguments:{
-            action_key:'package.save_checkpoint',parameters:{path,conflict_policy:'replace'},operation_id:operationId,
+            action_key:'package.save_checkpoint',
+            parameters:{path:destination,conflict_policy:path===null?'fail':'replace'},operation_id:operationId,
           }}}, {signal:AbortSignal.timeout(40000)}, null, undefined, project=>{saveProjection=project;}, false, quitSave)
             .catch(() => undefined);
           const save = lastConfirmedSave;
           if (save?.operation_id === operationId) {
             result = {status:'saved',lastSave:{path:save.path,confirmedAt:save.confirmedAt}};
+            reopenedTarget = quitSave.reopenedTarget;
             quitSavedPackage = save;
           } else if (quitSave.dispatched && !(quitSave.outcome?.effect_possible === false || quitSave.outcome?.operation_id
               && quitSave.outcome.operation_id !== operationId)) {
@@ -1438,7 +1460,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         if (!close) return result;
         return browserGate(async () => {
           const blocked = { ...result, status: 'blocked' };
-          if (packageBusy() || page && !ownsAllPages(page)) return blocked;
+          if (packageBusy() || page && !ownsAllPages(page) || !(await savedFileReleased())) return blocked;
           const metadata = session.metadata;
           const target = ownedPackage(page);
           if (!target) {
@@ -1447,19 +1469,19 @@ export async function createBridge(config, session, { browserTransport: managedB
             const empty = !page || (await readPackageState(page, lastConfirmedSave, false, true))?.open === false;
             return empty ? { status: 'closed' } : blocked;
           }
+          if (reopenedTarget && reopenedTarget.preparation !== metadata.workspacePreparation) return blocked;
           const observed = await target.page.evaluate(readOwnedPackage, target.owner);
-          if (targetId !== undefined && targetId !== packageQuitTarget(receiptSequence.id, target.owner.documentId, observed)) return blocked;
+          const packagePath = result.lastSave?.path ?? path;
+          if (targetId !== undefined && (reopenedTarget?.id ?? targetId) !== packageQuitTarget(receiptSequence.id, target.owner.documentId, observed)) return blocked;
           const alreadyClosed = close && observed?.open === false && observed.packageCount === 0;
-          if (!alreadyClosed && (observed?.open !== true || observed.path !== path || typeof observed.modified !== 'boolean')) return blocked;
+          if (!alreadyClosed && (observed?.open !== true || observed.path !== packagePath || typeof observed.modified !== 'boolean')) return blocked;
           if (decision !== 'discard' && observed?.modified) return blocked;
           const preparation = metadata.workspacePreparation;
           const prepared = preparation.state;
-          const packagePath = result.lastSave?.path ?? path;
           const options = { ...target.owner, loginomUrl: config.loginomUrl, loginomBuild: target.owner.build,
             packagePath, tabTid: prepared.workflow_ref?.tab_tid, unsavedDraft: packagePath === null,
-            diagnosticReadOnly: !alreadyClosed && prepared.package_ref?.read_only === true, userDecision: decision,
-            alreadyClosedOperationId: alreadyClosed ? target.owner.operationId : null,
-            packageIdentity: targetId === undefined ? null : observed.packageId };
+            diagnosticReadOnly: prepared.package_ref?.read_only === true, userDecision: decision,
+            packageIdentity: observed.packageId };
           const response = await browser.callTool({name:'browser_run_code_unsafe',
             arguments:{code:makePackageCleanupCode(options)}}, undefined, {timeout:30000});
           const receipt = parsePackageCleanupResult(response, options);

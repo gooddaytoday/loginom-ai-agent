@@ -19,6 +19,8 @@ import { packagePublication } from '../../../src/package-copy-source.mjs';
 // bridge owns the save-state reread, the lease and the recovery receipt.
 const target={profile_id:'test',loginom_build:'7.4.2',platform:'macos',browser:'chromium'};
 const path='/test-2/packages/result.lgp';
+const reopenedWorkflow={tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2',prefix:'MF;TF-2',
+  workflow_id:'own-workflow',navigation_path:[{tid:'MF;TF-2',label:'Workflow'}]};
 const f={stateReads:0,modified:false,saveCalls:0,reopened:false,cleanupCalls:0,cleanups:[]};
 let reopenSavedPackage;
 class ExternalClient {
@@ -41,6 +43,13 @@ class ExternalClient {
     } else if(code.includes("action_key:'workspace.reload_graph'"))
       value={status:'SUCCEEDED',action_key:'workspace.reload_graph',action_revision:'1',operation_id:'reload',
         phase:'observed',effect_possible:false,error:null,trace:[],output:{package_modified:false}};
+    else if(code.includes('"bindOpenOnly":true')){
+      const {operationId}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
+      value={status:'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
+        document_id:'own-doc',operation_id:operationId,created_draft:false,effect_possible:false,
+        workflow_ref:f.boundWorkflow??reopenedWorkflow,
+        package_ref:{path,persisted:true,read_only:false}};
+    }
     else if(code.includes('async function prepareWorkspace')){
       const {operationId,packagePath}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
       if(f.copy){
@@ -65,7 +74,8 @@ class ExternalClient {
     else if(code.includes('function readSavedPackageState')){
       // The first read after Save is lost; the recovery reread succeeds.
       if(f.stateReads++===0)throw Error('Read response lost');
-      value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:path,
+      f.onSavedState?.();
+      value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:f.saved?.output?.package_ref?.path??path,
         modified:f.modified,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
     } else if(code.includes('async function closeOwnedPackage')){
       // Native cleanup answers for the exact identity the bridge requested.
@@ -75,7 +85,7 @@ class ExternalClient {
       f.cleanups.push(options);
       f.onCleanup?.();
       value={version:1,status:'SUCCEEDED',session_id:options.sessionId,document_id:options.documentId,account:options.account,
-        package_path:options.packagePath,unsaved_changes_discarded:false,package_closed:true,logged_out:true,
+        package_path:options.packagePath,unsaved_changes_discarded:options.userDecision==='discard',package_closed:true,logged_out:true,
         packages_before:1,packages_after:0,reason:null};
     } else {
       f.cleanupCalls++;
@@ -102,7 +112,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
     requestFailure:error=>({status:'FAILED',action_key:'request.validate',action_revision:'1',phase:'request_rejected',
       operation_id:null,effect_possible:false,request_rejected:true,output:{},
       error:{code:'REQUEST_REJECTED',message:error.message},trace:[]}),
-    run:async(key,parameters,{operationId,sharedPackageDestination})=>{
+    run:async(key,parameters,{operationId,quitPackage,sharedPackageDestination})=>{
       if(f.copy){
         if(key==='package.save_checkpoint'){
           const destination=parameters.path;
@@ -135,6 +145,10 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
         {event:key==='package.save_as'?'reopened_package_observed':'open_saved_package_observed',graph:f.savedGraph},
         {event:'postcondition_verified',graph:f.savedGraph},
       ];
+      if(f.verifiedReopen)f.saved.trace.push({event:'save_continuations_observed',reopened:true,native_identity_verified:true,
+        continuations:[{document_id:'own-doc',previous_workflow_ref:{tab_tid:'own-tab',workflow_id:'own-workflow'},
+          workflow_ref:reopenedWorkflow}]});
+      if(!f.lost) f.afterSave?.(parameters,quitPackage);
       return f.lost?{...f.saved,status:'AMBIGUOUS',effect_possible:true,output:{}}:f.saved;
     },
     inspect:async({operationId})=>({status:'SUCCEEDED',action_key:'operation.inspect',operation_id:operationId,
@@ -437,6 +451,131 @@ test('closing Save dispatches only for the pinned package and publishes only a v
       {kind:'saved',path},{kind:'reopenedGraphRead',nodeCount:2,scope:'activeWorkflow'},
     ]);
     assert.equal(f.saveCalls,4);
+
+    f.reopened=false;f.cleanups=[];
+    f.afterSave=()=>{observed.modified=false;};
+    const closed=await save(path,replacement,true);
+    assert.equal(closed.status,'closed');
+    assert.equal(closed.lastSave.path,path);
+    assert.equal(closed._meta.loginom.receiptWindow.runtimeId,next.runtimeId);
+    assert.ok(closed._meta.loginom.receiptWindow.startSequence>next.confirmedSequence);
+    assert.deepEqual(f.cleanups.map(({packageIdentity,userDecision})=>({packageIdentity,userDecision})),[
+      {packageIdentity:2,userDecision:'save'},
+    ]);
+  }finally{
+    delete f.afterSave;f.cleanups=[];
+    await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});
+  }
+});
+
+test('Save and close gives the bound draft a new destination and closes it after confirmation',async t=>{
+  Object.assign(f,{stateReads:1,modified:false,lost:false,cleanups:[]});
+  const directory=await mkdtemp(join(tmpdir(),'conversation-draft-save-'));
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null,
+    storageDirectories:{packages:'/test-2/packages',inputs:'/test-2/inputs',exports:'/test-2/exports'}},session,
+    {browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'conversation-draft-save',version:'1'});
+  const observed={open:true,path:null,modified:true,packageId:1,packageCount:1};
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page]}),evaluate:async()=>({...observed}),async bringToFront(){}};
+  const admitted=[];
+  f.afterSave=(parameters,owner)=>{
+    admitted.push({parameters,owner});
+    Object.assign(observed,{path:parameters.path,modified:false});
+  };
+  try{
+    const [serverTransport,clientTransport]=InMemoryTransport.createLinkedPair();
+    await bridge.server.connect(serverTransport);await client.connect(clientTransport);
+    await client.callTool({name:'dock_prepare',arguments:{}});
+    const {targetId}=await bridge.packageState(page,false,true);
+    assert.ok(targetId);
+    const result=await bridge.packageAction(page,{decision:'save',path:null,close:true,targetId});
+    assert.equal(result.status,'closed',JSON.stringify(result));
+    assert.match(result.lastSave.path,/^\/test-2\/packages\/package-[a-f0-9-]+\.lgp$/);
+    assert.deepEqual(admitted,[{parameters:{path:result.lastSave.path,conflict_policy:'fail'},
+      owner:{documentId:'own-doc',packageId:1,path:null}}]);
+    assert.deepEqual(f.cleanups.map(({packagePath,packageIdentity,userDecision})=>({packagePath,packageIdentity,userDecision})),
+      [{packagePath:result.lastSave.path,packageIdentity:1,userDecision:'save'}]);
+  }finally{
+    delete f.afterSave;f.cleanups=[];
+    await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});
+  }
+});
+
+for (const reopen of ['verified','unverified','different tab','replaced again','dirty']) {
+  test('closing Save with a '+reopen+' same-path reopen',async t=>{
+    Object.assign(f,{stateReads:1,modified:false,lost:false,reopened:true,verifiedReopen:reopen!=='unverified',
+      boundWorkflow:reopen==='different tab'?{...reopenedWorkflow,tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-3',
+        prefix:'MF;TF-3',navigation_path:[{tid:'MF;TF-3',label:'Workflow'}]}:undefined,cleanups:[]});
+    const directory=await mkdtemp(join(tmpdir(),'conversation-reopen-'));
+    const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+    const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+      metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+      artifactStore:{list:()=>[],async releaseUploads(){}}};
+    const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+      mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+      loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
+    const client=new AgentClient({name:'conversation-reopen',version:'1'});
+    const observed={open:true,path,modified:true,packageId:1,packageCount:1};
+    const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page]}),evaluate:async()=>({...observed})};
+    f.afterSave=()=>Object.assign(observed,{packageId:2,modified:reopen==='dirty'});
+    if(reopen==='replaced again')f.onSavedState=()=>{observed.packageId=3;};
+    try{
+      const [serverTransport,clientTransport]=InMemoryTransport.createLinkedPair();
+      await bridge.server.connect(serverTransport);await client.connect(clientTransport);
+      await client.callTool({name:'dock_prepare',arguments:{}});
+      const {targetId}=await bridge.packageState(page,false,true);
+      assert.ok(targetId);
+      const result=await bridge.packageAction(page,{decision:'save',path,close:true,targetId});
+      assert.equal(result.lastSave?.path,path);
+      const verified=reopen==='verified';
+      assert.equal(result.status,verified?'closed':'blocked',JSON.stringify(result));
+      assert.deepEqual(f.cleanups.map(({packageIdentity,tabTid})=>({packageIdentity,tabTid})),
+        verified?[{packageIdentity:2,tabTid:reopenedWorkflow.tab_tid}]:[]);
+    }finally{
+      delete f.afterSave;f.cleanups=[];delete f.verifiedReopen;delete f.boundWorkflow;delete f.onSavedState;f.reopened=false;
+      await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});
+    }
+  });
+}
+
+test('discard from a snapshot cannot close a replacement package at the same path',async t=>{
+  f.cleanups=[];
+  const directory=await mkdtemp(join(tmpdir(),'conversation-discard-bridge-'));
+  const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,actionManifestSha256:f.catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:false,replayLoginUser:null},session,{browserTransport:new ExternalTransport()});
+  const client=new AgentClient({name:'conversation-discard',version:'1'});
+  const observed={open:true,path,modified:true,packageId:1,packageCount:1};
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page]}),evaluate:async()=>({...observed})};
+  const discard=snapshot=>bridge.packageAction(page,{decision:'discard',path:snapshot.path,close:true,targetId:snapshot.targetId});
+  try{
+    const [serverTransport,clientTransport]=InMemoryTransport.createLinkedPair();
+    await bridge.server.connect(serverTransport);await client.connect(clientTransport);
+    await client.callTool({name:'dock_prepare',arguments:{}});
+    const original=await bridge.packageState(page,false);
+    assert.ok(original.targetId);
+
+    observed.packageId=2;
+    session.metadata.workspacePreparation.state.workflow_ref.tab_tid='replacement-tab';
+    assert.deepEqual(await discard(original),{status:'blocked'});
+    assert.equal(f.cleanups.length,0);
+
+    const replacement=await bridge.packageState(page,false);
+    assert.equal(replacement.path,original.path);
+    assert.notEqual(replacement.targetId,original.targetId);
+    assert.deepEqual(await discard(replacement),{status:'closed'});
+    assert.deepEqual(f.cleanups.map(({packageIdentity,tabTid})=>({packageIdentity,tabTid})),
+      [{packageIdentity:2,tabTid:'replacement-tab'}]);
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 

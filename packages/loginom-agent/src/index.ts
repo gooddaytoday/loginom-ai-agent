@@ -30,7 +30,8 @@ import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Predicate, Schema } from "effect"
 import { next, permits, type Profile } from "./access"
-import { appVerifiedHandler, appVerifiedRpc } from "./app-verified"
+import { appVerifiedHandler } from "./app-verified"
+import { AppVerifiedRpc } from "./app-verified-contract"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
 import { Dashboard } from "./dashboard"
@@ -817,7 +818,7 @@ export default (
       }
     })
 
-    await ctx.rpc.register(appVerifiedRpc, {
+    await ctx.rpc.register(AppVerifiedRpc, {
       summary: appVerifiedHandler(ctx.session, ownsSession),
     })
     await ctx.rpc.register(exportReceiptsRpc, {
@@ -994,6 +995,20 @@ export default (
           if (error instanceof Error && error.message === "LOGINOM_HOST_NOT_READY") return { status: "not_attempted" }
           return { status: "unknown" }
         })
+      const saved = decision === "save" && result.lastSave ? { decision, path: result.lastSave.path } : undefined
+      const lastClose = close && result.status === "closed" ? saved ?? (decision === "discard" ? { decision } : undefined) : undefined
+      if (close && (result.lastSave || lastClose)) {
+        const current = await ctx.session.get({ sessionID: session.id })
+        const loginom = current.metadata?.loginom
+        await ctx.session.update({ sessionID: session.id, metadata: {
+          ...current.metadata,
+          loginom: {
+            ...(loginom && typeof loginom === "object" && !Array.isArray(loginom) ? loginom : {}),
+            ...(result.lastSave ? { lastSave: result.lastSave } : {}),
+            ...(lastClose ? { lastClose: { ...lastClose, sessionID: session.id } } : {}),
+          },
+        } })
+      }
       const loginom = decodeLoginomMetadata(result._meta?.loginom)
       return {
         status: result.status,

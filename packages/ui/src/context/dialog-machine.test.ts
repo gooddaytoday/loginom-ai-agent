@@ -62,7 +62,7 @@ describe("closing a lower dialog by id", () => {
   })
 
   test.each<[string, Event]>([
-    ["Escape", { type: "dismiss" }],
+    ["Escape", { type: "escape" }],
     ["a backdrop click", { type: "backdrop.click", attempt: 2 }],
     ["its close button", { type: "layer.dismiss", attempt: 2 }],
     ["an un-keyed close", { type: "close" }],
@@ -99,7 +99,7 @@ describe("while the top dialog plays its exit animation", () => {
   })
 
   test.each<[string, Event]>([
-    ["Escape", { type: "dismiss" }],
+    ["Escape", { type: "escape" }],
     ["a dismissal by its id", { type: "dismiss", id: "a" }],
     ["its close button", { type: "layer.dismiss", attempt: 1 }],
     ["its backdrop", { type: "backdrop.click", attempt: 1 }],
@@ -141,7 +141,9 @@ describe("a close without an id from inside a dialog", () => {
   test("from a dialog a show replaced, closes the replacement, along a chain of replacements", () => {
     const replaced = run(stacked.state, show("c"))
 
-    expect(transitionDialogStack(replaced.state, { type: "close", layer: 1 }).effects).toEqual(closed(3, 100, "before a"))
+    expect(transitionDialogStack(replaced.state, { type: "close", layer: 1 }).effects).toEqual(
+      closed(3, 100, "before a"),
+    )
 
     const again = run(replaced.state, show("d"))
 
@@ -204,7 +206,7 @@ describe("a dialog that opts out of backdrop dismissal", () => {
   })
 
   test.each<[string, Event]>([
-    ["Escape", { type: "dismiss" }],
+    ["Escape", { type: "escape" }],
     ["its close button", { type: "layer.dismiss", attempt: 1 }],
     ["an un-keyed close", { type: "close" }],
   ])("still closes on %s", (_, event) => {
@@ -216,6 +218,16 @@ describe("a dialog that opts out of backdrop dismissal", () => {
 
     expect(next.state).toBe(kept.state)
   })
+})
+
+test("Escape respects the top dialog's dismissal setting while its explicit close still works", () => {
+  const kept = run(createDialogStackState(), push("a"), { type: "layer.escape-dismiss", attempt: 1, enabled: false })
+
+  expect(transitionDialogStack(kept.state, { type: "escape" }).effects).toEqual([])
+  expect(transitionDialogStack(kept.state, { type: "close", id: "a" }).effects).toEqual(closed(1, 100, "before a"))
+
+  const restored = run(kept.state, { type: "layer.escape-dismiss", attempt: 1, enabled: true })
+  expect(transitionDialogStack(restored.state, { type: "escape" }).effects).toEqual(closed(1, 100, "before a"))
 })
 
 test("a replacing dialog returns focus to the origin and never notifies a closing dialog again", () => {

@@ -490,6 +490,12 @@ describe("HttpApiCodegen.generate", () => {
               params: { sessionID: Schema.String },
               success: Schema.String,
             }),
+          )
+          .add(
+            HttpApiEndpoint.get("experimental.session.tree.get", "/experimental/session/:sessionID/tree", {
+              params: { sessionID: Schema.String },
+              success: Schema.String,
+            }),
           ),
       )
       .add(
@@ -533,7 +539,8 @@ describe("HttpApiCodegen.generate", () => {
     expect(client.session.stats).toBe(client.experimental.session.stats)
     expect(client.generate.text).toBe(client.experimental.generate.text)
     expect(await client.session.stats({ sessionID: "a" })).toBe("ok")
-    expect(paths).toEqual(["/experimental/session/a/stats"])
+    expect(await client.experimental.session.tree.get({ sessionID: "a" })).toBe("ok")
+    expect(paths).toEqual(["/experimental/session/a/stats", "/experimental/session/a/tree"])
     const promiseFile = (path: string) => promise.files.find((file) => file.path === path)?.content
     expect(promiseFile("client.ts")).toContain(
       "/** @deprecated Use `client.experimental.generate.text`. Removed in the next minor. */",

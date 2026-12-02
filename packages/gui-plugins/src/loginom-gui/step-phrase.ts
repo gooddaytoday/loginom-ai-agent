@@ -61,6 +61,8 @@ export const decodeProgress = Schema.decodeUnknownOption(Progress)
 
 type Facts = Option.Option.Value<ReturnType<typeof decodeFacts>>
 
+type Evidence = typeof LoginomEvidence.Type
+
 const decodeEvidence = Schema.decodeUnknownOption(LoginomEvidence)
 
 export const decodeTableRead = Function.flow(decodeEvidence, (evidence) =>
@@ -118,12 +120,35 @@ function operation(facts?: Facts) {
 /** Formats the outcome of a completed call, for either a step row or a turn summary. */
 export function loginomStepPhrase(
   copy: Copy,
-  input: ReturnType<typeof decodeFacts>,
-  options?: { pending?: boolean; lowercase?: boolean },
+  input: ReturnType<typeof decodeFacts> | Evidence,
+  options?: { pending?: boolean; lowercase?: boolean; savePathConfirmed?: true },
 ) {
-  const phrase = completedTitle(copy, input, options?.pending)
+  const phrase =
+    "kind" in input ? evidenceTitle(copy, input, options?.savePathConfirmed) : completedTitle(copy, input, options?.pending)
 
   return options?.lowercase ? phrase.replace(/^\p{Lu}/u, (first) => first.toLowerCase()) : phrase
+}
+
+function evidenceTitle(copy: Copy, evidence: Evidence, savePathConfirmed?: true) {
+  switch (evidence.kind) {
+    case "tableRead":
+      return copy.t(evidence.executionId ? "verified.resultRead" : "verified.tableRead", {
+        rowsRead: evidence.rowsRead,
+        rowCount: evidence.rowCount,
+      })
+    case "executed":
+      return copy.t(`verified.executed.${evidence.scope}`)
+    case "saved":
+      return savePathConfirmed ? copy.t("verified.saved", { path: evidence.path }) : copy.t("verified.saveCompleted")
+    case "reopenedGraphRead":
+      return copy.t(`verified.reopenedGraphRead.${evidence.scope}`, { nodeCount: evidence.nodeCount })
+    case "savedFilePresence":
+      if (evidence.fileExists === null) return copy.t("verified.savedFilePresence.unknown")
+
+      return copy.t(evidence.fileExists ? "verified.savedFilePresence.found" : "verified.savedFilePresence.missing")
+    case "savedFileRead":
+      return copy.t("verified.savedFileRead", { nodeCount: evidence.nodeCount })
+  }
 }
 
 function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pending = false) {
@@ -248,11 +273,11 @@ export function failureTitle(copy: Copy, facts?: Facts) {
   return action
 }
 
-export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>) {
+export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>, graphEditsShown = false) {
   if (!facts) return []
 
   const path = savedPath(facts)
-  const omittedEdits = facts.manualEdits?.omitted
+  const omittedEdits = graphEditsShown ? undefined : facts.manualEdits?.omitted
 
   const evidence = (facts.evidence ?? []).flatMap((item) => {
     const fact = Option.getOrUndefined(decodeEvidence(item))

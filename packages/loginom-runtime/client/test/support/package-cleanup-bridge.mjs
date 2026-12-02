@@ -1630,7 +1630,7 @@ test('verified reopened Save keeps its successful receipt when workspace binding
     assert.equal(busy.lastSave?.path,path);
     assert.ok(Number.isFinite(busy.lastSave?.confirmedAt));
     assert.deepEqual(busy,{open:null,path:null,modified:null,modifiedDetectedAt:null,
-      lastSave:busy.lastSave,staleForSeconds:null});
+      lastSave:busy.lastSave,staleForSeconds:null,targetId:null});
     assert.deepEqual(await snapshot(false),busy);
    }
    f.bindingError=false;f.rebind={};

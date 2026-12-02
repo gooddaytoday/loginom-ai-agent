@@ -122,7 +122,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
   anchor?: (messageID: string) => string | undefined
   /** Scrolls to and expands the tool call named by its ID or by the shell ID a backgrounded shell call reports. */
   revealPart?: (target: string) => boolean
-  renderTurnResult?: (row: Accessor<TimelineRow.AssistantPart>, settled: Accessor<boolean>) => JSX.Element
+  renderTurnResult?: (row: Accessor<TimelineRow.AssistantPart | TimelineRow.Worked>, settled: Accessor<boolean>) => JSX.Element
 }) {
   const i18n = useI18n()
   const data = useData()
@@ -1349,6 +1349,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
             >
               {input.work?.render(id(), onSizeChange)}
             </WorkedRow>
+            {input.renderTurnResult?.(current, () => phase(id()).settled)}
           </div>
         </Frame>
       )

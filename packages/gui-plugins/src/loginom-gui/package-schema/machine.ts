@@ -1,10 +1,12 @@
-import type { Finding, SessionSnapshot, Snapshot, StepNode, Workflow } from "./contract"
+import { guid, type Finding, type Node, type SessionSnapshot, type Snapshot, type StepNode, type Workflow } from "./contract"
 
-export type SessionRequest = { sessionID: string; serverID: string; directory: string } & (
-  | { finding: Finding; node?: never }
-  | { node: StepNode; finding?: never }
-  | { finding?: never; node?: never }
-)
+export type SessionTarget =
+  | { finding: Finding; node?: never; targetGuid?: never }
+  | { node: StepNode; finding?: never; targetGuid?: never }
+  | { targetGuid: string; finding?: never; node?: never }
+  | { finding?: never; node?: never; targetGuid?: never }
+
+export type SessionRequest = { sessionID: string; serverID: string; directory: string } & SessionTarget
 
 export type StoredRequest = { serverID: string; path: string; generation: number }
 
@@ -30,18 +32,33 @@ export type Event =
 
 function* findNodes(
   workflows: readonly Workflow[],
-  guid: string,
+  match: (node: Node) => boolean,
   parents: readonly Workflow[] = [],
-): Generator<{ path: readonly Workflow[]; selected: number }> {
+): Generator<{ path: readonly Workflow[]; selected: number }, void> {
   for (const workflow of workflows) {
     const path = [...parents, workflow]
 
     for (const [selected, node] of workflow.nodes.entries()) {
-      if (node.guid === guid) yield { path, selected }
+      if (match(node)) yield { path, selected }
     }
 
-    yield* findNodes(workflow.submodels, guid, path)
+    yield* findNodes(workflow.submodels, match, path)
   }
+}
+
+export function locateNode(snapshot: Snapshot, nodeGuid: string) {
+  const target = guid(nodeGuid) ?? nodeGuid
+  const match = (node: Node) => node.guid === target && !node.boundary_role
+
+  if (snapshot.source === "window") {
+    const selected = snapshot.workflow.nodes.findIndex(match)
+
+    if (selected !== -1) return { path: [], selected }
+
+    return
+  }
+
+  return findNodes(snapshot.workflows, match).next().value
 }
 
 export function transition(state: State, event: Event): State {
@@ -57,7 +74,7 @@ export function transition(state: State, event: Event): State {
       const snapshot = event.snapshot
       const { request } = state
       const session = "sessionID" in request ? request : undefined
-      const { finding, node } = session ?? {}
+      const { finding, node, targetGuid } = session ?? {}
 
       if (event.reason === "workspaceUnavailable") return { status: "missing", request, reason: event.reason }
 
@@ -70,7 +87,7 @@ export function transition(state: State, event: Event): State {
           return { status: "missing", request, reason: "otherSnapshot" }
 
         if (snapshot.source === "saved") {
-          const [match, duplicate] = findNodes(snapshot.workflows, node.node_id)
+          const [match, duplicate] = findNodes(snapshot.workflows, (entry) => entry.guid === node.node_id)
 
           if (!match) return { status: "missing", request, reason: "removed" }
 
@@ -98,12 +115,18 @@ export function transition(state: State, event: Event): State {
 
       if (snapshot.source === "saved" && finding) {
         for (const guid of finding.nodeGuids) {
-          const [match] = findNodes(snapshot.workflows, guid)
+          const [match] = findNodes(snapshot.workflows, (entry) => entry.guid === guid)
 
           if (match) return { status: "ready", request, snapshot, ...match }
         }
 
         return { ...state, status: "empty" }
+      }
+
+      if (targetGuid) {
+        const match = locateNode(snapshot, targetGuid)
+
+        return match ? { status: "ready", request, snapshot, ...match } : { ...state, status: "empty" }
       }
 
       const path = snapshot.source === "saved" ? snapshot.workflows.slice(0, 1) : []
