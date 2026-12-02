@@ -89,6 +89,7 @@
       ],
       "note": "Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT.",
       "notes": {
+        ".github/workflows/loginom-e2e.yml": "LAB-3008: run both Loginom browser gates, tabs and package diagrams, and Desktop window tests on GitHub-hosted Linux for oc2-migration. The upstream browser matrix stays gated in check-test.yml.",
         "patches/app-builder-lib@26.15.7.patch": "LAB-2918: allow Windows packaging to name the update cache independently of the app package name.",
         "packages/dashboard/script/build.ts": "LAB-2918: compress the injected Studio script within the existing 17000-byte limit.",
         "patches/vite@8.2.4.patch": "LAB-2586: keep preserved JSX parseable when the dev dependency scan expands import.meta.glob.",
@@ -230,7 +231,7 @@
       "notes": {
         "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list. LAB-3017: exercise all network choices and administrator locks at desktop and narrow widths. LAB-3062: exercise the policy notice after RPC registration, non-blocking diagnostics, report export and recovery.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin. LAB-2676: Match mock JSON responses to the protocol by HTTP method and path.",
-        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types. LAB-2945: Report the requested page size to message list observers.",
+        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types. LAB-2945: Report the requested page size to message list observers. LAB-2838: answer conversation-skill availability as the server does in a dashboard chat.",
         "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission."
       }
     },
@@ -799,7 +800,7 @@
       ],
       "notes": {
         "packages/gui-plugins/src/main.ts": "LAB-3017: attach the updater main entry when the host supplies the startup snapshot.",
-        "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID.",
+        "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID. LAB-3008: keep the connection outage active until the variables alert appears so background polling cannot consume it.",
         "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures.",
         "packages/app/vite.js": "C3.7b: pre-optimize the lazy local package reader's XML and ZIP dependencies so opening a package does not reload the development window.",
         "packages/server/test/loginom-package-variables.test.ts": "C3.7b HTTP coverage for schema and variables RPCs in one Location, including generation checks on stored projections.",

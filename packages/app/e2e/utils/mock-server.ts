@@ -804,6 +804,10 @@ function mockHandlers(
       // The goal plugin's pill reads each routed session's goal; no scenario sets one.
       if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get") return { output: null }
 
+      // A session with a finished answer asks whether it can be saved as a skill; the server says no in dashboard chats.
+      if (ctx.params.rpcID === "loginom.conversation-skill" && ctx.params.method === "available")
+        return { output: { available: false } }
+
       if (ctx.params.rpcID === "loginom.package-state")
         return yield* Effect.fail(new MockRpcError({ type: "rpc.unavailable", message: "RPC unavailable" }))
 
