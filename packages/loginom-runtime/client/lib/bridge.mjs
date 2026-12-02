@@ -684,7 +684,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               if (blocked && copyForEdit && preparedCopy && isDeepStrictEqual(requestedPreparation, preparedCopy.request)
                   && isDeepStrictEqual(boundCopyPreparation, held)) {
                 actionRuntime.assertPreparationAllowed();
-                edit = await copies.reusePrepared(preparedCopy.draft, extra.signal);
+                edit = await copies.reusePrepared(preparedCopy.draft, extra.signal, extra.checkedCopySHA256);
               }
               if (blocked && !(copyForEdit ? edit : isDeepStrictEqual(requestedPreparation, held))) {
                 const instruction = blocked.retainedDraftChanged
@@ -702,7 +702,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                   if (!edit) {
                     actionRuntime.assertPreparationAllowed();
                     copyStarted = true;
-                    edit = await copies.execute('begin', {originalPath:requestedPreparation.package_path}, extra.signal);
+                    edit = await copies.execute('begin', {
+                      originalPath:requestedPreparation.package_path, checkedSHA256:extra.checkedCopySHA256,
+                    }, extra.signal);
                   }
                   copyOpened = true;
                   preparationRequest = {...preparationRequest, package_path:edit.path};
@@ -1325,7 +1327,9 @@ export async function createBridge(config, session, { browserTransport: managedB
             && (!copyStarted || error instanceof PackageCopyError && error.code !== 'state_check_required'))
           return {isError:true,content:[{type:'text',text:JSON.stringify({
             status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,prepared:false,
-            error:{code:error instanceof PackageCopyError ? error.code : 'REQUEST_REJECTED',message},
+            error:{code:error instanceof PackageCopyError ? error.code : 'REQUEST_REJECTED',
+              message:error?.code==='checked_source_changed'
+                ? 'Проверенный пакет изменился. Проверьте пакет заново. Путь: '+error.data.packagePath : message},
           })}]};
         if(localPackageUpload){
           const structuredContent={local_package_upload:localPackageUpload,local_package_open:'unconfirmed'};
@@ -1633,6 +1637,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         const tool='dock_node_apply';
         const reply=await callTool({params:{name:tool,arguments:args}},extra,null,receipt);
         return presentDeliveredNode(boundedUserToolReply(reply,{tool,operationId:args.operation_id}),tool);
+      },
+      async prepareCheckedPackage(args,checkedCopySHA256,extra) {
+        return callTool({params:{name:'dock_prepare',arguments:args}},{...extra,checkedCopySHA256});
       },
       async prepareLocalPackage(args,pair,extra) {
         if(!userProfile||!actionRuntime||!config.storageDirectories||args?.intent!=='open_package'

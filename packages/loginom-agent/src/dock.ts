@@ -33,7 +33,9 @@ import { Option, Schema } from "effect"
 import { local, type Profile } from "./access"
 import { exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
 import { exactScanReceipt } from "./file-profile-core"
-import type { ServiceHost } from "./host"
+import { ServiceHost } from "./host"
+import { changedCheckedSource, improvementKey } from "./package-check"
+import { CheckedSource } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, ExportMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { manualEditNotice } from "./manual-edits"
@@ -62,6 +64,7 @@ const decodeHostFields = Schema.decodeUnknownOption(Schema.Record(Schema.String,
 const decodeExport = Schema.decodeUnknownOption(ExportMetadata)
 const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
 const decodeStep = Schema.decodeUnknownOption(StepFields)
+const decodeCheckedSource = Schema.decodeUnknownSync(CheckedSource)
 const decodePackageReview = Schema.decodeUnknownOption(PackageReview)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
@@ -82,7 +85,7 @@ export async function dockTools(input: {
     location: Pick<Plugin.Context["location"], "directory">
     model: Pick<Plugin.Context["model"], "list">
     session: Pick<Plugin.Context["session"], "context" | "get">
-    storage: Pick<Plugin.Context["storage"], "set">
+    storage: Pick<Plugin.Context["storage"], "get" | "set">
   }
   files: Pick<Files, "ask" | "snapshot">
   profiles: string
@@ -261,8 +264,22 @@ export async function dockTools(input: {
         )
     }
     const editCopy = name === "dock_prepare" && args.copy_for_edit === true
-    if (editCopy && (localPackage || args.intent !== "open_package" || typeof args.package_path !== "string"))
+    const copyPath = editCopy && typeof args.package_path === "string" ? args.package_path : undefined
+    if (editCopy && (!copyPath || localPackage || args.intent !== "open_package"))
       throw Error("copy_for_edit requires open_package with a server package_path")
+    const copyTask = copyPath ? bound.get(lease)?.task ?? await input.task(call.sessionID) : undefined
+    const binding = copyTask ? await plugin.storage.get(improvementKey(call.sessionID, copyTask)) : undefined
+    const checkedSource = binding == null ? undefined : decodeCheckedSource(binding)
+    const verifyConnection = async () => {
+      const connection = await ServiceHost.packageCopyConnection()
+      if (checkedSource && (
+        checkedSource.path !== copyPath || checkedSource.generation !== lease.generation ||
+        checkedSource.generation !== connection.generation || checkedSource.connection !== connection.identity
+      )) throw Error(changedCheckedSource(checkedSource.path))
+      if (connection.generation !== lease.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+      return connection
+    }
+    const copyConnection = copyPath ? await verifyConnection() : undefined
     const packagePath = localPackage ? (args.local_package_path as string) : undefined
     const packagePermission = packagePath
       ? await (async () => {
@@ -310,7 +327,7 @@ export async function dockTools(input: {
       ...(typeof targetPath === "string" ? { path: targetPath } : {}),
       ...(conflictPolicy === "fail" || conflictPolicy === "replace" ? { conflictPolicy } : {}),
     }
-    const permission = editCopy ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
+    const permission = copyPath ? serverPackageCopyPermission : localPackage ? localPackageUploadPermission : undefined
     const conversation = editCopy || packagePermission?.target.approvalScope === "conversation"
     await input.files.ask(call, {
       action: permission?.action ?? key,
@@ -321,7 +338,7 @@ export async function dockTools(input: {
         ...(uploadTarget
           ? { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } }
           : { loginom: details }),
-        ...(editCopy && copyQuestion(String(args.package_path))),
+        ...(copyPath && copyConnection && copyQuestion(copyPath, copyConnection.folder)),
       },
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
@@ -342,8 +359,9 @@ export async function dockTools(input: {
       typeof profileID === "string"
         ? await exactScanReceipt(profileID, join(input.profiles, call.sessionID)).catch(() => undefined)
         : undefined
-    // The task the run is bound to, as 0.4 dispatched with the turn's task.
-    const task = bound.get(lease)?.task ?? (await input.task(call.sessionID))
+    if (checkedSource) await verifyConnection()
+    // Keep the dispatched copy tied to the turn that requested it across the permission wait.
+    const task = copyTask ?? bound.get(lease)?.task ?? await input.task(call.sessionID)
     const signal = call.signal
     let publishing = Promise.resolve()
     let progressMetadata: Tool.Metadata = {}
@@ -387,6 +405,7 @@ export async function dockTools(input: {
             .catch(() => undefined)
         },
         { turn: call.messageID, call: call.id },
+        checkedSource?.sha256,
       )
       .finally(() => publishing)
       .then(decodeReply)

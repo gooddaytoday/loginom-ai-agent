@@ -921,6 +921,11 @@ async function handle(message) {
       throw Error("LOGINOM_REQUEST_INVALID")
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
       throw Error("LOGINOM_REQUEST_INVALID")
+    const checkedCopySHA256 = message.input.checkedCopySHA256
+    if (checkedCopySHA256 !== undefined && (message.input.name !== "dock_prepare" ||
+        message.input.arguments?.copy_for_edit !== true || message.input.packageArtifact !== undefined ||
+        typeof checkedCopySHA256 !== "string" || !/^[a-f0-9]{64}$/.test(checkedCopySHA256)))
+      throw Error("LOGINOM_REQUEST_INVALID")
     const { controller, schemaRead } = reserveBrowserCall()
     state.updateWindow?.()
     const unsubscribeBusy = message.input.stepProgress === true
@@ -960,6 +965,7 @@ async function handle(message) {
               if (upload) send({ id: message.id, progress: { upload } })
             } : undefined,
           })
+        if (checkedCopySHA256 !== undefined) return state.bridge.prepareCheckedPackage(args, checkedCopySHA256, options)
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)

@@ -176,6 +176,9 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
 
       return readStatus(await response.json())
     },
+    async controlCheck(action: "hold" | "change-package" | "change-connection") {
+      await expect(await page.request.post(ready.origin + "/__gate/check/" + action)).toBeOK()
+    },
     async waitForHostStep() {
       await expect(await page.request.get(ready.origin + "/__gate/step", { timeout: 0 })).toBeOK()
     },

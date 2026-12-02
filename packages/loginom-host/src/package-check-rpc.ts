@@ -38,10 +38,21 @@ const CheckFinding = Schema.Struct({
   where: Schema.NonEmptyString,
 })
 
+export const improveCheckMarker = "loginom.improveCheck"
+
+export const CheckedSourceHash = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+export const CheckedSource = Schema.Struct({
+  ...StoredPackage.fields,
+  connection: CheckedSourceHash,
+  sha256: CheckedSourceHash,
+})
+export type CheckedSource = typeof CheckedSource.Type
+
 export const CheckReport = Schema.Struct({
   name: Schema.String,
   source: Schema.Literals(["file", "loginom"]),
   sourcePath: Schema.optionalKey(StoredPackage.fields.path),
+  sourceVerified: Schema.optionalKey(Schema.Literal(true)),
   nodeCount: Schema.Number,
   packageGuid: Schema.NullOr(Schema.String),
   findings: Schema.Array(CheckFinding),

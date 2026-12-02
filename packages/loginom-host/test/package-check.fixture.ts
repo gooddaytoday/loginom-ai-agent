@@ -29,7 +29,7 @@ const groupEngine = '<Engine xsi:type="TBGGroupDataEngine"/>'
 const link = (from: string, to: string) =>
   `<Item><SourcePort NodeGuid="${from}" PortGuid="${output}"/><TargetPort NodeGuid="${to}" PortGuid="${input}"/></Item>`
 
-export async function savedCheckFixture(variant: "original" | "clean" | "improved" = "original") {
+export async function savedCheckFixture(variant: "original" | "clean" | "improved" | "replacement" = "original") {
   const clean = variant === "clean"
   const improved = variant === "improved"
   const missing = "6a71ef36-8bb4-4af6-8936-73a8d7eabaac"
@@ -65,7 +65,9 @@ export async function savedCheckFixture(variant: "original" | "clean" | "improve
   const zip = new ZipWriter(new Uint8ArrayWriter())
   await zip.add(
     "PackageInfo.xml",
-    new TextReader('<PackageInfo Name="Продажи" Guid="b43585d0-468c-4c0f-b7a5-232d7ddc0d10"/>'),
+    new TextReader(`<PackageInfo Name="Продажи" Guid="${variant === "replacement"
+      ? "c70d7509-a2f4-4a40-9be3-f8904d99a881"
+      : "b43585d0-468c-4c0f-b7a5-232d7ddc0d10"}"/>`),
   )
   await zip.add(
     "Unit_0/Info.xml",

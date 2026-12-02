@@ -1,4 +1,4 @@
-import { checkToolName, type CheckReport } from "@loginom-ai-agent/loginom-host/package-check-rpc"
+import { checkToolName, improveCheckMarker, type CheckReport } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
 import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
@@ -146,9 +146,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const improve = async (conversation: CheckConversation, report: CheckReport) => {
     const { id, server } = conversation
 
-    if (report.source !== "loginom" || !report.sourcePath) {
+    if (report.source !== "loginom") {
       setChatAction({ kind: "draft-prompt", sessionID: id, server: server.id, prompt: ctx.t("check.improvePrompt", { name: report.name }) })
       ctx.tabs.open({ server: server.id, id }, { focus: true })
+
+      return
+    }
+
+    if (!report.sourcePath || !report.sourceVerified) {
+      ctx.toast.show({ variant: "error", title: ctx.t("check.improveRecheck") })
 
       return
     }
@@ -160,7 +166,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
     try {
       await server.client.session.prompt(
-        { sessionID: id, text: ctx.t("check.improveServerPrompt", { path: JSON.stringify(report.sourcePath) }) },
+        {
+          sessionID: id,
+          text: ctx.t("check.improveServerPrompt", { path: JSON.stringify(report.sourcePath) }),
+          delivery: "queue",
+          metadata: { [improveCheckMarker]: true },
+        },
         { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)]) },
       )
 

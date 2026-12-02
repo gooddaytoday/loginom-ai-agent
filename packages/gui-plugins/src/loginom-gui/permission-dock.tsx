@@ -29,7 +29,11 @@ const decodeUpload = Schema.decodeUnknownOption(
 )
 
 const decodeCopy = Schema.decodeUnknownOption(
-  Schema.Struct({ Пакет: Schema.NonEmptyString, Папка: Schema.NonEmptyString }),
+  Schema.Struct({
+    Пакет: Schema.NonEmptyString,
+    Папка: Schema.NonEmptyString,
+    Копия: Schema.optionalKey(Schema.NonEmptyString),
+  }),
 )
 
 const isString = Schema.is(Schema.String)
@@ -228,6 +232,14 @@ export default function PermissionPrompt(props: PermissionDockInput) {
                 <dd class="break-all">{target().Пакет}</dd>
                 <dt class="font-medium">{ctx.t("permissionFolder")}</dt>
                 <dd class="break-words">{target().Папка}</dd>
+                <Show when={target().Копия}>
+                  {(name) => (
+                    <>
+                      <dt class="font-medium">{ctx.t("permissionCopyName")}</dt>
+                      <dd class="break-words">{name()}</dd>
+                    </>
+                  )}
+                </Show>
               </dl>
             )}
           </Show>

@@ -10,7 +10,7 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Schema, Stream } from "effect"
 import { AIError, LanguageModel, LLMClient, QuotaExceededError } from "../../../ai/src/effect"
 import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../../ai/src/testing"
@@ -63,6 +63,8 @@ const prepareCopy = { intent: "open_package", copy_for_edit: true, package_path:
 const checkpoint = { action_key: "package.save_checkpoint", parameters: { path: improvedPath, conflict_policy: "replace" } }
 const reply = (value: object) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
 const copyCalls: string[] = []
+let holdCheckReply = false
+let checkUsername = "test"
 
 
 const host = scriptedHost({
@@ -77,6 +79,8 @@ const host = scriptedHost({
     if (scenario === "check") {
       if (request.name === "dock_prepare") {
         assert.partialDeepStrictEqual(request.args, prepareCopy)
+        if (typeof request.checkedCopySHA256 === "string" && await digest(serverCheck) !== request.checkedCopySHA256)
+          return { ...reply({ error: { code: "checked_source_changed", message: "Проверьте пакет заново." } }), isError: true }
         if (!(await Bun.file(serverCopy).exists())) {
           await fs.mkdir(path.dirname(serverCopy), { recursive: true })
           await fs.copyFile(serverCheck, serverCopy)
@@ -219,7 +223,7 @@ await Effect.runPromise(
                 if (scenario === "check") {
                   if (method === "connection.status") return {
                     generation: 1, revision: 1, state: "ready", url: "http://127.0.0.1/",
-                    username: "test", folder: "/user", hasPassword: false,
+                    username: checkUsername, folder: "/user", hasPassword: false,
                   }
                   if (method === "packages.list") {
                     assert.partialDeepStrictEqual(input, { generation: 1 })
@@ -287,7 +291,14 @@ await Effect.runPromise(
           .join("\n")
         if (scenario === "check" && prompt?.startsWith("Проверь сценарий") && request.tools.length) {
           checkRequests++
-          return checkModel(request, prompt.includes(cleanPackageName))
+          const response = checkModel(request, prompt.includes(cleanPackageName))
+          if (holdCheckReply && response.some((event) => event.type === "text-delta")) {
+            stepStarted.resolve()
+            return Stream.unwrap(Effect.promise(() => stepReleased.promise).pipe(
+              Effect.as(Stream.fromIterable(response)),
+            ))
+          }
+          return response
         }
         if (scenario === "check" && prompt?.includes(JSON.stringify(checkPath)) && request.tools.length) {
           const answers = request.messages.slice(user + 1)
@@ -303,7 +314,13 @@ await Effect.runPromise(
             return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_prepare", { ...prepareCopy, operation_id: crypto.randomUUID() })
           }
           assert.equal(copy.name, "loginom_dock_prepare")
-          if (copy.result.type === "error") return TestLLM.text("Копия не создана.", crypto.randomUUID())
+          if (copy.result.type === "error") {
+            const error = copy.result.value
+            const text = JSON.stringify(error).includes("Проверьте пакет заново")
+              ? "Проверьте пакет заново."
+              : "Копия не создана."
+            return TestLLM.text(text, crypto.randomUUID())
+          }
           assert.equal(copy.result.type, "text")
           assert(typeof copy.result.value === "string" && copy.result.value.includes(improvedPath))
           if (!dock[1]) return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_action_run", { ...checkpoint, operation_id: crypto.randomUUID() })
@@ -495,6 +512,20 @@ await Effect.runPromise(
                 },
               }),
             })
+          if (scenario === "check" && request.method === "POST") {
+            if (url.pathname === "/__gate/check/hold") {
+              holdCheckReply = true
+              return new Response(null, { status: 204 })
+            }
+            if (url.pathname === "/__gate/check/change-package") {
+              await Bun.write(serverCheck, await savedCheckFixture("replacement"))
+              return new Response(null, { status: 204 })
+            }
+            if (url.pathname === "/__gate/check/change-connection") {
+              checkUsername = "another-user"
+              return new Response(null, { status: 204 })
+            }
+          }
           if (url.pathname === "/__gate/step" && request.method === "GET") {
             await stepStarted.promise
             return new Response(null, { status: 204 })

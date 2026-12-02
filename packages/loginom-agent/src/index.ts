@@ -47,7 +47,8 @@ import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
-import { checkKey, checkPrompt, packageCheck, prepareCheck } from "./package-check"
+import { checkKey, checkPrompt, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
+import { improveCheckMarker } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { packageDocs } from "./package-docs"
 import { PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
@@ -796,7 +797,17 @@ export default (
       if (event.prompt.agents?.length && dashboard())
         throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session does not run subagents")
       const value = event.metadata?.[token]
-      if (event.metadata) delete event.metadata[token]
+      const improve = event.metadata?.[improveCheckMarker] === true
+      if (event.metadata) {
+        delete event.metadata[token]
+        delete event.metadata[improveCheckMarker]
+      }
+      if (improve && event.operation !== "edit") {
+        const check = decodeCheck(await ctx.storage.get(checkKey(event.sessionID)))
+        if (check._tag === "None" || !check.value.checkedSource) throw Error("PACKAGE_CHECK_RECHECK_REQUIRED")
+        await ctx.storage.set(improvementKey(event.sessionID, event.messageID), check.value.checkedSource)
+        event.delivery = "queue"
+      }
       if (event.operation === "edit" || event.delivery === "queue") return
       turns.delete(event.sessionID)
       const wizard = typeof value === "string" ? pending.get(value) : undefined
@@ -880,7 +891,7 @@ export default (
           const existing = await ctx.session.experimental.activePrompt({ sessionID })
           if (existing.user || existing.steering || (await ctx.storage.get(checkKey(sessionID))) != null)
             return { granted: false }
-          const check = await prepareCheck(source, ServiceHost.downloadPackage, signal)
+          const check = await prepareCheck(source, signal)
           if ((await ctx.session.experimental.activePrompt({ sessionID })).user) return { granted: false }
           signal.throwIfAborted()
           await ctx.storage.set(checkKey(sessionID), check)

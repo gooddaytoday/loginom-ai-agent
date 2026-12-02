@@ -1,19 +1,21 @@
+import { createHash } from "node:crypto"
 import { posix } from "node:path"
 import {
   CheckFindingInput,
   type CheckGoal,
+  CheckedSource,
   CheckReport,
   type CheckRun,
   checkToolName,
   maxCheckFileBytes,
 } from "@loginom-ai-agent/loginom-host/package-check-rpc"
-import type { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { savedPackageSchema } from "@loginom-ai-agent/loginom-host/package-schema"
 import { SavedPackageSnapshot, type Workflow } from "@loginom-ai-agent/loginom-host/saved-package-schema"
 import type { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt } from "@opencode/plugin/promise/session"
 import type { Info } from "@opencode/plugin/promise/tool"
 import { Schema } from "effect"
+import { ServiceHost } from "./host"
 
 const Input = Schema.Union([
   Schema.Struct({ operation: Schema.Literal("read") }),
@@ -27,23 +29,26 @@ const StoredCheck = Schema.Struct({
   name: Schema.String,
   source: Schema.Literals(["file", "loginom"]),
   sourcePath: CheckReport.fields.sourcePath,
+  checkedSource: Schema.optionalKey(CheckedSource),
   snapshot: SavedPackageSnapshot,
 })
 type StoredCheck = typeof StoredCheck.Type
 
 export const checkKey = (sessionID: string) => "package-check:" + sessionID
 export const decodeCheck = Schema.decodeUnknownOption(StoredCheck)
+export const improvementKey = (sessionID: string, messageID: string) => `package-improve:${sessionID}:${messageID}`
+export const changedCheckedSource = (path: string) =>
+  `Проверенный пакет или подключение Loginom изменились. Проверьте пакет заново. Путь: ${path}`
 
 export async function prepareCheck(
   source: CheckRun["source"],
-  download: (source: StoredPackage, signal: AbortSignal) => Promise<unknown>,
   signal: AbortSignal,
 ): Promise<StoredCheck> {
   const name = source.kind === "file" ? source.name : posix.basename(source.path)
-  const content =
-    source.kind === "file"
-      ? source.content
-      : await download({ path: source.path, generation: source.generation }, signal)
+  const connection = source.kind === "loginom" ? await ServiceHost.packageCopyConnection() : undefined
+  const content = source.kind === "file"
+    ? source.content
+    : await ServiceHost.downloadPackage({ path: source.path, generation: source.generation }, signal)
   signal.throwIfAborted()
   if (typeof content !== "string") throw Error("PACKAGE_CHECK_SOURCE_UNAVAILABLE")
   const bytes = Buffer.from(content, "base64")
@@ -54,7 +59,19 @@ export async function prepareCheck(
     throw Error("PACKAGE_CHECK_SOURCE_INVALID")
   const snapshot = await savedPackageSchema(name, bytes, signal)
   if (!snapshot.workflows.length) throw Error("PACKAGE_CHECK_SOURCE_INVALID")
-  return { name, source: source.kind, ...(source.kind === "loginom" && { sourcePath: source.path }), snapshot }
+  if (source.kind === "file" || !connection) return { name, source: source.kind, snapshot }
+
+  const after = await ServiceHost.packageCopyConnection()
+  if (connection.generation !== source.generation || after.generation !== source.generation || after.identity !== connection.identity)
+    throw Error(changedCheckedSource(source.path))
+  signal.throwIfAborted()
+  const checkedSource = {
+    path: source.path,
+    generation: source.generation,
+    connection: connection.identity,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  }
+  return { name, source: source.kind, sourcePath: source.path, checkedSource, snapshot }
 }
 
 const goals: Record<CheckGoal, { ru: string; en: string }> = {
@@ -109,7 +126,7 @@ export function packageCheck(
       const stored = decodeCheck(await ctx.storage.get(checkKey(call.sessionID)))
       call.signal.throwIfAborted()
       if (stored._tag === "None") throw Error("PACKAGE_CHECK_SOURCE_UNAVAILABLE")
-      const { name, source, sourcePath, snapshot } = stored.value
+      const { name, source, sourcePath, checkedSource, snapshot } = stored.value
       const entries = workflows(snapshot)
       if (input.operation === "read")
         return {
@@ -158,6 +175,7 @@ export function packageCheck(
         name,
         source,
         ...(sourcePath && { sourcePath }),
+        ...(checkedSource && { sourceVerified: true } satisfies Pick<CheckReport, "sourceVerified">),
         nodeCount: entries.reduce((sum, { workflow }) => sum + workflow.nodes.length, 0),
         packageGuid: snapshot.package.guid,
         findings,

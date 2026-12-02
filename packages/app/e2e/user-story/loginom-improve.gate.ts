@@ -7,7 +7,9 @@ const source = "/user/Продажи.lgp"
 
 const copyQuestion = "Сделать копию «Продажи.lgp» в «Копии агента»?"
 
-const copyFolder = "Копии агента"
+const copyFolder = "/user/Копии агента"
+
+const copyName = "Продажи — правка агента.lgp"
 
 const success = "Внёс правки в рабочую копию."
 
@@ -15,7 +17,9 @@ const exactPath = JSON.stringify(source)
 
 const once = "Разрешить один раз"
 
-const readAdmitted = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
+const readAdmitted = Schema.decodeUnknownSync(Schema.Struct({
+  data: Schema.Struct({ id: Schema.String, delivery: Schema.String }),
+}))
 
 const composer = (page: Page) => page.locator('[data-component="composer"]')
 
@@ -66,7 +70,7 @@ async function finishTurn(page: Page, promptID: string, allowSave: boolean) {
   const turn = page.locator(`[data-message-id=${JSON.stringify(promptID)}]`)
 
   await expect(turn.getByText(success, { exact: true })).toBeVisible()
-  const card = page.getByRole("region", { name: "Изменения пакета" }).last()
+  const card = turn.getByRole("region", { name: "Изменения пакета" })
   await expect(card).toContainText("/user/Копии агента/Продажи — правка агента.lgp")
   await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
   await expect(card).toContainText("Выручка по городам")
@@ -130,6 +134,33 @@ test("Improve drafts from catalog, a package and its composer", async ({ page, b
   })
 })
 
+async function startCheck(page: Page) {
+  await openPage(page, "catalog")
+  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Проверить", exact: true }) })
+  await card.getByRole("button", { name: "Запустить", exact: true }).click()
+  await page.getByRole("dialog", { name: "Проверить" }).getByRole("button", { name: "Запустить", exact: true }).click()
+  await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
+  await sales(page).click()
+  await page.getByRole("button", { name: "Далее", exact: true }).click()
+  await page.getByRole("combobox", { name: "Модель", exact: true }).selectOption("test/gate")
+  const check = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.runner/startCheck")
+  await page.getByRole("button", { name: "Разрешить и запустить" }).click()
+  const started = await check
+  expect(started.status()).toBe(200)
+
+  return Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Struct({ sessionID: Schema.String }) }))(
+    started.request().postDataJSON(),
+  ).input.sessionID
+}
+
+async function openReport(page: Page, running = false) {
+  if (running) await page.getByRole("button", { name: "Открыть полный разговор" }).click()
+  const report = page.getByRole("region", { name: "Результат", exact: true })
+  await expect(report.getByRole("rowheader")).toHaveCount(3)
+
+  return report
+}
+
 test("Make improvements sends a new turn for the exact checked path and Allow once asks again", async ({ page, baseURL }, info) => {
   if (!baseURL) throw Error("Missing Playwright app URL")
   test.setTimeout(120_000)
@@ -138,36 +169,36 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
 
   await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
     const original = (await gate.status()).check?.remote
-    await openPage(page, "catalog")
-    const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Проверить", exact: true }) })
-    await card.getByRole("button", { name: "Запустить", exact: true }).click()
-    await page.getByRole("dialog", { name: "Проверить" }).getByRole("button", { name: "Запустить", exact: true }).click()
-    await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
-    await sales(page).click()
-    await page.getByRole("button", { name: "Далее", exact: true }).click()
-    await page.getByRole("combobox", { name: "Модель", exact: true }).selectOption("test/gate")
-    const check = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.runner/startCheck")
-    await page.getByRole("button", { name: "Разрешить и запустить" }).click()
-    const started = await check
-    expect(started.status()).toBe(200)
-    const checkedSession = started.request().postDataJSON().input.sessionID
+    await gate.controlCheck("hold")
+    const checkedSession = await startCheck(page)
+    await gate.waitForHostStep()
+    const report = await openReport(page, true)
 
-    const report = page.getByRole("region", { name: "Результат", exact: true })
-    await expect(report.getByRole("rowheader")).toHaveCount(3)
     const admitted = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/session/${checkedSession}/prompt`)
     await report.getByRole("button", { name: "Внести улучшения", exact: true }).click()
     const requested = await admitted
     expect(requested.status()).toBe(200)
-    expect(requested.request().postDataJSON().text).toContain(exactPath)
+
+    const prompt = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String, delivery: Schema.String }))(
+      requested.request().postDataJSON(),
+    )
+
+    expect(prompt.text).toContain(exactPath)
+    expect(prompt.delivery).toBe("queue")
+    const improvement = readAdmitted(await requested.json()).data
+    expect(improvement.delivery).toBe("queue")
+    await expect(copyDock(page)).toHaveCount(0)
+    await gate.releaseHostStep()
 
     const question = copyDock(page)
     await expect(question).toContainText("Пакет")
     await expect(question).toContainText(source)
     await expect(question.getByText("Папка", { exact: true })).toBeVisible()
     await expect(question.getByText(copyFolder, { exact: true })).toBeVisible()
+    await expect(question.getByText(copyName, { exact: true })).toBeVisible()
     await screenshot(page, info, "04-question")
     await question.getByRole("button", { name: once, exact: true }).click()
-    await finishTurn(page, readAdmitted(await requested.json()).data.id, true)
+    await finishTurn(page, improvement.id, true)
     await screenshot(page, info, "05-changes")
 
     await editor(page).fill("Улучши ещё раз пакет Loginom по исходному пути " + exactPath)
@@ -184,6 +215,48 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
     await info.attach("copy evidence", { path: evidence, contentType: "application/json" })
   })
 })
+
+for (const change of ["change-package", "change-connection"] as const) {
+  test(`Improvement refuses a checked source after ${change}`, async ({ page, baseURL }, info) => {
+    if (!baseURL) throw Error("Missing Playwright app URL")
+    test.setTimeout(120_000)
+
+    if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
+
+    await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+      const sessionID = await startCheck(page)
+      const report = await openReport(page)
+      const original = (await gate.status()).check?.remote
+
+      const admitted = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/session/${sessionID}/prompt` && response.request().method() === "POST",
+      )
+
+      await report.getByRole("button", { name: "Внести улучшения", exact: true }).click()
+      const response = await admitted
+      expect(response.status()).toBe(200)
+      const { id } = readAdmitted(await response.json()).data
+      const allow = copyDock(page).getByRole("button", { name: once, exact: true })
+      await expect(allow).toBeVisible()
+      await gate.controlCheck(change)
+      await allow.click()
+
+      const turn = page.locator(`[data-message-id=${JSON.stringify(id)}]`)
+      await expect(turn.getByText("Проверьте пакет заново.", { exact: true })).toBeVisible()
+      await expect(turn.getByRole("region", { name: "Изменения пакета" })).toHaveCount(0)
+      const after = await gate.status()
+      expect(after.improve).toBeUndefined()
+
+      if (change === "change-package") {
+        expect(after.check?.remote).not.toBe(original)
+        expect(after.calls).toEqual(["dock_prepare"])
+      } else {
+        expect(after.check?.remote).toBe(original)
+        expect(after.calls).toEqual([])
+      }
+    })
+  })
+}
 
 for (const mode of ["conversation", "allowed"] as const) {
   test(`Improve honors the ${mode} copy permission`, async ({ page, baseURL }, info) => {

@@ -37,9 +37,9 @@
         "packages/app/component-tests/loginom-catalog.spec.ts": "LAB-2991: verify Improve is available and the other upcoming actions remain disabled.",
         "packages/app/component-tests/loginom-check.spec.ts": "LAB-2965: verify node links, module-level findings, the empty report and visible desktop column headings.",
         "packages/app/e2e/user-story/loginom-check.gate.ts": "LAB-2965: verify both package sources, verified findings, diagram navigation and the running and stopping wizard states.",
-        "packages/app/e2e/user-story/loginom-improve.gate.ts": "LAB-2991: exercise the Improve entry points, the check follow-up and copy permissions in Chromium. Match each result to its admitted turn on the virtualized timeline.",
+        "packages/app/e2e/user-story/loginom-improve.gate.ts": "LAB-2991: exercise the Improve entry points, the check follow-up and copy permissions in Chromium. Assert queued delivery during an active check, bind each result to its admitted turn and refuse changed source bytes or connection.",
         "packages/app/playwright.gate-b.config.ts": "LAB-2991: run Improve against the isolated Gate service.",
-        "packages/app/e2e/utils/loginom-gate.ts": "LAB-2965: serve the check scenario from the browser app origin and record reads. LAB-2991: read the copy fixture outcomes and hashes.",
+        "packages/app/e2e/utils/loginom-gate.ts": "LAB-2965: serve the check scenario from the browser app origin and record reads. LAB-2991: hold the check reply and change the source or connection in the test fixture, then read copy outcomes and hashes.",
         "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-2957: verify ready and coming-soon catalog entries on desktop and narrow viewports. LAB-2965 and LAB-2991: Check and Improve are available.",
         "packages/server/test/fixture/loginom-gate-server.ts": "LAB-2965: serve temporary package files and count the check's reads and model calls. LAB-2991: validate the model's copy and checkpoint calls and expose the test package hashes.",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2957: verify the Gate B catalog entries with either value of the stage D release switch. LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step.",
@@ -80,7 +80,7 @@
         "packages/session-ui/src/tools/tool-renderer.tsx"
       ],
       "notes": {
-        "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-2957: register documentation through the catalog readiness flag. LAB-2991: open Improve in chat and submit the check follow-up for the recorded source path.",
+        "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-2957: register documentation through the catalog readiness flag. LAB-2991: open Improve in chat and submit the check follow-up in queue mode for the verified source path.",
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label."
       }
     },
