@@ -19,7 +19,6 @@ import {
   TerminalPolicyRpc,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
@@ -79,6 +78,7 @@ import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 
 export { ownSkillsProfile }
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
+import { LoginomWorkRpc } from "./work-contract"
 
 export { Dashboard }
 export { checkNodeDraftDelivery } from "./node-draft-delivery"
@@ -124,17 +124,6 @@ const writeOutcome = {
   events: {},
 } as const
 
-const work = {
-  id: "loginom.work",
-  methods: {
-    busy: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Session.ID })),
-      output: Schema.toStandardSchemaV1(Schema.Struct({ busy: Schema.NullOr(Busy) })),
-    },
-  },
-  events: {},
-} as const
-
 const loginomStep = {
   id: "loginom.step",
   methods: {
@@ -169,7 +158,7 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
   return (
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
-    (rpcID === work.id && method === "busy")
+    (rpcID === LoginomWorkRpc.id && method === "busy")
   )
 }
 
@@ -834,13 +823,13 @@ export default (
       turn: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))
           return call.error("not_found", "Turn not found")
-        const stored = receipts.turn(input)
         const messages = await ctx.session.turnMessages({
           sessionID: input.sessionID,
           promptID: input.messageID,
         }).catch(() => undefined)
+        if (!messages?.length) return call.error("not_found", "Turn not found")
+        const stored = receipts.turn(input)
         if (stored) return exportSummary(messages, stored.files)
-        if (!messages) return call.error("not_found", "Turn not found")
         const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
         const parent = session?.fork?.sessionID
         if (parent) {
@@ -855,7 +844,7 @@ export default (
           if (copy) return copy
         } else {
           const summary = exportSummary(messages, [])
-          if (summary.incomplete) return summary
+          if (summary.files.length || summary.incomplete) return summary
         }
         return call.error("not_found", "Turn not found")
       },
@@ -913,7 +902,7 @@ export default (
       !await rules({ sessionID }, "loginom_dock_action_run") &&
       !await rules({ sessionID }, "loginom_package_copy"),
     )
-    await ctx.rpc.register(work, {
+    await ctx.rpc.register(LoginomWorkRpc, {
       busy: async ({ sessionID }, call) => {
         const { location } = await ctx.session.get({ sessionID })
         if (location.directory !== ctx.location.directory) throw Error("LOGINOM_SCOPE_DENIED")

@@ -4,17 +4,34 @@ import { Icon } from "@opencode/ui/icon"
 import { Spinner } from "@opencode/ui/spinner"
 import { Option } from "effect"
 import { createMemo, createResource, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
-import { createKeyed, Slot, usePlugin, type MountedSession, type Plugin } from "@opencode/plugin/gui"
+import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
 import { readStepNode, type StepNode } from "./package-schema/contract"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
+import type setupPackageSchema from "./package-schema/renderer"
 import { NodeOutputPort } from "./node-output-view"
-import { completedUpload, decodeFacts, decodeProgress, failureReason, failureTitle, loginomStepPhrase, stepDetails, uploadPhrase } from "./step-phrase"
+import type { createStepProtection } from "./step-busy"
+import {
+  busySnapshot,
+  completedUpload,
+  decodeFacts,
+  decodeProgress,
+  failureReason,
+  failureTitle,
+  hostFailureTitle,
+  loginomStepPhrase,
+  nativeFailure,
+  verifiedFailureNode,
+  stepDetails,
+  uploadPhrase,
+} from "./step-phrase"
 import { projectUploadSteps } from "./upload-timeline"
 
 const modes = ["compact", "detailed"] as const
+
+type OpenNode = ReturnType<typeof setupPackageSchema>["openNode"]
 
 type StepConfirmation = (sessionKey: string, id: string) => boolean
 
@@ -23,10 +40,22 @@ type OutputSelection = {
   toggle(turn: string, port: string): void
 }
 
-type OpenNode = (session: MountedSession, node: StepNode) => void
-
-function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], openNode: OpenNode, confirmed: StepConfirmation) {
+export function registerSteps(
+  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  protection: ReturnType<typeof createStepProtection>,
+  confirmed: StepConfirmation,
+  packageSchema: ReturnType<typeof setupPackageSchema>,
+) {
   const timeline = builtinContext(ctx).timeline
+  const isProtectedMetadata = (metadata: ToolRendererProps["metadata"]) => protection.row()?.metadata === metadata
+  const isHostFailure = (metadata: ToolRendererProps["metadata"]) =>
+    Boolean(hostFailureTitle(ctx, metadata.loginomHostError))
+
+  function isProtected(call: ToolRendererProps["call"]) {
+    const row = protection.row()
+
+    return row !== undefined && call?.messageID === row.messageID && call.toolCallID === row.toolCallID
+  }
 
   const [openPorts, setOpenPorts] = createSignal(new Map<string, string>())
   createKeyed(
@@ -78,20 +107,33 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], openNode: Op
     separate: true,
     project: projectUploadSteps,
     matches: (status, metadata, stopped) =>
+      isProtectedMetadata(metadata) ||
+      (status === "error" && isHostFailure(metadata)) ||
       Option.isSome(decodeFacts(metadata.loginom)) ||
       Option.isSome(readStepNode(metadata)) ||
       ((stopped || status === "running" || status === "streaming") &&
-        Option.isSome(decodeProgress(metadata.loginomStep))),
+        (busySnapshot(metadata.loginom) !== undefined || Option.isSome(decodeProgress(metadata.loginomStep)))),
     handlesFailure: (metadata) => {
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
-
-      return Boolean(completedUpload(facts) || failureReason(ctx, facts))
+      return (
+        isProtectedMetadata(metadata) ||
+        isHostFailure(metadata) ||
+        Boolean(completedUpload(facts) || failureReason(ctx, facts))
+      )
     },
-    render: (props) => <Step {...props} openNode={openNode} confirmed={confirmed} selection={selection} />,
+    render: (props) => (
+      <Step
+        {...props}
+        confirmed={confirmed}
+        packageSchema={packageSchema}
+        selection={selection}
+        showProtection={isProtected(props.call)}
+      />
+    ),
   })
 }
 
-function StepActions(props: { node: StepNode; openNode: OpenNode }) {
+function StepActions(props: { node: StepNode; openNode: OpenNode; sessionKey?: string; showMenu: boolean }) {
   const ctx = usePlugin<typeof definition>()
   const [request, setRequest] = createSignal<{ serverID: string; sessionID: string; directory: string }>()
   const [path] = createResource(request, (location) => readPackageCopy(ctx, location))
@@ -137,7 +179,7 @@ function StepActions(props: { node: StepNode; openNode: OpenNode }) {
   const showNode = () => {
     const session = ctx.sessions.current()
 
-    if (session) props.openNode(session, props.node)
+    if (session && (!props.sessionKey || session.key === props.sessionKey)) props.openNode(session, props.node)
   }
 
   return (
@@ -145,50 +187,60 @@ function StepActions(props: { node: StepNode; openNode: OpenNode }) {
       <Button type="button" size="small" variant="ghost" onClick={showNode}>
         {ctx.t("showOnSchema")}
       </Button>
-      <Menu
-        modal={false}
-        placement="bottom-end"
-        onOpenChange={(open) => {
-          const session = open && ctx.sessions.current()
-          setRequest(
-            session ? { serverID: session.server.id, sessionID: session.id, directory: session.directory } : undefined,
-          )
-        }}
-      >
-        <Menu.Trigger as={Button} size="small" variant="ghost" aria-label={ctx.t("step.actions")}>
-          <Icon name="outline-dots" size="small" />
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Content>
-            <Menu.Item
-              disabled={!copy()}
-              badge={copyBadge()}
-              onSelect={() => void copyPackage()}
-            >
-              {ctx.t("copy.path")}
-            </Menu.Item>
-            <Menu.Item
-              disabled={!props.node.label}
-              onSelect={() => {
-                const name = props.node.label
+      <Show when={props.showMenu}>
+        <Menu
+          modal={false}
+          placement="bottom-end"
+          onOpenChange={(open) => {
+            const session = open && ctx.sessions.current()
+            setRequest(
+              session ? { serverID: session.server.id, sessionID: session.id, directory: session.directory } : undefined,
+            )
+          }}
+        >
+          <Menu.Trigger as={Button} size="small" variant="ghost" aria-label={ctx.t("step.actions")}>
+            <Icon name="outline-dots" size="small" />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Content>
+              <Menu.Item
+                disabled={!copy()}
+                badge={copyBadge()}
+                onSelect={() => void copyPackage()}
+              >
+                {ctx.t("copy.path")}
+              </Menu.Item>
+              <Menu.Item
+                disabled={!props.node.label}
+                onSelect={() => {
+                  const name = props.node.label
 
-                if (name) void copyText(ctx, name)
-              }}
-            >
-              {ctx.t("copy.node")}
-            </Menu.Item>
-          </Menu.Content>
-        </Menu.Portal>
-      </Menu>
+                  if (name) void copyText(ctx, name)
+                }}
+              >
+                {ctx.t("copy.node")}
+              </Menu.Item>
+            </Menu.Content>
+          </Menu.Portal>
+        </Menu>
+      </Show>
     </>
   )
 }
 
-function Step(props: ToolRendererProps & { openNode: OpenNode; confirmed: StepConfirmation; selection: OutputSelection }) {
+function Step(
+  props: ToolRendererProps & {
+    confirmed: StepConfirmation
+    packageSchema: ReturnType<typeof setupPackageSchema>
+    selection: OutputSelection
+    showProtection: boolean
+  },
+) {
   const ctx = usePlugin<typeof definition>()
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
   const facts = () => Option.getOrUndefined(outcome())
+  const native = createMemo(() => nativeFailure(facts()))
 
   const upload = () => completedUpload(facts())
   const uploadIsPrimary = () => facts()?.kind === "upload"
@@ -217,6 +269,13 @@ function Step(props: ToolRendererProps & { openNode: OpenNode; confirmed: StepCo
       (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED") ||
       (upload()?.issue !== "response_budget" && (props.status === "error" || props.metadata.isError === true)))
 
+  const nodeOnSchema = createMemo(() => {
+    if (!failed()) return node()
+    const target = verifiedFailureNode(native())
+
+    if (target && props.packageSchema.canOpen(props.sessionKey, target)) return target
+  })
+
   const running = () => !props.stopped && !failed() && (props.status === "streaming" || props.status === "running")
 
   const progress = createMemo(() =>
@@ -224,32 +283,43 @@ function Step(props: ToolRendererProps & { openNode: OpenNode; confirmed: StepCo
   )
 
   const [showSpinner, setShowSpinner] = createSignal(false)
-  const [seconds, setSeconds] = createSignal(0)
+  const [now, setNow] = createSignal(Date.now())
   createKeyed(running, () => {
     const timer = setTimeout(() => setShowSpinner(true), 1000)
     onCleanup(() => clearTimeout(timer))
   })
 
-  const waitingSince = () => {
-    const step = progress()
+  createKeyed(
+    () => progress()?.startedAt,
+    () => {
+      const tick = () => setNow(Date.now())
 
-    if (!step || (step.phase !== "waiting" && step.stalledSince === null)) return
+      tick()
+      const timer = setInterval(tick, 1000)
+      onCleanup(() => clearInterval(timer))
+    },
+  )
 
-    return step.stalledSince ?? Math.max(step.startedAt, step.lastReplyAt ?? 0)
+  const duration = (since: number) => {
+    const seconds = Math.max(0, Math.floor((now() - since) / 1000))
+
+    return seconds < 60
+      ? ctx.t("duration.seconds", { seconds })
+      : ctx.t("duration.minutes", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 })
   }
-
-  createKeyed(waitingSince, (since) => {
-    const tick = () => setSeconds(Math.max(0, Math.floor((Date.now() - since) / 1000)))
-    tick()
-    const timer = setInterval(tick, 1000)
-    onCleanup(() => clearInterval(timer))
-  })
 
   const title = () => {
     if (props.stopped) return ctx.t("step.stopped")
 
-    if (failed())
-      return upload()?.issue === "open_unconfirmed" ? ctx.t("failure.packageOpenUnconfirmed") : failureTitle(ctx, facts())
+    if (failed()) {
+      if (upload()?.issue === "open_unconfirmed") return ctx.t("failure.packageOpenUnconfirmed")
+
+      const failure = native()
+
+      if (failure) return ctx.t(`failure.${failure.kind}`, { message: failure.message })
+
+      return hostFailureTitle(ctx, props.metadata.loginomHostError) ?? failureTitle(ctx, facts())
+    }
 
     if (!running())
       return loginomStepPhrase(ctx, outcome(), {
@@ -259,7 +329,11 @@ function Step(props: ToolRendererProps & { openNode: OpenNode; confirmed: StepCo
 
     if (!step) return ctx.t("step.running")
 
-    if (step.phase === "waiting" || step.stalledSince !== null) return ctx.t("phase.waiting", { seconds: seconds() })
+    if (step.phase === "waiting" || step.stalledSince !== null) {
+      const since = Math.max(step.startedAt, step.lastReplyAt ?? step.startedAt)
+
+      return ctx.t("phase.waiting", { duration: duration(since) })
+    }
 
     return ctx.t(`phase.${step.phase}`)
   }
@@ -316,6 +390,11 @@ function Step(props: ToolRendererProps & { openNode: OpenNode; confirmed: StepCo
         >
           {title()}
         </span>
+        <Show when={progress()}>
+          {(step) => (
+            <span class="shrink-0 leading-5">{ctx.t("phase.elapsed", { duration: duration(step().startedAt) })}</span>
+          )}
+        </Show>
         <Show when={!detailed() && details().length > 0}>
           <button
             type="button"
@@ -333,12 +412,36 @@ function Step(props: ToolRendererProps & { openNode: OpenNode; confirmed: StepCo
           </button>
         </Show>
       </div>
-      <Show when={node()}>
+      <Show when={nodeOnSchema()}>
         {(current) => (
           <div class="flex flex-wrap items-center gap-1 ps-7">
-            <StepActions node={current()} openNode={props.openNode} />
+            <StepActions
+              node={current()}
+              openNode={props.packageSchema.openNode}
+              sessionKey={props.sessionKey}
+              showMenu={!failed()}
+            />
           </div>
         )}
+      </Show>
+      <Show when={props.showProtection}>
+        <p
+          class="mt-1 flex items-start gap-2 rounded-md bg-v2-state-bg-warning px-2 py-1 font-medium text-v2-text-text-base"
+          role="status"
+        >
+          <Icon
+            name="outline-hexagonal-warning"
+            size="small"
+            class="mt-0.5 shrink-0 text-v2-state-fg-warning"
+            aria-hidden="true"
+          />
+          {ctx.t("phase.protected")}
+        </p>
+      </Show>
+      <Show when={(progress()?.stalledSince ?? null) !== null}>
+        <p role="status" class="ps-7 font-medium text-v2-text-text-base">
+          {ctx.t("phase.stalled")}
+        </p>
       </Show>
       <ul id={id} hidden={!open() || details().length === 0} class="min-w-0 break-words ps-7 text-v2-text-text-faint">
         <For each={details()}>{(detail) => <li>{detail}</li>}</For>
@@ -376,5 +479,3 @@ function Step(props: ToolRendererProps & { openNode: OpenNode; confirmed: StepCo
     </div>
   )
 }
-
-export default setup
