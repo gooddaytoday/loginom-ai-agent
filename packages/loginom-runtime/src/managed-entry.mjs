@@ -6,11 +6,10 @@ import { randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
-import { appendFileSync } from "node:fs"
-import { createHook } from "node:async_hooks"
+import { AsyncLocalStorage, createHook } from "node:async_hooks"
 import { verifyResources } from "./resources.mjs"
 import { validateStartInput } from "./start-input.mjs"
-import { closeManagedResources } from "./managed-resources-close.mjs"
+import { closeManagedResources, writeCloseDiagnostics } from "./managed-resources-close.mjs"
 import { observeLoginomWindow } from "./window-observer.mjs"
 import { dashboardStorage } from "./dashboard-storage.mjs"
 import { runtimeExitTimeout, shortLoginShutdownTimeout } from "./short-login-timeouts.mjs"
@@ -53,6 +52,7 @@ function stepNode(result, graph) {
 const require = createRequire(new URL("../client/package.json", import.meta.url))
 const sampleCleanupUnconfirmed = Error("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
 process.umask(0o077)
+const toolInvocation = new AsyncLocalStorage()
 const state = {
   starting: false,
   startupController: new AbortController(),
@@ -63,6 +63,7 @@ const state = {
   startupStarted: performance.now(),
   startupStateDir: undefined,
   closing: undefined,
+  closeDeadline: undefined,
   bridge: undefined,
   client: undefined,
   controller: undefined,
@@ -111,12 +112,21 @@ async function startupPhase(event) {
     elapsed_ms: Math.round(performance.now() - state.startupStarted), ...event,
   }) + "\n", { mode: 0o600 }).catch(() => undefined)
 }
+const terminalRows = []
 const terminalTrace = (stage) => {
-  if (!state.session?.directory) return
-  try {
-    appendFileSync(join(state.session.directory, "terminal-close.jsonl"),
-      JSON.stringify({ version: 1, stage, recorded_at: new Date().toISOString() }) + "\n", { mode: 0o600 })
-  } catch { /* Diagnostics cannot change the checked shutdown result. */ }
+  if (state.session?.directory)
+    terminalRows.push(JSON.stringify({ version: 1, stage, recorded_at: new Date().toISOString() }) + "\n")
+}
+async function flushTerminalTrace() {
+  if (!terminalRows.length) return
+  terminalTrace("exit_event")
+  await writeCloseDiagnostics(state.session.directory, "terminal-close.jsonl", terminalRows.splice(0), state.closeDeadline)
+}
+let forcedExit = false
+const exitWithTerminalTrace = (code) => {
+  if (forcedExit) return
+  forcedExit = true
+  void flushTerminalTrace().catch(() => undefined).then(() => process.exit(code))
 }
 const send = (message, disconnect = false) => {
   if (disconnect) terminalTrace("reply_sending")
@@ -139,6 +149,7 @@ const send = (message, disconnect = false) => {
 }
 function close(deadline) {
   if (state.closing) return state.closing
+  if (Number.isSafeInteger(deadline)) state.closeDeadline = deadline
   state.controller?.abort()
   state.nodeOutput?.controller.abort()
   state.startupController.abort(Error("LOGINOM_HOST_CLOSED"))
@@ -161,8 +172,8 @@ const stop = (exitCode = 0) => {
   // Separate shutdown allowance, never an extension of an admitted operation.
   const timer = setTimeout(() => {
     terminalTrace("cleanup_budget_exhausted_lock_may_remain")
-    setTimeout(() => process.exit(1), runtimeExitTimeout).unref()
-    void Promise.resolve().then(() => state.browser?.close()).finally(() => process.exit(1))
+    setTimeout(() => exitWithTerminalTrace(1), runtimeExitTimeout).unref()
+    void Promise.resolve().then(() => state.browser?.close()).finally(() => exitWithTerminalTrace(1))
   }, state.shortLogin ? shortLoginShutdownTimeout - runtimeExitTimeout : 30_000)
   void close().then(
     () => {
@@ -179,13 +190,13 @@ const stop = (exitCode = 0) => {
       state.timers.clear()
       setTimeout(() => {
         terminalTrace("exit_fallback")
-        process.exit(exitCode)
+        exitWithTerminalTrace(exitCode)
       }, 3000).unref()
     },
-    () => { clearTimeout(timer); terminalTrace("cleanup_rejected_lock_may_remain"); process.exit(1) },
+    () => { clearTimeout(timer); terminalTrace("cleanup_rejected_lock_may_remain"); exitWithTerminalTrace(1) },
   )
 }
-process.on("exit", () => terminalTrace("exit_event"))
+process.once("beforeExit", () => { void flushTerminalTrace().catch(() => undefined) })
 process.on("disconnect", () => stop())
 process.on("SIGTERM", () => stop())
 process.on("SIGINT", () => stop())
@@ -402,7 +413,7 @@ async function handle(message) {
         },
         browserSecrets: knownSecrets,
         nodeOutputPages: () => authenticated.context.pages(),
-        protectOperation: state.protectedOperation.begin,
+        protectOperation: operationId => state.protectedOperation.begin(operationId, toolInvocation.getStore()),
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         presentNodeReply: async (reply, project) => {
           const outputFiles = await session.artifactStore.outputFiles(reply.structuredContent)
@@ -772,7 +783,7 @@ async function handle(message) {
           unsettledWork: state.bridge.hasUnsettledWork(),
           ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           dispatching: state.controller !== undefined,
-          busy: state.protectedOperation.snapshot() ?? null,
+          busy: state.protectedOperation.snapshotForWork() ?? null,
         },
       })
       return
@@ -889,7 +900,7 @@ async function handle(message) {
       controller.signal.throwIfAborted()
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
-      const reply = await withStepProgress({
+      const reply = await toolInvocation.run(message.input.invocation, () => withStepProgress({
         name,
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,
@@ -910,7 +921,7 @@ async function handle(message) {
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
-      }, controller.signal))
+      }, controller.signal)))
       const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)
       const preparation = state.session.metadata.workspacePreparation
       const prepared = preparation?.state

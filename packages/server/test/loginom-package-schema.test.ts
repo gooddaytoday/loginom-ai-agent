@@ -95,7 +95,7 @@ test("package RPCs confine window, path and saved snapshots to the full Location
                 if (method === "package.state") return state
                 expect(method).toBe("package.schema")
 
-                return schemaReply ?? seen
+                return schemaReply === undefined ? seen : schemaReply
               },
             }),
           }),
@@ -258,10 +258,12 @@ test("package RPCs confine window, path and saved snapshots to the full Location
       const preparedPath = join(other, "prepared.lgp")
       yield* Effect.promise(() => copyFile(fixture, preparedPath))
       const storage = PluginHost.storage(Context.get(context, KV.Service), "loginom.product")
+      const windowBinding = { source: "window" as const, generation: 1, document_id: "doc", workflow_id: "workflow" }
       yield* Effect.promise(() => rememberSavedPackage(
         { set: (key, value) => Effect.runPromise(storage.set(key, value)) },
         session.id,
         { canonicalPath: preparedPath, sourcePath: preparedPath, file: { data: original.toString("base64") } },
+        windowBinding,
       ))
       for (const action of ["external_directory", "read"] as const) {
         yield* permissions(action)
@@ -271,12 +273,20 @@ test("package RPCs confine window, path and saved snapshots to the full Location
       expect(yield* call(project, schema, { ...own, source: "saved" })).toMatchObject({
         status: 200, body: { output: { snapshot: { source: "saved" } } },
       })
+      expect(requests).toHaveLength(count)
+      schemaReply = null
+      const preparedTarget = { document_id: windowBinding.document_id, workflow_id: windowBinding.workflow_id }
+      expect(yield* call(project, schema, { ...own, target: preparedTarget })).toMatchObject({
+        status: 200, body: { output: { snapshot: { source: "saved", target: preparedTarget } } },
+      })
+      expect(yield* call(project, schema, { ...own, target: { ...preparedTarget, workflow_id: "other" } })).toEqual(unavailable)
       yield* Effect.promise(() => writeFile(preparedPath, Buffer.concat([original, Buffer.of(0)])))
+      expect(yield* call(project, schema, { ...own, target: preparedTarget })).toEqual(unavailable)
       expect(yield* call(project, schema, { ...own, source: "saved" })).toEqual(unavailable)
       yield* storage.remove("package-schema:" + session.id)
       yield* Effect.promise(() => writeFile(path, Buffer.concat([original, Buffer.of(0)])))
       expect(yield* call(project, schema, { ...own, source: "saved" })).toEqual({ status: 200, body: { output: { snapshot: null } } })
-      expect(requests).toHaveLength(count)
+      expect(requests).toHaveLength(count + 3)
       schemaReply = { source: "save_required" }
       const target = { document_id: "doc", workflow_id: "historical-workflow" }
       expect(yield* call(project, schema, { ...own, target })).toEqual({
