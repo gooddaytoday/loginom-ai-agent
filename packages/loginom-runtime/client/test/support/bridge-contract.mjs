@@ -33,7 +33,9 @@ class SchemaCachingValidator extends AjvJsonSchemaValidator {
 // Exercise the actual bridge request handler and MCP Server/Client protocol.
 // Only external services, catalog delivery and browser transport are replaced;
 // no localhost listener, real browser, credentials or model is involved.
-test('MCP application refusals remain typed normal content and the same connection can create a node afterwards', async t => {
+const scenario = process.env.LOGINOM_TEST_BRIDGE_SCENARIO ?? 'protocol';
+
+test(`bridge contract: ${scenario}`, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'dock-bridge-contract-'));
   const resources = await createBundledSkillFixture(t);
   const page = new Page(); let browserCalls = 0, preparationPath=[];
@@ -41,7 +43,7 @@ test('MCP application refusals remain typed normal content and the same connecti
   let browserPause, nodePause, actionRuntime, nodeHandlers, recordExecution;
   const catalog = await createActionCatalogFixture();
   const compatibility = catalog.compatibility;
-  const fault = process.env.LOGINOM_TEST_CATALOG_FAULT;
+  const fault = scenario === 'protocol' || scenario === 'journal' ? undefined : scenario;
   let failures = 0, preparedDrafts = 0;
   const diagnostics = [];
   const fail = phase => {
@@ -139,60 +141,10 @@ test('MCP application refusals remain typed normal content and the same connecti
       return;
     }
     bridge = await starting;
-    const odbc='ODBC: PWD={sample-first;sample-second,sample-third}}sample-last};UID=reader';
-    const unbraced='ODBC: pWd=sample phrase, second part;UID=reader\nPWD=sample tail with spaces';
-    const driverPassword='Driver: Password=fixture several words;UID=reader\nPASSWORD=fixture last words';
-    const doubledQuotes=['Password="fixture double"";masked double tail";UID=reader',
-      "PWD='fixture single'';masked single tail';UID=reader"].join('\n');
-    const profile=`Файл «${win32.join('C:\\','Users','Example Name','input.csv')}» недоступен`;
-    const classVariants=Object.values(nativeErrorRedactionClasses).flat();
-    await recordExecution({operation_id:'journal-native-error',phase:'node_execution_error_toast_observed',
-      failure:{code:'NODE_EXECUTION_FAILED',message:'Safe failure',
-        native:{source:'loginom_error_toast',message:driverPassword+'\n'+doubledQuotes}},
-      native_processes:{processes:[{error_details:'Console: '+connectionValue+'; https://example.test/private-path'},
-        {error_details:'Short: '+shortValue},{error_details:odbc},{error_details:unbraced},
-        ...nativeErrorRedactionCases.map(([,message])=>({error_details:message})),
-        ...classVariants.map(variant=>({error_details:variant.message})),
-        ...nativeErrorPlainTexts.map(message=>({error_details:message}))]},
-      outcome:{output:{ui:{dialogs:[{error_toast:{kind:'error',message:`Toast: ${connectionValue}; ${odbc}; ${profile}\n${unbraced}`}}]}}}});
-    const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
-    const evidence=journal.trim().split('\n').map(line=>JSON.parse(line)).find(event=>event.operation_id==='journal-native-error');
-    assert.ok(evidence,'the native observation must be durable');
-    assert.equal(evidence.failure.message,'Safe failure');
-    assert.equal(evidence.failure.native.message,
-      'Driver: Password= [redacted];UID=reader\nPASSWORD= [redacted]\nPassword= [redacted];UID=reader\n[redacted];UID=reader');
-    assert.equal(evidence.native_processes.processes[0].error_details,'Console: [redacted]; https://example.test');
-    assert.equal(evidence.native_processes.processes[1].error_details,'[сообщение скрыто]');
-    assert.equal(evidence.native_processes.processes[2].error_details,'ODBC: [redacted];UID=reader');
-    assert.equal(evidence.native_processes.processes[3].error_details,'ODBC: [redacted];UID=reader\n[redacted]');
-    const recorded=evidence.native_processes.processes.slice(4).map(process=>process.error_details);
-    assert.deepEqual(recorded.slice(0,nativeErrorRedactionCases.length),nativeErrorRedactionCases.map(([, ,expected])=>expected));
-    const classFailures=nativeErrorRedactionFailures(classVariants,
-      (variant,index)=>recorded[nativeErrorRedactionCases.length+index]);
-    assert.deepEqual(classFailures.slice(0,5),[],`${classFailures.length} of ${classVariants.length} JSONL variants failed`);
-    assert.deepEqual(recorded.slice(nativeErrorRedactionCases.length+classVariants.length),nativeErrorPlainTexts);
-    assert.doesNotMatch(journal,/qz7(?:left|right|path|user|known)/);
-    // The procedure compares the journal copy of a sanitized failure with the
-    // failure itself; any rewrite turns a verified failure into NODE_APPLY_STOPPED.
-    const sanitize=createRedactor([nativeErrorKnownValue],{sanitizeNativeErrors:true}).nativeText;
-    const sanitizedFailures=classVariants.flatMap(variant=>{
-      const message=sanitize(variant.message);
-      return [{code:'NODE_EXECUTION_FAILED',message,native:{source:'loginom_error_toast',message}},
-        {code:'NODE_EXECUTION_FAILED',message:('Loginom сообщил после запуска: '+message).slice(0,1000),
-          native:{source:'loginom_post_launch_error_toast',attribution:'own_action_wait',message}}];
-    });
-    const acknowledged=await recordExecution({operation_id:'journal-native-failures',phase:'node_execution_error_toast_observed',
-      failures:sanitizedFailures});
-    const changed=acknowledged.failures.filter((failure,index)=>JSON.stringify(failure)!==JSON.stringify(sanitizedFailures[index]));
-    assert.deepEqual(changed.slice(0,3),[],`${changed.length} of ${sanitizedFailures.length} sanitized failures changed in the journal`);
-    assert.equal(evidence.outcome.output.ui.dialogs[0].error_toast.message,
-      'Toast: [redacted]; ODBC: [redacted];UID=reader; Файл «[путь скрыт]\\input.csv» недоступен\nODBC: [redacted];UID=reader\n[redacted]');
-    assert.doesNotMatch(journal,/sample-(?:first|second|third|last)|sample (?:phrase|tail)|second part|with spaces|Example Name/);
-    assert.doesNotMatch(journal,/fixture (?:several|last)|several words|last words/);
-    assert.doesNotMatch(journal,/fixture (?:double|single)|masked (?:double|single) tail/);
-    assert.ok(!journal.includes(connectionValue));
-    assert.ok(!journal.includes(shortValue));
-    if (fault) { assert.equal(failures, 1); assert.equal(diagnostics.length, 1); assert.equal(diagnostics[0].retry, true); }
+    if (scenario === 'journal') {
+      await checkNativeErrorJournal(directory, recordExecution, connectionValue, shortValue);
+      return;
+    }
     for (const key of ['DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'WAYLAND_DISPLAY', 'XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP']) {
       if (process.platform === 'linux' && process.env[key] && !process.env[key].startsWith('()'))
         assert.equal(browserEnvironment[key], process.env[key]);
@@ -205,6 +157,33 @@ test('MCP application refusals remain typed normal content and the same connecti
     await Promise.all([bridge.server.connect(bridgeTransport), client.connect(agentTransport)]);
     assert.match(client.getInstructions(), /activate.*loginom-automation/i);
     assert.match(client.getInstructions(), /Help, diagnostics, and package reports do not require/i);
+    const prepare = async () => {
+      const prepared = await client.callTool({ name: 'dock_prepare', arguments: {} });
+      assert.notEqual(prepared.isError, true, JSON.stringify(prepared));
+      const metadata = JSON.parse(prepared.content[0].text);
+      assert.equal(metadata.prepared, true);
+      assert.equal(preparedDrafts, 1, 'catalog retry must never repeat draft creation');
+      assert.equal(metadata.source, 'bundled');
+      assert.match(metadata.skillRevision, /^[a-f0-9]{64}$/);
+      assert.equal(session.metadata.skillPath, resources.directory);
+      assert.equal(metadata.workspace.browser_geometry.source,'prepare_same_browser_page');
+      assert.deepEqual(metadata.input_artifacts,[admitted]);
+      assert.equal(JSON.stringify(metadata.input_artifacts).includes(sourcePath),false);
+      assert.deepEqual(metadata.executor.available_actions, ['node.add', 'link.create', 'package.save_as', 'node.configure_text_import', 'package.save_checkpoint']);
+      assert.equal(prepared.content.length, 1);
+      assert.equal(metadata.skillPath, resources.directory);
+      assert.equal(Object.hasOwn(metadata, 'skillUri'), false);
+      assert.ok(metadata.executor.candidate_operation_tools.includes('dock_node_apply'));
+      assert.ok(metadata.executor.candidate_operation_tools.includes('dock_artifact_deliver'));
+      return metadata;
+    };
+    if (fault) {
+      assert.equal(failures, 1);
+      assert.equal(diagnostics.length, 1);
+      assert.equal(diagnostics[0].retry, true);
+      await prepare();
+      return;
+    }
     const listed = await client.listTools();
     const describeTool=listed.tools.find(tool=>tool.name==='dock_action_describe');
     assert.match(describeTool.description,/never combine action_key/);
@@ -271,24 +250,8 @@ test('MCP application refusals remain typed normal content and the same connecti
     assert.equal(invalidPreparation.isError,true);
     assert.equal(session.metadata.workspacePreparation,undefined);
     assert.equal(browserCalls,1);
-    const prepared = await client.callTool({ name: 'dock_prepare', arguments: {} });
-    assert.notEqual(prepared.isError, true, JSON.stringify(prepared));
-    const metadata = JSON.parse(prepared.content[0].text);
-    assert.equal(metadata.prepared, true);
-    assert.equal(preparedDrafts, 1, 'catalog retry must never repeat draft creation');
-    assert.equal(metadata.source, 'bundled');
-    assert.match(metadata.skillRevision, /^[a-f0-9]{64}$/);
-    assert.equal(session.metadata.skillPath, resources.directory);
-    assert.equal(metadata.workspace.browser_geometry.source,'prepare_same_browser_page');
-    assert.deepEqual(metadata.input_artifacts,[admitted]);
-    assert.equal(JSON.stringify(metadata.input_artifacts).includes(sourcePath),false);
-    assert.deepEqual(metadata.executor.available_actions, ['node.add', 'link.create', 'package.save_as', 'node.configure_text_import', 'package.save_checkpoint']);
-    assert.equal(prepared.content.length, 1);
-    assert.equal(metadata.skillPath, resources.directory);
-    assert.equal(Object.hasOwn(metadata, 'skillUri'), false);
+    const metadata = await prepare();
     const beforeInvalid = browserCalls;
-    assert.ok(metadata.executor.candidate_operation_tools.includes('dock_node_apply'));
-    assert.ok(metadata.executor.candidate_operation_tools.includes('dock_artifact_deliver'));
     const sourceRequest={kind:'source',operation_id:'bridge-source',document_id:'fixture-document',
       workflow_ref:{workflow_id:'fixture-workflow',tab_tid:page.tabTid,prefix:page.prefix,
         navigation_path:[{tid:page.prefix+';scenario',label:'Scenario'}]},
@@ -461,3 +424,59 @@ test('MCP application refusals remain typed normal content and the same connecti
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+async function checkNativeErrorJournal(directory, recordExecution, connectionValue, shortValue) {
+  const odbc='ODBC: PWD={sample-first;sample-second,sample-third}}sample-last};UID=reader';
+  const unbraced='ODBC: pWd=sample phrase, second part;UID=reader\nPWD=sample tail with spaces';
+  const driverPassword='Driver: Password=fixture several words;UID=reader\nPASSWORD=fixture last words';
+  const doubledQuotes=['Password="fixture double"";masked double tail";UID=reader',
+    "PWD='fixture single'';masked single tail';UID=reader"].join('\n');
+  const profile=`Файл «${win32.join('C:\\','Users','Example Name','input.csv')}» недоступен`;
+  const classVariants=Object.values(nativeErrorRedactionClasses).flat();
+  await recordExecution({operation_id:'journal-native-error',phase:'node_execution_error_toast_observed',
+    failure:{code:'NODE_EXECUTION_FAILED',message:'Safe failure',
+      native:{source:'loginom_error_toast',message:driverPassword+'\n'+doubledQuotes}},
+    native_processes:{processes:[{error_details:'Console: '+connectionValue+'; https://example.test/private-path'},
+      {error_details:'Short: '+shortValue},{error_details:odbc},{error_details:unbraced},
+      ...nativeErrorRedactionCases.map(([,message])=>({error_details:message})),
+      ...classVariants.map(variant=>({error_details:variant.message})),
+      ...nativeErrorPlainTexts.map(message=>({error_details:message}))]},
+    outcome:{output:{ui:{dialogs:[{error_toast:{kind:'error',message:`Toast: ${connectionValue}; ${odbc}; ${profile}\n${unbraced}`}}]}}}});
+  const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  const evidence=journal.trim().split('\n').map(line=>JSON.parse(line)).find(event=>event.operation_id==='journal-native-error');
+  assert.ok(evidence,'the native observation must be durable');
+  assert.equal(evidence.failure.message,'Safe failure');
+  assert.equal(evidence.failure.native.message,
+    'Driver: Password= [redacted];UID=reader\nPASSWORD= [redacted]\nPassword= [redacted];UID=reader\n[redacted];UID=reader');
+  assert.equal(evidence.native_processes.processes[0].error_details,'Console: [redacted]; https://example.test');
+  assert.equal(evidence.native_processes.processes[1].error_details,'[сообщение скрыто]');
+  assert.equal(evidence.native_processes.processes[2].error_details,'ODBC: [redacted];UID=reader');
+  assert.equal(evidence.native_processes.processes[3].error_details,'ODBC: [redacted];UID=reader\n[redacted]');
+  const recorded=evidence.native_processes.processes.slice(4).map(process=>process.error_details);
+  assert.deepEqual(recorded.slice(0,nativeErrorRedactionCases.length),nativeErrorRedactionCases.map(([, ,expected])=>expected));
+  const classFailures=nativeErrorRedactionFailures(classVariants,
+    (variant,index)=>recorded[nativeErrorRedactionCases.length+index]);
+  assert.deepEqual(classFailures.slice(0,5),[],`${classFailures.length} of ${classVariants.length} JSONL variants failed`);
+  assert.deepEqual(recorded.slice(nativeErrorRedactionCases.length+classVariants.length),nativeErrorPlainTexts);
+  assert.doesNotMatch(journal,/qz7(?:left|right|path|user|known)/);
+  // The procedure compares the journal copy of a sanitized failure with the
+  // failure itself; any rewrite turns a verified failure into NODE_APPLY_STOPPED.
+  const sanitize=createRedactor([nativeErrorKnownValue],{sanitizeNativeErrors:true}).nativeText;
+  const sanitizedFailures=classVariants.flatMap(variant=>{
+    const message=sanitize(variant.message);
+    return [{code:'NODE_EXECUTION_FAILED',message,native:{source:'loginom_error_toast',message}},
+      {code:'NODE_EXECUTION_FAILED',message:('Loginom сообщил после запуска: '+message).slice(0,1000),
+        native:{source:'loginom_post_launch_error_toast',attribution:'own_action_wait',message}}];
+  });
+  const acknowledged=await recordExecution({operation_id:'journal-native-failures',phase:'node_execution_error_toast_observed',
+    failures:sanitizedFailures});
+  const changed=acknowledged.failures.filter((failure,index)=>JSON.stringify(failure)!==JSON.stringify(sanitizedFailures[index]));
+  assert.deepEqual(changed.slice(0,3),[],`${changed.length} of ${sanitizedFailures.length} sanitized failures changed in the journal`);
+  assert.equal(evidence.outcome.output.ui.dialogs[0].error_toast.message,
+    'Toast: [redacted]; ODBC: [redacted];UID=reader; Файл «[путь скрыт]\\input.csv» недоступен\nODBC: [redacted];UID=reader\n[redacted]');
+  assert.doesNotMatch(journal,/sample-(?:first|second|third|last)|sample (?:phrase|tail)|second part|with spaces|Example Name/);
+  assert.doesNotMatch(journal,/fixture (?:several|last)|several words|last words/);
+  assert.doesNotMatch(journal,/fixture (?:double|single)|masked (?:double|single) tail/);
+  assert.ok(!journal.includes(connectionValue));
+  assert.ok(!journal.includes(shortValue));
+}
