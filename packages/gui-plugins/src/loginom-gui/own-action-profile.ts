@@ -4,13 +4,13 @@ import { retry } from "@opencode/util/retry"
 import { Schema } from "effect"
 import { createMemo, createResource, onCleanup } from "solid-js"
 import type definition from "./index"
-import { profileDirectory, profileService } from "./profile-service"
+import { catalogProfileService, profileDirectory } from "./profile-service"
 
 const isStarting = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
 
 export function ownActionProfile(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   const source = createMemo(() => {
-    const server = profileService(ctx)
+    const server = catalogProfileService(ctx)
 
     return server && { server, client: server.client }
   })
