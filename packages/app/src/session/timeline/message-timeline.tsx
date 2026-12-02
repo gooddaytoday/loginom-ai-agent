@@ -357,6 +357,23 @@ function MessageTimelineView(
     }
   }
 
+  const turnResultPrompt = (row: TimelineRow.AssistantPart | TimelineRow.Worked, settled: boolean) => {
+    const promptID = row.userMessageID
+
+    if (!settled || !promptID) return
+
+    const lastGroup = projection.lastAssistantGroupKey().get(promptID)
+    const assistant = Predicate.isTagged(row, "AssistantPart")
+
+    if (!lastGroup || (assistant && row.group.key !== lastGroup)) return
+
+    const grouped = virtualized.workedSteps(promptID)?.some(
+      (step) => Predicate.isTagged(step, "AssistantPart") && step.group.key === lastGroup,
+    )
+
+    if (assistant ? !grouped : grouped) return promptID
+  }
+
   const rowInput = {
     foldUserMessages: settings.general.foldUserMessages,
     sessionID: () => sessionID()!,
@@ -471,15 +488,8 @@ function MessageTimelineView(
     padding: turnPadding,
     anchor: props.anchor,
     revealPart: virtualized.revealPart,
-    renderTurnResult: (row: Accessor<TimelineRow.AssistantPart>, settled: Accessor<boolean>) => (
-      <Show
-        when={
-          settled() &&
-          projection.lastAssistantGroupKey().get(row().userMessageID) === row().group.key &&
-          row().userMessageID
-        }
-        keyed
-      >
+    renderTurnResult: (row: Accessor<TimelineRow.AssistantPart | TimelineRow.Worked>, settled: Accessor<boolean>) => (
+      <Show when={turnResultPrompt(row(), settled())} keyed>
         {(promptID) => (
           <For each={pluginHost.items(TurnResultRenderer)}>
             {(item) => (
@@ -493,7 +503,7 @@ function MessageTimelineView(
                     get messages() {
                       return projection.assistantMessagesByParent().get(promptID) ?? []
                     },
-                    revealTool: virtualized.revealPart,
+                    revealTool: (call) => virtualized.revealPart(call.toolCallID, call.messageID),
                   })
                 }
               </Contribution>

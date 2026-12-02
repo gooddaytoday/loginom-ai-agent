@@ -257,11 +257,9 @@ for (const viewport of [
     const actions = page.getByRole("region", { name: "Что сделать с пакетом", exact: true })
     rpc.length = 0
 
-    for (const name of ["Улучшить Скоро", "Сравнить Скоро"]) {
-      const button = actions.getByRole("button", { name, exact: true })
-      await expect(button).toBeDisabled()
-      await button.evaluate((element: HTMLButtonElement) => element.click())
-    }
+    const compare = actions.getByRole("button", { name: "Сравнить Скоро", exact: true })
+    await expect(compare).toBeDisabled()
+    await compare.evaluate((element: HTMLButtonElement) => element.click())
 
     await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()
     await expect(page.getByRole("dialog")).toHaveCount(0)

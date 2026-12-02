@@ -67,6 +67,7 @@ export type MessagesInput = {
 
 export interface Interface {
   readonly get: (sessionID: Session.ID) => Effect.Effect<Session.Info | undefined>
+  readonly treeIDs: (root: Session.ID) => Effect.Effect<readonly Session.ID[]>
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
@@ -163,6 +164,34 @@ const layer = Layer.effect(
       get: Effect.fnUntraced(function* (sessionID) {
         const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
         return row ? fromRow(row) : undefined
+      }),
+      treeIDs: Effect.fn("SessionStore.treeIDs")(function* (root) {
+        const rows = yield* db
+          .all<{ id: Session.ID; parentID: Session.ID | null }>(
+            sql`
+          WITH RECURSIVE tree(id) AS (
+            SELECT id FROM ${SessionTable} WHERE id = ${root}
+            UNION
+            SELECT child.id FROM ${SessionTable} child JOIN tree ON child.parent_id = tree.id
+          )
+          SELECT session.id, session.parent_id AS parentID
+          FROM ${SessionTable} session JOIN tree ON session.id = tree.id
+          ORDER BY session.time_updated ASC, session.id ASC
+        `,
+          )
+          .pipe(Effect.orDie)
+        if (!rows.length) return []
+
+        const children = Map.groupBy(rows, (row) => row.parentID)
+        const pending = [root]
+        const ordered = new Set<Session.ID>()
+        while (pending.length) {
+          const id = pending.pop()!
+          if (ordered.has(id)) continue
+          ordered.add(id)
+          for (const child of children.get(id) ?? []) pending.push(child.id)
+        }
+        return [...ordered]
       }),
       list: Effect.fn("SessionStore.list")(function* (input = {}) {
         if (input.searchField === "prompt" && Array.from(input.search?.trim() ?? "").length < 3) return []

@@ -32,7 +32,7 @@ export function PackageCheckResult(props: {
       </div>
       <Show when={props.report.findings.length}>
         <table class="block w-full text-left text-sm sm:table sm:table-fixed">
-          <thead class="sr-only sm:not-sr-only">
+          <thead class="max-sm:sr-only">
             <tr class="border-b border-border-weak-base">
               <th scope="col" class="p-2">
                 {t("check.observation")}

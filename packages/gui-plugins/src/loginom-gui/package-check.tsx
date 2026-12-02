@@ -7,7 +7,7 @@ import {
 } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { Runner, waitForRunner } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import type { OpenCodeClient } from "@opencode/client/promise"
-import { createKeyed, createLatest, usePlugin, type MountedSession } from "@opencode/plugin/gui"
+import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { Option } from "effect"
 import { createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
@@ -15,15 +15,19 @@ import { PackagePicker, type PackageInput } from "./contract"
 import type definition from "./index"
 import { PackageCheckResult, readCheckReport } from "./package-check-result"
 import { profileDirectory, profileService } from "./profile-service"
+import {
+  notice,
+  result,
+  runningChat,
+  step,
+  transition,
+  type CheckConversation,
+  type Event,
+  type State,
+} from "./package-check/machine"
 import type { CheckedFinding } from "./package-schema/contract"
 
-export type CheckConversation = Pick<MountedSession, "id" | "server" | "directory">
-
-type State =
-  | { kind: "parameters" | "access" }
-  | { kind: "running"; conversation?: CheckConversation; admitted?: true }
-  | { kind: "stopped" | "failed" | "unconfirmed"; conversation?: CheckConversation }
-  | { kind: "result"; conversation: CheckConversation; report: CheckReport }
+export type { CheckConversation } from "./package-check/machine"
 
 const steps = ["docs.parameters", "docs.access", "docs.execution", "docs.result"] as const
 
@@ -72,22 +76,16 @@ export default function PackageCheck(props: {
   }
 
   const lifetime = new AbortController()
-  let running: AbortController | undefined
   let fileInput: HTMLInputElement | undefined
-  onCleanup(() => lifetime.abort())
+  const dispatch = (event: Event) => setState((current) => transition(current, event))
+  onCleanup(() => {
+    dispatch({ type: "dispose" })
+    lifetime.abort()
+  })
   createKeyed(() => props.source, setSource)
 
-  const currentStep = () => {
-    const kind = state().kind
-
-    if (kind === "parameters") return 0
-
-    if (kind === "access") return 1
-
-    if (kind === "running") return 2
-
-    return 3
-  }
+  const panel = () => state().kind
+  const currentStep = () => step(state())
 
   const name = () => {
     const item = source()
@@ -100,7 +98,7 @@ export default function PackageCheck(props: {
   }
 
   const models = createLatest(
-    () => state().kind === "access" && server(),
+    () => panel() === "access" && server(),
     async (target, signal) => {
       const result = await target.client.model.list(
         { types: ["chat"] },
@@ -136,14 +134,13 @@ export default function PackageCheck(props: {
     const item = source()
     const chosen = model()
 
-    if (!target || !item || !chosen || running || state().kind !== "access") return
+    if (!target || !item || !chosen || panel() !== "access") return
 
-    const controller = new AbortController()
-    running = controller
-    const signal = AbortSignal.any([controller.signal, lifetime.signal])
+    const attempt = new AbortController()
+    const signal = AbortSignal.any([attempt.signal, lifetime.signal])
     const request = (timeout: number) => ({ signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) })
-    let run: CheckConversation | undefined
-    setState({ kind: "running" })
+    const checkGoal = goal()
+    dispatch({ type: "start", controller: attempt })
 
     try {
       const directory = await profileDirectory(target, request(15_000).signal)
@@ -184,15 +181,14 @@ export default function PackageCheck(props: {
         request(15_000),
       )
 
-      run = { id: session.id, server: target, directory }
       signal.throwIfAborted()
-      setState({ kind: "running", conversation: run })
+      dispatch({ type: "created", attempt, conversation: { id: session.id, server: target, directory } })
 
       const admitted = await runner.startCheck(
         {
           sessionID: session.id,
           source: checked,
-          goal: goal(),
+          goal: checkGoal,
           locale: ctx.locale.locale().startsWith("ru") ? "ru" : "en",
         },
         { location, ...request(160_000) },
@@ -201,25 +197,24 @@ export default function PackageCheck(props: {
       if (!admitted.granted) throw Error("PACKAGE_CHECK_SCOPE_DENIED")
 
       signal.throwIfAborted()
-      setState({ kind: "running", conversation: run, admitted: true })
+      dispatch({ type: "admitted", attempt })
       await target.client.experimental.session.wait({ sessionID: session.id }, request(300_000))
       const report = reportFrom(await target.client.session.context({ sessionID: session.id }, request(15_000)))
 
-      if (!signal.aborted)
-        setState(report ? { kind: "result", conversation: run, report } : { kind: "unconfirmed", conversation: run })
+      dispatch({ type: "finished", attempt, report })
     } catch {
-      if (!signal.aborted) setState({ kind: "failed", conversation: run })
-    } finally {
-      running = undefined
+      dispatch({ type: "failed", attempt })
     }
   }
 
   async function stop() {
-    const current = state()
+    const previous = state()
+    const current = dispatch({ type: "stop" })
 
-    if (current.kind !== "running") return
-    running?.abort()
-    const run = current.conversation
+    if (current === previous || current.kind !== "stopping") return
+
+    const { attempt, conversation: run } = current
+    attempt.abort()
 
     const stopped = await run?.server.client.session
       .interrupt(
@@ -231,7 +226,7 @@ export default function PackageCheck(props: {
         () => false,
       )
 
-    if (!lifetime.signal.aborted) setState({ kind: stopped === false ? "unconfirmed" : "stopped", conversation: run })
+    dispatch({ type: "interrupted", attempt, confirmed: stopped !== false })
   }
 
   return (
@@ -251,7 +246,7 @@ export default function PackageCheck(props: {
         </For>
       </ol>
       <Switch>
-        <Match when={state().kind === "parameters"}>
+        <Match when={panel() === "parameters"}>
           <div class="flex flex-col gap-4">
             <fieldset class="flex min-w-0 flex-wrap items-center gap-2">
               <legend class="mb-2 font-medium">{t("check.package")}</legend>
@@ -297,13 +292,13 @@ export default function PackageCheck(props: {
               class="self-start"
               variant="contrast"
               disabled={!source() || !server()}
-              onClick={() => setState({ kind: "access" })}
+              onClick={() => dispatch({ type: "next" })}
             >
               {t("docs.next")}
             </ui.Button>
           </div>
         </Match>
-        <Match when={state().kind === "access"}>
+        <Match when={panel() === "access"}>
           <div class="flex flex-col gap-4">
             <dl class="flex flex-col gap-3">
               <div>
@@ -347,62 +342,52 @@ export default function PackageCheck(props: {
               </select>
             </label>
             <div class="flex flex-wrap gap-2">
-              <ui.Button onClick={() => setState({ kind: "parameters" })}>{t("docs.back")}</ui.Button>
+              <ui.Button onClick={() => dispatch({ type: "back" })}>{t("docs.back")}</ui.Button>
               <ui.Button variant="contrast" disabled={!model() || models.loading} onClick={() => void check()}>
                 {t("docs.start")}
               </ui.Button>
             </div>
           </div>
         </Match>
-        <Match when={state().kind === "running" && state()}>
-          {(result) => {
-            const current = result()
-
-            return (
-              <>
-                <p role="status">{t("check.running")}</p>
-                <div class="mt-3 flex flex-wrap gap-2">
-                  <ui.Button onClick={() => void stop()}>{t("docs.stop")}</ui.Button>
-                  <Show when={current.kind === "running" && current.admitted && current.conversation}>
-                    {(target) => <ui.Button onClick={() => conversation(target())}>{t("docs.fullChat")}</ui.Button>}
-                  </Show>
-                </div>
-              </>
-            )
-          }}
+        <Match when={panel() === "running"}>
+          <p role="status">{t("check.running")}</p>
+          <div class="mt-3 flex flex-wrap gap-2">
+            <ui.Button onClick={() => void stop()}>{t("docs.stop")}</ui.Button>
+            <Show when={runningChat(state())}>
+              {(target) => <ui.Button onClick={() => conversation(target())}>{t("docs.fullChat")}</ui.Button>}
+            </Show>
+          </div>
         </Match>
-        <Match when={state()}>
-          {(result) => {
-            const current = result()
-
-            if (current.kind === "result")
-              return (
-                <>
-                  <PackageCheckResult
-                    report={current.report}
-                    t={t}
-                    show={(finding) => props.show(current.conversation, finding)}
-                    improve={() => props.improve(current.conversation, current.report)}
-                  />
-                  <ui.Button class="mt-3" onClick={() => conversation(current.conversation)}>
-                    {t("docs.fullChat")}
-                  </ui.Button>
-                </>
-              )
-
-            if (current.kind === "failed" || current.kind === "stopped" || current.kind === "unconfirmed")
-              return (
-                <>
-                  <p role="status">{t(`check.${current.kind}`)}</p>
-                  <div class="mt-3 flex flex-wrap gap-2">
-                    <ui.Button onClick={() => setState({ kind: "parameters" })}>{t("docs.back")}</ui.Button>
-                    <Show when={current.conversation}>
-                      {(target) => <ui.Button onClick={() => conversation(target())}>{t("docs.fullChat")}</ui.Button>}
-                    </Show>
-                  </div>
-                </>
-              )
-          }}
+        <Match when={panel() === "stopping"}>
+          <p role="status">{t("check.stopping")}</p>
+        </Match>
+        <Match keyed when={result(state())}>
+          {(current) => (
+            <>
+              <PackageCheckResult
+                report={current.report}
+                t={t}
+                show={(finding) => props.show(current.conversation, finding)}
+                improve={() => props.improve(current.conversation, current.report)}
+              />
+              <ui.Button class="mt-3" onClick={() => conversation(current.conversation)}>
+                {t("docs.fullChat")}
+              </ui.Button>
+            </>
+          )}
+        </Match>
+        <Match keyed when={notice(state())}>
+          {(current) => (
+            <>
+              <p role="status">{t(`check.${current.kind}`)}</p>
+              <div class="mt-3 flex flex-wrap gap-2">
+                <ui.Button onClick={() => dispatch({ type: "back" })}>{t("docs.back")}</ui.Button>
+                <Show when={current.conversation}>
+                  {(target) => <ui.Button onClick={() => conversation(target())}>{t("docs.fullChat")}</ui.Button>}
+                </Show>
+              </div>
+            </>
+          )}
         </Match>
       </Switch>
     </section>

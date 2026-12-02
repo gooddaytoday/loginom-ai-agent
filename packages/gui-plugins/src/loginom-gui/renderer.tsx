@@ -20,7 +20,9 @@ import {
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
-import { checkAction, documentAction, improveAction, isReady } from "./catalog"
+import setupAppVerified from "./app-verified"
+import closeConversation from "./close-conversation"
+import { checkAction, documentAction, improveAction, isReady, stageDEntriesEnabled } from "./catalog"
 import { registerComposer } from "./composer"
 import {
   DashboardLink,
@@ -113,6 +115,7 @@ function Navigation(props: {
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  setupAppVerified(ctx)
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
   const failure = registerStepFailure(ctx)
@@ -120,6 +123,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const packageSchema = setupPackageSchema(ctx)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
   setupPackageChanges(ctx)
+  closeConversation(ctx)
   registerNodeContext(ctx)
   windowSetup(ctx)
   registerPackageWindows(ctx, () => protection.active() !== undefined)
@@ -218,7 +222,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [documented, setDocumented] = createSignal<PackageInput>()
 
   createKeyed(ctx.use(PackagePicker), (picker) => {
-    if (isReady(checkAction)) {
+    if (stageDEntriesEnabled(ctx.app.channel)) {
       onCleanup(picker.register({
         id: checkAction.id,
         get title() {
@@ -233,20 +237,20 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           router.openPage("check-package")
         },
       }))
-    }
 
-    onCleanup(picker.register({
-      id: improveAction.id,
-      get title() {
-        return ctx.t("composerImprove")
-      },
-      get description() {
-        return ctx.t("catalog.item.package-improve.description")
-      },
-      run(input) {
-        if (input.kind === "loginom") void openImprove(input)
-      },
-    }))
+      onCleanup(picker.register({
+        id: improveAction.id,
+        get title() {
+          return ctx.t("composerImprove")
+        },
+        get description() {
+          return ctx.t("catalog.item.package-improve.description")
+        },
+        run(input) {
+          if (input.kind === "loginom") void openImprove(input)
+        },
+      }))
+    }
 
     if (!isReady(documentAction)) return
 

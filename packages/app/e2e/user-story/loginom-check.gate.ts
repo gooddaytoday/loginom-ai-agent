@@ -124,7 +124,9 @@ test("Check reads local and Loginom packages and opens verified findings", async
     await page.getByLabel("С компьютера", { exact: true }).setInputFiles(path.join(gate.directory, clean))
     await consent(page)
     await runCheck(page)
-    await expect(page.getByRole("heading", { name: "Замечаний по прочитанным настройкам нет" })).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Замечаний по прочитанным настройкам нет" })).toBeVisible({
+      timeout: 35_000,
+    })
     await expect(report.getByRole("button", { name: "Показать на схеме" })).toHaveCount(0)
     await gateScreenshot(page, info, "check-empty")
 
@@ -141,5 +143,70 @@ test("Check reads local and Loginom packages and opens verified findings", async
     const evidence = info.outputPath(`check-reads-${page.viewportSize()?.width}.json`)
     await writeFile(evidence, JSON.stringify({ before, after: after.check }, null, 2) + "\n")
     await info.attach("package reads", { path: evidence, contentType: "application/json" })
+  })
+})
+
+test("Check opens its conversation after admission and sends one interrupt per stop", async ({ page, baseURL }, info) => {
+  test.setTimeout(120_000)
+
+  if (!baseURL) throw Error("Missing Playwright app URL")
+
+  if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
+
+  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+    const waiting = Promise.withResolvers<void>()
+    const releaseWait = Promise.withResolvers<void>()
+    const interrupt = Promise.withResolvers<void>()
+    const releaseInterrupt = Promise.withResolvers<void>()
+    let interrupts = 0
+
+    await page.route("**/api/experimental/session/*/wait", async (route) => {
+      waiting.resolve()
+      await releaseWait.promise
+
+      // The wizard may already have canceled the request when the delayed wait resolves.
+      await route.fulfill({ status: 204 }).catch(() => undefined)
+    }, { times: 1 })
+    await page.route(/\/api\/session\/[^/]+\/interrupt(?:\?|$)/, async (route) => {
+      interrupts += 1
+      interrupt.resolve()
+      await releaseInterrupt.promise
+      await route.fulfill({ json: { interrupted: true } })
+    })
+
+    try {
+      await openCheck(page)
+      await page.getByLabel("С компьютера", { exact: true }).setInputFiles(path.join(gate.directory, sales))
+      await consent(page)
+      await runCheck(page)
+      await waiting.promise
+      await expect(page.getByRole("button", { name: "Открыть полный разговор" })).toBeVisible()
+      await gateScreenshot(page, info, "check-running")
+
+      const stop = page.getByRole("button", { name: "Остановить", exact: true })
+      await stop.evaluate((button: HTMLButtonElement) => {
+        button.click()
+        button.click()
+      })
+      await interrupt.promise
+      await expect(page.getByText("Останавливаем проверку…", { exact: true })).toBeVisible()
+      await expect(stop).toHaveCount(0)
+      await gateScreenshot(page, info, "check-stopping")
+
+      releaseInterrupt.resolve()
+      await expect(page.getByText("Проверка остановлена.", { exact: true })).toBeVisible()
+      expect(interrupts).toBe(1)
+
+      await page.getByRole("button", { name: "Назад", exact: true }).click()
+      await consent(page)
+      await runCheck(page)
+      await expect(page.getByRole("heading", { name: "Проверка завершена", exact: true })).toBeVisible({
+        timeout: 35_000,
+      })
+      expect(interrupts).toBe(1)
+    } finally {
+      releaseWait.resolve()
+      releaseInterrupt.resolve()
+    }
   })
 })

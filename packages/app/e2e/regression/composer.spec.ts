@@ -339,7 +339,6 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await expect(actions.getByRole("button")).toContainText([
     "Example package action",
     "Проверить",
-    "Улучшить · Скоро",
     "Сравнить · Скоро",
     "Ещё",
   ])
@@ -396,15 +395,14 @@ for (const viewport of [
     const actions = page.getByRole("group", { name: "Что сделать с пакетом", exact: true })
     const document = actions.getByRole("button", { name: "Документировать", exact: true })
     await expect(document).toBeEnabled()
+    await expect(actions.getByRole("button", { name: "Проверить", exact: true })).toBeEnabled()
     await view.editor.fill("Мои заметки")
     const draftURL = page.url()
     rpc.length = 0
 
-    for (const name of ["Улучшить · Скоро", "Сравнить · Скоро"]) {
-      const button = actions.getByRole("button", { name, exact: true })
-      await expect(button).toBeDisabled()
-      await button.evaluate((element: HTMLButtonElement) => element.click())
-    }
+    const compare = actions.getByRole("button", { name: "Сравнить · Скоро", exact: true })
+    await expect(compare).toBeDisabled()
+    await compare.evaluate((element: HTMLButtonElement) => element.click())
 
     await expect(view.editor).toHaveText("Мои заметки")
     await expect(page).toHaveURL(draftURL)
@@ -425,6 +423,63 @@ for (const viewport of [
     expect(prompts).toEqual([])
   })
 }
+
+test("Loginom Check prepares and sends the built-in skill with the package", async ({ page }) => {
+  test.skip(process.env.VITE_LOGINOM_STAGE_D_ENTRIES !== "0", "Exercises the legacy composer with Stage D disabled.")
+
+  const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
+
+  const view = await openDraft(page, {
+    name: "LoginomPackageAction",
+    provider: loginomModel,
+    seed: { storage: { "opencode.e2e.loginom-composer": "1" } },
+    skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
+    onFileWrite: () => {},
+    onPrompt: ({ body }) => void prompts.push(body),
+  })
+
+  await page.locator('input[type="file"]').setInputFiles(packageFixture)
+  await view.editor.fill("Keep my notes")
+  await page.getByRole("button", { name: "Check", exact: true }).click()
+  await expect(view.editor).toContainText("Keep my notes")
+  await expect(view.editor).toContainText(`@package-linter Check the Loginom package ${packageFixture.name}`)
+  await expect(page.getByRole("button", { name: `Remove package ${packageFixture.name}` })).toBeVisible()
+  expect(prompts).toHaveLength(0)
+
+  await view.editor.press("Enter")
+  await expect.poll(() => prompts).toMatchObject([
+    {
+      skills: [{ id: "package-linter" }],
+      text: expect.stringContaining("Attached file: `"),
+      metadata: { attachments: [{ name: packageFixture.name, mime: "application/vnd.loginom.package" }] },
+    },
+  ])
+})
+
+test("Loginom disables a package action when its skill is missing", async ({ page }) => {
+  test.skip(process.env.VITE_LOGINOM_STAGE_D_ENTRIES !== "0", "Exercises the legacy composer with Stage D disabled.")
+
+  const view = await openDraft(page, {
+    name: "LoginomUnavailablePackageSkill",
+    provider: loginomModel,
+    seed: { storage: { "opencode.e2e.loginom-composer": "1" } },
+    skills: [{ id: "package-docs", name: "package-docs", path: "skill://package-docs/SKILL.md", content: "fixture" }],
+    onFileWrite: () => {},
+  })
+
+  await page.locator('input[type="file"]').setInputFiles(packageFixture)
+  await view.editor.fill("Keep my notes")
+
+  const check = page.getByRole("button", { name: "Check", exact: true })
+  const hint = "The package-linter skill is not available in this workspace."
+  await expect(check).toBeDisabled()
+  await expect(check).toHaveAccessibleDescription(hint)
+  const trigger = page.locator('[data-component="tooltip-v2-trigger"]').filter({ has: check })
+  await trigger.hover()
+  await expect(page.getByRole("tooltip")).toHaveText(hint)
+  await trigger.press("Enter")
+  await expect(view.editor).toHaveText("Keep my notes")
+})
 
 test("without Loginom the composer keeps the native menu and .lgp attachment", async ({ page }) => {
   await openDraft(page, {

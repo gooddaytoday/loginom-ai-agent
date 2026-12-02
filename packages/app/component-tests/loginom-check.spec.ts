@@ -18,6 +18,18 @@ for (const width of [1440, 390]) {
     const result = page.getByRole("region", { name: "Result", exact: true })
     await expect(result).toContainText("nodes read: 2")
     await expect(result).toContainText("Missing module note")
+
+    if (width === 1440) {
+      const headers = result.getByRole("columnheader")
+      await expect(headers).toHaveText(["Observation", "Where", "What you can do"])
+
+      for (const header of await headers.all()) {
+        const bounds = await header.boundingBox()
+        expect(bounds?.width).toBeGreaterThan(40)
+        expect(bounds?.height).toBeGreaterThan(10)
+      }
+    }
+
     const link = result.getByRole("button", { name: "Show on diagram" })
     await expect(link).toHaveCount(1)
     await link.click()
