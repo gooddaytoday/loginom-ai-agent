@@ -1411,26 +1411,29 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           body: { output: { files: [expected("marker-only")] } },
         })
         const confirmationPath = path.join(journal, "loginom", "export-confirmations.sqlite")
-        const fallbackPrompt = yield* Effect.gen(function* () {
-          using database = new Database(confirmationPath, { create: false })
-          database.exec("BEGIN IMMEDIATE")
-          yield* test.wizard(other, script(call("apply", "confirmation-busy")))
-          const [prompt] = yield* test.sessions.messages({ sessionID: other, type: "user", order: "desc", limit: 1 })
-          expect(yield* turn(prompt.id, other)).toEqual({
-            status: 200,
-            body: { output: { files: [expected("confirmation-busy")] } },
+        for (const lock of ["IMMEDIATE", "EXCLUSIVE"]) {
+          const artifact = `confirmation-${lock.toLowerCase()}`
+          const fallbackPrompt = yield* Effect.gen(function* () {
+            using database = new Database(confirmationPath, { create: false })
+            database.exec(`BEGIN ${lock}`)
+            yield* test.wizard(other, script(call("apply", artifact)))
+            const [prompt] = yield* test.sessions.messages({ sessionID: other, type: "user", order: "desc", limit: 1 })
+            expect(yield* turn(prompt.id, other)).toEqual({
+              status: 200,
+              body: { output: { files: [expected(artifact)] } },
+            })
+            return prompt
           })
-          return prompt
-        })
-        yield* test.wizard(other, script(call("status", "confirmation-busy")))
-        const [fallbackStatus] = yield* test.sessions.messages({
-          sessionID: other, type: "user", order: "desc", limit: 1,
-        })
-        expect(yield* turn(fallbackStatus.id, other)).toEqual({ status: 200, body: { output: { files: [] } } })
-        expect(yield* turn(fallbackPrompt.id, other)).toEqual({
-          status: 200,
-          body: { output: { files: [expected("confirmation-busy")] } },
-        })
+          yield* test.wizard(other, script(call("status", artifact)))
+          const [fallbackStatus] = yield* test.sessions.messages({
+            sessionID: other, type: "user", order: "desc", limit: 1,
+          })
+          expect(yield* turn(fallbackStatus.id, other)).toEqual({ status: 200, body: { output: { files: [] } } })
+          expect(yield* turn(fallbackPrompt.id, other)).toEqual({
+            status: 200,
+            body: { output: { files: [expected(artifact)] } },
+          })
+        }
         const lockedFork = yield* Effect.gen(function* () {
           using database = new Database(journalPath, { create: false })
           database.exec("BEGIN IMMEDIATE")

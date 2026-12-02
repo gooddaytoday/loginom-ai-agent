@@ -171,26 +171,28 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
   }
   const register = (database: Database, sessionID: string, messageID: string) =>
     database.run("INSERT OR IGNORE INTO turns VALUES (?, ?)", [sessionID, messageID])
+  const warnUnavailable = (operation: string, code: string) =>
+    Effect.runSync(Effect.logWarning("Loginom export journal unavailable", { operation, code }))
   function bestEffort<Value>(operation: string, run: () => Value) {
     try {
       return run()
     } catch (error) {
-      Effect.runSync(Effect.logWarning("Loginom export journal unavailable", { operation, code: journalErrorCode(error) }))
+      warnUnavailable(operation, journalErrorCode(error))
     }
   }
   function lookup(file: string, sessionID: string, artifactID: string) {
-    return bestEffort("lookup", () => {
-      try {
-        if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return null
-      } catch (error) {
-        if (journalErrorCode(error) === "ENOTDIR") return null
-        throw error
-      }
+    try {
+      if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return null
       using database = new Database(file, { readonly: true })
       return database.query<{ message: string; receipt: string }, [string, string]>(
         "SELECT message, receipt FROM export_artifacts WHERE session = ? AND artifact = ?",
       ).get(sessionID, artifactID) ?? null
-    })
+    } catch (error) {
+      const code = journalErrorCode(error)
+      if (code === "ENOTDIR") return null
+      warnUnavailable("lookup", code)
+      if (code === "SQLITE_BUSY") return "busy" as const
+    }
   }
   return {
     start(sessionID: string, messageID: string) {
@@ -201,10 +203,12 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
     },
     record(sessionID: string, messageID: string, receipt: typeof ExportRecord.Type) {
       const artifactID = receipt.artifact_id
-      const stored = lookup(path, sessionID, artifactID)
-      const pending = lookup(confirmationsPath, sessionID, artifactID)
-      // An unreadable database may still own the artifact. Only claim it when both lookups agree it is new.
-      if (!stored && !pending && (stored === undefined || pending === undefined)) return "unavailable"
+      const primary = lookup(path, sessionID, artifactID)
+      const reserve = lookup(confirmationsPath, sessionID, artifactID)
+      const stored = primary === "busy" ? undefined : primary
+      const pending = reserve === "busy" ? undefined : reserve
+      // A reserve read lock alone must leave the writable primary journal available for confirmation.
+      if (!stored && !pending && (stored === undefined || reserve === undefined)) return "unavailable"
       const first = stored ?? pending ?? { message: messageID, receipt: JSON.stringify(receipt) }
       const outcome = bestEffort("record", () => {
         using database = open()
@@ -225,6 +229,7 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
         })
       }
       if (stored || pending || outcome !== undefined) return outcome ?? "duplicate"
+      if (reserve === "busy") return "unavailable"
       const confirmed = bestEffort("confirm", () => {
         using database = open(confirmationsPath)
         return database.transaction(() => {
