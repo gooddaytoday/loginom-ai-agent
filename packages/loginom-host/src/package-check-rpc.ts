@@ -1,0 +1,50 @@
+import { Schema } from "effect"
+import { StoredPackage } from "./package-folder"
+import { MAX_PACKAGE_BYTES, UploadInput } from "./package-upload"
+
+export { MAX_PACKAGE_BYTES as maxCheckFileBytes }
+
+export const CheckGoal = Schema.Literals(["structure", "repetition", "names"])
+export type CheckGoal = typeof CheckGoal.Type
+
+export const CheckRun = Schema.Struct({
+  sessionID: Schema.NonEmptyString,
+  goal: CheckGoal,
+  locale: Schema.Literals(["ru", "en"]),
+  source: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("loginom"), ...StoredPackage.fields }),
+    Schema.Struct({
+      kind: Schema.Literal("file"),
+      name: Schema.String.check(Schema.isPattern(/^[^/\\\x00-\x1f]{1,255}\.lgp$(?![\s\S])/iu)),
+      content: UploadInput.fields.content,
+    }),
+  ]),
+})
+export type CheckRun = typeof CheckRun.Type
+
+const shortText = Schema.NonEmptyString.check(Schema.isMaxLength(400))
+export const CheckFindingInput = Schema.Struct({
+  observation: shortText,
+  suggestion: shortText,
+  workflow: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(1024))),
+  nodeGuids: Schema.Array(Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/))).check(
+    Schema.isMaxLength(16),
+  ),
+})
+const CheckFinding = Schema.Struct({
+  observation: shortText,
+  suggestion: shortText,
+  nodeGuids: CheckFindingInput.fields.nodeGuids,
+  where: Schema.NonEmptyString,
+})
+
+export const CheckReport = Schema.Struct({
+  name: Schema.String,
+  source: Schema.Literals(["file", "loginom"]),
+  nodeCount: Schema.Number,
+  packageGuid: Schema.NullOr(Schema.String),
+  findings: Schema.Array(CheckFinding),
+})
+export type CheckReport = typeof CheckReport.Type
+
+export const checkToolName = "package_check"

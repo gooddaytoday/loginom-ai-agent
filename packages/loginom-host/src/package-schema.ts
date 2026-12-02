@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { maxPackageBytes } from "../../loginom-runtime/src/package-folder-path.mjs"
 import { normalizePackageGuid } from "../../loginom-runtime/client/lib/saved-package-reader.mjs"
+import type { SavedPackageSnapshot } from "./saved-package-schema"
 import type { PackageStructure } from "./package-docs/extract-bytes"
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
@@ -66,12 +67,13 @@ function normalizedLink(value: typeof link.Type) {
   }
 }
 
-type Workflow = Pick<PackageStructure["modules"][number], "workflow_nodes" | "links" | "submodels">
+type Workflow = Pick<PackageStructure["modules"][number], "workflow_nodes" | "links" | "submodels" | "notes">
 type SavedNode = typeof node.Type &
   Pick<Workflow["workflow_nodes"][number], "filter_conditions" | "grouping_fields" | "text_import">
 type SavedWorkflow = {
   key: string[]
   label: string
+  has_notes: boolean
   nodes: SavedNode[]
   links: (typeof link.Type)[]
   submodels: SavedWorkflow[]
@@ -110,6 +112,7 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
   return {
     key,
     label,
+    has_notes: workflow.notes.length > 0,
     nodes: workflow.workflow_nodes.map((entry) => {
       const fileOrUrl = entry.text_import?.file_or_url
       const textImport =
@@ -146,10 +149,10 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
   }
 }
 
-export async function savedPackageSchema(name: string, bytes: Uint8Array) {
+export async function savedPackageSchema(name: string, bytes: Uint8Array, signal?: AbortSignal) {
   if (bytes.byteLength > maxPackageBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
   const { extractPackageBytes } = await import("./package-docs/extract-bytes")
-  const structure = await extractPackageBytes(name, bytes, { xmlBudget: maxPackageBytes, includeTextImport: true })
+  const structure = await extractPackageBytes(name, bytes, { xmlBudget: maxPackageBytes, includeTextImport: true, signal })
   const snapshot = {
     source: "saved" as const,
     observed_at: new Date().toISOString(),
@@ -159,7 +162,7 @@ export async function savedPackageSchema(name: string, bytes: Uint8Array) {
     workflows: structure.modules.map((module) =>
       savedWorkflow(module, [guid(module.guid) ?? module.id], module.display_name || module.name),
     ),
-  }
+  } satisfies SavedPackageSnapshot
   if (new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > maxSchemaBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
   return snapshot
 }

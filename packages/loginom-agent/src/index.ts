@@ -47,6 +47,7 @@ import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
+import { checkKey, checkPrompt, packageCheck, prepareCheck } from "./package-check"
 import { packageDocs } from "./package-docs"
 import { PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
@@ -194,7 +195,9 @@ export default (
       const text = await ctx.storage.get(instructionsKey)
       return { text: typeof text === "string" ? text : "" }
     }
-    const pending = new Map<string, typeof Runner.methods.start.input.Type>()
+    type ReviewGrant = { sessionID: string; profile: "package-check" }
+    const pending = new Map<string, typeof Runner.methods.start.input.Type | ReviewGrant>()
+    const checking = new Set<string>()
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
     // `baseProfile`): no skill, attachment or wizard grant changes it, and a subsession or a fork lives here too.
     const dashboard = Dashboard.latch(ctx.location.directory)
@@ -255,6 +258,7 @@ export default (
       const user = active.user
       if (!user || active.inherited) return "default"
       const wizard = user.metadata?.[token] === true ? await ctx.storage.get(wizardKey(sessionID, user.id)) : undefined
+      if (wizard === "package-check") return wizard
       let current = next("default", wizard)
       for (const skill of user.skills ?? []) current = attached(current, skill.id)
       for (const call of active.tools) if (call.name === "skill") current = attached(current, call.input.id)
@@ -270,7 +274,7 @@ export default (
     const profile = async (sessionID: string): Promise<Profile> => {
       if (dashboard()) return "loginom-dashboard"
       const current = await turn(sessionID)
-      return current.steering ? "default" : current.profile
+      return current.steering && current.profile !== "package-check" ? "default" : current.profile
     }
     // A dashboard session sees none of its Location's MCP servers: no tools, resources or prompts (0.4 `allowsMcp`).
     await ctx.mcp.transform((editor) => {
@@ -559,6 +563,10 @@ export default (
       )
       fileTools(files, profiles).forEach((tool) => editor.add(tool))
       editor.add(packageDocs(files, ctx.location.directory, resources, deliveredDocumentation))
+      editor.add(packageCheck(ctx, async (sessionID) => {
+        const active = await ctx.session.experimental.activePrompt({ sessionID })
+        if (await deliveredProfile(sessionID, active) === "package-check") return active
+      }))
     })
 
     // Bind the Host run and refresh its Dock catalog before the request takes its tool snapshot.
@@ -604,10 +612,12 @@ export default (
       ] as const
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
         if (event.type === "session.execution.started") {
-          void hold(event.data.sessionID)
+          if (!checking.has(event.data.sessionID) && await profile(event.data.sessionID).catch(() => undefined) !== "package-check")
+            void hold(event.data.sessionID)
           continue
         }
         if (event.type === "session.deleted") {
+          await ctx.storage.remove(checkKey(event.data.sessionID)).catch(() => undefined)
           const prefix = conversationPrefix(event.data.sessionID)
           const packageActions = [localPackageUploadPermission.action, serverPackageCopyPermission.action]
           for (const action of packageActions) packageGrants.get(action)?.delete(event.data.sessionID)
@@ -657,6 +667,7 @@ export default (
         repeats.reset(event.sessionID)
         if (current.task && !current.inherited) receipts.start(event.sessionID, current.task)
       }
+      if (current.profile === "package-check") return
       void hold(event.sessionID)
       // The Host may finish starting after Dock skips this tool snapshot.
       if (ServiceHost.connectionSettings.startup() === "starting") hostStarting.add(event.sessionID)
@@ -793,7 +804,7 @@ export default (
         pending.delete(value)
         await ctx.storage.set(wizardKey(event.sessionID, event.messageID), wizard.profile)
         // The run's package copy and document names belong to this prompt only, like its access receipt.
-        if (wizard.documentationFile)
+        if (wizard.profile !== "package-check" && wizard.documentationFile)
           await ctx.storage.set(documentationKey(event.sessionID, event.messageID), {
             filename: wizard.documentationFile,
             custom: wizard.customDocumentation === true,
@@ -858,6 +869,36 @@ export default (
         const session = await readSession(sessionID)
         return session?.location.directory === directory && session.location.workspaceID === undefined
       }),
+      startCheck: async ({ sessionID, source, goal, locale }, { signal }) => {
+        if (dashboard() || checking.has(sessionID)) return { granted: false }
+        checking.add(sessionID)
+        const key = crypto.randomUUID()
+        let prepared = false
+        try {
+          if (!(await ownsSession(sessionID))) return { granted: false }
+          const existing = await ctx.session.experimental.activePrompt({ sessionID })
+          if (existing.user || existing.steering || (await ctx.storage.get(checkKey(sessionID))) != null)
+            return { granted: false }
+          const check = await prepareCheck(source, ServiceHost.downloadPackage, signal)
+          if ((await ctx.session.experimental.activePrompt({ sessionID })).user) return { granted: false }
+          signal.throwIfAborted()
+          await ctx.storage.set(checkKey(sessionID), check)
+          prepared = true
+          pending.set(key, { sessionID, profile: "package-check" })
+          signal.throwIfAborted()
+          await ctx.session.prompt({ sessionID, text: checkPrompt(check.name, goal, locale), metadata: { [token]: key } })
+          const granted = !pending.has(key)
+          if (signal.aborted && granted) await ctx.session.interrupt({ sessionID })
+          signal.throwIfAborted()
+          return { granted }
+        } finally {
+          try {
+            if (pending.delete(key) && prepared) await ctx.storage.remove(checkKey(sessionID))
+          } finally {
+            checking.delete(sessionID)
+          }
+        }
+      },
       start: async (input) => {
         if (
           input.documentationFile &&

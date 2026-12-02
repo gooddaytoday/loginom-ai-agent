@@ -1,7 +1,7 @@
-import { guid, type Finding, type Node, type SessionSnapshot, type Snapshot, type StepNode, type Workflow } from "./contract"
+import { guid, type CheckedFinding, type Finding, type Node, type SessionSnapshot, type Snapshot, type StepNode, type Workflow } from "./contract"
 
 export type SessionTarget =
-  | { finding: Finding; node?: never; targetGuid?: never }
+  | { finding: Finding | CheckedFinding; node?: never; targetGuid?: never }
   | { node: StepNode; finding?: never; targetGuid?: never }
   | { targetGuid: string; finding?: never; node?: never }
   | { finding?: never; node?: never; targetGuid?: never }

@@ -103,7 +103,8 @@ export async function dockTools(input: {
   // What each session's Host run offered at its latest refresh, or why it offers nothing.
   const catalogs = new Map<string, { names: Set<string>; failure?: string }>()
   // The task and profile each Host run is bound to; a new run is bound to nothing.
-  const bound = new WeakMap<Lease, { task: string; profile: Profile }>()
+  type DockProfile = Exclude<Profile, "package-check">
+  const bound = new WeakMap<Lease, { task: string; profile: DockProfile }>()
 
   await plugin.tool.transform((editor) =>
     registry.tools.forEach((definition) => editor.add(input.wrap(tool(definition)))),
@@ -112,8 +113,8 @@ export async function dockTools(input: {
   // A run serves one task with one profile (`loginom-host/src/host-port.ts`). Its first binding may name the task's
   // profile, as 0.4 bound the profile it derived from history; a later task binds as `default` and then requests and
   // applies its grant, as 0.4 did for a command or a loaded skill. An unchanged binding asks the Host nothing.
-  const bind = async (lease: Lease, task: string, profile: Profile) => {
-    const scope = (value: Profile) => ({ taskMessageID: SessionV1.MessageID.make(task), profile: value })
+  const bind = async (lease: Lease, task: string, profile: DockProfile) => {
+    const scope = (value: DockProfile) => ({ taskMessageID: SessionV1.MessageID.make(task), profile: value })
     const current = bound.get(lease)
     if (!current) {
       await lease.scope("bind", scope(profile))
@@ -135,7 +136,7 @@ export async function dockTools(input: {
    * Binds the session's Host run to its task and reads its catalog before each step's tool snapshot.
    * A failure leaves the session without Dock tools and tells the model why.
    */
-  const refresh = async (sessionID: string, profile: Profile, model?: Model.Ref, task?: string) => {
+  const refresh = async (sessionID: string, profile: DockProfile, model?: Model.Ref, task?: string) => {
     // A Host still starting holds up no session: until its handshake the session has no Dock tools, as in 0.4.
     const lease = input.ready() ? await input.lease(sessionID) : undefined
     if (!lease) {

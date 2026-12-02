@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Agent } from "@opencode/core/agent"
@@ -18,6 +19,8 @@ import { productSkills } from "../../../loginom-host/src/bundled-skills"
 import { resourceInventory } from "../../../loginom-runtime/src/resource-inventory.mjs"
 import { reservedSkillNames } from "../../../product/src/skills"
 import { scriptedHost } from "./loginom-dock-host"
+import { savedCheckFixture } from "../../../loginom-host/test/package-check.fixture"
+import { checkModel, checkPackageName, cleanPackageName } from "./loginom-check-model"
 import { gateGraph } from "./loginom-gate-graph"
 import { gateRuntime } from "./loginom-gate-runtime"
 import { catalogSkill, gatePrompts, gateScenarios, modelCalls, packagePath, salesFile, uploadPath } from "./loginom-gate-scenarios"
@@ -30,7 +33,7 @@ const toolFailure = Schema.decodeUnknownSync(
 )
 
 const [scenario, root, appOrigin, modelRef, gatePolicy] = Bun.argv.slice(2)
-assert(scenario === "7" || scenario === "8" || scenario === "9" || scenario === "10")
+assert(scenario === "7" || scenario === "8" || scenario === "9" || scenario === "10" || scenario === "check")
 assert(root && appOrigin && modelRef === "test/gate")
 const browserOrigin = new URL(appOrigin).origin
 assert.equal(browserOrigin, appOrigin)
@@ -50,6 +53,8 @@ let sessionID: string
 const openedAt = Date.now()
 let received = 0
 let outageModelRequests = 0
+let checkRequests = 0
+const storageCalls: string[] = []
 const host = scriptedHost({
   catalog: runtime.catalog,
   admit: runtime.admit,
@@ -121,6 +126,17 @@ const system = path.join(root, "policy")
 const configOptions = { project: false, claude: false, content: JSON.stringify(config), system }
 const directory = path.join(root, "workspace")
 await Promise.all([directory, system].map((dir) => fs.mkdir(dir, { recursive: true })))
+const localCheck = path.join(directory, checkPackageName)
+const cleanCheck = path.join(directory, cleanPackageName)
+const serverCheck = path.join(root, "stored", checkPackageName)
+const checkPath = "/user/" + checkPackageName
+const digest = async (file: string) => createHash("sha256").update(await fs.readFile(file)).digest("hex")
+if (scenario === "check") {
+  const sales = await savedCheckFixture()
+  await Bun.write(localCheck, sales)
+  await Bun.write(serverCheck, sales)
+  await Bun.write(cleanCheck, await savedCheckFixture(true))
+}
 if (scenario === "9") {
   await Bun.write(
     path.join(system, "loginom-ai-agent.json"),
@@ -166,6 +182,27 @@ await Effect.runPromise(
             connect: async () => ({
               ...(await host.connect()),
               async request(method, input) {
+                if (scenario === "check") {
+                  if (method === "connection.status") return {
+                    generation: 1, revision: 1, state: "ready", url: "http://127.0.0.1/",
+                    username: "test", folder: "/user", hasPassword: false,
+                  }
+                  if (method === "packages.list") {
+                    assert.partialDeepStrictEqual(input, { generation: 1 })
+                    assert(typeof input === "object" && input && "folder" in input)
+                    const folder = input.folder
+                    assert.equal(folder, "/user")
+                    return { listings: [{ folder, entries: [{
+                      kind: "package", name: checkPackageName, path: checkPath, modifiedAt: "", sizeBytes: (await fs.stat(serverCheck)).size,
+                    }], slow: false }], skippedFolders: [], truncated: false }
+                  }
+                  if (method === "packages.download") {
+                    assert.deepEqual(input, { path: checkPath, generation: 1 })
+                    storageCalls.push(method)
+                    return (await fs.readFile(serverCheck)).toString("base64")
+                  }
+                  if (method.startsWith("packages.")) storageCalls.push(method)
+                }
                 if (method === "connection.probe") return { reachable: runtime.reachable() }
                 if (method === "package.state") return runtime.packageState()
                 if (method === "windows.list") {
@@ -206,6 +243,10 @@ await Effect.runPromise(
         const prompt = request.messages[user]?.content
           .flatMap((item) => (item.type === "text" ? [item.text] : []))
           .join("\n")
+        if (scenario === "check" && prompt?.startsWith("Проверь сценарий") && request.tools.length) {
+          checkRequests++
+          return checkModel(request, prompt.includes(cleanPackageName))
+        }
         const turn = turns.find((item) => prompt?.includes(item.prompt))
         if (!turn && request.tools.length === 0) return TestLLM.text(title, "title")
         if (scenario === "8" && prompt?.includes(gatePrompts.limit)) {
@@ -383,6 +424,12 @@ await Effect.runPromise(
               outageModelRequests,
               calls: host.requests("call").map((call) => call.name),
               graph: graph?.snapshot(),
+              ...(scenario === "check" && {
+                check: {
+                  local: await digest(localCheck), remote: await digest(serverCheck), clean: await digest(cleanCheck),
+                  storageCalls, modelRequests: checkRequests, hostAcquisitions: host.requests("acquire").length,
+                },
+              }),
             })
           if (url.pathname === "/__gate/step" && request.method === "GET") {
             await stepStarted.promise
@@ -392,13 +439,16 @@ await Effect.runPromise(
             stepReleased.resolve()
             return new Response(null, { status: 204 })
           }
+          if (scenario === "check" && !url.pathname.startsWith("/api/"))
+            return fetch(new URL(url.pathname + url.search, appOrigin), { signal: request.signal })
           const headers = {
             "access-control-allow-origin": browserOrigin,
             "access-control-allow-methods": "GET, POST, PATCH, PUT, DELETE, OPTIONS",
             "access-control-allow-headers": request.headers.get("access-control-request-headers") ?? "content-type",
             "access-control-expose-headers": "x-opencode-request-id",
           }
-          if (request.headers.has("origin") && request.headers.get("origin") !== browserOrigin)
+          const origin = request.headers.get("origin")
+          if (origin && origin !== browserOrigin && (scenario !== "check" || origin !== url.origin))
             return new Response(null, { status: 403 })
           if (request.method === "OPTIONS") return new Response(null, { status: 204, headers })
           const result = await routes.handler(request)

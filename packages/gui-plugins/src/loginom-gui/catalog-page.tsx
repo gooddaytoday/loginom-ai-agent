@@ -5,7 +5,7 @@ import { Checkbox } from "@opencode/ui/checkbox"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import type definition from "./index"
-import { bundledItems, kinds, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
+import { bundledItems, catalogItems, checkAction, isReady, kinds, stageDEntriesEnabled, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
 import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
 
@@ -99,20 +99,18 @@ export default function CatalogPage() {
   const setKind = (kind?: Kind) => setFilters({ ...filters(), kind })
   const setQuery = (query: string) => setFilters({ ...filters(), query })
 
-  const copy = (item: (typeof bundledItems)[number]) => ({
-    title: t(`catalog.item.${item.id}.title`),
-    description: t(`catalog.item.${item.id}.description`),
-    can: t(`catalog.item.${item.id}.can`),
-    cannot: t(`catalog.item.${item.id}.cannot`),
-    compatibility: t(`catalog.item.${item.id}.compatibility`),
-  })
+  const stageD = stageDEntriesEnabled(ctx.app.channel)
+
+  const entries = stageD
+    ? catalogItems
+    : bundledItems.map((item) => ({ ...item, readiness: "ready" as const }))
 
   const source = createMemo(() => {
     if (tab() === "mine") return []
 
-    if (tab() === "installed") return bundledItems.filter((item) => item.installed)
+    if (tab() === "installed") return entries.filter((item) => item.installed)
 
-    return bundledItems
+    return entries
   })
 
   const items = createMemo(() => {
@@ -122,9 +120,10 @@ export default function CatalogPage() {
       if (tier() && item.tier !== tier()) return false
 
       if (kind() && item.kind !== kind()) return false
-      const text = copy(item)
 
-      return [text.title, text.description, item.id].some((value) => value.toLocaleLowerCase().includes(search))
+      return [t(`catalog.item.${item.id}.title`), t(`catalog.item.${item.id}.description`), item.id].some(
+        (value) => value.toLocaleLowerCase().includes(search),
+      )
     })
   })
 
@@ -199,16 +198,26 @@ export default function CatalogPage() {
     ))
   }
 
-  const open = (item: (typeof bundledItems)[number]) => {
+  const open = (item: (typeof entries)[number]) => {
+    if (!isReady(item)) return
+
     ctx.dialogs.open((dialog) => (
       <CatalogDetail
         tier={item.tier}
         kind={item.kind}
-        copy={copy(item)}
+        copy={{
+          title: t(`catalog.item.${item.id}.title`),
+          description: t(`catalog.item.${item.id}.description`),
+          can: t(`catalog.item.${item.id}.can`),
+          cannot: t(`catalog.item.${item.id}.cannot`),
+          compatibility: t(`catalog.item.${item.id}.compatibility`),
+        }}
         close={dialog.close}
         use={() => {
           dialog.close()
-          ctx.layout.draft({ prompt: t(`catalog.item.${item.id}.draft`) })
+
+          if (stageD && item.id === checkAction.id) router.openPage("check-package", new URLSearchParams({ source: "catalog" }))
+          else ctx.layout.draft({ prompt: t(`catalog.item.${item.id}.draft`) })
         }}
       />
     ))
@@ -318,13 +327,20 @@ export default function CatalogPage() {
                     </span>
                     {t(`catalog.kind.${item.kind}`)}
                   </div>
-                  <h2 class="text-16-medium text-v2-text-text-base">{copy(item).title}</h2>
-                  <p class="flex-1 text-sm leading-5 text-v2-text-text-muted">{copy(item).description}</p>
+                  <h2 class="text-16-medium text-v2-text-text-base">{t(`catalog.item.${item.id}.title`)}</h2>
+                  <p class="flex-1 text-sm leading-5 text-v2-text-text-muted">{t(`catalog.item.${item.id}.description`)}</p>
                   <p class="text-sm font-medium">{t(`catalog.tier.${item.tier}`)}</p>
                   <p class="text-xs leading-4 text-v2-text-text-muted">{t("catalog.noEvidence")}</p>
                   <div class="flex flex-wrap items-center justify-between gap-2">
-                    <ui.Button onClick={() => open(item)}>{t(`catalog.use.${item.kind}`)}</ui.Button>
-                    <span class="text-xs text-v2-text-text-muted">{t("catalog.included")}</span>
+                    <ui.Button disabled={!isReady(item)} onClick={() => open(item)}>
+                      {t(`catalog.use.${item.kind}`)}
+                    </ui.Button>
+                    <Show
+                      when={isReady(item)}
+                      fallback={<span class="text-sm font-medium">{t("catalog.soon")}</span>}
+                    >
+                      <span class="text-xs text-v2-text-text-muted">{t("catalog.included")}</span>
+                    </Show>
                   </div>
                 </article>
               )}
