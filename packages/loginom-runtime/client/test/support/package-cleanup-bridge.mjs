@@ -1335,11 +1335,11 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
         assert.deepEqual(f.events.filter(event=>['package-cleanup','browser-close','outer-browser-close'].includes(event)),
           ['package-cleanup','browser-close','outer-browser-close']);
         if(ackFailed||failed)release.resolve();
-        else t.mock.timers.tick(600);
+        else t.mock.timers.tick(900);
         if(bothStalled){
           await Promise.race([Promise.all([metadataStarted.promise,unlinkStarted.promise]),
             closing.then(()=>assert.fail('Close skipped publication checks'))]);
-          if(lateAck)t.mock.timers.tick(401);
+          if(lateAck)t.mock.timers.tick(101);
           else{
             t.mock.timers.tick(40);
             release.resolve();
@@ -1348,7 +1348,7 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
         }
         if(lateCommit){
           await Promise.race([revokeReached.promise,closing.then(()=>assert.fail('Close skipped draft revocation'))]);
-          t.mock.timers.tick(401);
+          t.mock.timers.tick(101);
         }
         const result=await closing;
         const cleanup=result.package_cleanup;
@@ -1428,7 +1428,7 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
         await Promise.race([reached.promise,closing.then(()=>assert.fail('Close skipped the affected write'))]);
         assert.deepEqual(f.events.filter(event=>['package-cleanup','browser-close','outer-browser-close'].includes(event)),
           ['package-cleanup','browser-close','outer-browser-close']);
-        if(stalled)t.mock.timers.tick(675);
+        if(stalled)t.mock.timers.tick(980);
         const ipc=await closing;
         const journal=await readFile(journalPath,'utf8');
         const receipt=await readFile(receiptPath,'utf8').then(JSON.parse,error=>{if(error.code!=='ENOENT')throw error;});

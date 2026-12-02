@@ -1593,9 +1593,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         const normalCleanup = config.closeSavedPackageOnShutdown === true;
         const closeBudget=normalCleanup||config.acceptanceCleanupPackage?45000:15000;
         const closeDeadline=performance.now()+Math.min(closeBudget,Number.isSafeInteger(deadline)?deadline-Date.now():Infinity);
-        // Reserve time to retract either move and start the failure-receipt writer.
-        const publicationDeadline=closeDeadline-350;
-        let auditDeadline=publicationDeadline-75;
+        const publicationDeadline=closeDeadline-25;
+        let auditDeadline=closeDeadline-100;
+        // A stalled preparation must leave time to start the failure-receipt writer.
+        const preparationDeadline=()=>Math.min(auditDeadline,closeDeadline-425);
         const writeBeforeDeadline=async (write, expiresAt)=>{
           const deadlineError=Error('CLEANUP_AUDIT_DEADLINE');
           const remaining=expiresAt-performance.now();
@@ -1610,7 +1611,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         const writeCloseAudit=event=>{
           // A stalled append must not outlive the cutoff and hold the process exit.
           const controller=new AbortController();
-          return writeBeforeDeadline(()=>recordExecution(event,{signal:controller.signal}),auditDeadline)
+          return writeBeforeDeadline(()=>recordExecution(event,{signal:controller.signal}),preparationDeadline())
             .finally(()=>controller.abort());
         };
         const prepareTerminalAudit=async event=>{
@@ -1620,7 +1621,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           const publish=(commit,confirm,project)=>{
             let renamed;
             publication=writeBeforeDeadline(()=>renamed=commit().then(()=>{
-              renameAcknowledged=performance.now()<publicationDeadline;
+              renameAcknowledged=performance.now()<closeDeadline;
             }),auditDeadline).catch(async error=>{
               if(!renamed)throw error;
               // Keep the original acknowledgement eligible while the filesystem checks run.
@@ -1639,9 +1640,9 @@ export async function createBridge(config, session, { browserTransport: managedB
             await writeBeforeDeadline(()=>{
               writing=recordExecution(event,{terminal:true,signal:controller.signal,publish});
               return Promise.race([staged.promise,writing]);
-            },auditDeadline).catch(async error=>{
+            },preparationDeadline()).catch(async error=>{
               if(!publication)throw error;
-              try { await writeBeforeDeadline(()=>publication,publicationDeadline); }
+              try { await writeBeforeDeadline(()=>publication,closeDeadline); }
               catch(error) {
                 // Forwarding the acknowledgement through the journal queue
                 // can cross the cutoff after the rename has been confirmed.
@@ -1891,7 +1892,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Expired verification or terminal audit can still occupy the queue.
               if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE'){
                 if(bindingAudit)await writeCloseAudit(bindingAudit);
-                await publishReceipt(receiptCandidate,auditDeadline);
+                await publishReceipt(receiptCandidate,preparationDeadline());
                 prepared=await prepareTerminalAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
               }
               if(prepared){
