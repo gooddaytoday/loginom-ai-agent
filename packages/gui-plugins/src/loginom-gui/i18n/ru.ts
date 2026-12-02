@@ -2,6 +2,16 @@ import graph from "./graph-ru"
 import type { dict as en } from "./en"
 
 export const dict = {
+  "interruption.title": "Ход прерван",
+  "interruption.restart": "Причина — перезапуск. Несохранённые изменения могли пропасть.",
+  "interruption.lastActivity": "Последняя активность — {{time}}",
+  "interruption.lastStep": "Последний завершённый шаг — {{step}}",
+  "interruption.continue": "Продолжить",
+  "interruption.promptLabel": "Продолжить прерванный ход",
+  "interruption.prompt": "Продолжи прерванный ход. Сначала проверь текущее состояние в Loginom и не повторяй подтверждённые изменения.",
+  "interruption.sendFailed": "Не удалось продолжить прерванный ход",
+  "interruption.checking": "Проверяю состояние пакета…",
+  "interruption.checkFailed": "Не удалось подтвердить исход записи в Loginom.",
   "detail.label": "Подробность ленты",
   "detail.compact": "Кратко",
   "detail.detailed": "Подробно",
