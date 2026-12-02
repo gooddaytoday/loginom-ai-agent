@@ -120,8 +120,12 @@ test.skipIf(process.platform !== "linux")(
   },
 )
 
-for (const retired of [false, true]) {
-  test.skipIf(process.platform !== "linux")(`Desktop exports a chat startup failure before Runtime launch, retired=${retired}`, async () => {
+for (const { retired, invalidObject } of [
+  { retired: false, invalidObject: false },
+  { retired: true, invalidObject: false },
+  { retired: false, invalidObject: true },
+]) {
+  test.skipIf(process.platform !== "linux")(`Desktop exports a chat startup failure before Runtime launch, retired=${retired}, invalidObject=${invalidObject}`, async () => {
     const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
     if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "desktop-early-start-")))
@@ -140,7 +144,7 @@ for (const retired of [false, true]) {
     await fs.symlink(node, path.join(resources, "bin", "node"))
     put(path.join(resources, "runtime/src/managed-entry.mjs"),
       `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(launched)}, "1"); process.exit(1);`)
-    put(path.join(resources, "resource-manifest.json"), malformedFragment + currentPassword)
+    put(path.join(resources, "resource-manifest.json"), invalidObject ? "null" : malformedFragment + currentPassword)
 
     const codec = cliCredentials("linux", { root: loginom, resources, desktop: true })
     const store = connectionStore(path.join(loginom, "connection"), codec)
@@ -174,7 +178,10 @@ for (const retired of [false, true]) {
       const rows = new TextDecoder().decode(journal?.[1]).split("\n").filter(Boolean)
       expect(rows.map((line) => JSON.parse(line))).toContainEqual(expect.objectContaining({
         phase: "resources.verify", status: "failed", generation, chat,
-        error: expect.objectContaining({ code: "LOGINOM_RESOURCES_INVALID", message: "Resource manifest contains invalid JSON" }),
+        error: expect.objectContaining({
+          code: "LOGINOM_RESOURCES_INVALID",
+          message: invalidObject ? "Resource manifest must be a JSON object" : "Resource manifest contains invalid JSON",
+        }),
       }))
       const contents = Buffer.concat([...files].flatMap(([name, value]) => [Buffer.from(name), Buffer.from(value)]))
       for (const value of [previousPassword, currentPassword, malformedFragment]) expect(contents.includes(value)).toBe(false)
@@ -182,6 +189,24 @@ for (const retired of [false, true]) {
     } finally { await host.close() }
   })
 }
+
+test("the archive file limit retains Host startup journals ahead of Desktop logs", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-debug-priority-"))
+  roots.push(root)
+  const data = path.join(root, "data")
+  const logs = path.join(root, "logs")
+  const paths = ["runtime/startup-failures.jsonl", "validation/startup-phases.jsonl"]
+  for (const name of paths) put(path.join(data, "loginom", name), '{"phase":"resources.verify"}\n')
+  for (let i = 0; i < 200; i++) put(path.join(logs, `${i}.log`), "desktop log\n")
+  const { zip, manifest } = await DebugArchive.build({
+    data, dockHome: path.join(root, "dock"), extra: [],
+    logs: [{ dir: logs, prefix: "desktop" }], attachDumps: false, manifest: {},
+  })
+  const files = await unpack(zip)
+  for (const name of paths) expect(files.has(name)).toBe(true)
+  expect(files.size).toBe(201)
+  expect(manifest.files.filter((file) => file.reason === "file-count")).toHaveLength(2)
+})
 
 function put(file: string, text: string) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })

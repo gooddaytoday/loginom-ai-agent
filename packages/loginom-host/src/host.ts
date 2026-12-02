@@ -523,7 +523,12 @@ export async function createLoginomHost(options: {
         }),
       )
     const manifest = await readFile(join(resources, "resource-manifest.json"), "utf8")
-      .then((text) => JSON.parse(text))
+      .then((text) => {
+        const parsed = JSON.parse(text)
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
+          throw Object.assign(new Error("Resource manifest must be a JSON object"), { code: "LOGINOM_RESOURCES_INVALID" })
+        return parsed
+      })
       .catch((error: unknown) => failLaunch("resources.verify", resourceStartupError(error)))
     // Mutate cache state only after the existing resource-verification admission.
     const httpCache = validationHttpCache && await prepareValidationCache(connection)
