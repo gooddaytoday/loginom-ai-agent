@@ -127,6 +127,38 @@ test("the first confirmed receipt survives reopening when its tool result could 
   expect(confirmations.query("SELECT COUNT(*) AS count FROM export_artifacts").get()).toEqual({ count: 0 })
 })
 
+test.each(["current", "legacy"] as const)("a repeat while the %s reserve is locked keeps the first local file", async (mode) => {
+  await using temp = await temporaryData()
+  const sessionID = Session.ID.create()
+  const first = SessionMessage.ID.make("msg_first")
+  const repeated = SessionMessage.ID.make("msg_repeated")
+  const store = exportReceipts(temp.directory)
+  const firstPath = join(temp.directory, "first", receipt.name)
+  const repeatedPath = join(temp.directory, "repeated", receipt.name)
+  const repeat = { ...receipt, destination: "/exports/repeated.txt" }
+  const lookup = { sessionID, artifactId: receipt.artifact_id, name: receipt.name }
+  store.start(sessionID, first)
+  {
+    using lock = new Database(join(temp.directory, "exports.sqlite"), { create: false })
+    lock.exec("BEGIN IMMEDIATE")
+    expect(store.record(sessionID, first, receipt, firstPath)).toBeUndefined()
+  }
+  const reopened = exportReceipts(temp.directory)
+  {
+    using lock = new Database(join(temp.directory, "export-confirmations.sqlite"), { create: false })
+    if (mode === "legacy") lock.exec("PRAGMA journal_mode = DELETE")
+    lock.exec("BEGIN EXCLUSIVE")
+    expect(reopened.record(sessionID, repeated, repeat, repeatedPath)).toBe(
+      mode === "current" ? "duplicate" : "unavailable",
+    )
+    expect(reopened.localFile(lookup)).toEqual(mode === "current" ? { path: firstPath } : null)
+  }
+  expect(reopened.record(sessionID, repeated, repeat, repeatedPath)).toBe("duplicate")
+  expect(reopened.turn({ sessionID, messageID: first })).toEqual({ files: [receipt] })
+  expect(reopened.turn({ sessionID, messageID: repeated })).toEqual({ files: [] })
+  expect(reopened.localFile(lookup)).toEqual({ path: firstPath })
+})
+
 test("the journal records exports while confirmations are locked and deletion remains retryable", async () => {
   await using temp = await temporaryData()
   const sessionID = Session.ID.create()

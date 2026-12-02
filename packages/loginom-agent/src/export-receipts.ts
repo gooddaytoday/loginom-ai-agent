@@ -176,6 +176,8 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
     if (create) mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
     const database = new Database(file, { create })
     try {
+      // A locked reserve writer must leave the committed first confirmation readable.
+      if (create && file === confirmationsPath) database.exec("PRAGMA journal_mode = WAL")
       database.exec(`
         PRAGMA foreign_keys = ON;
         CREATE TABLE IF NOT EXISTS turns (
@@ -218,7 +220,6 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
       const code = journalErrorCode(error)
       if (code === "ENOTDIR") return null
       warnUnavailable("lookup", code)
-      if (code === "SQLITE_BUSY") return "busy" as const
     }
   }
   return {
@@ -230,12 +231,10 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
     },
     record(sessionID: string, messageID: string, receipt: typeof ExportRecord.Type, localPath?: string) {
       const artifactID = receipt.artifact_id
-      const primary = lookup(path, sessionID, artifactID)
-      const reserve = lookup(confirmationsPath, sessionID, artifactID)
-      const stored = primary === "busy" ? undefined : primary
-      const pending = reserve === "busy" ? undefined : reserve
-      // A reserve read lock alone must leave the writable primary journal available for confirmation.
-      if (!stored && !pending && (stored === undefined || reserve === undefined)) return "unavailable"
+      const stored = lookup(path, sessionID, artifactID)
+      const pending = lookup(confirmationsPath, sessionID, artifactID)
+      // An unreadable journal can still own the first confirmation, including a reserve created before WAL.
+      if (!stored && !pending && (stored === undefined || pending === undefined)) return "unavailable"
       const first = stored ?? pending ?? { message: messageID, receipt: JSON.stringify({ ...receipt, localPath }) }
       const outcome = bestEffort("record", () => {
         using database = open()
@@ -256,7 +255,6 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
         })
       }
       if (stored || pending || outcome !== undefined) return outcome ?? "duplicate"
-      if (reserve === "busy") return "unavailable"
       const confirmed = bestEffort("confirm", () => {
         using database = open(confirmationsPath)
         return database.transaction(() => {
@@ -292,7 +290,7 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
     localFile({ sessionID, artifactId, name }: typeof localFileInput.Type) {
       // Only a live producer can write this field, and a fork or imported transcript cannot supply it.
       const row = lookup(path, sessionID, artifactId)
-      if (!row || row === "busy") return null
+      if (!row) return null
       return bestEffort("localFile", () => {
         const local = readLocalFile(row.receipt)
         return local.name === name && local.localPath ? { path: local.localPath } : null

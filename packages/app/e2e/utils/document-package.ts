@@ -248,7 +248,7 @@ export async function mockDocumentPackage(
                 id: "tool_document_package",
                 time: { created: 1, completed: 2 },
                 name: "package_docs_run",
-                executed: true,
+                executed: false,
                 state: {
                   status: "completed",
                   input: { operation: "emit", format: remote ? "docx" : "pdf" },

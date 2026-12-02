@@ -271,7 +271,12 @@ export function createTimelineVirtualizer(input: Input) {
 
   const rangeExtractor = createMemo(() => {
     const id = input.projection.activeMessageID()
-    const active = id ? rows().findLastIndex((row) => row.userMessageID === id) : -1
+    const active = id
+      ? rows().findLastIndex(
+          (row) =>
+            row.userMessageID === id && !(Predicate.isTagged(row, "TurnPresentation") && row.placement === "footer"),
+        )
+      : -1
     const initialTail = coldTailOnly() && input.follow.following()
     const anchor = input.follow.anchor()
     const anchored = anchor ? rowKeys().indexOf(visibleKey(anchor.key)) : -1
