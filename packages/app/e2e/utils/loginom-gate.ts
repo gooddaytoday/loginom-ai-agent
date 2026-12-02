@@ -40,7 +40,7 @@ const readStatus = Schema.decodeUnknownSync(
 const promptAdmission = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))
 
 export async function withLoginomGate(
-  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo; denyOwnSkills?: boolean },
+  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo; denyOwnSkills?: boolean; dashboard?: boolean },
   run: (gate: Awaited<ReturnType<typeof openGate>>) => Promise<void>,
 ) {
   const { page, baseURL, scenario, info } = input
@@ -67,6 +67,8 @@ export async function withLoginomGate(
     const args = [server, scenario, root, appOrigin, "test/gate"]
 
     if (input.denyOwnSkills) args.push("deny-own-skills")
+
+    if (input.dashboard) args.push("dashboard")
 
     const child = spawn("bun", args, {
       cwd: root,
@@ -138,7 +140,7 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   const local = [appOrigin, ready.origin].map((origin) => RegExp.escape(origin)).join("|")
   await page.route(new RegExp(`^(?!(?:${local})/)https?://`), (route) => route.abort("blockedbyclient"))
   await seed(page, {
-    locale: scenario === "7" || scenario === "8" ? "ru" : "en",
+    locale: scenario === "7" || scenario === "7b" || scenario === "8" ? "ru" : "en",
     servers: [ready.origin],
     tabs: [{ session: ready.session, server: ready.origin }],
     settings: {

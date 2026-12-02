@@ -23,14 +23,16 @@
         "packages/app/e2e/regression/loginom-catalog.spec.ts",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts",
         "packages/server/test/fixture/loginom-gate-server.ts",
+        "packages/server/test/fixture/loginom-gate-graph.ts",
         "packages/server/test/fixture/loginom-gate-runtime.ts",
         "packages/server/test/fixture/loginom-gate-scenarios.ts"
       ],
       "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes.",
       "notes": {
-        "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step.",
-        "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed.",
-        "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button."
+        "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step. LAB-3012: verify the Save, post-reopen run, and table receipts below the reply at desktop and narrow widths.",
+        "packages/server/test/fixture/loginom-gate-graph.ts": "LAB-3012: execute the reopened teaching graph against the uploaded CSV and deliver a fresh result sample.",
+        "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed. LAB-3012: project the verified Save As and post-reopen node receipts in scenario 10.",
+        "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button. LAB-3012: request Save As and a fresh run and table read of the reopened result in scenario 10."
       }
     },
     {
@@ -153,7 +155,7 @@
         "packages/plugin/src/effect/permission.ts": "LAB-2842: declare the existing non-blocking permission ask operation for plugins.",
         "packages/plugin/src/promise/permission.ts": "LAB-2842: declare permission ask in the promise plugin interface.",
         "packages/plugin/src/promise/adapter.ts": "LAB-2842: decode permission ask inputs through the same schema as assert.",
-        "packages/server/test/loginom-package-docs.test.ts": "LAB-2842: verify one-time permission, confirmed Loginom copy, timeline notices and copy cleanup after location reload on the real server.",
+        "packages/server/test/loginom-package-docs.test.ts": "LAB-2842: verify one-time permission, confirmed Loginom copy, timeline notices and copy cleanup after location reload on the real server. LAB-3030: read the verified wizard references through the skill tool, refuse an outside file, and retain the run folder after a failed transfer without overwriting an existing package.",
         "packages/core/src/config/plugin/policy.ts": "LAB-2840: associate each provider's policy decision with the integration that supplies it.",
         "packages/core/src/provider.ts": "LAB-2840: compute model recommendation eligibility in the same provider catalog pass that removes denied definitions.",
         "packages/core/test/config/reload.test.ts": "LAB-2840: verify that a policy-only edit updates integration recommendations.",
@@ -551,7 +553,11 @@
         "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
         "packages/app/e2e/utils/page-plugin-builtins.ts",
         "packages/gui-plugins/src/loginom-gui/**"
-      ]
+      ],
+      "notes": {
+        "packages/gui-plugins/src/loginom-gui/documentation-driver.ts": "LAB-3030: keep the run folder after a download failure and remove the unused conversation.",
+        "packages/gui-plugins/src/loginom-gui/documentation-machine.ts": "LAB-3030: retain the requested copy disposition across cleanup retries."
+      }
     },
     {
       "id": "CAT-21",
@@ -785,7 +791,7 @@
         "packages/app/e2e/stability/shell-matrix.spec.ts": "LAB-2653: keep the collapsed shell separate so the probe can track its row.",
         "packages/app/e2e/stability/tools.spec.ts": "LAB-2653: exercise ungrouped lightweight tools, replay completed messages after a refetch, and address the mixed context group's current disclosure.",
         "packages/app/e2e/stability/transition-matrix.spec.ts": "LAB-2653: reproduce the Thinking state by delivering a reasoning part before the error.",
-        "packages/app/e2e/user-story/document-package.spec.ts": "LAB-2653: use the shared app readiness assertion for the lazy documentation wizard. LAB-2842: cover selection from Loginom, access, downloading and the timeline at desktop and mobile widths. Verify download rejection and cleanup recovery after lost download or preparation replies.",
+        "packages/app/e2e/user-story/document-package.spec.ts": "LAB-2653: use the shared app readiness assertion for the lazy documentation wizard. LAB-2842: cover selection from Loginom, access, downloading and the timeline at desktop and mobile widths. Verify download rejection and cleanup recovery after lost download or preparation replies. LAB-3030: verify run folder retention after failed downloads at desktop and mobile widths, including a retry after disconnect.",
         "packages/app/e2e/user-story/model-selection-flow.spec.ts": "LAB-2653: exercise draft model selection with the lazy file viewer unavailable in both dev and production builds. LAB-2676: Type the mutable project inventory.",
         "packages/session-ui/src/timeline/detail.ts": "LAB-2842: render an application notice with explicit standalone placement even in a compact timeline.",
         "packages/session-ui/src/timeline-next/rules.ts": "LAB-2842: honor standalone application notices in the new timeline.",

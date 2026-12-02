@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
 import { PackageObservation, PackagePath, type PackageAccess, type PackageRecheck } from "./package-access"
-import { CopyStatus, type CopyRequest, type CopyStatusRequest } from "./package-copy"
+import { CopyRollbackBlocked, CopyStatus, type CopyRequest, type CopyStatusRequest } from "./package-copy"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
 import { WindowSnapshot } from "./windows"
@@ -420,7 +420,13 @@ export async function createLoginomHost(options: {
       return false
     }
   }
-  type PackagePurpose = "packageScan" | { packageFolder: string; packageQuery?: string; packageUpload?: UploadInput; packagePath?: string }
+  type PackagePurpose = "packageScan" | {
+    packageFolder: string
+    packageQuery?: string
+    packageUpload?: UploadInput
+    packagePath?: string
+    packageDownload?: true
+  }
   async function launch(
     connection: ActiveConnection,
     chat: string,
@@ -555,6 +561,7 @@ export async function createLoginomHost(options: {
         packageQuery: typeof purpose === "object" ? purpose.packageQuery : undefined,
         packageUpload: typeof purpose === "object" ? purpose.packageUpload : undefined,
         packagePath: typeof purpose === "object" ? purpose.packagePath : undefined,
+        packageDownload: typeof purpose === "object" ? purpose.packageDownload : undefined,
         validationHttpCache: httpCache,
         validationLogout,
         // CLI supplies its explicit browser policy for background launches too.
@@ -835,18 +842,18 @@ export async function createLoginomHost(options: {
       await retainPackageDiagnostics().catch(() => undefined)
     }
   }
-  function packageStorage(input: ReadFolder | UploadInput | StoredPackage, signal?: AbortSignal) {
-    const purpose = "folder" in input
+  function packageStorage(input: ReadFolder | UploadInput | StoredPackage, signal?: AbortSignal, packageDownload?: true) {
+    const purpose: PackagePurpose = "folder" in input
       ? { packageFolder: input.folder, packageQuery: input.query }
       : "path" in input
-        ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path }
+        ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path, packageDownload }
         : { packageFolder: "/user", packageUpload: input }
     return enqueuePackageStorage("folder" in input, (operation) =>
       withPackageRuntime(input.generation, purpose, operation, async ({ ready }) => ready), signal)
   }
-  async function storedPackageBytes(input: StoredPackage, signal?: AbortSignal) {
+  async function storedPackageBytes(input: StoredPackage, signal?: AbortSignal, packageDownload?: true) {
     if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
-    const ready = await packageStorage(input, signal)
+    const ready = await packageStorage(input, signal, packageDownload)
     const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
     if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
     const bytes = Buffer.from(encoded, "base64")
@@ -1098,7 +1105,7 @@ export async function createLoginomHost(options: {
         throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
       return uploaded
     },
-    storedPackageBytes,
+    downloadStoredPackage: (input: StoredPackage, signal?: AbortSignal) => storedPackageBytes(input, signal, true),
     async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
       const bytes = await storedPackageBytes(input, signal)
       return bytes ? savedPackageSchema(basename(input.path), bytes) : null
@@ -1221,6 +1228,31 @@ export async function createLoginomHost(options: {
       const current = generations.get(generation)
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
       return writeServer(current.connection.url)
+    },
+    async rollbackPackageCopy(generation: number, chat: string, runtime: Runtime) {
+      if (!writes) return
+      const current = generations.get(generation)
+      if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+      const scope = packageCopyScope(current.connection)
+      const server = writeServer(current.connection.url)
+      for (const entry of writes.pending(chat)) {
+        const action = entry.operation === "dock_prepare" ? "begin"
+          : entry.operation === "packageCopy.save-version" ? "save-version" : undefined
+        if (!action || !entry.copyRetryKey || entry.copyScope !== scope || entry.server !== server ||
+            !writes.reserveCheck(entry)) continue
+        try {
+          const result = await runtime.request("packageCopy.rollback", {
+            id: entry.id, action, retryKey: entry.copyRetryKey, operationId: entry.receipt.operationID,
+          }, 75_000).catch(() => undefined)
+          if (result === "rolled_back") await writes.finish(entry, "not_applied")
+          else if (result !== "not_applicable") {
+            if (Schema.is(Schema.Struct({ failure: CopyRollbackBlocked }))(result)) return result.failure
+            return { code: "state_check_required" as const, data: {} }
+          }
+        } finally {
+          writes.release(entry)
+        }
+      }
     },
     async copyWriteTarget(
       generation: number,

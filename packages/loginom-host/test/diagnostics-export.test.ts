@@ -522,6 +522,119 @@ test("P2.1: known values are masked in base64, base64url, double JSON and form e
     ])
 })
 
+test("known secret case variants are masked in the archived log and chat", async () => {
+  const p = profile()
+  const encoded = Buffer.from("FixtureEncodedValue").toString("base64")
+  const value = `qz7.known+VALUE qz7.known ExistingValue cASE+VALUE%21 ${encoded}`
+  const expected = "[redacted] qz7.known [redacted] [redacted] [redacted]"
+  put(join(p.logs, "run", "main.log"), value + "\n")
+  const { zip } = await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+    chat: { messages: [{ role: "user", text: value }] },
+    knownSecrets: ["QZ7.Known+Value", "ExistingValue", "Case Value!", "FixtureEncodedValue", encoded.slice(0, 8).toLowerCase()],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  expect([
+    archive.text("desktop/run/main.log").trimEnd(),
+    JSON.parse(archive.text("chat/session.json")).messages[0].text,
+  ]).toEqual([expected, expected])
+})
+
+test.each(["chat", "manifest"])("known secret case masks keep %s JSON syntax", async (entry) => {
+  const { zip } = await buildDiagnosticsArchive({
+    chat: entry === "chat" ? { messages: [{ role: "user", text: "QZ7CASETEXT", quoted: 'literal "QZ7CASETEXT"' }] } : undefined,
+    manifest: entry === "manifest" ? { note: "QZ7CASETEXT", nested: { examples: ["QZ7CASETEXT"] } } : undefined,
+    knownSecrets: ['"qz7casetext"'],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  if (entry === "chat")
+    expect(JSON.parse(archive.text("chat/session.json")).messages).toEqual([
+      { role: "user", text: "QZ7CASETEXT", quoted: "literal [redacted]" },
+    ])
+  else {
+    expect(archive.manifest.note).toBe("QZ7CASETEXT")
+    expect(archive.manifest.nested.examples).toEqual(["QZ7CASETEXT"])
+  }
+})
+
+test("known secret case masks cover the original overlapping spans", async () => {
+  const p = profile()
+  const evidence = "ABcdeFG ordinary qz7case"
+  put(join(p.logs, "run", "main.log"), evidence + "\n")
+  put(join(p.logs, "run", "native.jsonl"), JSON.stringify({ text: evidence }) + "\n")
+  put(join(p.logs, "run", "native.json"), JSON.stringify({ text: evidence }))
+  const { zip } = await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+    chat: { messages: [{ role: "assistant", text: evidence }] },
+    knownSecrets: ["ABCDE", "cdeFG"],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  const chat = JSON.parse(archive.text("chat/session.json"))
+  const masked = "[redacted][redacted] ordinary qz7case"
+  expect(chat.messages[0].text).toBe(masked)
+  expect(JSON.parse(archive.text("desktop/run/native.json")).text).toBe(masked)
+  expect(JSON.parse(archive.text("desktop/run/native.jsonl")).text).toBe(masked)
+  expect(archive.text("desktop/run/main.log")).toBe(masked + "\n")
+})
+
+test("known secret case masks compare the decoded Base64 and Base64URL secret", async () => {
+  const p = profile()
+  const case64 = Buffer.from("éXAMPLE/echo?").toString("base64")
+  const case64url = Buffer.from("éXAMPLE/echo?").toString("base64url")
+  const unrelated = case64.toLowerCase()
+  const evidence = `pre${case64} suffix ${case64url} ${unrelated}`
+  put(join(p.logs, "run", "main.log"), evidence + "\n")
+  const { zip } = await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+    chat: { messages: [{ role: "user", text: evidence }] },
+    knownSecrets: ["Éxample/echo?"],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  const masked = `pre[redacted] suffix [redacted] ${unrelated}`
+  expect(archive.text("desktop/run/main.log")).toBe(masked + "\n")
+  expect(JSON.parse(archive.text("chat/session.json")).messages[0].text).toBe(masked)
+})
+
+test("known numeric secrets are masked in the ZIP and its JSON stays valid", async () => {
+  const p = profile()
+  const evidence = { amount: 70013825, larger: 1700138259, partial: 7001382, output_tokens: 70013825, scale: 1e24 }
+  const embedded = '{"amount":7.0013825e7,"partial":7001382,"id":9007199254740993}'
+  const row = { ...evidence, embedded }
+  const expected = { amount: "[redacted]", larger: "[redacted]", partial: 7001382, output_tokens: "[redacted]", scale: "[redacted]" }
+  put(join(p.logs, "run", "main.log"), "observed 70013825 and 7001382\n")
+  put(join(p.logs, "run", "native.json"), JSON.stringify(row))
+  put(join(p.logs, "run", "native.jsonl"), JSON.stringify(row).replace('"amount":70013825', '"amount":7.0013825e7') + "\n")
+  const { zip } = await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+    chat: { messages: [{ role: "user", ...row }] },
+    manifest: { measurements: evidence },
+    knownSecrets: ["70013825", "1E+24", "9007199254740993"],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  expect(archive.text("desktop/run/main.log")).toBe("observed [redacted] and 7001382\n")
+  expect(archive.manifest.measurements).toEqual(expected)
+  const chat = JSON.parse(archive.text("chat/session.json")).messages[0]
+  for (const item of [chat, JSON.parse(archive.text("desktop/run/native.json")), JSON.parse(archive.text("desktop/run/native.jsonl"))]) {
+    expect(item).toMatchObject(expected)
+    expect(JSON.parse(item.embedded)).toEqual({ amount: "[redacted]", partial: 7001382, id: "[redacted]" })
+  }
+})
+
+test("archive proxy masking keeps the original plain and JSON start-of-value behavior", async () => {
+  const p = profile()
+  put(join(p.logs, "run", "main.log"), "proxy.company.ru:3128\nproxy: proxy.company.ru:3128\n")
+  put(join(p.logs, "run", "native.json"), JSON.stringify({ proxy: "proxy.company.ru:3128" }))
+  const { zip } = await buildDiagnosticsArchive({ logs: [{ dir: p.logs, prefix: "desktop" }] })
+  const archive = await unpack(zip)
+  expect(archive.text("desktop/run/main.log")).toMatch(/^proxy\.company\.ru:3128\nproxy: host-[0-9a-f]{8}:3128\n$/)
+  expect(JSON.parse(archive.text("desktop/run/native.json")).proxy).toMatch(/^host-[0-9a-f]{8}:3128$/)
+})
+
 test("P2.2: URL user info is removed for every scheme and the host is masked", async () => {
   const bytes = await archiveBytes({
     lines: ["proxy socks5://alice:S3cretPw@proxy.company.ru:1080", "db postgres://svc:Pg-Pass-77@10.9.8.7:5432/app"],

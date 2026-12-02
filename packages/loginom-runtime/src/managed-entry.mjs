@@ -244,6 +244,8 @@ async function handle(message) {
         throw Error("LOGINOM_START_INVALID")
       if (input.packageUpload !== undefined && (!packageReader || packageScan || input.packageFolder !== "/user" || input.packageQuery !== undefined))
         throw Error("LOGINOM_START_INVALID")
+      if (input.packageDownload !== undefined && (input.packageDownload !== true || input.packagePath === undefined))
+        throw Error("LOGINOM_START_INVALID")
       if (input.packagePath !== undefined && (!packageReader || packageScan || input.packageQuery !== undefined
           || input.packageUpload !== undefined || !packageReader.isPackageFolder(input.packagePath)
           || !input.packagePath.startsWith(input.packageFolder + "/") || !/\.lgp$/i.test(input.packagePath)))
@@ -316,6 +318,7 @@ async function handle(message) {
           const packageBytes = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
             readAuthenticated: (page, readDeadline) => packageReader.readStoredPackage(page, {
               ...owner, path: input.packagePath, signal: state.startupController.signal, deadline: readDeadline,
+              unsizedStream: input.packageDownload === true,
             }),
           })
           send({ id: message.id, result: { packageBytes, protocol: 1, generation: input.generation } })
@@ -589,6 +592,23 @@ async function handle(message) {
     if (state.placingWindow && (message.operation === "call" || message.operation.startsWith("dashboard"))) {
       await state.placingWindow
       if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
+    }
+    if (message.operation === "packageCopy.rollback") {
+      if (state.controller || state.nodeOutput || state.packageAction || state.packageReleased) throw Error("LOGINOM_CALL_BUSY")
+      const { controller } = reserveBrowserCall()
+      try {
+        if (state.placingWindow) await state.placingWindow
+        controller.signal.throwIfAborted()
+        if (state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup())
+          throw Error("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
+        send({ id:message.id, result:await state.bridge.rollbackPackageCopy(message.input, controller.signal) })
+      } catch (error) {
+        if (!(error instanceof PackageCopyError) || error.code !== "rollback_path_occupied") throw error
+        send({ id:message.id, result:{ failure:{code:error.code, data:error.data} } })
+      } finally {
+        state.controller = undefined
+      }
+      return
     }
     if (message.operation === "packageCopy") {
       const { action, ...input } = message.input ?? {}
