@@ -1008,6 +1008,50 @@ function open(page: Page, input: Partial<WorkspaceInput> = {}) {
 
 const loginomPassword = "fixture-wrong-password"
 
+test("Loginom saves a new account after a slow check and ignores the superseded check", async ({ page }) => {
+  const fixture = loginomSettingsFixture()
+  await page.clock.install()
+  const form = await openLoginomSettings(page, (request) => {
+    const reply = fixture.onRpc?.(request)
+    if (request.rpcID !== "loginom.connection" || request.method !== "save") return reply
+    return {
+      output: {
+        ok: true,
+        value: { ...fixture.status, revision: 8, generation: 5, username: "reviewer", folder: "/reviewer", hasPassword: false },
+      },
+    }
+  })
+  await expect(form.getByText("Connected as analyst · folder /analyst", { exact: true })).toBeVisible()
+  const checkPath = /\/api\/rpc\/loginom\.connection\/check(?:\?|$)/
+  const held = await holdRoute(page, checkPath, { method: "POST" })
+
+  try {
+    await form.getByRole("button", { name: "Check", exact: true }).click()
+    const previous = await held.arrived
+    const canceled = page.waitForEvent("requestfailed", { predicate: (request) => request === previous })
+    await form.getByRole("textbox", { name: "Username", exact: true }).fill("reviewer")
+    await canceled
+    await expect(form.getByRole("alert")).toHaveCount(0)
+    await form.getByText("No password required", { exact: true }).click()
+
+    const replacement = page.waitForRequest((request) => request.method() === "POST" && checkPath.test(request.url()))
+    const save = form.getByRole("button", { name: "Save", exact: true })
+    await save.click()
+    await replacement
+    await page.clock.fastForward(61_000)
+    await expect(save).toBeDisabled()
+  } finally {
+    held.release()
+  }
+
+  await expect(form.getByText("Connected as reviewer · folder /reviewer", { exact: true })).toBeVisible()
+  await expect(form.getByRole("alert")).toHaveCount(0)
+  expect(fixture.checks).toContainEqual({
+    input: { revision: 7, url: loginomAddress, username: "reviewer", password: { operation: "empty" } },
+  })
+  expect(fixture.saves).toEqual([{ input: { revision: 7, validationId: "fixture-validation" } }])
+})
+
 test("Loginom settings recover from a cold Location, a slow Host and one dropped status request", async ({ page }) => {
   let registered = false
   let host: "handshake" | "catalog" | "ready" = "handshake"
