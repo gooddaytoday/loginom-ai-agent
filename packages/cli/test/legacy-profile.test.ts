@@ -219,8 +219,8 @@ test("a 0.4 CLI profile works in place: its service brings the sessions and the 
     await call("POST", `/api/experimental/session/${session}/wait`, {})
     expect(authorizations.length).toBeGreaterThan(0)
     expect(authorizations.every((authorization) => authorization === `Bearer ${key}`)).toBe(true)
-    // The Host works in the directory with the connection, not in a new one under `data`.
-    expect((await fs.readdir(loginom)).toSorted()).toEqual(["connection", "leases"])
+    // The Host and the export journal share the Loginom directory of the CLI profile.
+    expect((await fs.readdir(loginom)).toSorted()).toEqual(["connection", "export-receipts", "leases"])
     expect(await fs.readdir(data)).not.toContain("loginom")
     expect(
       (await snapshot([path.join(data, "loginom-ai-agent.v1-backup.db")]))[

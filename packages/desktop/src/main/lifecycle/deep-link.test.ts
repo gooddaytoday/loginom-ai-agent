@@ -1,29 +1,26 @@
-import { describe, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
+import { desktopScheme } from "@loginom-ai-agent/product"
 import { protocolUrls, startupUrls } from "./deep-link"
 
-// Fork (catalog CAT-09): the product scheme of 0.4, one for every channel.
-describe("protocol links on the command line", () => {
-  test("keeps only links of the product scheme", () => {
-    const dashboard = "loginom-ai-agent://dashboard?id=1&action=create"
+const cases = [
+  { channel: "prod", platform: "win32", scheme: "loginom-ai-agent", commandLineStartup: true },
+  { channel: "beta", platform: "win32", scheme: "loginom-ai-agent-beta", commandLineStartup: true },
+  { channel: "dev", platform: "win32", scheme: "loginom-ai-agent-dev", commandLineStartup: true },
+  { channel: "dev", platform: "linux", scheme: "loginom-ai-agent", commandLineStartup: true },
+  { channel: "dev", platform: "darwin", scheme: "loginom-ai-agent", commandLineStartup: false },
+] as const
 
-    expect(
-      protocolUrls([
-        "/opt/Loginom AI Agent/loginom-ai-agent",
-        "--no-sandbox",
-        "opencode://console/authorized?window=window-a",
-        "loginom-ai-agent-beta://dashboard?id=1&action=create",
-        dashboard,
-      ]),
-    ).toEqual([dashboard])
-  })
+test.each(cases)(
+  "$channel on $platform accepts its protocol links",
+  ({ channel, platform, scheme, commandLineStartup }) => {
+    const links = ["loginom-ai-agent", "loginom-ai-agent-beta", "loginom-ai-agent-dev", "opencode"].map(
+      (name) => `${name}://dashboard?id=1&action=create`,
+    )
+    const argv = ["loginom-ai-agent", ...links]
+    const link = `${scheme}://dashboard?id=1&action=create`
+    const registered = desktopScheme(channel, platform)
 
-  // Loginom AI Agent (B4.15): a link that launches the app, as 0.4 read it.
-  test("reads the links the app started with from its command line on Linux only", () => {
-    const dashboard = "loginom-ai-agent://dashboard?id=1&action=create"
-    const argv = ["/opt/Loginom AI Agent/loginom-ai-agent", "--no-sandbox", "opencode://open?project=/repo", dashboard]
-
-    expect(startupUrls(argv, "linux")).toEqual([dashboard])
-    expect(startupUrls(argv, "darwin")).toEqual([])
-    expect(startupUrls(argv, "win32")).toEqual([])
-  })
-})
+    expect(protocolUrls(argv, registered)).toEqual([link])
+    expect(startupUrls(argv, platform, registered)).toEqual(commandLineStartup ? [link] : [])
+  },
+)

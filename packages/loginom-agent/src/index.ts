@@ -53,8 +53,9 @@ import { PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
-import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import { registerPackageSchema } from "./package-schema"
+import { packageVariablesHandler } from "./package-variables"
+import { PackageVariablesSnapshot, packageVariablesRpc } from "./package-variables-contract"
 import {
   classify,
   conversationGrantable,
@@ -938,6 +939,14 @@ export default (
           (await ownsSession(sessionID).catch(() => false)) ? ctx.location.directory : undefined,
         canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
       }),
+      async stored(input, call) {
+        try {
+          const snapshot = await ServiceHost.storedPackageVariables(input, call.signal)
+          if (Schema.is(PackageVariablesSnapshot)(snapshot)) return { snapshot }
+        } catch {}
+        call.signal.throwIfAborted()
+        return call.error("unreadable_package", "The saved package could not be read in Loginom", {})
+      },
     })
     await ctx.rpc.register(UploadRpc, {
       async upload(input, call) {
