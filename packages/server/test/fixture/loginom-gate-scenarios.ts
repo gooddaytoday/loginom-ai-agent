@@ -29,7 +29,7 @@ export const gatePrompts = {
   import: "Импортируй учебную таблицу sales-demo.csv, подключи «Импорт» к узлу «Результат» и запусти «Результат».",
   filter: "Вставь фильтр перед «Результат»: только 2026 год.",
   retryGraph: "Retry only the failed Loginom step (loginom_dock_node_apply, call ",
-  save: "Сохрани учебный пакет продаж в Loginom.",
+  save: "Сохрани учебный пакет продаж в Loginom, открой его заново, запусти узел «Результат» и прочитай строки выхода.",
   skillContext: "Как разделить записи по условию в Loginom?",
 }
 
@@ -364,7 +364,42 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
     {
       prompt: gatePrompts.save,
       automation: true,
-      calls: [checkpoint("gate-save", "fail", { status: "SUCCEEDED", operation_id: "gate-save", output: saved })],
+      calls: [
+        {
+          name: "dock_action_run",
+          input: {
+            action_key: "package.save_as",
+            operation_id: "gate-save",
+            parameters: { path: packagePath, conflict_policy: "fail" },
+          },
+          expected: {
+            status: "SUCCEEDED",
+            operation_id: "gate-save",
+            output: { package_ref: { path: packagePath }, reopened: true },
+          },
+        },
+        {
+          name: "dock_node_read",
+          input: {
+            operation_id: "gate-verify-saved-result",
+            source_operation_id: "gate-result-relinked",
+            execution: "execute",
+            read: { ports: [0], sample_rows: 10 },
+          },
+          expected: { operation_id: "gate-verify-saved-result", state: "running" },
+        },
+        {
+          name: "dock_node_wait",
+          input: { operation_id: "gate-verify-saved-result", timeout_ms: 1000 },
+          expected: {
+            operation_id: "gate-verify-saved-result",
+            state: "settled",
+            status: "SUCCEEDED",
+            execution: { status: "completed" },
+            output: { ports: [{ port: 0, fresh: true, row_count: 8, sample_rows: 8, sample_complete: true }] },
+          },
+        },
+      ],
       reply: `Пакет сохранён в Loginom по пути ${packagePath}.`,
     },
   ],

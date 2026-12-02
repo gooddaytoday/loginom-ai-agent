@@ -29,6 +29,7 @@
         "packages/app/e2e/regression/loginom-catalog.spec.ts",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts",
         "packages/server/test/fixture/loginom-gate-server.ts",
+        "packages/server/test/fixture/loginom-gate-graph.ts",
         "packages/server/test/fixture/loginom-gate-runtime.ts",
         "packages/server/test/fixture/loginom-gate-scenarios.ts"
       ],
@@ -42,9 +43,10 @@
         "packages/app/e2e/utils/loginom-gate.ts": "LAB-2965: serve the check scenario from the browser app origin and record reads. LAB-2991: hold the check reply, change the source or connection and reuse the open copy in the test fixture, then read copy outcomes and hashes.",
         "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-2957: verify ready and coming-soon catalog entries on desktop and narrow viewports. LAB-2965 and LAB-2991: Check and Improve are available.",
         "packages/server/test/fixture/loginom-gate-server.ts": "LAB-2965: serve temporary package files and count the check's reads and model calls. LAB-2991: validate the model's copy and checkpoint calls and expose the test package hashes.",
-        "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2957: verify the Gate B catalog entries with either value of the stage D release switch. LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step.",
-        "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed.",
-        "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button."
+        "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2957: verify the Gate B catalog entries with either value of the stage D release switch. LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step. LAB-3012: verify the Save, post-reopen run, and table receipts below the reply at desktop and narrow widths.",
+        "packages/server/test/fixture/loginom-gate-graph.ts": "LAB-3012: execute the reopened teaching graph against the uploaded CSV and deliver a fresh result sample.",
+        "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed. LAB-3012: project the verified Save As and post-reopen node receipts in scenario 10.",
+        "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button. LAB-3012: request Save As and a fresh run and table read of the reopened result in scenario 10."
       }
     },
     {
