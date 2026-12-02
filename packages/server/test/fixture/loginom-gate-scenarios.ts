@@ -29,7 +29,7 @@ export const gatePrompts = {
   import: "Импортируй учебную таблицу sales-demo.csv, подключи «Импорт» к узлу «Результат» и запусти «Результат».",
   filter: "Вставь фильтр перед «Результат»: только 2026 год.",
   retryGraph: "Retry only the failed Loginom step (loginom_dock_node_apply, call ",
-  save: "Сохрани учебный пакет продаж в Loginom.",
+  save: "Сохрани учебный пакет продаж в Loginom и открой его заново.",
 }
 
 export const catalogSkill = {
@@ -340,7 +340,21 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
     {
       prompt: gatePrompts.save,
       automation: true,
-      calls: [checkpoint("gate-save", "fail", { status: "SUCCEEDED", operation_id: "gate-save", output: saved })],
+      calls: [
+        {
+          name: "dock_action_run",
+          input: {
+            action_key: "package.save_as",
+            operation_id: "gate-save",
+            parameters: { path: packagePath, conflict_policy: "fail" },
+          },
+          expected: {
+            status: "SUCCEEDED",
+            operation_id: "gate-save",
+            output: { package_ref: { path: packagePath }, reopened: true },
+          },
+        },
+      ],
       reply: `Пакет сохранён в Loginom по пути ${packagePath}.`,
     },
   ],

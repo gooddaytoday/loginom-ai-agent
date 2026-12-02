@@ -42,7 +42,6 @@ const targetBuild = catalogManifest.compatibility.loginom_build
 const storage = { packages: "/gate", inputs: "/gate", exports: "/gate" }
 const actions = new Map(actionCatalog.actions.map((action) => [action.action_key, action]))
 const selectors = new Map(selectorCatalog.selectors.map((selector) => [selector.symbol, selector]))
-const checkpoint = actionCatalog.actions.find((action) => action.action_key === "package.save_checkpoint")!
 const fixtureTools = [
   prepareTool,
   workspaceObserveTool,
@@ -53,19 +52,19 @@ const fixtureTools = [
   ...deliveryApiTools.filter((tool) => tool.name === "dock_artifact_deliver"),
 ]
 const jsonReply = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
-const success = (action_key: string, operation_id: string, output: object, phase = "verified") => ({
+const success = (action_key: string, operation_id: string, output: object, phase = "verified", trace: object[] = []) => ({
   status: "SUCCEEDED",
   action_key,
-  action_revision: action_key === checkpoint.action_key ? checkpoint.revision : "1",
+  action_revision: "1",
   operation_id,
   phase,
   effect_possible: false,
   cleanup_complete: true,
   error: null,
-  trace: [],
+  trace,
   output,
 })
-const saveBrowser = () => {
+const saveBrowser = (action: (typeof actionCatalog.actions)[number], graph?: ReturnType<typeof gateGraph>) => {
   const calls: string[] = []
   const completed = new Map<string, ReturnType<typeof success>>()
   return {
@@ -88,7 +87,8 @@ const saveBrowser = () => {
       if (code.includes('"mode":"prepare"')) {
         calls.push(`prepare:${operation}`)
         return {
-          ...success(checkpoint.action_key, operation, {}, "prepared"),
+          ...success(action.action_key, operation, {}, "prepared"),
+          action_revision: action.revision,
           status: "NOT_APPLIED",
           checkpoint: { workflow_ref: workflowRef, path: packagePath },
         }
@@ -97,14 +97,32 @@ const saveBrowser = () => {
       assert(code.includes('"mode":"apply"'), "Expected the browser Save capability")
       calls.push(`apply:${operation}`)
       assert(!completed.has(operation), "Save may reach the browser only once")
+      const trace = graph
+        ? [{
+            event: "reopened_package_observed",
+            actual_path: packagePath,
+            path_matches: true,
+            graph_matches: true,
+            graph: {
+              nodes: graph.nodes().map(({ id, label }) => `@${id}:${encodeURIComponent(label)}`).sort(),
+              ports: [],
+              links: graph.snapshot().links,
+            },
+          }]
+        : []
       const outcome = {
-        ...success(checkpoint.action_key, operation, {
-          package_ref: { kind: "package", path: packagePath, active_identity: packagePath },
-          save_completed: true,
-          reopened: false,
-          workflow_preserved: true,
-          persisted_content_verified: false,
-        }),
+        ...success(
+          action.action_key,
+          operation,
+          {
+            package_ref: { kind: "package", path: packagePath, active_identity: packagePath },
+            reopened: !!graph,
+            ...(!graph && { save_completed: true, workflow_preserved: true, persisted_content_verified: false }),
+          },
+          "verified",
+          trace,
+        ),
+        action_revision: action.revision,
         effect_possible: true,
       }
       completed.set(operation, outcome)
@@ -135,7 +153,9 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
   let reads = 0
   let currentPath: string | null = null
   let lastSave: { path: string; confirmedAt: number } | null = null
-  const browser = saveBrowser()
+  const saveAction = actions.get(graph ? "package.save_as" : "package.save_checkpoint")
+  assert(saveAction)
+  const browser = saveBrowser(saveAction, graph)
   const runtimeId = randomUUID()
   const archiveIDs = new Map(graph?.nodes().map(({ id }) => [id, randomUUID()]))
   const saveRuntime = createActionRuntime({
@@ -260,7 +280,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
       assert(tool, `Unavailable user-v1 tool: ${name}`)
       const schema =
         name === "dock_action_run"
-          ? { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, parameters: checkpoint.input_schema } }
+          ? { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, parameters: saveAction.input_schema } }
           : tool.inputSchema
       validateActionParameters(schema, args)
       if (name === "dock_prepare") {
@@ -291,7 +311,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
           result_version: "user-v1",
           workspace,
           input_artifacts: [],
-          knowledge: { available_actions: [checkpoint.action_key] },
+          knowledge: { available_actions: [saveAction.action_key] },
         })
       }
       assert(prepared)
@@ -372,7 +392,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
             error: { code: "LOGINOM_UNAVAILABLE", message: "Loginom недоступен." },
           }
       } else if (name === "dock_action_run") {
-        assert(typeof args.operation_id === "string" && args.action_key === checkpoint.action_key)
+        assert(typeof args.operation_id === "string" && args.action_key === saveAction.action_key)
         receipt = await run(args.action_key, args.parameters, { operationId: args.operation_id })
         if (receipt.status === "SUCCEEDED") {
           currentPath = packagePath
