@@ -31,7 +31,7 @@ export async function readPackageState({
             const settle = () => { tracker.pending--; };
             let result;
             try {
-              result = Reflect.apply(method, this, args);
+              result = method.apply(this, args);
             } catch (error) {
               settle();
               throw error;
