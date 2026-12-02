@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {win32} from 'node:path';
 import test from 'node:test';
+import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata,loginomSaveMetadata,withSavedPackageGraph} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
@@ -8,7 +9,6 @@ import {createRedactor} from '../lib/redact.mjs';
 import {nativeErrorKnownValue, nativeErrorPlainTexts, nativeErrorRedactionCases, nativeErrorRedactionClasses,
   nativeErrorRedactionFailures} from './support/native-error-redaction-cases.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
-import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 
 const node = {document_id:'document', workflow_id:'workflow', node_id:'node-guid'};
 const facts = {kind:'execute', node:{ref:node, label:'Фильтр', type:'transform.filter_data'}};
@@ -261,6 +261,71 @@ test('exports use only verified runtime files, never local paths or server desti
   const metadata = loginomFeedMetadata(reply, {tool, outputFiles:[{artifact_id:'file-1', name:'report.csv', path:'local/path'}]});
   assert.equal(metadata.kind, 'export');
   assert.deepEqual(metadata.files, [{artifactId:'file-1', name:'report.csv', bytes:42}]);
+  assert.equal(metadata.export, undefined);
+});
+
+test('only the verified artifact of this completed execution yields a redacted export receipt', () => {
+  const tool = 'dock_node_wait';
+  const artifact = {artifact_id:'file-1', bytes:0, sha256:'a'.repeat(64), execution_id:'exec',
+    verification_id:'operation:export-download', destination:'/exports/credential-example.csv',
+    freshness_basis:'native_absence_check_and_completed_execution'};
+  const native = receipt({artifacts:[artifact]});
+  native.outcome.output.output.status = 'complete';
+  const project = (value, options = {}) => loginomFeedMetadata(nodeResultReply(value, {userProfile:true, tool}), {
+    tool, outputFiles:[{artifact_id:'file-1', name:'credential-example.csv', path:'local/path'}],
+    knownSecrets:['credential-example'], ...options,
+  });
+  assert.deepEqual(project(native).export, {
+    artifactId:'file-1', verificationId:'operation:export-download', bytes:0, sha256:'a'.repeat(64),
+    destination:'/exports/[redacted].csv', name:'[redacted].csv',
+    node:{documentId:'document', workflowId:'workflow', nodeId:'node-guid'},
+  });
+  assert.equal(project(native, {outputFiles:[]}).export, undefined);
+  assert.equal(project(native, {tool:'dock_node_read'}).export, undefined);
+  native.outcome.output.execution.execution_id = 'different';
+  assert.equal(project(native).export, undefined);
+  native.outcome.output.execution.execution_id = 'exec';
+  native.outcome.cleanup_complete = false;
+  assert.equal(project(native).export, undefined);
+});
+
+test('all node calls delivering a settled export return the same receipt without rerunning the job', async t => {
+  const artifact = {artifact_id:'exported', bytes:4, sha256:'a'.repeat(64), execution_id:'exec',
+    verification_id:'operation:export-download', destination:'/exports/report.csv',
+    freshness_basis:'native_absence_check_and_completed_execution'};
+  const {outcome} = receipt({artifacts:[artifact]});
+  outcome.output.output.status = 'complete';
+  let executions = 0;
+  const runner = createNodeOperationRunner({validate:() => 1, progress:() => null, run:() => {
+    executions++;
+    return outcome;
+  }});
+  const request = {operation_id:'operation'};
+  runner.start(request);
+  const settled = await runner.wait(request.operation_id);
+  const outputFiles = [{artifact_id:'exported', name:'report.csv'}];
+  const expected = {
+    artifactId:'exported', verificationId:'operation:export-download', bytes:4, sha256:artifact.sha256,
+    name:'report.csv', destination:'/exports/report.csv',
+    node:{documentId:'document', workflowId:'workflow', nodeId:'node-guid'},
+  };
+  for (const [tool, result] of [
+    ['dock_node_apply', settled],
+    ['dock_node_wait', settled],
+    ['dock_node_status', runner.status(request.operation_id)],
+    ['dock_node_resume', runner.start(request, {resume:true})],
+    ['dock_node_stop', runner.stop(request.operation_id)],
+    ['dock_node_cancel', runner.cancel(request.operation_id)],
+  ]) {
+    await t.test(tool, () => {
+      assert.deepEqual(result, settled);
+      const reply = nodeResultReply(result, {userProfile:true, tool});
+      const metadata = loginomFeedMetadata(reply, {tool, outputFiles});
+      assert.deepEqual(metadata.files, [{artifactId:'exported', name:'report.csv', bytes:4}]);
+      assert.deepEqual(metadata.export, expected);
+    });
+  }
+  assert.equal(executions, 1);
 });
 
 test('node errors retain native attribution and mask credentials without changing model text', () => {

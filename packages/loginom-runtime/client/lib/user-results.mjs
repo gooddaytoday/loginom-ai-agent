@@ -324,6 +324,21 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     return verifiedFile ? [{artifactId: file.artifact_id, name: text(verifiedFile.name), bytes: file.bytes}] : [];
   });
   if (files.length) result.files = files;
+  const [artifact] = artifacts;
+  if (['dock_node_apply', 'dock_node_wait', 'dock_node_status', 'dock_node_resume', 'dock_node_stop', 'dock_node_cancel'].includes(tool)
+    && receipt.action_key === 'node.apply' && receipt.cleanup_complete === true && receipt.error === null
+    && execution?.status === 'completed' && execution.execution_id === artifact?.execution_id
+    && receipt.output?.status === 'complete' && artifacts.length === 1
+    && ['native_absence_check_and_completed_execution', 'explicit_replace_and_completed_native_execution'].includes(artifact?.freshness_basis)
+    && typeof artifact.destination === 'string' && typeof artifact.verification_id === 'string' && receipt.node) {
+    const verified = outputFiles.find(file => file.artifact_id === artifact.artifact_id);
+    if (verified) result.export = {
+      artifactId: artifact.artifact_id, verificationId: artifact.verification_id,
+      name: text(verified.name), destination: redactor.text(artifact.destination).toWellFormed(),
+      bytes: artifact.bytes, sha256: artifact.sha256,
+      node: {documentId: receipt.node.document_id, workflowId: receipt.node.workflow_id, nodeId: receipt.node.node_id},
+    };
+  }
   if (matchingFacts?.kind) result.kind = matchingFacts.kind;
   else if (artifacts.length) result.kind = 'export';
   else if (tool === 'dock_node_read') result.kind = 'read';
