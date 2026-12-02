@@ -102,12 +102,12 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await openTrial(page, gate.editor)
       await expect(gate.editor.locator('[data-mention="skill"]')).toHaveText(`@${catalogSkill.name}`)
       await expect(gate.editor).toContainText("Show me how")
-      await expect(page.getByRole("status").filter({ hasText: `Trying skill “${catalogSkill.name}”` })).toBeVisible()
+      await expect(page.getByRole("status").filter({ hasText: `Проба навыка «${catalogSkill.name}»` })).toBeVisible()
       await gateScreenshot(page, info, "07-skill-trial")
       await gate.submit.click()
       await expect(page.getByText(catalogSkill.tryReply, { exact: true })).toBeVisible()
-      await expect(page.getByText(`Applied skill “${catalogSkill.name}”`, { exact: true })).toBeVisible()
-      await expect(page.getByText(`Trying skill “${catalogSkill.name}”`, { exact: true })).toHaveCount(0)
+      await expect(page.getByText(`Применил навык «${catalogSkill.name}»`, { exact: true })).toBeVisible()
+      await expect(page.getByText(`Проба навыка «${catalogSkill.name}»`, { exact: true })).toHaveCount(0)
     })
 
     await test.step("Сверить доступность навыка в новых разговорах после включения и выключения", async () => {
@@ -199,7 +199,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await expect(gate.editor.locator('[data-mention="skill"]')).toHaveText(`@${catalogSkill.imported}`)
       await gate.submit.click()
       await expect(page.getByText(catalogSkill.folderReply, { exact: true })).toBeVisible()
-      await expect(page.getByText(`Applied skill “${catalogSkill.imported}”`, { exact: true })).toBeVisible()
+      await expect(page.getByText(`Применил навык «${catalogSkill.imported}»`, { exact: true })).toBeVisible()
 
       await startOrdinaryConversation(page)
       await gate.editor.fill(catalogSkill.unrelatedRead)
@@ -221,7 +221,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await page.getByLabel("What to do", { exact: true }).fill("Check the field types.")
       await button("Try").click()
       await openTrial(page, gate.editor)
-      await expect(page.getByText("Trying skill “Try from the form”", { exact: true })).toBeVisible()
+      await expect(page.getByText("Проба навыка «Try from the form»", { exact: true })).toBeVisible()
     })
   })
 })
@@ -265,6 +265,93 @@ test("7 · В-76 hides a saved scratch skill and disables its actions", async ({
     await gate.editor.fill(catalogSkill.disabled)
     await gate.submit.click()
     await expect(page.getByText(catalogSkill.disabledReply, { exact: true })).toBeVisible()
+  })
+})
+
+test("7 · a lost save response can be retried with edits and enable", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw new Error("Missing Playwright app URL")
+
+  await withLoginomGate({ page, baseURL, scenario: "7", info }, async () => {
+    await openCatalog(page, "Каталог")
+    await page.getByRole("button", { name: "Создать своё", exact: true }).click()
+    await page.getByLabel("Name", { exact: true }).fill("Skill with a lost response")
+    const description = page.getByLabel("When the agent should use it", { exact: true })
+    await description.fill("Before validating the data.")
+    await page.getByLabel("What to do", { exact: true }).fill("Check the field types.")
+
+    const endpoint = (url: URL) => url.pathname === "/api/rpc/loginom.own-skills/create"
+
+    async function dropNextSave() {
+      const lost = Promise.withResolvers<{ url: string; body: string; id: string }>()
+      await page.route(
+        endpoint,
+        async (route) => {
+          const result = await route.fetch()
+          expect(result.status()).toBe(200)
+          const { output } = savedSkill(await result.json())
+          const body = route.request().postData()
+
+          if (!body) throw new Error("Missing save request body")
+          lost.resolve({ url: result.url(), body, id: output.id })
+          await route.abort()
+        },
+        { times: 1 },
+      )
+
+      return { result: lost.promise }
+    }
+
+    const lost = await dropNextSave()
+    const save = page.getByRole("button", { name: "Save draft", exact: true })
+    await save.click()
+    const first = await lost.result
+    await expect(page.getByRole("alert")).toContainText("Could not save this skill")
+
+    const repeated = page.waitForResponse((response) => endpoint(new URL(response.url())) && response.ok())
+    await save.click()
+    expect(savedSkill(await (await repeated).json()).output.id).toBe(first.id)
+
+    const card = page
+      .getByRole("article")
+      .filter({ has: page.getByRole("heading", { name: "Skill with a lost response" }) })
+
+    await expect(card).toHaveCount(1)
+    await expect(card.getByText("Draft", { exact: true })).toBeVisible()
+
+    await page.getByRole("button", { name: "Создать своё", exact: true }).click()
+    await page.getByLabel("Name", { exact: true }).fill("Edited after a lost response")
+    await description.fill("Before checking column names.")
+    await page.getByLabel("What to do", { exact: true }).fill("Check the field names.")
+    const lostEdit = await dropNextSave()
+    await save.click()
+    const earlier = await lostEdit.result
+    await expect(page.getByRole("alert")).toContainText("Could not save this skill")
+
+    await description.fill("When validating the output columns.")
+    const enabled = page.waitForResponse((response) => endpoint(new URL(response.url())) && response.ok())
+    await page.getByRole("button", { name: "Enable", exact: true }).click()
+    expect(savedSkill(await (await enabled).json()).output.id).toBe(earlier.id)
+
+    const edited = page
+      .getByRole("article")
+      .filter({ has: page.getByRole("heading", { name: "Edited after a lost response" }) })
+
+    await expect(edited).toHaveCount(1)
+    await expect(edited.getByText("When validating the output columns.", { exact: true })).toBeVisible()
+    await expect(edited.getByText("Enabled", { exact: true })).toBeVisible()
+
+    const replay = await page.request.post(earlier.url, {
+      data: earlier.body,
+      headers: { "content-type": "application/json" },
+    })
+
+    expect(replay.status()).toBe(400)
+    expect(await replay.json()).toMatchObject({ type: "stale" })
+    await page.reload()
+    await expect(edited).toHaveCount(1)
+    await expect(edited.getByText("When validating the output columns.", { exact: true })).toBeVisible()
+    await expect(edited.getByText("Enabled", { exact: true })).toBeVisible()
+    await gateScreenshot(page, info, "07-skill-retry")
   })
 })
 

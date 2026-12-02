@@ -12,6 +12,7 @@ import {
   skillFileLimit,
   skillImportLimit,
   SkillDraft,
+  SkillSaveIntent,
   StoredSkills,
   type SkillCard,
 } from "./own-skills-contract"
@@ -23,6 +24,7 @@ export type OwnSkillEditor = SkillEditor & {
 }
 const key = "own-skills"
 const decode = Schema.decodeUnknownSync(StoredSkills)
+const sameSave = Schema.toEquivalence(SkillSaveIntent)
 const frontmatter = Schema.decodeUnknownSync(Schema.Struct({ name: Schema.String, description: Schema.String }))
 const utf8 = new TextEncoder()
 
@@ -137,8 +139,11 @@ export function ownSkillsProfile() {
           const previous = skills.find(
             (skill) => skill.id === `my.${input.request}` || skill.id === `file.${input.request}`,
           )
-          if (previous) return card(previous, allowed)
           const id = `${input.origin === "file" ? "file" : "my"}.${input.request}`
+          const revision = input.revision ?? 0
+          const savedRevision = previous?.lastSave?.revision ?? 0
+          if (previous && (previous.origin !== input.origin || revision < savedRevision))
+            return call.error("stale", "A different or newer save already exists for this skill")
           if ((input.origin === "file" || input.use) && !allowed(id))
             return call.error("blocked", "The skill source is disabled")
           if (input.origin === "file" && input.use && !input.use.accept)
@@ -153,14 +158,22 @@ export function ownSkillsProfile() {
             }
           })()
           if (!draft) return call.error("invalid", "Invalid skill instructions")
+          if (previous && revision === savedRevision) {
+            const savedUse = previous.lastSave?.use
+            const saved = { origin: previous.origin, draft: previous, ...(savedUse ? { use: savedUse } : {}) }
+            if (!sameSave(saved, { ...input, draft }))
+              return call.error("stale", "This save revision already has a different request")
+            return card(previous, allowed)
+          }
           const skill: StoredSkill = {
             ...draft,
             id,
             origin: input.origin,
             status: input.use?.action === "enable" ? "enabled" : "draft",
             accepted: input.origin === "file" && input.use?.accept === true,
+            lastSave: { revision, ...(input.use ? { use: input.use } : {}) },
           }
-          await save([skill, ...skills])
+          await save(previous ? skills.map((item) => (item.id === id ? skill : item)) : [skill, ...skills])
           return card(skill, allowed)
         }),
       use: (input, call) =>
