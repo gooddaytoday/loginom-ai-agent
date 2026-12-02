@@ -10,7 +10,7 @@ export async function savedCopyDigest(context, path) {
 }
 
 export function readSavedBytes(page, input) {
-  return page.evaluate(async ({ path, limit, origin, username }) => {
+  return page.evaluate(async ({ path, limit, origin, username, unsizedStream }) => {
     const active = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection;
     const connection = active();
     const session = connection?.Session;
@@ -30,10 +30,11 @@ export function readSavedBytes(page, input) {
     const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead);
     if (!stream) return null;
     try {
-      // Some servers' FileStorage streams report no Size. Then the file's size, taken again after the read, must still
-      // be the size read, so a file that changed meanwhile is not read as its prefix.
+      // Some servers' FileStorage streams report no Size. Only a plain read (`unsizedStream`) goes on without it: the
+      // file's size, taken again after the read, must still be the size read, so a grown file is not read as its
+      // prefix. A Save readback does not, since a same-size replacement after OpenFile would read as unchanged.
       const streamSize = await stream.Size;
-      if ((streamSize !== undefined && streamSize !== size) || !ownsSession()) return null;
+      if ((streamSize === undefined ? !unsizedStream : streamSize !== size) || !ownsSession()) return null;
       const bytes = new Uint8Array(size);
       await stream.ReadBuffer(bytes);
       if (streamSize === undefined && await fileSize() !== size) return null;
