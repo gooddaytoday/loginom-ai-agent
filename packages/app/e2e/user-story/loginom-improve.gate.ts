@@ -62,19 +62,24 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
   await gateScreenshot(page, info, name)
 }
 
-async function finishTurn(page: Page, promptID: string, allowSave: boolean) {
-  if (allowSave) {
-    await permission(page).filter({ hasNotText: copyQuestion }).getByRole("button", { name: once, exact: true }).click()
-  }
-
+async function turnWithReply(page: Page, promptID: string, text: string) {
   const turn = page.locator(`[data-message-id=${JSON.stringify(promptID)}]`)
-  const answer = turn.getByText(success, { exact: true })
+  const answer = turn.getByText(text, { exact: true })
   const latest = page.getByRole("button", { name: "Перейти к последнему", exact: true })
 
   await expect(answer.or(latest).first()).toBeVisible()
 
   if (!(await answer.isVisible())) await latest.press("Enter")
   await expect(answer).toBeVisible()
+  return turn
+}
+
+async function finishTurn(page: Page, promptID: string, allowSave: boolean) {
+  if (allowSave) {
+    await permission(page).filter({ hasNotText: copyQuestion }).getByRole("button", { name: once, exact: true }).click()
+  }
+
+  const turn = await turnWithReply(page, promptID, success)
   const card = turn.getByRole("region", { name: "Изменения пакета" })
   await expect(card).toContainText("/user/Копии агента/Продажи — правка агента.lgp")
   await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
@@ -249,8 +254,7 @@ for (const change of ["change-package", "change-connection"] as const) {
       await gate.controlCheck(change)
       await allow.click()
 
-      const turn = page.locator(`[data-message-id=${JSON.stringify(id)}]`)
-      await expect(turn.getByText("Проверьте пакет заново.", { exact: true })).toBeVisible()
+      const turn = await turnWithReply(page, id, "Проверьте пакет заново.")
       await expect(turn.getByRole("region", { name: "Изменения пакета" })).toHaveCount(0)
       const after = await gate.status()
       expect(after.improve).toBeUndefined()
@@ -302,10 +306,9 @@ test("An open copy cannot be saved from an improvement after the checked source 
 
     expect(repeated.status()).toBe(200)
     const { id } = readAdmitted(await repeated.json()).data
-    const turn = page.locator(`[data-message-id=${JSON.stringify(id)}]`)
 
     await permission(page).filter({ hasNotText: copyQuestion }).getByRole("button", { name: once, exact: true }).click()
-    await expect(turn.getByText("Проверьте пакет заново.", { exact: true })).toBeVisible()
+    const turn = await turnWithReply(page, id, "Проверьте пакет заново.")
     await expect(turn.getByRole("region", { name: "Изменения пакета" })).toHaveCount(0)
     await expect(copyDock(page)).toHaveCount(0)
 
