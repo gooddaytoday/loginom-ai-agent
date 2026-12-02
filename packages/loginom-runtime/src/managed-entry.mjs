@@ -657,7 +657,8 @@ async function handle(message) {
         })
         if (intent.effect === "save") {
           const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
-          intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath)
+          intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath,
+            { origin: state.owner.origin, username: state.owner.account })
         }
         controller.signal.throwIfAborted()
         send({ id: message.id, result: intent })
@@ -668,10 +669,21 @@ async function handle(message) {
     }
     if (message.operation === "write-outcome.readback") {
       const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
-      const { packagePath, savedDigest } = message.input
-      const digest = await savedCopyDigest(state.browser, packagePath)
-      const result = !digest ? "unavailable" : !savedDigest ? "observed" : digest === savedDigest ? "unchanged" : "changed"
-      send({ id: message.id, result })
+      const { maxPackageBytes } = await import("./package-folder-path.mjs")
+      const { controller, schemaRead } = reserveBrowserCall()
+      const cancel = () => { void state.browser.close().catch(() => undefined) }
+      controller.signal.addEventListener("abort", cancel, { once: true })
+      try {
+        await schemaRead
+        controller.signal.throwIfAborted()
+        const digest = await savedCopyDigest(state.browser, message.input.packagePath,
+          { origin: state.owner.origin, username: state.owner.account, limit: maxPackageBytes })
+        controller.signal.throwIfAborted()
+        send({ id: message.id, result: digest })
+      } finally {
+        controller.signal.removeEventListener("abort", cancel)
+        state.controller = undefined
+      }
       return
     }
     if (["dashboardRead", "dashboardPublish", "dashboardVersions", "dashboardDelete"].includes(message.operation)) {
@@ -993,6 +1005,11 @@ async function handle(message) {
         return state.client.callTool({ name, arguments: args }, undefined, options)
       }, controller.signal, checkedCopy)))
       const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)
+      if (writeReceipt?.saveProof && writeReceipt.owner === state.owner.attempt) {
+        const { recordSavedWriteProof } = await import("./saved-copy-readback.mjs")
+        await recordSavedWriteProof(state.session.directory, writeReceipt, result,
+          state.bridge.verifiedSavedCopyDigest(writeReceipt.operationID)).catch(() => undefined)
+      }
       const preparation = state.session.metadata.workspacePreparation
       const prepared = preparation?.state
       const schemaRef = name === "dock_prepare" && !result.isError && preparation !== before

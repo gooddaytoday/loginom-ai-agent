@@ -30,6 +30,9 @@ const readReady = Schema.decodeUnknownSync(
 
 const readStatus = Schema.decodeUnknownSync(
   Schema.Struct({
+    waitingWrite: Schema.Boolean,
+    continuationChecks: Schema.Number,
+    continuations: Schema.Number,
     saveBrowserCalls: Schema.Array(Schema.String),
     outageModelRequests: Schema.Int,
     calls: Schema.Array(Schema.String),
@@ -186,6 +189,11 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
     },
     async releaseHostStep() {
       await expect(await page.request.post(ready.origin + "/__gate/release")).toBeOK()
+    },
+    async restart() {
+      await expect(await page.request.post(ready.origin + "/__gate/restart")).toBeOK()
+      await page.reload()
+      await expectSessionTitle(page, ready.title)
     },
     async submitTurn() {
       const [admitted] = await Promise.all([

@@ -91,6 +91,14 @@ async function managedFixture() {
       new URL("../../loginom-runtime/src/package-access.mjs", import.meta.url),
       "utf8",
     ),
+    "runtime/src/saved-copy-readback.mjs": await readFile(
+      new URL("../../loginom-runtime/src/saved-copy-readback.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/package-folder-path.mjs": await readFile(
+      new URL("../../loginom-runtime/src/package-folder-path.mjs", import.meta.url),
+      "utf8",
+    ),
     "runtime/src/resources.mjs": `export async function verifyResources() {
       return { manifestHash: 'fixture', manifest: { actionManifestSha256: 'fixture' } };
     }`,

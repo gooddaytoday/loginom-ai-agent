@@ -1,6 +1,16 @@
 import graph from "./graph-en"
 
 export const dict = {
+  "interruption.title": "Turn interrupted",
+  "interruption.restart": "The turn was interrupted by a restart. Unsaved changes may have been lost.",
+  "interruption.lastActivity": "Last activity at {{time}}",
+  "interruption.lastStep": "Last completed step: {{step}}",
+  "interruption.continue": "Continue",
+  "interruption.promptLabel": "Continue the interrupted turn",
+  "interruption.prompt": "Continue the interrupted turn. Check the current state in Loginom before taking action and avoid repeating confirmed changes.",
+  "interruption.sendFailed": "Could not continue the interrupted turn",
+  "interruption.checking": "Checking package state…",
+  "interruption.checkFailed": "The result of the write in Loginom could not be confirmed.",
   "detail.label": "Timeline detail",
   "detail.compact": "Brief",
   "detail.detailed": "Detailed",

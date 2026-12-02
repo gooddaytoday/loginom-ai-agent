@@ -56,6 +56,7 @@ import setupPackageChanges from "./package-changes-renderer"
 import { registerStepFailure } from "./step-failure/register"
 import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
+import { registerTurnInterruption } from "./turn-interruption"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
 import { createConnection } from "./connection"
@@ -122,6 +123,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
   const failure = registerStepFailure(ctx)
+  registerTurnInterruption(ctx)
   const protection = createStepProtection(() => ctx.sessions.current())
   const packageSchema = setupPackageSchema(ctx)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)

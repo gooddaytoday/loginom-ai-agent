@@ -1215,8 +1215,8 @@ export async function createBridge(config, session, { browserTransport: managedB
                     const file=await readSavedFile({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
                       path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
                       account:savedState.account},savedOutcome.operation_id);
-                    const {graphs,evidence,fileExists}=await readSavedPackageFacts({file,before});
-                    admission.savedFile={fileExists,evidence};
+                    const {graphs,evidence,fileExists,packageGraphMatch}=await readSavedPackageFacts({file,before});
+                    admission.savedFile={fileExists,evidence,packageGraphMatch};
                     if(!graphs||!before) throw Error('Saved graph comparison unavailable');
                     const graph=await compareSavedPackageGraph({bytes:file.bytes,graphs,before,intendedLabels});
                     admission.savedGraph={...identity,status:'compared',...graph};
@@ -1590,6 +1590,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         if (!copies || !actionRuntime || shutdownStarted || recovery.unsettled() || actionRuntime.hasUnsettledWork())
           throw stateCheck();
         return copies.rollback(input, signal);
+      },
+      verifiedSavedCopyDigest(operationId) {
+        const file = saveAdmissions.get(operationId)?.savedFile;
+        return file?.packageGraphMatch === true ? file.evidence?.file.hash : undefined;
       },
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,
       async inspectWithoutRecovery(args, options) {
