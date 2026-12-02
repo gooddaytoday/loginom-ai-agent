@@ -963,6 +963,7 @@ for (const { width, reason, message } of [
       onRpc(request) {
         if (request.rpcID === "loginom.network" && request.method === "status") {
           checks++
+          if (checks === 1) return { unavailable: "rpc" }
           return {
             output: {
               proxy: { source: "disabled", hosts: [] },
@@ -1039,6 +1040,58 @@ for (const { width, reason, message } of [
     await expect(page.getByRole("tabpanel").getByText("Интернет", { exact: true })).toBeVisible()
   })
 }
+
+test("diagnostics stays visible while Loginom status is pending", async ({ page }) => {
+  const started = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  let stall = false
+  const file = "/etc/loginom-ai-agent/policy.json"
+  const fixture = loginomSettingsFixture()
+  await page.addInitScript(() => localStorage.setItem("opencode.e2e.loginom-composer", "1"))
+  await openDraft(page, {
+    name: "F2 slow diagnostics",
+    directory: "/test/policy",
+    provider: NO_PROVIDER,
+    seed: { locale: "ru" },
+    async onRpc(request) {
+      if (request.rpcID === "loginom.network" && request.method === "status") {
+        return {
+          output: {
+            proxy: { source: "disabled", hosts: [] },
+            network: { mode: "device", locked: true, policyError: { file, reason: "format" } },
+          },
+        }
+      }
+      if (request.rpcID === "loginom.connection" && request.method === "status") {
+        if (stall) {
+          started.resolve()
+          await released.promise
+        }
+        return { output: { ok: true, value: fixture.status } }
+      }
+    },
+  })
+  await page.getByRole("button", { name: "Что делать", exact: true }).click()
+  const settings = page.getByTestId("settings-screen")
+  const banner = settings.getByRole("alert").filter({ hasText: "Файл политики администратора с ошибкой" })
+  await expect(banner).toContainText(file)
+  stall = true
+
+  try {
+    await settings.getByRole("tab", { name: "Диагностика", exact: true }).click()
+    await started.promise
+    const panel = settings.getByRole("tabpanel", { name: "Диагностика", exact: true })
+    await expect(banner).toContainText(file, { timeout: 5000 })
+    await expect(panel.getByRole("button", { name: "Сохранить отчёт для администратора", exact: true })).toBeVisible()
+    await expect(panel.getByText("Только этот компьютер", { exact: true })).toBeVisible()
+    await expect(panel.getByText("Работает", { exact: true })).toBeVisible()
+
+    released.resolve()
+    await expect(panel.getByText(new URL(loginomAddress).origin, { exact: true })).toBeVisible()
+  } finally {
+    released.resolve()
+  }
+})
 
 test("network settings show the configured proxy address and report a full bypass", async ({ page }) => {
   const screen = await openNetworkSettings(page, { proxy: "bypassed" })
