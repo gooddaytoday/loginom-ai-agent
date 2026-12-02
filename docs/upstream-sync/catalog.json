@@ -557,7 +557,7 @@
         "packages/app/e2e/utils/page-plugin-builtins.ts",
         "packages/gui-plugins/src/loginom-gui/**"
       ],
-      "note": "LAB-2978: use the same profile service for skills and documentation presets, including a web client with one separately hosted server. Import legacy presets only into the Desktop sidecar or the renderer's own origin. Launch the existing documentation wizard from the catalog and package cards under the same run permissions.",
+      "note": "LAB-2978: use the same profile service for skills and documentation presets, including a web client with one separately hosted server. Import legacy presets only into the Desktop sidecar or the renderer's own origin. Launch the existing documentation wizard from the catalog and package cards on the profile that owns the preset, under the same run permissions.",
       "notes": {
         "packages/gui-plugins/src/loginom-gui/documentation-driver.ts": "LAB-3030: keep the run folder after a download failure and remove the unused conversation.",
         "packages/gui-plugins/src/loginom-gui/documentation-machine.ts": "LAB-3030: retain the requested copy disposition across cleanup retries."
@@ -783,7 +783,7 @@
       ],
       "notes": {
         "packages/app/component-tests/loginom-catalog.spec.ts": "LAB-2978: exercise the documentation preset form and verify that editing restores the saved settings.",
-        "packages/app/e2e/gate/own-action.gate.ts": "LAB-2978: exercise a documentation preset from the catalog and package card using a loopback model. Verify the reports and source bytes, preservation across windows, migration restricted to the owning profile with two servers, PDF fallback and the disabled flag.",
+        "packages/app/e2e/gate/own-action.gate.ts": "LAB-2978: exercise a documentation preset from the catalog and package card using a loopback model, including launch from a separately hosted Web client. Verify the reports and source bytes, preservation across windows, migration restricted to the owning profile with two servers, PDF fallback and the disabled flag.",
         "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID.",
         "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures.",
         "packages/app/vite.js": "C3.7b: pre-optimize the lazy local package reader's XML and ZIP dependencies so opening a package does not reload the development window.",

@@ -98,6 +98,7 @@ export function ownActionProfile(ctx: Parameters<Plugin.Setup<typeof definition>
 
   return {
     enabled: () => current()?.enabled === true,
+    serverID: () => (current()?.enabled ? source()?.server.id : undefined),
     loading: () => inventory.loading && current() === undefined,
     actions: () => {
       const state = current()

@@ -34,6 +34,7 @@ import {
 } from "./contract"
 import { registerConversationSkill } from "./conversation-skill"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
+import type { DocumentationPreset } from "./documentation"
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import type definition from "./index"
@@ -133,13 +134,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const Documentation = lazy(() => import("./documentation"))
   const [chatAction, setChatAction] = createSignal<ChatAction>()
-  const [documentation, setDocumentation] = createSignal<{ source?: PackageInput; preset?: OwnAction }>({})
+  const [documentation, setDocumentation] = createSignal<{ source?: PackageInput; preset?: DocumentationPreset }>({})
 
-  function openDocumentation(source?: PackageInput, preset?: OwnAction) {
-    if (preset && !actionProfile.enabled()) return
+  function openDocumentation(source?: PackageInput, preset?: DocumentationPreset) {
+    if (preset && preset.serverID !== actionProfile.serverID()) return
 
     setDocumentation({ source, preset })
     builtinContext(ctx).router.openPage("document-package")
+  }
+
+  function runOwnAction(action: OwnAction) {
+    const serverID = actionProfile.serverID()
+
+    if (serverID) openDocumentation(undefined, { action, serverID })
   }
 
   createKeyed(ctx.use(PackagePicker), (picker) => {
@@ -315,17 +322,21 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [selected, setSelected] = createSignal<PackageSelection>()
   const [actions, setActions] = createSignal<readonly PackageAction[]>([])
 
-  const ownActions = createMemo(() =>
-    actionProfile.actions().map((preset): PackageAction => ({
-      id: preset.id,
-      title: preset.name,
+  const ownActions = createMemo(() => {
+    const serverID = actionProfile.serverID()
+
+    if (!serverID) return []
+
+    return actionProfile.actions().map((action): PackageAction => ({
+      id: action.id,
+      title: action.name,
       get description() {
-        return preset.summary || ctx.t("catalog.action.base")
+        return action.summary || ctx.t("catalog.action.base")
       },
       acceptsFile: true,
-      run: (input) => openDocumentation(input, preset),
-    })),
-  )
+      run: (input) => openDocumentation(input, { action, serverID }),
+    }))
+  })
 
   function open(options: {
     action?: PackageAction
@@ -452,7 +463,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => (
       <Suspense>
-        <Catalog ownActions={actionProfile} runOwnAction={(action) => openDocumentation(undefined, action)} />
+        <Catalog ownActions={actionProfile} runOwnAction={runOwnAction} />
       </Suspense>
     ),
   })
@@ -488,7 +499,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
                   action={actionProfile.actions().find((action) => action.id === entry.id)}
                   close={() => router.openPage("catalog", new URLSearchParams({ tab: "mine" }))}
                   save={actionProfile.change}
-                  run={(action) => openDocumentation(undefined, action)}
+                  run={runOwnAction}
                 />
               )}
             </Show>

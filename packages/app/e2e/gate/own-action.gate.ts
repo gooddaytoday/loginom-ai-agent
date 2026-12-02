@@ -181,6 +181,73 @@ test("Своё действие использует сохранённые па
   })
 })
 
+test("отдельный Web-клиент запускает своё действие в профиле сервера", async ({ page, baseURL }, info) => {
+  const web = await page.context().newPage()
+  const catalog = "/page/loginom-gui/catalog?tab=mine"
+  const name = "Описание для отдельного Web-клиента"
+
+  if (info.project.name === "desktop") await web.setViewportSize({ width: 1440, height: 900 })
+
+  const openAction = async (tab: typeof page, file: string) => {
+    const card = tab.getByRole("article").filter({ has: tab.getByRole("heading", { name, exact: true }) })
+    await card.getByRole("button", { name: "Запустить", exact: true }).click()
+    await tab.getByLabel("Локальный пакет (.lgp)", { exact: true }).fill(file)
+    await tab.getByRole("button", { name: "Далее", exact: true }).click()
+    const model = tab.getByRole("combobox", { name: "Модель", exact: true })
+
+    await expect(model.locator("option").filter({ hasText: "Тестовая модель" })).toHaveAttribute("value", gateModelID)
+    await model.selectOption(gateModelID)
+    const start = tab.getByRole("button", { name: "Разрешить и запустить", exact: true })
+    await expect(start).toBeEnabled()
+
+    return start
+  }
+
+  await withGate(page, baseURL, "documentation", async ({ url, directory }) => {
+    const file = path.join(directory, path.basename(gateLoginom.documentationPath))
+    const original = await readFile(file)
+
+    await seed(web, {
+      locale: "ru",
+      storage: {
+        "opencode.global.dat:server": { list: [{ type: "http", http: { url, password: gatePassword } }] },
+      },
+    })
+    await web.goto(catalog)
+    expect(new URL(web.url()).origin).not.toBe(url)
+    await web.getByRole("button", { name: "Создать своё", exact: true }).click()
+    await web.getByRole("button", { name: /^Своё действие/ }).click()
+    await web.getByRole("textbox", { name: "Название", exact: true }).fill(name)
+    await web.getByRole("checkbox", { name: "Word", exact: true }).check()
+    await web.getByRole("textbox", { name: "Какая документация нужна", exact: true }).fill(wizardDocumentation.prompt)
+    await web.getByRole("button", { name: "Сохранить действие", exact: true }).click()
+    await expect(web.getByRole("heading", { name, exact: true })).toBeVisible()
+
+    await page.goto(new URL(catalog, url).href)
+    await openAction(page, file)
+    const start = await openAction(web, file)
+    await gateScreenshot(web, info, "own-action-standalone-access")
+
+    const created = web.waitForResponse((response) => {
+      const target = new URL(response.url())
+
+      return (
+        target.origin === url &&
+        target.pathname === "/api/session" &&
+        response.request().method() === "POST" &&
+        response.ok()
+      )
+    })
+
+    await start.click()
+    await created
+    const result = web.getByRole("status").filter({ has: web.getByRole("heading", { name: "Что проверило приложение" }) })
+    await expect(result.getByRole("heading", { level: 2 })).toHaveText("Готово", { timeout: 90_000 })
+    await expect(result.getByRole("listitem")).toHaveCount(2)
+    expect(await readFile(file)).toEqual(original)
+  })
+})
+
 test("две вкладки сохраняют изменения в общем каталоге", async ({ page, baseURL }, info) => {
   const second = await page.context().newPage()
   const viewport = info.project.name === "desktop" ? { width: 1440, height: 900 } : { width: 390, height: 844 }

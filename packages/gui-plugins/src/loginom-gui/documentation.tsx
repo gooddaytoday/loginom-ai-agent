@@ -16,24 +16,27 @@ const stages = ["docs.prepare", "docs.extract", "docs.draft", "docs.save"] as co
 
 const contents = ["brief", "detailed", "custom"] as const
 
+export type DocumentationPreset = { action: OwnAction; serverID: string }
+
 export default function Documentation(props: {
   source?: PackageInput
-  preset?: OwnAction
+  preset?: DocumentationPreset
   onChatAction: (action: ChatAction) => void
 }) {
   const ctx = usePlugin<typeof definition>()
   const Button = ctx.ui.Button
   const preset = props.preset
+  const action = preset?.action
 
   const [state, write] = createSignal<State>(
-    preset
+    action
       ? {
           ...initial,
           form: {
             ...initial.form,
-            formats: preset.formats.length ? preset.formats : initial.form.formats,
-            content: preset.instructions ? "custom" : "detailed",
-            description: preset.instructions,
+            formats: action.formats.length ? action.formats : initial.form.formats,
+            content: action.instructions ? "custom" : "detailed",
+            description: action.instructions,
           },
         }
       : initial,
@@ -43,7 +46,7 @@ export default function Documentation(props: {
   const { dispatch, start, stop, check, dispose } = documentationDriver(state, write)
   onCleanup(dispose)
 
-  const server = createMemo(() => profileService(ctx))
+  const server = createMemo(() => (preset ? ctx.servers.get(preset.serverID) : profileService(ctx)))
 
   const picker = ctx.use(PackagePicker)
   const source = () => wizard().form.source
@@ -156,7 +159,7 @@ export default function Documentation(props: {
   return (
     <section class="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col text-text-base">
       <div class="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-8">
-        <h1 class="text-20-medium break-words text-text-strong">{preset?.name ?? ctx.t("docs.title")}</h1>
+      <h1 class="text-20-medium break-words text-text-strong">{action?.name ?? ctx.t("docs.title")}</h1>
         <p class="mt-2 text-text-weak">{ctx.t(preset ? "catalog.action.wizard" : "docs.intro")}</p>
         <ol class="mt-6 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label={ctx.t("docs.steps")}>
           <For each={steps}>
