@@ -36,6 +36,7 @@ import {
   ShellNavigation,
   TimelineInstructionSource,
   ToolRenderer,
+  TurnResultRenderer,
   type BuiltinCatalog,
   type BuiltinContext,
 } from "@opencode/plugin/gui/builtin"
@@ -856,7 +857,13 @@ function createHost(input: HostInput) {
         if (registryID === QuestionRenderer.id && !builtin)
           throw new Error("Only built-in plugins can add question renderers")
 
+        if (registryID === TurnResultRenderer.id && !builtin)
+          throw new Error("Only built-in plugins can add turn result renderers")
+
         if (registryID === PermissionDock.id && !builtin) throw new Error("Only built-in plugins can add permission docks")
+
+        if (registryID === TurnResultRenderer.id && !builtin)
+          throw new Error("Only built-in plugins can add turn result renderers")
 
         if (registryID === ComposerNoteHandler.id && !builtin)
           throw new Error("Only built-in plugins can add composer note handlers")

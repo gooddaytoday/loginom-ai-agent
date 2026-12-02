@@ -264,7 +264,10 @@ function WorkflowView(props: {
                 observer.observe(element)
                 onCleanup(() => observer.disconnect())
                 queueMicrotask(() => {
-                  if (!element.isConnected || !finding()) return
+                  const request = props.state.request
+                  const focused = "sessionID" in request && (request.finding || request.targetGuid)
+
+                  if (!element.isConnected || !focused) return
                   const initial = current.nodes.find((node) => "index" in node && node.index === props.state.selected)
 
                   if (initial && initial.x + cardWidth > element.clientWidth) element.scrollLeft = initial.x - 28

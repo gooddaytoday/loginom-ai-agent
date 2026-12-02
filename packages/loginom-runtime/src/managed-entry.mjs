@@ -88,6 +88,7 @@ const state = {
   browserServer: undefined,
   lastLoginomReplyAt: null,
   protectedOperation: undefined,
+  packageCopyReview: undefined,
   inputs: new Map(),
   owner: undefined,
   uploadDirectory: undefined,
@@ -438,6 +439,7 @@ async function handle(message) {
         browserSecrets: knownSecrets,
         nodeOutputPages: () => authenticated.context.pages(),
         protectOperation: operationId => state.protectedOperation.begin(operationId, toolInvocation.getStore()),
+        presentCopyReview: review => { state.packageCopyReview = review },
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         presentNodeReply: async (reply, project) => {
           const outputFiles = await session.artifactStore.outputFiles(reply.structuredContent)
@@ -590,7 +592,15 @@ async function handle(message) {
     }
     if (message.operation === "packageCopy") {
       const { action, ...input } = message.input ?? {}
-      if (!["save-version", "undo-save", "replace-original", "restore-previous", "discard"].includes(action))
+      if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard"].includes(action))
+        throw Error("LOGINOM_REQUEST_INVALID")
+      const revision = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
+      if ((action === "save-version" && !(revision(input.revision) || typeof input.operationId === "string")) ||
+          (["check-save", "discard"].includes(action) && !revision(input.revision)) ||
+          (action === "check-save" && typeof input.copyPath !== "string") ||
+          (action === "replace-original" && (typeof input.sourcePath !== "string" ||
+            (input.fingerprint !== undefined && !revision(input.fingerprint)))) ||
+          ((action === "undo-save" || input.recordID !== undefined) && !revision(input.recordID)))
         throw Error("LOGINOM_REQUEST_INVALID")
       if (state.controller || state.nodeOutput || state.packageAction || state.packageReleased) throw Error("LOGINOM_CALL_BUSY")
       const controller = new AbortController()
@@ -928,6 +938,7 @@ async function handle(message) {
       const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
       const graphBefore = message.input.graphBefore === true ? await snapshot() : null
       controller.signal.throwIfAborted()
+      if (graphBefore) send({ id: message.id, progress: { graphBefore } })
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
       const reply = await toolInvocation.run(message.input.invocation, () => withStepProgress({
@@ -984,10 +995,10 @@ async function handle(message) {
             } } : {}),
           } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
+          ...(state.packageCopyReview && result.isError !== true ? { packageCopyReview: state.packageCopyReview } : {}),
           recoveryPending,
           ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           activeWork: state.bridge.hasActiveWork(),
-          ...(graphBefore ? { graphBefore } : {}),
           ...(graphAfter ? { graphAfter } : {}),
           ...(writeVerdict ? { writeVerdict } : {}),
           ...(observeOnly ? { writeOwner: state.owner.attempt } : {}),
@@ -995,6 +1006,7 @@ async function handle(message) {
       })
     } finally {
       unsubscribeBusy?.()
+      state.packageCopyReview = undefined
       state.controller = undefined
       state.updateWindow?.()
     }

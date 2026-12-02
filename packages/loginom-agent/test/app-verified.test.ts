@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { Schema } from "effect"
+import { request } from "../src/app-verified-contract"
 import { appVerifiedHandler, appVerifiedSummary } from "../src/app-verified"
 import type { LoginomEvidence, LoginomMetadata } from "../src/loginom-metadata"
 
@@ -60,6 +62,8 @@ const step = (
 }
 const executed = { kind: "executed", executionId: "execution", scope: "activeWorkflow" } satisfies Evidence
 const saved = { kind: "saved", path: "/analyst/result.lgp" } satisfies Evidence
+const fileFound = { kind: "savedFilePresence", fileExists: true } satisfies Evidence
+const reopened = { kind: "reopenedGraphRead", scope: "activeWorkflow", nodeCount: 2 } satisfies Evidence
 const savedFileRead = {
   kind: "savedFileRead",
   scope: "package",
@@ -73,7 +77,7 @@ const unconfirmed = (reason: Gap["reason"], call?: Gap["call"]): Gap => ({ reaso
 const ref = (messageID: string, toolCallID: string) => ({ messageID, toolCallID })
 
 test("saved-file evidence belongs to the original Save turn, not a later inspection or replay", () => {
-  const evidence = [saved, { kind: "savedFilePresence", fileExists: true }, savedFileRead] satisfies Evidence[]
+  const evidence = [saved, reopened, fileFound, savedFileRead]
   const history = [
     user("original"),
     step("save", "save-op", evidence),
@@ -100,6 +104,54 @@ test.each([undefined, null, false, true])("Save without a file-read receipt repo
   expect(result.notVerified).toContainEqual({
     reason: "noSavedFileReadReceipt", status: "unconfirmed", call: ref("save", "save-tool"),
   })
+})
+
+test("the path and file-read fact both need file presence and reopening", () => {
+  for (const evidence of [
+    [saved, fileFound, savedFileRead],
+    [saved, reopened, savedFileRead],
+    [saved, reopened, { kind: "savedFilePresence", fileExists: null }, savedFileRead],
+    [saved, reopened, { kind: "savedFilePresence", fileExists: false }, savedFileRead],
+  ] satisfies Evidence[][]) {
+    const result = appVerifiedSummary([user("prompt"), step("save", "save-op", evidence)], "prompt")
+
+    expect(result.facts.find(({ evidence }) => evidence.kind === "saved")).toMatchObject({ evidence: saved })
+    expect(result.facts.find(({ evidence }) => evidence.kind === "saved")).not.toHaveProperty("savePathConfirmed")
+    expect(result.facts.map(({ evidence }) => evidence)).not.toContainEqual(savedFileRead)
+    expect(result.notVerified).not.toContainEqual(expect.objectContaining({ reason: "noSavedFileReadReceipt" }))
+  }
+})
+
+test("file presence confirms a path only for the reopened Save from the same admission", () => {
+  const first = { ...order, startSequence: 4, confirmedSequence: 5 }
+  const other = { ...order, documentId: "other", startSequence: 4, confirmedSequence: 5 }
+  const history = [
+    user("prompt"),
+    step("save", "save-op", [saved, reopened], first),
+    step("other-save", "save-op", [saved, fileFound, savedFileRead], other),
+  ]
+  const facts = () => appVerifiedSummary(history, "prompt").facts
+  const saves = () => facts().filter(({ evidence }) => evidence.kind === "saved")
+  const fileReads = () => facts().filter(({ evidence }) => evidence.kind === "savedFileRead")
+
+  expect(saves()).toHaveLength(2)
+  expect(saves()).not.toContainEqual(expect.objectContaining({ savePathConfirmed: true }))
+  expect(fileReads()).toEqual([])
+
+  history.push(step("inspect", "save-op", [saved, fileFound, savedFileRead], { ...first, confirmedSequence: 6 }, "inspection"))
+
+  expect(saves()).toEqual([
+    expect.objectContaining({
+      evidence: saved,
+      savePathConfirmed: true,
+      source: expect.objectContaining({ messageID: "save" }),
+    }),
+    expect.objectContaining({ evidence: saved, source: expect.objectContaining({ messageID: "other-save" }) }),
+  ])
+  expect(saves()[1]).not.toHaveProperty("savePathConfirmed")
+  expect(fileReads()).toEqual([
+    expect.objectContaining({ evidence: savedFileRead, source: expect.objectContaining({ messageID: "inspect" }) }),
+  ])
 })
 
 test("turn summary cites the read step and does not inherit launches or saves from other turns", () => {
@@ -266,23 +318,35 @@ test("a successful wait settles only its operation; another failed node keeps bo
   ])
 })
 
-test("summary RPC reads only the exact session in its Location", async () => {
-  const input = { sessionID: "ses_session", promptID: "msg_old_prompt" }
+test("summary RPC reads only the confirmed session in its Location", async () => {
+  const decode = Schema.decodeUnknownSync(request)
+  const input = decode({ sessionID: "ses_session", promptID: "msg_old_prompt" })
   let reads = 0
-  const run = (owned: boolean) =>
-    appVerifiedHandler(
-      {
-        turnMessages: async ({ sessionID, promptID }) => {
-          reads++
-          expect(String(sessionID)).toBe(input.sessionID)
-          expect(String(promptID)).toBe(input.promptID)
-          return [user(input.promptID), step("save", "save-op", saved)]
-        },
+
+  const run = appVerifiedHandler(
+    {
+      turnMessages: async (target) => {
+        reads++
+        expect(target).toEqual(input)
+        return [user(input.promptID), step("save", "save-op", saved)]
       },
-      async (sessionID) => owned && sessionID === input.sessionID,
-    )(input)
-  expect((await run(true)).facts.map(({ evidence }) => evidence)).toEqual([saved])
-  expect(await run(false)).toEqual({ facts: [], notVerified: [unconfirmed("promptUnavailable")] })
+    },
+    async (sessionID) => {
+      if (sessionID === "ses_lookup_failed") throw new Error("Session lookup failed")
+
+      return sessionID === input.sessionID
+    },
+  )
+
+  expect((await run(input)).facts.map(({ evidence }) => evidence)).toEqual([saved])
+
+  for (const sessionID of ["ses_another", "ses_lookup_failed"]) {
+    expect(await run(decode({ ...input, sessionID }))).toEqual({
+      facts: [],
+      notVerified: [unconfirmed("promptUnavailable")],
+    })
+  }
+
   expect(reads).toBe(1)
 })
 
@@ -332,14 +396,14 @@ test("a late Save receipt resolves the original and does not count an ambiguous 
     unconfirmed("noSavedFileReadReceipt", ref("save", "save-tool")),
   ])
 
-  const savedAndRead = [saved, { kind: "savedFilePresence", fileExists: true }, savedFileRead] satisfies Evidence[]
+  const savedAndRead = [saved, fileFound, savedFileRead]
   const window = { ...admission, confirmedSequence: 12 }
   const inspection = step("inspection", "save-1", savedAndRead, window, "inspection")
   const replay = step("replay", "save-1", savedAndRead, window, "replay")
   for (const confirmation of [inspection, replay]) {
     const verified = appVerifiedSummary([...history, confirmation], "prompt")
     expect(verified.facts.map(({ evidence, source }) => [evidence, source.toolCallID])).toEqual(
-      savedAndRead.map((evidence) => [evidence, confirmation.id + "-tool"]),
+      [saved, fileFound].map((evidence) => [evidence, confirmation.id + "-tool"]),
     )
     expect(verified.notVerified.some(({ reason }) => reason === "noSaveReceipt")).toBe(false)
     expect(verified.notVerified.some(({ reason }) => reason === "noSavedFileReadReceipt")).toBe(false)
