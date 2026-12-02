@@ -27418,6 +27418,10 @@ Windows и стенд не запускались, модель не вызыв�
 - `dock_prepare` передаёт готовый ID разговора и поколение в проверку доступа к пакету в `packages/loginom-host/src/{host,host-port}.ts`. Отдельный `package.recheck` по-прежнему вычисляет ID сам. `diagnostics-export.ts` использует один хеш сессии для поиска файлов и манифеста, одинаковые ID Dock-сессий хешируются по одному разу. Формат вывода и общие файлы OpenCode не менялись.
 - PR проверил метаданные `dock_prepare` и отдельный `package.recheck` через Node Host. Наборы экспорта и CLI диагностики прошли 29/29, Loginom Agent — 219/219.
 
+## Перенос исправлений OpenCode перед выпуском (LAB-3028)
+
+- [OpenCode #64532](https://github.com/anomalyco/opencode/pull/64532), `c1db8f25db`. Открытие SQLite больше не запускает синхронный пассивный checkpoint WAL. Правка источников применена напрямую. Отдельная регрессия в `packages/core/test/database.test.ts` проверяет чтение подтверждённых данных из WAL без роста основного файла и сохраняет локальные проверки прав доступа. CAT-12.
+- [OpenCode #65441](https://github.com/anomalyco/opencode/pull/65441), `b8e5454947`. Отмена подписки проверяется перед выдачей накопленных событий, в том числе после EOF или ошибки источника. Правка и обе регрессии из PR применены напрямую к `packages/client/src/shared-events.ts` и `packages/client/test/shared-events.test.ts`. CAT-12.
 
 ## Исправления upstream перед выпуском (LAB-3029)
 
