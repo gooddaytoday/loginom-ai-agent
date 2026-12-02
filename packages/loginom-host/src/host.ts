@@ -26,7 +26,7 @@ import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { launchNodeHost, NodeHostStartupError } from "./node-client"
 import type { NodeOutputReceipt } from "./node-output"
-import { decodeBusy } from "./step-progress"
+import { decodeBusySnapshot } from "./step-progress"
 import { decodeFolderListings, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
@@ -1331,8 +1331,9 @@ export async function createLoginomHost(options: {
       const result = await (await child).request("work", undefined, 5_000)
       if (result && typeof result === "object" && "busy" in result) {
         if (result.busy === null) return null
-        const busy = decodeBusy(result.busy)
-        if (busy) return busy
+        const busy = decodeBusySnapshot(result.busy)
+
+        if (busy._tag === "Some") return busy.value
       }
       throw new Error("LOGINOM_REPLY_INVALID")
     },

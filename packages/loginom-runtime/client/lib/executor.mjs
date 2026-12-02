@@ -5569,6 +5569,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // the owned worker or removing its private local download cache.
     closeNodeOperations:()=>nodeJobs.close(),
     markEditedDraft,settleEditedDraft,isEditedDraft:id=>operations.get(id)?.retainedDraftChanged===true,
+    manualGraphEditObserved:id=>operations.get(id)?.targetPhase?.manualEditObserved===true,
     stepReceipt:id=>operations.get(id)?.outcome,
     stepReboundScope:id=>operations.get(id)?.reboundScope,
     stepContinuationWindow(id){
