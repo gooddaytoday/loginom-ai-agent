@@ -14,7 +14,7 @@ import { lstat, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {createHash,randomUUID} from 'node:crypto';
-import {savedPackagePath} from './write-outcome.mjs';
+import {isReadCall, savedPackagePath} from './write-outcome.mjs';
 import { openArchive } from './archive.mjs';
 import { diagnoseConnection } from './diagnostics.mjs';
 import { browserDownloadEnvironment } from './browser-launch.mjs';
@@ -642,6 +642,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               const blocked = stepRetry?.blockedOperation();
               const requestedPreparation = preparationRequest;
               const copyForEdit = args.copy_for_edit === true;
+              const readOnly = isReadCall({name:'dock_prepare', arguments:args, packageArtifact:privatePackage});
               const held = blocked && JSON.parse(session.metadata.workspacePreparation?.identity ?? 'null');
               const boundCopyPreparation = preparedCopy && {...preparedCopy.request, package_path:preparedCopy.draft.path};
               let edit;
@@ -666,13 +667,15 @@ export async function createBridge(config, session, { browserTransport: managedB
                   if (!edit) {
                     actionRuntime.assertPreparationAllowed();
                     copyStarted = true;
-                    edit = await copies.execute('begin', {originalPath:requestedPreparation.package_path}, extra.signal);
+                    edit = await copies.execute('begin', {
+                      originalPath:requestedPreparation.package_path, operationId:args.operation_id ?? null,
+                    }, extra.signal);
                   }
                   copyOpened = true;
                   preparationRequest = {...preparationRequest, package_path:edit.path};
                 } else {
                   const path = preparationRequest.package_path ?? session.metadata.workspacePreparation?.state?.package_ref?.path;
-                  const draft = await copies.guard(path);
+                  const draft = await copies.guard(path, {readOnly});
                   if (draft && (preparationRequest.intent === 'new_draft' || path !== draft))
                     throw Error('Prepare the existing agent copy for this conversation');
                 }
@@ -757,7 +760,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 ownedUnsavedDraft.state=structuredClone(state);
               if (copies && !copyAction && state.status === 'READY') {
                 const path = state.package_ref?.path;
-                const draft = await copies.guard(path);
+                const draft = await copies.guard(path, {readOnly});
                 if (draft && path !== draft) {
                   session.metadata.workspaceReady = false;
                   throw Error('Prepared workflow is outside the owned agent copy');
@@ -1288,6 +1291,10 @@ export async function createBridge(config, session, { browserTransport: managedB
       } catch (error) {
         const detail = String(error.message);
         const message = config.apiKey ? maskKnownValues(detail, [config.apiKey]) : detail;
+        if (error instanceof PackageCopyError && error.code === 'rollback_path_occupied')
+          return {isError:true,content:[{type:'text',text:JSON.stringify({
+            code:error.code, path:error.data.path, message:'Исходный путь временного файла копии занят. Оба файла сохранены.',
+          })}]};
         if (!copyOpened && request.params.name === 'dock_prepare' && request.params.arguments?.copy_for_edit === true
             && (!copyStarted || error instanceof PackageCopyError && error.code !== 'state_check_required'))
           return {isError:true,content:[{type:'text',text:JSON.stringify({
@@ -1566,6 +1573,11 @@ export async function createBridge(config, session, { browserTransport: managedB
         }
         if (closing) forgetCopyPreparation();
         return result;
+      },
+      rollbackPackageCopy(input, signal) {
+        if (!copies || !actionRuntime || shutdownStarted || recovery.unsettled() || actionRuntime.hasUnsettledWork())
+          throw stateCheck();
+        return copies.rollback(input, signal);
       },
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,
       async inspectWithoutRecovery(args, options) {
