@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { RuntimeStartupError, supervise, superviseKnowledge } from "../src/supervisor"
 import { writeHelp } from "../../loginom-runtime/client/test/support/help-fixture.mjs"
+import { hasConnectionFixture, loginomConnectionFixture } from "./fixtures/loginom-connection"
 
 const fixture = { directory: "", supervisor: "", node: process.env.LOGINOM_AI_AGENT_TEST_NODE ?? "" }
 beforeAll(async () => {
@@ -30,6 +31,53 @@ async function runSupervisor(source: string) {
   const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
   expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "", stderr: "" })
 }
+
+test.skipIf(!hasConnectionFixture)("the Host retains the navigation phase when validation Runtime is killed", async () => {
+  const navigating = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const f = await loginomConnectionFixture({
+    beforeNavigationReply() {
+      navigating.resolve()
+      return release.promise
+    },
+  })
+  const entry = join(f.directory, "validation.mjs")
+  const pidFile = join(f.directory, "runtime.pid")
+  const runtime = pathToFileURL(join(f.resources, "runtime/src/managed-entry.mjs")).href
+  let stopped: Promise<void> | undefined
+  try {
+    const journal = join(f.root, "startup-phases.jsonl")
+    const previous = { chat: "previous", phase: "login.navigation", status: "failed" }
+    await mkdir(f.root)
+    await writeFile(journal, JSON.stringify(previous) + "\n")
+    await writeFile(entry, `
+      import { writeFileSync } from "node:fs"
+      writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
+      await import(${JSON.stringify(runtime)})
+    `)
+    const input = {
+      node: join(f.resources, "bin/node"), entry, resources: f.resources, stateDir: f.root, generation: 1, chat: "interrupted",
+      validation: true, headless: true, startupDeadline: Date.now() + 15000,
+      connection: { url: f.url, username: "first-user", password: "fixture-password", apiKey: "" },
+    }
+    stopped = runSupervisor(`
+      await assert.rejects(supervise(${JSON.stringify(input)}), /LOGINOM_RUNTIME_DISCONNECTED/)
+    `)
+    await Promise.race([navigating.promise, stopped.then(() => { throw Error("Runtime exited before navigation") })])
+    const pid = Number(await readFile(pidFile, "utf8"))
+    expect(Number.isSafeInteger(pid) && pid > 1).toBe(true)
+    process.kill(pid, "SIGKILL")
+    await stopped
+    const rows = (await readFile(journal, "utf8")).trimEnd().split("\n")
+    const navigation = rows.map(row => JSON.parse(row)).filter(row => row.phase === "login.navigation")
+    expect(navigation).toEqual([previous, expect.objectContaining({ chat: "interrupted", status: "starting" })])
+    expect(await readFile(join(f.root, "startup-failures.jsonl"), "utf8")).toContain("LOGINOM_RUNTIME_DISCONNECTED")
+  } finally {
+    release.resolve()
+    await stopped?.catch(() => undefined)
+    await f.close()
+  }
+}, 25000)
 
 for (const scenario of [
   { failure: "LOGINOM_BROWSER_START_FAILED", knowledge: false, validation: false, closed: false },

@@ -14,6 +14,7 @@ import { closeManagedResources, writeCloseDiagnostics } from "./managed-resource
 import { observeLoginomWindow } from "./window-observer.mjs"
 import { dashboardStorage } from "./dashboard-storage.mjs"
 import { runtimeExitTimeout, shortLoginShutdownTimeout } from "./short-login-timeouts.mjs"
+import { publishValidationPhases, validationPhasesPath } from "./validation-phases.mjs"
 import { runtimeCallTimeout } from "./call-timeout.mjs"
 import { createExecutionJournal } from "../client/lib/execution-journal.mjs"
 import { loginBrowser, loginomAddress, reauthenticateReloadedPage } from "./connection-check.mjs"
@@ -108,17 +109,12 @@ createHook({
   destroy(id) { state.timers.delete(id) },
 }).enable()
 const requests = new Set()
-async function startupPhase(event, validationNavigation) {
+async function startupPhase(event, journal = join(state.startupStateDir, "startup-phases.jsonl")) {
   state.startupPhase = event.phase
-  const row = JSON.stringify({ version: 1,
+  await appendFile(journal, JSON.stringify({ version: 1,
     recorded_at: new Date().toISOString(), generation: state.owner.generation, chat: state.owner.chat,
     elapsed_ms: Math.round(performance.now() - state.startupStarted), ...event,
-  }) + "\n"
-  if (validationNavigation && event.phase === "login.navigation") validationNavigation.push(row)
-  else await appendStartupPhases(row)
-}
-async function appendStartupPhases(rows) {
-  await appendFile(join(state.startupStateDir, "startup-phases.jsonl"), rows, { mode: 0o600 }).catch(() => undefined)
+  }) + "\n", { mode: 0o600 }).catch(() => undefined)
 }
 const terminalRows = []
 const terminalTrace = (stage) => {
@@ -313,13 +309,14 @@ async function handle(message) {
           clientRevision: resources.manifestHash, actionManifestDigest: resources.manifest.actionManifestSha256 } }),
       }
       if (input.validation === true) {
-        const navigation = []
+        const journal = validationPhasesPath(state.startupStateDir, input.chat)
         try {
-          await loginBrowser({ ...login, validationLogout, onPhase: event => startupPhase(event, navigation) })
+          await loginBrowser({ ...login, validationLogout, onPhase: event => startupPhase(event, journal) })
         } catch (error) {
-          if (navigation.length) await appendStartupPhases(navigation.join(""))
+          await publishValidationPhases(state.startupStateDir, input.chat)
           throw error
         }
+        await publishValidationPhases(state.startupStateDir, input.chat, true)
         send({ id: message.id, result: { checked: true, protocol: 1, generation: input.generation } })
         return
       }

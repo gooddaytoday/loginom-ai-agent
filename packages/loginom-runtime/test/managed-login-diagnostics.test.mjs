@@ -42,7 +42,7 @@ async function managedLogin(t, respond) {
   })
   const url = `http://127.0.0.1:${server.address().port}/app/`
   const request = (operation, input) => {
-    const reply = once(child, "message", { signal: AbortSignal.timeout(15000) }).then(([message]) => message)
+    const reply = once(child, "message", { signal: AbortSignal.timeout(20000) }).then(([message]) => message)
     child.send({ id: operation, operation, input })
     return reply
   }
@@ -58,9 +58,10 @@ async function managedLogin(t, respond) {
       assert.deepEqual(await request("close"), { id: "close", result: { closed: true } })
       assert.deepEqual(await exited, [0, null])
     },
-    async phases() {
-      const journal = await readFile(join(stateDir, "startup-phases.jsonl"), "utf8")
-      return journal.trimEnd().split("\n").map(line => JSON.parse(line))
+    async phases({ all = false } = {}) {
+      const names = all ? (await readdir(stateDir)).filter(name => /^startup-phases.*\.jsonl$/.test(name)) : ["startup-phases.jsonl"]
+      const journals = await Promise.all(names.map(name => readFile(join(stateDir, name), "utf8")))
+      return journals.flatMap(journal => journal.trimEnd().split("\n").map(line => JSON.parse(line)))
     },
   }
 }
@@ -106,14 +107,16 @@ for (const writable of [true,false]) test("managed login retains sanitized navig
     assert.ok(!text.includes(secret),secret)
 })
 
-for (const accepted of [true, false]) test(
-  accepted ? "managed validation omits navigation after confirmed logout" : "managed validation journals navigation after an incorrect password",
-  browserTest, async t => {
+for (const [outcome, title, expected] of [
+  ["success", "omits navigation after confirmed logout", ["login.logout ready"]],
+  ["password", "journals navigation after an incorrect password", ["login.navigation starting", "login.navigation ready"]],
+  ["logout", "journals navigation before an unconfirmed logout", ["login.navigation starting", "login.navigation ready", "login.logout failed"]],
+]) test("managed validation " + title, browserTest, async t => {
     let logouts = 0
     const fixture = await managedLogin(t, (request, response) => {
       if (request.url === "/logout") {
         logouts++
-        response.writeHead(204).end()
+        response.writeHead(outcome === "logout" ? 500 : 204).end()
         return
       }
       response.setHeader("Content-Type", "text/html")
@@ -137,20 +140,20 @@ for (const accepted of [true, false]) test(
             avatar.hidden = false
           }
           async function signOut() {
-            await fetch("/logout", { method: "POST" })
+            if (!(await fetch("/logout", { method: "POST" })).ok) return
             logout.hidden = avatar.hidden = true
             user.parentElement.hidden = false
           }
         </script>`)
     })
-    const reply = await fixture.start({ password: accepted ? "fixture-password" : "wrong-password" }, { validationLogout: true })
-    if (accepted) assert.deepEqual(reply, { id: "start", result: { checked: true, protocol: 1, generation: 1 } })
-    else assert.equal(reply.error, "LOGINOM_LOGIN_REJECTED")
-    const journal = await fixture.phases()
-    assert.deepEqual(journal.filter(row => row.phase === "login.navigation").map(row => row.status),
-      accepted ? [] : ["starting", "ready"])
-    assert.deepEqual(journal.filter(row => row.phase === "login.logout").map(row => row.status), accepted ? ["ready"] : [])
-    assert.equal(logouts, accepted ? 1 : 0)
+    const reply = await fixture.start({ password: outcome === "password" ? "wrong-password" : "fixture-password" }, { validationLogout: true })
+    if (outcome === "success") assert.deepEqual(reply, { id: "start", result: { checked: true, protocol: 1, generation: 1 } })
+    else assert.equal(reply.error, outcome === "password" ? "LOGINOM_LOGIN_REJECTED" : "LOGINOM_LOGOUT_UNCONFIRMED")
+    const relevant = journal => journal.filter(row => ["login.navigation", "login.logout"].includes(row.phase))
+      .map(row => row.phase + " " + row.status)
+    assert.deepEqual(relevant(await fixture.phases()), expected)
+    if (outcome === "success") assert.deepEqual(relevant(await fixture.phases({ all: true })), expected)
+    assert.equal(logouts, outcome === "password" ? 0 : 1)
     await fixture.close()
   },
 )

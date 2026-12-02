@@ -7,6 +7,7 @@ import { hostError, hostException } from "./errors"
 import { runtimeNoProxyKey } from "./system-proxy/environment"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { runtimeExitTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
+import { publishValidationPhases } from "../../loginom-runtime/src/validation-phases.mjs"
 import { recordLocalDiagnostics } from "../../loginom-runtime/client/lib/local-diagnostics.mjs"
 import type { WindowBounds } from "./browser-window"
 import type { UploadInput } from "./package-upload"
@@ -52,7 +53,10 @@ export type Launch = {
 const guardedCloseTimeout = 45_000
 const closeReplyAllowance = 3_000
 
-type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "startupLogDir" | "generation" | "environment"> & { diagnosticSecrets?: string[] }
+type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "startupLogDir" | "generation" | "environment"> & {
+  diagnosticSecrets?: string[]
+  validationChat?: string
+}
 export type KnowledgeLaunch = ProcessLaunch & { helpRoot: string }
 
 export class RuntimeStartupError extends Error {
@@ -169,7 +173,7 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
 export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: (value: unknown) => void) {
   if (!isAbsolute(input.resources)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   const picker = input.packageFolder !== undefined || input.packageScan === true
-  if (picker && (!Number.isSafeInteger(input.generation) || input.generation < 1 || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.chat)))
+  if ((picker || input.validation) && (!Number.isSafeInteger(input.generation) || input.generation < 1 || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.chat)))
     throw Error("LOGINOM_START_INVALID")
   const packageBrowserProfile = picker && process.platform === "win32" ? join(tmpdir(), "lb" + randomUUID()) : undefined
   const pickerProfiles = picker ? [
@@ -178,7 +182,8 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
   ] : []
   // Browser validation follows the separate local Help check in Host.
   const runtime = await superviseProcess(
-    { ...input, diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
+    { ...input, validationChat: input.validation ? input.chat : undefined,
+      diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
     { ...input, packageBrowserProfile, environment: undefined, protocol: 1, ...(onWindow ? { observeWindow: true } : {}) },
     Math.max(1, Math.min(input.validation ? 210_000 : 120_000, (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
@@ -421,6 +426,10 @@ async function superviseProcess(
       () => true,
       () => false,
     )
+    const lostRuntime = child.signalCode !== null ||
+      (child.exitCode !== null && cause instanceof Error && cause.message === "LOGINOM_RUNTIME_DISCONNECTED")
+    if (input.validationChat && lostRuntime)
+      await publishValidationPhases(input.startupLogDir ?? input.stateDir, input.validationChat)
     // A closed worker does not certify server logout.
     const logoutUnconfirmed = pickerProfiles.length > 0 && cause instanceof Error && cause.message === "LOGINOM_LOGOUT_UNCONFIRMED"
     throw new RuntimeStartupError(signal?.aborted && cleanupConfirmed && !logoutUnconfirmed ? signal.reason : cause, cleanupConfirmed)
