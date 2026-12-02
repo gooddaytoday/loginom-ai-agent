@@ -244,6 +244,8 @@ async function handle(message) {
         throw Error("LOGINOM_START_INVALID")
       if (input.packageUpload !== undefined && (!packageReader || packageScan || input.packageFolder !== "/user" || input.packageQuery !== undefined))
         throw Error("LOGINOM_START_INVALID")
+      if (input.packageDownload !== undefined && (input.packageDownload !== true || input.packagePath === undefined))
+        throw Error("LOGINOM_START_INVALID")
       if (input.packagePath !== undefined && (!packageReader || packageScan || input.packageQuery !== undefined
           || input.packageUpload !== undefined || !packageReader.isPackageFolder(input.packagePath)
           || !input.packagePath.startsWith(input.packageFolder + "/") || !/\.lgp$/i.test(input.packagePath)))
@@ -316,6 +318,7 @@ async function handle(message) {
           const packageBytes = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
             readAuthenticated: (page, readDeadline) => packageReader.readStoredPackage(page, {
               ...owner, path: input.packagePath, signal: state.startupController.signal, deadline: readDeadline,
+              unsizedStream: input.packageDownload === true,
             }),
           })
           send({ id: message.id, result: { packageBytes, protocol: 1, generation: input.generation } })
@@ -592,12 +595,13 @@ async function handle(message) {
     }
     if (message.operation === "packageCopy") {
       const { action, ...input } = message.input ?? {}
-      if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard"].includes(action))
+      if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard", "open"].includes(action))
         throw Error("LOGINOM_REQUEST_INVALID")
       const revision = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
       if ((action === "save-version" && !(revision(input.revision) || typeof input.operationId === "string")) ||
           (["check-save", "discard"].includes(action) && !revision(input.revision)) ||
           (action === "check-save" && typeof input.copyPath !== "string") ||
+          (action === "open" && typeof input.path !== "string") ||
           (action === "replace-original" && (typeof input.sourcePath !== "string" ||
             (input.fingerprint !== undefined && !revision(input.fingerprint)))) ||
           ((action === "undo-save" || input.recordID !== undefined) && !revision(input.recordID)))
