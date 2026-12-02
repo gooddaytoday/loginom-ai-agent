@@ -10,7 +10,7 @@ export async function savedCopyDigest(context, path) {
 }
 
 export function readSavedBytes(page, input) {
-  return page.evaluate(async ({ path, limit, origin, username }) => {
+  return page.evaluate(async ({ path, limit, origin, username, unsizedStream }) => {
     const active = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection;
     const connection = active();
     const session = connection?.Session;
@@ -20,18 +20,25 @@ export function readSavedBytes(page, input) {
     if (!ownsSession()) return null;
     const storage = await session.get_FileStorage();
     if (!ownsSession()) return null;
-    const info = await storage.GetFileInfo(path);
-    if (!info) return null;
-    let size;
-    try { size = await info.Size; } finally { await ReleaseObject(info, true); }
+    const fileSize = async () => {
+      const info = await storage.GetFileInfo(path);
+      if (!info) return null;
+      try { return await info.Size; } finally { await ReleaseObject(info, true); }
+    };
+    const size = await fileSize();
     if (!ownsSession() || !Number.isSafeInteger(size) || size < 1 || size > limit) return null;
     const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead);
     if (!stream) return null;
     try {
-      if (await stream.Size !== size || !ownsSession()) return null;
+      // Some servers' FileStorage streams report no Size. Only a plain read (`unsizedStream`) goes on without it: the
+      // file's size, taken again after the read, must still be the size read, so a grown file is not read as its
+      // prefix. A Save readback does not, since a same-size replacement after OpenFile would read as unchanged.
+      const streamSize = await stream.Size;
+      if ((streamSize === undefined ? !unsizedStream : streamSize !== size) || !ownsSession()) return null;
       const bytes = new Uint8Array(size);
       await stream.ReadBuffer(bytes);
-      if (await stream.Size !== size || !ownsSession()) return null;
+      const sizeAfterRead = streamSize === undefined ? await fileSize() : await stream.Size;
+      if (sizeAfterRead !== size || !ownsSession()) return null;
       let binary = '';
       for (let offset = 0; offset < bytes.length; offset += 16384)
         binary += String.fromCharCode(...bytes.subarray(offset, offset + 16384));

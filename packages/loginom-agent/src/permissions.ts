@@ -204,13 +204,25 @@ export const policyDeniedText = (entry: Pick<Entry, "action" | "kind">) =>
  * The kinds whose every table entry the rules deny, as the settings' «Запрещено» writes them (B2.6b2). OpenCode then
  * offers none of their tools whose action is denied outright. The terminal, off by default, is not named. `rules` are
  * the product's defaults and settings (the rules of the default agent `build`, which has no denies of its own) and the
- * session's; a later rule wins, as in OpenCode's `Permission.evaluate`.
+ * session's; a later rule wins, as in OpenCode's `Permission.evaluate`. A later rule that allows or asks some of an
+ * entry's resources keeps its kind unnamed: the documentation wizard denies `edit *` and then allows its reports.
  */
 export function deniedKinds(rules: readonly Permission.Rule[]) {
   return (Object.keys(kinds) as Kind[]).filter(
     (kind) =>
       kind !== "terminal" &&
-      settingRules(kind).every((entry) => permissionEffect(entry, rules, Wildcard.match) === "deny"),
+      settingRules(kind).every((entry) => {
+        const decided = rules.findLastIndex(
+          (rule) => Wildcard.match(entry.action, rule.action) && Wildcard.match(entry.resource, rule.resource),
+        )
+        const opened = rules.findLastIndex(
+          (rule) =>
+            rule.effect !== "deny" &&
+            Wildcard.match(entry.action, rule.action) &&
+            within(rule.resource, entry.resource),
+        )
+        return rules[decided]?.effect === "deny" && opened < decided
+      }),
   )
 }
 
