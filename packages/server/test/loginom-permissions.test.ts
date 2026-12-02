@@ -1085,6 +1085,50 @@ describe("loginom.product permissions (B2.6a)", () => {
   )
 
   it.live(
+    "a managed folder denial is shown as a partial restriction (F6)",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot({}, undefined, [
+          { action: "tool.use", resource: "edit:private/*", effect: "deny" },
+        ])
+        const id = yield* test.create("F6 managed folder")
+        const at = `location[directory]=${encodeURIComponent(test.dir)}`
+        const terminal = yield* test.call(`/api/rpc/loginom.permission/terminalPolicy?${at}`, { input: {} })
+        expect(terminal.body).toEqual({ output: { disabled: false, managed: [{ kind: "write", effect: "mixed" }] } })
+        expect((yield* test.ask(id, { action: "edit", resources: ["private/data.md"], source })).effect).toBe("deny")
+        expect((yield* test.ask(id, { action: "edit", resources: ["public/data.md"], source })).effect).toBe("ask")
+      }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "a closed startup snapshot still blocks shell after the machine network field is removed (F6)",
+    () =>
+      Effect.gen(function* () {
+        const file = "/etc/loginom-ai-agent/policy.json"
+        let policy: MachinePolicy.Result = { kind: "valid", file, fields: { network: "intranet" } }
+        const test = yield* boot(
+          { permissions: settingRules("terminal", "ask") },
+          undefined, undefined, undefined, undefined, { network: "online" },
+          () => Promise.resolve(policy),
+        )
+        const id = yield* test.create("F6 startup floor")
+        const at = `location[directory]=${encodeURIComponent(test.dir)}`
+        const terminal = () => test.call(`/api/rpc/loginom.permission/terminalPolicy?${at}`, { input: {} })
+        expect((yield* terminal()).body).toEqual({ output: { disabled: true, source: "administrator" } })
+
+        const marker = path.join(test.dir, "shell-ran")
+        for (const fields of [{}, { network: "online" as const }]) {
+          policy = { kind: "valid", file, fields }
+          expect((yield* terminal()).body).toEqual({ output: { disabled: true, source: "administrator" } })
+          expect((yield* test.call(`/api/session/${id}/shell?${at}`, { command: `touch ${marker}` })).status).toBe(403)
+        }
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "a machine policy change revokes a pending shell launch and denies new launches in both closed modes (F6)",
     () =>
       Effect.gen(function* () {
@@ -1604,7 +1648,7 @@ describe("loginom.product the administrator's deny (B2.6c, В-69)", () => {
         expect(status.body).toEqual({
           output: {
             disabled: false,
-            managed: ["read", "save", "web"].map((kind) => ({ kind, effect: "mixed" })),
+            managed: ["read", "write", "save", "export", "web"].map((kind) => ({ kind, effect: "mixed" })),
           },
         })
         const id = yield* test.create("locked")
@@ -1627,7 +1671,7 @@ describe("loginom.product the administrator's deny (B2.6c, В-69)", () => {
           expect([request.action, again.effect]).toEqual([request.action, "ask"])
           expect(yield* test.reply(id, again.id, "reject")).toBe(204)
         }
-        // A deny of one resource does not lock its row: the grant answers, and that resource stays denied.
+        // A partial restriction leaves a conversation grant available for its other resources.
         for (const [kind, action, asked, other, denied] of [
           ["write", "edit", "report.md", "other.md", "secret.md"],
           ["export", "loginom_dock_node_apply", "exports.text", "exports.lgd", "exports.excel"],

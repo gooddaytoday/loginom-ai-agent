@@ -252,7 +252,7 @@ interface Runs {
     readonly timeout: number
     readonly toolCall: ToolCall | undefined
     readonly waited: boolean
-  }) => Effect.Effect<Info, PersistentPty.UnavailableError | PersistentPty.RequestError>
+  }) => Effect.Effect<Info, PersistentPty.UnavailableError | PersistentPty.RequestError | TerminalPolicy.DisabledError>
   readonly timeout: (run: Run, duration: number) => Effect.Effect<void>
   readonly stop: (run: Run, reason: StopReason) => Effect.Effect<void>
   readonly remove: (id: Shell.ID) => Effect.Effect<void>
@@ -922,7 +922,6 @@ const layer = () =>
         yield* annotate(info)
 
         if (runs) {
-          yield* terminal.assertAllowed
           const created = yield* runs
             .create({
               info,
@@ -953,11 +952,11 @@ const layer = () =>
         // Spawn through the Environment and stream combined output to the file. The handle is scope-bound, so
         // the managing fiber keeps its scope open until the command terminates (it awaits `done` at the
         // end). `create` returns once `ready` resolves with the registered command.
-        yield* terminal.assertAllowed
-        const ready = Deferred.makeUnsafe<Spawned, AppProcess.AppProcessError>()
+        const ready = Deferred.makeUnsafe<Spawned, AppProcess.AppProcessError | TerminalPolicy.DisabledError>()
         runFork(
           Effect.scoped(
             Effect.gen(function* () {
+              yield* terminal.assertAllowed
               const handle = yield* environment.spawner
                 .spawn(
                   ChildProcess.make(invocation.shell, args, {
@@ -1103,7 +1102,7 @@ const layer = () =>
               // release (kill) the process before its exit is observed.
               yield* Deferred.await(command.done).pipe(Effect.catch(() => Effect.void))
             }),
-          ).pipe(Effect.catchTag("AppProcessError", (error) => Deferred.fail(ready, error))),
+          ).pipe(Effect.catch((error) => Deferred.fail(ready, error))),
         )
 
         const command = yield* Deferred.await(ready)

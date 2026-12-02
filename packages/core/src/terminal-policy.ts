@@ -1,5 +1,6 @@
 export * as TerminalPolicy from "./terminal-policy.js"
 
+import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { terminalClosedText } from "@loginom-ai-agent/product/permissions"
@@ -11,6 +12,12 @@ export class DisabledError extends Schema.TaggedError<DisabledError>()("Terminal
   override get message() {
     return terminalClosedText
   }
+}
+
+function restriction(policy: MachinePolicy.Result) {
+  if (policy.kind === "invalid") return "policy-error"
+  const mode = NetworkMode.managedMode(policy)
+  if (mode === "intranet" || mode === "device") return "administrator"
 }
 
 export class Service extends Context.Service<
@@ -28,16 +35,13 @@ export function configured(readPolicy = MachinePolicy.read) {
       Service,
       Effect.gen(function* () {
         const { config } = yield* Global.Service
-        // F1 applies a saved profile mode on restart. The machine policy can tighten that mode in this process.
-        const preference = yield* Effect.promise(() => NetworkMode.read(config, { kind: "absent", file: "" }))
-        const source = Effect.promise(readPolicy).pipe(
-          Effect.map((policy) => {
-            if (policy.kind === "invalid") return "policy-error"
-            const managed = NetworkMode.managedMode(policy)
-            if (managed !== undefined) return managed === "online" ? undefined : "administrator"
-            return preference === "online" ? undefined : "network"
-          }),
-        )
+        const read = Effect.promise(readPolicy)
+        const started = ServiceHost.networkSnapshot()
+        const startupPolicy = started?.policy ?? (yield* read)
+        const startupMode = started?.mode ?? (yield* Effect.promise(() => NetworkMode.read(config, startupPolicy)))
+        // The machine file can tighten F1's running mode. Relaxing the startup restriction requires a restart.
+        const startupRestriction = startupMode === "online" ? undefined : (restriction(startupPolicy) ?? "network")
+        const source = read.pipe(Effect.map((policy) => restriction(policy) ?? startupRestriction))
         return Service.of({
           source,
           assertAllowed: source.pipe(Effect.flatMap((source) => source ? Effect.fail(new DisabledError()) : Effect.void)),

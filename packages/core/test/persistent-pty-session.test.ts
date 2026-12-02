@@ -10,6 +10,7 @@ import { Location } from "@opencode/core/location"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
+import { TerminalPolicy } from "@opencode/core/terminal-policy"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
@@ -31,6 +32,38 @@ const transport = Layer.succeed(
     bind: () => ({ execute: () => Effect.die("Unexpected WebSocket execution") }),
     close: () => Effect.void,
     closeAll: Effect.void,
+  }),
+)
+
+it.live("blocks an already-received input after policy tightens during the daemon lookup", () =>
+  Effect.gen(function* () {
+    const daemon = yield* fakeDaemon()
+    let closed = false
+    const source = Effect.sync(() => closed ? "administrator" as const : undefined)
+    const policy = TerminalPolicy.node.replace(
+      Layer.succeed(TerminalPolicy.Service, { source, assertAllowed: Effect.void }),
+    )
+    yield* Effect.gen(function* () {
+      const pty = yield* PersistentPty.Service
+      const { path: cwd } = yield* tmpdirScoped()
+      const terminal = yield* pty.create(Session.ID.make("ses_policy"), { args: [], cwd, title: "test", env: {} })
+      const data = Buffer.from("command")
+      yield* pty.input(terminal.id, "controller", 80, 24, data)
+      const arrived = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      daemon.holdGet.wait = () => {
+        arrived.resolve()
+        return resume.promise
+      }
+      const pending = yield* pty.input(terminal.id, "controller", 80, 24, data).pipe(Effect.result, Effect.forkScoped)
+      yield* Effect.promise(() => arrived.promise)
+      closed = true
+      resume.resolve()
+      expect(yield* Fiber.join(pending)).toMatchObject({
+        _tag: "Failure", failure: { _tag: "TerminalPolicy.DisabledError" },
+      })
+      expect(daemon.ops.filter((op) => op === "input")).toHaveLength(1)
+    }).pipe(Effect.provide(layer(daemon, [policy])))
   }),
 )
 
@@ -258,7 +291,10 @@ const nextRemoved = (bus: Bus.Interface) =>
     .subscribe(Removed)
     .pipe(Stream.runHead, Effect.map(Option.getOrThrow), Effect.forkScoped({ startImmediately: true }))
 
-const layer = (daemon: { readonly options: PersistentPty.Options }) =>
+const layer = (
+  daemon: { readonly options: PersistentPty.Options },
+  replacements: LayerNode.Replacements = [],
+) =>
   AppNodeBuilder.build(
     LayerNode.group([
       Database.node,
@@ -277,6 +313,7 @@ const layer = (daemon: { readonly options: PersistentPty.Options }) =>
       SessionModelTransport.node.replace(transport),
       PersistentPty.node.replace(PersistentPty.configured(daemon.options)),
       offlineModels,
+      ...replacements,
     ],
   )
 

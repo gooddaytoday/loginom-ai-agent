@@ -107,6 +107,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
                   "PersistentPty.InvalidCwdError": (error) =>
                     new InvalidRequestError({ message: error.message, kind: "invalid_cwd", field: "cwd" }),
                   "PersistentPty.UnavailableError": unavailable,
+                  "TerminalPolicy.DisabledError": ({ message }) => new ForbiddenError({ message }),
                 }),
               ),
           }
@@ -246,29 +247,36 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
             attachment.activate()
           })
 
+          const acceptInput = (
+            effect: Effect.Effect<void, PersistentPty.NotFoundError | PersistentPty.UnavailableError | TerminalPolicy.DisabledError>,
+          ) =>
+            effect.pipe(
+              Effect.catchTag("TerminalPolicy.DisabledError", () =>
+                Effect.sync(() => {
+                  Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "Terminal disabled by network policy"))
+                }),
+              ),
+              Effect.ignore,
+            )
           yield* runPtySocket({
             socket,
             outbox,
             onOpen,
             onMessage: Effect.fnUntraced(function* (message) {
               if (!attachment) return
-              if (yield* terminalPolicy.source) {
-                Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "Terminal disabled by network policy"))
-                return
-              }
               const data = typeof message === "string" ? Buffer.from(message) : message
               if (!framedInput)
-                return yield* pty
-                  .input(ctx.params.ptyID, attachmentID, attachment.info.size.cols, attachment.info.size.rows, data)
-                  .pipe(Effect.ignore)
+                return yield* acceptInput(
+                  pty.input(ctx.params.ptyID, attachmentID, attachment.info.size.cols, attachment.info.size.rows, data),
+                )
               if (data.byteLength < 5) return
               const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
               const type = data[0]
               const cols = view.getUint16(1)
               const rows = view.getUint16(3)
               if ((type !== 0 && type !== 1) || cols === 0 || rows === 0) return
-              if (type === 0) return yield* pty.control(ctx.params.ptyID, attachmentID, cols, rows).pipe(Effect.ignore)
-              yield* pty.input(ctx.params.ptyID, attachmentID, cols, rows, data.subarray(5)).pipe(Effect.ignore)
+              if (type === 0) return yield* acceptInput(pty.control(ctx.params.ptyID, attachmentID, cols, rows))
+              yield* acceptInput(pty.input(ctx.params.ptyID, attachmentID, cols, rows, data.subarray(5)))
             }),
             detach: () => attachment?.detach(),
           })

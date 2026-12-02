@@ -40,7 +40,14 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
       {},
       { location, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) },
     )
-    return { status, owns: () => policySource() === request }
+    // Keep the confirmed values through refetches of this server and Location.
+    return {
+      status,
+      owns: () => {
+        const current = source()
+        return current?.server.id === target.server.id && current.directory === target.directory
+      },
+    }
   })
 
   const effective = () => {
@@ -116,6 +123,7 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
   const label = (effect: ReturnType<typeof current>) => ctx.t(`permission_${effect}`)
   const disabled = () => state().type !== "ready"
 
+  const terminalOff = () => effective()?.disabled || managed("terminal") === "deny"
   const terminalAvailable = () => effective()?.disabled === false && !managed("terminal")
   const terminalManaged = () => effective()?.source === "administrator" || effective()?.source === "policy-error" || Boolean(managed("terminal"))
   const editable = (kind: Kind) => kind === "terminal" ? terminalAvailable() : !managed(kind)
@@ -130,7 +138,8 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
 
   const terminalDescription = () => {
     if (effective()?.disabled) return ctx.t("permissionTerminalClosedNetwork")
-    if (managed("terminal")) return ctx.t("permissionTerminalAdministrator")
+    if (managed("terminal") === "deny") return ctx.t("permissionTerminalAdministrator")
+    if (managed("terminal") === "mixed") return ctx.t("permissionPolicyRestricted")
     if (terminalAvailable()) return description("terminal")
     return ctx.t("permissionTerminalPolicyUnavailable")
   }
@@ -250,12 +259,12 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
                 description={terminalDescription()}
                 hideLabel
                 disabled={disabled() || !terminalAvailable()}
-                checked={terminalAvailable() && current("terminal") === "ask"}
+                checked={Boolean(effective() && !terminalOff() && current("terminal") === "ask")}
                 onChange={(checked) =>
                   dispatch({ type: "save", selected: [{ kind: "terminal", effect: checked ? "ask" : "deny" }] })
                 }
               />
-              <Show when={effective() && !terminalAvailable()}>
+              <Show when={terminalOff()}>
                 <span class="text-12-regular text-text-base">{ctx.t("permissionTerminalOff")}</span>
               </Show>
               <Show when={terminalManaged()}>

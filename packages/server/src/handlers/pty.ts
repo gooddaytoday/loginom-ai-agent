@@ -49,7 +49,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
             pty.create({
               ...ctx.payload,
               cwd: ctx.payload.cwd || location.directory,
-            }),
+            }).pipe(Effect.catchTag("TerminalPolicy.DisabledError", ({ message }) => new ForbiddenError({ message }))),
           )
         }),
       )

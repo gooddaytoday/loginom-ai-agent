@@ -8,6 +8,37 @@ import { makeDaemonTransport } from "../src/persistent-pty/daemon"
 import { frame, listen, pong, temporaryDirectory, terminal, writeRegistration } from "./fixture/persistent-pty-daemon"
 import { it } from "./lib/effect"
 
+it.live("does not dispatch PTY creation admitted before a slow daemon connection tightened policy", () =>
+  Effect.gen(function* () {
+    const { root, directory } = yield* temporaryRuntime()
+    const socketPath = path.join(directory, "daemon.sock")
+    const arrived = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let allowed = true
+    let creates = 0
+    yield* listen(socketPath, (_socket, request) => {
+      if (request.op === "ping") {
+        arrived.resolve()
+        return resume.promise.then(() => ({ ...pong, instance_id: "daemon" }))
+      }
+      if (request.op === "create_pty") creates++
+      return { type: "ok" }
+    })
+    yield* Effect.promise(() => writeRegistration(directory, socketPath, "daemon"))
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+    const create = daemon.request({ op: "create_pty" }, true, Effect.sync(() => allowed))
+    const pending = yield* create.pipe(Effect.result, Effect.forkScoped)
+    yield* Effect.promise(() => arrived.promise)
+    allowed = false
+    resume.resolve()
+    expect(yield* Fiber.join(pending)).toMatchObject({ _tag: "Failure", failure: { kind: "policy" } })
+    expect(creates).toBe(0)
+    allowed = true
+    expect(yield* create).toEqual({ type: "ok" })
+    expect(creates).toBe(1)
+  }),
+)
+
 it.live("rediscovers a same-protocol daemon after its registration rotates", () =>
   Effect.gen(function* () {
     const { root, directory } = yield* temporaryRuntime()

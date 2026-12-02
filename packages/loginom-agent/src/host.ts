@@ -21,6 +21,7 @@ import { decodeFolderListings, packageConnectionError, type ReadFolder, type Sto
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import type { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
@@ -39,6 +40,7 @@ export type Connection = {
 type Started = {
   readonly root: string
   readonly network?: NetworkMode.Mode
+  readonly networkPolicy?: MachinePolicy.Result
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
@@ -80,6 +82,7 @@ export async function start(input: {
   networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
   network?: NetworkMode.Mode
+  networkPolicy?: MachinePolicy.Result
   connect?: () => Promise<Connection>
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
@@ -105,6 +108,7 @@ export async function start(input: {
   const current: Started = {
     root,
     network: input.network,
+    networkPolicy: input.networkPolicy,
     networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
@@ -144,6 +148,12 @@ export async function start(input: {
 export function storageRoot() {
   const current = state.current
   if (current && !current.closing) return current.root
+}
+
+export function networkSnapshot() {
+  const started = state.current
+  if (started && !started.closing && started.network !== undefined && started.networkPolicy !== undefined)
+    return { mode: started.network, policy: started.networkPolicy }
 }
 
 export async function networkMode(config: string) {

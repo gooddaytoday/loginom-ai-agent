@@ -1620,6 +1620,61 @@ test("permissions stay editable while the terminal policy waits for a cold plugi
 })
 
 for (const width of [1440, 390]) {
+  test(`F6 keeps confirmed permission locks during a delayed refresh (${width}px)`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const patches: ConfigPatch[] = []
+    let locked = true
+    await mockWorkspace(page, {
+      name: "Managed permissions",
+      directory,
+      configEntries: [{
+        type: "document",
+        path: "/profile/loginom-ai-agent.jsonc",
+        profile: true,
+        info: { permissions: [{ action: "edit", resource: "*", effect: "allow" }] },
+      }],
+      onConfigUpdate: (patch) => patches.push(patch),
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.permission" && method === "terminalPolicy")
+          return {
+            output: locked
+              ? { disabled: true, source: "administrator", managed: [{ kind: "write", effect: "mixed" }] }
+              : { disabled: false },
+          }
+      },
+    })
+    await page.goto("/settings?tab=permissions")
+    const settings = page.getByTestId("settings-screen")
+    const write = settings.getByRole("combobox", { name: "Create and change project files" })
+    const terminal = settings.getByRole("switch", { name: "Allow the agent to use the terminal" })
+    await expect(write).toHaveAccessibleDescription("Set by your administrator")
+
+    const refresh = await holdRoute(page, (url) => url.pathname.endsWith("/loginom.permission/terminalPolicy"), {
+      method: "POST",
+    })
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await refresh.arrived
+    try {
+      await expect(write).toBeDisabled({ timeout: 2_000 })
+      await expect(write).toHaveValue("Restricted by policy")
+      await expect(terminal).toBeDisabled()
+      await page.screenshot({ path: info.outputPath(`f6-lock-refresh-${width}.png`), animations: "disabled" })
+      await settings.getByRole("button", { name: "Reset to defaults" }).click()
+      await expect.poll(() => patches.length).toBe(1)
+      const patch = patches[0]
+      const actions = [...patch.permissions ?? [], ...patch.removePermissions ?? []].map((rule) => rule.action)
+      expect(actions).not.toContain("edit")
+      expect(actions).not.toContain("shell")
+    } finally {
+      locked = false
+      refresh.release()
+    }
+    await expect(write).toBeEnabled()
+    await expect(terminal).toBeEnabled()
+  })
+}
+
+for (const width of [1440, 390]) {
   for (const mode of ["online", "intranet", "device"] as const) {
     test(`F6 permissions show the terminal and administrator locks in ${mode} (${width}px)`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })

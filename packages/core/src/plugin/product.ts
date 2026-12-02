@@ -43,6 +43,7 @@ import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
 import type { Rpc } from "../rpc.js"
 import { storageNamespace } from "./storage.js"
+import { Wildcard } from "@opencode/util/wildcard"
 
 export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
   return productUsesSessionRpcLocation(rpcID, method)
@@ -115,14 +116,31 @@ export const plugins: readonly InternalPlugin[] = [
         const managedStatements = () =>
           ManagedPolicy.statements(loaded.entries.filter((entry) => entry instanceof ConfigManaged.Document))
         const managedPermissions = () => {
-          const statements = managedStatements()
+          const statements = managedStatements().filter((statement) => statement.action === "tool.use")
+          const denied = (target: string) => ManagedPolicy.decision(statements, "tool.use", target) === "deny"
           return permissionKinds.flatMap((kind) => {
-            const rules = settingRules(kind)
-            const denied = rules.filter(({ action, resource }) =>
-              ManagedPolicy.decision(statements, "tool.use", `${action}:${resource}`) === "deny",
-            )
-            if (!denied.length) return []
-            return [{ kind, effect: denied.length === rules.length ? "deny" as const : "mixed" as const }]
+            const coverage = settingRules(kind).map(({ action, resource }) => {
+              const prefix = `${action}:`
+              const suffixes = (pattern: string) =>
+                [...pattern.matchAll(/:/g)].flatMap(({ index }) =>
+                  Wildcard.match(action, pattern.slice(0, index)) ? [pattern.slice(index + 1)] : [],
+                )
+              const rule = ManagedPolicy.match(statements, "tool.use", prefix + resource)
+              const whole = rule?.effect === "deny" && (
+                !resource.endsWith("*") || rule.resource === "*" ||
+                suffixes(rule.resource).some((suffix) => /^[^*?]*\*$/.test(suffix) && Wildcard.match(resource, suffix))
+              )
+              // Check concrete resources for narrower statements using the same precedence as permission evaluation.
+              const targeted = statements
+                .flatMap((statement) => suffixes(statement.resource))
+                .map((pattern) => pattern.replace(/[*?]/g, "x"))
+                .filter((sample) => Wildcard.match(sample, resource))
+              if (whole && targeted.every((sample) => denied(prefix + sample))) return "deny"
+              if (whole || targeted.some((sample) => denied(prefix + sample))) return "mixed"
+              return "allow"
+            })
+            if (coverage.every((effect) => effect === "allow")) return []
+            return [{ kind, effect: coverage.every((effect) => effect === "deny") ? "deny" as const : "mixed" as const }]
           })
         }
         const skillPolicy = (id: string, managedOnly: boolean) => {
