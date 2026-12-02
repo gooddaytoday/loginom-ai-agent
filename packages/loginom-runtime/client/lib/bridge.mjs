@@ -8,7 +8,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } fr
 import { catalogStartup, readCatalog, combineCatalogs, connectRemote, selectToolGroups } from './catalog.mjs';
 import { makeClipboardCode, runClipboardTransfer, createSerialGate, clipboardTool } from './clipboard.mjs';
 import { createSkillLoader, prepareTool } from './skill.mjs';
-import { lstat, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { readFile, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {createHash,randomUUID} from 'node:crypto';
@@ -25,6 +25,7 @@ import {isNodeApiTool,dispatchNodeApi} from './node-api.mjs';
 import { editedDraftAdvice, makeWorkspacePrepareCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool, packageReadOnlyAdvice } from './workspace.mjs';
 import { makeBrowserGeometryCode, parseBrowserGeometry } from './browser-geometry.mjs';
 import { createExecutionJournal } from './execution-journal.mjs';
+import { discardAuditFiles, writeAuditFile } from './audit-file-writer.mjs';
 import {createRedactor} from './redact.mjs';
 import {javascriptSourceReceiptSchema} from './javascript-source-read-schema.mjs';
 import {javascriptContextReceiptSchema} from './javascript-context-read.mjs';
@@ -1755,12 +1756,13 @@ export async function createBridge(config, session, { browserTransport: managedB
         const packagePath = config.acceptanceCleanupPackage ?? (normalCleanup ? lastSavedPackage?.path ?? openedPackage ?? (failedOpen ? preparationRequest.package_path : null) : quitSaved?.path ?? (userProfile && savedPackages.size === 1 ? savedPackages.keys().next().value : null));
         const saveOperationId = normalCleanup ? lastSavedPackage?.operation_id : quitSaved?.operation_id ?? savedPackages.get(packagePath);
         let cleanup = userCloseReceipt ?? (await readDeferredClose(deferredClose?.page, false))?.receipt;
+        const auditUserClose = normalCleanup && cleanup;
         let persistCleanup;
-        if (auditError || !cleanup && (packagePath || normalCleanup)) {
+        if (auditError || normalCleanup || !cleanup && packagePath) {
           if (auditError) cleanup = {status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
           else if (lifecycleCleanupFailed) cleanup = {status:'BLOCKED', reason:'CLEANUP_OR_OPERATION_UNCONFIRMED'};
-          else if (!prepared?.attempted) cleanup = {status:'SKIPPED_UNPREPARED', session_id:session.metadata.sessionId};
-          else {
+          else if (!cleanup && !prepared?.attempted) cleanup = {status:'SKIPPED_UNPREPARED', session_id:session.metadata.sessionId};
+          else if (!cleanup) {
             try {
               // Draining a locally cancelled worker does not resolve an unknown
               // effect. Keep every unsettled-work and native dirty-state guard.
@@ -1824,30 +1826,29 @@ export async function createBridge(config, session, { browserTransport: managedB
               });
             } catch { cleanup = {status:'BLOCKED', reason:'CLEANUP_OR_OPERATION_UNCONFIRMED'}; }
           }
+          const boundSave = !auditUserClose || (lastSavedPackage?.path === auditUserClose.package_path
+            && lastSavedPackage?.document_id === auditUserClose.document_id);
           cleanup = {...cleanup, session_id:session.metadata.sessionId,
-            save_operation_id:saveOperationId ?? null,
-            ...(normalCleanup ? {package_path:packagePath ?? null, policy:unsavedDraft?'unsaved_draft':openedPackage||failedOpen?'opened_saved_package':'last_confirmed_own_save'} : {})};
+            save_operation_id:boundSave ? saveOperationId ?? null : null,
+            ...(auditUserClose ? {package_path:auditUserClose.package_path, policy:'user_confirmed_close'}
+              : normalCleanup ? {package_path:packagePath ?? null, policy:unsavedDraft?'unsaved_draft':openedPackage||failedOpen?'opened_saved_package':'last_confirmed_own_save'} : {})};
           // The browser can report native cleanup, but only the host records its audit verdict.
           delete cleanup.audit_error;
           if(auditError)cleanup.audit_error=auditError;
           persistCleanup=async()=>{
             const receiptPath=join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json');
-            const discardDraft=path=>{if(path)void rm(path,{force:true}).catch(()=>{});};
             const stageReceipt=async expiresAt=>{
-              await writeBeforeDeadline(async()=>{
-                const destination=await lstat(receiptPath).catch(error=>{if(error.code!=='ENOENT')throw error;});
-                if(destination&&!destination.isFile())throw Error('Cleanup receipt destination is not a regular file');
-              },expiresAt);
               const draft=receiptPath+'.'+randomUUID()+'.tmp';
+              const controller=new AbortController();
               let writing;
               try {
-                await writeBeforeDeadline(()=>writing=writeFile(draft,JSON.stringify(cleanup,null,2)+'\n',{mode:0o600,flag:'wx',flush:true}),expiresAt);
+                await writeBeforeDeadline(()=>writing=writeAuditFile({operation:'stage-receipt',
+                  paths:[receiptPath,draft],data:JSON.stringify(cleanup,null,2)+'\n',signal:controller.signal}),expiresAt);
                 return draft;
               } catch(error) {
-                // A write that times out can finish later, but it only owns the draft.
-                if(writing)void writing.catch(()=>{}).then(()=>discardDraft(draft));
+                if(writing)void writing.catch(()=>{}).then(()=>discardAuditFiles(draft));
                 throw error;
-              }
+              } finally {controller.abort();}
             };
             const failAudit=error=>{
               if (config.acceptanceCleanupPackage) throw error;
@@ -1857,7 +1858,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             const publishReceipt=async (destination,expiresAt)=>{
               const draft=await stageReceipt(expiresAt);
               try {await writeBeforeDeadline(()=>rename(draft,destination),expiresAt);}
-              finally {discardDraft(draft);}
+              catch(error){discardAuditFiles(draft);throw error;}
             };
             const receiptCandidate=receiptPath+'.'+randomUUID()+'.ready';
             const moves=[];
@@ -1870,7 +1871,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   return writing;
                 },publicationDeadline);
               } finally {
-                if(!writing){discardDraft(source);release();}
+                if(!writing){discardAuditFiles(source);release();}
               }
             };
             const retract=async ({source,writing,observe,restore,release})=>{
@@ -1905,7 +1906,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             } catch (error) {
               prepared?.finalize(null);
               const [receiptMove,journalMove]=moves;
-              if(!receiptMove)discardDraft(receiptCandidate);
+              if(!receiptMove)discardAuditFiles(receiptCandidate);
               const receiptRetracted=receiptMove&&retract(receiptMove);
               const journalRetracted=journalMove&&retract(journalMove);
               const repaired=Promise.allSettled([
@@ -1940,7 +1941,6 @@ export async function createBridge(config, session, { browserTransport: managedB
         if (normalCleanup) {
           // Timeline and binding evidence must not delay native or window cleanup.
           if (browserTransportClosed && heldLeases.size === 0) await closeOuterBrowser?.();
-          // The user's close receipt at quit skips cleanup persistence, not the timeline.
           await (persistCleanup ?? writeTimelineAudit)();
         } else if (!persistCleanup) await writeTimelineAudit();
         // A failed transport close does not prove that an unconfirmed paste has
