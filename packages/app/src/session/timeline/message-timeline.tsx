@@ -4,7 +4,7 @@ import { ModelRetry, ModelStop, readModelContinuation, stopReason } from "./mode
 import { MODEL_STOP_ACTION_TIMEOUT_MS } from "./model-stop-machine"
 import { sameModel } from "../free-limit-reset"
 import { modelConnectionRestricted, useSessionConfig } from "../config"
-import { createEffect, createMemo, createSignal, onCleanup, For, Show, type Accessor, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, For, Match, Show, Switch, type Accessor, type JSX } from "solid-js"
 import { Predicate, Schema } from "effect"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { abort } from "@opencode/util/abort"
@@ -812,47 +812,49 @@ function MessageTimelineView(
 
         return content?.type === "tool" && ["edit", "write"].includes(content.name)
       }}
-      renderRow={(row, onSizeChange) => (
-        <Show
-          when={Predicate.isTagged(row(), "Activity")}
-          fallback={(() => {
-            const current = row()
+      renderRow={(row, onSizeChange) => {
+        const summary = () => {
+          const current = row()
+          return Predicate.isTagged(current, "TurnPresentation") ? current : undefined
+        }
 
-            if (Predicate.isTagged(current, "TurnPresentation"))
-              return (
-                <Show when={turns.description(current.userMessageID)}>
-                  {(value) => (
-                    <TurnPresentationRow
-                      row={current}
-                      value={value()}
-                      open={turns.open(current.userMessageID)}
-                      forcedOpen={turns.forcedOpen()}
-                      toggle={() =>
-                        props.turnDisclosure.setOpen(
-                          current.userMessageID,
-                          !props.turnDisclosure.open(current.userMessageID),
-                        )
-                      }
-                      padding={turnPadding}
-                      centered={props.centered}
-                    />
-                  )}
-                </Show>
-              )
+        // Keep ordinary rows mounted when their projection data changes without changing their key.
+        return (
+          <Switch fallback={<rowRenderer.Row row={row} onSizeChange={onSizeChange} />}>
+            <Match when={summary()}>
+              {(current) => {
+                const id = () => current().userMessageID
 
-            return <rowRenderer.Row row={row} onSizeChange={onSizeChange} />
-          })()}
-        >
-          {(_) => {
-            // This row sits above input still waiting for delivery. Until live status first shows, it takes no room,
-            // so the waiting input keeps the place delivery leaves it. Once shown, the lane stays for the life of the
-            // row: Working hides and returns several times in one step, and each change would move that input 36px.
-            const shown = createMemo((was) => was || working() || backgroundHintPresence.present(), false)
+                return (
+                  <Show when={turns.description(id())}>
+                    {(value) => (
+                      <TurnPresentationRow
+                        row={current()}
+                        value={value()}
+                        open={turns.open(id())}
+                        forcedOpen={turns.forcedOpen()}
+                        toggle={() => props.turnDisclosure.setOpen(id(), !props.turnDisclosure.open(id()))}
+                        padding={turnPadding}
+                        centered={props.centered}
+                      />
+                    )}
+                  </Show>
+                )
+              }}
+            </Match>
+            <Match when={Predicate.isTagged(row(), "Activity")}>
+              {(_) => {
+                // This row sits above input still waiting for delivery. Until live status first shows, it takes no room,
+                // so the waiting input keeps the place delivery leaves it. Once shown, the lane stays for the life of the
+                // row: Working hides and returns several times in one step, and each change would move that input 36px.
+                const shown = createMemo((was) => was || working() || backgroundHintPresence.present(), false)
 
-            return <Show when={shown()}>{activity(() => true)}</Show>
-          }}
-        </Show>
-      )}
+                return <Show when={shown()}>{activity(() => true)}</Show>
+              }}
+            </Match>
+          </Switch>
+        )
+      }}
       header={
         <Show when={!props.hideHeader}>
           <SessionTitleHeader

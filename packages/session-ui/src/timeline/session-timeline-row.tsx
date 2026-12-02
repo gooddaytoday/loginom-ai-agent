@@ -1233,6 +1233,9 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
         return value
       }
 
+      // Construct once per row key, not inside JSX that reruns when group refs change.
+      const content = renderAssistant(current, onSizeChange)
+
       const hideLiveAssistantContent = () => {
         const { userMessageID, group } = current()
 
@@ -1251,7 +1254,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
             <Show when={!current().resultOnly}>
               <div data-slot="session-turn-assistant-content" aria-hidden={hideLiveAssistantContent()}>
-                {renderAssistant(current, onSizeChange)}
+                {content}
               </div>
             </Show>
             {input.renderTurnResult?.(current, () => phase(current().userMessageID).settled)}

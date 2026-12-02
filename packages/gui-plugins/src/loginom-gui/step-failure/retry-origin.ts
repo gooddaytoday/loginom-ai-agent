@@ -2,7 +2,7 @@ import { ClientError, isUnknownError, type OpenCodeClient, type SessionMessageIn
 import { Effect, Predicate, Schedule } from "effect"
 import type { OriginCall, RecoveryMessage, RetryOrigin } from "./machine"
 
-async function* messagePages(
+export async function* messagePages(
   client: OpenCodeClient,
   sessionID: string,
   lifetime: AbortSignal,

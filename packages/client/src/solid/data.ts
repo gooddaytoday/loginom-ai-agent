@@ -1267,6 +1267,9 @@ export function createData(config: CreateDataInput) {
                 ? "failed"
                 : "interrupted",
           ...(event.type === "session.execution.failed" ? { error: event.data.error } : {}),
+          ...(event.type === "session.execution.interrupted"
+            ? { interruption: { reason: event.data.reason, lastKnown: event.data.lastKnown } }
+            : {}),
           time: { created: event.created },
         })
         if (
