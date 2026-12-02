@@ -41,7 +41,7 @@ test("reading a selected storage package opens the exact file read-only and rele
 
 test("a storage stream without Size reads the file's bytes while its size holds", async () => {
   // The stand's FileStorage stream reports no Size; its ReadBuffer still returns the file's bytes.
-  const options = { path: "/user/Архив/Архив.lgp", origin, username, deadline: Date.now() + 20_000 }
+  const options = { path: "/user/Архив/Архив.lgp", origin, username, deadline: Date.now() + 20_000, unsizedStream: true }
   const bytes = Buffer.from([80, 75, 3, 4, 0, 255])
   for (const sizes of [[bytes.length, bytes.length], [bytes.length, bytes.length + 1]]) {
     const fixtureBrowser = fixture()
