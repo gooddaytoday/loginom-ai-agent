@@ -81,7 +81,10 @@ export async function withGate(
         storage: {
           "opencode.global.dat:server": { list: [{ type: "http", http: { url, password: gatePassword } }] },
         },
-        tabs: [{ draft: "gate", directory, server: url }],
+        tabs: [
+          { draft: "gate", directory, server: url },
+          ...(scenario === "instructions" ? [{ draft: "gate-rules", directory, server: url }] : []),
+        ],
       })
       await page.goto(new URL(draftHref("gate"), url).href)
       await run({ url, loginomURL, directory, requests, openedPackages })

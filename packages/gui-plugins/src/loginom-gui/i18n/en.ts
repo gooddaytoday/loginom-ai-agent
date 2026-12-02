@@ -374,7 +374,7 @@ export default {
   instructionsExample: "For example: give nodes meaningful names; check for missing values before calculating revenue.",
   instructionsSkillHint: "For techniques you use on one kind of task, create a skill instead.",
   instructionsDescription:
-    "These instructions apply alongside project instructions in new conversations in this app profile. Existing conversations and the CLI are unaffected.",
+    "The agent uses the latest saved instructions alongside project instructions when you start a new conversation in this app profile. Existing conversations keep their instructions. Forks use the original conversation’s instructions. The CLI uses a separate profile.",
   instructionsCount: "{{used}} / {{limit}} bytes (UTF-8)",
   instructionsLimitExceeded: "Shorten the instructions to 16 KiB or less to save them.",
   instructionsUnsaved: "Not saved",

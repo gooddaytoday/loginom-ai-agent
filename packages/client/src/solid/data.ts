@@ -1086,6 +1086,7 @@ export function createData(config: CreateDataInput) {
       case "session.step.first-token":
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.time.firstToken = event.created
+          if (event.metadata) assistant.metadata = { ...assistant.metadata, ...event.metadata }
         })
         return
       case "session.step.ended": {
