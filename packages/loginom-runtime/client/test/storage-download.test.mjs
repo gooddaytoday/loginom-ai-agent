@@ -229,27 +229,37 @@ for(const fault of ['owner','directory','target'])test('source epoch refresh ref
  assert.equal(f.records.filter(r=>r.phase==='completed'&&r.action_key==='ui.act').length,1);
 });
 
-async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,extension='csv',returnFault,signal,abortReturn,beforeReturnClick,options}={}){
+async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,extension='csv',returnFault,signal,abortReturn,beforeReturnClick,options,restoredFiles,initialStrip}={}){
  const f=await fixture(t),page=new Page(),base=page.uiSnapshot(),records=[];
  const toolbar='MF;cntMain;tlbMainToolbar',button=toolbar+';btnFilestorage';
- const strip='MF;cntMain;cntWorkspace;Workspace;t.br',files={tab_tid:strip+';tb-2',prefix:'MF;TF-2'};
- const nav=files.prefix+';NavigationBar;NavigationPanel',table=files.prefix+';FileStorageForm;pnlFileStorage;tbl';
+ const strip='MF;cntMain;cntWorkspace;Workspace;t.br',firstFiles={tab_tid:strip+';tb-2',prefix:'MF;TF-2'};
+ const earlierFiles={tab_tid:strip+';tb-3',prefix:'MF;TF-3'},otherFiles={tab_tid:strip+';tb-4',prefix:'MF;TF-4'};
+ const nested=restoredFiles==='twice',destination=nested?'/worker/folder masks':'/worker';
  const filename='full.'+extension;
- const row=files.prefix+';FileStorageForm;colName_',folder=row+'worker',anchor=row+'..',file=row+filename;
+ let files,nav,table,folder,nestedFolder,anchor,file;
+ const showFiles=tab=>{
+  files=tab;nav=tab.prefix+';NavigationBar;NavigationPanel';table=tab.prefix+';FileStorageForm;pnlFileStorage;tbl';
+  const row=tab.prefix+';FileStorageForm;colName_';folder=row+'worker';nestedFolder=row+'folder_masks';anchor=row+'..';file=row+filename;
+ };
+ showFiles(firstFiles);
  const element=(tid,label='',allowed_actions=[])=>({ref:page.uiReference(tid),tid,label,allowed_actions,
   identity:{anchor_tid:tid,path:[]},signature:{tag:'div',tid},kind:'control',scope:'workspace',visible:true,enabled:true,
   bounding_box:{x:10,y:10,width:20,height:20},interaction:{state:'point_observed',point:{x:20,y:20}}});
+ const enterNestedGraph=initialStrip==='path changed',graphLabel=enterNestedGraph?'Outer':'Сценарий';
+ const graphTid=base.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>'+graphLabel;
  Object.assign(base,{active_tab_ref:page.uiReference(base.workflow_ref.tab_tid),
-  navigation_context:{status:'observed',kind:'workflow',path:[{tid:base.workflow_ref.prefix+';cnrNaviMode;b.s_Сервер>Сценарий',label:'Сценарий'}]}});
+  navigation_context:{status:'observed',kind:'workflow',path:[{tid:graphTid,label:graphLabel}]}});
  let directory=startInFiles?'/worker':null,top=0,revision=0,attempts=0,scrolls=0,rowRef='ui-parent-row';
- let retrySamples=0,folderClicks=0,downloadStarts=0,mtime='native-time',returnDeadline,returnReceiptReadable=false,returnClicked=false;
+ let retrySamples=0,folderClicks=0,downloadStarts=0,mtime='native-time',returnDeadline,returnReceiptReadable=false,returnClicked=false,staleStrip=false;
+ const initialStripRef=initialStrip?page.uiReference(strip):null;
+ let initialStripChanged=false,initialStripRefreshes=0,filesClicks=0;
  const filesTab=page.app.Application.FInstance.FMainForm.Items.Workspace;
  const getActiveTab=filesTab.getActiveTab;
  filesTab.getActiveTab=()=>directory===null?getActiveTab():{};
  const evaluate=page.evaluate.bind(page),elements=page.elements.bind(page),click=page.click.bind(page);
- page.elements=()=>[...elements(),page.element(button),page.element(folder)];
+ page.elements=()=>[...elements(),page.element(button),page.element(folder),...(nested?[page.element(nestedFolder)]:[])];
  page.click=async item=>{
-  if(item.tid===button){directory='/';top=0;revision++;return;}
+  if(item.tid===button){filesClicks++;showFiles(firstFiles);directory='/';top=0;revision++;return;}
   if(item.tid===base.workflow_ref.tab_tid){
    returnClicked=true;
    if(fault==='return uncertain'||returnFault==='unknown click')throw Error('Return click outcome was lost');
@@ -259,7 +269,9 @@ async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,exte
   return click(item);
  };
  page.afterDoubleClick=async()=>{
-  page.editor=null;directory='/worker';revision++;
+  page.editor=null;directory=directory==='/'?'/worker':destination;revision++;
+  if(restoredFiles)showFiles(directory==='/worker'?earlierFiles:otherFiles);
+  if(restoredFiles==='reused TID')page.uiRefs.set(earlierFiles.tab_tid,'ui-replaced-earlier-files');
   if(fault==='files replaced')page.uiRefs.set(files.tab_tid,'ui-replacement-files');
  };
  const stateFor=({rootRef,discoverRoots,storageName}={})=>{
@@ -270,29 +282,37 @@ async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,exte
   if(fault==='deadline'&&storageName===filename)page.clock=91000;
   if(inFiles)Object.assign(state,{workflow_ref:files,active_tab_ref:page.uiReference(files.tab_tid),package_identity:null,
    file_storage:{status:'observed',directory},navigation_context:{status:'unobserved'}});
+  else state.active_tab_ref=page.uiReference(base.workflow_ref.tab_tid);
   if(discoverRoots){
    state.observation_kind='roots';
    delete state.active_tab_ref;
    delete state.package_identity;
    delete state.file_storage;
    state.ui.elements=storageName
-    ?(storageName==='worker'&&directory==='/'?[element(folder,'worker')]:storageName===filename&&top&&fault!=='missing'?[element(file,filename)]:[])
+    ?(storageName==='worker'&&directory==='/'?[element(folder,'worker')]
+     :nested&&storageName==='folder masks'&&directory==='/worker'?[element(nestedFolder,'folder masks')]
+     :storageName===filename&&top&&fault!=='missing'?[element(file,filename)]:[])
     :inFiles?[element(nav),element(table),element(strip)]:[element(toolbar),element(strip)];
    return state;
   }
   const up={...element(anchor,'..',['scroll']),storage_entry:{kind:'unknown',directory_entries:2,row_ref:rowRef},
    scroll:{ref:page.uiReference(table),top,max_top:48}};
-  const csv={...element(file,filename,['double_click']),storage_entry:{kind:'file',path:'/worker/'+filename,bytes:3,mtime,bytes_source:'native_file_store',
+  const csv={...element(file,filename,['double_click']),storage_entry:{kind:'file',path:destination+'/'+filename,bytes:3,mtime,bytes_source:'native_file_store',
    directory_entries:2,row_ref:'ui-file-row'}};
   const scenario=element(base.workflow_ref.tab_tid,'Сценарий',['click']);
   if(returnFault==='clipped')scenario.interaction={state:'point_not_observed',point:null};
-  state.ui.elements=!inFiles?[element(button,'',['click'])]
+  state.ui.elements=!inFiles?(rootRef===page.uiReference(strip)
+   ?[scenario,...(restoredFiles&&restoredFiles!=='new tab'?[element(earlierFiles.tab_tid,'Файлы')]:[]),
+     ...(nested?[element(otherFiles.tab_tid,'Файлы')]:[])]
+   :[element(button,'',['click'])])
    :rootRef===scenario.ref?[scenario]
    :rootRef===page.uiReference(strip)?[scenario,element(files.tab_tid,'Файлы')]
    :directory==='/'?[{...element(folder,'worker',['double_click']),storage_entry:{kind:'folder'}}]
+   :nested&&directory==='/worker'?[{...element(nestedFolder,'folder masks',['double_click']),storage_entry:{kind:'folder'}}]
    :rootRef===page.uiReference(table)?[up,...(top&&fault!=='missing'?[csv]:[])]:rootRef===page.uiReference(file)?[csv]:[];
   if(rootRef)state.observation_root={ref:rootRef,identity:element(inFiles
-   ?[nav,table,strip,folder,file,base.workflow_ref.tab_tid].find(tid=>page.uiReference(tid)===rootRef):toolbar).identity};
+   ?[nav,table,strip,folder,nestedFolder,file,base.workflow_ref.tab_tid].find(tid=>page.uiReference(tid)===rootRef)
+   :rootRef===page.uiReference(strip)?strip:toolbar).identity};
   return state;
  };
  page.evaluate=async(fn,arg)=>{
@@ -300,7 +320,30 @@ async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,exte
   if(fn.toString().includes("Symbol.for('loginom-dock.workspace-ui.identity.v1')")){
    if(returnClicked&&['unknown verification','lost return verification'].includes(returnFault)&&arg.discoverRoots)
     throw Error('Return observation was lost');
-   if(arg.rootRef===page.uiReference(strip))abortReturn?.();
+   if(initialStripRef&&directory===null&&!returnClicked){
+    if(arg.discoverRoots&&initialStripChanged)initialStripRefreshes++;
+    if(arg.rootRef===initialStripRef){
+     if(!initialStripChanged){
+      initialStripChanged=true;
+      page.uiRefs.set(strip,'ui-redrawn-strip');
+      if(initialStrip==='owner changed')page.uiRefs.set(base.workflow_ref.tab_tid,'ui-replacement-workflow');
+      revision++;
+     }
+     return {ui_read_failure:{code:'UI_ROOT_STALE'}};
+    }
+    if(initialStrip==='still stale'&&arg.rootRef===page.uiReference(strip))return {ui_read_failure:{code:'UI_ROOT_STALE'}};
+    if(enterNestedGraph&&initialStripRefreshes===1&&arg.rootRef===page.uiReference(button)&&base.navigation_context.path.length===1){
+     base.navigation_context.path.push({tid:graphTid+'>Inner',label:'Inner'});
+     revision++;
+    }
+   }
+   if(directory!==null&&arg.rootRef===page.uiReference(strip)){
+    abortReturn?.();
+    if(nested&&directory===destination&&!staleStrip){
+     staleStrip=true;
+     return {ui_read_failure:{code:'UI_ROOT_STALE'}};
+    }
+   }
    if(fault==='repaint'&&attempts===1&&arg.rootRef===page.uiReference(table)&&++retrySamples===2)revision++;
    return stateFor(arg);
   }
@@ -361,8 +404,10 @@ async function storageScrollAfterFolder(t,{listing,fault,startInFiles=false,exte
     trace:refused&&['ui_scroll_applied','ui_preconditions_verified'].includes(fault)?[{event:fault}]:[]};
   }});
  const notices=[],onWorkflowReturn=state=>notices.push(state);
- const result=await r.serverDownload({operation_id:'scroll',path:listing?'/worker':'/worker/'+filename},listing?'dock_storage_list':'dock_storage_source',{signal,onWorkflowReturn});
- return {result,notices,returnDeadline,records,attempts,scrolls,retrySamples,folderClicks,r,page,downloadStarts:()=>downloadStarts,
+ const request={operation_id:'scroll',path:listing?destination:destination+'/'+filename};
+ if(listing&&restoredFiles)request.pattern='*.csv';
+ const result=await r.serverDownload(request,listing?'dock_storage_list':'dock_storage_source',{signal,onWorkflowReturn});
+ return {result,notices,returnDeadline,records,attempts,scrolls,retrySamples,folderClicks,initialStripRefreshes,filesClicks,r,page,downloadStarts:()=>downloadStarts,
   changeFile:()=>{mtime='new-native-time';},failReturn:fault=>{returnFault=fault;returnClicked=false;},
   revealReturnReceipt:()=>{returnReceiptReadable=true;},
   workflow:{...base.workflow_ref,workflow_id:'flow',navigation_path:base.navigation_context.path},showGraph:()=>{directory=null;}};
@@ -396,6 +441,51 @@ for(const listing of [false,true])test('Save works after a successful Files '+(l
  assert.equal(f.result.status,'SUCCEEDED',JSON.stringify(f.result));
  const save=await f.r.run('package.save_checkpoint',{path:'/user/data/packages/saved.lgp',conflict_policy:'fail'},{operationId:'save'});
  assert.equal(save.status,'SUCCEEDED',JSON.stringify(save));
+});
+
+for(const restoredFiles of ['preexisting','twice'])test('folder mask listing returns from restored Files tabs: '+restoredFiles,async t=>{
+ const f=await storageScrollAfterFolder(t,{listing:true,restoredFiles});
+ assert.equal(f.result.status,'SUCCEEDED',JSON.stringify(f.records.filter(r=>r.phase.endsWith('_failed'))));
+ assert.deepEqual(f.result.output.entries.map(entry=>entry.path),[restoredFiles==='twice'?'/worker/folder masks/full.csv':'/worker/full.csv']);
+ assert.deepEqual(f.notices,['restored']);
+ const save=await f.r.run('package.save_checkpoint',{path:'/user/data/packages/saved.lgp',conflict_policy:'fail'},{operationId:'save'});
+ assert.equal(save.status,'SUCCEEDED',JSON.stringify(save));
+});
+
+for(const restoredFiles of ['new tab','reused TID'])test('folder mask listing refuses an unverified Files tab: '+restoredFiles,async t=>{
+ const f=await storageScrollAfterFolder(t,{listing:true,restoredFiles});
+ assert.equal(f.result.status,'FAILED',JSON.stringify(f.result));
+ assert.equal(f.result.error.code,'STORAGE_SOURCE_REFUSED');
+ assert.deepEqual(f.notices,[]);
+ assert.equal(f.page.events.filter(e=>e==='mouse_click').length,2);
+});
+
+test('Files lookup returns to the graph after a pre-click tab strip redraw',async t=>{
+ const f=await storageScrollAfterFolder(t,{listing:true,initialStrip:'redraw'});
+ assert.equal(f.result.status,'SUCCEEDED',JSON.stringify(f.result));
+ assert.deepEqual(f.result.output.entries.map(entry=>entry.path),['/worker/full.csv']);
+ assert.deepEqual(f.notices,['restored']);
+ assert.equal(f.initialStripRefreshes,1);
+ assert.equal(f.page.events.filter(e=>e==='mouse_click').length,3);
+});
+
+for(const initialStrip of ['owner changed','still stale'])test('Files lookup refuses a pre-click tab strip redraw: '+initialStrip,async t=>{
+ const f=await storageScrollAfterFolder(t,{listing:true,initialStrip});
+ assert.equal(f.result.status,'FAILED',JSON.stringify(f.result));
+ assert.equal(f.result.error.code,'STORAGE_SOURCE_REFUSED');
+ assert.equal(f.result.error.details.code,initialStrip==='still stale'?'UI_ROOT_STALE':undefined);
+ assert.equal(f.result.effect_possible,false);
+ assert.equal(f.initialStripRefreshes,1);
+ assert.equal(f.page.events.filter(e=>e==='mouse_click').length,0);
+});
+
+test('Files lookup refuses Outer → Inner after a pre-click tab strip redraw',async t=>{
+ const f=await storageScrollAfterFolder(t,{listing:true,initialStrip:'path changed'});
+ assert.equal(f.initialStripRefreshes,1);
+ assert.equal(f.filesClicks,0,'Files must not open after the graph path changes');
+ assert.equal(f.result.status,'FAILED',JSON.stringify(f.result));
+ assert.equal(f.result.error.code,'STORAGE_SOURCE_REFUSED');
+ assert.equal(f.result.effect_possible,false);
 });
 
 test('Files scroll waits for two stable observations before reissuing',async t=>{
