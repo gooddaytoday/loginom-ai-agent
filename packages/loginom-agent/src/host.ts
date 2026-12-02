@@ -323,7 +323,11 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   return request("packages.upload", input, 145_000, signal)
 }
 
-async function readStoredPackage(method: "packages.schema" | "packages.download", input: StoredPackage, signal: AbortSignal) {
+async function readStoredPackage(
+  method: "packages.schema" | "packages.download" | "packages.variables",
+  input: StoredPackage,
+  signal: AbortSignal,
+) {
   signal.throwIfAborted()
   const view = await connectionView()
   if (view.generation !== input.generation) return null
@@ -331,6 +335,7 @@ async function readStoredPackage(method: "packages.schema" | "packages.download"
   const snapshot = await request(method, input, 145_000, signal)
   signal.throwIfAborted()
   const after = await connectionView()
+  signal.throwIfAborted()
   if (after.generation !== input.generation) return null
   if (after.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
   return snapshot
@@ -339,6 +344,8 @@ async function readStoredPackage(method: "packages.schema" | "packages.download"
 export const storedPackageSchema = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.schema", input, signal)
 
 export const downloadPackage = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.download", input, signal)
+
+export const storedPackageVariables = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.variables", input, signal)
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {
   const current = state.current
