@@ -97,28 +97,38 @@ export function PackageChangesCard(props: { changes: PackageChanges; session: Mo
     !session() || editing() || !ready() || failure() === "stale" ||
     (failure() === "unconfirmed" && !canRecover(outcome(), action))
 
+  let confirming = false
+
   async function act(action: Action) {
     const current = session()
-    if (!current || disabled(action)) return
+    if (!current || confirming || disabled(action)) return
+
     const before = state()
     const working = transition(before, { kind: "start", action })
     if (working.kind !== "working" || working === before) return
-    send({ kind: "start", action })
+
+    const replacing = action === "replace" && working.outcome.kind !== "pendingReplace"
+    const restoring = action === "restore" && working.outcome.kind === "replaced"
     let replacement: Replacement | undefined
+
     try {
-      if (
-        action === "replace" && working.outcome.kind !== "pendingReplace" &&
-        !(await ctx.dialogs.confirm({
-          title: ctx.t("changes.confirmTitle"),
-          description: ctx.t("changes.confirmDetail", { name: card().packageName }),
-          confirm: ctx.t("changes.confirmReplace"),
-          danger: true,
-        }))
-      ) {
-        send({ kind: "cancel" })
-        return
+      if (replacing || restoring) {
+        confirming = true
+        try {
+          const confirmed = await ctx.dialogs.confirm({
+            title: ctx.t(restoring ? "changes.restoreTitle" : "changes.confirmTitle"),
+            description: ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName }),
+            confirm: ctx.t(restoring ? "changes.restore" : "changes.confirmReplace"),
+            danger: true,
+          })
+
+          if (!confirmed || state() !== before || session()?.visit !== current.visit || disabled(action)) return
+        } finally {
+          confirming = false
+        }
       }
 
+      send({ kind: "start", action })
       const client = current.server.client
       const sessionID = current.id
       const revision = card().revision

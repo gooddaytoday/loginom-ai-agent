@@ -153,7 +153,7 @@
   border: 1px solid var(--v2-text-text-accent, currentColor);
   border-radius: 8px;
   background: var(--v2-background-bg-base);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .loginom-schema-port {

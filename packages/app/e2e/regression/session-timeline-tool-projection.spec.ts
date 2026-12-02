@@ -119,6 +119,13 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(card.getByText("копия агента")).toBeVisible()
   const finalReply = page.getByText("Внёс изменения в копию пакета.", { exact: true })
   await expect(finalReply).toBeVisible()
+  await page.getByText("Внеси улучшения в сценарий продаж.", { exact: true }).hover()
+  await page.getByRole("button", { name: "Другие действия", exact: true }).click()
+  const fork = page.getByRole("menuitem", { name: "Ответвить", exact: true })
+  await expect(fork).toHaveAccessibleDescription("Новый разговор с историей до этого места")
+  await page.keyboard.press("Escape")
+  await expect(fork).toHaveCount(0)
+
   await expect.poll(async () => finalReply.evaluate((reply) => {
     const result = document.querySelector('section[aria-label="Изменения пакета"]')
     return !!result && Boolean(reply.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -128,7 +135,9 @@ test("shows a package changes result and saves and undoes a version", async ({ p
     "~3 изменено",
     "−1 удалено",
   ])
-  await expect(card.getByText("Сверка запуском: в копии 120 строк, как в исходном пакете.")).toBeVisible()
+  await expect(
+    card.getByText("По результатам запуска в Loginom: в копии 120 строк, как в исходном пакете."),
+  ).toBeVisible()
   // В-72: viewing needs its own Loginom window; the card never switches the agent's working window.
   await expect(card.getByRole("status")).toHaveText(copy)
   await expect(card.getByRole("button", { name: "Посмотреть в Loginom" })).toHaveCount(0)
@@ -212,6 +221,7 @@ test("confirms replacement on a narrow screen and restores the previous version"
   await expect(dialog).toBeVisible()
   await page.keyboard.press("Escape")
   await expect(dialog).toHaveCount(0)
+  await expect(replace).toBeFocused()
   expect(calls).toEqual([])
 
   await replace.click()
@@ -219,7 +229,20 @@ test("confirms replacement on a narrow screen and restores the previous version"
   await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
   await page.reload()
   await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
-  await card.getByRole("button", { name: "Вернуть прежнюю версию" }).click()
+  const restore = card.getByRole("button", { name: "Вернуть прежнюю версию" })
+  const restoreDialog = page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
+  await restore.click()
+  await expect(
+    restoreDialog.getByText("Текущая версия исходного пакета «Продажи.lgp» будет перезаписана резервной копией."),
+  ).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath("restore-390.png"), animations: "disabled" })
+  await page.keyboard.press("Escape")
+  await expect(restoreDialog).toHaveCount(0)
+  await expect(restore).toBeFocused()
+  expect(calls.map(({ method }) => method)).toEqual(["replace-original"])
+
+  await restore.click()
+  await restoreDialog.getByRole("button", { name: "Вернуть прежнюю версию", exact: true }).click()
   await expect(card.getByRole("status")).toHaveText("Прежняя версия восстановлена.")
   expect(calls).toEqual([
     { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
@@ -353,6 +376,8 @@ for (const reload of [false, true]) {
     await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
     const restore = card.getByRole("button", { name: "Вернуть прежнюю версию" })
     await restore.click()
+    await page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
+      .getByRole("button", { name: "Вернуть прежнюю версию", exact: true }).click()
     await expect(card.getByRole("alert")).toHaveText("Подтверждение возврата прежней версии прервалось.")
     if (reload) await page.reload()
     const resume = card.getByRole("button", { name: "Завершить возврат" })
@@ -1194,6 +1219,7 @@ test("Loginom: marks a failed conversation in the Desktop project sidebar", asyn
   await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toBeVisible()
   await expect(row).toBeVisible()
   await expect(other).toBeVisible()
+  await expect(row.getByText(title, { exact: true })).toHaveAttribute("title", title)
   await expect(row.getByRole("img", { name: "Шаг Loginom требует внимания", exact: true })).toBeVisible()
   await expect(other.getByRole("img", { name: "Шаг Loginom требует внимания", exact: true })).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath("desktop-recovery-sidebar.png"), animations: "disabled" })

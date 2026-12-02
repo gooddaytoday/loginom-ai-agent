@@ -8,8 +8,8 @@ export const dict = {
   "session.modelStop.invalid": "запрос отклонён",
   "session.modelStop.overflow":
     "Разговор не помещается в модель — начните новый разговор или выберите модель с большим окном",
-  "session.modelStop.step": "Модель «{{model}}» не ответила · {{reason}} · ход остановлен",
-  "session.modelStop.title": "Ход остановлен: {{reason}}",
+  "session.modelStop.step": "Модель «{{model}}» не ответила · {{reason}} · агент остановился",
+  "session.modelStop.title": "Агент остановился: {{reason}}",
   "session.modelStop.reset": "Лимит обновится в {{time}}",
   "session.modelStop.chooseAlternative": "Сменить модель",
   "session.modelStop.limitLabel": "Лимит на сегодня исчерпан — обновится в {{time}}",
@@ -195,8 +195,8 @@ export const dict = {
   "command.session.redo.description": "Повторить отменённое сообщение",
   "command.session.compact": "Сократить историю разговора",
   "command.session.compact.description": "Сократить историю, чтобы освободить место для новых сообщений",
-  "command.session.fork": "Начать отдельный разговор",
-  "command.session.fork.description": "Создать новый разговор из сообщения",
+  "command.session.fork": "Ответвить",
+  "command.session.fork.description": "Новый разговор с историей до этого места",
 
   "command.session.export": "Экспортировать разговор",
   "command.session.export.description": "Экспортировать полную историю разговора в формате JSON",

@@ -471,7 +471,11 @@ export function CurrentUserMessageDisplay(props: {
               </Show>
               {/* A pending steer has no history to fork from yet. */}
               <Show when={!pending()}>
-                <Menu.Item disabled={actionView().disabled.fork} onSelect={() => request("fork")}>
+                <Menu.Item
+                  disabled={actionView().disabled.fork}
+                  title={i18n.t("ui.message.forkMessageDescription")}
+                  onSelect={() => request("fork")}
+                >
                   <Icon name="fork" size="small" />
                   {i18n.t("ui.message.forkMessage")}
                 </Menu.Item>
