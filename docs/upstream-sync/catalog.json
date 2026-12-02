@@ -349,7 +349,7 @@
       ],
       "notes": {
         "packages/cli/src/services/service-config.ts": "LAB-3017: share the existing service config decoder with Desktop startup.",
-        "packages/desktop/src/main/lifecycle/desktop-initialization.ts": "LAB-3017: resolve the effective network mode before early proxy setup.",
+        "packages/desktop/src/main/lifecycle/desktop-initialization.ts": "LAB-3017: use the startup network snapshot to gate early proxy setup.",
         "packages/cli/src/services/service-registration.ts": "LAB-2976: distinguish a live owner's registration conflict so the contender can recognize an incumbent published during startup.",
         "packages/cli/test/service.test.ts": "LAB-2976: publish a competing registration after the contender's missed probe and check that it leaves the incumbent running.",
         "packages/cli/test/legacy-profile.test.ts": "LAB-2976: verify that a migrated CLI profile creates its export journal next to its Loginom connection."
@@ -507,6 +507,8 @@
       "note": "Plugin inventory is ready without waiting for the bundled CLI; setup still resolves the CLI before starting a main plugin (LAB-2276).",
       "paths": ["packages/desktop/**"],
       "notes": {
+        "packages/desktop/src/main/index.ts": "LAB-3017: resolve the network mode before Electron ready and disable Chromium proxy/PAC in closed modes.",
+        "packages/desktop/src/main/desktop.ts": "LAB-3017: pass the startup snapshot to Desktop initialization.",
         "packages/desktop/src/main/constants.ts": "LAB-2918: select the URI scheme for the desktop channel and platform.",
         "packages/desktop/src/main/lifecycle/environment.ts": "LAB-2918: register the desktop channel URI scheme. LAB-3017: configure the Node proxy only in Internet mode.",
         "packages/desktop/src/main/lifecycle/deep-link.ts": "LAB-2918: accept the channel URI from the command line on Windows at both cold and warm starts.",
