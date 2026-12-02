@@ -97,8 +97,8 @@ export function createDesktopData(input: { data: Data; remove: (sessionID: strin
         recency.acceptSend(sessionID, session(sessionID), Date.now())
         changed()
       },
-      remove: (sessionID: string) =>
-        mutation.remove(sessionID).then(() => {
+      remove: (sessionID: string, removeRemote?: () => Promise<void>) =>
+        mutation.remove(sessionID, removeRemote).then(() => {
           recency.forget(sessionID)
           changed()
           input.data.session.forget(sessionID)
@@ -265,12 +265,12 @@ export function createSessionMutations(remove: (sessionID: string) => Promise<vo
 
       return removed.size === 0 ? [...sessions] : sessions.filter((session) => !removed.has(session.id))
     },
-    remove(sessionID: string) {
+    remove(sessionID: string, removeRemote = () => remove(sessionID)) {
       const mutation = { id: uuid(), type: "remove" as const, sessionID }
       setStore("session", (current) => append(current, mutation))
 
       return Promise.resolve()
-        .then(() => remove(sessionID))
+        .then(removeRemote)
         .catch((error) => {
           if (isSessionNotFoundError(error)) return
 

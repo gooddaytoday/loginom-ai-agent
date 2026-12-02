@@ -512,7 +512,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             ? { action: "save-version" as const, revision: request.revision }
             : request
           let legacyID: string | undefined
-          if (writes) {
+          if (writes && mutation.action !== "open") {
             try {
               const { legacyRecord, ...target } = await service.copyWriteTarget(lease.generation, run.chat, mutation)
               // Older Host receipts omitted the ID of an older Runtime record.
@@ -989,6 +989,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const readCall = isReadCall({ name: input.name, arguments: callArgs, packageArtifact })
           // A lost write reply can leave agent changes in the graph.
           if (!readCall) graph.invalidateComparison()
+          let observedBefore: unknown
           const result = await runtime.request(
             "call",
             {
@@ -1003,12 +1004,25 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,
-            stepProgress ? (progress) => reply({
-              id: requestID,
-              progress: progress && typeof progress === "object" && "upload" in progress
-                ? { upload: progress.upload, generation: lease.generation }
-                : progress,
-            }) : undefined,
+            stepProgress || graph.readBefore
+              ? (progress) => {
+                  if (progress && typeof progress === "object" && "graphBefore" in progress) {
+                    observedBefore = progress.graphBefore
+                    // A reopen needs the resulting saved workflow before edits can be attributed.
+                    const manualEdits = stepProgress && !reopensWorkflow ? graph.edits(observedBefore) : undefined
+                    if (manualEdits) {
+                      reply({ id: requestID, progress: { loginomFields: { manualEdits, verificationStale: true } } })
+                    }
+                    return
+                  }
+                  if (stepProgress) reply({
+                    id: requestID,
+                    progress: progress && typeof progress === "object" && "upload" in progress
+                      ? { upload: progress.upload, generation: lease.generation }
+                      : progress,
+                  })
+                }
+              : undefined,
           )
           if (
             !result ||
@@ -1053,9 +1067,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
           const graphAfter = !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined
-          const graphBefore = "graphBefore" in result
-            ? result.graphBefore
-            : reopensWorkflow && !opensSavedPackage ? graphAfter : undefined
+          const graphBefore = observedBefore ?? (reopensWorkflow && !opensSavedPackage ? graphAfter : undefined)
           const pendingEdits = graph.settle(graphBefore, graphAfter, {
             openedSavedPackage: opensSavedPackage,
             stableRead: readCall && !reopensWorkflow && !result.recoveryPending,

@@ -4,7 +4,8 @@ import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { exportReceipts } from "../src/export-receipts"
+import { exportReceipts, profileExportReceipts, removeExportReceipts } from "../src/export-receipts"
+import { ServiceHost } from "../src/host"
 import { temporaryData } from "./fixture/temporary-data"
 
 const node = { document_id: "doc", workflow_id: "workflow", node_id: "node" }
@@ -17,6 +18,23 @@ const receipt = {
   name: "отчёт.txt",
   node,
 }
+
+test("a CLI profile keeps reading and deleting receipts already stored under its data directory", async () => {
+  await using temp = await temporaryData()
+  const previous = exportReceipts(join(temp.directory, "loginom", "export-receipts"))
+  const sessionID = Session.ID.create()
+  const messageID = SessionMessage.ID.make("msg_previous")
+  expect(previous.record(sessionID, messageID, receipt)).toBe("recorded")
+
+  const host = await ServiceHost.start({ data: join(temp.directory, "cli-profile") })
+  try {
+    expect(profileExportReceipts().turn({ sessionID, messageID })).toEqual({ files: [receipt] })
+    removeExportReceipts(sessionID)
+    expect(previous.turn({ sessionID, messageID })).toBeUndefined()
+  } finally {
+    await host.close()
+  }
+})
 
 test("the first confirming turn keeps the artifact; a recreated runtime can reuse its native verification ID", async () => {
   await using temp = await temporaryData()

@@ -1,15 +1,22 @@
-import { decodeLoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
+import { decodeLoginomMetadata, type LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
 import { expect, test } from "@playwright/test"
 import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
+import { execFileSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import { graphSteps } from "../../../loginom-host/src/manual-edits"
+import { windowPackageSchema } from "../../../loginom-host/src/package-schema"
+import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { sessionHref } from "../utils/app"
 import { finalMessageID, finalPartID, packageChangesState, setupPackageChanges } from "../utils/loginom-package-changes"
 import {
   assistantMessage,
   inboxDelivered,
   inboxEnqueued,
+  messageUpdated,
   partUpdated,
+  renderedPartID,
   sessionID,
   setupTimeline,
   status,
@@ -112,19 +119,24 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(card.getByText("копия агента")).toBeVisible()
   const finalReply = page.getByText("Внёс изменения в копию пакета.", { exact: true })
   await expect(finalReply).toBeVisible()
-  await expect.poll(async () => finalReply.evaluate((reply) => {
-    const result = document.querySelector('section[aria-label="Изменения пакета"]')
-    return !!result && Boolean(reply.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING)
-  })).toBe(true)
+  await expect
+    .poll(async () =>
+      finalReply.evaluate((reply) => {
+        const result = document.querySelector('section[aria-label="Изменения пакета"]')
+
+        return !!result && Boolean(reply.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING)
+      }),
+    )
+    .toBe(true)
   await expect(card.getByRole("list", { name: "Счётчики изменений" }).getByRole("listitem")).toHaveText([
     "+1 добавлено",
     "~3 изменено",
     "−1 удалено",
   ])
   await expect(card.getByText("Сверка запуском: в копии 120 строк, как в исходном пакете.")).toBeVisible()
-  // В-72: viewing needs its own Loginom window; the card never switches the agent's working window.
   await expect(card.getByRole("status")).toHaveText(copy)
-  await expect(card.getByRole("button", { name: "Посмотреть в Loginom" })).toHaveCount(0)
+  const loginom = card.getByRole("button", { name: "Посмотреть в Loginom" })
+  await expect(loginom).toBeEnabled()
   await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toHaveCount(0)
   const disclosure = card.getByRole("button", { name: "Изменённые узлы (5)", exact: true })
   await expect(disclosure).toHaveAttribute("aria-expanded", "false")
@@ -137,16 +149,25 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(nodes.getByText(/Фильтр по дате — .*изменены связи/)).toBeVisible()
   await expect(nodes.getByText(/Итоги продаж — переименован из «Группировка»/)).toBeVisible()
   await expect(nodes.locator("del")).toHaveText("Промежуточная выгрузка")
+  const filter = nodes.getByRole("listitem").filter({ has: page.getByText("Фильтр по дате", { exact: true }) })
+  await filter.getByText("Настройки и связи", { exact: true }).click()
+  await expect(filter.getByRole("list", { name: "Изменения связей" }).getByRole("listitem")).toHaveText([
+    "Вход · удалена связь ← «Импорт продаж»",
+    "Вход · добавлена связь ← «Импорт продаж»",
+  ])
+  await loginom.click()
+  await expect.poll(() => calls.slice()).toEqual([{ method: "open", input: { sessionID, path: copy } }])
 
   const save = card.getByRole("button", { name: "Сохранить новой версией" })
   await save.click()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
   await page.reload()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
-  await expect(card.getByRole("button", { name: "Открыть", exact: true })).toHaveCount(0)
+  await expect(card.getByRole("button", { name: "Открыть", exact: true })).toBeEnabled()
   await card.getByRole("button", { name: "Отменить сохранение" }).click()
   await expect(save).toBeEnabled()
   expect(calls).toEqual([
+    { method: "open", input: { sessionID, path: copy } },
     { method: "save-version", input: { sessionID, revision } },
     { method: "undo-save", input: { sessionID, path: version, recordID: savedRecordID } },
   ])
@@ -189,6 +210,7 @@ test("confirms replacement on a narrow screen and restores the previous version"
     width: 390,
     schema: true,
   })
+
   const replace = card.getByRole("button", { name: "Заменить исходный…" })
   await expect(replace).toBeEnabled()
   await page.getByText("Внёс изменения в копию пакета.", { exact: true })
@@ -220,12 +242,288 @@ test("confirms replacement on a narrow screen and restores the previous version"
   ])
 })
 
+test("shows settings and connections published by a confirmed package save", async ({ page }, testInfo) => {
+  const { card } = await setupPackageChanges(page, { review: "changes" })
+  await page.setViewportSize({ width: 1280, height: 1080 })
+  const disclosure = card.getByRole("button", { name: /^Изменённые узлы/ })
+  await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeVisible()
+  await expect(card.getByRole("list", { name: "Изменённые узлы" })).toBeHidden()
+  await disclosure.click()
+  const nodes = card.getByRole("list", { name: "Изменённые узлы" })
+  await expect(nodes.getByRole("listitem")).toHaveCount(5)
+
+  const importer = nodes.getByRole("listitem").filter({ has: page.getByText("Импорт продаж", { exact: true }) })
+  await expect(importer.getByText("изменены настройки")).toBeVisible()
+  await importer.getByText("Настройки и связи", { exact: true }).click()
+  const settings = importer.getByRole("table", { name: "Настройки и связи" })
+  await expect(settings.getByRole("columnheader")).toHaveText(["Настройка или порт", "Было", "Стало"])
+  await expect(settings.getByRole("row", { name: /^Разделитель столбцов / }).getByRole("cell")).toHaveText(
+    ["точка с запятой (;)", "запятая (,)"],
+    { useInnerText: true },
+  )
+  const file = settings.getByRole("row", { name: /^Имя файла\/URL / }).getByRole("cell")
+  await expect(file).toHaveText("продажи.csv|https://example.test/sales.csv · не менялось")
+  await expect(file).toHaveAttribute("colspan", "2")
+  await importer.getByText("Настройки и связи", { exact: true }).click()
+
+  const added = nodes.getByRole("listitem").filter({ has: page.getByText("Проверка пустых значений", { exact: true }) })
+  await added.getByText("Настройки и связи", { exact: true }).click()
+  await expect(added.getByText("Узел Loginom — Фильтр строк", { exact: true })).toBeVisible()
+  await expect(added.getByRole("row", { name: /^Условие / }).getByRole("cell")).toHaveText(["—", "Цена не пустое"], {
+    useInnerText: true,
+  })
+  await expect(added.getByRole("row", { name: /^Выход «Не соответствуют условию» / }).getByRole("cell")).toHaveText(
+    ["—", "не подключён"],
+    { useInnerText: true },
+  )
+  await added.getByText("Настройки и связи", { exact: true }).click()
+
+  const removed = nodes.getByRole("listitem").filter({ has: page.getByText("Промежуточная выгрузка", { exact: true }) })
+  await removed.getByText("Настройки и связи", { exact: true }).click()
+  await expect(removed.getByRole("row", { name: /^Имя / }).getByRole("cell")).toHaveText(
+    ["Промежуточная выгрузка", "—"],
+    { useInnerText: true },
+  )
+  await removed.getByText("Настройки и связи", { exact: true }).click()
+
+  const revenue = nodes.getByRole("listitem").filter({ has: page.getByText("Выручка по регионам", { exact: true }) })
+  await expect(revenue.getByText("Изменён", { exact: true })).toBeVisible()
+  await expect(revenue.getByText("изменены связи")).toBeVisible()
+  await revenue.getByText("Настройки и связи", { exact: true }).click()
+  await expect(revenue.getByRole("row", { name: /^Показатели / }).getByRole("cell")).toHaveText(
+    "Выручка — сумма · не менялось",
+  )
+  await expect(revenue.getByRole("row", { name: /^Вход «Входной источник данных» / }).getByRole("cell")).toHaveText(
+    ["← «Фильтр по дате»", "← «Проверка пустых значений»"],
+    { useInnerText: true },
+  )
+  await importer.getByText("Настройки и связи", { exact: true }).click()
+  await card.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath("settings-and-connections-1280.png"), animations: "disabled" })
+})
+
+test("stacks a setting name over its labelled values on a narrow screen", async ({ page }, testInfo) => {
+  const { card } = await setupPackageChanges(page, { review: "changes", width: 390 })
+  await page.setViewportSize({ width: 390, height: 1080 })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  const node = card.getByRole("listitem").filter({ has: page.getByText("Выручка по регионам", { exact: true }) })
+  await node.getByText("Настройки и связи", { exact: true }).click()
+  const row = node.getByRole("row", { name: /^Вход «Входной источник данных» / })
+  await expect(row.getByText("Было:", { exact: true })).toBeVisible()
+  await expect(row.getByText("Стало:", { exact: true })).toBeVisible()
+  expect(
+    await row.evaluate((element) => {
+      const boxes = Array.from(element.children, (cell) => cell.getBoundingClientRect())
+      const [label, before, after] = boxes
+
+      return (
+        !!label &&
+        !!before &&
+        !!after &&
+        label.bottom <= before.top &&
+        label.bottom <= after.top &&
+        label.width > before.width &&
+        label.width > after.width &&
+        after.right <= window.innerWidth
+      )
+    }),
+  ).toBe(true)
+  await card.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath("settings-and-connections-390.png"), animations: "disabled" })
+})
+
+test("keeps the only changed setting in a large package and replaces from the version shown", async ({ page }) => {
+  const { card, calls, sessionID, revision, version, savedFingerprint, savedRecordID } = await setupPackageChanges(page, {
+    review: "setting",
+  })
+
+  await expect(card.getByRole("list", { name: "Счётчики изменений" }).getByRole("listitem")).toHaveText([
+    "+0 добавлено",
+    "~1 изменено",
+    "−0 удалено",
+  ])
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await card.getByText("Настройки и связи", { exact: true }).click()
+  await expect(card.getByRole("row", { name: /^Разделитель столбцов / }).getByRole("cell")).toHaveText(
+    ["точка с запятой (;)", "запятая (,)"],
+    { useInnerText: true },
+  )
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await card.getByRole("button", { name: "Открыть", exact: true }).click()
+  await card.getByRole("button", { name: "Заменить исходный…" }).click()
+  await page
+    .getByRole("dialog", { name: "Заменить исходный пакет?" })
+    .getByRole("button", { name: "Заменить", exact: true })
+    .click()
+  await expect(card.getByRole("status")).toContainText("Исходный пакет заменён.")
+  expect(calls).toEqual([
+    { method: "save-version", input: { sessionID, revision } },
+    { method: "open", input: { sessionID, path: version } },
+    {
+      method: "replace-original",
+      input: { sessionID, sourcePath: version, fingerprint: savedFingerprint, recordID: savedRecordID, confirmed: true },
+    },
+  ])
+})
+
+test("shows a change to the hidden part of the import URL without displaying it", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "hidden" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await card.getByText("Настройки и связи", { exact: true }).click()
+  await expect(card.getByRole("row", { name: /^Имя файла\/URL / }).getByRole("cell")).toHaveText(
+    [
+      "продажи.csv|https://example.test/sales.csv",
+      "продажи.csv|https://example.test/sales.csv · скрытая часть изменена",
+    ],
+    { useInnerText: true },
+  )
+  await expect(card).not.toContainText(/stub(?:Query|Changed|Fragment)/)
+})
+
+for (const width of [1280, 390]) {
+  test(`compares the separator after 320 other edits (${width}px)`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { review: "large-setting", width })
+    await card.getByRole("button", { name: "Изменённые узлы (321)", exact: true }).click()
+    const imported = card.getByRole("listitem").filter({ has: page.getByText("Импорт продаж", { exact: true }) })
+    await imported.getByText("Настройки и связи", { exact: true }).click()
+    const row = imported.getByRole("row", { name: /^Разделитель столбцов / })
+    await expect(row.getByRole("cell")).toHaveText(
+      width === 390 ? ["Было: точка с запятой (;)", "Стало: запятая (,)"] : ["точка с запятой (;)", "запятая (,)"],
+      { useInnerText: true },
+    )
+    await row.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`large-separator-${width}.png`), animations: "disabled" })
+  })
+}
+
+test("explains when a changed setting itself exceeds the snapshot budget", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "oversize-setting" })
+  await card.getByRole("button", { name: "Изменённые узлы (1)", exact: true }).click()
+  await card.getByText("Настройки и связи", { exact: true }).click()
+  await expect(card.getByText("Изменённые значения настроек недоступны.", { exact: true })).toBeVisible()
+  await expect(card.getByRole("table", { name: "Настройки и связи" })).toHaveCount(0)
+})
+
+for (const { review, width } of [
+  { review: "replaced-import", width: 1280 },
+  { review: "large-replaced-import", width: 1280 },
+  { review: "large-replaced-import", width: 390 },
+] as const) {
+  test(`compares settings of an added and a removed import (${review}, ${width}px)`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { review, width })
+    await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+
+    for (const [name, before, after] of [
+      ["Новый импорт CSV", "—", "запятая (,)"],
+      ["Прежний импорт CSV", "точка с запятой (;)", "—"],
+    ]) {
+      const imported = card.getByRole("listitem").filter({ has: page.getByText(name, { exact: true }) })
+      await imported.getByText("Настройки и связи", { exact: true }).click()
+      const row = imported.getByRole("row", { name: /^Разделитель столбцов / })
+      await expect(row.getByRole("cell")).toHaveText(
+        width === 390 ? [`Было: ${before}`, `Стало: ${after}`] : [before, after], { useInnerText: true },
+      )
+
+      if (review === "large-replaced-import") {
+        await row.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath(`replaced-import-${before === "—" ? "added" : "removed"}-${width}.png`), animations: "disabled" })
+      }
+    }
+  })
+}
+
+test("explains when added and removed import settings exceed the snapshot budget", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "oversize-replaced-import" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await card.getByText("Настройки и связи", { exact: true }).nth(0).click()
+  await card.getByText("Настройки и связи", { exact: true }).nth(1).click()
+  const notes = card.getByText("Изменённые значения настроек недоступны.", { exact: true })
+  await expect(notes).toHaveCount(2)
+  await expect(notes.nth(0)).toBeVisible()
+  await expect(notes.nth(1)).toBeVisible()
+})
+
+for (const { review, width } of [
+  { review: "ports", width: 1280 },
+  { review: "large-ports", width: 1280 },
+  { review: "large-ports", width: 390 },
+] as const) {
+  test(`names both outputs in the input comparison (${review}, ${width}px)`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { review, width })
+    await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+    const revenue = card.getByRole("listitem").filter({ has: page.getByText("Выручка по регионам", { exact: true }) })
+    await revenue.getByText("Настройки и связи", { exact: true }).click()
+    const compared = revenue.getByRole("row", { name: /^Вход «Входной источник данных» / })
+    const before = "← «Фильтр по дате» · «Соответствуют условию»"
+    const after = "← «Фильтр по дате» · «Не соответствуют условию»"
+    await expect(compared.getByRole("cell")).toHaveText(
+      width === 390 ? [`Было: ${before}`, `Стало: ${after}`] : [before, after], { useInnerText: true },
+    )
+
+    if (review === "large-ports") {
+      await compared.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath(`large-rewire-${width}.png`), animations: "disabled" })
+    }
+  })
+}
+
+test("shows both filter bounds when the upper bound changes in a saved LGP", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "range" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  const filter = card.getByRole("listitem").filter({ hasText: "Полностью наблюдаемые периоды" })
+  await filter.getByText("Настройки и связи", { exact: true }).click()
+  await expect(filter.getByRole("row", { name: /^Условие / }).getByRole("cell")).toHaveText(
+    ["observed равно 1 И age_month между 0 и 2", "observed равно 1 И age_month между 0 и 3"],
+    { useInnerText: true },
+  )
+})
+
+test("shows the Loginom name for a Union node in a saved LGP", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "union" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  const union = card.getByRole("listitem").filter({ hasText: "Товарные строки" })
+  await union.getByText("Настройки и связи", { exact: true }).click()
+  await expect(union.getByText("Узел Loginom — Объединение", { exact: true })).toBeVisible()
+})
+
+test("shows that redacted filter values changed", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "credentials" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await card.getByText("Настройки и связи", { exact: true }).click()
+  const condition = card.getByRole("row", { name: /^Условие / })
+  await expect(condition.getByRole("cell")).toHaveCount(2)
+  await expect(condition.getByRole("cell").nth(0)).toContainText("Authorization равно [redacted]")
+  await expect(condition.getByRole("cell").nth(1)).toContainText("скрытая часть изменена")
+  await expect(condition).not.toContainText(/sample(?:Authorization|Password|Access|Russian|Lower|Upper)/)
+})
+
+test("shows an added link as an event when both snapshots exceed the budget", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "fanout" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  const source = card.getByRole("listitem").filter({ has: page.getByText("Импорт продаж", { exact: true }) })
+  await source.getByText("Настройки и связи", { exact: true }).click()
+  await expect(source.getByRole("list", { name: "Изменения связей" }).getByRole("listitem"))
+    .toHaveText(["Выход «Выходной набор данных» · добавлена связь → «Проверка пустых значений» · «Входной источник данных»"])
+  await expect(source.getByRole("table")).toHaveCount(0)
+})
+
+test("a snapshot pair without a confirmed change offers no package actions", async ({ page }) => {
+  const { card, calls } = await setupPackageChanges(page, { review: "snapshot-only" })
+  await expect(page.getByText("Внёс изменения в копию пакета.")).toBeVisible()
+  await expect(card).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Заменить исходный…" })).toHaveCount(0)
+  expect(calls).toEqual([])
+})
+
 for (const reload of [false, true]) {
   test(`checks an interrupted save ${reload ? "after reloading" : "in the current card"} and offers to undo the confirmed version`, async ({ page }) => {
     const { card, calls, copy, revision, sessionID, statusReads } =
       await setupPackageChanges(page, { interrupted: "saved" })
+
     await card.getByRole("button", { name: "Сохранить новой версией" }).click()
     await expect(card.getByRole("alert")).toContainText("Не удалось подтвердить результат")
+
     if (reload) await page.reload()
     await expect(card.getByRole("status")).toHaveText("Подтверждение сохранения прервалось.")
     await card.getByRole("button", { name: "Проверить сохранение" }).click()
@@ -258,12 +556,15 @@ for (const reload of [false, true]) {
       interruptedDiscard: true,
       width: reload ? 1280 : 390,
     })
+
     await card.getByRole("button", { name: "Отменить изменения" }).click()
     await expect(card.getByRole("alert")).toHaveText("Подтверждение отмены прервалось.")
+
     if (reload) await page.reload()
     await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toHaveCount(0)
     const resume = card.getByRole("button", { name: "Завершить отмену" })
     await expect(resume).toBeEnabled()
+
     if (!reload) await page.screenshot({ path: testInfo.outputPath("package-changes-discard-390.png"), animations: "disabled" })
     await resume.click()
     await expect(card.getByRole("status")).toHaveText("Изменения отменены.")
@@ -281,14 +582,17 @@ for (const reload of [false, true]) {
       interruptedUndo: true,
       width: reload ? 1280 : 390,
     })
+
     const save = card.getByRole("button", { name: "Сохранить новой версией" })
     await save.click()
     await card.getByRole("button", { name: "Отменить сохранение", exact: true }).click()
     await expect(card.getByRole("alert")).toHaveText("Подтверждение отмены сохранения прервалось.")
+
     if (reload) await page.reload()
     await expect(save).toHaveCount(0)
     const resume = card.getByRole("button", { name: "Завершить отмену сохранения" })
     await expect(resume).toBeEnabled()
+
     if (!reload) await page.screenshot({ path: testInfo.outputPath("package-changes-undo-390.png"), animations: "disabled" })
     await resume.click()
     await expect(save).toBeEnabled()
@@ -306,27 +610,33 @@ for (const published of [false, true]) {
     test(`finishes an interrupted replacement from a ${published ? "saved version" : "draft"} ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
       const { card, calls, revision, copy, version, savedFingerprint, savedRecordID, sessionID, statusReads, backup } =
         await setupPackageChanges(page, { interruptedReplace: true, width: reload ? 390 : 1280 })
+
       if (published) {
         await card.getByRole("button", { name: "Сохранить новой версией" }).click()
         await expect(card.getByRole("status")).toContainText("Сохранено новой версией")
       }
+
       await card.getByRole("button", { name: "Заменить исходный…" }).click()
       const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
       await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
       await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+
       if (reload) await page.reload()
       const resume = card.getByRole("button", { name: "Завершить замену" })
       await expect(resume).toBeEnabled()
       await expect(card.getByRole("button", { name: "Заменить исходный…" })).toHaveCount(0)
+
       if (published && reload)
         await page.screenshot({ path: testInfo.outputPath("package-changes-replace-recovery-390.png"), animations: "disabled" })
       await resume.click()
       await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
       await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toBeEnabled()
+
       const input = {
         sessionID, sourcePath: published ? version : copy, fingerprint: published ? savedFingerprint : revision, confirmed: true,
         ...(published && { recordID: savedRecordID }),
       }
+
       expect(calls).toEqual([
         ...(published ? [{ method: "save-version", input: { sessionID, revision } }] : []),
         { method: "replace-original", input },
@@ -341,16 +651,19 @@ for (const reload of [false, true]) {
   test(`checks an interrupted restore ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
     const { card, calls, revision, copy, sessionID, statusReads, backup, backupRecordID } =
       await setupPackageChanges(page, { interruptedRestore: true, width: reload ? 390 : 1280 })
+
     await card.getByRole("button", { name: "Заменить исходный…" }).click()
     const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
     await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
     const restore = card.getByRole("button", { name: "Вернуть прежнюю версию" })
     await restore.click()
     await expect(card.getByRole("alert")).toHaveText("Подтверждение возврата прежней версии прервалось.")
+
     if (reload) await page.reload()
     const resume = card.getByRole("button", { name: "Завершить возврат" })
     await expect(resume).toBeEnabled()
     await expect(restore).toHaveCount(0)
+
     if (reload)
       await page.screenshot({ path: testInfo.outputPath("package-changes-restore-recovery-390.png"), animations: "disabled" })
     await resume.click()
@@ -410,6 +723,7 @@ test("keeps actions above all 150 changed node rows on a narrow screen", async (
   await expect(nodes.getByRole("listitem").last()).toContainText("Узел 150")
   await expect.poll(() => save.evaluate((button) => {
     const list = button.closest("section")?.querySelector('ul[aria-label="Изменённые узлы"]')
+
     return !!list && Boolean(button.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)
   })).toBe(true)
   await disclosure.click()
@@ -427,16 +741,20 @@ test("keeps the draft when Loginom says the package is busy", async ({ page }) =
   await expect(card.getByRole("alert")).toHaveText("Пакет занят. Закройте его в Loginom и попробуйте ещё раз.")
   await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
   await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
-  expect(calls).toEqual([{ method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }])
+  expect(calls).toEqual([
+    { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
+  ])
 })
 
 for (const newTimeline of [false, true]) {
   const name = newTimeline ? "new timeline" : "original timeline"
   test(`saves the previous card after a stopped continuation without a new card (${name})`, async ({ page }, info) => {
     const width = newTimeline ? 390 : 1280
+
     const { card, calls, revision, sessionID } = await setupPackageChanges(page, {
       newTimeline, stopped: newTimeline ? "idle" : "assistant", width,
     })
+
     await expect(page.getByText("Улучши пакет ещё.", { exact: true })).toBeVisible()
     await expect(card).toHaveCount(1)
     const save = card.getByRole("button", { name: "Сохранить новой версией" })
@@ -451,18 +769,23 @@ for (const newTimeline of [false, true]) {
 
   test(`re-enables the previous card after a save attempt during a stopped edit (${name})`, async ({ page }, info) => {
     const width = newTimeline ? 390 : 1280
+
     const { card, calls, copy, interruptContinuation, revision, sessionID } = await setupPackageChanges(page, {
       newTimeline, running: true, width,
     })
+
     await expect(page.getByText("Улучши пакет ещё.", { exact: true })).toBeVisible()
     const save = card.getByRole("button", { name: "Сохранить новой версией" })
+
     const actions = [
       save,
       card.getByRole("button", { name: "Заменить исходный…" }),
       card.getByRole("button", { name: "Отменить изменения" }),
     ]
+
     await expect(card.getByRole("status")).toHaveText(copy)
     await card.scrollIntoViewIfNeeded()
+
     if (await save.isVisible() && await save.isEnabled()) {
       await save.click()
       await expect(card.getByRole("alert")).toHaveText("Карточка больше не соответствует текущему пакету. Пакет не изменён.")
@@ -474,6 +797,7 @@ for (const newTimeline of [false, true]) {
     await page.screenshot({ path: info.outputPath(`package-changes-during-edit-${width}.png`), animations: "disabled" })
 
     await interruptContinuation()
+
     for (const action of actions) await expect(action).toBeEnabled()
     await expect(card.getByRole("alert")).toHaveCount(0)
     await card.scrollIntoViewIfNeeded()
@@ -507,7 +831,9 @@ test("does not report replacement when the confirmed revision has changed", asyn
     "Карточка больше не соответствует текущему пакету. Пакет не изменён.",
   )
   await expect(replace).toBeDisabled()
-  expect(calls).toEqual([{ method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }])
+  expect(calls).toEqual([
+    { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
+  ])
 })
 
 function questionInput() {
@@ -2212,4 +2538,543 @@ test("Loginom: refreshed history updates the save on the mounted failure", async
   await expect(page.getByText("Сохранено до шага «Импорт данных».")).toBeVisible()
   await expect(unconfirmed).toHaveCount(0)
   expect(await original?.evaluate((element) => element.isConnected)).toBe(true)
+})
+
+const wireJson = Schema.decodeUnknownSync(Schema.MutableJson)
+
+function editReceipt(
+  manualEdits: NonNullable<LoginomMetadata["manualEdits"]>,
+  state: LoginomMetadata["state"],
+  toolCallId = "edit-step",
+) {
+  return wireJson(
+    decodeLoginomMetadata(undefined, {
+      toolCallId,
+      host: { manualEdits, verificationStale: true },
+      operation: { operationId: toolCallId, state },
+    }),
+  )
+}
+
+for (const mode of ["detailed", "compact"] as const) {
+  test(`shows manual Loginom edits in the ${mode} timeline`, async ({ page }, testInfo) => {
+    const position = { x: 10, y: 20 }
+    const added = { guid: "{98C84FBE-AD51-491A-BC90-A8BBC87067F8}", label: "Фильтр", type: "filter", position }
+    const removed = { guid: "42f9a4f6-06ee-4327-8fd5-710bc67fb68b", label: "Сортировка", type: "sort", position }
+    const imported = { guid: "4f0e864b-4b38-481f-8cb1-6cdfd0f146f6", label: "Импорт", type: "import", position }
+
+    const before = {
+      document: "sales-package",
+      workflow: "sales",
+      nodes: [imported, removed],
+      links: [{ source: imported.guid, output: "data-out", target: removed.guid, input: "data-in" }],
+    }
+
+    const after = {
+      ...before,
+      nodes: [{ ...imported, label: "Продажи", position: { x: 40, y: 60 } }, added],
+      links: [],
+    }
+
+    const step = graphSteps()
+    step("chat", "previous-turn", 1).settle(null, before)
+    const manualEdits = step("chat", "current-turn", 1).edits(after)
+
+    if (!manualEdits) throw Error("The manual edits producer returned no report")
+
+    const running = editReceipt(manualEdits, "running")
+    const settled = editReceipt(manualEdits, "settled")
+
+    const editID = "prt_graph_manual_edits"
+    const emptyID = "prt_graph_no_edits"
+    const saveID = "prt_graph_save"
+    const tool = "loginom_dock_action_execute"
+    const save = { action_key: "package.save_checkpoint" }
+
+    let filterLabel = "Фильтр в окне"
+
+    const snapshot = () => windowPackageSchema({
+      ...after,
+      name: "Продажи.lgp",
+      navigation_path: [],
+      nodes: after.nodes.map((node) => ({
+        ...node,
+        label: node.guid === added.guid ? filterLabel : node.label,
+        ports: [],
+      })),
+    })
+
+    let submitted = 0
+    let schemaReads = 0
+    let schemaAvailable = false
+
+    const historyRequested = Promise.withResolvers<void>()
+    const releaseHistory = Promise.withResolvers<void>()
+
+    const opening = setupTimeline(page, {
+      onRpc({ rpcID, method, body }) {
+        if (rpcID !== "loginom.package" || method !== "schema") return
+
+        expect(body).toEqual({ input: { sessionID } })
+        schemaReads += 1
+
+        return { output: { snapshot: schemaAvailable ? snapshot() : null } }
+      },
+      beforeMessagesResponse: async () => {
+        if (mode === "compact") {
+          historyRequested.resolve()
+          await releaseHistory.promise
+        }
+      },
+      locale: "ru",
+      onPrompt: () => {
+        submitted += 1
+      },
+      viewport: { width: mode === "detailed" ? 1280 : 390, height: 900 },
+      settings: {
+        timelineDetail: mode === "detailed" ? timelinePresets[1].value : timelinePresets[2].value,
+        newTimeline: mode === "detailed",
+      },
+      messages: [
+        userMessage([userText("Запусти схему с моими правками и сохрани пакет.")]),
+        assistantMessage(
+          [
+            toolPart(
+              editID,
+              tool,
+              "running",
+              { action_key: "workflow.run" },
+              {
+                metadata: { loginomStep: receipts.waiting },
+              },
+            ),
+          ],
+          { completed: false },
+        ),
+      ],
+    })
+
+    const edits = page.locator(`[data-timeline-part-id="${renderedPartID(editID)}"]`)
+    const saved = page.locator(`[data-timeline-part-id="${renderedPartID(saveID)}"]`)
+    const empty = page.locator(`[data-timeline-part-id="${renderedPartID(emptyID)}"]`)
+
+    if (mode === "compact") {
+      try {
+        await Promise.race([historyRequested.promise, opening.then(() => historyRequested.promise)])
+        await expect(edits).toHaveCount(0)
+      } finally {
+        releaseHistory.resolve()
+      }
+    }
+
+    const timeline = await opening
+    await timeline.waitForPart(editID)
+
+    const notice = page.getByText(/^Учёл ваши правки/)
+    await expect(notice).toHaveCount(0)
+    await timeline.send(partUpdated(toolPart(editID, tool, "running", {}, { metadata: { loginom: running } })))
+    await expect(notice).toBeVisible()
+    await expect(edits).toContainText(/^Учёл ваши правки[\s\S]*Работаю в Loginom/)
+    await timeline.send(
+      partUpdated(
+        toolPart(
+          editID,
+          tool,
+          "running",
+          {},
+          {
+            metadata: { loginom: running, loginomStep: receipts.configuring },
+          },
+        ),
+      ),
+    )
+    await expect(edits).toContainText(/^Учёл ваши правки[\s\S]*Собираю сценарий в Loginom/)
+    await page.screenshot({
+      path: testInfo.outputPath(`manual-edits-running-${page.viewportSize()?.width}.png`),
+      animations: "disabled",
+    })
+    await timeline.send(
+      partUpdated(
+        toolPart(
+          editID,
+          tool,
+          "completed",
+          { action_key: "workflow.run" },
+          {
+            metadata: { loginom: settled },
+          },
+        ),
+      ),
+    )
+    await timeline.send(
+      partUpdated(
+        toolPart(saveID, "loginom_dock_action_run", "completed", save, {
+          metadata: { loginom: receipts.saveGraph },
+        }),
+      ),
+    )
+    await timeline.send(partUpdated(toolPart(emptyID, tool, "completed", {}, { metadata: { loginom: receipts.node } })))
+    await timeline.send(
+      partUpdated(textPart("prt_graph_follow_up", "Пакет сохранён. В сохранённой схеме узел называется «Левое».")),
+    )
+
+    await timeline.send([messageUpdated(assistantMessage([])), status("idle")])
+
+    await expect(notice).toHaveCount(1)
+    await expect(edits).toContainText(/^Учёл ваши правки[\s\S]*Выполнил шаг в Loginom/)
+    await expect(saved).toContainText(/^В сохранённом пакете имя узла изменилось[\s\S]*Сохранил/)
+
+    if (mode === "detailed") {
+      await expect(edits.getByRole("listitem")).toHaveCount(5)
+
+      for (const [subject, detail] of [
+        ["Фильтр", "Узел добавлен"],
+        ["Сортировка", "Узел удалён"],
+        ["Продажи", "Было «Импорт»"],
+        ["Продажи", "Переместили из (10, 20) в (40, 60)"],
+        ["Импорт → Сортировка", "Удалили связь · выход data-out → вход data-in"],
+      ]) {
+        await expect(edits.getByRole("listitem").filter({ hasText: detail })).toContainText(subject)
+      }
+
+      await expect.poll(() => schemaReads).toBeGreaterThan(0)
+      await expect(edits.getByRole("button", { name: "Фильтр", exact: true })).toHaveCount(0)
+    } else {
+      await expect(notice).toHaveText(
+        "Учёл ваши правки: переименовали «Импорт» в «Продажи», переместили «Продажи», добавили «Фильтр» и ещё 2 правки.",
+      )
+      await expect(edits.getByRole("listitem")).toHaveCount(0)
+    }
+
+    await expect(
+      saved.getByText("В сохранённом пакете имя узла изменилось с «Слияние» на «Левое»", { exact: true }),
+    ).toBeVisible()
+    await expect(empty).toBeVisible()
+    await expect(empty.getByText(/^Учёл ваши правки/)).toHaveCount(0)
+    await expect(page.getByText("В сохранённой схеме узел называется «Левое».", { exact: false })).toBeVisible()
+
+    await expect(
+      page.getByRole("button", { name: mode === "detailed" ? "Подробно" : "Кратко", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true")
+    const width = page.viewportSize()?.width
+    await page.screenshot({ path: testInfo.outputPath(`manual-edits-${width}.png`), animations: "disabled" })
+
+    const composer = page.getByRole("textbox", { name: "Промпт", exact: true })
+    await composer.fill("Черновик пользователя")
+    await saved.getByRole("button", { name: "Попросить исправить", exact: true }).click()
+    await expect(composer).toBeFocused()
+    await expect(composer).toContainText("Черновик пользователя")
+    await expect(composer).toContainText(
+      'Проверьте, можно ли восстановить имя "Слияние" у узла 4527f5b0-c77f-4fcc-91be-fccae0406581, сейчас сохранённого как "Левое".',
+    )
+    expect(submitted).toBe(0)
+
+    await page.getByRole("button", { name: mode === "detailed" ? "Кратко" : "Подробно", exact: true }).click()
+    const details = edits.getByText("Узел добавлен", { exact: true })
+
+    if (mode === "detailed") {
+      await expect(details).toBeHidden()
+      schemaAvailable = true
+      await page.getByRole("button", { name: "Подробно", exact: true }).click()
+      const filter = edits.getByRole("button", { name: "Фильтр", exact: true })
+      const rename = edits.getByRole("listitem").filter({ hasText: "Было «Импорт»" })
+      await expect(edits.getByRole("button", { name: "Сортировка", exact: true })).toHaveCount(0)
+      const diagram = page.getByRole("region", { name: "Схема пакета" })
+      await rename.getByRole("button", { name: "Продажи", exact: true }).click()
+      await expect(diagram.getByRole("button", { name: "Продажи", exact: true })).toHaveAttribute("aria-pressed", "true")
+      await page.goBack()
+      await expect(filter).toBeVisible()
+      filterLabel = "Фильтр после правки"
+      await filter.click()
+      await expect(diagram.getByRole("button", { name: "Фильтр после правки", exact: true })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      )
+      await expect(diagram.getByRole("button", { name: "Фильтр в окне", exact: true })).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath("manual-edits-open-fresh-node-1280.png"), animations: "disabled" })
+    } else await expect(details).toBeVisible()
+  })
+}
+
+test("shares one window schema check across manual edit notices", async ({ page }, testInfo) => {
+  const filter = {
+    guid: "98c84fbe-ad51-491a-bc90-a8bbc87067f8",
+    label: "Фильтр",
+    type: "filter",
+    position: { x: 10, y: 20 },
+  }
+
+  const sort = {
+    guid: "42f9a4f6-06ee-4327-8fd5-710bc67fb68b",
+    label: "Сортировка",
+    type: "sort",
+    position: { x: 250, y: 20 },
+  }
+
+  const before = { document: "unsaved-package", workflow: "sales", nodes: [], links: [] }
+  const withFilter = { ...before, nodes: [filter] }
+  const withBoth = { ...before, nodes: [filter, sort] }
+
+  const step = graphSteps()
+  step("chat", "baseline", 1).settle(null, before)
+  const first = step("chat", "filter-turn", 1)
+  const firstEdits = first.settle(withFilter, withFilter)
+  first.delivered()
+  const secondEdits = step("chat", "sort-turn", 1).settle(withBoth, withBoth)
+
+  if (!firstEdits || !secondEdits) throw Error("The manual edits producer returned no report")
+
+  const firstID = "prt_added_filter"
+  const secondID = "prt_added_sort"
+  const tool = "loginom_dock_action_execute"
+  const input = { action_key: "workflow.run" }
+  const release = Promise.withResolvers<void>()
+  let reads = 0
+  let reading = false
+  let sortLabel = sort.label
+
+  const timeline = await setupTimeline(page, {
+    locale: "ru",
+    viewport: { width: 1280, height: 900 },
+    settings: { newTimeline: true, timelineDetail: timelinePresets[2].value },
+    async onRpc({ rpcID, method, body }) {
+      if (rpcID !== "loginom.package" || method !== "schema") return
+
+      expect(body).toEqual({ input: { sessionID } })
+      reads += 1
+
+      // The managed window rejects a second schema read while it is serving the first.
+      if (reading) return { output: { snapshot: null } }
+
+      reading = true
+
+      try {
+        await release.promise
+
+        return {
+          output: {
+            snapshot: windowPackageSchema({
+              ...withBoth,
+              name: "Продажи",
+              navigation_path: [],
+              nodes: [{ ...filter, ports: [] }, { ...sort, label: sortLabel, ports: [] }],
+            }),
+          },
+        }
+      } finally {
+        reading = false
+      }
+    },
+    messages: [
+      userMessage([userText("Запусти схему с фильтром.")], { id: "msg_filter_user", created: 1700000000000 }),
+      assistantMessage(
+        [toolPart(firstID, tool, "completed", input, { metadata: { loginom: editReceipt(firstEdits, "settled", firstID) } })],
+        { id: "msg_filter_assistant", parentID: "msg_filter_user", created: 1700000001000 },
+      ),
+      userMessage([userText("Запусти схему после сортировки.")], { id: "msg_sort_user", created: 1700000003000 }),
+      assistantMessage(
+        [toolPart(secondID, tool, "completed", input, { metadata: { loginom: editReceipt(secondEdits, "settled", secondID) } })],
+        { id: "msg_sort_assistant", parentID: "msg_sort_user", created: 1700000004000 },
+      ),
+    ],
+  })
+
+  await timeline.waitForPart(firstID)
+  await timeline.waitForPart(secondID)
+  expect(reads).toBe(0)
+
+  const firstRow = page.locator(`[data-timeline-part-id="${renderedPartID(firstID)}"]`)
+  const secondRow = page.locator(`[data-timeline-part-id="${renderedPartID(secondID)}"]`)
+
+  try {
+    await page.getByRole("button", { name: "Подробно", exact: true }).click()
+    await expect(firstRow.getByText("Узел добавлен", { exact: true })).toBeVisible()
+    await expect(secondRow.getByText("Узел добавлен", { exact: true })).toBeVisible()
+    await expect.poll(() => reads).toBeGreaterThan(0)
+  } finally {
+    release.resolve()
+  }
+
+  await expect(firstRow.getByRole("button", { name: filter.label, exact: true })).toBeVisible()
+  const sortLink = secondRow.getByRole("button", { name: sort.label, exact: true })
+  await expect(sortLink).toBeVisible()
+  expect(reads).toBe(1)
+  await page.screenshot({ path: testInfo.outputPath("manual-edits-shared-schema-1280.png"), animations: "disabled" })
+
+  sortLabel = "Сортировка в окне"
+  await sortLink.click()
+  const diagram = page.getByRole("region", { name: "Схема пакета" })
+  await expect(diagram.getByRole("button", { name: sortLabel, exact: true })).toHaveAttribute("aria-pressed", "true")
+  expect(reads).toBe(2)
+})
+
+for (const newTimeline of [false, true]) {
+  const view = newTimeline ? "new" : "classic"
+  test(`keeps manual Loginom edits above the failure card in the ${view} timeline`, async ({ page }, testInfo) => {
+    const id = "prt_manual_edits_before_failure"
+    const tool = "loginom_dock_action_execute"
+    const input = { action_key: "workflow.run" }
+    const before = { document: "sales-package", workflow: "sales", nodes: [], links: [] }
+
+    const filter = {
+      guid: "98c84fbe-ad51-491a-bc90-a8bbc87067f8",
+      label: "Фильтр",
+      type: "filter",
+      position: { x: 10, y: 20 },
+    }
+
+    const step = graphSteps()
+    step("chat", "previous-turn", 1).settle(null, before)
+    const manualEdits = step("chat", "current-turn", 1).edits({ ...before, nodes: [filter] })
+
+    if (!manualEdits) throw Error("The manual edits producer returned no report")
+
+    const width = newTimeline ? 1280 : 390
+
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+      messages: [
+        userMessage(),
+        assistantMessage(
+          [toolPart(id, tool, "running", input, { metadata: { loginomStep: receipts.waiting } })],
+          { completed: false },
+        ),
+      ],
+    })
+
+    await timeline.waitForPart(id)
+    const row = page.locator(`[data-timeline-part-id="${renderedPartID(id)}"]`)
+    const notice = row.getByText("Учёл ваши правки: добавили «Фильтр».", { exact: true })
+    await timeline.send(
+      partUpdated(toolPart(id, tool, "running", input, { metadata: { loginom: editReceipt(manualEdits, "running") } })),
+    )
+    await expect(notice).toBeVisible()
+
+    const error = "LOGINOM_RUNTIME_UNAVAILABLE"
+    await timeline.send([
+      ...partUpdated(
+        toolPart(id, tool, "error", input, {
+          error,
+          metadata: { isError: true, loginom: editReceipt(manualEdits, "settled") },
+        }),
+      ),
+      messageUpdated(assistantMessage([])),
+      status("idle"),
+    ])
+
+    const card = row.locator('[data-kind="tool-error-card"]')
+    const disclosure = card.getByRole("button", { name: /Шаг Loginom/ })
+    await expect(disclosure).toBeVisible()
+
+    if ((await disclosure.getAttribute("aria-expanded")) === "false") await disclosure.click()
+    await expect(card.getByText(error, { exact: true })).toBeVisible()
+    await expect(notice).toBeVisible()
+    await expect(row).toContainText(/^Учёл ваши правки[\s\S]*LOGINOM_RUNTIME_UNAVAILABLE/)
+    await page.screenshot({ path: testInfo.outputPath(`manual-edits-failure-${width}.png`), animations: "disabled" })
+  })
+}
+
+for (const newTimeline of [false, true]) {
+  const view = newTimeline ? "new" : "classic"
+  test(`keeps manual Loginom edits and the native error in the ${view} timeline`, async ({ page }, testInfo) => {
+    const id = "prt_renamed_node_execution_failed"
+    const tool = "dock_node_apply"
+    const toolName = "loginom_" + tool
+    const operationId = "failed-import"
+    const input = { operation_id: operationId }
+    const guid = "fc94c88b-6b37-451b-9d57-a9378122d8a3"
+    const node = { guid, label: "Импорт", type: "imports.text", position: { x: 0, y: 0 } }
+    const before = { document: "sales-package", workflow: "sales", nodes: [node], links: [] }
+
+    const step = graphSteps()
+    step("chat", "previous-turn", 1).settle(null, before)
+    const manualEdits = step("chat", "execute-turn", 1).edits({ ...before, nodes: [{ ...node, label: "Продажи" }] })
+
+    if (!manualEdits) throw Error("The manual edits producer returned no report")
+
+    const width = newTimeline ? 1280 : 390
+
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+      messages: [
+        userMessage([userText("Запусти узел «Продажи».")]),
+        assistantMessage(
+          [toolPart(id, toolName, "running", input, { metadata: { loginomStep: receipts.waiting } })],
+          { completed: false },
+        ),
+      ],
+    })
+
+    await timeline.waitForPart(id)
+    const row = page.locator(`[data-timeline-part-id="${renderedPartID(id)}"]`)
+    const notice = row.getByText(/^Учёл ваши правки.*Импорт.*Продажи/)
+    const fixture = fileURLToPath(new URL("../fixtures/loginom-native-failure.ts", import.meta.url))
+    const json = execFileSync("bun", [fixture], { input: JSON.stringify({ id, guid, operationId, manualEdits }), encoding: "utf8" })
+    const record = Schema.Record(Schema.String, Schema.MutableJson)
+
+    const emitted = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+      progress: record,
+      failure: Schema.Struct({ error: Schema.Struct({ message: Schema.String }), metadata: record }),
+    })))(json)
+
+    await timeline.send(partUpdated(toolPart(id, toolName, "running", input, { metadata: emitted.progress })))
+    await expect(notice).toBeVisible()
+
+    await timeline.send([
+      ...partUpdated(toolPart(id, toolName, "error", input, {
+        error: emitted.failure.error.message,
+        metadata: emitted.failure.metadata,
+      })),
+      messageUpdated(assistantMessage([])),
+      status("idle"),
+    ])
+
+    const reason = "Loginom сообщил после запуска: Loginom не ответил"
+    await expect(row.getByText(reason, { exact: true })).toBeVisible()
+    await expect(notice).toBeVisible()
+    await expect(row).toContainText(/^Учёл ваши правки[\s\S]*Loginom сообщил после запуска: Loginom не ответил/)
+    await page.screenshot({ path: testInfo.outputPath(`manual-edits-native-failure-${width}.png`), animations: "disabled" })
+  })
+}
+
+test("shows the omitted manual edits count only once in the detailed timeline", async ({ page }) => {
+  const before = {
+    document: "sales-package",
+    workflow: "sales",
+    nodes: Array.from({ length: 23 }, (_, index) => ({
+      guid: `removed-${index}`,
+      label: `Фильтр ${index}`,
+      type: "filter",
+      position: { x: 0, y: index },
+    })),
+    links: [],
+  }
+
+  const next = graphSteps()
+  next("chat", "previous-turn", 1).settle(null, before)
+  const manualEdits = next("chat", "current-turn", 1).edits({ ...before, nodes: [] })
+
+  if (!manualEdits) throw Error("The manual edits producer returned no report")
+
+  const loginom = editReceipt(manualEdits, "settled")
+
+  const id = "prt_omitted_manual_edits"
+
+  const timeline = await setupTimeline(page, {
+    locale: "ru",
+    settings: { timelineDetail: timelinePresets[1].value },
+    messages: [
+      userMessage(),
+      assistantMessage([toolPart(id, "loginom_dock_action_execute", "completed", {}, { metadata: { loginom } })]),
+    ],
+  })
+
+  await timeline.waitForPart(id)
+  const row = page.locator(`[data-timeline-part-id="${renderedPartID(id)}"]`)
+  await expect(row.getByText("ещё 3 правки", { exact: true })).toBeVisible()
+  await expect(row.getByText(/ещё 3 правки|Не показано ручных правок · 3/)).toHaveCount(1)
 })

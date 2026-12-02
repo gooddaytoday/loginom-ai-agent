@@ -592,12 +592,13 @@ async function handle(message) {
     }
     if (message.operation === "packageCopy") {
       const { action, ...input } = message.input ?? {}
-      if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard"].includes(action))
+      if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard", "open"].includes(action))
         throw Error("LOGINOM_REQUEST_INVALID")
       const revision = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
       if ((action === "save-version" && !(revision(input.revision) || typeof input.operationId === "string")) ||
           (["check-save", "discard"].includes(action) && !revision(input.revision)) ||
           (action === "check-save" && typeof input.copyPath !== "string") ||
+          (action === "open" && typeof input.path !== "string") ||
           (action === "replace-original" && (typeof input.sourcePath !== "string" ||
             (input.fingerprint !== undefined && !revision(input.fingerprint)))) ||
           ((action === "undo-save" || input.recordID !== undefined) && !revision(input.recordID)))
@@ -938,6 +939,7 @@ async function handle(message) {
       const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
       const graphBefore = message.input.graphBefore === true ? await snapshot() : null
       controller.signal.throwIfAborted()
+      if (graphBefore) send({ id: message.id, progress: { graphBefore } })
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
       const reply = await toolInvocation.run(message.input.invocation, () => withStepProgress({
@@ -998,7 +1000,6 @@ async function handle(message) {
           recoveryPending,
           ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           activeWork: state.bridge.hasActiveWork(),
-          ...(graphBefore ? { graphBefore } : {}),
           ...(graphAfter ? { graphAfter } : {}),
           ...(writeVerdict ? { writeVerdict } : {}),
           ...(observeOnly ? { writeOwner: state.owner.attempt } : {}),
