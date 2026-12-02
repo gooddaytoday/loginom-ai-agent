@@ -1,7 +1,7 @@
 import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
 import { Schema } from "effect"
 import {
-  CopyCardRequest,
+  CopySaveCheckRequest,
   CopyEmpty,
   CopyReplacement,
   CopyRestore,
@@ -26,7 +26,7 @@ export const packageCopy = {
   id: "loginom.package-copy",
   methods: {
     status: { input: json(CopyStatusRequest), output: json(CopyStatus) },
-    "check-save": { input: json(CopyCardRequest), output: json(CopySaveCheck) },
+    "check-save": { input: json(CopySaveCheckRequest), output: json(CopySaveCheck) },
     "save-version": { input: json(Schema.Struct(reviewed)), output: json(ReviewedCopyVersion) },
     open: { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyRestore) },
     "undo-save": { input: json(Schema.Struct({ ...target, ...CopyUndoTarget })), output: json(CopyEmpty) },

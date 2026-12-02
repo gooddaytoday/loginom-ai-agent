@@ -144,6 +144,7 @@ test("D4c replaces the displayed comparison after a manual Save", async ({ page 
   let saved = false
 
   const { card, calls, copy, original, revision } = await setupPackageChanges(page, {
+    interrupted: "saved",
     onRpc(request) {
       if (request.rpcID === "loginom.package-copy" && request.method === "status" && saved) {
         return { output: { kind: "draft", review: { kind: "changed", value: {
@@ -175,6 +176,28 @@ test("D4c replaces the displayed comparison after a manual Save", async ({ page 
   await page.screenshot({ path: testInfo.outputPath("manual-save.png") })
   await card.getByRole("button", { name: "Сохранить новой версией" }).click()
   await expect.poll(() => calls).toContainEqual({ method: "save-version", input: { sessionID, revision, fingerprint } })
+  await card.getByRole("button", { name: "Проверить сохранение" }).click()
+  await expect.poll(() => calls).toContainEqual({ method: "check-save", input: { sessionID, copyPath: copy, revision, fingerprint } })
+  await expect(card.getByText("Продажи — v2.lgp", { exact: true })).toBeVisible()
+})
+
+test("D4c saves the confirmed draft if the separate review cannot be refreshed", async ({ page }) => {
+  const connection = loginomSettingsFixture()
+  const review = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
+
+  const { card, calls, revision } = await setupPackageChanges(page, {
+    onRpc(request) {
+      if (request.rpcID === "loginom.package-copy" && request.method === "status" && review(request.body))
+        return { output: { kind: "draft", review: { kind: "unavailable" } } }
+
+      return connection.onRpc?.(request)
+    },
+  })
+
+  await expect(card.getByText(/Не удалось проверить сохранённую копию/)).toBeVisible()
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect.poll(() => calls).toContainEqual({ method: "save-version", input: { sessionID, revision } })
+  await expect(card.getByText("Продажи — v2.lgp", { exact: true })).toBeVisible()
 })
 
 test("D4c never pairs a rendered card with a replacement connection", async ({ page }) => {

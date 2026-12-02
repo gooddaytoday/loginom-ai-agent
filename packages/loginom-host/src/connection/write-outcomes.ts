@@ -50,6 +50,7 @@ const Record = Schema.Struct({
   step: Schema.optional(Step),
   copyRetryKey: Schema.optional(digest),
   copyScope: Schema.optional(digest),
+  copySave: Schema.optionalKey(Schema.Struct({ revision: digest, fingerprint: Schema.optionalKey(digest) })),
   createdAt: Schema.Number,
   settledAt: Schema.optional(Schema.Number),
 })

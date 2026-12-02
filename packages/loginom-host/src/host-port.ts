@@ -13,6 +13,7 @@ import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { NodeOutputReceipt } from "./node-output"
 import { PackageRecheck } from "./package-access"
 import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
+import { packageCopySaveKey } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
@@ -504,7 +505,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             return
           }
           const mutation = request.action === "check-save"
-            ? { action: "save-version" as const, revision: request.revision }
+            ? { action: "save-version" as const, revision: request.revision, fingerprint: request.fingerprint }
             : request
           const target = mutation.action === "open"
             ? undefined
@@ -530,7 +531,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
-          const rollbackFailure = target && await service.rollbackPackageCopy(lease.generation, run.chat, runtime)
+          const rollbackFailure = await service.rollbackPackageCopy(lease.generation, run.chat, runtime)
           if (rollbackFailure) {
             reply({ id: data.id, result: { failure: rollbackFailure } }, lease.generation)
             return
@@ -546,11 +547,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               // Older Host receipts omitted the ID of an older Runtime record.
               const key = JSON.stringify(["packageCopy", mutation], (field, value) =>
                 legacyRecord && field === "recordID" ? undefined : value)
-              const copyRetryKey = createHash("sha256").update(key).digest("hex")
+              const copySave = mutation.action === "save-version" && "revision" in mutation
+                ? { revision: mutation.revision, fingerprint: mutation.fingerprint } : undefined
+              const copyRetryKey = copySave ? packageCopySaveKey(copySave) : createHash("sha256").update(key).digest("hex")
               write = await writes.begin({
                 chat: run.chat, server: service.writeServer(lease.generation), generation: lease.generation,
                 turn: data.id, call: data.id, effect: "package", operation: `packageCopy.${mutation.action}`,
                 copyRetryKey, ...writeTarget,
+                ...(copySave && { copySave }),
                 receipt: { owner: randomUUID(), operationID: null, fresh: false },
                 baseline: { document: null, workflow: null, packagePath: null, savedDigest: null, draft: false },
               })

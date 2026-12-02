@@ -229,15 +229,21 @@ export function PackageChangesCard(props: {
     if (working.kind !== "working" || working === before) return
     send({ kind: "start", action })
     let replacement: Replacement | undefined
+    let saveFingerprint: string | undefined
 
     try {
       const owner = connected()
       const previous = display().revision
       const refreshed = owner && working.outcome.kind === "draft" ? await refreshReview(owner) : undefined
-      const fingerprint = refreshed?.kind === "changed" ? refreshed.value.revision : undefined
+      // Runtime checks these exact bytes again before publishing, even if the separate review read failed.
+      const saveWithExistingReview = action === "save" && refreshed?.kind === "unavailable"
+
+      const fingerprint = refreshed?.kind === "changed" ? refreshed.value.revision
+        : saveWithExistingReview && previous !== card().revision ? previous : undefined
 
       if ((!owner && previewOwner() && working.outcome.kind === "draft") ||
-          (owner && (!sameConnection(owner) || refreshed?.kind === "unavailable" || previous !== display().revision))) {
+          (owner && (!sameConnection(owner) || (!saveWithExistingReview &&
+            (refreshed?.kind === "unavailable" || previous !== display().revision))))) {
         send({ kind: "cancel" })
 
         return
@@ -281,6 +287,7 @@ export function PackageChangesCard(props: {
       if (
         session()?.visit !== current.visit ||
         current.server.client !== client ||
+        (owner && !sameConnection(owner)) ||
         (mutatesCopy && latest !== card().turnID)
       ) {
         send({ kind: "failure", failure: "stale" })
@@ -294,9 +301,19 @@ export function PackageChangesCard(props: {
       const result = await (async (): Promise<Outcome> => {
         switch (action) {
           case "save":
+            saveFingerprint = fingerprint
+
             return { kind: "saved", ...decodeSaved(await rpc["save-version"]({ sessionID, revision, ...(fingerprint && { fingerprint }) }, options)) }
-          case "checkSave":
-            return decodeSaveCheck(await rpc["check-save"]({ sessionID, revision, copyPath: card().copyPath }, options))
+          case "checkSave": {
+            const pending = working.outcome
+
+            if (pending.kind !== "pendingSave") return pending
+
+            return decodeSaveCheck(await rpc["check-save"]({
+              sessionID, revision, copyPath: card().copyPath, ...(pending.fingerprint && { fingerprint: pending.fingerprint }),
+            }, options))
+          }
+
           case "undo":
             if (working.outcome.kind !== "saved" && working.outcome.kind !== "pendingUndo") return working.outcome
             decodeEmpty(await rpc["undo-save"]({
@@ -344,7 +361,7 @@ export function PackageChangesCard(props: {
 
       send({ kind: "success", outcome: result })
     } catch (error) {
-      send({ kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))), replacement })
+      send({ kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))), replacement, saveFingerprint })
     }
   }
 

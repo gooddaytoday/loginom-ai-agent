@@ -8,7 +8,7 @@ export type Outcome =
   | { kind: "stale" }
   | { kind: "unavailable" }
   | { kind: "pendingDiscard"; recorded: boolean }
-  | { kind: "pendingSave" }
+  | { kind: "pendingSave"; fingerprint?: string }
   | { kind: "pendingUndo"; path: string; recordID: string }
   | { kind: "pendingReplace"; selection: Replacement }
   | { kind: "pendingRestore"; backupPath: string; recordID: string }
@@ -30,7 +30,7 @@ export type State = { outcome: Outcome; openFailed?: boolean } & (
 type Event =
   | { kind: "start"; action: Action }
   | { kind: "cancel" }
-  | { kind: "failure"; failure: Failure; replacement?: Replacement }
+  | { kind: "failure"; failure: Failure; replacement?: Replacement; saveFingerprint?: string }
   | { kind: "success"; outcome: Outcome }
   | { kind: "loaded"; outcome: Outcome }
   | { kind: "open" }
@@ -46,7 +46,7 @@ export function loadedOutcome(status: Status): Outcome {
     case "discard":
       return { kind: "pendingDiscard", recorded: true }
     case "save-version":
-      return { kind: "pendingSave" }
+      return { kind: "pendingSave", ...(status.fingerprint && { fingerprint: status.fingerprint }) }
     case "undo-save":
       return { kind: "pendingUndo", path: status.path, recordID: status.recordID }
     case "replace-original": {
@@ -100,7 +100,8 @@ export function transition(state: State, event: Event): State {
     let outcome = state.outcome
 
     if (event.failure === "unconfirmed") {
-      if (state.action === "save") outcome = { kind: "pendingSave" }
+      if (state.action === "save")
+        outcome = { kind: "pendingSave", ...(event.saveFingerprint && { fingerprint: event.saveFingerprint }) }
 
       if (state.action === "discard" && outcome.kind !== "pendingDiscard") outcome = { kind: "pendingDiscard", recorded: false }
 

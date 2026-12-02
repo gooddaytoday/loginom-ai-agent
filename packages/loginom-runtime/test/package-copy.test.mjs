@@ -465,9 +465,17 @@ test('lost response after publish is reconciled from storage and never dispatche
   assert.equal(events.filter(event => event.action === 'save-version' && event.phase === 'package_copy_admitted').length, 1);
 });
 
-test('checking an interrupted reviewed save confirms the existing version without publishing again', async t => {
-  const {files, native, runtime, server, events, review, status, storage, copy} = await fixture(t);
+for (const manual of [false, true]) test(`checking an interrupted reviewed save confirms the existing version without publishing again: ${manual ? 'manual Save' : 'original review'}`, async t => {
+  const {files, native, runtime, server, events, review, status, storage, copy, journal} = await fixture(t);
   const {revision} = await review();
+  const content = manual ? 'manual Save before publication' : edited;
+  files.set(copy, content);
+  const {copy: {reviewID}} = JSON.parse(await readFile(journal, 'utf8'));
+  const fingerprint = manual ? replacementFingerprint({
+    originalPath:original, copyPath:copy, originalHash:await storage.digest(original),
+    copyHash:await storage.digest(copy), reviewID,
+  }) : undefined;
+  const selection = {revision, ...(fingerprint && {fingerprint})};
   const move = native.MoveFile.bind(native);
   const digest = storage.digest;
   native.MoveFile = (source, target, ...options) => {
@@ -478,20 +486,22 @@ test('checking an interrupted reviewed save confirms the existing version withou
     }
     return result;
   };
-  await assert.rejects(server.execute('save-version', {revision}), {code:'state_check_required'});
-  assert.equal(files.get(firstVersion), edited);
-  assert.deepEqual(await status(revision), {kind:'pending',action:'save-version'});
+  await assert.rejects(server.execute('save-version', selection), {code:'state_check_required'});
+  assert.equal(files.get(firstVersion), content);
+  assert.deepEqual(await status(revision), {kind:'pending',action:'save-version', ...(fingerprint && {fingerprint})});
 
   storage.digest = digest;
   const reopened = runtime();
-  const input = {revision, copyPath:copy};
+  const input = {...selection, copyPath:copy};
   await assert.rejects(reopened.execute('check-save', {...input, revision:'3'.repeat(64)}), {code:'copy_changed'});
+  if (manual) await assert.rejects(reopened.execute('check-save', {revision, copyPath:copy}), {code:'copy_changed'});
   const saved = await reopened.execute('check-save', input);
   assert.equal(saved.kind, 'saved');
   assert.equal(saved.path, firstVersion);
   assert.match(saved.fingerprint, /^[a-f0-9]{64}$/);
   assert.deepEqual(await status(revision), saved);
   assert.deepEqual(await reopened.execute('check-save', input), saved);
+  if (manual) await assert.rejects(reopened.execute('check-save', {revision, copyPath:copy}), {code:'copy_changed'});
   assert.equal(events.filter(event => event.action === 'save-version' && event.phase === 'package_copy_admitted').length, 1);
   assert.equal(files.size, 3);
 });
@@ -1115,7 +1125,7 @@ async function interruptedUpload(t, interruptAt, written = 0, priorState) {
   return {...state, part, payload, revision};
 }
 
-test('the next edit action rolls back a staged version and preserves published files', async t => {
+for (const action of ['guard', 'open']) test(`the next ${action} rolls back a staged version and preserves published files`, async t => {
   const state = await fixture(t);
   const {files, server, storage, copy, events, runtime, status} = state;
   const version = await server.execute('save-version');
@@ -1128,7 +1138,8 @@ test('the next edit action rolls back a staged version and preserves published f
   const copyHash = await storage.digest(copy);
 
   const restarted = runtime();
-  assert.equal(await restarted.guard(copy), copy);
+  if (action === 'open') assert.deepEqual(await restarted.execute('open', {path:copy}), {path:copy});
+  else assert.equal(await restarted.guard(copy), copy);
   assert.equal(files.has(part), false);
   for (const [path, hash] of [[original, originalHash], [version.path, versionHash], [copy, copyHash], [foreignPart, foreignHash]])
     assert.equal(await storage.digest(path), hash);

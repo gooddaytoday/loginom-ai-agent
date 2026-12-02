@@ -129,6 +129,10 @@ async function dispatch(message: unknown) {
         ("browserRecovery" in input && typeof input.browserRecovery !== "boolean")
       )
         throw new Error("LOGINOM_HANDSHAKE_INVALID")
+      const fixture =
+        typeof LOGINOM_AI_AGENT_CON08_TEST_BUILD !== "undefined" && LOGINOM_AI_AGENT_CON08_TEST_BUILD
+          ? await import("./connection/con08-fixture")
+          : undefined
       const options: Parameters<typeof createLoginomHost>[0] = {
         root: input.root,
         resources: input.resources,
@@ -148,10 +152,8 @@ async function dispatch(message: unknown) {
           desktop: process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop",
         }),
         environment: process.env,
-        prepareConnectionSwitch:
-          typeof LOGINOM_AI_AGENT_CON08_TEST_BUILD !== "undefined" && LOGINOM_AI_AGENT_CON08_TEST_BUILD
-            ? (await import("./connection/con08-fixture")).connectionSwitchFixture(input.root)
-            : undefined,
+        checkKnowledge: fixture?.knowledgeAuthFixture(input.root),
+        prepareConnectionSwitch: fixture?.connectionSwitchFixture(input.root),
         onConnectionApplication: (outcome, data) => reply({ event: `connection.${outcome}`, data }),
       }
       state.starting = createLoginomHost(options).then(async (host) => {

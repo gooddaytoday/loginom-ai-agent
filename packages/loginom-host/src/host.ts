@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
 import { PackageObservation, PackagePath, type PackageAccess, type PackageRecheck } from "./package-access"
-import { CopyRollbackBlocked, CopyStatus, type CopyRequest, type CopyStatusRequest } from "./package-copy"
+import { CopyRollbackBlocked, CopyStatus, packageCopyReviewTimeout, type CopyRequest, type CopyStatusRequest } from "./package-copy"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
 import { WindowSnapshot } from "./windows"
@@ -20,7 +20,7 @@ import { StepCheckResult, StepOperationId } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { DashboardRead, DashboardDelete, DashboardDeleteResult, DashboardPublish, PublicationRef, PublicationSet, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
-import { legacyCopyTarget, packageCopyJournal, packageCopyPaths, packageCopyScope, readPackageCopyJournal, readPackageCopyStatus } from "../../loginom-runtime/src/package-copy-source.mjs"
+import { legacyCopyTarget, legacyPackageSaveFingerprint, packageCopyJournal, packageCopyPaths, packageCopySaveKey, packageCopyScope, readPackageCopyJournal, readPackageCopyStatus } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
@@ -242,6 +242,7 @@ export async function createLoginomHost(options: {
   closeSavedPackageOnShutdown?: boolean
   // Private launcher capability baked into packaged release builds; never from env or the model.
   browserRecovery?: boolean
+  checkKnowledge?: () => Promise<void>
   // The Node entry may wrap replacement preparation in a CON-08 fixture build.
   prepareConnectionSwitch?: (prepare: () => Promise<RuntimeHandle>, signal: AbortSignal) => Promise<RuntimeHandle>
   onConnectionApplication?: Loginom.ConnectionApplicationListener
@@ -619,6 +620,7 @@ export async function createLoginomHost(options: {
     void ready.catch(() => undefined)
     return {
       ready,
+      exited: knowledge.exited,
       async reset() {
         const results = await Promise.allSettled(
           [...generation.children.entries()].map(async ([chat, child]) => {
@@ -673,6 +675,7 @@ export async function createLoginomHost(options: {
           signal?.addEventListener("abort", cancel, { once: true })
           try {
             signal?.throwIfAborted()
+            await options.checkKnowledge?.()
             await knowledge.request("list")
             signal?.throwIfAborted()
           } finally {
@@ -1271,14 +1274,34 @@ export async function createLoginomHost(options: {
       if (!current || (input.generation !== undefined && generation !== input.generation)) return { kind: "unavailable" }
       const chat = createHash("sha256").update(input.sessionID).digest("hex")
       const file = packageCopyJournal(runtimeStateDir, current.connection, chat)
-      const readStatus = () => readPackageCopyStatus(file, input).then(Schema.decodeUnknownSync(CopyStatus))
+      const readStatus = async (): Promise<typeof CopyStatus.Type> => {
+        const status = Schema.decodeUnknownSync(CopyStatus)(await readPackageCopyStatus(file, input))
+        if (status.kind !== "draft" && status.kind !== "saved") return status
+
+        const scope = packageCopyScope(current.connection)
+        const server = writeServer(current.connection.url)
+        const pending = writes?.pending(chat).filter((entry) => entry.operation === "packageCopy.save-version" &&
+          entry.copyScope === scope && entry.server === server) ?? []
+        const selected = pending.find((entry) => entry.copySave?.revision === input.revision)?.copySave
+        if (selected) return { kind: "pending", action: "save-version", ...(selected.fingerprint && { fingerprint: selected.fingerprint }) }
+
+        const legacy = pending.filter((entry) => !entry.copySave)
+        if (legacy.some((entry) => entry.copyRetryKey === packageCopySaveKey(input)))
+          return { kind: "pending", action: "save-version" }
+        if (!legacy.length || status.kind !== "saved") return status
+
+        const fingerprint = legacyPackageSaveFingerprint(await readPackageCopyJournal(file), input, status.path)
+        if (fingerprint && legacy.some((entry) => entry.copyRetryKey === packageCopySaveKey({ revision: input.revision, fingerprint })))
+          return { kind: "pending", action: "save-version", fingerprint }
+        return status
+      }
       let status = await readStatus()
 
       if (input.generation !== undefined && status.kind === "draft") {
         const home = `/${current.connection.username}/`
         const canonical = (path: string) => path.startsWith("/user/") ? home + path.slice(6) : path
         const viewPath = canonical(input.copyPath)
-        const signal = AbortSignal.timeout(30_000)
+        const signal = AbortSignal.timeout(packageCopyReviewTimeout)
         const read = async (path: string) => {
           const view = current.packageViews.get(viewPath)
           if (view?.ready && !view.closing) {

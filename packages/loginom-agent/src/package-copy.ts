@@ -1,6 +1,6 @@
 import {
   CopyBusy,
-  CopyCardRequest,
+  CopySaveCheckRequest,
   CopyEmpty,
   CopyExists,
   CopyReplacement,
@@ -45,7 +45,7 @@ const rpc = {
   id: "loginom.package-copy",
   methods: {
     status: { input: standard(CopyStatusRequest), output: standard(CopyStatus), errors },
-    "check-save": { input: standard(CopyCardRequest), output: standard(CopySaveCheck), errors },
+    "check-save": { input: standard(CopySaveCheckRequest), output: standard(CopySaveCheck), errors },
     "save-version": { input: standard(CopySaveRequest), output: standard(CopyVersion), errors },
     open: { input: standard(Schema.Struct({ ...target, path: PackagePath })), output: standard(CopyRestore), errors },
     "undo-save": { input: standard(Schema.Struct({ ...target, ...CopyUndoTarget })), output: empty, errors },
@@ -133,8 +133,8 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
     status: async (input, call) => await access.owns(input.sessionID)
       ? ServiceHost.packageCopyStatus(input, call.signal)
       : call.error("access_denied", "Нет прав для доступа к пакету.", {}),
-    "check-save": ({ sessionID, copyPath, revision }, call) =>
-      execute(sessionID, { action: "check-save", copyPath, revision }, CopySaveCheck, call),
+    "check-save": ({ sessionID, ...selection }, call) =>
+      execute(sessionID, { action: "check-save", ...selection }, CopySaveCheck, call),
     "save-version": ({ sessionID, ...selection }, call) =>
       execute(sessionID, { action: "save-version", ...selection }, CopyVersion, call),
     open: ({ sessionID, path }, call) => execute(sessionID, { action: "open", path }, CopyRestore, call),

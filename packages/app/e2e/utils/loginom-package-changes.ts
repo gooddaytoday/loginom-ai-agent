@@ -251,7 +251,9 @@ export async function setupPackageChanges(
       }
 
       if (method === "save-version" && options.interrupted) {
-        state.outcome = { kind: "pending", action: "save-version" }
+        const selected = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Struct({ fingerprint: Schema.optionalKey(Schema.String) }))(input))
+
+        state.outcome = { kind: "pending", action: "save-version", fingerprint: selected?.fingerprint }
 
         return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
       }

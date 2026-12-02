@@ -656,8 +656,8 @@ async function handle(message) {
           (["check-save", "discard"].includes(action) && !revision(input.revision)) ||
           (action === "check-save" && typeof input.copyPath !== "string") ||
           (action === "open" && typeof input.path !== "string") ||
-          (action === "replace-original" && (typeof input.sourcePath !== "string" ||
-            (input.fingerprint !== undefined && !revision(input.fingerprint)))) ||
+          (action === "replace-original" && typeof input.sourcePath !== "string") ||
+          (input.fingerprint !== undefined && !revision(input.fingerprint)) ||
           ((action === "undo-save" || input.recordID !== undefined) && !revision(input.recordID)))
         throw Error("LOGINOM_REQUEST_INVALID")
       if (state.controller || state.nodeOutput || state.packageAction || state.packageReleased) throw Error("LOGINOM_CALL_BUSY")

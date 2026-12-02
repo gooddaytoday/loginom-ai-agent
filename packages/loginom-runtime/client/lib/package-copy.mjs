@@ -1,4 +1,4 @@
-import { copyRecordID, copyRevision, pendingReplacement, readPackageCopyJournal, readPackageCopyStatus, replacementCard, replacementFingerprint } from '../../src/package-copy-source.mjs';
+import { copyRecordID, copyRevision, packageCopySaveKey, pendingReplacement, readPackageCopyJournal, readPackageCopyStatus, replacementCard, replacementFingerprint } from '../../src/package-copy-source.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, open, rename } from 'node:fs/promises';
 import { posix, dirname } from 'node:path';
@@ -263,11 +263,13 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     if (action === 'check-save') {
       const {pending} = journal;
       if (pending && (pending.action !== 'save-version' || pending.review !== input.revision ||
-          journal.copy?.path !== input.copyPath)) throw copyChanged();
+          pending.input?.fingerprint !== input.fingerprint || journal.copy?.path !== input.copyPath)) throw copyChanged();
       const settled = await reconcile(journal, {action:'save-version', input}, signal);
       const status = await readPackageCopyStatus(file, input);
       if (status.kind === 'saved') {
-        if (await storage.digest(status.path) !== settled.versions[status.path]?.hash) throw copyChanged();
+        const version = settled.versions[status.path];
+        if ((version?.saveFingerprint !== undefined && version.saveFingerprint !== input.fingerprint) ||
+            await storage.digest(status.path) !== version?.hash) throw copyChanged();
         return status;
       }
       if (status.kind === 'draft') return status;
@@ -441,7 +443,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const result = {path, name:posix.basename(path), recordID, ...(fingerprint && {fingerprint})};
       await transaction(state, action, {
         before:snapshot([copy.path, sourceHash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
-        next:withResult({...state, versions:{...state.versions, [path]:{hash,sourceHash,original:copy.original,fingerprint,review:input.revision,recordID}}, copy:{...copy, version:path}}, result),
+        next:withResult({...state, versions:{...state.versions, [path]:{hash,sourceHash,original:copy.original,
+          fingerprint,review:input.revision,recordID,saveFingerprint:input.fingerprint}}, copy:{...copy, version:path}}, result),
         review:input.revision, input, result, publicationPrefixes:publication.prefixHashes,
       }, id => publication.publish(path, part, cleanupPath(part, id), signal), signal);
       return result;
@@ -544,7 +547,9 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
           ? ['prepareCopy', 'open_package', pending.input.originalPath,
             Object.hasOwn(pending.input, 'operationId') ? pending.input.operationId : operationId]
           : ['packageCopy', {action, ...pending.input}];
-        if (createHash('sha256').update(JSON.stringify(identity)).digest('hex') !== retryKey) return 'not_applicable';
+        const key = action === 'save-version' && pending.input.revision ? packageCopySaveKey(pending.input)
+          : createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+        if (key !== retryKey) return 'not_applicable';
         return await rollbackStagedWrite(state, {writeID:id}) ? 'rolled_back' : 'not_applicable';
       });
     },

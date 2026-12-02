@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { createHash, randomUUID } from "node:crypto"
-import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises"
-import { join } from "node:path"
+import { access, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import { EventEmitter, once } from "node:events"
 import { SessionID } from "@opencode/schema/session-id"
@@ -10,6 +10,7 @@ import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import type { WindowList } from "../src/windows"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
+import { packageCopyJournal, replacementFingerprint } from "../../loginom-runtime/src/package-copy-source.mjs"
 
 test("work state of an unconfigured chat is local and never creates a runtime", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loginom-work-local-"))
@@ -33,7 +34,9 @@ test("work state of an unconfigured chat is local and never creates a runtime", 
   }
 })
 
-async function fixture(desktopWindow = false) {
+const storedReviewBytes = Buffer.from("saved review fixture")
+
+async function fixture(desktopWindow = false, coldReviewDelay = 0) {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "loginom-work-state-"))
@@ -61,6 +64,9 @@ async function fixture(desktopWindow = false) {
       const send = result => process.send({ id: message.id, result });
       if (message.operation === 'start' && message.input.validation)
         return send({ protocol: 1, generation: message.input.generation, checked: true });
+      if (message.operation === 'start' && message.input.packagePath)
+        return setTimeout(() => send({ protocol: 1, generation: message.input.generation, chat: message.input.chat,
+          packageBytes: ${JSON.stringify(storedReviewBytes.toString("base64"))} }), ${coldReviewDelay});
       if (message.operation === 'start') {
         chat = message.input.chat;
         viewing = message.input.packageView;
@@ -145,6 +151,30 @@ async function fixture(desktopWindow = false) {
     },
   }
 }
+
+test("review readback accepts a cold package reader that becomes ready after 31 seconds", async () => {
+  const f = await fixture(false, 31_000)
+  try {
+    const connection = { url: "http://example.test", username: "user" }
+    const sessionID = SessionID.make("ses_cold_review")
+    const chat = createHash("sha256").update(sessionID).digest("hex")
+    const file = packageCopyJournal(join(f.root, "runtime"), connection, chat)
+    const copyPath = "/user/Copy.lgp"
+    const originalPath = "/user/Original.lgp"
+    const baseline = "a".repeat(64)
+    const reviewID = "b".repeat(64)
+    const copyHash = createHash("sha256").update(storedReviewBytes).digest("hex")
+    const revision = replacementFingerprint({ originalPath, copyPath, originalHash: baseline, copyHash, reviewID })
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, JSON.stringify({
+      versions: {}, backups: {}, copy: { path: copyPath, original: originalPath, baseline, reviewID, review: revision },
+    }))
+
+    expect(await f.host.packageCopyStatus({ sessionID, copyPath, revision, generation: 1 })).toEqual({ kind: "draft" })
+  } finally {
+    await f.close()
+  }
+}, 65_000)
 
 test("a dirty viewer blocks app quit and connection retirement until its changes are saved", async () => {
   const f = await fixture()

@@ -19,11 +19,14 @@ export const CopyCardRequest = Schema.Struct({ sessionID: SessionID, ...CopyCard
 export const CopyStatusRequest = Schema.Struct({
   ...CopyCardRequest.fields, generation: Schema.optionalKey(PackageViewRequest.fields.generation),
 })
+// Review may need a cold package-reader session for each of the two archives.
+export const packageCopyReviewTimeout = 250_000
 
 // Generate one UUID per save request and reuse it for every retry of that request.
 export const CopyOperationId = Schema.String.check(Schema.isUUID())
 const byOperation = { operationId: CopyOperationId }
 export const CopyReviewSelection = { revision: CopyRevision, fingerprint: Schema.optionalKey(CopyRevision) }
+export const CopySaveCheckRequest = Schema.Struct({ ...CopyCardRequest.fields, ...CopyReviewSelection })
 export const CopySaveRequest = Schema.Union([
   Schema.Struct({ sessionID: SessionID, ...byOperation }),
   Schema.Struct({ sessionID: SessionID, ...CopyReviewSelection }),
@@ -31,7 +34,7 @@ export const CopySaveRequest = Schema.Union([
 export const CopyRequest = Schema.Union([
   Schema.Struct({ action: Schema.Literal("save-version"), ...byOperation }),
   Schema.Struct({ action: Schema.Literals(["save-version", "discard"]), ...CopyReviewSelection }),
-  Schema.Struct({ action: Schema.Literal("check-save"), ...CopyCard.fields }),
+  Schema.Struct({ action: Schema.Literal("check-save"), ...CopyCard.fields, ...CopyReviewSelection }),
   Schema.Struct({ action: Schema.Literal("open"), path: PackagePath }),
   Schema.Struct({ action: Schema.Literal("undo-save"), ...CopyUndoTarget }),
   Schema.Struct({ action: Schema.Literal("replace-original"), confirmed: Schema.Literal(true), ...ReplacementSelection }),
@@ -87,7 +90,8 @@ const SavedCopyReview = Schema.Union([
 export const CopyStatus = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("draft"), review: Schema.optionalKey(SavedCopyReview) }),
   Schema.Struct({ kind: Schema.Literals(["discarded", "stale", "unavailable"]) }),
-  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literals(["discard", "save-version"]) }),
+  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("discard") }),
+  Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("save-version"), fingerprint: Schema.optionalKey(CopyRevision) }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("undo-save"), ...CopyUndoTarget }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("replace-original"), ...ReviewedReplacementSelection }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("restore-previous"), ...CopyRestoreTarget }),
