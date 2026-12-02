@@ -108,12 +108,17 @@ createHook({
   destroy(id) { state.timers.delete(id) },
 }).enable()
 const requests = new Set()
-async function startupPhase(event) {
+async function startupPhase(event, validationNavigation) {
   state.startupPhase = event.phase
-  await appendFile(join(state.startupStateDir, "startup-phases.jsonl"), JSON.stringify({ version: 1,
+  const row = JSON.stringify({ version: 1,
     recorded_at: new Date().toISOString(), generation: state.owner.generation, chat: state.owner.chat,
     elapsed_ms: Math.round(performance.now() - state.startupStarted), ...event,
-  }) + "\n", { mode: 0o600 }).catch(() => undefined)
+  }) + "\n"
+  if (validationNavigation && event.phase === "login.navigation") validationNavigation.push(row)
+  else await appendStartupPhases(row)
+}
+async function appendStartupPhases(rows) {
+  await appendFile(join(state.startupStateDir, "startup-phases.jsonl"), rows, { mode: 0o600 }).catch(() => undefined)
 }
 const terminalRows = []
 const terminalTrace = (stage) => {
@@ -308,7 +313,13 @@ async function handle(message) {
           clientRevision: resources.manifestHash, actionManifestDigest: resources.manifest.actionManifestSha256 } }),
       }
       if (input.validation === true) {
-        await loginBrowser({ ...login, validationLogout })
+        const navigation = []
+        try {
+          await loginBrowser({ ...login, validationLogout, onPhase: event => startupPhase(event, navigation) })
+        } catch (error) {
+          if (navigation.length) await appendStartupPhases(navigation.join(""))
+          throw error
+        }
         send({ id: message.id, result: { checked: true, protocol: 1, generation: input.generation } })
         return
       }
