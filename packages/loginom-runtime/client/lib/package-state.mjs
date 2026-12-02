@@ -212,7 +212,13 @@ export async function readPackageState({
     preparation.packageStateIdentity = { node: after.node, id: (preparation.packageStateIdentity?.id ?? 0) + 1 };
   }
   const result = { open: true, path: after.path, modified, packageId: preparation.packageStateIdentity.id };
-  return trackCopyPath ? { ...result, workflowIds: after.copyReady ? after.workflowIds : undefined, pathObservedAt: observedAt }
+  return trackCopyPath ? {
+    ...result,
+    // A copy may follow a proxy through replacement, but Close requires the prepared node.
+    packageCount: after.node === after.boundNode ? after.inventory.length : undefined,
+    workflowIds: after.copyReady ? after.workflowIds : undefined,
+    pathObservedAt: observedAt,
+  }
     : { ...result, packageCount: after.packageCount };
 }
 
@@ -235,7 +241,7 @@ export function ownsAllPages(page) {
 }
 
 export function packageQuitTarget(runtimeId, documentId, observation) {
-  if (observation?.open === true && observation.packageCount === 1
+  if (runtimeId && documentId && observation?.open === true && observation.packageCount === 1
     && Number.isSafeInteger(observation.packageId) && observation.packageId > 0)
     return JSON.stringify([runtimeId, documentId, observation.packageId]);
 }
@@ -319,6 +325,7 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
       modifiedDetectedAt: observation?.modified === true ? dirty.at : null,
       lastSave,
       staleForSeconds: null,
+      targetId: packageQuitTarget(runtimeId, prepared?.document_id, observation) ?? null,
     };
     if (observation) lastConfirmed = { snapshot, at, identity, preparation };
     // A cached state can inform the UI, but cannot authorize a clipboard write.

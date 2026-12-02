@@ -22,6 +22,7 @@ test("reads only the ready runtime owned by the conversation", async () => {
     modifiedDetectedAt: 100,
     lastSave: null,
     staleForSeconds: 2,
+    targetId: "original",
   }
   await mkdir(join(resources, "bin"), { recursive: true })
   await symlink(node, join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"))
@@ -58,7 +59,7 @@ test("reads only the ready runtime owned by the conversation", async () => {
     await waitForKnowledge(host)
     const sessionID = "ses_package"
     const chat = createHash("sha256").update(sessionID).digest("hex")
-    const closed = { ...snapshot, open: false, path: null, modified: null, modifiedDetectedAt: null, staleForSeconds: null }
+    const closed = { ...snapshot, open: false, path: null, modified: null, modifiedDetectedAt: null, staleForSeconds: null, targetId: null }
     expect(await host.packageState(sessionID)).toEqual(closed)
 
     const starting = host.runtime(1, chat)

@@ -776,6 +776,46 @@ export interface TurnResultRenderer {
 /** Registry of turn-result renderers. The host rejects registration from external plugins. */
 export const TurnResultRenderer = Registry.define<TurnResultRenderer>("session.turn.result")
 
+/** A conversation a user is about to close or delete. */
+export interface SessionCloseTarget {
+  /** The server that owns the conversation. */
+  readonly server: string
+  /** The id of the conversation on that server. */
+  readonly sessionID: string
+}
+
+/** Lets a built-in plugin ask for a decision before the shell closes or deletes a conversation. */
+export interface BeforeSessionClose {
+  /**
+   * Returns false when this guard does not apply to a cascade on the target's server.
+   * If omitted, App obtains a checked tree so the guard can inspect every descendant.
+   * @param target - The root of the conversation subtree to delete.
+   * @param signal - Aborts when the user cancels or the server check stops.
+   */
+  requiresTree?(target: SessionCloseTarget, signal: AbortSignal): Promise<boolean>
+
+  /**
+   * Collects decisions without changing the conversations. False vetoes the whole action. A returned function runs
+   * only after every guard approves, and can report failure with false.
+   * @param input - The conversations and the lifetime of the close attempt.
+   */
+  prepare(input: {
+    /** All conversations affected by the action, including those outside the current route. */
+    readonly targets: readonly SessionCloseTarget[]
+    /** Aborts when the user cancels or after the attempt settles. */
+    readonly signal: AbortSignal
+  }): Promise<false | void | (() => Promise<boolean>)>
+}
+
+/**
+ * Registers a guard for user-initiated conversation closes and deletes.
+ * @example
+ * ```ts
+ * ctx.add(BeforeSessionClose, { prepare: ({ targets, signal }) => prepareClose(targets, signal) })
+ * ```
+ */
+export const BeforeSessionClose = Registry.define<BeforeSessionClose>("session.beforeClose")
+
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
   /** An extension below the last timeline row, tied to its owning session and route visibility. */
