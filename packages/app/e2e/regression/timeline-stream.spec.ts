@@ -74,7 +74,7 @@ test.describe("application verification", () => {
   const foundFile = "Файл сохранённого пакета найден"
   const readFileTitle = "Сохранённый файл пакета прочитан · узлов 4"
   const unreadFile = "чтение файла сохранённого пакета (нет подтверждения)"
-  const graphTitle = "Граф активного сценария перечитан после открытия · узлов 4"
+  const graphTitle = "После повторного открытия прочитана схема активного сценария · узлов: 4"
   const failedRun = "запуск в рабочем пакете (нет подтверждения)"
   const runtimeId = "11ee1723-3fb8-4d78-9175-e0ac53bf2af2"
   const documentId = "document"
@@ -258,7 +258,7 @@ test.describe("application verification", () => {
       name: `checkpoint with a file read and no reopening at ${width}px`,
       kind: "checkpoint",
       phrases: [completedSave, foundFile],
-      unchecked: "чтение графа после повторного открытия (не было запроса)",
+      unchecked: "чтение схемы после повторного открытия (не было запроса)",
       narrow: width === 390,
       screenshot: true,
     })),
@@ -412,7 +412,7 @@ test.describe("application verification", () => {
       }
 
       if (scenario.retry) {
-        const failure = page.getByText("Не удалось загрузить проверку", { exact: true })
+        const failure = page.getByText("Не удалось загрузить результаты проверки", { exact: true })
         await expect(failure).toBeVisible()
         await expect(page.getByText("Не проверено", { exact: true })).toHaveCount(0)
         unavailable = false
@@ -457,7 +457,7 @@ test.describe("application verification", () => {
 
         await expect(output).toBeVisible()
         await output.click()
-        await expect(node.getByRole("table", { name: "Строки, которые видел агент" }).getByRole("row")).toHaveCount(81)
+        await expect(node.getByRole("table", { name: "Строки, которые получил агент" }).getByRole("row")).toHaveCount(81)
         await output.click()
       }
 
@@ -630,7 +630,7 @@ test.describe("application verification", () => {
 
     try {
       await pending.arrived
-      const failure = page.getByText("Не удалось загрузить проверку", { exact: true })
+      const failure = page.getByText("Не удалось загрузить результаты проверки", { exact: true })
       const retry = page.getByRole("button", { name: "Повторить", exact: true })
       const card = page.getByRole("region", { name: "Проверено приложением" })
 
@@ -4129,7 +4129,7 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
   const card = page.getByRole("region", { name: "Проверено приложением" })
 
   await expect(card.getByRole("listitem")).toHaveText(["Сохранение пакета завершено"])
-  await expect(card).toContainText("чтение графа после повторного открытия (не было запроса)")
+  await expect(card).toContainText("чтение схемы после повторного открытия (не было запроса)")
   await expect(card).toContainText("запуск сохранённой версии (не было запроса)")
 })
 
@@ -4225,7 +4225,7 @@ for (const width of [1280, 390]) {
 
     const details = imported.getByText("Выход 1 · строк: 2400, столбцов: 1", { exact: true })
     const tableRead = imported.getByText("Выход 1 · прочитано 1 из 2400 строк", { exact: true })
-    const more = imported.getByLabel("Показать детали шага", { exact: true })
+    const more = imported.getByLabel("Показать подробности шага", { exact: true })
 
     const legacyReason = legacyFailure.getByText("Loginom connection closed")
 
@@ -4275,7 +4275,7 @@ for (const width of [1280, 390]) {
     await full.click()
     await expect(full).toHaveAttribute("aria-pressed", "true")
     await expect(details).toBeVisible()
-    await expect(saved.getByText("В перечитанном сценарии · узлов: 2", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Узлов в схеме открытого сценария — 2", { exact: true })).toBeVisible()
 
     await expect(tableRead).toBeVisible()
     await expect(more).toHaveCount(0)
@@ -4465,7 +4465,7 @@ for (const width of [1280, 390]) {
 
     const brief = page.getByRole("button", { name: "Кратко", exact: true })
     const detailed = page.getByRole("button", { name: "Подробно", exact: true })
-    const agent = page.getByRole("table", { name: "Строки, которые видел агент" })
+    const agent = page.getByRole("table", { name: "Строки, которые получил агент" })
     await expect(brief).toHaveAttribute("aria-pressed", "true")
     await expect(page.getByText("132 строки", { exact: true })).toBeVisible()
     await expect(page.getByText("16 строк", { exact: true })).toBeVisible()
@@ -4481,7 +4481,7 @@ for (const width of [1280, 390]) {
     await sales.click()
     await expect(agent.getByRole("row")).toHaveCount(3)
     await expect(agent.getByRole("cell", { name: "Товар 2", exact: true })).toBeVisible()
-    await expect(page.getByText("Агент видел 2 из 132", { exact: false })).toBeVisible()
+    await expect(page.getByText("Агент получил 2 из 132", { exact: false })).toBeVisible()
     expect(calls).toEqual([])
     await page.getByRole("button", { name: "Копировать таблицу" }).click()
     await expect(page.getByText("Таблица скопирована")).toBeVisible()
@@ -4491,7 +4491,7 @@ for (const width of [1280, 390]) {
     )
 
     if (width === 390) {
-      const scroll = page.getByRole("region", { name: "Строки, которые видел агент" })
+      const scroll = page.getByRole("region", { name: "Строки, которые получил агент" })
       await scroll.focus()
       await scroll.press("ArrowRight")
       await expect.poll(() => scroll.evaluate((table) => table.scrollLeft)).toBeGreaterThan(0)
@@ -4530,7 +4530,7 @@ for (const width of [1280, 390]) {
     await expect(agent.getByRole("row")).toHaveCount(14)
     await expect(agent.getByRole("cell", { name: "Товар из Центра 13", exact: true })).toHaveCount(1)
     await page.getByRole("button", { name: "Развернуть", exact: true }).click()
-    await expect(dialog.getByText("Для образца до 16 строк доступны только показанные строки.")).toBeVisible()
+    await expect(dialog.getByText("Доступны только показанные строки. Максимум для образца — 16.")).toBeVisible()
     await expect(output.getByRole("row")).toHaveCount(14)
     expect(calls[1]).toEqual({
       sessionID,
@@ -4551,7 +4551,9 @@ for (const width of [1280, 390]) {
       await pending.arrived
       await expect(dialog.getByText("Загружаем образец…", { exact: false })).toBeVisible()
       await page.clock.fastForward(8_001)
-      await expect(dialog.getByText("Время ожидания образца истекло.", { exact: false })).toBeVisible()
+      await expect(
+        dialog.getByText("Не удалось вовремя загрузить образец. Показаны ранее прочитанные строки.", { exact: false }),
+      ).toBeVisible()
       await expect(output.getByRole("row")).toHaveCount(3)
     } finally {
       pending.release()
@@ -4630,18 +4632,18 @@ test.describe("Loginom node output review", () => {
       route.fulfill({ json: { output: { kind: "unavailable", reason: "historical_only" } } }),
     )
     await page.getByRole("button", { name: "132 строки · 4 столбца" }).click()
-    await expect(page.getByText("Доставленные агенту строки недоступны.")).toBeVisible()
-    await expect(page.getByRole("table", { name: "Строки, которые видел агент" })).toHaveCount(0)
+    await expect(page.getByText("Строки, которые получил агент, недоступны.")).toBeVisible()
+    await expect(page.getByRole("table", { name: "Строки, которые получил агент" })).toHaveCount(0)
     await page.getByRole("button", { name: "Развернуть", exact: true }).click()
 
     const dialog = page.getByRole("dialog")
     const table = dialog.getByRole("table", { name: "Образец выходных данных" })
     await expect(
-      dialog.getByText("Для образца до 100 строк доступны только показанные строки.", { exact: false }),
+      dialog.getByText("Доступны только показанные строки. Максимум для образца — 100.", { exact: false }),
     ).toBeVisible()
     await expect(dialog.getByText("Показано 10 из 132 строк.", { exact: false })).toBeVisible()
     await expect(dialog.getByText("Сохранённый предпросмотр.", { exact: false })).toBeVisible()
-    await expect(dialog.getByText(/Агент видел/)).toHaveCount(0)
+    await expect(dialog.getByText(/Агент получил/)).toHaveCount(0)
     await expect(table.getByRole("row")).toHaveCount(11)
     await expect(table.getByRole("cell", { name: "Товар 10", exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("node-output-historical-preview.png"), animations: "disabled" })
@@ -4680,7 +4682,7 @@ test.describe("Loginom node output review", () => {
       await expect(disclosure).toBeVisible()
       await disclosure.press("Enter")
       await expect(disclosure).toHaveAttribute("aria-expanded", "true")
-      await expect(page.getByRole("table", { name: "Строки, которые видел агент" }).getByRole("row")).toHaveCount(3)
+      await expect(page.getByRole("table", { name: "Строки, которые получил агент" }).getByRole("row")).toHaveCount(3)
     })
   }
 })

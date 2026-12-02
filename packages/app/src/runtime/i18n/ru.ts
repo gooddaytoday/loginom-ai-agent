@@ -7,7 +7,7 @@ export const dict = {
   "session.modelStop.noRoute": "модель недоступна",
   "session.modelStop.invalid": "запрос отклонён",
   "session.modelStop.overflow":
-    "Разговор не помещается в модель — начните новый разговор или выберите модель с большим окном",
+    "история разговора слишком длинная — начните новый разговор или выберите модель с большим объёмом контекста",
   "session.modelStop.step": "Модель «{{model}}» не ответила · {{reason}} · ход остановлен",
   "session.modelStop.title": "Ход остановлен: {{reason}}",
   "session.modelStop.reset": "Лимит обновится в {{time}}",
@@ -133,7 +133,7 @@ export const dict = {
 
   "command.project.open": "Открыть проект",
   "command.provider.connect": "Подключить модель…",
-  "command.provider.connect.description": "Подключите модель: по подписке, по ключу API или свой сервер.",
+  "command.provider.connect.description": "Подключите модель по подписке, по ключу API или через свой сервер.",
   "command.settings.open": "Открыть настройки",
 
   "command.config.reload": "Обновить конфигурацию",
@@ -165,7 +165,7 @@ export const dict = {
   "command.context.addSelection": "Добавить выделение в контекст",
   "command.context.addSelection.description": "Добавить выбранные строки из текущего файла",
   "command.input.focus": "Перейти к полю ввода",
-  "command.review.toggle": "Показать или скрыть изменения",
+  "command.review.toggle": "Файлы и шаги",
   "command.sidebar.toggle": "Показать или скрыть боковую панель",
   "command.sidebar.toggle.unread": "Боковая панель и непрочитанные разговоры",
   "command.bottom.toggle": "Показать или скрыть нижнюю панель",
@@ -195,8 +195,8 @@ export const dict = {
   "command.session.redo.description": "Повторить отменённое сообщение",
   "command.session.compact": "Сократить историю разговора",
   "command.session.compact.description": "Сократить историю, чтобы освободить место для новых сообщений",
-  "command.session.fork": "Начать отдельный разговор",
-  "command.session.fork.description": "Создать новый разговор из сообщения",
+  "command.session.fork": "Ответвить",
+  "command.session.fork.description": "Новый разговор с историей до этого места",
 
   "command.session.export": "Экспортировать разговор",
   "command.session.export.description": "Экспортировать полную историю разговора в формате JSON",
@@ -450,7 +450,7 @@ export const dict = {
   "dialog.mcp.signIn.syncFailed": "Вход выполнен, но обновить подключение «{{name}}» не удалось: {{error}}",
   "dialog.mcp.error.details": "Подключение: {{name}}\nСтатус: сбой\nНастройка: mcp.servers.{{name}}\nОшибка: {{error}}",
   "dialog.fork.search.empty": "Сообщения не найдены",
-  "dialog.fork.description": "Выберите сообщение, с которого начнётся новый разговор",
+  "dialog.fork.description": "Выберите, до какого сообщения перенести историю в новый разговор",
   "dialog.fork.empty": "Нет сообщений для ответвления",
 
   "dialog.jump.title": "Перейти к сообщению",
@@ -595,7 +595,7 @@ export const dict = {
   "session.tab.session": "Разговор",
   "session.tab.more": "Ещё…",
   "session.tab.unknown": "Неизвестный разговор",
-  "session.panel.reviewAndFiles": "Обзор и файлы",
+  "session.panel.reviewAndFiles": "Файлы и шаги",
   "session.panel.bottom": "Нижняя панель",
   "session.panel.bottom.hide": "Скрыть нижнюю панель",
   "session.error.notFound": "Разговор не найден",
