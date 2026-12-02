@@ -207,7 +207,7 @@ function start() {
             link.href = chatUrl(id, action, channel)
             link.target = "_blank"
             link.rel = "noopener"
-            link.style.cssText = "white-space:nowrap;margin-inline-end:.75em"
+            link.style.cssText = "display:inline-block;white-space:nowrap;margin-inline-end:.75em"
             return link
           })
         const snapshotAction = (action: (id: string) => void | Promise<void>) => {
