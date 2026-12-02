@@ -138,8 +138,10 @@ export function createNextTimelineProjection(input: {
       // its value in between list a part that no longer shows, so the value comes from the part itself.
       const shows = () => {
         visible()
+
         return untrack(() => textShows(content))
       }
+
       return [content, shows] as const
     },
   )

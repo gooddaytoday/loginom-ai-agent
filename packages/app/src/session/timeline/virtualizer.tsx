@@ -686,12 +686,15 @@ export function createTimelineVirtualizer(input: Input) {
   const mountedRows = createMemo(() => {
     const mounted = new Map<string, MountedRow>()
     const byKey = rowByKey()
+
     // TanStack may still list a key the projection has dropped. Duplicate keys share one mounted element.
     for (const item of virtualizer.getVirtualItems()) {
       const key = String(item.key)
       const row = byKey.get(key)
+
       if (row) mounted.set(key, { key, row, item })
     }
+
     return [...mounted.values()]
   })
 
