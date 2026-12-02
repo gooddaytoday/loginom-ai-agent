@@ -5,7 +5,7 @@ import { TimelineRow, type PartRef } from "./timeline-row"
 
 type Projection = ReturnType<typeof createReactiveTimelineProjection>
 
-type Presentation = { kind: "plan" } | { kind: "summary"; summarizedPartIDs: ReadonlySet<string> }
+type Presentation = { kind: "plan" } | { kind: "summary"; summarizedParts: readonly PartRef[] }
 
 export function createTurnPresentationProjection(input: {
   base: Projection
@@ -29,7 +29,7 @@ export function createTurnPresentationProjection(input: {
 
       return (
         content?.type === "reasoning" ||
-        (presentation.summarizedPartIDs.has(ref.partID) &&
+        (presentation.summarizedParts.some((part) => part.messageID === ref.messageID && part.partID === ref.partID) &&
           content?.type === "tool" &&
           content.state.status === "completed" &&
           content.state.content.every((item) => item.type === "text"))
@@ -43,6 +43,13 @@ export function createTurnPresentationProjection(input: {
     const displayed = native.flatMap<TimelineRow.TimelineRow>((row) => {
       if (Predicate.isTagged(row, "UserMessage") && input.presentation(row.userMessageID))
         return [row, new TimelineRow.TurnPresentation({ userMessageID: row.userMessageID })]
+
+      if (Predicate.isTagged(row, "Worked") && row.instructions) {
+        const owner = input.summaryOwner(row.userMessageID)
+
+        if (input.presentation(owner)?.kind === "summary")
+          return [new TimelineRow.Worked({ ...row, summarized: true })]
+      }
 
       if (!Predicate.isTagged(row, "AssistantPart")) return [row]
 

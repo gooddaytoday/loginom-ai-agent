@@ -204,8 +204,8 @@ for (const [initial, password, expected] of [
           assert.ok(selector.includes("LoginForm;Login;") || selector.includes("btnAvatar"))
           return locator(selector)
         },
-        async evaluate() {
-          return account
+        async evaluate(fn) {
+          return fn.name === "themeStylesheetMissing" ? false : account
         },
       }
       assert.deepEqual(await loginPage(page, { url: "http://example.test/app/", username: account, password }), {

@@ -4,6 +4,7 @@ import type { Accessor } from "solid-js"
 import type { ModelSelection } from "@/providers/models/selection"
 import type { ServerSDK } from "@/runtime/server/client"
 import type { SessionMessageHandoff } from "@/session/handoff"
+import type { ComposerStore, NoteContextItem } from "./schema"
 import type { ComposerStateTarget } from "./submission-state"
 import type { ComposerModelLabel } from "./model-label"
 
@@ -34,6 +35,12 @@ export type ComposerSelection = {
 
 export type ComposerDelivery = "steer" | "queue"
 
+export type ComposerQueueEdit = {
+  notes: readonly NoteContextItem[]
+  isCurrent: () => boolean
+  confirm: () => void
+}
+
 // Contract between the composer and the session prompt queue. The session
 // owns the queue (pending inbox items); the composer only asks which delivery
 // a submit should use and delegates edit confirmation while a queued prompt
@@ -47,7 +54,7 @@ export type ComposerQueue = {
   alternate: Accessor<ComposerDelivery | undefined>
   // Inbox ID of the queued prompt currently loaded in the composer for editing.
   editing: Accessor<string | undefined>
-  confirmEdit: () => void
+  confirmEdit: (delivery: ComposerDelivery, check: (edit: ComposerQueueEdit) => void) => void
   cancelEdit: () => void
   // Loads the first queued prompt into the composer. Returns false when the queue is empty.
   editFirst: () => boolean
@@ -55,6 +62,10 @@ export type ComposerQueue = {
   first: (inboxID: string) => void
   // Steers the next prompt only while the queue is idle; never skips a busy first row.
   steerFirst: () => void
+  recovery?: {
+    save: (prompt: NonNullable<ComposerStore["queueEdits"]>[number]) => void
+    discard: (inboxID: string) => void
+  }
 }
 
 export type ComposerSession = {

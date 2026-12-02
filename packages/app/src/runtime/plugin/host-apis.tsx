@@ -1,3 +1,5 @@
+import { Skill } from "@opencode/schema/skill"
+import type { Prompt } from "@/composer/state"
 import {
   batch,
   createComputed,
@@ -34,12 +36,14 @@ import {
   type ShellTab,
   type Storage,
   type StorageScope,
-  type Tabs,
 } from "@opencode/plugin/gui"
 import {
   BuiltinPanel,
+  type BuiltinComposerNote,
+  type BuiltinLayout,
   type BuiltinStoreFrom,
   type BuiltinStoreOptions,
+  type BuiltinTabs,
   type BuiltinTimeline,
 } from "@opencode/plugin/gui/builtin"
 import { timelinePreset, timelinePresets } from "@opencode/session-ui/timeline/detail"
@@ -53,6 +57,7 @@ import { useDirectoryPicker } from "@/workspaces/selection/picker"
 import { SessionRouteKey, SessionStateKey, type ServerScope } from "@/runtime/server/scope"
 import { findSessionTab, tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
 import { openNotificationSession } from "@/shell/notifications/notification"
+import { SESSION_RESOLUTION_TIMEOUT_MS } from "@/session/resolution-machine"
 import { playSoundById } from "@/shell/notifications/sound"
 import { showToast } from "@/shell/notifications/toast"
 import { useCurrentRoute, useLayout } from "@/shell/state/layout"
@@ -61,7 +66,7 @@ import { terminalFontFamily, useSettings } from "@/settings/model"
 import { useSettingsSurface } from "@/settings/surface"
 import { formatKeybindParts, useCommand } from "@/shell/commands/command"
 import { createMediaQuery } from "@solid-primitives/media"
-import { useIsRouting, useLocation, useNavigate } from "@solidjs/router"
+import { useIsRouting, useLocation } from "@solidjs/router"
 import { useLanguage } from "@/runtime/i18n/language"
 import {
   createHostApiAttachState,
@@ -89,6 +94,7 @@ import {
 } from "./host-layout-machine"
 import { usePluginHost, type HostApiFactories } from "./host"
 import { createLocatedWrites } from "./located"
+import { usePluginPageNavigation } from "./pages"
 import { createSessionPanelMenu } from "./panel-menu"
 import type { Region } from "./panels"
 import {
@@ -105,8 +111,9 @@ import { ui } from "./ui"
 type Attached = {
   sessions: Accessor<readonly SessionRef[]>
   current: Accessor<MountedSession | undefined>
-  tabs: Tabs
+  tabs: BuiltinTabs
   screen: Accessor<SessionScreen | undefined>
+  attachNote: (note: BuiltinComposerNote) => void
   scope: (server: string) => ServerScope
   /** Records a session-scoped store so layout pruning drops it with the session. */
   scoped: (name: string) => void
@@ -118,7 +125,7 @@ type Attached = {
   settings: (page?: string) => void
   timeline: BuiltinTimeline
   project: (server: string, title: string) => void
-  draft: Layout["draft"]
+  draft: BuiltinLayout["draft"]
   command: (id: string) => void
   run: (id: string) => boolean
   notify: (plugin: string, options: NotifyOptions) => Promise<NotifyResult>
@@ -126,7 +133,7 @@ type Attached = {
   mode: Accessor<"light" | "dark">
   routing: Accessor<boolean>
   path: Accessor<string>
-  page: (plugin: string, id: string) => void
+  page: (plugin: string, id: string, query?: URLSearchParams) => void
   keybind: (command: string) => readonly string[]
   matches: (command: string, event: KeyboardEvent) => boolean
   servers: Accessor<readonly string[]>
@@ -377,7 +384,7 @@ export function createHostApis() {
     router: (plugin) => ({
       routing: () => current()?.routing() ?? false,
       path: () => current()?.path() ?? "",
-      openPage: (id) => write((value) => value.page(plugin, id)),
+      openPage: (id, query) => write((value) => value.page(plugin, id, query)),
     }),
     keybinds: () => ({
       keybind: (command) => current()?.keybind(command) ?? [],
@@ -402,9 +409,13 @@ export function createHostApis() {
       current: () => current()?.current(),
     }),
     // Before the interface mounts, no tabs are listed and writes wait for it.
-    tabs: () => ({
+    tabs: (_plugin, _owner, _context, _register, builtin) => ({
       list: () => current()?.tabs.list() ?? [],
-      open: (session, options) => write((value) => value.tabs.open(session, options)),
+      open: (session, options) => {
+        const allowed = builtin || !options ? options : { focus: options.focus }
+
+        write((value) => value.tabs.open(session, allowed), builtin ? options?.onUnavailable : undefined)
+      },
       focus: (key) => write((value) => value.tabs.focus(key)),
       move: (key, index) => write((value) => value.tabs.move(key, index)),
       close: (key) => write((value) => value.tabs.close(key)),
@@ -459,15 +470,20 @@ export function createHostApis() {
     }),
     // No command is registered before the interface mounts.
     commands: () => ({ run: (id) => untrack(attached)?.run(id) ?? false }),
-    screen: () => ({
+    screen: (plugin, _owner, _context, _register, builtin) => ({
       current: () => {
         const attached = current()
 
         return attached?.current() ? attached.screen() : undefined
       },
+      attachNote: (note) => {
+        const attached = current()
+
+        if (builtin && attached?.current()) attached.attachNote({ ...note, origin: plugin })
+      },
     }),
     // Before the interface mounts, reads return what an empty layout holds and writes wait for it.
-    layout: (plugin) => ({
+    layout: (plugin, _owner, _context, _register, builtin) => ({
       narrow,
       ready: () => current()?.layout.ready() ?? false,
       open: (key, session, options) => write((value) => value.layout.open(key, session, options)),
@@ -490,7 +506,7 @@ export function createHostApis() {
       },
       settings: (page) => write((value) => value.settings(page)),
       project: (server, title) => write((value) => value.project(server, title)),
-      draft: (input) => write((value) => value.draft(input)),
+      draft: (input) => write((value) => value.draft(builtin ? input : { ...input, skill: undefined })),
       command: (id) => write((value) => value.command(id)),
     }),
     timeline: () => ({
@@ -536,7 +552,7 @@ export function createPluginAttachment(apis: HostApis) {
   const host = usePluginHost()
   const command = useCommand()
   const location = useLocation()
-  const navigate = useNavigate()
+  const pages = usePluginPageNavigation()
   const platform = usePlatform()
   const theme = useTheme()
   const menu = createSessionPanelMenu()
@@ -544,7 +560,8 @@ export function createPluginAttachment(apis: HostApis) {
   const narrow = () => !desktop()
   // The mounted session screen, from its first render, and its object for the session it routes once it has mounted;
   // one screen is mounted at a time.
-  const [screen, setScreen] = createSignal<SessionScreen>()
+  const [mountedScreen, setMountedScreen] = createSignal<Pick<Attached, "attachNote"> & { screen: SessionScreen }>()
+  const screen = () => mountedScreen()?.screen
   const [routedView, setRoutedView] = createSignal<Accessor<MountedSession>>()
   const refs = new Map<string, SessionRef>()
 
@@ -979,7 +996,7 @@ export function createPluginAttachment(apis: HostApis) {
 
   const listedServer = (id: string) => servers.list.find((conn) => ServerConnection.key(conn) === id)
 
-  const pickProjectDraft = (server: ServerConnection.Any, title?: string, prompt?: string) =>
+  const pickProjectDraft = (server: ServerConnection.Any, title?: string, prompt?: string | Prompt) =>
     picker({
       server,
       title,
@@ -1066,26 +1083,71 @@ export function createPluginAttachment(apis: HostApis) {
 
   const findTab = (key: string) => tabs.store.find((tab) => tabKey(tab) === key)
 
-  // Opens a session as the session list and the app's notifications do; an unlisted server opens nothing.
-  const openSession: Tabs["open"] = (session, options) => {
+  const [failedRoute, setFailedRoute] = createSignal<Accessor<string | undefined>>()
+  const pendingOpens = new Set<{ key: string; finish: (available: boolean) => void }>()
+
+  const settleOpens = (key: string | undefined, available: boolean) => {
+    if (!key) return
+
+    for (const pending of pendingOpens) {
+      if (pending.key === key) pending.finish(available)
+    }
+  }
+
+  createEffect(() => {
+    const failed = failedRoute()?.()
+    const mounted = current()?.key
+
+    untrack(() => {
+      settleOpens(failed, false)
+      settleOpens(mounted, true)
+    })
+  })
+  onCleanup(() => pendingOpens.forEach((pending) => pending.finish(false)))
+
+  const watchOpen = (key: string, unavailable: () => void) => {
+    const pending = { key, finish }
+    const timer = setTimeout(() => finish(false), SESSION_RESOLUTION_TIMEOUT_MS)
+
+    function finish(available: boolean) {
+      if (!pendingOpens.delete(pending)) return
+      clearTimeout(timer)
+
+      if (!available) unavailable()
+    }
+
+    pendingOpens.add(pending)
+  }
+
+  // Opens a session as the session list and the app's notifications do.
+  const openSession: BuiltinTabs["open"] = (session, options) => {
     const conn = servers.list.find((item) => ServerConnection.key(item) === session.server)
 
-    if (!conn) return
+    if (!conn) return options?.onUnavailable?.()
     const key = ServerConnection.key(conn)
     const shown = findSessionTab(tabs.store, key, session.id)
 
-    // A tab that already routes the session, e.g. a subagent opened from its parent's tab, keeps its route.
-    if (shown?.type === "session" && shown.routeSessionId === session.id) {
-      if (options?.focus) tabs.select(shown)
+    const routesSession = shown?.type === "session" && shown.routeSessionId === session.id
+
+    if (!options?.focus) {
+      if (!routesSession) tabs.addSessionTab({ server: key, sessionId: session.id })
 
       return
     }
 
-    if (!options?.focus) return void tabs.addSessionTab({ server: key, sessionId: session.id })
-    openNotificationSession(tabs, key, session.id)
+    if (options.onUnavailable) watchOpen(`${key}\n${session.id}`, options.onUnavailable)
+
+    // A tab that already routes the session, e.g. a subagent opened from its parent's tab, keeps its route.
+    if (routesSession) tabs.select(shown, options)
+    else openNotificationSession(tabs, key, session.id, options)
+
+    untrack(() => {
+      settleOpens(failedRoute()?.(), false)
+      settleOpens(current()?.key, true)
+    })
   }
 
-  const shell: Tabs = {
+  const shell: BuiltinTabs = {
     list: shellTabs,
     open: openSession,
     focus(key) {
@@ -1176,6 +1238,7 @@ export function createPluginAttachment(apis: HostApis) {
     notify,
     mode: theme.mode,
     screen,
+    attachNote: (note) => mountedScreen()?.attachNote(note),
     scope,
     scoped: layout.sessionState.track,
     project: (server, title) =>
@@ -1197,14 +1260,16 @@ export function createPluginAttachment(apis: HostApis) {
 
       const directory = input.directory ?? selected?.worktree
 
-      if (directory) return void tabs.newDraft({ server: key, directory }, input.prompt)
-      pickProjectDraft(server, undefined, input.prompt)
+      const prompt = input.skill ? skillDraft(input.skill, input.prompt) : input.prompt
+
+      if (directory) return void tabs.newDraft({ server: key, directory }, prompt)
+      pickProjectDraft(server, undefined, prompt)
     },
     command: (id) => void run(id),
     font: () => terminalFontFamily(settings.appearance.terminalFont()),
     routing: useIsRouting(),
     path: () => `${location.pathname}${location.search}`,
-    page: (plugin, id) => navigate(`/page/${encodeURIComponent(plugin)}/${encodeURIComponent(id)}`),
+    page: pages.openPage,
     keybind: command.keybindParts,
     matches: command.matches,
     servers: () => global.servers.list().map(ServerConnection.key),
@@ -1300,11 +1365,21 @@ export function createPluginAttachment(apis: HostApis) {
       },
     },
     /** A screen started rendering: `Screen.current` returns it only while its session matches the route. */
-    screen(value: SessionScreen) {
-      setScreen(() => value)
+    screen(screen: SessionScreen, attachNote: Attached["attachNote"]) {
+      const value = { screen, attachNote }
+
+      setMountedScreen(value)
 
       return () => {
-        if (screen() === value) setScreen(undefined)
+        if (mountedScreen() === value) setMountedScreen(undefined)
+      }
+    },
+    /** Reports terminal route failures that never mount a session screen. */
+    routeFailure(failure: Accessor<string | undefined>) {
+      setFailedRoute(() => failure)
+
+      return () => {
+        if (failedRoute() === failure) setFailedRoute(undefined)
       }
     },
     /** A session screen mounted: `Sessions.current` reads its object for the routed session. */
@@ -1320,4 +1395,14 @@ export function createPluginAttachment(apis: HostApis) {
       untrack(() => host.preload(view))
     },
   }
+}
+
+function skillDraft(skill: NonNullable<Parameters<BuiltinLayout["draft"]>[0]["skill"]>, prompt: string): Prompt {
+  const mention = `@${skill.name}`
+  const content = ` ${prompt}`
+
+  return [
+    { type: "skill", id: Skill.ID.make(skill.id), name: Skill.Name.make(skill.name), trial: true, content: mention, start: 0, end: mention.length },
+    { type: "text", content, start: mention.length, end: mention.length + content.length },
+  ]
 }

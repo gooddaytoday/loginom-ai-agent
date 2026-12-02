@@ -144,20 +144,23 @@ export const make = Effect.fn("Session.make")(function* () {
   const editInbox = Effect.fn("Session.editInbox")(function* (
     sessionID: SessionSchema.ID,
     inboxID: SessionMessage.ID,
-    input: Omit<SessionPrompt.Input, "delivery">,
+    input: SessionPrompt.Input,
   ) {
     const session = yield* get(sessionID)
     const item = yield* SessionPrompt.prepare({
       session,
       messageID: inboxID,
       operation: "edit",
-      input: { ...input, delivery: "queue" },
+      input: { ...input, delivery: input.delivery ?? "queue" },
     }).pipe(
       instances.provide(session),
       Effect.provideService(Database.Service, database),
       Effect.provideService(FSUtil.Service, fs),
     )
-    yield* mutatePending(sessionID, inboxID, (ref) => admission.edit({ ...ref, payload: item.payload })).pipe(
+    yield* mutatePending(sessionID, inboxID, (ref) =>
+      admission.edit({ ...ref, payload: item.payload, delivery: input.delivery }),
+    ).pipe(
+      Effect.andThen(input.delivery === "steer" ? execution.wake(sessionID) : Effect.void),
       Effect.uninterruptible,
     )
   })
@@ -314,6 +317,7 @@ export const make = Effect.fn("Session.make")(function* () {
         metadata?: Record<string, unknown>
         delivery?: SessionInbox.Delivery
         resume?: boolean
+        ifLastInput?: SessionMessage.ID
       },
     ) =>
       Effect.uninterruptible(
@@ -334,11 +338,15 @@ export const make = Effect.fn("Session.make")(function* () {
               id: inputID,
               sessionID,
               item: admittedInput,
+              ifLastInput: input.ifLastInput,
             })
             .pipe(
-              Effect.catchTag(
-                "SessionInbox.LifecycleConflict",
-                () => new SyntheticConflictError({ sessionID, inputID }),
+              Effect.catchTag("SessionInbox.LifecycleConflict", (error) =>
+                new SyntheticConflictError({
+                  sessionID,
+                  inputID,
+                  ...(error.staleInput === undefined ? {} : { staleInput: error.staleInput }),
+                }),
               ),
             )
           if (input.resume !== false && !(yield* get(sessionID)).revert)

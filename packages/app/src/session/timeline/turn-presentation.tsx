@@ -24,6 +24,7 @@ export function createTurnPresentation(
   disclosure: TurnDisclosure,
   detail: Accessor<TimelineDetail>,
   session: Pick<TimelineSessionSource["data"], "status" | "info">,
+  sessionKey: Accessor<string>,
 ) {
   const host = usePluginHost()
 
@@ -41,6 +42,8 @@ export function createTurnPresentation(
     const summaryOwners = new Map<string, string>()
 
     if (!entries.length) return { views, summaryOwners }
+
+    const key = sessionKey()
 
     const describe = (id: string, input: TurnPresentationInput) => {
       for (const entry of entries) {
@@ -90,7 +93,7 @@ export function createTurnPresentation(
       if (index === undefined) continue
 
       if (!firstIdle && start === undefined && working(id)) {
-        describe(id, { phase: "working", messages, todos: sessionTodos(messages) })
+        describe(id, { sessionKey: key, phase: "working", messages, todos: sessionTodos(messages) })
         continue
       }
 
@@ -99,6 +102,7 @@ export function createTurnPresentation(
       if (start === undefined && !firstIdle && session.status().type !== "idle") continue
 
       describe(id, {
+        sessionKey: key,
         phase: "completed",
         messages,
         durationMs: SessionTurn.duration(transcript, last, { legacy: true, index }),
@@ -125,6 +129,7 @@ export function createTurnPresentation(
 
       if (message.outcome === "succeeded" && owner && inputTime !== undefined && completed !== undefined) {
         const value = describe(owner, {
+          sessionKey: key,
           phase: "completed",
           messages,
           durationMs: Math.max(0, completed - inputTime),
@@ -140,21 +145,24 @@ export function createTurnPresentation(
 
     const active = users.findLast(working)
 
-    if (active) describe(active, { phase: "working", messages, todos: sessionTodos(messages) })
+    if (active) describe(active, { sessionKey: key, phase: "working", messages, todos: sessionTodos(messages) })
 
     return { views, summaryOwners }
   })
 
   const description = (id: string) => descriptions().views.get(id)
+  const summaryOwner = (id: string) => descriptions().summaryOwners.get(id) ?? id
 
   return {
     description,
+    summaryOwner,
+    hasSummary: (id: string) => description(summaryOwner(id))?.kind === "summary",
     open,
     forcedOpen,
     projection: createTurnPresentationProjection({
       base,
       presentation: description,
-      summaryOwner: (id) => descriptions().summaryOwners.get(id) ?? id,
+      summaryOwner,
       open,
       setOpen: disclosure.setOpen,
     }),

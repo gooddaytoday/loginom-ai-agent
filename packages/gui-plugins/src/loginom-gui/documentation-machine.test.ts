@@ -11,7 +11,7 @@ const run: Run = {
 }
 
 function preparing() {
-  const form = transition(initial, { type: "edit", form: { path: "/data/input.lgp" } })
+  const form = transition(initial, { type: "local", path: "/data/input.lgp" })
   const access = transition(form, { type: "next" })
 
   return transition(access, { type: "start", attempt: "first" })

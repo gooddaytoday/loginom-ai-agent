@@ -1,10 +1,14 @@
+import { Option } from "effect"
 import type { Plugin } from "@opencode/plugin/gui"
 import { TurnPresentation } from "@opencode/plugin/gui/builtin"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
-import { decodeFacts, loginomSummaryPhrase } from "./step-phrase"
+import { completedUpload, decodeFacts, loginomSummaryPhrase, observedManualEdits } from "./step-phrase"
 
-const setup: Plugin.Setup<typeof definition> = (ctx) => {
+function setup(
+  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  confirmed: (sessionKey: string, id: string) => boolean,
+) {
   ctx.add(TurnPresentation, {
     describe(input) {
       if (input.phase === "working") {
@@ -29,7 +33,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         }
       }
 
-      const actions = new Map<string, string | undefined>()
+      const actions = new Map<string, { messageID: string; partID: string } | undefined>()
 
       for (const message of input.messages) {
         for (const part of message.content) {
@@ -40,14 +44,23 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
           if (metadata?.loginomPending === true || metadata?.isError === true) continue
 
-          const phrase = loginomSummaryPhrase(ctx, decodeFacts(metadata?.loginom))
+          const receipt = decodeFacts(metadata?.loginom)
+          const phrase = loginomSummaryPhrase(ctx, receipt)
 
           if (!phrase || actions.has(phrase)) continue
 
           const output = decodeNodeOutput(metadata?.loginom)
 
-          // The node output and its confirmed counts are rendered by the step row.
-          actions.set(phrase, output?.ports.length || output?.reads.length ? undefined : part.id)
+          const facts = Option.getOrUndefined(receipt)
+
+          const staysVisible =
+            output?.ports.length ||
+            output?.reads.length ||
+            completedUpload(facts) ||
+            observedManualEdits(facts) ||
+            confirmed(input.sessionKey, part.id)
+
+          actions.set(phrase, staysVisible ? undefined : { messageID: message.id, partID: part.id })
         }
       }
 
@@ -72,7 +85,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return {
         kind: "summary",
         label: ctx.t("turn.worked", { duration, actions: phrases.join(", ") }),
-        summarizedPartIDs: new Set(displayed.flatMap(([, id]) => (id === undefined ? [] : [id]))),
+        summarizedParts: displayed.flatMap(([, part]) => (part ? [part] : [])),
       }
     },
   })

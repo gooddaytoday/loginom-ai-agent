@@ -1,6 +1,7 @@
 import { LOOPBACK, mergeNoProxy } from "./bypass"
 import { runtimeNoProxyKey } from "./environment"
 import { resolveSystemProxy, type ResolveSystemProxyInput } from "./resolve"
+import { serviceProxySourceKey } from "./service-status"
 import { failedResult } from "./types"
 
 export async function desktopServiceProxy(input: ResolveSystemProxyInput, timeoutMs = 10_000) {
@@ -13,12 +14,23 @@ export async function desktopServiceProxy(input: ResolveSystemProxyInput, timeou
   ).finally(() => clearTimeout(timer))
   const noProxy = mergeNoProxy(LOOPBACK, input.environment ?? {}).join(",")
   const applied = result.environment
-  const environment: Record<string, string> = applied
-    ? {
-        ...applied,
-        [runtimeNoProxyKey]: JSON.stringify([applied.HTTP_PROXY, applied.HTTPS_PROXY, applied.NO_PROXY, noProxy]),
-      }
-    : { NO_PROXY: noProxy, ...((input.platform ?? process.platform) !== "win32" ? { no_proxy: noProxy } : {}) }
+  const source =
+    result.state === "off"
+      ? "disabled"
+      : result.state === "failed"
+        ? "unavailable"
+        : result.state === "direct"
+          ? "none"
+          : result.summary.source
+  const environment: Record<string, string> = {
+    ...(applied
+      ? {
+          ...applied,
+          [runtimeNoProxyKey]: JSON.stringify([applied.HTTP_PROXY, applied.HTTPS_PROXY, applied.NO_PROXY, noProxy]),
+        }
+      : { NO_PROXY: noProxy, ...((input.platform ?? process.platform) !== "win32" ? { no_proxy: noProxy } : {}) }),
+    [serviceProxySourceKey]: source,
+  }
   return { environment, state: result.state, notices: result.notices.map((notice) => notice.code) }
 }
 

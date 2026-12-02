@@ -4,7 +4,7 @@ import { ModelRetry, ModelStop, readModelContinuation, stopReason } from "./mode
 import { MODEL_STOP_ACTION_TIMEOUT_MS } from "./model-stop-machine"
 import { sameModel } from "../free-limit-reset"
 import { modelConnectionRestricted, useSessionConfig } from "../config"
-import { createEffect, createMemo, createSignal, onCleanup, Show, type Accessor, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, For, Show, type Accessor, type JSX } from "solid-js"
 import { Predicate, Schema } from "effect"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { abort } from "@opencode/util/abort"
@@ -109,6 +109,7 @@ type MessageTimelineProps = {
   setPage?: (fn: (direction: 1 | -1) => void) => void
   reveal?: TimelineRouteReveal
   search?: JSX.Element
+  footer?: JSX.Element
 }
 
 const TurnDisclosureSchema = Persistence.struct({ open: Persistence.array(Schema.String) })
@@ -193,6 +194,7 @@ function MessageTimelineView(
     props.turnDisclosure,
     props.data.timelineDetail,
     props.session.data,
+    () => props.view.key,
   )
 
   const projection = turns.projection
@@ -234,12 +236,13 @@ function MessageTimelineView(
 
   const virtualized = createTimelineVirtualizer({
     active: () => props.active !== false,
-    sessionKey: () => `${server.key}/${props.data.sessionID()}`,
+    sessionKey: () => `${server.key}/${sessionID()}`,
     // Each timeline measures and opens its own rows, so they keep separate caches.
     presentationKey: () => `${props.next ? "next:" : ""}${JSON.stringify(props.data.timelineDetail())}`,
     keepsDisclosure: props.next,
     projection,
     revealActivity: projection.revealActivity,
+    working: () => sessionStatus().type !== "idle",
     showHeader,
     extraHeaderHeight,
     follow: props.follow,
@@ -346,7 +349,9 @@ function MessageTimelineView(
   const api = useServerSDK().api
   const history = props.session.history.messages
   const config = useSessionConfig(sessionDirectory)
-  const modelsManaged = createMemo(() => config.isSuccess && modelConnectionRestricted(config.data))
+  const [modelsManaged, setModelsManaged] = createSignal(false)
+  // A new timeline's config observer can suspend even with cached data. Keep that read off the render path.
+  createEffect(() => setModelsManaged(config.isSuccess && modelConnectionRestricted(config.data)))
 
   const modelName = (model: ModelRef | undefined) =>
     model ? (models.find({ modelID: model.id, providerID: model.providerID })?.name ?? model.id) : "—"
@@ -491,11 +496,23 @@ function MessageTimelineView(
     },
     timelineDetail: props.data.timelineDetail,
     disclosure: virtualized.disclosure,
-    activityOpen: (id: string) => (turns.description(id)?.kind === "summary" && turns.open(id) ? true : undefined),
+    activityOpen: (id: string) => (turns.hasSummary(id) && turns.open(turns.summaryOwner(id)) ? true : undefined),
     centered: () => props.centered,
     padding: turnPadding,
     anchor: props.anchor,
     revealPart: virtualized.revealPart,
+    work: {
+      grouped: (turnID: string) => virtualized.workedSteps(turnID) !== undefined,
+      render: (turnID: string, onSizeChange?: () => void): JSX.Element => (
+        <For each={virtualized.workedSteps(turnID)}>
+          {(step) => (
+            <li>
+              <rowRenderer.Row row={() => step} onSizeChange={onSizeChange} />
+            </li>
+          )}
+        </For>
+      ),
+    },
   }
 
   const rowRenderer = props.next
@@ -720,7 +737,30 @@ function MessageTimelineView(
 
   return (
     <VirtualizedTimeline
-      bottomSpacer={activity(() => !activityRow())}
+      bottomContent={
+        <div class={`w-full min-w-0 ${turnPadding()}`} classList={{ "md:max-w-session md:mx-auto": props.centered }}>
+          <PluginSlot
+            at="session.timeline.end"
+            input={{
+              get session() {
+                return props.view
+              },
+              get active() {
+                return props.active !== false
+              },
+              get busy() {
+                return sessionStatus().type === "busy"
+              },
+            }}
+          />
+        </div>
+      }
+      bottomSpacer={
+        <>
+          {props.footer}
+          {activity(() => !activityRow())}
+        </>
+      }
       deferred={(row) => {
         if (!Predicate.isTagged(row, "AssistantPart") || row.group.type !== "part") return false
         const content = Timeline.resolveContent(messageByID().get(row.group.ref.messageID), row.group.ref.partID)

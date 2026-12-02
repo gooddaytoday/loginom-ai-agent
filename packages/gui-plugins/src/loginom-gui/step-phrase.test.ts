@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { Option } from "effect"
+import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { dict } from "./i18n/ru"
-import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
+import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure, stepDetails } from "./step-phrase"
 
 function russianCopy() {
   const messages = new Map(Object.entries(dict))
@@ -56,6 +57,15 @@ test("uses the same phrase inline and preserves the filename's case", () => {
   )
 })
 
+test("Save receipts use Save-specific titles for confirmed and ambiguous outcomes", () => {
+  const confirmed = decodeFacts(decodeLoginomMetadata(saved))
+  const ambiguous = decodeFacts(decodeLoginomMetadata({ ...settled, kind: "save", status: "AMBIGUOUS" }))
+  expect(loginomStepPhrase(russianCopy(), confirmed)).toBe("Сохранил «ABC-анализ.lgp» в /user")
+  expect(failureTitle(russianCopy(), Option.getOrUndefined(ambiguous))).toBe(
+    "Не удалось сохранить пакет в Loginom",
+  )
+})
+
 test("falls back for an older receipt and distinguishes pending work", () => {
   expect(loginomStepPhrase(russianCopy(), decodeFacts(undefined))).toBe("Выполнил шаг в Loginom")
   expect(loginomStepPhrase(russianCopy(), decodeFacts({ ...settled, state: "running" }))).toBe(
@@ -92,4 +102,25 @@ test("uses the confirmed error code and short reason without inferring a retry l
     "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
   )
   expect(failureReason(russianCopy(), undefined)).toBeUndefined()
+})
+
+test("only a verified native failure supplies a workflow node reference", () => {
+  const node = { document_id: "sales", workflow_id: "main", node_id: "{fc94c88b-6b37-451b-9d57-a9378122d8a3}" }
+
+  const error = {
+    code: "NODE_EXECUTION_FAILED",
+    message: "Ошибка чтения",
+    source: "loginom",
+  }
+
+  const failure = (details: { attribution: "verified_node" | "after_launch"; node?: typeof node }) =>
+    nativeFailure(
+      Option.getOrUndefined(
+        decodeFacts(decodeLoginomMetadata({ ...settled, status: "FAILED", error: { ...error, ...details } })),
+      ),
+    )
+
+  expect(failure({ attribution: "verified_node", node })).toEqual({ kind: "node_failed", message: "Ошибка чтения", node })
+  expect(failure({ attribution: "after_launch" })).toEqual({ kind: "post_launch_message", message: "Ошибка чтения" })
+  expect(failure({ attribution: "after_launch", node })).toBeUndefined()
 })

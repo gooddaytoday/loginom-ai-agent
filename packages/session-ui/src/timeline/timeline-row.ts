@@ -103,9 +103,11 @@ export namespace TimelineRow {
     files: readonly string[]
   }> {}
 
-  /** How long a turn the user stopped worked, in the New timeline where the setting hides all the agent's activity. */
+  /** The agent's work summary for a stopped turn or a turn that used instructions. */
   export class Worked extends Data.TaggedClass("Worked")<{
     userMessageID: string
+    instructions?: true
+    summarized?: true
   }> {}
 
   /** Where the host shows the active turn's live status when undelivered input waits below it. */
@@ -184,7 +186,10 @@ export namespace TimelineRow {
       other.from === row.from &&
       other.files.length === row.files.length &&
       other.files.every((file, index) => file === row.files[index]),
-    Worked: () => (other: TimelineRow) => Predicate.isTagged(other, "Worked"),
+    Worked: (row) => (other: TimelineRow) =>
+      Predicate.isTagged(other, "Worked") &&
+      other.instructions === row.instructions &&
+      other.summarized === row.summarized,
     Activity: () => (other: TimelineRow) => Predicate.isTagged(other, "Activity"),
   })
 

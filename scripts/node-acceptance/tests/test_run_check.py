@@ -1939,10 +1939,13 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 runner.scenario_steps('x', cases=root)
 
     def test_runner_passes_one_session_profile_and_package_through_private_chain(self):
+        packages = []
         for length in (3, 5):
             with self.subTest(length=length), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                names = [f'case-{i}' for i in range(length)]
+                names = [f'case-{i}' for i in range(length - 1)] + ['final']
+                out = root / 'a1'
+                out.mkdir()
                 for i, name in enumerate(names):
                     folder = root / 'cases' / name
                     folder.mkdir(parents=True)
@@ -1954,7 +1957,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 runner.write(pair / 'worker.json', dict(url='https://example.invalid', username='worker',
                                                         password='synthetic', package_directory='/test'))
                 instance = runner.Runner.__new__(runner.Runner)
-                instance.out, instance.env, instance.auth_source = root, {}, None
+                instance.out, instance.env, instance.auth_source = out, {}, None
                 instance.options = dict(pair=str(pair), cases=str(root / 'cases'), cold=True)
                 instance.report = dict(phase='setup', runs=[dict(scenario=names[-1], status='PENDING')])
                 instance.deadline = time.time() + 60
@@ -1977,10 +1980,12 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 self.assertEqual([call[-1] for call in model_calls], [None] + ['shared-session'] * (length - 1))
                 for index in (2, 3, 4):
                     self.assertEqual(len({call[index] for call in model_calls}), 1)
+                packages.append(model_calls[0][4])
                 result = instance.report['runs'][0]
                 self.assertEqual(result['status'], 'PASS')
                 self.assertEqual([(t['turn'], t['status']) for t in result['turns']],
                                  [(n, 'PASS') for n in range(1, length + 1)])
+        self.assertEqual(len(set(packages)), 2, 'independent runs with the same output basename need distinct packages')
 
     def test_manual_edit_validates_port_position_and_numeric_boundaries(self):
         node = dict(type='imports.text', label='Sales')
@@ -2028,6 +2033,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                     return
                 self.assertEqual(name, 'manual-edit')
                 self.assertEqual(folder.name, 'first')
+                proof = dict(package_closed=True, logged_out=True, package_path=instance.current['package'])
                 self.assertEqual(json.loads(kwargs['stdin']), dict(login=worker, packagePath=proof['package_path'], edit=edit))
                 if mode == 'edit-failure':
                     (folder / 'manual/execution-events.jsonl').write_text('{}\n')
@@ -2041,7 +2047,7 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                 if name == 'first':
                     self.assertIsNone(session)
                     if mode != 'close-failure':
-                        runner.write(cleanup, proof)
+                        runner.write(cleanup, dict(package_closed=True, logged_out=True, package_path=package))
                         runner.write(ack, dict(closed_ack=True))
                     if mode == 'continue':
                         instance.current['cli_exit'] = dict(code='CLI_TOOL_FAILED', location='first/model.stdout:1')
@@ -2061,7 +2067,6 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                     calls = []
                     out = root / mode
                     out.mkdir()
-                    proof = dict(package_closed=True, logged_out=True, package_path=f'/test/{out.name}-second.lgp')
                     instance = runner.Runner.__new__(runner.Runner)
                     instance.out, instance.env, instance.auth_source = out, {}, None
                     instance.options = dict(pair=str(pair), cases=str(cases), cold=False)
