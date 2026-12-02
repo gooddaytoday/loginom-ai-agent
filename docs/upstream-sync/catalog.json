@@ -131,6 +131,10 @@
         "packages/core/test/fixture/policy.ts", "packages/core/test/plugin/host.ts", "packages/core/test/plugin/plan.test.ts",
         "packages/core/src/file-mutation.ts", "packages/core/src/tool/plugin/edit.ts", "packages/core/src/tool/plugin/patch.ts",
         "packages/core/test/tool-edit.test.ts", "packages/core/test/tool-patch.test.ts",
+        "packages/core/src/codemode/fetch.ts", "packages/core/src/tool/plugin/webfetch.ts",
+        "packages/core/src/tool/plugin/image-generate.ts", "packages/core/test/tool-execute.test.ts",
+        "packages/core/test/tool-webfetch.test.ts", "packages/core/test/tool-image-generate.test.ts",
+        "services/site/src/docs/content/permissions.mdx",
         "packages/core/test/permission.test.ts", "packages/core/test/tool-registry.test.ts",
         "packages/schema/src/permission.ts", "packages/schema/src/session-event.ts",
         "packages/schema/test/event-manifest.test.ts", "packages/protocol/src/groups/permission.ts", "packages/protocol/openapi.json",
@@ -157,8 +161,8 @@
         "packages/server/src/handlers/integration.ts": "LAB-2840: include current recommendation eligibility in the integration response.",
         "packages/server/test/integration-policy.test.ts": "LAB-2840: compare model availability and integration recommendations through HTTP, including a well-known gateway.",
         "packages/client/src/solid/data.ts": "LAB-2840: refresh loaded integration recommendations when the provider catalog changes.",
-        "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions. LAB-3029 (#65899): recognize blanket action denies followed by narrow denies.",
-        "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions. LAB-3029 (#65899): cover blanket denies and reachable exceptions.",
+        "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions. LAB-3029 (#65899): recognize blanket action denies followed by narrow denies. LAB-3029 (#66000): calculate the saved scope for web approvals.",
+        "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions. LAB-3029 (#65899): cover blanket denies and reachable exceptions. LAB-3029 (#66000): cover site matching and persisted web approval.",
         "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2697: check that a copy-only conversation grant leaves a simultaneous ordinary Save question pending.",
         "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
       }

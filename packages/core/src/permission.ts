@@ -100,6 +100,13 @@ export class ReplyInProgressError extends Schema.TaggedError<ReplyInProgressErro
 
 export type Error = BlockedError | CorrectedError
 
+/** Saved web approvals match the URL as written. Unusual authorities get only a literal URL when it is safe to save. */
+export function site(url: string) {
+  const origin = /^https?:\/\/[^/\\?#@\s*]+(?=[/\\?#]|$)/i.exec(url)?.[0]
+  if (origin) return [origin, `${origin}/*`]
+  return /[*?]/.test(url) ? [] : [url]
+}
+
 export function evaluate(action: string, resource: string, ...rulesets: Permission.Ruleset[]): Permission.Rule {
   return (
     rulesets
