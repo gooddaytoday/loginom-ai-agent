@@ -447,7 +447,7 @@ async function managedFixture() {
                 end();
               }
             }
-            const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/bridge.mjs", import.meta.url).href)});
+            const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/action-reply.mjs", import.meta.url).href)});
             const { boundedUserToolReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-response-budget.mjs", import.meta.url).href)});
             const reply = actionReply({
               status: mode === 'NOT_APPLIED' || mode === 'FAILED' ? mode : 'SUCCEEDED',
@@ -1369,30 +1369,39 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     for (const expired of [false, true]) {
       const checkId = expired ? "expired-check" : state.checkId
       const entered = work + "." + checkId
-      runtime.request = (operation, value, timeout, progress) =>
-        request(operation, value, expired && operation === "checkStepState" ? 1_000 : timeout, progress)
+      const expiry = Promise.withResolvers<never>()
+      let childCheck: Promise<unknown> | undefined
+      if (expired) {
+        runtime.request = (operation, value, timeout, progress) => {
+          const result = request(operation, value, timeout, progress)
+          if (operation !== "checkStepState") return result
+          childCheck = result
+          return Promise.race([result, expiry.promise])
+        }
+      }
       await Bun.write(work, JSON.stringify({ ...state, checkId, holdCheck: true }))
-      const checking = privateHost.request("checkStepState", { sessionID, operationId: checkId }, 5000)
+      const checking = privateHost.request("checkStepState", { sessionID, operationId: checkId })
       try {
         const deadline = Date.now() + 3_000
         while (Date.now() < deadline && !(await stat(entered).catch(() => false))) await Bun.sleep(20)
         expect(await stat(entered)).toBeDefined()
-        if (expired) await expect(checking).resolves.toEqual({ state: "unavailable", retryAvailable: false })
+        if (expired) {
+          // Deliver the parent's timeout only after the actual child owns the browser dispatch.
+          expiry.reject(new Error("LOGINOM_RUNTIME_TIMEOUT"))
+          await expect(checking).resolves.toEqual({ state: "unavailable", retryAvailable: false })
+        }
         await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).rejects.toThrow(
           "LOGINOM_CALL_BUSY",
         )
         expect(journalAdmissions).toBe(0)
         expect(host.journal.pending()).toEqual([])
       } finally {
-        await Bun.write(work, JSON.stringify(state))
-        await Bun.write(entered + ".release", "")
         runtime.request = request
-        if (!expired)
-          expect(await checking).toMatchObject({ state: "observed", resumeAvailable: true, retryAvailable: false })
-        else {
-          const deadline = Date.now() + 3_000
-          while (Date.now() < deadline && (await host.workState(1, chat)).dispatching) await Bun.sleep(20)
-        }
+        await Bun.write(entered + ".release", "")
+        await expect(childCheck ?? checking).resolves.toMatchObject(expired
+          ? { state: "observed", retryAvailable: true }
+          : { state: "observed", resumeAvailable: true, retryAvailable: false })
+        await Bun.write(work, JSON.stringify(state))
       }
     }
     await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).resolves.toEqual({

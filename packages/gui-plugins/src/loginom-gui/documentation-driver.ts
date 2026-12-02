@@ -51,13 +51,19 @@ export function documentationDriver(state: () => State, write: (updater: (state:
   }
 
   async function cleanup(target: ServerRef, attempt: string, pending: PendingCleanup) {
-    const copyPending = pending.copyPending && !(await discardCopy(target, attempt))
+    const copyFinished =
+      pending.copy === undefined || (await finishCopy(target, attempt, pending.copy === "keep").then(() => true, () => false))
+
     const removed = await removeUnusedSession(target, pending.sessionID)
 
     dispatch({
       type: "cleaned",
       attempt,
-      pending: { server: pending.server, copyPending, sessionID: removed ? undefined : pending.sessionID },
+      pending: {
+        server: pending.server,
+        copy: copyFinished ? undefined : pending.copy,
+        sessionID: removed ? undefined : pending.sessionID,
+      },
     })
   }
 
@@ -98,7 +104,7 @@ export function documentationDriver(state: () => State, write: (updater: (state:
       .catch(() => undefined)
 
     if (!prepared) {
-      const pending = { server: target.id, copyPending: true }
+      const pending = { server: target.id, copy: "discard" } as const
 
       dispatch({ type: "cleanup", attempt, pending, failure: "prepareFailed" })
       await cleanup(target, attempt, pending)
@@ -156,7 +162,12 @@ export function documentationDriver(state: () => State, write: (updater: (state:
     })()
 
     if (run && !downloaded) {
-      const pending = { server: target.id, copyPending: true, sessionID: run.sessionID }
+      const pending: PendingCleanup = {
+        server: target.id,
+        copy: preparing(attempt) ? "keep" : "discard",
+        sessionID: run.sessionID,
+      }
+
       dispatch({ type: "cleanup", attempt, pending, failure: "downloadFailed" })
       await cleanup(target, attempt, pending)
 

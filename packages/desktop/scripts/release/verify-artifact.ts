@@ -6,7 +6,7 @@ import { mkdtemp, rm, readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { $ } from "bun"
 import { decodeManifest, fileHash, verifyResourceTree, verifyWindowsApplication } from "./manifest"
-import { Product, productName, productSlug } from "@loginom-ai-agent/product"
+import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-agent/product"
 
 const args = parseArgs({
   args: process.argv.slice(2),
@@ -27,7 +27,7 @@ if (
   manifest.product.name !== productName(manifest.channel) ||
   manifest.product.appId !== Product.channels[manifest.channel] ||
   manifest.product.executable !== productSlug(manifest.channel) ||
-  manifest.product.uriScheme !== Product.scheme
+  manifest.product.uriScheme !== desktopScheme(manifest.channel, manifest.target.platform)
 )
   throw Error("RELEASE_IDENTITY_INVALID")
 const artifact = manifest.artifacts.find((item) => item.file === basename(args.artifact!))

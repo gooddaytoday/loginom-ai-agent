@@ -99,10 +99,12 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const resources = join(directory, "resources")
   const effects = join(directory, "effects.jsonl")
   const copyEffects = join(directory, "copy-effects.txt")
+  const rollbackReady = join(directory, "rollback-ready")
   const reconnect = join(directory, "reconnected")
   const droppedReply = join(directory, "dropped-reply")
   const entry = join(directory, "drop-reply.mjs")
   const target = "/fixture/packages/original.lgp"
+  const rollbackPart = "/fixture/packages/.agent-copy-a8fc69de-390b-4d18-8026-2a2432906c84.part"
   await writeFile(entry, `
     import {writeFileSync} from 'node:fs';
     const send = process.send.bind(process);
@@ -120,10 +122,10 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({}))
   await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
     import { randomUUID } from 'node:crypto';
-    import { appendFileSync, existsSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync } from 'node:fs';
     import { writeIntent } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/write-outcome.mjs")).href)};
     const owner = randomUUID(), receipts = new Map();
-    let path, validation, discardRequested = false, readCleanupPending = false;
+    let path, validation, interruptedSave = false, interruptedBegin = false, discardRequested = false, readCleanupPending = false;
     const step = (operationId, outcome, reason) => ({outcome, ...(reason ? {reason} : {}),
       retryAvailable:outcome === 'not_applied', persistence:outcome === 'completed' ? 'saved_through' : 'unknown',
       save:outcome === 'completed' ? {operationId,path,throughStep:{operationId,label:'Test save'}} : null});
@@ -153,6 +155,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       if (operation === 'packageCopy') {
         const first = !existsSync(${JSON.stringify(copyEffects)});
         appendFileSync(${JSON.stringify(copyEffects)}, input.action + '\\n');
+        if (input.action === 'save-version' && input.revision.startsWith('c')) interruptedSave = true;
         if (input.action === 'save-version') return reply({failure:{code:'state_check_required',data:{}}});
         if (input.action === 'check-save') return reply({output:input.revision.startsWith('a')
           ? {kind:'saved',path:'/fixture/packages/version.lgp',name:'version.lgp',recordID:'c'.repeat(64)} : {kind:'draft'}});
@@ -164,12 +167,27 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         return reply(first ? {failure:{code:'state_check_required',data:{}}}
           : {output:{path:input.sourcePath,backupPath:'/fixture/packages/backup.lgp',recordID:'d'.repeat(64)}});
       }
+      if (operation === 'packageCopy.rollback') {
+        if (input.action === 'save-version' && interruptedSave) {
+          if (!existsSync(${JSON.stringify(rollbackReady)})) return reply('unconfirmed');
+          if (readFileSync(${JSON.stringify(rollbackReady)}, 'utf8') === 'occupied')
+            return reply({failure:{code:'rollback_path_occupied',data:{path:${JSON.stringify(rollbackPart)}}}});
+          return reply('rolled_back');
+        }
+        if (input.action === 'begin' && interruptedBegin && input.operationId === 'interrupted-copy-prepare')
+          return reply('rolled_back');
+        return reply('not_applicable');
+      }
       if (operation === 'write-outcome.readback') reply(input.packagePath === ${JSON.stringify(target)} ? 'changed' : 'unavailable');
       if (operation !== 'call') return;
       if (input.name === 'dock_prepare') path=input.arguments.package_path;
       const answer = (result, recoveryPending = false) => reply({result,recoveryPending,
         activeWork:recoveryPending,readCleanupPending,writeVerdict:'applied',...(input.observeOnly ? {writeOwner:owner} : {})});
       const operationID=input.arguments.operation_id;
+      if (operationID === 'interrupted-copy-prepare') {
+        interruptedBegin = true;
+        return reply({result:{status:'AMBIGUOUS'},recoveryPending:false});
+      }
       const [scenario, phase]=operationID?.split(':')??[];
       if (['sync','wait','control','save-as'].includes(scenario)) {
         if(input.name!=='dock_node_wait')
@@ -357,6 +375,36 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     const discard = { action: "discard", revision: unappliedReview }
     expect(await copy(discard)).toEqual(uncertainCopy)
     expect(await copy(discard)).toEqual({ output: {} })
+    expect(await copy({ action: "save-version", revision: "c".repeat(64) })).toEqual(uncertainCopy)
+    const interruptedSave = await check()
+    if (!interruptedSave || typeof interruptedSave !== "object" || !("writeID" in interruptedSave) ||
+        typeof interruptedSave.writeID !== "string") throw Error("Missing interrupted save write ID")
+    expect(interruptedSave).toMatchObject({ status: "unknown" })
+    await expect(write("blocked-by-deletion")).rejects.toMatchObject({ message: "LOGINOM_COPY_ROLLBACK_UNCONFIRMED" })
+    expect(await check()).toEqual(interruptedSave)
+    for (const name of ["dock_workspace_observe", "dock_node_wait", "dock_workspace_observe"])
+      expect(await call("one", name)).toMatchObject({ path: target })
+    expect(await check()).toEqual(interruptedSave)
+    await writeFile(rollbackReady, "occupied")
+    await expect(write("blocked-by-occupied-path")).rejects.toMatchObject({
+      message: "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED", details: { path: rollbackPart },
+    })
+    expect(await copy(discard)).toEqual({ failure: { code: "rollback_path_occupied", data: { path: rollbackPart } } })
+    expect(await check()).toEqual(interruptedSave)
+    await writeFile(rollbackReady, "available")
+    expect(await call("one", "dock_workspace_observe")).toMatchObject({ path: target })
+    expect(await check()).toEqual(interruptedSave)
+    expect(await write("different-write-after-rollback")).toMatchObject({ saved: true })
+    expect(await check("chat", "different-write-after-rollback")).toMatchObject({ status: "applied" })
+    expect(await host.request("loginom.write-outcome.check", { sessionID: "chat", writeID: interruptedSave.writeID }))
+      .toMatchObject({ status: "not_applied" })
+
+    const begin = { intent: "open_package", package_path: target, copy_for_edit: true }
+    expect(await call("one", "dock_prepare", { ...begin, operation_id: "interrupted-copy-prepare" }))
+      .toEqual({ status: "AMBIGUOUS" })
+    expect(await check("chat", "interrupted-copy-prepare")).toMatchObject({ status: "unknown" })
+    expect(await call("one", "dock_prepare", { ...begin, operation_id: "different-copy-prepare" })).toMatchObject({ path: target })
+    expect(await check("chat", "interrupted-copy-prepare")).toMatchObject({ status: "not_applied" })
     await expect(write("committed")).rejects.toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "committed" } })
     await expect(write("blocked-first")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect(await check("chat", "committed")).toMatchObject({ status: "applied", writeID: expect.any(String), operationId: "committed",
@@ -373,7 +421,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       copy_for_edit: true, operation_id: "blocked-copy-prepare" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(copyEffects, "utf8")).trim().split("\n")).toEqual([
       "replace-original", "replace-original",
-      "save-version", "check-save", "save-version", "check-save", "discard", "discard",
+      "save-version", "check-save", "save-version", "check-save", "discard", "discard", "save-version",
     ])
     expect(unknown).toMatchObject({ status: "unknown", writeID: expect.any(String), step: { outcome: "check_required", reason: "partial_effect", retryAvailable: false } })
     await writeFile(reconnect, "online")
@@ -420,7 +468,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await expect(write("blocked-restart")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
       .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", ...readbackEffects,
-        "unrelated-to-copy", "committed", "partial", "unrelated", "undelivered", "dead"])
+        "unrelated-to-copy", "different-write-after-rollback", "committed", "partial", "unrelated", "undelivered", "dead"])
   } finally {
     await host.close()
   }
