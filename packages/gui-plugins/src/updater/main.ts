@@ -7,7 +7,7 @@ import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { roots } from "@opencode/util/global-roots"
 import { builtinMainContext } from "@opencode/plugin/gui/builtin"
 import { MenubarItem, type Plugin } from "@opencode/plugin/gui/main"
-import { Updater } from "@opencode/plugin/gui/updater"
+import { Updater, type UpdaterState } from "@opencode/plugin/gui/updater"
 import { logContext } from "./log"
 import { make } from "./machine"
 import { systemProxyPreference } from "./proxy-preference"
@@ -29,6 +29,10 @@ const setup: Plugin.MainSetup = async (ctx) => {
     from: { settings: "ready", file: Product.stores.updater },
   })
 
+  const policy = await MachinePolicy.read(ctx.signal)
+  const managed = policy.kind === "valid" && MachinePolicy.updateManaged(policy.fields)
+  const withManagement = (state: UpdaterState): UpdaterState => (managed ? { ...state, managed: true } : state)
+
   const settings =
     build.packaged && build.channel !== "dev"
       ? await (async () => {
@@ -41,8 +45,8 @@ const setup: Plugin.MainSetup = async (ctx) => {
           const { readUpdateSettings } = await import("../update-feed")
 
           try {
-            const policy = await MachinePolicy.read(ctx.signal)
             const { config } = roots(productSlug(productChannel(build.channel)))
+
             return readUpdateSettings({
               policy,
               network: await NetworkMode.read(config, policy),
@@ -90,8 +94,8 @@ const setup: Plugin.MainSetup = async (ctx) => {
   )
 
   const provider = ctx.provide(Updater, {
-    state: () => updater.state(),
-    check: () => runPromise(updater.check),
+    state: () => withManagement(updater.state()),
+    check: () => runPromise(updater.check).then(withManagement),
     install: () => runPromise(updater.install),
   })
 
