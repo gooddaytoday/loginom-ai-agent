@@ -124,6 +124,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
   anchor?: (messageID: string) => string | undefined
   /** Scrolls to and expands the tool call named by its ID or by the shell ID a backgrounded shell call reports. */
   revealPart?: (target: string) => boolean
+  renderTurnResult?: (row: Accessor<TimelineRow.AssistantPart | TimelineRow.Worked>, settled: Accessor<boolean>) => JSX.Element
 }) {
   const i18n = useI18n()
   const data = useData()
@@ -1232,9 +1233,6 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
         return value
       }
 
-      // Construct once per row key, not inside JSX that reruns when group refs change.
-      const content = renderAssistant(current, onSizeChange)
-
       const hideLiveAssistantContent = () => {
         const { userMessageID, group } = current()
 
@@ -1251,9 +1249,12 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
       return (
         <Frame row={current()}>
           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
-            <div data-slot="session-turn-assistant-content" aria-hidden={hideLiveAssistantContent()}>
-              {content}
-            </div>
+            <Show when={!current().resultOnly}>
+              <div data-slot="session-turn-assistant-content" aria-hidden={hideLiveAssistantContent()}>
+                {renderAssistant(current, onSizeChange)}
+              </div>
+            </Show>
+            {input.renderTurnResult?.(current, () => phase(current().userMessageID).settled)}
           </div>
         </Frame>
       )
@@ -1350,6 +1351,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
             >
               {input.work?.render(id(), onSizeChange)}
             </WorkedRow>
+            {input.renderTurnResult?.(current, () => phase(id()).settled)}
           </div>
         </Frame>
       )

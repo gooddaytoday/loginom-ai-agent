@@ -57,7 +57,12 @@ export function createTurnPresentationProjection(input: {
 
       if (!hidden.length) return [row]
 
-      if (row.group.type === "part" || hidden.length === row.group.refs.length) return []
+      if (row.group.type === "part" || hidden.length === row.group.refs.length) {
+        // Keep the result beneath the turn when its last activity is folded.
+        return base.lastAssistantGroupKey().get(row.userMessageID) === row.group.key
+          ? [new TimelineRow.AssistantPart({ ...row, resultOnly: true })]
+          : []
+      }
 
       const folded = new Set(hidden)
 
@@ -82,20 +87,28 @@ export function createTurnPresentationProjection(input: {
   const index = createMemo(() => {
     const native = rows() === base.rows()
 
-    if (native) return { byKey: base.rowByKey(), first: base.messageRowIndex(), last: base.messageLastRowIndex() }
+    if (native)
+      return {
+        byKey: base.rowByKey(),
+        first: base.messageRowIndex(),
+        last: base.messageLastRowIndex(),
+        assistant: base.lastAssistantGroupKey(),
+      }
 
     const byKey = new Map<string, TimelineRow.TimelineRow>()
     const first = new Map<string, number>()
     const last = new Map<string, number>()
+    const assistant = new Map<string, string>()
 
     rows().forEach((row, index) => {
       byKey.set(TimelineRow.key(row), row)
 
       if (!first.has(row.userMessageID)) first.set(row.userMessageID, index)
       last.set(row.userMessageID, index)
+      if (Predicate.isTagged(row, "AssistantPart")) assistant.set(row.userMessageID, row.group.key)
     })
 
-    return { byKey, first, last }
+    return { byKey, first, last, assistant }
   })
 
   return {
@@ -104,6 +117,7 @@ export function createTurnPresentationProjection(input: {
     rowByKey: () => index().byKey,
     messageRowIndex: () => index().first,
     messageLastRowIndex: () => index().last,
+    lastAssistantGroupKey: () => index().assistant,
     revealActivity(matches: (ref: PartRef) => boolean) {
       const row = base.rows().find((row) => Predicate.isTagged(row, "AssistantPart") && hiddenRefs(row).some(matches))
 

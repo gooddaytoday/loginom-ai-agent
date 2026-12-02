@@ -1,9 +1,10 @@
 import { Option } from "effect"
 import type { Plugin } from "@opencode/plugin/gui"
 import { TurnPresentation } from "@opencode/plugin/gui/builtin"
+import { hasGraphNotices } from "./graph-notices"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
-import { completedUpload, decodeFacts, loginomSummaryPhrase, observedManualEdits } from "./step-phrase"
+import { completedUpload, decodeFacts, loginomSummaryPhrase } from "./step-phrase"
 
 function setup(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
@@ -59,7 +60,7 @@ function setup(
             output?.ports.length ||
             output?.reads.length ||
             completedUpload(facts) ||
-            observedManualEdits(facts) ||
+            hasGraphNotices(metadata?.loginom) ||
             confirmed(input.sessionKey, part.id)
 
           if (!staysVisible) summarizedParts.push({ messageID: message.id, partID: part.id })

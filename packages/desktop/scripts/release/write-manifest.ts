@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path"
 import { readdir, writeFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { $ } from "bun"
-import { Product, productName, productSlug } from "@loginom-ai-agent/product"
+import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-agent/product"
 import { decodeManifest, fileHash, hash } from "./manifest"
 import pins from "../../../product/loginom-release.json"
 
@@ -25,7 +25,8 @@ if (
   throw Error(
     "Required: --target linux-x64|win32-x64|darwin-arm64 --version <version> --channel dev|beta|prod --dist <directory> --resources <directory> --output <file>",
   )
-const mac = args.target === "darwin-arm64"
+const platform = args.target === "darwin-arm64" ? "darwin" : args.target === "linux-x64" ? "linux" : "win32"
+const mac = platform === "darwin"
 const channel = args.channel as "dev" | "beta" | "prod"
 const target = args.target as "linux-x64" | "win32-x64" | "darwin-arm64"
 const root = resolve(import.meta.dir, "../../../..")
@@ -110,7 +111,7 @@ const manifest = decodeManifest({
     importSha256: source,
   },
   target: {
-    platform: mac ? "darwin" : target === "linux-x64" ? "linux" : "win32",
+    platform,
     arch: mac ? "arm64" : "x64",
     minimumOS: mac ? "14.0" : target === "linux-x64" ? "Ubuntu 22.04; Debian 12" : "Windows 11 x64",
     backend: "v1",
@@ -136,7 +137,7 @@ const manifest = decodeManifest({
     name: productName(channel),
     appId: Product.channels[channel],
     executable: productSlug(channel),
-    uriScheme: Product.scheme,
+    uriScheme: desktopScheme(channel, platform),
   },
   paths: mac
     ? {

@@ -57,6 +57,7 @@ const LayerContext = createContext<{
   /** True from the moment this dialog starts closing, through its exit animation. */
   readonly closing: Accessor<boolean>
   setBackdropDismiss: (value: boolean) => void
+  setEscapeDismiss: (value: boolean) => void
   setExitDuration: (ms: number) => void
   container?: HTMLElement
 }>()
@@ -154,7 +155,7 @@ function init(container: () => HTMLElement | undefined) {
 
     // A control that cancels its own edit on Escape, such as an inline rename, keeps the dialog open.
     if (event.target instanceof Element && event.target.closest("[data-owns-escape]")) return
-    dispatch({ type: "dismiss" })
+    dispatch({ type: "escape" })
     event.preventDefault()
     event.stopPropagation()
   }
@@ -212,6 +213,7 @@ function init(container: () => HTMLElement | undefined) {
                     attempt,
                     closing,
                     setBackdropDismiss: (enabled) => dispatch({ type: "layer.backdrop-dismiss", attempt, enabled }),
+                    setEscapeDismiss: (enabled) => dispatch({ type: "layer.escape-dismiss", attempt, enabled }),
                     setExitDuration: (exitMs) => dispatch({ type: "layer.exit-duration", attempt, exitMs }),
                     container: container(),
                   }}

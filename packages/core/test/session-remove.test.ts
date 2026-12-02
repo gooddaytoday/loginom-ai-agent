@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer, RcMap, Scope } from "effect"
+import { Deferred, Effect, Fiber, Layer, RcMap, Scope } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Database } from "@opencode/core/database/database"
@@ -12,6 +12,7 @@ import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionProjector } from "@opencode/core/session/projector"
+import { SessionTransfer } from "@opencode/core/session/transfer"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionEnvironment } from "@opencode/core/session/environment"
 import { LocationServiceMap } from "@opencode/core/location-services"
@@ -21,6 +22,7 @@ import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 
 const closed: Session.ID[] = []
+const closeGates = new Map<Session.ID, Effect.Effect<void>>()
 const transportScopes = new Set<Scope.Scope>()
 const transport = Layer.effect(
   SessionModelTransport.Service,
@@ -30,7 +32,11 @@ const transport = Layer.effect(
     yield* Effect.addFinalizer(() => Effect.sync(() => transportScopes.delete(scope)))
     return SessionModelTransport.Service.of({
       bind: () => ({ execute: () => Effect.die("Unexpected WebSocket execution") }),
-      close: (sessionID) => Effect.sync(() => closed.push(sessionID)),
+      close: (sessionID) =>
+        Effect.gen(function* () {
+          closed.push(sessionID)
+          yield* closeGates.get(sessionID) ?? Effect.void
+        }),
       closeAll: Effect.void,
     })
   }),
@@ -42,6 +48,7 @@ const it = testEffect(
       Bus.node,
       SessionProjector.node,
       SessionStore.node,
+      SessionTransfer.node,
       SessionEnvironment.node,
       Session.node,
       Instance.node,
@@ -99,6 +106,56 @@ describe("Session.remove", () => {
       expect(closed).toEqual([parent.id, child.id])
       expect(transportScopes.size).toBe(1)
       expect(Array.from(yield* RcMap.keys(locations.rcMap))).toEqual([])
+      expect((yield* sessions.list()).data).toEqual([])
+    }),
+  )
+
+  it.live("rejects child creation and import while a checked cascade is running", () =>
+    Effect.gen(function* () {
+      const temporary = yield* tmpdirScoped()
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(temporary.path) }),
+      })
+      const child = yield* sessions.create({ parentID: parent.id })
+      const started = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          closeGates.set(parent.id, Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(resume)))),
+        ),
+        () => Effect.sync(() => closeGates.delete(parent.id)),
+      )
+      const deleting = yield* sessions
+        .removeTree({
+          sessionID: parent.id,
+          confirmedSessionIDs: [parent.id, child.id],
+        })
+        .pipe(Effect.forkScoped)
+      yield* Deferred.await(started)
+
+      const creation = yield* sessions.create({ parentID: child.id }).pipe(Effect.result)
+      const transfer = yield* SessionTransfer.Service
+      const importedID = Session.ID.create()
+      const imported = yield* transfer
+        .import({
+          location: parent.location,
+          data: { info: { ...child, id: importedID, parentID: child.id }, messages: [] },
+        })
+        .pipe(Effect.result)
+
+      yield* Deferred.succeed(resume, undefined)
+      yield* Fiber.join(deleting)
+      expect({ creation, imported }).toEqual({
+        creation: expect.objectContaining({
+          _tag: "Failure",
+          failure: new Session.NotFoundError({ sessionID: child.id }),
+        }),
+        imported: expect.objectContaining({
+          _tag: "Failure",
+          failure: new Session.NotFoundError({ sessionID: child.id }),
+        }),
+      })
       expect((yield* sessions.list()).data).toEqual([])
     }),
   )

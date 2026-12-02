@@ -56,6 +56,7 @@ export namespace TimelineRow {
     group: PartGroup
     previousAssistantPart: boolean
     spacing?: "tool" | "content"
+    resultOnly?: true
   }> {}
 
   export class Thinking extends Data.TaggedClass("Thinking")<{
@@ -166,6 +167,7 @@ export namespace TimelineRow {
       Predicate.isTagged(other, "AssistantPart") &&
       other.previousAssistantPart === row.previousAssistantPart &&
       other.spacing === row.spacing &&
+      other.resultOnly === row.resultOnly &&
       sameGroup(other.group, row.group),
     Thinking: (row) => (other: TimelineRow) => Predicate.isTagged(other, "Thinking") && sameRef(other.ref, row.ref),
     Error: (row) => (other: TimelineRow) =>
