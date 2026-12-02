@@ -42,6 +42,7 @@ import { registerPackageWindows } from "./package-windows"
 import { profileService } from "./profile-service"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
+import setupPackageChanges from "./package-changes-renderer"
 import { registerStepFailure } from "./step-failure/register"
 import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
@@ -113,6 +114,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const protection = createStepProtection(() => ctx.sessions.current())
   const packageSchema = setupPackageSchema(ctx)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
+  setupPackageChanges(ctx)
   registerNodeContext(ctx)
   windowSetup(ctx)
   registerPackageWindows(ctx, () => protection.active() !== undefined)

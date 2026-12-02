@@ -1,4 +1,5 @@
 import {nodeResultReply} from './node-result-reply.mjs';
+import {packageComparisons} from './package-comparison.mjs';
 import {boundedUserToolReply} from './user-response-budget.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -104,7 +105,7 @@ export function browserProcessEnvironment(browserRoot, { platform = process.plat
   return inherited;
 }
 
-export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, packageCopy, presentNodeReply, protectOperation, browserSecrets = [], nodeOutputPages } = {}) {
+export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, packageCopy, presentCopyReview, presentNodeReply, protectOperation, browserSecrets = [], nodeOutputPages } = {}) {
   if (config.closeSavedPackageOnShutdown !== undefined && typeof config.closeSavedPackageOnShutdown !== 'boolean'
       || config.closeSavedPackageOnShutdown === true && config.acceptanceCleanupPackage)
     throw Error('Invalid private saved-package cleanup policy');
@@ -532,13 +533,17 @@ export async function createBridge(config, session, { browserTransport: managedB
         throw stateCheck();
     };
     const copyStorage = packageCopy?.storage;
+    const comparisons = presentCopyReview && copyStorage && packageComparisons({
+      storage:copyStorage, prepared:()=>session.metadata.workspacePreparation?.state,
+    });
     let preparedCopy;
     const copies = packageCopy && createPackageCopy({
       ...packageCopy,
       record: recordExecution,
-      async checkpoint(path, signal) {
+      async checkpoint(path, signal, requireClean) {
         const state = await copyStorage.workspace(path);
         if (!state?.modified) return;
+        if (requireClean) throw new PackageCopyError('copy_changed');
         if (state.running || state.readOnly || session.metadata.workspaceReady !== true
             || session.metadata.workspacePreparation?.state?.package_ref?.path !== path) throw notApplied();
         await executePackageSave('package.save_checkpoint', path, 'package-copy-checkpoint-' + randomUUID(), signal);
@@ -949,8 +954,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                   return actionRuntime.startNodeApply(admission,options);
                 },
               }:actionRuntime;
+              await comparisons?.start(request.params.name,args);
               const result=await dispatchNodeApi(runtime,request.params.name,args,{signal:extra.signal,scanReceipt,
                 continuation:extra.checkedNodeContinuation});
+              await comparisons?.finish(result);
               if(userProfile)userWorkflows.rememberDelivery(result,args);
               await logResult(request.params.name,result);
               const reply=nodeResultReply(result,{userProfile,tool:request.params.name});
@@ -1251,6 +1258,19 @@ export async function createBridge(config, session, { browserTransport: managedB
               // Knowledge/journal failure cannot erase a completed browser receipt.
               reply.content.push({ type: 'text', text: 'Recovery context unavailable; keep the operation receipt and inspect the actual state.' });
             }
+            if (presentCopyReview && copies && userProfile && !copyAction && admission &&
+                lastConfirmedSave?.operation_id === confirmedSave.operation_id &&
+                session.metadata.workspacePreparation?.state?.package_ref?.path === admission.path) {
+              try {
+                if (outcomeVerification(confirmedSave, pinnedActions.actions.get(confirmedSave.action_key)).domain_effect.state === 'verified') {
+                  const review = await copies.execute('review', {path:admission.path}, extra.signal);
+                  if (review) {
+                    const comparison = comparisons?.compare(review);
+                    presentCopyReview({...review, ...(comparison && {comparison})});
+                  }
+                }
+              } catch {}
+            }
             // Every own Save reply names its operation, so a busy snapshot can attach to it.
             if(userProfile&&admission?.document_id&&confirmedSave.action_key===admission.action_key
               &&(ownedConfirmation||confirmedSave.status==='AMBIGUOUS')){
@@ -1453,15 +1473,6 @@ export async function createBridge(config, session, { browserTransport: managedB
           return { ...result, status: 'closed' };
         });
       },
-      async packageCopy(action, input, signal) {
-        if (!copies || !actionRuntime || shutdownStarted || recovery.unsettled() || actionRuntime.hasUnsettledWork())
-          throw notApplied();
-        const active = session.metadata.workspacePreparation?.state?.package_ref?.path;
-        const discarding = action === 'discard' && await copies.draftFor(active);
-        const result = await copies.execute(action, input, signal);
-        if (discarding) forgetCopyPreparation();
-        return result;
-      },
       async graphSnapshot(signal) {
         const prepared=session.metadata.workspacePreparation?.state;
         if(!userProfile||!session.metadata.workspaceReady||prepared?.status!=='READY'
@@ -1540,6 +1551,16 @@ export async function createBridge(config, session, { browserTransport: managedB
           if (error?.code === 'PACKAGE_SCHEMA_SAVE_REQUIRED') return { source: 'save_required' };
           return window;
         }
+      },
+      async packageCopy(action, input, signal) {
+        if (!copies || !actionRuntime || shutdownStarted || recovery.unsettled() || actionRuntime.hasUnsettledWork())
+          throw notApplied();
+        const active = session.metadata.workspacePreparation?.state?.package_ref?.path;
+        const closing = action === 'undo-save' && input.path === active
+          || action === 'discard' && await copies.draftFor(active);
+        const result = await copies.execute(action, input, signal);
+        if (closing) forgetCopyPreparation();
+        return result;
       },
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,
       async inspectWithoutRecovery(args, options) {

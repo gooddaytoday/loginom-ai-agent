@@ -39,6 +39,7 @@ import { manualEditNotice } from "./manual-edits"
 import { copyQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
+import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
 
 type Lease = ServiceHost.Lease
 type Files = Awaited<ReturnType<typeof localFiles>>
@@ -59,6 +60,7 @@ const decodeHostFields = Schema.decodeUnknownOption(Schema.Record(Schema.String,
 const decodeExport = Schema.decodeUnknownOption(ExportMetadata)
 const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
 const decodeStep = Schema.decodeUnknownOption(StepFields)
+const decodePackageReview = Schema.decodeUnknownOption(PackageReview)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
 const prepared = ["loginom_file_admit", "loginom_file_profile", "loginom_file_scan", "loginom_file_sample"]
@@ -396,6 +398,7 @@ export async function dockTools(input: {
         : { agent: { export: file } })),
       missingExport: recorded === undefined || recorded === "unavailable" ? file?.artifactId : undefined,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
+      packageReview: { sessionID: call.sessionID, turnID: call.messageID },
     })
   }
 
@@ -421,6 +424,7 @@ export async function dockTools(input: {
 type DockMetadataInput = LoginomMetadataInput & {
   missingExport?: string
   hasSession?: (id: SessionID) => Promise<unknown>
+  packageReview?: { sessionID: string; turnID: string }
 }
 
 export function prepareOperationId(callId: string) {
@@ -483,6 +487,9 @@ export async function dockToolResult(
   const metadata = { generation, ...(loginom ? { loginom } : {}) }
   if (state === "failed")
     throw new Tool.Error({ message: content || "LOGINOM_TOOL_FAILED", metadata: { ...metadata, isError: true } })
+  const review = feed?.packageReview && state !== "pending"
+    ? Option.getOrUndefined(decodePackageReview(result._meta?.packageCopyReview))
+    : undefined
   // Session forks copy the completed step, even when the export journal cannot be opened.
   const destination = loginom?.omitted?.["export.destination"] !== undefined ? feed?.agent?.export?.destination : undefined
   const images = result.content.flatMap((block) =>
@@ -494,6 +501,7 @@ export async function dockToolResult(
     content: images.length ? [{ type: "text", text: content }, ...images] : content,
     metadata: {
       ...metadata,
+      ...(review ? { loginomPackageChanges: { v: 1, ...feed?.packageReview, ...review } } : {}),
       ...(destination && { [fullExportDestination]: destination }),
       ...(feed?.missingExport ? { [missingExportReceipt]: feed.missingExport } : {}),
       ...(Array.isArray(result._meta?.outputFiles) ? { outputFiles: result._meta.outputFiles } : {}),
