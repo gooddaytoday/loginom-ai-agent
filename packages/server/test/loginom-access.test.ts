@@ -1429,10 +1429,17 @@ describe("loginom.product skill sources (G6) and direct skill activation (U3)", 
       Effect.gen(function* () {
         const test = yield* boot(undefined, { sources: true, files: sources })
         const listed = yield* test.skills
+        // package-docs is served under its virtual URI; the content must still be the packaged file's body.
+        const source = (name: string) =>
+          name === "package-docs" ? "skill://package-docs/SKILL.md" : path.join(test.resources, "skills", name, "SKILL.md")
         expect(listed.filter(product).map((skill) => [skill.id, skill.name, skill.path])).toEqual(
-          expect.arrayContaining(
-            bundled.map((name) => [name, name, path.join(test.resources, "skills", name, "SKILL.md")]),
-          ),
+          expect.arrayContaining(bundled.map((name) => [name, name, source(name)])),
+        )
+        const packaged = yield* Effect.promise(() =>
+          fs.readFile(path.join(test.resources, "skills", "package-docs", "SKILL.md"), "utf8"),
+        )
+        expect(listed.find((skill) => skill.id === "package-docs")?.content).toBe(
+          packaged.slice(packaged.indexOf("\n---\n") + 5),
         )
         expect(listed.filter(product)).toHaveLength(bundled.length)
         expect(JSON.stringify(listed)).not.toContain("IMPOSTOR")

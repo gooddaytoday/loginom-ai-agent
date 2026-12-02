@@ -4,7 +4,6 @@
 // (`loginom.dashboard`, B2.9h), so main asks it as soon as a link arrives and hands the result to the window.
 export * as DashboardLinks from "./dashboard-links"
 
-import { Product } from "@loginom-ai-agent/product"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
 import { Option, Schema } from "effect"
 import type { DeepLinkPayload } from "../../shared/ipc-rpc/events"
@@ -53,14 +52,14 @@ const decodeReply = Schema.decodeUnknownOption(Reply)
  * plugin prepares each link once: Studio gives a snapshot once, so a link is never asked again after a failure. Links go
  * one at a time, in the order they came, as the plugin prepares them anyway (`updates` in `dashboard/src/agent/folder.ts`).
  */
-export function make(report: (link: Link, result: PromiseSettledResult<Reply>) => void) {
+export function make(scheme: string, report: (link: Link, result: PromiseSettledResult<Reply>) => void) {
   const service = Promise.withResolvers<() => Promise<SidecarCredentials.Data>>()
   const queue = { tail: Promise.resolve() }
 
   return {
     receive(urls: readonly string[]) {
       urls
-        .flatMap((url) => parse(url) ?? [])
+        .flatMap((url) => parse(url, scheme) ?? [])
         .forEach((link) => {
           queue.tail = queue.tail.then(() =>
             Promise.allSettled([service.promise.then((connection) => prepare(link, connection))]).then(([result]) =>
@@ -78,8 +77,8 @@ export function make(report: (link: Link, result: PromiseSettledResult<Reply>) =
  * window read it (`v0.4.0:packages/app/src/pages/layout/deep-links.ts`): `loginom-ai-agent://dashboard?id=<uuid>&action=`
  * `create` or `edit`, and nothing else.
  */
-function parse(input: string): Link | undefined {
-  if (!input.startsWith(`${Product.scheme}://`) || !URL.canParse(input)) return
+function parse(input: string, scheme: string): Link | undefined {
+  if (!input.startsWith(`${scheme}://`) || !URL.canParse(input)) return
 
   const url = new URL(input)
 

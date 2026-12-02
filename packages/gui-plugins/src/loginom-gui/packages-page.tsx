@@ -2,6 +2,8 @@ import { usePlugin } from "@opencode/plugin/gui"
 import { For, Match, Show, Switch } from "solid-js"
 import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
+import type { watchPackageVariables } from "./package-selection"
+import { PackageVariables } from "./package-variables"
 import { SelectedPackageDiagram } from "./package-schema/page"
 import { PackageViewButton } from "./package-view"
 
@@ -10,12 +12,27 @@ export default function Packages(props: {
   actions: readonly PackageAction[]
   choose: () => void
   upload: (file?: File) => void
+  variables: ReturnType<typeof watchPackageVariables>
   run: (action: PackageAction, entry: Extract<PackageSelection, { kind: "loginom" }>) => void
 }) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
-  const local = () => props.selected?.kind === "file" ? props.selected.file : undefined
+  const local = () => props.selected?.kind === "file" ? props.selected : undefined
   const remote = () => props.selected?.kind === "loginom" ? props.selected : undefined
+
+  const diagram = (entry: PackageSelection) => (
+    <SelectedPackageDiagram
+      entry={entry}
+      renderVariables={(nodeAction) => (
+        <PackageVariables
+          state={props.variables.state(entry)}
+          toggle={(open) => props.variables.toggle(entry, open)}
+          retry={() => props.variables.retry(entry)}
+          nodeAction={(usage) => nodeAction(usage.nodeId)}
+        />
+      )}
+    />
+  )
 
   return (
     <main class="h-full min-h-0 w-full overflow-auto">
@@ -26,19 +43,19 @@ export default function Packages(props: {
             <ui.Button variant="contrast" onClick={props.choose}>
               {ctx.t("packages.fromLoginom")}
             </ui.Button>
-            <ui.Button onClick={() => props.upload(local())}>{ctx.t("packages.fromComputer")}</ui.Button>
+            <ui.Button onClick={() => props.upload(local()?.file)}>{ctx.t("packages.fromComputer")}</ui.Button>
           </div>
         </header>
         <Switch fallback={<p class="text-text-weak">{ctx.t("packages.noSelection")}</p>}>
           <Match when={local()} keyed>
-            {(file) => (
+            {(entry) => (
               <section class="rounded-xl border border-border-weak-base p-4">
                 <div class="flex flex-wrap items-center gap-2">
-                  <h2 class="min-w-0 break-all">{file.name}</h2>
-                  <ui.Button onClick={() => props.upload(file)}>{ctx.t("packages.copy")}</ui.Button>
+                  <h2 class="min-w-0 break-all">{entry.file.name}</h2>
+                  <ui.Button onClick={() => props.upload(entry.file)}>{ctx.t("packages.copy")}</ui.Button>
                 </div>
                 <div class="mt-4">
-                  <SelectedPackageDiagram entry={{ kind: "file", file }} />
+                  {diagram(entry)}
                 </div>
               </section>
             )}
@@ -59,7 +76,7 @@ export default function Packages(props: {
                   />
                 </div>
                 <div class="mt-4">
-                  <SelectedPackageDiagram entry={entry} />
+                  {diagram(entry)}
                 </div>
               </section>
             )}

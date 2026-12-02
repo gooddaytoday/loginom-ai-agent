@@ -38,7 +38,7 @@ export type Connection = {
 }
 
 type Started = {
-  readonly directory: string
+  readonly root: string
   readonly network?: NetworkMode.Mode
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
@@ -104,7 +104,7 @@ export async function start(input: {
   ).then((sessions) => sessions.flat())
   const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
   const current: Started = {
-    directory,
+    root,
     network: input.network,
     networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
@@ -140,6 +140,11 @@ export async function start(input: {
   )
   state.current = current
   return { recovered, close }
+}
+
+export function storageRoot() {
+  const current = state.current
+  if (current && !current.closing) return current.root
 }
 
 export async function networkMode(config: string) {
@@ -319,7 +324,11 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   return request("packages.upload", input, 145_000, signal)
 }
 
-async function readStoredPackage(method: "packages.schema" | "packages.download", input: StoredPackage, signal: AbortSignal) {
+async function readStoredPackage(
+  method: "packages.schema" | "packages.download" | "packages.variables",
+  input: StoredPackage,
+  signal: AbortSignal,
+) {
   signal.throwIfAborted()
   const view = await connectionView()
   if (view.generation !== input.generation) return null
@@ -327,6 +336,7 @@ async function readStoredPackage(method: "packages.schema" | "packages.download"
   const snapshot = await request(method, input, 145_000, signal)
   signal.throwIfAborted()
   const after = await connectionView()
+  signal.throwIfAborted()
   if (after.generation !== input.generation) return null
   if (after.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
   return snapshot
@@ -335,6 +345,8 @@ async function readStoredPackage(method: "packages.schema" | "packages.download"
 export const storedPackageSchema = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.schema", input, signal)
 
 export const downloadPackage = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.download", input, signal)
+
+export const storedPackageVariables = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.variables", input, signal)
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {
   const current = state.current
@@ -367,8 +379,15 @@ export function close() {
   current.closing ??= (async () => {
     await Promise.all([...current.held.keys()].map(release))
     const connection = await current.ready
-    LoginomHost.disconnect()
-    await connection?.close()
+    try {
+      await connection?.close()
+    } catch (error) {
+      if (error instanceof Error && error.message === "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
+        current.closing = undefined
+      throw error
+    } finally {
+      if (current.closing) LoginomHost.disconnect()
+    }
   })()
   return current.closing
 }
@@ -382,7 +401,7 @@ export async function acquire(session: string) {
   if (!current || current.closing || current.packageQuit) return undefined
   if (!(await current.ready) || current.closing || current.packageQuit) return undefined
   // Recorded before the Host run exists, so a process killed at any point after this leaves the record behind.
-  const file = join(current.directory, randomUUID() + ".json")
+  const file = join(current.root, "leases", randomUUID() + ".json")
   await writeFile(file + ".tmp", JSON.stringify({ session, pid: process.pid }), { mode: 0o600 })
   await rename(file + ".tmp", file)
   const lease = await LoginomHost.acquire(session).catch(async (error) => {

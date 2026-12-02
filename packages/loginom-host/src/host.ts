@@ -366,7 +366,7 @@ export async function createLoginomHost(options: {
     )
   type Runtime = Awaited<ReturnType<typeof supervise>>
   type PackageViewClose = "closed" | "busy" | "unavailable"
-  type PackageView = { runtime: Promise<Runtime>; closing?: Promise<PackageViewClose> }
+  type PackageView = { runtime: Promise<Runtime>; ready?: Runtime; closing?: Promise<PackageViewClose> }
   const decodeWindow = Schema.decodeUnknownOption(Schema.NullOr(WindowSnapshot))
   const readyRuntimes = new WeakMap<Promise<Runtime>, Runtime>()
   const exitedRuntimes = new WeakSet<Runtime>()
@@ -423,7 +423,13 @@ export async function createLoginomHost(options: {
       return false
     }
   }
-  type PackagePurpose = "packageScan" | { packageFolder: string; packageQuery?: string; packageUpload?: UploadInput; packagePath?: string }
+  type PackagePurpose = "packageScan" | {
+    packageFolder: string
+    packageQuery?: string
+    packageUpload?: UploadInput
+    packagePath?: string
+    packageDownload?: true
+  }
   async function launch(
     connection: ActiveConnection,
     chat: string,
@@ -561,6 +567,7 @@ export async function createLoginomHost(options: {
         packageUpload: folder?.packageUpload,
         packagePath: folder?.packagePath,
         packageView,
+        packageDownload: folder?.packageDownload,
         validationHttpCache: httpCache,
         validationLogout,
         // CLI supplies its explicit browser policy for background launches too.
@@ -590,6 +597,9 @@ export async function createLoginomHost(options: {
     throw error
   }
   async function prepareGeneration(connection: ActiveConnection, signal?: AbortSignal): Promise<RuntimeHandle> {
+    // The pending connection prevents new leases while the previous account is still active.
+    if (!await closePackageViews()) throw Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
+    signal?.throwIfAborted()
     const knowledge = await superviseKnowledge(
       {
         node: join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"),
@@ -620,13 +630,13 @@ export async function createLoginomHost(options: {
           throw new Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
       },
       async close() {
+        if (!await closePackageViews([generation])) throw Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
         generations.delete(connection.generation)
         if ([...generation.children.values()].some((child) => conversations.get(child) && windowSnapshots.has(child)))
           windowsChanged()
         const results = await Promise.allSettled([
           knowledge.close(),
           ...[...generation.children.values()].map(async (child) => (await child).close()),
-          ...[...generation.packageViews.values()].map(async (view) => (await view.runtime).close()),
         ])
         if (results.some((result) => result.status === "rejected")) {
           shutdown.failed = true
@@ -843,18 +853,18 @@ export async function createLoginomHost(options: {
       await retainPackageDiagnostics().catch(() => undefined)
     }
   }
-  function packageStorage(input: ReadFolder | UploadInput | StoredPackage, signal?: AbortSignal) {
-    const purpose = "folder" in input
+  function packageStorage(input: ReadFolder | UploadInput | StoredPackage, signal?: AbortSignal, packageDownload?: true) {
+    const purpose: PackagePurpose = "folder" in input
       ? { packageFolder: input.folder, packageQuery: input.query }
       : "path" in input
-        ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path }
+        ? { packageFolder: input.path.slice(0, input.path.lastIndexOf("/")), packagePath: input.path, packageDownload }
         : { packageFolder: "/user", packageUpload: input }
     return enqueuePackageStorage("folder" in input, (operation) =>
       withPackageRuntime(input.generation, purpose, operation, async ({ ready }) => ready), signal)
   }
-  async function storedPackageBytes(input: StoredPackage, signal?: AbortSignal) {
+  async function storedPackageBytes(input: StoredPackage, signal?: AbortSignal, packageDownload?: true) {
     if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
-    const ready = await packageStorage(input, signal)
+    const ready = await packageStorage(input, signal, packageDownload)
     const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
     if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
     const bytes = Buffer.from(encoded, "base64")
@@ -1007,6 +1017,23 @@ export async function createLoginomHost(options: {
     })().catch(() => "unavailable" as const).finally(() => { view.closing = undefined })
   }
 
+  async function closePackageViews(owners: Iterable<{ packageViews: Map<string, PackageView> }> = generations.values()) {
+    const views = [...owners].flatMap(({ packageViews }) => [...packageViews].map(([path, view]) =>
+      view.ready ? closePackageView(packageViews, path) : Promise.resolve("unavailable")))
+    const results = await Promise.all(views)
+    return results.every((result) => result !== "unavailable")
+  }
+
+  let preparingShutdown: Promise<boolean> | undefined
+  function preparePackageViewShutdown() {
+    if (preparingShutdown) return preparingShutdown
+    closingPackages = true
+    return preparingShutdown = Promise.race([closePackageViews(), setTimeout(8000, false, { ref: false })]).then((closed) => {
+      if (!closed && !windows.closing) closingPackages = false
+      return closed
+    }).finally(() => { preparingShutdown = undefined })
+  }
+
   return {
     ...service,
     acquire(...args: Parameters<typeof service.acquire>) {
@@ -1030,8 +1057,11 @@ export async function createLoginomHost(options: {
           for (const child of ready) {
             lock.children.add(child)
           }
-          const results = await Promise.all(ready.map((child) => child.request("preparePackageQuit", attempt, 6000).catch(() => false)))
-          if (packageQuit === lock && !lock.cancelled && !unavailable() && results.every((result) => result === true))
+          const [results, viewersClosed] = await Promise.all([
+            Promise.all(ready.map((child) => child.request("preparePackageQuit", attempt, 6000).catch(() => false))),
+            Promise.race([closePackageViews(), setTimeout(6000, false, { ref: false })]),
+          ])
+          if (viewersClosed && packageQuit === lock && !lock.cancelled && !unavailable() && results.every((result) => result === true))
             return true
         }
       }
@@ -1039,6 +1069,7 @@ export async function createLoginomHost(options: {
       return false
     },
     releasePackageQuit,
+    preparePackageViewShutdown,
     beginClose,
     async updateWorkState() {
       if (lost.size || stale.size || startupCleanup.failed || shutdown.failed)
@@ -1125,10 +1156,16 @@ export async function createLoginomHost(options: {
         throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
       return uploaded
     },
-    storedPackageBytes,
+    downloadStoredPackage: (input: StoredPackage, signal?: AbortSignal) => storedPackageBytes(input, signal, true),
     async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
       const bytes = await storedPackageBytes(input, signal)
       return bytes ? savedPackageSchema(basename(input.path), bytes) : null
+    },
+    async storedPackageVariables(input: StoredPackage, signal?: AbortSignal) {
+      const bytes = await storedPackageBytes(input, signal)
+      if (!bytes) return null
+      const { extractPackageVariables } = await import("./package-docs/extract-bytes")
+      return extractPackageVariables(bytes)
     },
     async readDashboard(input: DashboardRead, signal?: AbortSignal): Promise<PublicationSource | null> {
       if (!Schema.is(DashboardRead)(input)) throw new Error("DASHBOARD_INPUT_INVALID")
@@ -1157,6 +1194,7 @@ export async function createLoginomHost(options: {
       return result.value
     },
     async close() {
+      if (!await preparePackageViewShutdown()) throw Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
       beginClose()
       await verifiedResources
       await Promise.allSettled([...dashboardOperations.values(), packageTail])
@@ -1244,7 +1282,9 @@ export async function createLoginomHost(options: {
       return writeServer(current.connection.url)
     },
     async copyWriteTarget(
-      generation: number, chat: string, request: CopyRequest | { action: "begin"; originalPath: unknown },
+      generation: number,
+      chat: string,
+      request: Exclude<CopyRequest, { action: "open" }> | { action: "begin"; originalPath: unknown },
     ) {
       const current = generations.get(generation)
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
@@ -1529,6 +1569,7 @@ export async function createLoginomHost(options: {
         views.set(canonical, view)
         try {
           const runtime = await view.runtime
+          view.ready = runtime
           void runtime.exited.then(() => {
             if (view.closing || views.get(canonical) !== view) return
             views.delete(canonical)

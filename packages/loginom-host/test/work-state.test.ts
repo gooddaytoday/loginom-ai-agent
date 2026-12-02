@@ -40,6 +40,8 @@ async function fixture(desktopWindow = false) {
   const resources = join(directory, "resources")
   const root = join(directory, "profile")
   const launches = join(directory, "launches.jsonl")
+  const dirtyViewer = join(directory, "dirty-viewer")
+  const viewerEvents = join(directory, "viewer-events")
   await mkdir(join(resources, "runtime/src"), { recursive: true })
   await mkdir(join(resources, "bin"))
   await symlink(node, join(resources, "bin/node"))
@@ -49,9 +51,10 @@ async function fixture(desktopWindow = false) {
   await Bun.write(
     join(resources, "runtime/src/managed-entry.mjs"),
     `
-    import { appendFileSync, readFileSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync } from 'node:fs';
     let work = { activeWork: false, unsettledWork: false, dispatching: false };
     let chat;
+    let viewing;
     let quit = { allowed: true, acknowledge: true, locked: false };
     process.on('disconnect', () => process.exit(0));
     process.on('message', message => {
@@ -60,6 +63,7 @@ async function fixture(desktopWindow = false) {
         return send({ protocol: 1, generation: message.input.generation, checked: true });
       if (message.operation === 'start') {
         chat = message.input.chat;
+        viewing = message.input.packageView;
         appendFileSync(${JSON.stringify(launches)}, JSON.stringify({ chat, bounds: message.input.windowBounds }) + '\\n');
         const windowOpenedAt = readFileSync(${JSON.stringify(launches)}, 'utf8').trim().split('\\n').length;
         const ready = () => send({ protocol: 1, generation: message.input.generation, chat: message.input.chat, ready: true, windowOpenedAt });
@@ -96,7 +100,14 @@ async function fixture(desktopWindow = false) {
       if (message.operation === 'fixture.exit') {
         process.send({ id: message.id, result: true }, () => process.disconnect());
       }
+      if (message.operation === 'closePackageView') {
+        if (!viewing || existsSync(${JSON.stringify(dirtyViewer)}))
+          return process.send({ id: message.id, error: 'LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED' });
+        appendFileSync(${JSON.stringify(viewerEvents)}, 'logout\\n');
+        return send('closed');
+      }
       if (message.operation === 'close') {
+        if (viewing) appendFileSync(${JSON.stringify(viewerEvents)}, 'exit\\n');
         process.send({ id: message.id, result: { closed: true } }, () => process.disconnect());
       }
       if (message.operation === 'start' && message.input.observeWindow)
@@ -126,12 +137,55 @@ async function fixture(desktopWindow = false) {
     host,
     root,
     launches,
+    dirtyViewer,
+    viewerEvents,
     async close() {
       await host.close()
       await rm(directory, { recursive: true, force: true })
     },
   }
 }
+
+test("a dirty viewer blocks app quit and connection retirement until its changes are saved", async () => {
+  const f = await fixture()
+  const path = "/user/package.lgp"
+  const switchConnection = async () => {
+    const { revision } = await f.host.api.status()
+    const checked = await f.host.api.check({
+      revision,
+      url: "http://127.0.0.1:1/app/",
+      username: "another-user",
+      password: { operation: "empty" },
+    })
+    await f.host.api.save({ revision, validationId: checked.validationId })
+    await f.host.settled()
+  }
+  try {
+    await Bun.write(f.dirtyViewer, "unsaved")
+    expect(await f.host.openPackageView(1, path)).toBe("opened")
+    expect(await f.host.preparePackageQuit("dirty-preview")).toBe(false)
+    await expect(f.host.close()).rejects.toThrow("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
+    await switchConnection()
+    expect(await f.host.api.status()).toMatchObject({ generation: 1, username: "user" })
+    await expect(access(f.viewerEvents)).rejects.toMatchObject({ code: "ENOENT" })
+    expect(await f.host.openPackageView(1, path)).toBe("opened")
+    expect((await readFile(f.launches, "utf8")).trim().split("\n")).toHaveLength(1)
+
+    await rm(f.dirtyViewer)
+    await switchConnection()
+    const connection = await f.host.api.status()
+    expect(connection.username).toBe("another-user")
+    expect(connection.generation).toBeGreaterThan(1)
+    expect(await readFile(f.viewerEvents, "utf8")).toBe("logout\nexit\n")
+
+    expect(await f.host.openPackageView(connection.generation, path)).toBe("opened")
+    expect(await f.host.preparePackageQuit("clean-preview")).toBe(true)
+    expect(await readFile(f.viewerEvents, "utf8")).toBe("logout\nexit\nlogout\nexit\n")
+  } finally {
+    await rm(f.dirtyViewer, { force: true })
+    await f.close()
+  }
+}, 20_000)
 
 test("package inventory reads only existing conversation runtimes, and explicit close releases that owner", async () => {
   const f = await fixture()

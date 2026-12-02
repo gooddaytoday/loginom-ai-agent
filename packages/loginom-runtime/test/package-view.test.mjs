@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import test from "node:test"
 import { packageView, showPackageViewProgress } from "../src/package-view.mjs"
+import { closeManagedResources } from "../src/managed-resources-close.mjs"
 
 const browserPath = process.env.LOGINOM_DOCK_TEST_BROWSER
 const url = "https://loginom.test/app/"
@@ -32,7 +33,7 @@ test("the viewer closes its package and checks both lock names before verified l
         let open = true
         let authenticated = true
         const session = {
-          IsPackageModified: async () => dirty,
+          IsPackageModified: async () => globalThis.fixtureDirty,
           get_FileStorage: async () => ({
             FileExists: async name => {
               events.push(`check ${name}`)
@@ -54,6 +55,7 @@ test("the viewer closes its package and checks both lock names before verified l
           FMainForm: { FReconnecting: false, FMapTree: map },
         } } } }
         globalThis.serverReceipts = events
+        globalThis.fixtureDirty = dirty
         const [avatar, logout, login] = document.querySelectorAll("button,label")
         avatar.onclick = () => { logout.hidden = false }
         logout.onclick = () => {
@@ -66,8 +68,14 @@ test("the viewer closes its package and checks both lock names before verified l
       const view = packageView(page, { connection: { url, username: "fixture" }, path })
       if (dirty) {
         await assert.rejects(view.close(), { code: "package_busy" })
+        const managed = { packageView: view, browser: { close: () => page.close() } }
+        await assert.rejects(closeManagedResources(managed, []), { message: "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED" })
+        assert.equal(page.isClosed(), false)
         assert.deepEqual(await page.evaluate(() => globalThis.serverReceipts), [])
         assert.equal(await page.getByLabel("Login").isVisible(), false)
+        await page.evaluate(() => { globalThis.fixtureDirty = false })
+        await closeManagedResources(managed, [])
+        assert.equal(page.isClosed(), true)
         continue
       }
       assert.equal(await view.close(), foreignLock ? "busy" : "closed")

@@ -43,9 +43,10 @@ export async function closeManagedResources(state, requests, { deadline } = {}) 
   const results = await Promise.allSettled([Promise.resolve().then(() => state.client?.close())])
   record("client", results[0].status)
   if (state.packageView) {
-    const closed = await Promise.allSettled([state.packageView.close(deadline)])
-    results.push(...closed)
-    record("package_view", closed[0].status)
+    await state.packageView.close(deadline).catch(() => {
+      throw Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
+    })
+    record("package_view", "fulfilled")
   }
   let browserClosing
   const closeOuterBrowser = () => browserClosing ??= (async () => {

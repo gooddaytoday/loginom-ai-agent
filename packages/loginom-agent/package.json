@@ -16,6 +16,7 @@
     "./loginom-metadata": "./src/loginom-metadata.ts",
     "./work-contract": "./src/work-contract.ts",
     "./package-list": "./src/package-list-contract.ts",
+    "./package-variables": "./src/package-variables-contract.ts",
     "./step-attempts": "./src/step-attempts.ts",
     "./own-skills": "./src/own-skills-contract.ts"
   },

@@ -506,8 +506,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const mutation = request.action === "check-save"
             ? { action: "save-version" as const, revision: request.revision }
             : request
-          const target = await service.copyWriteTarget(lease.generation, run.chat, mutation)
-          if (mutation.action !== "save-version") {
+          const target = mutation.action === "open"
+            ? undefined
+            : await service.copyWriteTarget(lease.generation, run.chat, mutation)
+          if (target && mutation.action !== "save-version") {
             for (const path of target.paths) {
               if (cancelled || state.closed || run.released) break
               const closed = await service.closeOwnedPackageView(lease.generation, path)
@@ -529,7 +531,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             return
           }
           let legacyID: string | undefined
-          if (writes) {
+          if (writes && target) {
             try {
               const { legacyRecord, ...writeTarget } = target
               // Older Host receipts omitted the ID of an older Runtime record.
@@ -548,7 +550,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               reply({ id: data.id, result: { failure: { code: "state_check_required", data: {} } } }, lease.generation)
               return
             }
-          } else if (!writes) {
+          } else if (!writes && target) {
             legacyID = await service.journal.begin(run.chat, lease.generation)
             run.active.add(legacyID)
           }

@@ -93,8 +93,14 @@ async function dispatch(message: unknown) {
     if (message.method === "close") {
       // Close is also valid after a rejected or still pending start. Exclude
       // this close request from its own drain.
-      void stop().then(
-        () => reply({ id: message.id, result: { closed: true } }, true),
+      void Promise.resolve(state.host?.preparePackageViewShutdown()).then(async (ready) => {
+        if (ready === false) {
+          reply({ id: message.id, result: { closed: false, packageViewBlocked: true } })
+          return
+        }
+        await stop()
+        reply({ id: message.id, result: { closed: true } }, true)
+      }).catch(
         () => reply({ id: message.id, error: "LOGINOM_HOST_CLEANUP_FAILED" }, true),
       )
       return
@@ -237,19 +243,21 @@ async function dispatch(message: unknown) {
       }) })
       return
     }
-    if (message.method === "packages.list" || message.method === "packages.upload" ||
-        message.method === "packages.schema" || message.method === "packages.download" || message.method === "packages.references") {
+    if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.schema" ||
+        message.method === "packages.download" || message.method === "packages.variables" || message.method === "packages.references") {
       const host = state.host
-      const run = message.method === "packages.list"
+      const method = message.method
+      const run = method === "packages.list"
         ? Schema.is(ReadFolder)(input) && ((signal: AbortSignal) => host.readPackageFolders(input, signal))
-        : message.method === "packages.schema"
-          ? Schema.is(StoredPackage)(input) && ((signal: AbortSignal) => host.storedPackageSchema(input, signal))
-          : message.method === "packages.download"
-            ? Schema.is(StoredPackage)(input) && (async (signal: AbortSignal) =>
-              (await host.storedPackageBytes(input, signal))?.toString("base64") ?? null)
-            : message.method === "packages.references"
-              ? Schema.is(ReadReferences)(input) && ((signal: AbortSignal) => host.readPackageReferences(input, signal))
-              : Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+        : method === "packages.upload"
+          ? Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+          : method === "packages.references"
+            ? Schema.is(ReadReferences)(input) && ((signal: AbortSignal) => host.readPackageReferences(input, signal))
+            : Schema.is(StoredPackage)(input) && (async (signal: AbortSignal) => {
+                if (method === "packages.schema") return host.storedPackageSchema(input, signal)
+                if (method === "packages.variables") return host.storedPackageVariables(input, signal)
+                return (await host.downloadStoredPackage(input, signal))?.toString("base64") ?? null
+              })
       if (!run) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const controller = new AbortController()
       cancellable.set(message.id, controller)

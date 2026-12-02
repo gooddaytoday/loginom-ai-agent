@@ -8,7 +8,7 @@ import type { Node, Port } from "./contract"
 import { buildDiagram, cardHeight, cardWidth, componentKey, componentName, nativePortKey, type Diagram } from "./graph"
 import { settings } from "./settings"
 import type definition from "../index"
-import type { Event, State } from "./machine"
+import { locateSavedNode, type Event, type State } from "./machine"
 import { createSchemaModel, readStoredSchema } from "./model"
 
 type Translate = Parameters<Plugin.Setup<typeof definition>>[0]["t"]
@@ -511,8 +511,12 @@ export default function SchemaPage(props: DiagramProps & { packageView?: JSX.Ele
   )
 }
 
-export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
+export function SelectedPackageDiagram(props: {
+  entry: PackageSelection
+  renderVariables: (nodeAction: (guid: string) => (() => void) | undefined) => JSX.Element
+}) {
   const ctx = usePlugin<typeof definition>()
+  let diagram: HTMLDivElement | undefined
 
   const model = createSchemaModel(async (request, lifetime) => {
     if ("file" in request) {
@@ -541,5 +545,21 @@ export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
       : { serverID: entry.connection.server, generation: entry.connection.generation, path: entry.package.path })
   })
 
-  return <SchemaDiagram {...model} t={ctx.t} embedded />
+  function nodeAction(guid: string) {
+    const state = model.state()
+
+    if (state.status !== "ready" || !locateSavedNode(state.snapshot, guid)) return
+
+    return () => {
+      model.dispatch({ type: "focus", guid })
+      diagram?.scrollIntoView({ block: "start" })
+    }
+  }
+
+  return (
+    <>
+      <div ref={diagram}><SchemaDiagram {...model} t={ctx.t} embedded /></div>
+      {props.renderVariables(nodeAction)}
+    </>
+  )
 }

@@ -29,6 +29,7 @@ export type Launch = {
   packageUpload?: UploadInput
   packagePath?: string
   packageView?: string
+  packageDownload?: true
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
@@ -353,9 +354,14 @@ async function superviseProcess(
       const received = request("close", { deadline }, closeTimeout)
         .then((result) => ({ result, error: null }), (error: unknown) => ({ result: undefined,
           error: error instanceof Error && ["LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_RUNTIME_DISCONNECTED",
-            "LOGINOM_RUNTIME_CLEANUP_FAILED"].includes(error.message) ? error.message : "LOGINOM_RUNTIME_FAILED" }))
+            "LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED"].includes(error.message) ? error.message : "LOGINOM_RUNTIME_FAILED" }))
       const response = (expired ? await Promise.race([received, expired]) : await received)
         ?? { result: undefined, error: "LOGINOM_RUNTIME_TIMEOUT" }
+      if (response.error === "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED") {
+        clearTimeout(closeTimer)
+        closing.promise = undefined
+        throw Error(response.error)
+      }
       const reply = response.result
       const kill = () => { if (!child.killed) child.kill("SIGKILL") }
       const timer = guardedClose ? undefined : setTimeout(kill, runtimeExitTimeout)
