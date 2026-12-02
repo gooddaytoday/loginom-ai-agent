@@ -5,7 +5,7 @@ export const SESSION_DELETE_TIMEOUT_MS = 15_000
 export type SessionDeleteState =
   | { readonly status: "confirming"; readonly sessionID: string; readonly attempt: number }
   | {
-      readonly status: "deleting"
+      readonly status: "checking" | "committing" | "deleting"
       readonly sessionID: string
       readonly attempt: number
       readonly target: SessionDeleteTarget
@@ -24,16 +24,19 @@ export type SessionDeleteEvent =
   | { readonly type: "cancel.requested" }
   /** `target`: undefined once the session is gone. */
   | { readonly type: "confirm.requested"; readonly target: SessionDeleteTarget | undefined }
+  | { readonly type: "guard.committing"; readonly attempt: number }
+  | { readonly type: "guard.checked"; readonly attempt: number; readonly remove: (() => Promise<void>) | false }
   | { readonly type: "delete.succeeded"; readonly attempt: number; readonly target: SessionDeleteTarget }
   | { readonly type: "delete.failed"; readonly attempt: number; readonly cause: unknown }
   | { readonly type: "delete.timed-out"; readonly attempt: number }
   | { readonly type: "disposed" }
 
 export type SessionDeleteEffect =
+  | { readonly type: "guard.run"; readonly attempt: number; readonly sessionID: string }
   | {
       readonly type: "delete.run"
       readonly attempt: number
-      readonly sessionID: string
+      readonly remove: () => Promise<void>
       readonly target: SessionDeleteTarget
     }
   | { readonly type: "timer.start"; readonly attempt: number }
@@ -83,9 +86,35 @@ export function transitionSessionDelete(state: SessionDeleteState, event: Sessio
     const attempt = state.attempt + 1
 
     return {
-      state: { status: "deleting", sessionID: state.sessionID, attempt, target: event.target },
+      state: { status: "checking", sessionID: state.sessionID, attempt, target: event.target },
+      effects: [{ type: "guard.run", attempt, sessionID: state.sessionID }],
+    }
+  }
+
+  if (state.status === "checking" || state.status === "committing") {
+    if (event.type === "delete.succeeded") return deleted(state, event.target)
+
+    if (event.type === "cancel.requested" && state.status === "checking")
+      return { state: { ...state, status: "closed" }, effects: [DIALOG_CLOSE] }
+
+    if (event.type === "guard.committing" && event.attempt === state.attempt && state.status === "checking")
+      return { state: { ...state, status: "committing" }, effects: NO_EFFECTS }
+
+    if (event.type !== "guard.checked" || event.attempt !== state.attempt) return { state, effects: NO_EFFECTS }
+
+    if (!event.remove)
+      return {
+        state: { status: "confirming", sessionID: state.sessionID, attempt: state.attempt },
+        effects: NO_EFFECTS,
+      }
+
+    if (state.status !== "committing") return { state, effects: NO_EFFECTS }
+    const { attempt, target } = state
+
+    return {
+      state: { ...state, status: "deleting" },
       effects: [
-        { type: "delete.run", attempt, sessionID: state.sessionID, target: event.target },
+        { type: "delete.run", attempt, remove: event.remove, target },
         { type: "timer.start", attempt },
       ],
     }
@@ -110,11 +139,15 @@ export function transitionSessionDelete(state: SessionDeleteState, event: Sessio
 }
 
 export function selectSessionDeleteView(state: SessionDeleteState) {
-  return { busy: state.status !== "confirming" }
+  return {
+    busy: state.status !== "confirming",
+    canCancel: state.status === "confirming" || state.status === "checking",
+    committing: state.status === "committing",
+  }
 }
 
 function deleted(
-  state: Extract<SessionDeleteState, { status: "confirming" | "deleting" }>,
+  state: Pick<SessionDeleteState, "attempt" | "sessionID" | "status">,
   target: SessionDeleteTarget,
 ): SessionDeleteTransition {
   return {

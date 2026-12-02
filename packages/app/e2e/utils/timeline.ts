@@ -109,12 +109,14 @@ type TimelineServerInput = Partial<
   Pick<
     MockServerConfig,
     | "provider"
+    | "onRpc"
     | "inbox"
     | "configEntries"
     | "forms"
     | "permissions"
     | "sessionPermissions"
     | "onPrompt"
+    | "onRpc"
     | "onInboxChange"
     | "beforeMessagesResponse"
     | "onMessages"
@@ -130,6 +132,7 @@ type TimelineServerInput = Partial<
     | "onPermissionReply"
     | "shellCommands"
     | "shellOutput"
+    | "onRpc"
   >
 >
 
@@ -624,6 +627,10 @@ export function status(type: SessionStatus["type"], attempt = 1, id = sessionID)
     at: 1700000010000,
     error: { type: "provider.error", message: "Rate limited" },
   })
+}
+
+export function executionInterrupted(data: Extract<OpenCodeEvent, { type: "session.execution.interrupted" }>["data"]) {
+  return makeEvent("session.execution.interrupted", data)
 }
 
 export function stepStarted(message: SessionMessageAssistant) {

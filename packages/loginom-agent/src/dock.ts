@@ -17,7 +17,8 @@ import {
   loginomResultSummary,
 } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { stepOperationIdPattern } from "@loginom-ai-agent/loginom-host/step-operation-id"
-import { StepMetadata, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
+import type { DockProgress } from "@loginom-ai-agent/loginom-host/step-progress"
+import { StepFields, uncertainStep } from "@loginom-ai-agent/loginom-host/step-state"
 import { SessionV1 } from "@loginom-ai-agent/loginom-host/session-v1"
 import { localPackageUploadPermission, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
@@ -30,16 +31,19 @@ import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Option, Schema } from "effect"
 import { local, type Profile } from "./access"
+import { exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
 import { exactScanReceipt } from "./file-profile-core"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
-import { decodeLoginomMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
+import { decodeLoginomMetadata, ExportMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { manualEditNotice } from "./manual-edits"
 import { copyQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
+import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
 
 type Lease = ServiceHost.Lease
+type ManualEditProgress = Extract<DockProgress, { loginomFields: object }>["loginomFields"]
 type Files = Awaited<ReturnType<typeof localFiles>>
 type Definition = (typeof Catalog.Type.tools)[number]
 
@@ -54,8 +58,11 @@ const Catalog = Schema.Struct({
 })
 const decodeCatalog = Schema.decodeUnknownSync(Catalog)
 const decodeReply = Schema.decodeUnknownSync(DockReply)
+const decodeHostFields = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+const decodeExport = Schema.decodeUnknownOption(ExportMetadata)
 const decodeSchemaRef = Schema.decodeUnknownOption(Schema.Struct({ package_schema: PackageSchemaRef }))
-const decodeStep = Schema.decodeUnknownOption(StepMetadata)
+const decodeStep = Schema.decodeUnknownOption(StepFields)
+const decodePackageReview = Schema.decodeUnknownOption(PackageReview)
 
 // The product's own tools that 0.4 offered only beside a prepared Dock: the catalog then describes Dock actions.
 const prepared = ["loginom_file_admit", "loginom_file_profile", "loginom_file_scan", "loginom_file_sample"]
@@ -85,6 +92,7 @@ export async function dockTools(input: {
   ready: () => boolean
   failure: (sessionID: string) => string | undefined
   task: (sessionID: string) => Promise<string>
+  recordExport: ReturnType<typeof exportReceipts>["record"]
   wrap: (tool: Info) => Info
 }) {
   const plugin = input.plugin
@@ -239,7 +247,7 @@ export async function dockTools(input: {
   async function execute(name: string, args: Record<string, unknown>, call: ToolContext): Promise<Tool.Result> {
     const key = `loginom_${name}`
     const lease = await input.lease(call.sessionID)
-    if (!lease) throw Error(hostErrorText("LOGINOM_HOST_NOT_READY"))
+    if (!lease) throw dockHostFailure("LOGINOM_HOST_NOT_READY")
     const directory = plugin.location.directory
     const localPackage = name === "dock_prepare" && Object.hasOwn(args, "local_package_path")
     if (localPackage) {
@@ -337,7 +345,11 @@ export async function dockTools(input: {
     const task = bound.get(lease)?.task ?? (await input.task(call.sessionID))
     const signal = call.signal
     let publishing = Promise.resolve()
-    let progressMetadata = {}
+    let progressMetadata: Tool.Metadata = {}
+    let editFields: ManualEditProgress | undefined
+    const operationId = typeof forwarded.operation_id === "string" && stepOperationIdPattern.test(forwarded.operation_id)
+      ? forwarded.operation_id
+      : prepareOperationId(call.id)
     let confirmedUpload: ReturnType<typeof decodeLoginomMetadata>
     const result = await lease
       .call(
@@ -358,9 +370,15 @@ export async function dockTools(input: {
             progressMetadata = { ...progressMetadata, generation: update.generation, loginom: confirmedUpload }
           } else {
             if (signal.aborted) return
-            progressMetadata = { ...progressMetadata, ...update, ...(confirmedUpload && { loginom: confirmedUpload }) }
+            if ("loginomFields" in update) editFields = update.loginomFields
+            else progressMetadata = { ...progressMetadata, ...update, ...(confirmedUpload && { loginom: confirmedUpload }) }
           }
-          const metadata = progressMetadata
+          const loginom = editFields && decodeLoginomMetadata(progressMetadata.loginom, {
+            toolCallId: call.id,
+            operation: { operationId, state: "running" },
+            host: editFields,
+          })
+          const metadata = loginom ? { ...progressMetadata, loginom } : progressMetadata
           publishing = publishing
             .then(async () => {
               if ("upload" in update || !signal.aborted) await call.progress(metadata)
@@ -372,21 +390,33 @@ export async function dockTools(input: {
       .finally(() => publishing)
       .then(decodeReply)
       .catch((error) => {
-        const message = hostErrorText(error)
-        const { details } = hostFailure(error)
-        if (details && "operationId" in details && details.operationId) throw new Tool.Error({
-          message, metadata: { generation: lease.generation, isError: true, loginom: decodeLoginomMetadata(uncertainStep(details.operationId)) },
+        const fields = confirmedUpload?.upload ? { ...editFields, upload: confirmedUpload.upload } : editFields
+        throw dockHostFailure(error, lease.generation, fields && {
+          toolCallId: call.id,
+          operation: { operationId, state: "settled" },
+          host: fields,
         })
-        throw Error(message)
       })
-    const schemaRef = name === "dock_prepare" ? decodeSchemaRef(result._meta?.loginomFields) : undefined
+    const fields: Readonly<Record<string, unknown>> = Option.getOrUndefined(decodeHostFields(result._meta?.loginomFields)) ?? {}
+    const { export: candidate, ...host } = fields
+    const file = !result.isError && task ? Option.getOrUndefined(decodeExport(candidate)) : undefined
+    const recorded = file ? input.recordExport(call.sessionID, task, exportRecord(file)) : undefined
+    const schemaRef = name === "dock_prepare" ? decodeSchemaRef(host) : undefined
     if (schemaRef?._tag === "Some" && forwarded.intent !== "existing_workflow") {
       // A new package supersedes the previous local file. Storage failure does not invalidate the prepared window.
-      await rememberSavedPackage(plugin.storage, call.sessionID, packageSource).catch(() => undefined)
+      await rememberSavedPackage(plugin.storage, call.sessionID, packageSource, schemaRef.value.package_schema)
+        .catch(() => undefined)
     }
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
+      host,
+      ...(file && (recorded === "duplicate" || recorded === "unavailable"
+        ? { duplicateArtifactId: file.artifactId }
+        : { agent: { export: file } })),
+      missingExport: recorded === undefined || recorded === "unavailable" ? file?.artifactId : undefined,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
+      packageReview: { sessionID: call.sessionID, turnID: call.messageID },
+      failureEdits: editFields,
     })
   }
 
@@ -410,11 +440,33 @@ export async function dockTools(input: {
 }
 
 type DockMetadataInput = LoginomMetadataInput & {
+  missingExport?: string
   hasSession?: (id: SessionID) => Promise<unknown>
+  packageReview?: { sessionID: string; turnID: string }
+  failureEdits?: ManualEditProgress
 }
 
 export function prepareOperationId(callId: string) {
   return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
+}
+
+export function dockHostFailure(cause: unknown, generation?: Lease["generation"], feed?: LoginomMetadataInput) {
+  const message = hostErrorText(cause)
+  const { error: code, details } = hostFailure(cause)
+  const metadata = { ...(generation === undefined ? {} : { generation }), isError: true }
+
+  if (details && "operationId" in details && details.operationId) {
+    const loginom = decodeLoginomMetadata(uncertainStep(details.operationId), feed && {
+      ...feed,
+      operation: { operationId: details.operationId, state: "settled" },
+    })
+
+    return new Tool.Error({ message, metadata: { ...metadata, loginom } })
+  }
+
+  const loginom = feed && decodeLoginomMetadata(undefined, feed)
+
+  return new Tool.Error({ message, metadata: { ...metadata, loginomHostError: code, ...(loginom && { loginom }) } })
 }
 
 export async function dockToolResult(
@@ -446,19 +498,26 @@ export async function dockToolResult(
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,
     feed && {
+      ...feed,
       toolCallId: prepareOperationId(feed.toolCallId),
-      agent: feed.agent,
+      // A failure receipt replaces the progress block. Keep the edits already shown in the timeline.
+      agent: state === "failed" && feed.failureEdits ? { ...feed.failureEdits, ...feed.agent } : feed.agent,
       host,
       operation:
         typeof operationId === "string"
           ? { operationId, state: state === "pending" ? "running" : "settled" }
           : feed.operation,
     },
-    Option.getOrUndefined(decodeStep(result._meta?.loginomStep)),
+    Option.getOrUndefined(decodeStep(result._meta?.loginomFields)),
   )
   const metadata = { generation, ...(loginom ? { loginom } : {}) }
   if (state === "failed")
     throw new Tool.Error({ message: content || "LOGINOM_TOOL_FAILED", metadata: { ...metadata, isError: true } })
+  const review = feed?.packageReview && state !== "pending"
+    ? Option.getOrUndefined(decodePackageReview(result._meta?.packageCopyReview))
+    : undefined
+  // Session forks copy the completed step, even when the export journal cannot be opened.
+  const destination = loginom?.omitted?.["export.destination"] !== undefined ? feed?.agent?.export?.destination : undefined
   const images = result.content.flatMap((block) =>
     block.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string"
       ? [{ type: "file" as const, uri: `data:${block.mimeType};base64,${block.data}`, mime: block.mimeType }]
@@ -468,6 +527,9 @@ export async function dockToolResult(
     content: images.length ? [{ type: "text", text: content }, ...images] : content,
     metadata: {
       ...metadata,
+      ...(review ? { loginomPackageChanges: { v: 1, ...feed?.packageReview, ...review } } : {}),
+      ...(destination && { [fullExportDestination]: destination }),
+      ...(feed?.missingExport ? { [missingExportReceipt]: feed.missingExport } : {}),
       ...(Array.isArray(result._meta?.outputFiles) ? { outputFiles: result._meta.outputFiles } : {}),
       // A reply within OpenCode's limits is left to it; a larger one with a control summary was shortened here.
       ...(outputPath ? { truncated: true, outputPath } : {}),

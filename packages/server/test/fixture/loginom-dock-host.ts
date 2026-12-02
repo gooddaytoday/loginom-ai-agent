@@ -19,6 +19,7 @@ export function scriptedHost(
     admit?: (files: { name: string }[]) => unknown
     interrupt?: () => void
     artifactUploadTarget?: { name: string; destination: string }
+    busy?: () => unknown
     acquire?: () => string | undefined
     tools?: () => string | undefined
     /** Runs start with a browser runtime, as after `dock_prepare`. */
@@ -39,6 +40,7 @@ export function scriptedHost(
     const reply = (result: unknown) => send({ id: request.id, result, generation: state.generation })
     const fail = (error: string) => send({ id: request.id, error })
     const input = request.input
+    if (request.method === "busy" && options.busy) return reply(options.busy())
     if (request.method === "acquire") {
       const refused = options.acquire?.()
       if (refused) return fail(refused)
@@ -139,6 +141,7 @@ export function scriptedHost(
     connect: async () => ({ port, close: async () => {} }),
     state,
     log,
+    windowsChanged: () => send({ event: "windows.changed" }),
     // The requests of one kind, in order.
     requests: (method: string) => log.filter((request) => request.method === method).map((request) => request.input),
   }

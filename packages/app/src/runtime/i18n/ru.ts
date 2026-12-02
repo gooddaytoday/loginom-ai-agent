@@ -15,6 +15,7 @@ export const dict = {
   "session.modelStop.limitLabel": "Лимит на сегодня исчерпан — обновится в {{time}}",
   "session.modelStop.limitUnknown": "Дневной лимит исчерпан",
   "session.modelStop.limitUnresolved": "Дневной лимит исчерпан. Модель не определена, проверяем подключение…",
+  "prompt.skillTrial": "Проба навыка «{{name}}»",
   "session.modelStop.retryLimit": "Попробовать снова",
   "session.modelStop.modelLimitUntil": "лимит до {{time}}",
   "session.modelStop.modelLimitUnknown": "лимит исчерпан",
@@ -926,6 +927,7 @@ export const dict = {
     "Обнаружение повторяющихся вызовов инструментов с одинаковыми входными данными",
 
   "session.delete.failed.title": "Не удалось удалить разговор",
+  "session.delete.treeChanged": "Список дочерних разговоров изменился. Повторите удаление.",
   "session.delete.title": "Удалить разговор",
   "session.delete.confirm": "Удалить разговор «{{name}}»?",
   "session.delete.button": "Удалить разговор",
@@ -1165,6 +1167,7 @@ export const dict = {
   "desktop.loginom.quit.unknown": "Не удалось проверить несохранённые изменения во всех открытых пакетах Loginom. Проверьте окна Loginom и повторите выход.",
   "desktop.loginom.quit.save": "Сохранить в Loginom",
   "desktop.loginom.quit.discard": "Закрыть без сохранения",
+  "desktop.loginom.quit.quitUnchecked": "Выйти без проверки",
   "desktop.loginom.quit.cancel": "Отмена",
   "desktop.loginom.quit.changed": "Выход отменён: пакеты Loginom изменились или их не удалось проверить. Проверьте окна Loginom и повторите выход.",
   "desktop.loginom.quit.discardFailed": "Выход отменён: не удалось закрыть все открытые пакеты Loginom.",

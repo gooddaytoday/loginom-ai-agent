@@ -6,12 +6,12 @@ import {findSaveOutcome,readSavedPackageState} from './package-persistence.mjs';
 import {readSaveGraph} from './saved-package-graph.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
-import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
+import {planNodeRead,NODE_READ_MODE} from './node-read-contract.mjs';
 import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
 import {makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePackageUpload,waitArtifactDiscoveryReady,makeLargeUploadCode,guardUploadDebugDialog} from './artifact-discovery.mjs';
 import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
-import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, normalizeGraphRefusal } from './node-target.mjs';
+import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
 import {isPythonInputOpening,settledPythonInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
@@ -24,8 +24,13 @@ import { requireCapability } from './capability-registry.mjs';
 import { actionDescribeTool, actionRunTool, assertActionOutcome, validateActionParameters } from './action-catalog.mjs';
 import { makeWorkspaceUiCode, validateUiAction, uiActionSchema } from './workspace-ui.mjs';
 import { createObservationPages } from './observation-pages.mjs';
-import { makeWorkspaceBootstrapCode, packageReadOnlyAdvice } from './workspace.mjs';
+import { editedDraftAdvice, makeWorkspaceBootstrapCode, packageReadOnlyAdvice, retainedDraftCaptureCode, verifyRetainedDraft, verifyRetainedStep } from './workspace.mjs';
 import { createNodeProcedure } from './node-procedure.mjs';
+import {cancelNodePortOutput,makeNodePortOutputCode,nodePortOutputCleanupConfirmed} from './node-port-output.mjs';
+import {nodeOutputReadBudget,nodeOutputCleanupAllowance} from '../../src/call-timeout.mjs';
+import {readQualityPortOutput} from './quality-moda.mjs';
+import {linkedInputReceipt} from './user-results.mjs';
+import {confirmedTablePort,sampleFromReceipt} from './node-output-view.mjs';
 import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, NodeVariableInputError } from './node-apply.mjs';
 import {reconcileOutputMappingPhase} from './node-output-mapping-recovery.mjs';
 import {reconcileInputMappingPhase} from './node-input-mapping-recovery.mjs';
@@ -1120,7 +1125,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         ...(endpoints?.missingEndpoints?{incomplete_link_endpoints:true}:{})},bound_node_keys,redraw};
     };
     if(target.reopen){
-      const {current,path,binding,mode,graph:expectedGraph,nativePrefix,deferNavigationChange,restNormalization,allowPartialRedraw}=target.reopen;
+      const {current,path,binding,mode,operationId,graph:expectedGraph,nativePrefix,deferNavigationChange,restNormalization,allowPartialRedraw}=target.reopen;
       let {previous,nativeNodes}=target.reopen;
       const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
       if(!binding)return [];
@@ -1191,6 +1196,8 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         if(replaced){delete r.nodeTargetPortIdentities;delete r.navigationParentWorkflow;delete r.navigationParentReceipt;}
       }
       delete prep.savedPackageReopen;
+      prep.savedWorkspaceBinding={operationId,path,packageNode,workflowNode,tab:tabs[0],nativeNodes,connection,
+        serverSession:connection.Session,account:connection.UserName};
       return rebound;
     }
     const {binding,publication}=target,previous=publication?.previous;
@@ -1708,9 +1715,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         const path = node.PackageFileName;
         if (expected) {
           const preparation = globalThis.__loginomDockPreparationV1;
+          const openPath = typeof path === 'string' && path ? '/' + path.replaceAll('\\', '/').replace(/^\/+/, '') : null;
           if (preparation?.document !== document || preparation.id !== expected.documentId
             || preparation.packageStateIdentity?.id !== expected.packageId || preparation.packageStateIdentity.node !== node
-            || typeof path !== 'string' || '/' + path.replaceAll('\\', '/').replace(/^\/+/, '') !== expected.path)
+            || openPath !== expected.path)
             throw Error('Package no longer matches the confirmed Save target');
         }
         const diagrams = [app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab().Controller.FController?.FDiagram];
@@ -1724,7 +1732,29 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           pending.push(...(current.FSubNodes?.FItems ?? []));
         }
         // Cold Open can dirty these observed node types; Save normalizes once.
-        const restReference=diagrams.some(d=>d?.FNodes?.FCollection?.some(n=>['bg-vendor-icon-restclientconnection','bg-vendor-icon-groupdata','bg-vendor-icon-linregression','bg-vendor-icon-clusterization','bg-vendor-icon-condition','bg-vendor-icon-datatovariables'].includes(n.FIconCls)));
+        let restReference;
+        try {
+          restReference=diagrams.some(diagram=>{
+            const nodes=diagram?.FNodes?.FCollection;
+            if(!nodes)return false;
+            if(nodes.some(n=>['bg-vendor-icon-restclientconnection','bg-vendor-icon-linregression','bg-vendor-icon-clusterization','bg-vendor-icon-condition','bg-vendor-icon-datatovariables'].includes(n.FIconCls)))return true;
+            const unverifiedGroups=new Set(nodes.filter(n=>n.FIconCls==='bg-vendor-icon-groupdata'));
+            if(!unverifiedGroups.size)return false;
+            const links=diagram.FLinks?.FCollection;
+            if(!Array.isArray(links))return true;
+            const owners=new Set(nodes);
+            for(const link of links){
+              const source=link?.FSourcePort?.parent,target=link?.FTargetPort?.parent;
+              if(!owners.has(source)||!owners.has(target))return true;
+              if(target.FIconCls==='bg-vendor-icon-groupdata'){
+                // LAB-2096 cold-open probes verified Text Import → Grouping.
+                if(source.FIconCls!=='bg-vendor-icon-importtextfile')return true;
+                unverifiedGroups.delete(target);
+              }
+            }
+            return unverifiedGroups.size>0;
+          });
+        } catch { restReference=true; }
         const nativeNodes=diagrams[0]?.FNodes?.FCollection?.map(n=>[n.FGuid,n.FIconCls]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))??null;
         if(restReference&&(!nativeNodes?.length||nativeNodes.some(n=>typeof n[0]!=='string'||!n[0])||new Set(nativeNodes.map(n=>n[0])).size!==nativeNodes.length))throw Error('Saved REST graph native identities unavailable');
         return { path: typeof path === 'string' ? path : null, name: node.PackageName ?? null, read_only: node.ReadOnly === true,
@@ -1809,7 +1839,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   };
   const packageContinuations = (binding, publication = null) => inspectSavedContinuations({binding,publication});
   const bindSavedContinuations = (before, previous, mode, {deferNavigationChange=false,redrawDeadline,restNormalization} = {}) => inspectSavedContinuations({reopen:{
-    previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode,deferNavigationChange,
+    previous,current:workflow,path:before.path,nativeNodes:before.package_identity.native_nodes,binding:task.storage_binding,mode,deferNavigationChange,operationId:task.operation_id,
     graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding?.native_prefix??null,
     restNormalization,allowPartialRedraw:!!redrawDeadline}},redrawDeadline);
 
@@ -1941,6 +1971,87 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     await interact(timeout => input.press('Tab', { timeout }));
     if (await input.inputValue() !== value) throw new Error('Loginom file name editor did not commit the requested path');
   };
+  const captureSaveGraph = async () => {
+    try { saveGraph = await page.evaluate(readSaveGraph, Math.min(2000, Math.max(0, remaining() - 1000))); }
+    catch { saveGraph = null; }
+  };
+  const nativeSaveButton = () => {
+    const definition = task.normalization_selector;
+    if (definition?.strategy !== 'data_tid' || definition.match !== 'exact') throw Error('Native Save selector unavailable');
+    return tid('', definition.value);
+  };
+  const verifyOpenCheckpoint = async (before, continuationsBefore) => {
+    const prefix = await ensureReady();
+    const actualPath = normalizeStoredPath((await packageIdentity()).path);
+    const graph = await graphSnapshot(prefix);
+    const workflowMatches = same(workflow, before.workflow_ref);
+    const pathMatches = actualPath === before.path, graphMatches = same(graph, before.graph);
+    record('open_saved_package_observed', { requested_path: before.path, actual_path: actualPath,
+      workflow_ref: workflow, workflow_matches: workflowMatches, path_matches: pathMatches,
+      graph_matches: graphMatches, graph });
+    if (!workflowMatches || !pathMatches || !graphMatches)
+      return result('AMBIGUOUS', { reason: 'Saved destination, workflow or graph changed' });
+    let recovered=[];
+    try { recovered=await bindSavedContinuations(before,[],'recover'); }
+    catch { record('saved_reopen_recovery_refused'); }
+    if(recovered===null)throw Error('Saved graph changed during reopen recovery');
+    const continuationsAfter = await packageContinuations(before.workflow_ref);
+    if(continuationsBefore.length && continuationsAfter.length
+        && !same(continuationsBefore[0].workflow_ref.navigation_path,continuationsAfter[0].workflow_ref.navigation_path)) {
+      await refreshSavedNavigation(continuationsAfter[0]);
+      await ensureReady();
+      await verifyRefreshedSavedGraph(before);
+    }
+    const continuations=recovered.length?recovered:await packageContinuations(before.workflow_ref,
+      {previous:continuationsBefore,path:before.path,graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding.native_prefix});
+    record('save_continuations_observed', { continuations,...(recovered.length?{recovered_reopen:true,native_identity_verified:true}:{}) });
+    transientDialog = false; phase = 'verified';
+    record('postcondition_verified', { proof: 'awaited_save_flow_same_open_workflow', package_path: actualPath,
+      workflow_ref: workflow, graph, reopened: false, persisted_content_verified: false });
+    return result('SUCCEEDED', { package_ref: { kind: 'package', path: actualPath, active_identity: actualPath },
+      reopened: false, workflow_preserved: true, save_completed: true, persisted_content_verified: false, workflow_continuations: continuations });
+  };
+  const saveCurrentCheckpoint = async (before, workflowIds) => {
+    const binding = task.storage_binding;
+    const read = async (cleanDeadline, confirmationDeadline) => (await page.evaluate(readSavedState, {
+      sessionId:binding.session_id, documentId:binding.document_id, account:binding.loginom_account,
+      origin:binding.origin, loginomBuild, packagePath:before.path, cleanDeadline, confirmationDeadline,
+      checkpointOwner:{tabTid:before.workflow_ref.tab_tid, workflowIds},
+    })).modified;
+    await read();
+    const button = nativeSaveButton();
+    transientDialog = true;
+    if (!await button.isVisible() && !await resolve('packages.save_as', {}, {cardinality:'zeroOrOne', stable:false})) {
+      const menu = await resolve('packages.menu');
+      await interact(timeout => menu.click({timeout}));
+    }
+    const staged = await packageCheckpoint();
+    if (!same(staged, before)) throw Error('Package changed after save preflight');
+    if (await button.count() !== 1 || !await button.isVisible() || !await button.isEnabled())
+      throw Error('Native Save control unavailable for the prepared package');
+    await captureSaveGraph();
+    await read();
+    if (task.quit_package) await packageIdentity(task.quit_package);
+    await interact(timeout => button.click({timeout}), true);
+    record('save_requested', {path:before.path, mode:'current'});
+    const assertNoSaveDialog = async () => {
+      for (const selector of ['message.text', 'message.error', 'file_dialog.file_name']) {
+        if (await resolve(selector, {}, {cardinality:'zeroOrOne', stable:false}))
+          throw Error('Native Save opened an unexpected dialog');
+      }
+    };
+    await poll(async () => {
+      await assertNoSaveDialog();
+      return !await button.isVisible();
+    });
+    await waitForNoMask(60000);
+    const cleanDeadline = Math.min(deadline, Date.now()+5000);
+    if (await read(cleanDeadline, Math.min(deadline, cleanDeadline+500)) !== false)
+      throw Error('Native Save did not clear the modified state');
+    await assertNoSaveDialog();
+    record('save_flow_completed', {path:before.path, mode:'current'});
+    return verifyOpenCheckpoint(before, before.continuations);
+  };
   const runPackageSaveAs = async ({ keepOpen = false } = {}) => {
     const before = await packageCheckpoint();
     if (before.package_identity.running)
@@ -1948,6 +2059,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (task.checkpoint && !same(before, task.checkpoint)) throw new Error('Package changed after save preflight');
     if (before.package_identity.read_only && normalizeStoredPath(before.package_identity.path) === before.path)
       throw new Error('The active package is read-only. Save a copy to an explicitly different package path.');
+    const binding = task.storage_binding;
+    if (keepOpen && binding && normalizeStoredPath(before.package_identity.path) === before.path) {
+      const workflowIds = before.continuations.filter(item => item.document_id === binding.document_id)
+        .map(item => item.workflow_ref.workflow_id);
+      if (workflowIds.length) return saveCurrentCheckpoint(before, workflowIds);
+    }
     const normalizeRest = before.package_identity.rest_reference === true
       && ['packages.close','packages.open'].every(symbol => task.action.selector_symbols.includes(symbol));
     const continuationsBefore = await packageContinuations(before.workflow_ref);
@@ -2021,10 +2138,6 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (staged.package_identity.running)
       throw new Error('Cannot save the package while a process is running or its nodes are locked. No save request was sent.');
     if (!same(staged, before)) throw Error('Package changed after save preflight');
-    const captureSaveGraph = async () => {
-      try { saveGraph = await page.evaluate(readSaveGraph, Math.min(2000, Math.max(0, remaining() - 1000))); }
-      catch { saveGraph = null; }
-    };
     await captureSaveGraph();
     await submit('file_dialog.confirm');
     record('save_requested', { path: before.path });
@@ -2074,37 +2187,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (saveError) throw new Error((await saveError.innerText()).slice(0, 500));
     record('save_flow_completed', { path: before.path });
     const normalizationStarted = Date.now();
-    if (keepOpen && !normalizeRest) {
-      const prefix = await ensureReady();
-      const actualPath = normalizeStoredPath((await packageIdentity()).path);
-      const graph = await graphSnapshot(prefix);
-      const workflowMatches = same(workflow, before.workflow_ref);
-      const pathMatches = actualPath === before.path, graphMatches = same(graph, before.graph);
-      record('open_saved_package_observed', { requested_path: before.path, actual_path: actualPath,
-        workflow_ref: workflow, workflow_matches: workflowMatches, path_matches: pathMatches,
-        graph_matches: graphMatches, graph });
-      if (!workflowMatches || !pathMatches || !graphMatches)
-        return result('AMBIGUOUS', { reason: 'Saved destination, workflow or graph changed' });
-      let recovered=[];
-      try { recovered=await bindSavedContinuations(before,[],'recover'); }
-      catch { record('saved_reopen_recovery_refused'); }
-      if(recovered===null)throw Error('Saved graph changed during reopen recovery');
-      const continuationsAfter = await packageContinuations(before.workflow_ref);
-      if(continuationsBefore.length && continuationsAfter.length
-          && !same(continuationsBefore[0].workflow_ref.navigation_path,continuationsAfter[0].workflow_ref.navigation_path)) {
-        await refreshSavedNavigation(continuationsAfter[0]);
-        await ensureReady();
-        await verifyRefreshedSavedGraph(before);
-      }
-      const continuations=recovered.length?recovered:await packageContinuations(before.workflow_ref,
-        {previous:continuationsBefore,path:before.path,graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding.native_prefix});
-      record('save_continuations_observed', { continuations,...(recovered.length?{recovered_reopen:true,native_identity_verified:true}:{}) });
-      transientDialog = false; phase = 'verified';
-      record('postcondition_verified', { proof: 'awaited_save_flow_same_open_workflow', package_path: actualPath,
-        workflow_ref: workflow, graph, reopened: false, persisted_content_verified: false });
-      return result('SUCCEEDED', { package_ref: { kind: 'package', path: actualPath, active_identity: actualPath },
-        reopened: false, workflow_preserved: true, save_completed: true, persisted_content_verified: false, workflow_continuations: continuations });
-    }
+    if (keepOpen && !normalizeRest) return verifyOpenCheckpoint(before, continuationsBefore);
     transientDialog = false;
     await click('packages.menu');
     await poll(() => resolve('packages.close', {}, { cardinality: 'zeroOrOne', stable: false }));
@@ -2172,9 +2255,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       modifiedAfter = modifiedBefore;
       if (modifiedBefore) {
         await click('packages.menu');
-        const definition = task.normalization_selector;
-        if (definition?.strategy !== 'data_tid' || definition.match !== 'exact') throw Error('Native normalization Save selector unavailable');
-        const button = tid('', definition.value);
+        const button = nativeSaveButton();
         if (await button.count() !== 1 || !await button.isVisible() || !await button.isEnabled()
           || normalizeStoredPath((await packageIdentity()).path) !== before.path) throw Error('REST normalization Save owner changed');
         additionalSave = true;
@@ -2384,7 +2465,7 @@ export function makeCapabilityCode(action, selectors, parameters, options = {}) 
 // The receipt lives on the Playwright Page in the local browser server, outside
 // the web application's JS world. Losing an MCP response does not lose proof
 // that this exact operation finished its finally/cleanup block.
-function browserReceipt(page, task, perform) {
+function browserReceipt(page, task, perform, verifyRetained, captureDraft) {
   const symbol = Symbol.for('loginom-dock.operation-receipts.v1');
   const ledger = page[symbol] ??= new Map();
   const key = task.receipt_namespace + '/' + (task.receipt_id ?? task.operation_id);
@@ -2409,12 +2490,32 @@ function browserReceipt(page, task, perform) {
   const entry = { state: 'running', signature: task.receipt_signature };
   ledger.set(key, entry);
   return (async () => {
-    try { const outcome = await perform(); entry.outcome = outcome; entry.state = 'completed'; return outcome; }
+    const guardKey=Symbol.for('loginom-dock.retained-step-gesture.v1');
+    const proof=task.retained_step??task.release_draft;
+    const guard=proof&&(()=>page.evaluate(verifyRetained,proof.ticket).catch(()=>false));
+    try {
+      const checked=guard?await guard():true;
+      if(checked!==true){
+        entry.outcome={status:'NOT_APPLIED',action_key:proof.action_key,action_revision:'1',
+          operation_id:task.receipt_id,phase:'preconditions',effect_possible:false,cleanup_complete:true,output:{},trace:[],
+          error:{code:checked==='RETAINED_DRAFT_CHANGED'?checked:'RETAINED_STEP_CHANGED',
+            message:'The checked Loginom window or draft changed before continuation'}};
+      }else{
+        if(guard)page[guardKey]=guard;
+        try{entry.outcome=await perform();}
+        finally{if(guard)delete page[guardKey];}
+        if(captureDraft)await captureDraft(page,task.retained_workspace,entry.outcome,key).catch(()=>{});
+      }
+      entry.state='completed';
+      return entry.outcome;
+    }
     catch (error) { entry.state = 'unknown'; throw error; }
   })();
 }
 export function withBrowserReceipt(body, options) {
-  return `async (page) => (${browserReceipt.toString()})(page, ${JSON.stringify(options)}, () => ${body})`;
+  const guard=options.retained_step?verifyRetainedStep.toString():options.release_draft?verifyRetainedDraft.toString():'undefined';
+  const capture=options.retained_workspace&&!options.receipt_read?retainedDraftCaptureCode():'undefined';
+  return `async (page) => (${browserReceipt.toString()})(page, ${JSON.stringify(options)}, () => ${body}, ${guard}, ${capture})`;
 }
 
 export function parseCapabilityResult(response,{redactor}={}) {
@@ -2443,12 +2544,14 @@ export function parseCapabilityResult(response,{redactor}={}) {
   throw error;
 }
 
-export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
+export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, retainedWorkspace, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
-  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation }) {
+  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation, nodeOutputRedactor, nodeOutputPages }) {
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
   const downloadDirectory=cacheDirectory&&browserDownloadsPath(dirname(cacheDirectory));
+  let nextNodeOutputRead=0;
+  let nodeOutputCleanupUnconfirmed;
   const executeBrowser=execute;
   execute=async(...args)=>{
     let result;
@@ -2627,8 +2730,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     action_key: operation.action.action_key, action_revision: operation.action.revision,
     operation_id: operation.id, phase: 'unverified', effect_possible: status === 'AMBIGUOUS', output: {}, error: { code, message }, trace: [] });
   const receiptOptions = (operation, id, key, signature) => {
+    const state=operation.nodeApply;
     operation.lastReceipt = { id, signature, action_key: key, operation_id: id };
-    return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature };
+    return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature,
+      ...(retainedWorkspace&&key==='ui.act'&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
+        binding:{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}}}:{}),
+      ...(operation.releaseDraftKey&&key==='ui.act'?{release_draft:{ticket:operation.releaseDraftKey,action_key:key}}:{}),
+      ...(operation.retainedContinuation?{retained_step:{ticket:operation.retainedContinuation.ticket,action_key:key}}:{}) };
   };
   const invoke = async (operation, mode, { receiptId, stopSignal, ...options } = {}) => {
     if (operation.action.capability === 'node.configure_text_import.v1') {
@@ -2949,11 +3057,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       return true;
     }finally{running=false;}
   };
-  const inspectApply=async(operation,signal)=>{
+  const inspectApply=async(operation,signal,{graphConflict=false,checkedGraph,expiresAt=Infinity}={})=>{
     // An inspection never calls configuration, execution or generic action
     // reconciliation. Unknown phases keep the gate until a phase-specific
     // verifier is available. A durable node checkpoint is safe to redeliver.
     if(running)return failed(operation,'OPERATION_STILL_PENDING','The original node operation is not yet confirmed. Inspect its operation_id after the active Dock call completes; do not repeat effects.');
+    if(operation.retainedDraftChanged)return structuredClone(operation.outcome);
     if(await inspectChangedNodeDocument(operation,signal))return structuredClone(operation.outcome);
     if(!nodeJobs.busy)await inspectPythonInputOpening(operation);
     if(operation.storageAdmissionChild?.transportUncertain){
@@ -2978,13 +3087,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     if(operation.nodeApply?.pending?.phase==='input_mapping'&&operation.nodeApplyDrivers?.inspectInputMapping){
       running=true;
-      try{operation.inputMappingRecovery=await operation.nodeApplyDrivers.inspectInputMapping({readReceipt:ref=>readReceipt(operation,ref)});}
+      try{operation.inputMappingRecovery=await operation.nodeApplyDrivers.inspectInputMapping({readReceipt:ref=>readReceipt(operation,ref),signal});}
       catch(error){operation.inputMappingRecovery={available:false,phase:'input_mapping',reason:String(error.message).slice(0,1000)};}
       finally{running=false;}
     }
     if(operation.nodeApply?.pending?.phase==='output_mapping'&&operation.nodeApplyDrivers?.inspectOutputMapping){
       running=true;
-      try{operation.outputMappingRecovery=await operation.nodeApplyDrivers.inspectOutputMapping({readReceipt:ref=>readReceipt(operation,ref)});}
+      try{operation.outputMappingRecovery=await operation.nodeApplyDrivers.inspectOutputMapping({readReceipt:ref=>readReceipt(operation,ref),signal});}
       catch(error){operation.outputMappingRecovery={available:false,phase:'output_mapping',reason:String(error.message).slice(0,1000)};}
       finally{running=false;}
     }
@@ -3009,7 +3118,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const state=operation.nodeApply;
         const {graph}=validateNodeApplyRequest(state.request,nodeApplyHandlers);
         const result=await inspectNodeTarget({request:graph,operation,adapter:operation.nodeTargetAdapter,
-          record:nodeTargetRecord,deadline:now()+15000});
+          record:nodeTargetRecord,deadline:Math.min(expiresAt,now()+15000),signal,graphConflict,checkedGraph});
         if(result.status==='FAILED'&&result.cleanup_complete===true&&operation.targetPhase.move_mismatch&&!operation.targetPhase.pending){
           const outcome={...operation.outcome.output,status:'FAILED',pending_phase:null,cleanup_complete:true,
             error:{code:'NODE_APPLY_STOPPED',message:result.error}};
@@ -3181,7 +3290,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         instruction:'Follow the original user request with a NEW operation_id, the verified references below, and the full intended filter settings. Use the retained input links when the target already exists. Read the node card before applying.'}};
     const event={operation_id:operation.id,action_key:'node.apply',action_revision:request.contract_revision,
       phase:'node_operation_released',signature:state.signature,receipt:{...state.pending,proof},result};
-    return {result,publish:recordRelease=>reopened.publish(async()=>{
+    return {result,ref,publish:recordRelease=>reopened.publish(async()=>{
       const ack=await onRecord(event);
       if(!ack||fingerprint('ack',Object.fromEntries(Object.keys(event).map(k=>[k,ack[k]])))!==fingerprint('ack',journalCopy(event)))
         throw Error('Node phase journal acknowledgement differs');
@@ -3196,9 +3305,50 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return {tool:'dock_operation_inspect',arguments:{operation_id:operation.id},
       instruction:'Ask the user to close the window for this node and wait for the graph to settle. Then inspect this same operation and use abandon_operation with a new recovery_operation_id.'};
   };
+  const markEditedDraft=id=>{
+    const operation=operations.get(id);
+    if(operation)operation.retainedDraftChanged=true;
+  };
+  const draftReceiptKey=operation=>receiptNamespace+'/'+operation.lastReceipt.id;
+  const checkDraftBeforeRelease=async(operation,signal)=>{
+    if(!operation.retainedDraftChanged&&retainedWorkspace&&operation.lastReceipt?.action_key==='ui.act'){
+      const key=draftReceiptKey(operation);
+      const code=`async page=>({status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
+        phase:'observed',effect_possible:false,error:null,trace:[],output:{
+          draft:await page.evaluate(${verifyRetainedDraft.toString()},${JSON.stringify(key)})}})`;
+      const checked=await execute(code,{timeout:6000,signal}).catch(()=>null);
+      if(checked?.status==='SUCCEEDED'&&checked.output?.draft==='RETAINED_DRAFT_CHANGED')markEditedDraft(operation.id);
+      signal?.throwIfAborted();
+      if(checked?.output?.draft===true)return key;
+    }
+    if(operation.retainedDraftChanged)throw Error(editedDraftAdvice);
+  };
+  // A quiet graph after the user's own action releases the stopped phase.
+  // Never run the normal release driver here: it can dismiss the wizard.
+  const settleEditedDraft=async(id,graph,signal,verifyWindow)=>{
+    const operation=pending,state=operation?.nodeApply,node=state?.node;
+    if(operation?.id!==id||!operation.retainedDraftChanged||!node||!state.pending||running||leased||nodeJobs.busy
+      ||operation.transportUncertain||!graph.nodes.some(n=>n.ref.document_id===node.document_id
+        &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id))return false;
+    running=true;
+    try{
+      const browser=await readReceipt(operation);
+      if(browser?.state!=='completed'||browser.receipt.cleanup_complete!==true||!await verifyWindow()||signal.aborted)return false;
+      const result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,editedDraft:true,
+        failure:{code:'RETAINED_DRAFT_CHANGED',message:'The original step stopped and the edited Loginom window was resolved by the user.'},
+        drivers:{releasePending:()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{}})}});
+      operation.outcome=nodeApplyOutcome(operation,result);
+      operation.cleanupConfirmed=true;
+      settlePending(operation);
+      nodeJobs.settle(id,operation.outcome);
+      return true;
+    }finally{running=false;}
+  };
   const releaseApply=async(operation,{strategy,recoveryOperationId,signature,signal})=>{
     if(strategy!=='abandon_operation')throw new Error('Only abandon_operation can release a stopped node operation; every other strategy is refused for it. If abandon_operation is refused too, follow its next_step instead of another strategy');
     if(running||nodeJobs.busy)throw new Error('Another Dock action is still running');
+    const draftKey=await checkDraftBeforeRelease(operation,signal);
+    if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
     if(operation.transportUncertain&&isPythonInputOpening(operation)){
       await inspectPythonInputOpening(operation);
       signal?.throwIfAborted();
@@ -3211,6 +3361,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
     }
     running=true;
+    operation.releaseDraftKey=draftKey;
     try{
       const record={...operation,id:recoveryOperationId,parameters:{original_operation_id:operation.id,strategy}};
       await remember(record,'recovery_prepared');
@@ -3239,6 +3390,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           }
           Object.assign(operation.nodeApply,{pending:null,cleanup_complete:true,result:structuredClone(reload.result)});
           operation.transportUncertain=false;
+          // The Dock workspace now names the verified original package in its new tab.
+          operation.reboundScope=structuredClone(reload.ref);
         }else await remember(operation,'operation_abandoned',outcome);
         operation.outcome=outcome;operation.cleanupConfirmed=true;
         settlePending(operation);nodeJobs.settle(operation.id,operation.outcome);
@@ -3246,6 +3399,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           effect_possible:false,error:null,trace:[],recovery_operation_id:recoveryOperationId,
           output:{resolution:'released_after_proof',goal_verified:false,original_outcome:structuredClone(operation.outcome)}};
       }catch(error){
+        if(operation.retainedDraftChanged)throw Error(editedDraftAdvice);
         // The original operation keeps its gate. A blocker the user can clear is
         // named explicitly instead of leaving an empty recovery list.
         const message=String(error?.message??error).slice(0,1000);
@@ -3275,7 +3429,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       await remember(record,'recovery_completed',returned);
       auxiliary.set(recoveryOperationId,{signature,outcome:structuredClone(returned)});
       return structuredClone(returned);
-    }finally{running=false;}
+    }finally{delete operation.releaseDraftKey;running=false;}
   };
   const saveConnectionPending=operation=>!operation?.transportUncertain
     &&['package.save_as','package.save_checkpoint'].includes(operation?.action.action_key)
@@ -3284,6 +3438,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const base = [{ tool: 'dock_workspace_observe', arguments: {}, required_fields: [],
       requires: [], provides: ['observation_id', 'fresh_ui_refs'] }];
     if (!operation || pending !== operation) return { recovery_options: [], next_steps: base };
+    if(operation.retainedDraftChanged)return {recovery_options:[],next_steps:[],internal_resume_available:false,
+      next_step:{instruction:editedDraftAdvice}};
     if(operation.releaseRefused?.identityChanged){
       if(canReleaseAfterReload(operation))return {recovery_options:['abandon_operation'],next_steps:[{
         tool:'dock_operation_recover',arguments:{operation_id:operation.id,strategy:'abandon_operation'},
@@ -3418,7 +3574,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         || other.nodeApply.request.parameters.destination === destination));
   }
   function browserRecoveryTrigger(operation, advice) {
-    if (operation?.releaseRefused?.identityChanged) return null;
+    if (operation?.retainedDraftChanged||operation?.releaseRefused?.identityChanged) return null;
     const exported = exportRecoveryTrigger(operation);
     if (exported) return exported;
     if (!browserRecovery || !operation || addOnlyWindowStep(operation) || pending !== operation || operation.action.capability !== 'node.apply'
@@ -3484,6 +3640,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         return { stopped: false, reason: 'The operation is no longer eligible for browser recovery' };
       if (running || nodeJobs.busy || delivery.busy || delivery.blocksMutations || sourceReads.busy) return { stopped: false, reason: 'A Dock action is still running' };
       if (operation.transportUncertain) return { stopped: false, reason: 'The last browser call of this operation is unconfirmed' };
+      try{await checkDraftBeforeRelease(operation);}
+      catch(error){return {stopped:false,reason:error.message};}
       if(operation.nodeApply?.pending?.phase==='workflow'){
         try{await verifyPendingWorkflowReceipt({operation,adapter:operation.nodeTargetAdapter,deadline:now()+10000,now});}
         catch(error){return {stopped:false,reason:String(error.message).slice(0,1000)};}
@@ -3651,9 +3809,27 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       &&!operation.nodeApply.finish_resume_refused&&typeof operation.nodeApplyDrivers?.verifyPendingFinish==='function';
     return !operation||pending!==operation||!configureContinuation&&!openContinuation&&!finishContinuation&&(!!operation.nodeApply?.pending||!operation.cleanupConfirmed);
   };
-  const nodeJobs=createNodeOperationRunner({run:(request,options)=>runtime.runNodeApply(request,options),
+  const nodeJobs=createNodeOperationRunner({async run(request,options){
+      const {continuation}=options;
+      if(!continuation)return runtime.runNodeApply(request,options);
+      const operation=operations.get(request.operation_id);
+      if(!options.resume||pending!==operation||!operation||now()>=continuation.expiresAt)
+        throw Error('The checked Loginom continuation is no longer available');
+      const code=`async page=>({status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
+        phase:'observed',effect_possible:false,error:null,trace:[],output:{
+          unchanged:await page.evaluate(${verifyRetainedStep.toString()},${JSON.stringify(continuation.ticket)})}})`;
+      const checked=await execute(code,{timeout:6000,signal:options.signal}).catch(()=>null);
+      if(checked?.status==='SUCCEEDED'&&checked.output?.unchanged==='RETAINED_DRAFT_CHANGED')continuation.refuseDraft();
+      options.signal.throwIfAborted();
+      if(now()>=continuation.expiresAt||checked?.status!=='SUCCEEDED'||checked.output?.unchanged!==true)
+        throw Error('The checked Loginom window or draft changed before continuation');
+      operation.retainedContinuation=continuation;
+      try{return await runtime.runNodeApply(request,options);}
+      finally{delete operation.retainedContinuation;}
+    },
     admitResume:id=>{
       const operation=operations.get(id),phase=operation?.nodeApply?.pending?.phase,drivers=operation?.nodeApplyDrivers;
+      if(operation?.retainedDraftChanged)throw Error(editedDraftAdvice);
       if(operation?.nodeApply?.result?.checkpoint_kind==='local_node_released')
         throw new Error('The original node operation was released; follow its next_step with a NEW operation_id');
       // Эти фазы сначала сверяют собственные квитанции; итоговую проверку делает runNodeApply.
@@ -3802,7 +3978,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const owner=state=>[state.origin,state.loginom_build,state.dom_epoch?.document,state.workflow_ref];
         const binding=state=>[...owner(state),state.active_tab_ref,state.package_identity,state.file_storage?.directory??null];
         const quiet=state=>state?.authenticated===true&&!state.ui?.masks?.length&&!state.ui?.dialogs?.length;
-        let workflowBeforeFiles,filesEntered,filesCheckpoint,navigationUncertain=false;
+        const strip='MF;cntMain;cntWorkspace;Workspace;t.br';
+        const filesButtonTid='MF;cntMain;tlbMainToolbar;btnFilestorage';
+        const tabStrip=state=>detail(state,one(state.ui.elements.filter(e=>e.tid===strip)));
+        const tabMatches=(tab,state)=>tab.tid===state.workflow_ref.tab_tid&&tab.ref===state.active_tab_ref;
+        const sameTab=(a,b)=>a.active_tab_ref&&a.active_tab_ref===b.active_tab_ref&&same(owner(a),owner(b));
+        let workflowBeforeFiles,verifiedFilesOwner,filesCheckpoint,navigationUncertain=false;
+        let tabsBeforeFiles=[];
         const noGesture=result=>result.status==='NOT_APPLIED'&&result.phase==='preconditions'&&result.effect_possible===false
           &&result.cleanup_complete===true&&Array.isArray(result.trace)
           &&!result.trace.some(t=>['ui_preconditions_verified','ui_gesture_applied','ui_scroll_applied'].includes(t.event));
@@ -3854,13 +4036,16 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             }
           }
           const original=binding(s),rootIdentity=s.observation_root?.identity??e.identity??{anchor_tid:e.tid,path:[]};let settled=null;
+          const workflowContext=e.tid===filesButtonTid&&s.navigation_context?.kind==='workflow'&&s.navigation_context.status==='observed'
+            ?s.navigation_context:null;
+          const matchesBinding=fresh=>same(binding(fresh),original)&&(!workflowContext||same(fresh.navigation_context,workflowContext));
           const matchesTarget=item=>item.tid===e.tid&&(!exactRef||item.ref===exactRef)&&same(item.identity,e.identity)&&same(item.signature,e.signature);
           for(let attempt=0;attempt<3;attempt++){
             let previous=null;
             s=await ready(async()=>{
               const fresh=await read({rootRef:e.ref,observationId:s.observation_id});
               const matches=fresh.ui.elements.filter(matchesTarget);
-              if(!same(binding(fresh),original)||matches.length!==1)throw Error('Server storage navigation target changed');
+              if(!matchesBinding(fresh)||matches.length!==1)throw Error('Server storage navigation target changed');
               const item=matches[0],stamp=[fresh.dom_epoch,item.bounding_box,item.interaction];
               const interaction=item.interaction?.state;
               const canSettle=interaction==='point_observed'||exactRef&&['outside_viewport','point_not_observed'].includes(interaction);
@@ -3882,7 +4067,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             const root=one(discovered.ui.elements.filter(item=>same(item.identity??{anchor_tid:item.tid,path:[]},rootIdentity)));
             const fresh=await detail(discovered,root);
             const matches=fresh.ui.elements.filter(matchesTarget);
-            if(!same(binding(fresh),original)||matches.length!==1)throw Error('Server storage navigation target changed');
+            if(!matchesBinding(fresh)||matches.length!==1)throw Error('Server storage navigation target changed');
             s=fresh;e=matches[0];
           }
         };
@@ -3894,7 +4079,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           }
           throw Error('Server storage UI is not ready');
         };
-        const directory=(expected,owner)=>ready(async()=>{
+        const directory=(expected,previous)=>ready(async()=>{
           const s=await roots();
           // The confirmed Files click can precede its tab/region mounting.
           // Reading the previous graph's NavigationPanel races its detach.
@@ -3906,22 +4091,33 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           // Loginom can replace the newly mounted Files tab with the previous
           // one after a confirmed click. Its route belongs to a different tab;
           // stop waiting for that route and plan from the restored breadcrumbs.
-          if(owner&&fresh.file_storage?.status==='observed'
-            &&fresh.dom_epoch.document===owner.dom_epoch.document
-            &&JSON.stringify(fresh.workflow_ref)!==JSON.stringify(owner.workflow_ref))
+          if(previous&&fresh.file_storage?.status==='observed'
+            &&fresh.dom_epoch.document===previous.dom_epoch.document
+            &&!same(fresh.workflow_ref,previous.workflow_ref)){
+            if(workflowBeforeFiles){
+              let tabs;
+              try{tabs=await tabStrip(s);}catch(error){if(error.code==='UI_ROOT_STALE')return null;throw error;}
+              if(!quiet(tabs)||!same(binding(tabs),binding(fresh))||!sameTab(previous,verifiedFilesOwner)
+                ||!same(owner(fresh).slice(0,3),owner(workflowBeforeFiles).slice(0,3))
+                ||tabsBeforeFiles.filter(tab=>tabMatches(tab,fresh)).length!==1
+                ||tabs.ui.elements.filter(tab=>tabMatches(tab,fresh)).length!==1
+                ||tabsBeforeFiles.some(tab=>(tab.tid===previous.workflow_ref.tab_tid||tab.ref===previous.active_tab_ref)
+                  &&!tabMatches(tab,previous)))
+                throw Error('Original Files owner could not be verified');
+              verifiedFilesOwner=fresh;
+            }
             throw Object.assign(Error('Files tab restored'),{storageRestored:fresh});
+          }
           return fresh;
         },s=>s.file_storage?.status==='observed'&&(expected===undefined||s.file_storage.directory===expected));
         const restoreWorkflow=async()=>{
-          if(!filesCheckpoint||!filesEntered||!same(owner(filesCheckpoint),owner(filesEntered))
-            ||filesCheckpoint.active_tab_ref!==filesEntered.active_tab_ref
+          if(!filesCheckpoint||!verifiedFilesOwner||!sameTab(filesCheckpoint,verifiedFilesOwner)
             ||!same(owner(filesCheckpoint).slice(0,3),owner(workflowBeforeFiles).slice(0,3)))
             throw Error('Original Files owner could not be verified');
           // Reserve bounded cleanup after lookup expiry and leave five seconds
           // to deliver a public receipt before the 105 s IPC timeout.
           deadline=Math.min(now()+15000,deadlineAt??Infinity,consume?Infinity:started+100000);
-          const strip='MF;cntMain;cntWorkspace;Workspace;t.br',r=await roots();
-          const tabs=await detail(r,one(r.ui.elements.filter(e=>e.tid===strip)));
+          const tabs=await tabStrip(await roots());
           if(!quiet(tabs)||!same(binding(tabs),binding(filesCheckpoint)))throw Error('Files owner changed before return');
           const tab=one(tabs.ui.elements.filter(e=>e.tid===workflowBeforeFiles.workflow_ref.tab_tid&&e.ref===workflowBeforeFiles.active_tab_ref));
           if(!await act(tabs,tab,'click',{},tab.ref))return 'refused';
@@ -3939,12 +4135,28 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           const initial=await roots();
           if(!initial.ui.elements.some(e=>e.tid?.includes(';FileStorageForm;'))){
             const toolbar=await detail(initial,one(initial.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar'),'main_toolbar'));
-            const before=await act(toolbar,one(toolbar.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnFilestorage'),'files_button'));
+            if(toolbar.navigation_context?.kind==='workflow'&&toolbar.navigation_context.status==='observed'
+              &&toolbar.active_tab_ref&&toolbar.package_identity){
+              let tabs;
+              try{tabs=await tabStrip(initial);}catch(error){
+                if(error.code!=='UI_ROOT_STALE')throw error;
+                const fresh=await roots();
+                if(!same(owner(fresh),owner(toolbar)))throw Error('Original workflow owner could not be verified');
+                tabs=await tabStrip(fresh);
+              }
+              if(!quiet(tabs)||!same(binding(tabs),binding(toolbar))||!same(tabs.navigation_context,toolbar.navigation_context)
+                ||tabs.ui.elements.filter(tab=>tabMatches(tab,toolbar)).length!==1)
+                throw Error('Original workflow owner could not be verified');
+              tabsBeforeFiles=tabs.ui.elements.filter(tab=>tab.tid?.startsWith(strip+';tb'));
+            }
+            const before=await act(toolbar,one(toolbar.ui.elements.filter(e=>e.tid===filesButtonTid),'files_button'));
             if(before.navigation_context?.kind==='workflow'&&before.navigation_context.status==='observed'
-              &&before.active_tab_ref&&before.package_identity)workflowBeforeFiles=before;
+              &&before.active_tab_ref&&before.package_identity){
+              workflowBeforeFiles=before;
+            }
           }
           let current=await directory();const destination=listing?path:path.slice(0,path.lastIndexOf('/'));
-          filesEntered=filesCheckpoint=current;
+          verifiedFilesOwner=filesCheckpoint=current;
           const row=async name=>{
             const parent=current;let last;
             return findNativeStorageRow({name,guard,roots:async()=>{last=await roots();return last;},
@@ -4090,7 +4302,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(!['source','context'].includes(args.kind)){
         if(sourceReads.busy||sourceReads.unsettled)throw Error('JavaScript source read retains the Dock browser');
         if(sourceReads.has(args.operation_id))throw Error('Operation ID belongs to a JavaScript read');
-        const read=buildNodeReadRequest(args,operations.get(args.source_operation_id)??recoveryReceipts.get(args.source_operation_id),{saves:[...operations.values()]});
+        const {request:read,defaults}=planNodeRead(args,operations.get(args.source_operation_id)??recoveryReceipts.get(args.source_operation_id),{saves:[...operations.values()]});
         // Completed node receipts retain their original navigation. Follow our
         // verified Save chain, including a native-identity-verified reopen.
         for(const save of operations.values()){
@@ -4110,7 +4322,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             read.workflow_ref=structuredClone(next);
           }
         }
-        return nodeJobs.start(read);
+        return nodeJobs.start(read,{readDefaults:defaults});
       }
       if(!sourceReads.has(args.operation_id)
         &&(operations.has(args.operation_id)||auxiliary.has(args.operation_id)||nodeJobs.has(args.operation_id)))
@@ -4123,6 +4335,60 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       finally{running=false;}
     },
     nodeApplyStatus:id=>sourceReads.has(id)?sourceReads.status(id):nodeJobs.status(id),
+    nodeOutputInput(operationId,port) {
+      const operation=operations.get(operationId);
+      const witness=operation?.nodeOutputWitnesses?.get(port.port_guid);
+      if(!witness?.input||witness.request.execution.execution_id!==port.execution_id)return;
+      if(!operation.nodeInputLink)return;
+      for(const source of operations.values()){
+        const receipt=linkedInputReceipt(witness.input,source,witness.binding.node,operation.nodeInputLink);
+        if(receipt)return receipt;
+      }
+    },
+    async readNodeOutput(receipt,signal) {
+      if(!nodeOutputRedactor||nodeOutputCleanupUnconfirmed||signal?.aborted||running||pending||nodeJobs.unsettled||sourceReads.unsettled||delivery.unsettled)return null;
+      const operation=operations.get(receipt.operationId),outcome=operation?.outcome,node=outcome?.output;
+      if(outcome?.status!=='SUCCEEDED'||outcome.cleanup_complete!==true||node?.execution?.status!=='completed'
+        ||node.execution.execution_id!==receipt.executionId)return null;
+      const port=node.output?.ports?.find(port=>port.port_guid===receipt.portGuid&&confirmedTablePort(port,receipt.executionId));
+      const witness=port&&operation.nodeOutputWitnesses?.get(port.port_guid);
+      if(!witness||witness.request.execution.execution_id!==receipt.executionId)return null;
+      const {captureInput,rowOffset,...original}=witness.request;
+      const request={...original,sampleRows:100,expectedPortGuid:port.port_guid};
+      const options={origin:targetOrigin,build:targetBuild,deadline:now()+nodeOutputReadBudget,cancelId:++nextNodeOutputRead};
+      const cancel=async()=>cancelNodePortOutput(nodeOutputPages(),witness.binding.document_id,options.cancelId);
+      const abort=()=>{void cancel().catch(()=>undefined);};
+      const envelope={status:'SUCCEEDED',action_key:'node.output.read',action_revision:'1',operation_id:operation.id,
+        phase:'read',effect_possible:false,cleanup_complete:true,trace:[],error:null};
+      const onStorageIdentityRefusal={...envelope,status:'NOT_APPLIED',phase:'storage_identity',
+        output:{value:{verified:false,cleanup_complete:true,reason:'storage_identity'}}};
+      const dispatch=async(code,{timeout=Infinity}={})=>{
+        const remaining=options.deadline-now();
+        const response=await execute('async page=>({...'+JSON.stringify(envelope)+',output:{value:await ('+code+')(page)}})',{
+          timeout:Math.min(timeout,remaining+nodeOutputCleanupAllowance),storageSession:'node-output-read',onStorageIdentityRefusal});
+        if(response?.action_key!==envelope.action_key||response.operation_id!==operation.id)return;
+        if(response.status==='NOT_APPLIED'&&response.phase===onStorageIdentityRefusal.phase
+          &&response.effect_possible===false&&response.cleanup_complete===true)return onStorageIdentityRefusal.output.value;
+        if(response.status==='SUCCEEDED'&&response.phase===envelope.phase)return response.output?.value;
+      };
+      const read=async(code,settings)=>{
+        if(signal?.aborted||now()>=options.deadline)return;
+        const result=await dispatch(code,settings).catch(()=>undefined);
+        if(result?.cleanup_complete!==true){
+          nodeOutputCleanupUnconfirmed={documentId:witness.binding.document_id,cancelId:options.cancelId,origin:options.origin};
+          return;
+        }
+        return result;
+      };
+      running=true;
+      signal?.addEventListener('abort',abort,{once:true});
+      try{
+        const result=operation.parameters.target.type==='research.quality'&&request.port===4?
+          await readQualityPortOutput(dispatch,witness.binding,request,options,read):
+          await read(makeNodePortOutputCode(witness.binding,request,options));
+        return signal?.aborted?null:sampleFromReceipt(port,result,nodeOutputRedactor);
+      }finally{signal?.removeEventListener('abort',abort);running=false;}
+    },
     nodeApplyWorkflow:id=>nodeJobs.workflow(id),
     savedGraphBefore: id => operations.get(id)?.saveGraph,
     saveNodeLabels(documentId, workflowId) {
@@ -4831,6 +5097,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(auxiliary.has(operationId))throw new Error('Operation ID conflicts with a recovery or UI operation');
       if(operation&&operation.signature!==signature)throw new Error('operation_id was already used with different parameters or handler');
       if(pending&&pending!==operation)throw new Error('Another Dock operation remains pending');
+      if(resume&&operation?.retainedDraftChanged)throw Error(editedDraftAdvice);
       if(operation&&!resume)return inspectApply(operation);
       if(resume&&operation?.nodeApply?.pending?.phase==='input_mapping'&&operation.nodeApplyDrivers?.recoverInputMapping){
         running=true;
@@ -4917,6 +5184,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           operation={id:operationId,signature,parameters:request,scanReceipt:structuredClone(scanReceipt),nativeErrorRedactor:redactor,
             action:{action_key:'node.apply',capability:'node.apply',revision:request.contract_revision},
             checkpoint:{document_id:request.document_id,workflow_ref:request.workflow_ref},deadline:admissionDeadline};
+          if(nodeOutputRedactor)operation.nodeOutputWitnesses=new Map();
           if(admissionUncertainty?.child){
             const child=admissionUncertainty.child;
             operation.lastReceipt=child.lastReceipt;
@@ -4944,7 +5212,14 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             }
             const response=await execute(wrap(code),options);
             if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
-            return response.output.value;
+            const result=response.output.value;
+            if(result?.operation_id===reference?.id&&result?.action_key===reference?.action_key){
+              if(result?.error?.code==='RETAINED_DRAFT_CHANGED'){
+                if(operation.releaseDraftKey)markEditedDraft(operation.id);
+                operation.retainedContinuation?.refuseDraft();
+              }else if(result?.effect_possible===true)delete operation.retainedContinuation;
+            }
+            return result;
           };
           operation.nodeApplyDrivers=addOnly?{
             verifySource:async()=>({verified:true,cleanup_complete:true,effect_possible:false}),
@@ -5066,6 +5341,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                   await sourcePreflight();
                   if(preflight?.target_inputs)throw Error('Checkpointed source preflight cannot replace target inputs');
                 }}:{})});
+              const checkpoint=operation.targetPhase?.final_graph,nodeId=result.node?.ref?.node_id;
+              if(result.status==='SUCCEEDED'&&!result.replayed&&request.finish==='execute'&&operation.nodeOutputWitnesses
+                &&checkpoint?.links.filter(link=>link.target===nodeId).length===1&&ctx.deadline-now()>2000){
+                const observed=await operation.nodeTargetAdapter.observeInputLink?.(targetRequest,nodeId,now()+2000).catch(()=>undefined);
+                if(observed?.input_link){
+                  const {input_link,...observedGraph}=observed;
+                  if(sameDomainGraph(checkpoint,observedGraph))operation.nodeInputLink=input_link;
+                }
+              }
             }finally{operation.deadline=overallDeadline;}
             if(result.status!=='SUCCEEDED'){
               const error=Object.assign(new Error(result.error??'Node target is not verified'),{code:result.error_code});
@@ -5144,7 +5428,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       validateActionParameters(action.input_schema, parameters);
       if (quitPackage !== undefined && (actionKey !== 'package.save_checkpoint'
         || typeof quitPackage?.documentId !== 'string' || !quitPackage.documentId
-        || !Number.isSafeInteger(quitPackage.packageId) || quitPackage.packageId < 1 || quitPackage.path !== parameters.path))
+        || !Number.isSafeInteger(quitPackage.packageId) || quitPackage.packageId < 1
+        || (quitPackage.path === null ? parameters.conflict_policy !== 'fail' : quitPackage.path !== parameters.path)))
         throw Error('Invalid quit Save target');
       if (operationId !== undefined && (typeof operationId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(operationId))) {
         throw new Error('operation_id must be a stable identifier with at most 128 characters');
@@ -5244,7 +5529,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }});
   // Internal delivery calls retain the original runtime methods. The returned
   // facade prevents a second caller from changing UI between transfer stages.
-  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','saveNodeLabels','waitNodeApply']);
+  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','saveNodeLabels','waitNodeApply','nodeOutputInput']);
   const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode']);
   const exposed=Object.fromEntries(Object.entries(runtime).map(([name,value])=>[name,typeof value!=='function'||readOnly.has(name)?value:
     (...args)=>{
@@ -5266,17 +5551,17 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }]));
   return Object.freeze({...exposed,...browserRecoveryApi,
     nodeFeedFacts:id=>{
-      const verificationRequest=nodeJobs.verificationRequest(id);
-      const state=operations.get(id)?.nodeApply;
+      const admission={verificationRequest:nodeJobs.verificationRequest(id),readSelection:nodeJobs.readSelection(id)};
+      const operation=operations.get(id),state=operation?.nodeApply;
       const observed=state?.phases.find(phase=>phase.phase==='target')?.value?.target?.node;
-      if(!observed||observed.ref?.node_id!==state.node?.node_id)return {verificationRequest};
+      if(!observed||observed.ref?.node_id!==state.node?.node_id)return admission;
       const finish=state.phases.find(phase=>phase.phase==='finish')?.value;
       const label=finish?.node_label??observed.label;
       const request=state.request;
       const kind=request.mode===NODE_READ_MODE?'read':request.mode==='add_only'?'add':request.finish==='execute'
         ?observed.type?.startsWith('exports.')?'export':'execute'
         :request.finish==='done'?'configure':undefined;
-      return {node:{ref:observed.ref,label,type:observed.type},kind,verificationRequest,
+      return {...admission,node:{ref:observed.ref,label,type:observed.type},kind,configuration:operation.outcome?.output?.configuration,
         launchedExecutionId:finish?.mode==='execute'?finish.execution_id:undefined,
         executionWindow:receiptSequence&&{runtimeId:receiptSequence.id,documentId:observed.ref.document_id,
           startSequence:state.execution_started,confirmedSequence:state.execution_confirmed}};
@@ -5285,27 +5570,87 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // node/recovery gate still blocks package cleanup; it cannot block draining
     // the owned worker or removing its private local download cache.
     closeNodeOperations:()=>nodeJobs.close(),
+    markEditedDraft,settleEditedDraft,isEditedDraft:id=>operations.get(id)?.retainedDraftChanged===true,
+    manualGraphEditObserved:id=>operations.get(id)?.targetPhase?.manualEditObserved===true,
     stepReceipt:id=>operations.get(id)?.outcome,
+    stepReboundScope:id=>operations.get(id)?.reboundScope,
+    stepContinuationWindow(id){
+      const state=pending?.nodeApply,ref=pending?.lastReceipt;
+      if(pending?.id!==id||!state?.node||ref?.action_key!=='ui.act'||pending.transportUncertain)return;
+      const advice=dockRecoveryAdvice(pending);
+      if(!advice.internal_resume_available&&!advice.next_steps.some(next=>next.tool==='dock_node_resume'))return;
+      return {binding:{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node},
+        reference:{key:receiptNamespace+'/'+ref.id,id:ref.id,signature:ref.signature}};
+    },
+    async checkStepContinuation(id,signal,checkedGraph){
+      const operation=pending;
+      if(operation?.id!==id||running||nodeJobs.busy)return;
+      const state=operation.nodeApply;
+      if(!state)return;
+      const phase=state.pending?.phase;
+      const expiresAt=Math.min(state.deadline,state.configure_deadline??Infinity,state.pending?.deadline??Infinity);
+      if(now()>=expiresAt)return;
+      const graphConflict=phase==='target'&&operation.outcome?.error?.code==='NODE_GRAPH_CONFLICT';
+      const drivers=operation.nodeApplyDrivers;
+      const mapping=phase==='input_mapping'&&typeof drivers?.inspectInputMapping==='function'
+        ||phase==='output_mapping'&&typeof drivers?.inspectOutputMapping==='function';
+      if(graphConflict||mapping)await inspectApply(operation,signal,{graphConflict,checkedGraph,expiresAt});
+      else if(state.target_reconciled&&!phase&&!state.node&&operation.targetPhase){
+        running=true;
+        try{
+          const {graph}=validateNodeApplyRequest(state.request,nodeApplyHandlers);
+          const result=await inspectNodeTarget({request:graph,operation,adapter:operation.nodeTargetAdapter,
+            record:nodeTargetRecord,deadline:Math.min(expiresAt,now()+8000),signal,
+            graphConflict:operation.targetPhase.graph_conflict_reconciled===true,checkedGraph});
+          if(result.resume_available!==true&&result.status!=='SUCCEEDED')return;
+        }finally{running=false;}
+      }
+      signal?.throwIfAborted();
+      const current=operation.outcome;
+      // The step guard admits exactly the continuation that inspection offers.
+      // Resume reverifies its phase receipt and may still refuse before any effect.
+      const advice=dockRecoveryAdvice(operation);
+      const offered=advice.internal_resume_available===true||advice.next_steps.some(next=>next.tool==='dock_node_resume');
+      if(pending===operation&&now()<expiresAt&&(current?.error?.code==='NODE_PHASE_RECOVERED'&&current.cleanup_complete===true
+        ||offered))return {receipt:current,expiresAt};
+    },
     stepCheckBusy:()=>!!(running||nodeJobs.busy||leased||storageNavigating||serverDownloads?.unsettled||delivery.unsettled||sourceReads.unsettled),
     async settleUnappliedStep(id,graph,{signal,deadline}){
       const operation=pending;
       if(operation?.id!==id||running||nodeJobs.busy||operation.transportUncertain)return false;
       const target=operation.targetPhase,effect=target?.pending,state=operation.nodeApply;
-      if(!effect||target.receipts.length||state&&(state.pending?.phase!=='target'||state.phases.some(p=>p.effect_possible!==false))
-        ||!sameDomainGraph(effect.before,graph))return false;
-      // Inspect the exact native receipt. An equal graph alone cannot disprove a write.
+      // The workflow activation can have an acknowledged UI effect. Here the
+      // target stopped before preparing any graph gesture, with its cleanup proved.
+      const preCreateConflict=operation.outcome?.error?.code==='NODE_GRAPH_CONFLICT'
+        &&state?.pending?.phase==='target'&&state.cleanup_complete===true&&state.request.target.kind==='new'
+        &&state.phases.every(phase=>phase.effect_possible===false||phase.phase==='workflow')
+        &&target?.baseline&&!target.effect_possible&&!effect&&!target.targetId&&!target.receipts.length
+        &&!sameObservedNodeGraph(graph,target.baseline);
+      if(!preCreateConflict&&(!effect||target.receipts.length
+        ||state&&(state.pending?.phase!=='target'||state.phases.some(p=>p.effect_possible!==false))
+        ||!sameDomainGraph(effect.before,graph)))return false;
       running=true;
       try{
-        const result=await operation.nodeTargetAdapter.reconcile(effect,graph,deadline,signal);
-        const receipt=normalizeGraphRefusal(effect,result?.receipt);
-        if(result?.completed!==true||result.cleanup_complete!==true||receipt?.status!=='NOT_APPLIED'
-          ||receipt.effect_possible!==false)return false;
-        const request=state?validateNodeApplyRequest(state.request,nodeApplyHandlers).graph:operation.parameters;
-        const after=await operation.nodeTargetAdapter.observe(request,deadline,signal);
-        signal?.throwIfAborted();
-        if(!after.interaction_ready||!sameDomainGraph(graph,after))return false;
+        let after;
+        if(preCreateConflict){
+          const proof=await releaseNodeTarget({operation,adapter:operation.nodeTargetAdapter,
+            record:nodeTargetRecord,readReceipt:ref=>readReceipt(operation,ref),deadline,signal,now,checkedPreCreateGraph:graph});
+          if(proof.target_state!=='not_created')return false;
+          after=proof.graph;
+        }else{
+          // Inspect the exact native receipt. An equal graph alone cannot disprove a write.
+          const result=await operation.nodeTargetAdapter.reconcile(effect,graph,deadline,signal);
+          const receipt=normalizeGraphRefusal(effect,result?.receipt);
+          if(result?.completed!==true||result.cleanup_complete!==true||receipt?.status!=='NOT_APPLIED'
+            ||receipt.effect_possible!==false)return false;
+          const request=state?validateNodeApplyRequest(state.request,nodeApplyHandlers).graph:operation.parameters;
+          after=await operation.nodeTargetAdapter.observe(request,deadline,signal);
+          signal?.throwIfAborted();
+          if(!after.interaction_ready||!sameDomainGraph(graph,after))return false;
+        }
         const outcome={...operation.outcome,status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,phase:'checked',
-          error:{code:'NODE_WRITE_NOT_APPLIED',message:'The original graph gesture was confirmed not applied.'}};
+          error:{code:'NODE_WRITE_NOT_APPLIED',message:preCreateConflict
+            ?'The original step stopped before creating the node.':'The original graph gesture was confirmed not applied.'}};
         if(state)outcome.output={...outcome.output,status:outcome.status,effect_possible:false,cleanup_complete:true,pending_phase:null,error:outcome.error};
         await remember(operation,'reconciled_without_effect',outcome);
         target.pending=null;target.effect_possible=false;target.last_graph=after;
@@ -5323,6 +5668,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // recovery mode.
     hasActiveWork:()=>!!(storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
     knowsWriteOperation: id => operations.has(id) || auxiliary.has(id) || nodeJobs.has(id),
+    hasUnconfirmedNodeOutputCleanup:()=>nodeOutputCleanupUnconfirmed!==undefined,
+    async recheckNodeOutputCleanup(){
+      const receipt=nodeOutputCleanupUnconfirmed;
+      if(receipt&&await nodePortOutputCleanupConfirmed(nodeOutputPages(),receipt))nodeOutputCleanupUnconfirmed=undefined;
+      return nodeOutputCleanupUnconfirmed===undefined;
+    },
     hasUnsettledWork:()=>!!(storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
     deliverArtifact:(request,options)=>delivery.deliver(request,options),
     deliverPackageArtifact:(request,options)=>delivery.deliver(request,{...options,packageUpload:true}),

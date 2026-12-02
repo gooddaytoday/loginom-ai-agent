@@ -458,6 +458,22 @@ test('opaque editor reference performs real keyboard input and leaves commit to 
   assert.equal(committed.status, 'SUCCEEDED'); assert.equal(page.committed, 'Исправленное имя');
 });
 
+test('a checked draft changed while resolving the target refuses Escape before sending a key', async()=>{
+  const page=new Page(), editor=page.add('textarea','Settings;Editor','',{x:40,y:200,width:120,height:25});
+  const other=page.add('input','Settings;Condition','',{x:40,y:240,width:120,height:25});
+  other.value='17';
+  const snapshot=await page.observe(), ref=snapshot.ui.elements.find(e=>e.tid==='Settings;Editor').ref;
+  const original=other.value;
+  page[Symbol.for('loginom-dock.retained-step-gesture.v1')]=async()=>other.value===original;
+  page.beforeHandleGeometry=()=>{other.value='42';};
+  const result=await page.act({verb:'press',ref,key:'Escape'},snapshot);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'RETAINED_STEP_CHANGED');
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(page.events,[]);
+  assert.equal(other.value,'42');
+});
+
 test('active graph editors and graph controls survive the cap, while inactive workflows are excluded', async () => {
   const page = new Page();
   for (let index = 0; index < 250; index++) page.add('button', `MF;TF-1;ModelForm;btnComponent-${index}`, String(index));

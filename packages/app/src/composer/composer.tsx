@@ -101,6 +101,13 @@ export function Composer(props: {
       <Show when={!props.readOnly && props.model.mode() === "normal" && props.model.extension} keyed>
         {(extension) => <PluginSlot at="composer.above" input={extension.input} />}
       </Show>
+      <Show when={!props.readOnly && props.model.mode() === "normal" && props.model.trialSkill?.()}>
+        {(name) => (
+          <div role="status" class="rounded-md bg-v2-background-bg-layer-02 px-3 py-2 text-sm">
+            {language.t("prompt.skillTrial", { name: name() })}
+          </div>
+        )}
+      </Show>
       <Show when={props.model.modelStatus}>
         {(status) => (
           <div role="status" class="flex flex-wrap items-center gap-2 text-sm text-v2-state-fg-warning">

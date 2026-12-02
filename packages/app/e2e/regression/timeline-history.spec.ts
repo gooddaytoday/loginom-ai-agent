@@ -350,6 +350,21 @@ test.describe("timeline history", () => {
     const loads = { started: 0, ended: 0 }
     await page.setViewportSize({ width: 1280, height: 1400 })
     await openStressTarget(page, {
+      onRpc({ rpcID, method }) {
+        if (rpcID === "loginom.package-state" && method === "snapshot")
+          return {
+            output: {
+              open: false,
+              path: null,
+              modified: null,
+              modifiedDetectedAt: null,
+              lastSave: null,
+              staleForSeconds: null,
+            },
+          }
+        if (rpcID === "loginom.work" && method === "busy") return { output: { busy: null } }
+        if (rpcID === "loginom.windows" && method === "list") return { output: [] }
+      },
       // Older pages land only between scroll steps, so a step never races the prepend.
       beforeMessagesResponse: ({ before }) =>
         before ? new Promise<void>((resolve) => held.push(resolve)) : Promise.resolve(),

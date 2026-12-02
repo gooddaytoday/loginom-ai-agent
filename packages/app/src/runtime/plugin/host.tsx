@@ -24,6 +24,7 @@ import {
 import { createStore } from "solid-js/store"
 import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry } from "@opencode/plugin/gui/host"
 import {
+  BeforeSessionClose,
   BuiltinContract,
   ComposerNoteHandler,
   BuiltinProviderSetup,
@@ -34,7 +35,9 @@ import {
   PermissionDock,
   QuestionRenderer,
   ShellNavigation,
+  TimelineInstructionSource,
   ToolRenderer,
+  TurnResultRenderer,
   type BuiltinCatalog,
   type BuiltinContext,
 } from "@opencode/plugin/gui/builtin"
@@ -841,7 +844,13 @@ function createHost(input: HostInput) {
         const toolRenderer = registryID === ToolRenderer.id
         const restrictSlot = registryID === BuiltinSlot.id && !builtin
 
+        if (registryID === BeforeSessionClose.id && !builtin)
+          throw new Error("Only built-in plugins can guard session closes")
+
         if (toolRenderer && !builtin) throw new Error("Only built-in plugins can add tool renderers")
+
+        if (registryID === TimelineInstructionSource.id && !builtin)
+          throw new Error("Only built-in plugins can add timeline instruction sources")
 
         if (registryID === ComposerAddItem.id && !builtin)
           throw new Error("Only built-in plugins can add composer menu items")
@@ -852,7 +861,13 @@ function createHost(input: HostInput) {
         if (registryID === QuestionRenderer.id && !builtin)
           throw new Error("Only built-in plugins can add question renderers")
 
+        if (registryID === TurnResultRenderer.id && !builtin)
+          throw new Error("Only built-in plugins can add turn result renderers")
+
         if (registryID === PermissionDock.id && !builtin) throw new Error("Only built-in plugins can add permission docks")
+
+        if (registryID === TurnResultRenderer.id && !builtin)
+          throw new Error("Only built-in plugins can add turn result renderers")
 
         if (registryID === ComposerNoteHandler.id && !builtin)
           throw new Error("Only built-in plugins can add composer note handlers")
@@ -874,7 +889,15 @@ function createHost(input: HostInput) {
           claimed = undefined
         }
 
+        const disallowedSlot = (value: T | undefined) =>
+          restrictSlot &&
+          Predicate.hasProperty(value, "at") &&
+          (value.at === "session.timeline.end" || value.at === "session.sidebar.status")
+
         const validate = (value: T | undefined) => {
+          if (disallowedSlot(value))
+            throw new Error("Only built-in plugins can add timeline and conversation status slots")
+
           if (
             restrictSlot &&
             Predicate.hasProperty(value, "at") &&
@@ -936,7 +959,15 @@ function createHost(input: HostInput) {
         const initial = validate(reactive ? untrack(() => read?.()) : item)
 
         const value =
-          (toolRenderer || restrictSlot) && read ? runWithOwner(owner, () => createMemo(() => validate(read()))) : read
+          (toolRenderer || restrictSlot) && read
+            ? runWithOwner(owner, () =>
+                createMemo(() => {
+                  const current = read()
+
+                  return disallowedSlot(current) ? undefined : validate(current)
+                }),
+              )
+            : read
 
         const key = `${plugin}/${++sequence.value}`
 

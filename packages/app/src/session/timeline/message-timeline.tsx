@@ -4,7 +4,7 @@ import { ModelRetry, ModelStop, readModelContinuation, stopReason } from "./mode
 import { MODEL_STOP_ACTION_TIMEOUT_MS } from "./model-stop-machine"
 import { sameModel } from "../free-limit-reset"
 import { modelConnectionRestricted, useSessionConfig } from "../config"
-import { createEffect, createMemo, createSignal, onCleanup, Show, type Accessor, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, For, Show, type Accessor, type JSX } from "solid-js"
 import { Predicate } from "effect"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { abort } from "@opencode/util/abort"
@@ -19,12 +19,14 @@ import { InlineInput } from "@opencode/ui/inline-input"
 import { Keybind } from "@opencode/ui/keybind"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import type { BackgroundTask, MountedSession, SessionScreen } from "@opencode/plugin/gui"
-import { PluginSlot } from "@/runtime/plugin/render"
+import { TurnResultRenderer } from "@opencode/plugin/gui/builtin"
+import { usePluginHost } from "@/runtime/plugin/host"
+import { Contribution, PluginSlot } from "@/runtime/plugin/render"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useSettings } from "@/settings/model"
 import { useServer } from "@/runtime/server/current"
 import { useWorkspaceLocation } from "@/workspaces/location"
-import { Timeline } from "@opencode/session-ui/timeline/projection"
+import { Timeline, type TimelineRow } from "@opencode/session-ui/timeline/projection"
 import { createSessionTimelineRowRenderer } from "@opencode/session-ui/timeline/row"
 import { createNextTimelineRowRenderer, laneGap, StatusLane, timelineStatus } from "@opencode/session-ui/timeline-next"
 import { getReadyMarkdown, preloadMarkdown } from "@opencode/session-ui/markdown-cache"
@@ -210,6 +212,7 @@ function MessageTimelineView(
     presentationKey: () => `${props.next ? "next:" : ""}${JSON.stringify(props.data.timelineDetail())}`,
     keepsDisclosure: props.next,
     projection,
+    working: () => sessionStatus().type !== "idle",
     showHeader,
     extraHeaderHeight,
     follow: props.follow,
@@ -311,6 +314,8 @@ function MessageTimelineView(
 
   const settings = useSettings()
 
+  const pluginHost = usePluginHost()
+
   const models = useModels()
   const api = useServerSDK().api
   const history = props.session.history.messages
@@ -350,6 +355,23 @@ function MessageTimelineView(
       model,
       resetAt: row.resetAt,
     }
+  }
+
+  const turnResultPrompt = (row: TimelineRow.AssistantPart | TimelineRow.Worked, settled: boolean) => {
+    const promptID = row.userMessageID
+
+    if (!settled || !promptID) return
+
+    const lastGroup = projection.lastAssistantGroupKey().get(promptID)
+    const assistant = Predicate.isTagged(row, "AssistantPart")
+
+    if (!lastGroup || (assistant && row.group.key !== lastGroup)) return
+
+    const grouped = virtualized.workedSteps(promptID)?.some(
+      (step) => Predicate.isTagged(step, "AssistantPart") && step.group.key === lastGroup,
+    )
+
+    if (assistant ? !grouped : grouped) return promptID
   }
 
   const rowInput = {
@@ -466,6 +488,42 @@ function MessageTimelineView(
     padding: turnPadding,
     anchor: props.anchor,
     revealPart: virtualized.revealPart,
+    renderTurnResult: (row: Accessor<TimelineRow.AssistantPart | TimelineRow.Worked>, settled: Accessor<boolean>) => (
+      <Show when={turnResultPrompt(row(), settled())} keyed>
+        {(promptID) => (
+          <For each={pluginHost.items(TurnResultRenderer)}>
+            {(item) => (
+              <Contribution plugin={item.plugin}>
+                {() =>
+                  item.value.render({
+                    get session() {
+                      return props.view
+                    },
+                    promptID,
+                    get messages() {
+                      return projection.assistantMessagesByParent().get(promptID) ?? []
+                    },
+                    revealTool: (call) => virtualized.revealPart(call.toolCallID, call.messageID),
+                  })
+                }
+              </Contribution>
+            )}
+          </For>
+        )}
+      </Show>
+    ),
+    work: {
+      grouped: (turnID: string) => virtualized.workedSteps(turnID) !== undefined,
+      render: (turnID: string, onSizeChange?: () => void): JSX.Element => (
+        <For each={virtualized.workedSteps(turnID)}>
+          {(step) => (
+            <li>
+              <rowRenderer.Row row={() => step} onSizeChange={onSizeChange} />
+            </li>
+          )}
+        </For>
+      ),
+    },
   }
 
   const rowRenderer = props.next
@@ -690,6 +748,24 @@ function MessageTimelineView(
 
   return (
     <VirtualizedTimeline
+      bottomContent={
+        <div class={`w-full min-w-0 ${turnPadding()}`} classList={{ "md:max-w-session md:mx-auto": props.centered }}>
+          <PluginSlot
+            at="session.timeline.end"
+            input={{
+              get session() {
+                return props.view
+              },
+              get active() {
+                return props.active !== false
+              },
+              get busy() {
+                return sessionStatus().type === "busy"
+              },
+            }}
+          />
+        </div>
+      }
       bottomSpacer={
         <>
           {props.footer}

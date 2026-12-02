@@ -483,11 +483,13 @@ export function createSessionInbox(options: { archived?: boolean } = {}) {
         .update({ sessionID: entry.session.id, archived: false })
         .then(() => move(entry, undefined))
         .catch(requestFailed),
-    remove: (entry: InboxEntry) => {
+    remove: async (entry: InboxEntry) => {
+      const remove = await entry.ctx.prepareSessionRemove(entry.session.id)
+
+      if (!remove) return
       const ids = sessionTreeIDs(entry.ctx.data.session.list(), entry.session.id)
 
-      return entry.ctx.data.session
-        .remove(entry.session.id)
+      return remove()
         .then(() => {
           forget(entry.conn, entry.session.id)
           notifySessionTabsRemoved({

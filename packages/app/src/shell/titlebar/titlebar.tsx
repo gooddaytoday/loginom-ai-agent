@@ -534,7 +534,7 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement; width: n
 
               const closeCurrent = () => {
                 if (current === tabs.preview()) {
-                  tabs.closePreview()
+                  void tabs.requestClosePreview()
 
                   return
                 }

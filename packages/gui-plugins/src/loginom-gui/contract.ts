@@ -10,11 +10,13 @@ export type PackageConnectionIdentity = { readonly server: string; readonly key:
 
 /** A package for an action: from Loginom, a file picked on this computer, or an `.lgp` attached to the composer by its server path. */
 export type PackageInput =
-  | { kind: "loginom"; package: Package }
+  | RemotePackageSelection
   | { kind: "file"; file: File }
   | { kind: "path"; name: string; path: string }
 
-export type RemotePackageSelection = Extract<PackageInput, { kind: "loginom" }> & {
+export type RemotePackageSelection = {
+  kind: "loginom"
+  package: Package
   connection: PackageConnectionIdentity
 }
 
@@ -25,6 +27,7 @@ export type PackageAction = {
   readonly title: string
   readonly description?: string
   readonly acceptsFile?: boolean
+  readonly chooseLocal?: () => void
   run(input: PackageInput): void
 }
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {portOpeningFixture as fixture} from './support/port-opening-fixture.mjs';
 import {makePreparedInputPortOpenCode,makePreparedInputPortReconcileCode,openPreparedOutputPort} from '../lib/node-port-open.mjs';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 
 for(const direction of ['input','output'])for(const fault of ['none','mf','foreign-store','foreign-node','no-owned-node','running','duplicate','foreign-close','disabled','covered-close','foreign-window','mask','changed-port','persistent','lost-reply','deadline','changed-before-close'])test(direction+' port recovers only its native completed graph console: '+fault,async()=>{
  const f=fixture(direction);await f.page.evaluate(()=>{globalThis.innerWidth=1280;},null);
@@ -1023,7 +1024,7 @@ for(const direction of ['input','output'])for(const fault of ['own','foreign','w
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,timeout:30000,
 },async()=>{
  const {chromium}=await import('playwright-core');
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
  try{
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   await page.setContent(`<style>body{margin:0}#graph{position:absolute;inset:0}#port{position:absolute;left:1225px;top:757px;width:6px;height:9px}

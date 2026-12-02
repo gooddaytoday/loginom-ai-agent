@@ -25,7 +25,7 @@ test("the catalog filters bundled actions and skills and resets filters when swi
 
   await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
   await expect(cards).toHaveCount(4)
-  await expect(page.getByRole("button", { name: "Создать своё" })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "Создать своё" })).toBeEnabled()
 
   await tiers.getByRole("button", { name: "Сообщество" }).click()
   await expect(page.getByRole("status")).toHaveText("Ничего не нашлось")

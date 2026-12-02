@@ -1,3 +1,4 @@
+import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test } from "@playwright/test"
 import {
   defineVisualRegions,
@@ -102,14 +103,17 @@ test.describe("timeline adverse visual stability", () => {
       ...history(35, 10),
     ]
 
-    await setupTimeline(page, { messages, settings: { shellToolPartsExpanded: false } })
+    await setupTimeline(page, {
+      messages,
+      settings: {
+        timelineDetail: { ...timelinePresets[2].value, shell: { placement: "separate", details: "collapsed" } },
+      },
+    })
     const scroller = page.locator(".scroll-view__viewport", { has: page.locator("[data-timeline-row]") })
     await scroller.evaluate((element) => {
       element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -1_000 }))
       element.scrollTop = 0
     })
-    await page.waitForTimeout(300)
-
     const trigger = page.locator(
       `[data-timeline-part-id="${renderedPartID(targetID)}"] [data-slot="collapsible-trigger"]`,
     )

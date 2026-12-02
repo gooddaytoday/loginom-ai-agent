@@ -172,6 +172,7 @@ export function ConversationSidebar(props: {
   onLoadProjectSessions(id: string, limit: number, signal: AbortSignal): Promise<boolean>
   onOpenProject(directory: string): void
   onOpenConversation(id: string): void
+  renderAttention?(item: Accessor<SidebarConversation>): JSX.Element
 }) {
   const dialog = useDialog()
   const [expanded, setExpanded] = createSignal<ReadonlyMap<string, ProjectHistory>>(new Map())
@@ -197,6 +198,7 @@ export function ConversationSidebar(props: {
       <span class="min-w-0 flex-1 truncate" dir="auto">
         {item().title}
       </span>
+      {props.renderAttention?.(item)}
       <Show when={!project}>
         <Activity value={item().activity} text={props.text} />
       </Show>
