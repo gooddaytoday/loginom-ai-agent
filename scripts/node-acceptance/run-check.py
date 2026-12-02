@@ -21,6 +21,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 import time
+from uuid import uuid4
 from zipfile import ZipFile
 
 REPO = Path(__file__).resolve().parents[2]
@@ -4240,7 +4241,8 @@ class Runner:
                 profile, workspace = folder / 'profile', folder / 'workspace'
                 auth_path = profile / 'data/auth.json'
                 workspace.mkdir()
-                r.update(profile=str(profile), package=login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + r['scenario'] + '.lgp', model=model_id)
+                package_name = f"{self.out.name}-{r['scenario']}-{uuid4().hex}.lgp"
+                r.update(profile=str(profile), package=login['package_directory'].rstrip('/') + '/' + package_name, model=model_id)
                 if variant: r['variant'] = variant
                 env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile))
                 active_turn = live = None
