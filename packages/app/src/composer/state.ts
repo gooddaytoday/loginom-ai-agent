@@ -3,7 +3,7 @@ import { createStore, unwrap, type SetStoreFunction } from "solid-js/store"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { ServerScope } from "@/runtime/server/scope"
 import type { Platform } from "@/runtime/platform/platform"
-import { clonePrompt } from "./prompt-parts"
+import { clonePrompt, promptLength } from "./prompt-parts"
 import { uploads } from "./attachments/uploads"
 import { createQuoteCommentController, type QuoteCommentController } from "./quote-comment-machine"
 import { createComposerQuoteSource } from "./quote-source"
@@ -42,7 +42,7 @@ export type {
 export type PromptScope = { draftID: string } | { dir: string; id?: string }
 
 type InitialPrompt = {
-  prompt?: string
+  prompt?: string | Prompt
   model?: PromptModel
 }
 
@@ -77,12 +77,15 @@ function composerTarget(serverScope: ServerScope, scope: PromptScope) {
 }
 
 function initialComposerStore(initial?: InitialPrompt): ComposerStore {
-  const text = initial?.prompt
+  const input = initial?.prompt
+
+  const prompt: Prompt = input === undefined || Array.isArray(input)
+    ? clonePrompt(input ?? DEFAULT_PROMPT)
+    : [{ type: "text", content: input, start: 0, end: input.length }]
 
   return {
-    prompt:
-      text === undefined ? clonePrompt(DEFAULT_PROMPT) : [{ type: "text", content: text, start: 0, end: text.length }],
-    cursor: text === undefined ? undefined : text.length,
+    prompt,
+    cursor: input === undefined ? undefined : promptLength(prompt),
     model: initial?.model ? { ...initial.model } : undefined,
     context: {
       items: [],

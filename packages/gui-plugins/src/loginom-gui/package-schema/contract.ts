@@ -79,6 +79,26 @@ const saved: Schema.Codec<Workflow> = Schema.Struct({
   submodels: Schema.Array(Schema.suspend((): Schema.Codec<Workflow> => saved)),
 })
 
+const WorkflowTarget = Schema.Struct({ document_id: Schema.NonEmptyString, workflow_id: Schema.NonEmptyString })
+
+const StepNode = Schema.Struct({
+  ...WorkflowTarget.fields,
+  node_id: Schema.NonEmptyString,
+  label: Schema.optionalKey(Schema.NonEmptyString),
+})
+
+export type StepNode = typeof StepNode.Type
+
+const readFeedStepNode = Schema.decodeUnknownOption(Schema.Struct({ stepNode: StepNode }))
+
+const readLegacyStepNode = Schema.decodeUnknownOption(StepNode)
+
+export function readStepNode(metadata: { loginom?: unknown; loginomNode?: unknown }) {
+  return Option.map(readFeedStepNode(metadata.loginom), ({ stepNode }) => stepNode).pipe(
+    Option.orElse(() => readLegacyStepNode(metadata.loginomNode)),
+  )
+}
+
 const snapshot = Schema.Union([
   Schema.Struct({
     source: Schema.Literal("saved"),
@@ -87,6 +107,7 @@ const snapshot = Schema.Union([
     observed_at: Schema.String,
     package: Schema.Struct({ name: Schema.String, guid: Schema.NullOr(Schema.String) }),
     workflows: Schema.Array(saved),
+    target: Schema.optionalKey(WorkflowTarget),
   }),
   Schema.Struct({
     source: Schema.Literal("window"),
@@ -97,14 +118,20 @@ const snapshot = Schema.Union([
     package: Schema.Struct({ name: Schema.NullOr(Schema.String) }),
     workflow: Schema.Struct({
       ...graph.fields,
-      document_id: Schema.NonEmptyString,
-      workflow_id: Schema.NonEmptyString,
+      ...WorkflowTarget.fields,
       navigation_path: Schema.Array(Schema.String),
     }),
   }),
 ])
 
 export type Snapshot = typeof snapshot.Type
+
+const sessionSnapshot = Schema.Struct({
+  snapshot: Schema.NullOr(snapshot),
+  reason: Schema.optionalKey(Schema.Literal("saveRequired")),
+})
+
+export type SessionSnapshot = typeof sessionSnapshot.Type
 
 export const PackageSchema = Rpc.define({
   id: "loginom.package",
@@ -118,16 +145,18 @@ export const PackageSchema = Rpc.define({
       input: Schema.toStandardSchemaV1(
         Schema.Struct({
           sessionID: Schema.NonEmptyString,
+          target: Schema.optionalKey(WorkflowTarget),
           source: Schema.optionalKey(Schema.Literals(["saved", "window"])),
         }),
       ),
-      output: Schema.toStandardSchemaV1(Schema.Struct({ snapshot: Schema.NullOr(snapshot) })),
+      errors: { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({})) },
+      output: Schema.toStandardSchemaV1(sessionSnapshot),
     },
   },
   events: {},
 })
 
-function guid(value: string) {
+export function guid(value: string) {
   const normalized = value.replace(/^\{(.*)\}$/, "$1").toLowerCase()
 
   return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(normalized) ? normalized : undefined

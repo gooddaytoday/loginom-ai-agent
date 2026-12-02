@@ -12,13 +12,14 @@ import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { NodeOutputReceipt } from "./node-output"
 import { PackageRecheck } from "./package-access"
-import { CopyReply, CopyRequest } from "./package-copy"
+import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
 import { stepWriteVerdict, WriteIntent, type WriteRecord } from "./connection/write-outcomes"
 import { graphSteps } from "./manual-edits"
 import { DockReply, LoginomReceiptIdentity, loginomReceiptId, loginomResultState } from "./loginom-result"
+import { Invocation } from "./step-progress"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
 const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomFields: StepFields }) })
@@ -41,7 +42,6 @@ const PackageAdmission = Schema.Tuple([
     upload: Schema.Struct({ grant_id: Schema.NonEmptyString, destination: Schema.NonEmptyString }),
   }),
 ])
-const Invocation = Schema.Struct({ turn: Schema.NonEmptyString, call: Schema.NonEmptyString })
 const diagnosticTool = {
   name: "dock_diagnostics",
   description:
@@ -215,6 +215,15 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
     )
       return
     const input = "input" in data ? data.input : undefined
+    if (data.method === "package-copy.status") {
+      try {
+        const request = Schema.decodeUnknownSync(CopyStatusRequest)(input)
+        reply({ id: data.id, result: await service.packageCopyStatus(request) })
+      } catch (error) {
+        reply({ id: data.id, ...hostFailure(error) })
+      }
+      return
+    }
     if (data.method === "busy") {
       try {
         const { session } = Schema.decodeUnknownSync(Schema.Struct({ session: Schema.NonEmptyString }))(input)
@@ -499,14 +508,21 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
-          const copyRetryKey = createHash("sha256").update(JSON.stringify(["packageCopy", request])).digest("hex")
+          const mutation = request.action === "check-save"
+            ? { action: "save-version" as const, revision: request.revision }
+            : request
           let legacyID: string | undefined
-          if (writes) {
+          if (writes && mutation.action !== "open") {
             try {
+              const { legacyRecord, ...target } = await service.copyWriteTarget(lease.generation, run.chat, mutation)
+              // Older Host receipts omitted the ID of an older Runtime record.
+              const key = JSON.stringify(["packageCopy", mutation], (field, value) =>
+                legacyRecord && field === "recordID" ? undefined : value)
+              const copyRetryKey = createHash("sha256").update(key).digest("hex")
               write = await writes.begin({
                 chat: run.chat, server: service.writeServer(lease.generation), generation: lease.generation,
-                turn: data.id, call: data.id, effect: "package", operation: `packageCopy.${request.action}`,
-                copyRetryKey, ...await service.copyWriteTarget(lease.generation, run.chat, request),
+                turn: data.id, call: data.id, effect: "package", operation: `packageCopy.${mutation.action}`,
+                copyRetryKey, ...target,
                 receipt: { owner: randomUUID(), operationID: null, fresh: false },
                 baseline: { document: null, workflow: null, packagePath: null, savedDigest: null, draft: false },
               })
@@ -515,7 +531,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               reply({ id: data.id, result: { failure: { code: "state_check_required", data: {} } } }, lease.generation)
               return
             }
-          } else {
+          } else if (!writes) {
             legacyID = await service.journal.begin(run.chat, lease.generation)
             run.active.add(legacyID)
           }
@@ -545,8 +561,15 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: { failure: { code: "state_check_required", data: {} } } }, lease.generation)
             return
           }
-          if (write && ("output" in result || write.status !== "unknown" && result.failure.code !== "state_check_required"))
-            await writes?.finish(write, "output" in result ? "applied" : "not_applied")
+          if (write) {
+            if ("output" in result) {
+              if (request.action !== "check-save") await writes?.finish(write, "applied")
+              else if (Schema.is(CopySaveCheck)(result.output))
+                await writes?.finish(write, result.output.kind === "saved" ? "applied" : "not_applied")
+            } else if (write.status !== "unknown" && result.failure.code !== "state_check_required") {
+              await writes?.finish(write, "not_applied")
+            }
+          }
           if (legacyID) {
             await service.journal.settle(legacyID, true)
             run.active.delete(legacyID)
@@ -886,6 +909,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             (state.closed || run.released || preparation.signal.aborted || Date.now() >= preparation.deadline)
           )
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
+          const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation) : undefined
           const server = writes ? service.writeServer(lease.generation) : undefined
           if (writes && server) {
             const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {
@@ -897,8 +921,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 (input.name !== "dock_operation_recover" || entry.effect === "node") &&
                 entry.receipt.owner === intent.owner && entry.receipt.operationID === intent.operationId)) throw uncertainCall()
             } else if (intent.effect !== "read") {
-              const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation)
-                : { turn: input.userMessage, call: data.id }
               // Resume stays under the same durable record. Runtime checks the
               // original receipt before it can perform more work.
               const original = input.name === "dock_node_resume" && stepId === intent.receipt.operationID
@@ -918,7 +940,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                     packagePath, "operation_id" in callArgs ? callArgs.operation_id : null])).digest("hex"),
                   ...await service.copyWriteTarget(lease.generation, run.chat, { action: "begin", originalPath: packagePath }),
                 } : undefined
-                write = await writes.begin({ ...intent, ...invocation, generation: lease.generation, chat: run.chat, server,
+                write = await writes.begin({ ...intent, ...(invocation ?? { turn: input.userMessage, call: data.id }),
+                  generation: lease.generation, chat: run.chat, server,
                   ...copyTarget,
                 })
               }
@@ -967,6 +990,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const readCall = isReadCall({ name: input.name, arguments: callArgs, packageArtifact })
           // A lost write reply can leave agent changes in the graph.
           if (!readCall) graph.invalidateComparison()
+          let observedBefore: unknown
           const result = await runtime.request(
             "call",
             {
@@ -976,16 +1000,30 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(packageArtifact ? { packageArtifact } : {}),
               ...(input.name === "dock_node_apply" && "scanReceipt" in input ? { scanReceipt: input.scanReceipt } : {}),
               ...(stepProgress ? { stepProgress: true } : {}),
+              ...(invocation ? { invocation } : {}),
               ...(write ? { writeReceipt: write.receipt } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,
-            stepProgress ? (progress) => reply({
-              id: requestID,
-              progress: progress && typeof progress === "object" && "upload" in progress
-                ? { upload: progress.upload, generation: lease.generation }
-                : progress,
-            }) : undefined,
+            stepProgress || graph.readBefore
+              ? (progress) => {
+                  if (progress && typeof progress === "object" && "graphBefore" in progress) {
+                    observedBefore = progress.graphBefore
+                    // A reopen needs the resulting saved workflow before edits can be attributed.
+                    const manualEdits = stepProgress && !reopensWorkflow ? graph.edits(observedBefore) : undefined
+                    if (manualEdits) {
+                      reply({ id: requestID, progress: { loginomFields: { manualEdits, verificationStale: true } } })
+                    }
+                    return
+                  }
+                  if (stepProgress) reply({
+                    id: requestID,
+                    progress: progress && typeof progress === "object" && "upload" in progress
+                      ? { upload: progress.upload, generation: lease.generation }
+                      : progress,
+                  })
+                }
+              : undefined,
           )
           if (
             !result ||
@@ -1032,9 +1070,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           if (isBrowserRecoveryTool(input.name)) run.recovery = recoveryPhase(result.result, run.recovery)
           const graphAfter = !result.recoveryPending && "graphAfter" in result ? result.graphAfter : undefined
-          const graphBefore = "graphBefore" in result
-            ? result.graphBefore
-            : reopensWorkflow && !opensSavedPackage ? graphAfter : undefined
+          const graphBefore = observedBefore ?? (reopensWorkflow && !opensSavedPackage ? graphAfter : undefined)
           const pendingEdits = graph.settle(graphBefore, graphAfter, {
             openedSavedPackage: opensSavedPackage,
             stableRead: readCall && !reopensWorkflow && !result.recoveryPending,
@@ -1045,6 +1081,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const packageAccess = Schema.is(PackageRecheck)(candidate)
             ? await service.packageAccess(candidate, { chat: run.chat, generation: lease.generation }).catch(() => undefined)
             : undefined
+          const packageReview = "packageCopyReview" in result
+            ? await import("./package-review-project")
+              .then(({ projectPackageReview }) => projectPackageReview(result.packageCopyReview))
+              .catch(() => undefined)
+            : undefined
           const body = result.result
           const manualEdits =
             pendingEdits && Schema.is(DockReply)(body) && loginomResultState(body) !== "failed" &&
@@ -1053,7 +1094,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               loginomReceiptId(body))
               ? pendingEdits
               : undefined
-          if ((packageAccess || manualEdits) && body && typeof body === "object") {
+          if ((packageAccess || manualEdits || packageReview) && body && typeof body === "object") {
             const meta = "_meta" in body && body._meta && typeof body._meta === "object" ? body._meta : {}
             const fields =
               "loginomFields" in meta && meta.loginomFields && typeof meta.loginomFields === "object"
@@ -1063,6 +1104,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...body,
               _meta: {
                 ...meta,
+                ...(packageReview ? { packageCopyReview: packageReview } : {}),
                 loginomFields: {
                   ...fields,
                   ...(packageAccess ? { packageAccess } : {}),

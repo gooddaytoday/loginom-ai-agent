@@ -41,7 +41,9 @@ export function stepFacts(value: unknown) {
 export function facts(tool: StepTool) {
   if (tool.state.status === "streaming") return
 
-  return stepFacts(tool.state.metadata?.loginom)
+  const receipt = stepFacts(tool.state.metadata?.loginom)
+  // Host failures reported before a runtime receipt use the tool call ID for display.
+  if (receipt?.error?.source !== "host") return receipt
 }
 
 export function isRead(tool: StepTool) {

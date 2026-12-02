@@ -60,10 +60,11 @@ export type DiagnosticsInput = {
   sessionID?: string
   /** Session export `{ info, messages: [{ info, parts }] }`. */
   chat?: unknown
-  /** Extra sources collected for the last 24 hours: the first (current application logs) precedes startup failures, the rest follow them. */
+  /** Extra sources collected for the last 24 hours. Startup journals precede application logs. */
   logs?: {
     dir: string
     prefix: string
+    startup?: true
     /** Keeps only matching archive names within the window. */
     match?: RegExp
     /** Only the newest run directories `<dir>/<stamp>/…`, whatever their age, instead of the 24-hour window. */
@@ -163,12 +164,19 @@ function latestRuns(dir: string, count: number) {
 const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex")
 
 function runtimeSources(runtime: string, chat: string | undefined, recent: number): DiagnosticsEntry[][] {
+  const startup = collectDiagnosticFiles(
+    runtime,
+    "runtime",
+    chat
+      ? /^(?:(?:startup-\d+\/)?startup-(?:phases|failures)\.jsonl|runtime-close-[^/]+\.json)$/
+      : /^(?:startup-\d+\/)?startup-(?:phases|failures)\.jsonl$/,
+  ).slice(0, recent)
   if (!chat) {
     return [
       collectDiagnosticFiles(runtime, "runtime", /^generations\/[^/]+\/chats\/[^/]+\/attempts\/[^/]+\/execution-events\.jsonl$/).slice(0, recent),
       [],
       collectDiagnosticFiles(runtime, "runtime", /^diagnostics\/[^/]+\/events\.jsonl$/).slice(0, recent),
-      [],
+      startup,
     ]
   }
   const attempts = collectDiagnosticFiles(
@@ -193,7 +201,7 @@ function runtimeSources(runtime: string, chat: string | undefined, recent: numbe
     collectDiagnosticFiles(runtime, "runtime", /^diagnostics\/[a-f0-9]{64}\/events\.jsonl$/).filter((item) =>
       dock.has(item.name.split("/")[2]),
     ),
-    collectDiagnosticFiles(runtime, "runtime", /^(?:startup-failures\.jsonl|runtime-close-[^/]+\.json)$/).slice(0, recent),
+    startup,
   ]
 }
 
@@ -206,24 +214,38 @@ export function hasExportSecret(text: string) {
     /\b(?:bearer|basic)\s+(?!\[redacted\])[A-Za-z0-9+/_=.-]+/i.test(text)
   )
     return true
-  const fields =
-    /\b(?:api[_-]?key|authorization|password|passwd|cookie|set-cookie|access[_-]?token|refresh[_-]?token)\b["']?\s*[:=]\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&#]+)/gi
-  for (const match of text.matchAll(fields)) {
-    const value = match[1].replace(/^["']|["']$/g, "")
-    if (value !== "[redacted]" && !/^%5bredacted%5d$/i.test(value) && value !== "") return true
+  const isUnmasked = (value: string) => {
+    const unquoted = value.replace(/^\\*["']|\\*["']$/g, "")
+    return unquoted !== "" && unquoted !== "[redacted]" && !/^%5bredacted%5d$/i.test(unquoted)
   }
-  return false
+  const hasAssignment = (source: string) => {
+    const fields =
+      /\b(?:api[_-]?key|authorization|password|passwd|(?:set-)?cookies?|access[_-]?token|refresh[_-]?token)\b(?:\\*["'])?\s*[:=]\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&#]+)/gi
+    for (const [, value] of source.matchAll(fields)) if (isUnmasked(value)) return true
+    // Session metadata in a journal identifies Dock. Only URL parameters carry browser credentials here.
+    for (const [, key, value] of source.matchAll(/[?&#]([^?&#=\s"'\\]+)=([^?&#\s"'\\]+)/g)) {
+      const name = new URLSearchParams(key + "=").keys().next().value
+      if (name && /^(?:session(?:[_-]?id)?|sid)$/i.test(name) && isUnmasked(value)) return true
+    }
+    return false
+  }
+  if (hasAssignment(text)) return true
+  // Percent-encoded separators can hide a whole query or a JSON cookie object from the checks above.
+  return /%(?:22|26|3[adf])/i.test(text) &&
+    hasAssignment(text.replace(/%([\da-f]{2})/gi, (_match, byte: string) => String.fromCharCode(parseInt(byte, 16))))
 }
 
 export function exportHome(text: string, home = homedir()) {
-  // Cover literal paths and their JSON-escaped Windows spelling, including paths
-  // from journals copied between platforms.
+  // Tool output can embed a Windows path inside a second JSON string.
   for (const value of new Set([home, home.replace(/\\/g, "/")])) {
-    for (const variant of new Set([value, JSON.stringify(value).slice(1, -1)])) text = text.replaceAll(variant, "~")
+    if (!value) continue
+    const json = JSON.stringify(value).slice(1, -1)
+    const forms = [value, json, JSON.stringify(json).slice(1, -1), encodeURI(value), encodeURIComponent(value)]
+    for (const variant of new Set(forms)) text = text.replace(new RegExp(escapeRegExp(variant), "giu"), "~")
   }
   return text
-    .replace(/(?:\/Users\/|\/home\/)[^/\s"'\\]+/g, "~")
-    .replace(/[A-Za-z]:(?:\\+|\/)Users(?:\\+|\/)[^\\/\s"']+/gi, "~")
+    .replace(/[A-Za-z]:(?:\\+|\/)Users(?:\\+|\/)[^\\/"'\r\n]+/gi, "~")
+    .replace(/(?:\/Users\/|\/home\/)[^/\\"'\r\n]+/gi, "~")
 }
 
 // Spellings in which a known value reaches journals: raw, URL and form
@@ -399,16 +421,16 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
     ...(input.chat === undefined ? [] : [{ name: "chat/session.json", priority: 2, chat: input.chat }]),
     ...attemptMeta.map((entry) => ({ name: entry.name, priority: 3, entry })),
     ...diagnostics.map((entry) => ({ name: entry.name, priority: 3, entry })),
+    ...startup.map((entry) => ({ name: entry.name, priority: entry.name.startsWith("runtime/runtime-close-") ? 5 : 3, entry })),
     ...(input.logs ?? []).flatMap((source, index) =>
       collectDiagnosticFiles(source.dir, source.prefix, source.runs === undefined ? undefined : latestRuns(source.dir, source.runs), limits.windowMs)
         .filter((entry) => !source.match || source.match.test(entry.name))
         .map((entry) => ({
           name: entry.name,
-          priority: index === 0 ? 4 : 5 + index,
+          priority: source.startup ? 3 : index === 0 ? 4 : 5 + index,
           entry,
         })),
     ),
-    ...startup.map((entry) => ({ name: entry.name, priority: 5, entry })),
   ].sort((a, b) => a.priority - b.priority)
 
   const { BlobReader, BlobWriter, ZipWriter } = await import("@zip.js/zip.js")

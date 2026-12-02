@@ -11,6 +11,7 @@ export const Step = Schema.Struct({
   outcome: Schema.Literals(["completed", "not_applied", "released", "check_required"]),
   retryAvailable: Schema.Boolean,
   reason: Schema.optional(Schema.Literals(["unknown_write", "graph_conflict", "partial_effect", "node_removed"])),
+  manualEditObserved: Schema.optionalKey(Schema.Literal(true)),
   persistence: Schema.Literals(["saved_through", "step_unsaved", "unknown"]),
   save: Schema.NullOr(Save),
 })

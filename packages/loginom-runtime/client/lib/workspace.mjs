@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import {readPreparedNodeContext} from './node-context.mjs';
+import {readPackageState} from './package-state.mjs';
 
 export const packageReadOnlyAdvice = 'The saved package is read-only and the lock owner is unverified. Ask the user for permission to use Save As with a new name before proceeding.';
 
@@ -456,7 +457,9 @@ async function prepareWorkspace(page, options) {
       loginom_account:app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName??null};
     const request = JSON.stringify({session:options.sessionId,intent:options.intent,packagePath:options.packagePath,workflowRef:options.workflowRef});
     const knownWorkflow = options.intent==='existing_workflow' ? [...state.receipts.values()].find(r=>r.workflowId===options.workflowRef.workflow_id && r.tab && r.phase==='verified')
-      : options.bindOpenOnly ? [...state.receipts.values()].find(r=>r.phase==='verified'&&r.tab===tab&&r.packageNode===packageNode&&JSON.stringify(r.crumbs)===JSON.stringify(crumbs)) : null;
+      : options.bindOpenOnly ? [...state.receipts.values()].find(r=>r.phase==='verified'&&r.tab===tab&&r.packageNode===packageNode
+        &&JSON.stringify(r.crumbs)===JSON.stringify(crumbs)&&(!options.workflowRef||r.workflowId===options.workflowRef.workflow_id
+          &&r.nodeTargetWorkflowNode===workflowNode&&JSON.parse(r.request).session===options.sessionId)) : null;
     const receipt = state.receipts.get(options.operationId);
     if(options.recoveryAccount&&(location.origin!==options.origin||location.pathname!==options.pathname
       ||app?.Version!==options.expectedBuild||serverConnection?.Connected!==true||mainForm.FReconnecting===true
@@ -646,6 +649,21 @@ async function prepareWorkspace(page, options) {
         ...(settled==='waiting'?{connection_restore:'attempted'}:{}),blocking_windows:blockingWindows};
       if(settled==='waiting')return {pending:true,connection_restore:'awaiting_original_attempt',blocking_windows:blockingWindows};
       if (!ready) return blockingWindows?{pending:true,blocking_windows:blockingWindows}:null;
+      if(options.saveOperationId!==null){
+        const saved=state.savedWorkspaceBinding,ref=options.workflowRef,diagram=form?.FDiagram;
+        // Check the Save owner at bind time. Later turns read their own graph.
+        if(!knownWorkflow||saved?.operationId!==options.saveOperationId||state.id!==ref.document_id
+          ||location.origin!==options.origin||location.pathname!==options.pathname||app?.Version!==options.expectedBuild
+          ||path!==options.packagePath||saved.path!==path||tabTid!==ref.tab_tid||prefix!==ref.prefix||exact(tabTid).length!==1
+          ||saved.tab!==tab||saved.packageNode!==packageNode||saved.workflowNode!==workflowNode
+          ||JSON.stringify(crumbs)!==JSON.stringify(ref.navigation_path)
+          ||serverConnection?.Connected!==true||mainForm.FReconnecting===true||saved.connection!==serverConnection
+          ||!saved.serverSession||saved.serverSession!==serverConnection.Session||saved.account!==serverConnection.UserName
+          ||!(form instanceof app.ModelForm)||diagram?.FmxGraph?.container!==graph[0]||!Array.isArray(diagram.FNodes?.FCollection))
+          return {error:'WORKFLOW_CHANGED'};
+        const nativeNodes=diagram.FNodes.FCollection.map(n=>[n.FGuid,n.FIconCls]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
+        if(JSON.stringify(nativeNodes)!==JSON.stringify(saved.nativeNodes))return {error:'WORKFLOW_CHANGED'};
+      }
       if (current?.tab && (tab!==current.tab || packageNode!==current.packageNode
           || JSON.stringify(crumbs)!==JSON.stringify(current.crumbs))) return {error:'WORKFLOW_CHANGED'};
       if (!current?.tab && options.intent==='new_draft') {
@@ -670,6 +688,17 @@ async function prepareWorkspace(page, options) {
         current.stepWorkflowNode=workflowNode;
         current.stepSession??={connection:serverConnection,nativeSession:serverConnection.Session,
           remote:serverConnection.FRemoteSession,local:serverConnection.FSession,account:serverConnection.UserName};
+        // A replacement may detach the original node before the first poll.
+        // Keep its proxy for ownership checks, without confirming a filename.
+        const bindings=state.packageStateBindings??=new WeakMap();
+        if(!bindings.has(packageNode))try {
+          const nodes=mainForm.FMapTree.PackageNodes,count=nodes?.Count,proxy=packageNode.Package;
+          if(proxy&&Number.isSafeInteger(count)&&count>0&&typeof nodes.Items==='function'){
+            const inventory=Array.from({length:count},(_,index)=>nodes.Items(index));
+            if(inventory.includes(packageNode))
+              bindings.set(packageNode,{proxy,inventory});
+          }
+        } catch { /* Missing optional path evidence does not invalidate the workflow. */ }
       }
       current.workflowId ??= knownWorkflow?.workflowId ?? state.id+'-'+(state.sequence=(state.sequence??0)+1);
       return {document_id:state.id,loginom_account:app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName ?? null,
@@ -847,6 +876,14 @@ async function prepareWorkspace(page, options) {
         ? 'Loginom could not render the opened package (TestableCellRenderer). '
         : 'Loginom reported an error while opening the saved package. ')
         +'The package may already be open; do not repeat Open. Reconcile the SAME operation_id and close the owned package/session before trying a new preparation.'} : {})});
+    // Start observing saves before the first status poll. This read only
+    // registers the observer in the verified page and never confirms a path.
+    if (verified.native_step_owner && Date.now() < deadline)
+      await page.evaluate(observePackageSaves, {
+        origin:options.origin,build:options.expectedBuild,documentId:verified.document_id,
+        operationId:options.operationId,account:verified.loginom_account,sessionId:options.sessionId,
+        trackCopyPath:true,observeSavesOnly:true,
+      }).catch(() => null);
     createdDraft=options.intent==='new_draft';
     return result('READY',null,{authenticated:true,...verified,replayed:old.exists===true});
   } catch (error) {
@@ -1043,7 +1080,7 @@ async function navigatePreparedGraph(page, options) {
   }
 }
 
-export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null }) {
+export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null, saveOperationId = null }) {
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash
       || [...url.searchParams.keys()].some(key => /token|password|secret|auth|api.?key/i.test(key))) {
@@ -1061,7 +1098,9 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   if(recoveryAccount!==null&&(typeof recoveryAccount!=='string'||!recoveryAccount.trim()
     ||intent!=='open_package'||allowTestLogin||identityOnly||bindOpenOnly))
     throw new Error('Reload requires an authenticated account and an exact saved package');
-  if (intent === 'existing_workflow') {
+  if(saveOperationId!==null&&(!bindOpenOnly||typeof saveOperationId!=='string'||!/^[a-zA-Z0-9_.:-]{1,128}$/.test(saveOperationId)))
+    throw new Error('Save rebinding requires a verified Save operation and bind-only preparation');
+  if (intent === 'existing_workflow' || saveOperationId!==null) {
     if (!workflowRef || Object.keys(workflowRef).some(k=>!['document_id','tab_tid','prefix','navigation_path','workflow_id'].includes(k))
         || typeof workflowRef.workflow_id !== 'string' || !workflowRef.workflow_id || workflowRef.workflow_id.length>160
         || typeof workflowRef.document_id !== 'string' || !workflowRef.document_id || workflowRef.document_id.length>128
@@ -1080,7 +1119,7 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   }
   if (!compatibility?.loginom_build) throw new Error('An exact Loginom build pin is required');
   const options = { url: url.href, origin: url.origin, pathname: url.pathname,
-    sessionId, operationId, intent, packagePath, workflowRef, graphNavigation, timeoutMs, recoverOnly, refreshVerified, identityOnly, storageBinding, bindOpenOnly, recoveryAccount,
+    sessionId, operationId, intent, packagePath, workflowRef, graphNavigation, timeoutMs, recoverOnly, refreshVerified, identityOnly, storageBinding, bindOpenOnly, recoveryAccount, saveOperationId,
     expectedBuild: compatibility?.loginom_build ?? null, profileId: compatibility?.profile_id,
     platform: ({ darwin: 'macos', linux: 'linux', win32: 'windows' })[platform] ?? platform,
     allowTestLogin: allowTestLogin === true, testLoginUser: allowTestLogin ? testLoginUser : null };
@@ -1088,7 +1127,7 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
     throw new Error('The pinned Loginom compatibility profile does not support this platform/browser');
   }
   const implementation=graphNavigation?`(${navigatePreparedGraph.toString()})`
-    :`(captureStep => (${prepareWorkspace.toString()}))(${captureWorkspaceStep.toString()})`;
+    :`((captureStep, observePackageSaves) => (${prepareWorkspace.toString()}))(${captureWorkspaceStep.toString()}, ${readPackageState.toString()})`;
   return `async (page) => ${implementation}(page, ${JSON.stringify(options)})`;
 }
 

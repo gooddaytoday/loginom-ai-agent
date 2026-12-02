@@ -258,7 +258,8 @@ export function compile<Id extends string, Groups extends HttpApiGroup.Constrain
         },
       }
       endpoints.push(compiled)
-      if (namespace !== undefined && namespace !== sourceName) {
+      // An identifier declared with its namespace has no pre-namespace client path.
+      if (namespace !== undefined && namespace !== sourceName && !endpoint.identifier.startsWith(`${namespace}.`)) {
         unnamespaced.set(compiled, { group: sourceName, path: group.topLevel ? [] : [sourceName] })
       }
     },

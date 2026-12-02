@@ -75,6 +75,7 @@ for(const variant of ['neighbour','new','during_gesture','changed_again'])test('
  const stopped=await f.runtime.runNodeApply(r);
  assert.equal(stopped.error.code,'NODE_GRAPH_CONFLICT');
  assert.deepEqual(f.calls,['source','create']);
+ if(variant==='during_gesture')assert.equal(f.runtime.manualGraphEditObserved('apply'),false);
  if(edited==='new'){
   await assert.rejects(f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000)),/graph changed/);
   assert.deepEqual(f.calls,['source','create']);
@@ -225,6 +226,7 @@ for(const variant of ['before_create','expired_before_check','expires_during_che
   },
   busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
   receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
+  manualGraphEditObserved:f.runtime.manualGraphEditObserved,
   checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
   settleUnapplied:(id,graph,signal)=>f.runtime.settleUnappliedStep(id,graph,{signal,deadline:time+6000}),
   confirmedSave:()=>null,label:()=>r.target.label,
@@ -234,7 +236,8 @@ for(const variant of ['before_create','expired_before_check','expires_during_che
  const stopped=await f.runtime.runNodeApply(r);
  assert.equal(stopped.error.code,'NODE_GRAPH_CONFLICT');
  assert.ok(stopped.output.phases.some(phase=>phase.phase==='workflow'));
- await step.finish(apply,r,{structuredContent:stopped},admitted.step,signal);
+ const reply=await step.finish(apply,r,{structuredContent:stopped},admitted.step,signal);
+ assert.equal(reply._meta.loginomFields.step.manualEditObserved,true);
  if(!retained)f.graph.nodes[0].label='Neighbour';
  if(variant==='expired_before_check')time=deadline;
  const checked=await step.check(r.operation_id,signal);
@@ -881,8 +884,9 @@ test('sample refuses a changed document or disconnected session without restorin
 
 test('interrupting Wait does not cancel Apply or clear its busy signal',async()=>{
  const tracker=createProtectedOperation(undefined,'http://loginom.test');
+ const invocation={turn:"assistant-apply",call:"call-apply"};
  const entered=Promise.withResolvers(),release=Promise.withResolvers();
- const f=fixture({protectOperation:tracker.begin,wrapDrivers:(_context,drivers)=>({...drivers,mapPorts:async(mappings,ctx)=>{
+ const f=fixture({protectOperation:id=>tracker.begin(id,invocation),wrapDrivers:(_context,drivers)=>({...drivers,mapPorts:async(mappings,ctx)=>{
   entered.resolve();await release.promise;return drivers.mapPorts(mappings,ctx);
  }})});
  assert.equal(f.runtime.startNodeApply(request()).state,'running');
@@ -895,6 +899,8 @@ test('interrupting Wait does not cancel Apply or clear its busy signal',async()=
  controller.abort();
  await assert.rejects(wait,{name:'AbortError'});
  assert.equal(tracker.snapshot().active,true);
+ assert.deepEqual(tracker.snapshotForWork(),{...tracker.snapshot(),invocation});
+ assert.equal(tracker.snapshot().invocation,undefined);
  release.resolve();
  const settled=await f.runtime.waitNodeApply('apply',{timeoutMs:1000});
  assert.equal(settled.outcome.status,'SUCCEEDED');assert.equal(settled.cancel_requested,false);

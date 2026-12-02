@@ -12,10 +12,13 @@ import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom-host/dashboard"
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
+import type { PackageWorkflow } from "@loginom-ai-agent/loginom-host/package-schema"
 import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
+import { CopyStatus, type CopyStatusRequest } from "@loginom-ai-agent/loginom-host/package-copy"
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
+import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
@@ -34,7 +37,7 @@ export type Connection = {
 }
 
 type Started = {
-  readonly directory: string
+  readonly root: string
   readonly network?: NetworkMode.Mode
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
@@ -100,7 +103,7 @@ export async function start(input: {
   ).then((sessions) => sessions.flat())
   const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
   const current: Started = {
-    directory,
+    root,
     network: input.network,
     networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
@@ -138,16 +141,21 @@ export async function start(input: {
   return { recovered, close }
 }
 
+export function storageRoot() {
+  const current = state.current
+  if (current && !current.closing) return current.root
+}
+
 export async function networkMode(config: string) {
   const current = state.current
   return (current?.closing ? undefined : current?.network) ?? NetworkMode.read(config)
 }
 
 /** Read the conversation's existing runtime without taking a run lease. */
-export async function packageSchema(sessionID: string) {
+export async function packageSchema(sessionID: string, target?: typeof PackageWorkflow.Type, signal?: AbortSignal) {
   if (!connected()) return null
   const connection = await state.current?.ready
-  return connection?.request?.("package.schema", { sessionID }, 14_000) ?? null
+  return connection?.request?.("package.schema", target ? { sessionID, target } : { sessionID }, target ? 40_000 : 14_000, signal) ?? null
 }
 
 /** Whether the Host finished its handshake: before that, `acquire` waits for it (up to the handshake's 180 s). */
@@ -208,6 +216,12 @@ export async function packageState(sessionID: string, signal: AbortSignal) {
     : decodePackageSnapshot(result)
 }
 
+export function packageCopyStatus(input: typeof CopyStatusRequest.Type, signal: AbortSignal) {
+  return request("package-copy.status", input, 5_000, signal)
+    .then(Schema.decodeUnknownSync(CopyStatus))
+    .catch(() => ({ kind: "unavailable" } as const))
+}
+
 export async function packageInventory() {
   const sessions = [...(state.current?.sessions ?? [])]
   return sessions.length ? request("package.inventory", sessions) : []
@@ -217,7 +231,7 @@ export function packageAction(input: { sessionID: string; path: string | null; d
   return request("package.action", input)
 }
 
-export async function preparePackageQuit(attempt: string) {
+export async function preparePackageQuit(attempt: string, uncheckedSessions?: readonly string[]) {
   const current = state.current
   if (!current) return true
   if (current.packageQuit || current.closing) return false
@@ -229,7 +243,8 @@ export async function preparePackageQuit(attempt: string) {
     return true
   }
   try {
-    return await request("package.quit.prepare", attempt, 8000).catch(() => false) === true
+    const input = uncheckedSessions?.length ? { attempt, uncheckedSessions } : attempt
+    return await request("package.quit.prepare", input, 8000).catch(() => false) === true
   } finally {
     if (current.packageQuit === attempt) current.packageQuit = undefined
   }
@@ -291,6 +306,15 @@ export const packageFolders = {
   },
 }
 
+export async function readPackageReferences(input: ReadReferences, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const reply = await request("packages.references", input, undefined, signal)
+  signal.throwIfAborted()
+  const decoded = Schema.decodeUnknownOption(ReferenceResult, { onExcessProperty: "error" })(reply)
+  if (Option.isNone(decoded)) throw Error("LOGINOM_REPLY_INVALID")
+  return decoded.value
+}
+
 export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   signal.throwIfAborted()
   const view = await connectionView()
@@ -299,18 +323,29 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   return request("packages.upload", input, 145_000, signal)
 }
 
-export async function storedPackageSchema(input: StoredPackage, signal: AbortSignal) {
+async function readStoredPackage(
+  method: "packages.schema" | "packages.download" | "packages.variables",
+  input: StoredPackage,
+  signal: AbortSignal,
+) {
   signal.throwIfAborted()
   const view = await connectionView()
   if (view.generation !== input.generation) return null
   if (view.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
-  const snapshot = await request("packages.schema", input, 145_000, signal)
+  const snapshot = await request(method, input, 145_000, signal)
   signal.throwIfAborted()
   const after = await connectionView()
+  signal.throwIfAborted()
   if (after.generation !== input.generation) return null
   if (after.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
   return snapshot
 }
+
+export const storedPackageSchema = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.schema", input, signal)
+
+export const downloadPackage = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.download", input, signal)
+
+export const storedPackageVariables = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.variables", input, signal)
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {
   const current = state.current
@@ -351,7 +386,7 @@ export async function acquire(session: string) {
   if (!current || current.closing || current.packageQuit) return undefined
   if (!(await current.ready) || current.closing || current.packageQuit) return undefined
   // Recorded before the Host run exists, so a process killed at any point after this leaves the record behind.
-  const file = join(current.directory, randomUUID() + ".json")
+  const file = join(current.root, "leases", randomUUID() + ".json")
   await writeFile(file + ".tmp", JSON.stringify({ session, pid: process.pid }), { mode: 0o600 })
   await rename(file + ".tmp", file)
   const lease = await LoginomHost.acquire(session).catch(async (error) => {

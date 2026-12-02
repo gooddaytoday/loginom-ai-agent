@@ -9,6 +9,7 @@ export function stepWriteTool(name,args) {
 }
 
 const sameScope=(a,b)=>!!a&&!!b&&a.document_id===b.document_id&&a.workflow_ref?.workflow_id===b.workflow_ref?.workflow_id;
+
 const quiet=state=>state?.status==='READY'&&state.graph?.complete===true&&state.graph.interaction_ready===true
   &&state.graph.nodes.every(node=>node.locked===false);
 const sameWindow=(a,b)=>sameScope(a,b)&&a.modified===b.modified&&isDeepStrictEqual(a.package_ref,b.package_ref)
@@ -68,7 +69,7 @@ function inspectedOutcome(reply,id) {
     &&result.output?.state==='resolved'&&result.output.cleanup_confirmed===true&&original?.operation_id===id)return original;
 }
 
-export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,markEditedDraft,isEditedDraft,settleEditedDraft,inspectReleasedDraft,busy,unsettled,confirmedSave,label,now=Date.now}) {
+export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,markEditedDraft,isEditedDraft,manualGraphEditObserved,settleEditedDraft,inspectReleasedDraft,busy,unsettled,confirmedSave,label,now=Date.now}) {
   const steps=new Map();
   let blocked, completed, saved;
   let sequence=0;
@@ -79,6 +80,8 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     return {operationId:step.id,state:'settled',step:{
       outcome,retryAvailable:outcome==='not_applied',
       ...(step.reason?{reason:step.reason}:{}),
+      ...(outcome!=='completed'&&(step.retainedDraftChanged||isEditedDraft?.(step.id)||manualGraphEditObserved?.(step.id))
+        ?{manualEditObserved:true}:{}),
       persistence:outcome==='not_applied'?'step_unsaved':'unknown',
       save,
     }};
@@ -265,5 +268,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       step:facts(step).step};
   }
 
-  return {admit,finish,check,has:id=>steps.has(id)};
+  return {admit,finish,check,has:id=>steps.has(id),blockedOperation:()=>blocked&&{
+    id:blocked.id,retainedDraftChanged:blocked.retainedDraftChanged||isEditedDraft?.(blocked.id),
+  }};
 }

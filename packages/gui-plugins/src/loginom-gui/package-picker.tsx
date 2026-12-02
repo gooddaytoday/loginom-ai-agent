@@ -31,6 +31,7 @@ export default function Picker(props: {
   upload: boolean
   initialFile?: File
   acceptsFile: boolean
+  chooseLocal?: () => void
   recent: (account: string) => readonly Recent[]
   refreshSelection: () => void
   select: (selection: PackageSelection) => void
@@ -558,7 +559,16 @@ export default function Picker(props: {
         </Show>
         <div class="flex flex-wrap items-center gap-2">
           <Show when={!props.upload && props.acceptsFile}>
-            <FileButton />
+            <Show when={props.chooseLocal} fallback={<FileButton />}>
+              <ui.Button onClick={() => {
+                const chooseLocal = props.chooseLocal
+
+                props.close()
+                chooseLocal?.()
+              }}>
+                {ctx.t("packages.file")}
+              </ui.Button>
+            </Show>
           </Show>
           <Show when={statusIssue() || (connection.error && "packages.statusFailed")}>
             <span role="alert">{ctx.t(statusIssue() ?? "packages.statusFailed")}</span>

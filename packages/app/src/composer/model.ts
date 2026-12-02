@@ -40,6 +40,7 @@ import { parseClientSlashCommand } from "./client-slash-command"
 
 export type ComposerModel = ComposerEditorModel & {
   readonly draft: object
+  readonly trialSkill?: () => string | undefined
   readonly model: ComposerControls["model"]
   readonly extension?: {
     readonly input: ComposerSlotInput
@@ -619,7 +620,14 @@ export function createComposerModel(
     },
   })
 
-  const model = Object.assign(controller, { draft: prompt.identity })
+  const trialSkill = () => {
+    if (adapter.kind !== "new-session") return
+    const part = prompt.current().find((part) => part.type === "skill" && part.trial)
+
+    return part?.type === "skill" ? part.name : undefined
+  }
+
+  const model = Object.assign(controller, { draft: prompt.identity, trialSkill })
 
   const extension: NonNullable<ComposerModel["extension"]> = {
     customFile: (file) => referenceMime(file.filename) === file.mime,

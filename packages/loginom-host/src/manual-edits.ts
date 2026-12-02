@@ -165,6 +165,10 @@ export function graphSteps() {
     }
     return {
       readBefore: baseline !== undefined,
+      edits(before: unknown): Edits | undefined {
+        const observed = baseline && snapshot(before)
+        return baseline && observed && sameWorkflow(baseline, observed) ? compare(baseline, observed) : undefined
+      },
       invalidateComparison() {
         remember(current.checkpoint)
       },

@@ -309,6 +309,14 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     && before.workflow_ref.workflow_id===after.workflow_ref.workflow_id;
   const graphRefusal = (before,after,message,options) => sameTarget(before,after)&&!samePlacementGraph(before,after,{...options,contentOnly:true})
     ? conflict(message):Error(message);
+  const beforeGestureRefusal = (before,after,message,options) => {
+    const refusal=graphRefusal(before,after,message,options);
+    // Two complete observations of the same ready workflow, before dispatch.
+    if(refusal.code==='NODE_GRAPH_CONFLICT'&&before.interaction_ready&&after.interaction_ready
+      &&!samePlacementGraph(before,after,{contentOnly:true}))
+      state.manualEditObserved=true;
+    return refusal;
+  };
   const lateNativeCaption = (checkpoint,graph) => {
     const prior=state.receipts.at(-1),edge=prior?.parameters?.edge;
     if(prior?.kind!=='connect'||!prior.verified||edge?.target!==state.targetId||!prior.before||!graph.interaction_ready)return false;
@@ -326,13 +334,13 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     let original = await observe();
     const checkpoint=state.last_graph??state.baseline;
     if(checkpoint&&!sameDomainGraph(checkpoint,original)&&!lateNativeCaption(checkpoint,original))
-      throw graphRefusal(checkpoint,original,'Graph changed since the last verified target checkpoint');
+      throw beforeGestureRefusal(checkpoint,original,'Graph changed since the last verified target checkpoint');
     for(let refresh=0;refresh<3;refresh++){
       budget();
       const before=refresh===0?original:await observe();
       const refreshOptions={allowOutputBoundaryRelayout:false};
       if(!sameDomainGraph(original,before,refreshOptions)&&!lateNativeCaption(original,before))
-        throw graphRefusal(original,before,'Graph target changed before local refresh',refreshOptions);
+        throw beforeGestureRefusal(original,before,'Graph target changed before local refresh',refreshOptions);
       if(addOnly&&kind==='remove_link'&&![...before.links,...before.variable_links??[],...before.rest_connection_links??[]]
         .some(edge=>same(edge,parameters.edge)))throw Error('Owned add-only link identity changed before deletion');
       if(['remove_link','connect'].includes(kind)&&state.replacements?.some(r=>r.created.target===parameters.edge.target&&r.created.input===parameters.edge.input)){
@@ -420,7 +428,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     let graph = await observe();
     const checkpoint=state.last_graph??state.baseline;
     if(state.graph_conflict_reconciled&&!state.pending&&!state.completed&&!sameDomainGraph(checkpoint,graph))
-      throw graphRefusal(checkpoint,graph,'Graph changed again after the checked target checkpoint');
+      throw beforeGestureRefusal(checkpoint,graph,'Graph changed again after the checked target checkpoint');
     if(state.move_mismatch)return structuredClone(state.result);
     if (state.pending) {
       // Adapter reads the receipt; it is never allowed to reissue the gesture.

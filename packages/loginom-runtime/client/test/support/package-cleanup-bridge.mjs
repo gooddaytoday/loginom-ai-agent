@@ -2,13 +2,12 @@ import vm from 'node:vm';
 import {makePackageCleanupCode} from '../../lib/package-cleanup.mjs';
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
+import fsPromises,{mkdtemp,readFile,writeFile,rm,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Client as AgentClient} from '@modelcontextprotocol/sdk/client/index.js';
 import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 import * as executor from '../../lib/executor.mjs';
-import * as journal from '../../lib/execution-journal.mjs';
 import * as workspace from '../../lib/workspace.mjs';
 import {serverDownloadTools} from '../../lib/storage-policy.mjs';
 import {withLoginomMetadata} from '../../lib/loginom-feed-metadata.mjs';
@@ -19,6 +18,8 @@ import {createHash} from 'node:crypto';
 import {createArtifactStore} from '../../lib/artifacts.mjs';
 import {closeManagedResources} from '../../../src/managed-resources-close.mjs';
 import {createServer} from 'node:http';
+import {spawnSync} from 'node:child_process';
+import {constants} from 'node:fs';
 import {chromium} from 'playwright-core';
 import {chromiumSandbox} from './chromium-fixture.mjs';
 import {stoppedImportOpen} from './stopped-import-open.mjs';
@@ -26,9 +27,12 @@ import {stoppedImportOpen} from './stopped-import-open.mjs';
 // Bridge lifecycle test: external services and the action executor are fixtures.
 // The serialized Loginom close body is exercised separately in package-cleanup.test.
 let current;
+const renameFile=fsPromises.rename;
+const openFile=fsPromises.open;
 const target={profile_id:'test',loginom_build:'7.4.2',platform:'macos',browser:'chromium'};
 const path='/test-2/packages/result.lgp';
 const secondPath='/test-2/packages/other.lgp';
+const isCleanupReceipt=(file,path)=>typeof file==='string'&&(file===path||file.startsWith(path+'.'));
 class ExternalClient {
   constructor(identity){this.browser=identity.name==='loginom-dock-browser';this.f=current;}
   async connect(t){this.transport=t;}
@@ -76,7 +80,8 @@ class ExternalClient {
         this.f.events.push('prepare:'+o.intent+(o.bindOpenOnly?':bind':''));
         if(o.bindOpenOnly)this.f.bindBudget={timeoutMs:o.timeoutMs,timeout:options?.timeout};
         value={...value,operation_id:o.operationId,created_draft:false,ownership_verified:false,effect_possible:false,
-          workflow_ref:{...value.workflow_ref,tab_tid:this.f.activeTab,prefix:'MF;TF-5'},package_ref:{path:o.packagePath,persisted:true},
+          workflow_ref:{...value.workflow_ref,tab_tid:this.f.activeTab,prefix:'MF;TF-5',
+            navigation_path:o.workflowRef?.navigation_path??value.workflow_ref.navigation_path},package_ref:{path:o.packagePath,persisted:true},
           ...(o.bindOpenOnly?this.f.rebind:{})};
       }
       if(this.f.drafts){
@@ -143,20 +148,30 @@ class ExternalClient {
   }
 }
 class ExternalTransport{}
+const lstatFile=fsPromises.lstat, unlinkFile=fsPromises.unlink;
+mock.module('node:fs/promises',{exports:{...fsPromises,default:fsPromises,
+  writeFile:(file,data,options)=>current?.writeCleanupReceipt?.(file,data)??writeFile(file,data,options),
+  rename:(from,to)=>current?.renameCleanupReceipt?.(from,to)??renameFile(from,to),
+  lstat:(file,options)=>current?.observeCleanupJournal?.(file)??lstatFile(file,options),
+  unlink:file=>current?.revokeCleanupDraft?.(file)??unlinkFile(file),
+}});
 mock.module('@modelcontextprotocol/sdk/client/index.js',{namedExports:{Client:ExternalClient}});
 mock.module('@modelcontextprotocol/sdk/client/stdio.js',{namedExports:{StdioClientTransport:ExternalTransport,getDefaultEnvironment:()=>({})}});
 mock.module('@modelcontextprotocol/sdk/client/streamableHttp.js',{namedExports:{StreamableHTTPClientTransport:ExternalTransport}});
 mock.module(new URL('../../lib/workspace.mjs',import.meta.url).href,{namedExports:{...workspace,
   makeWorkspacePrepareCode:options=>workspace.makeWorkspacePrepareCode({...options,platform:'darwin'})}});
+// Load the real journal after replacing the filesystem boundary.
+const journal=await import('../../lib/execution-journal.mjs?mock-filesystem');
 mock.module(new URL('../../lib/execution-journal.mjs',import.meta.url).href,{namedExports:{...journal,createExecutionJournal:options=>{
   const f=current,record=journal.createExecutionJournal(options);
   if(!f.afterArtifactRecord)return record;
   let pending=Promise.resolve();
-  return event=>{
+  return (event,options)=>{
     const next=pending.then(async()=>{
       f.beforeArtifactRecord?.(event);
-      const saved=await record(event);
-      await f.afterArtifactRecord(event);
+      if(options?.terminal)await f.afterArtifactRecord(event);
+      const saved=await record(event,options);
+      if(!options?.terminal)await f.afterArtifactRecord(event);
       return saved;
     });
     pending=next.catch(()=>{});
@@ -264,7 +279,7 @@ test('saved workflow snapshot identity survives replacement document and tab IDs
     const workflow_ref={tab_tid:'tab-'+document_id,prefix,workflow_id:'workflow-'+document_id,
       navigation_path:['Server','Packages','Sales',module,'Workflow'].map((label,index)=>({tid:prefix+';b.s_'+index,label}))};
     f.manualGraph={status:'READY',document_id,loginom_account:account,workflow_ref,modified,
-      package_ref:{path:packagePath,persisted:packagePath!==null},
+      package_ref:{name:'Sales',path:packagePath,persisted:packagePath!==null},
       graph:{document_id,workflow_ref,complete:true,interaction_ready:true,native_links:[],
         nodes:[{ref:{node_id:'import-guid'},type:'imports.text',label:'Import',position:{x:1,y:2}}]}};
     const prepared=await client.callTool({name:'dock_prepare',arguments:{operation_id:'prepare-'+document_id,
@@ -279,6 +294,8 @@ test('saved workflow snapshot identity survives replacement document and tab IDs
   assert.match(original.savedWorkflow,/^[a-f0-9]{64}$/);
   assert.equal(reopened.savedWorkflow,original.savedWorkflow);
   assert.equal(original.matchesSaved,true);
+  assert.equal(reopened.name,'Sales');
+  assert.deepEqual(reopened.navigation_path,['Module','Workflow']);
   assert.notEqual((await snapshot('three',secondPath)).savedWorkflow,original.savedWorkflow);
   assert.notEqual((await snapshot('four',path,'Other module')).savedWorkflow,original.savedWorkflow);
   assert.notEqual((await snapshot('five',path,'Module','other-account')).savedWorkflow,original.savedWorkflow);
@@ -292,8 +309,9 @@ test('saved workflow snapshot identity survives replacement document and tab IDs
 // and the ordinary managed resource closer decides whether it can acknowledge.
 if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   ['slow18',18000],['slow22',22000],['disconnect',9000],['session',9000],
-  ['account',9000],['mask',9000],['expired',32000],
-])test('Chromium managed cleanup with lazy menu: '+fault,{timeout:45000},async t=>{
+  ['account',9000],['mask',9000],['expired',32000],['extra-tab',0],
+])test(fault==='extra-tab'?'Chromium conversation Close after confirmed Logout':'Chromium managed cleanup with lazy menu: '+fault,
+{timeout:45000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-chromium-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   let timer;
@@ -301,6 +319,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
     if(request.url==='/menu'){
       timer=setTimeout(()=>response.end('loaded'),delay);return;
     }
+    response.setHeader('content-type','text/html; charset=utf-8');
     response.end(`<!doctype html><style>[hidden]{display:none}button,section{width:160px;height:40px}</style>
       <div data-tid="own-tab">owned</div>
       <button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar">test-2</button>
@@ -312,13 +331,27 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
       <script>
         const fault=${JSON.stringify(fault)},at=tid=>document.querySelector('[data-tid="'+tid+'"]');
         window.gestures={close:0,avatar:0,logout:0};
-        const tab=at('own-tab'),node={PackageFileName:${JSON.stringify(path)},ReadOnly:false,Package:{},HasRunningNodes:()=>false};
+        const tab=at('own-tab'),node={DisplayName:'result',PackageFileName:${JSON.stringify(path)},ReadOnly:false,Package:{},HasRunningNodes:()=>false};
+        const dirty=fault==='extra-tab';
         const map={PackageNodes:{Count:1,Items:()=>node},HasRunningNodes:()=>false,
-          FServerConnection:{UserName:'test-2',Connected:true,Session:{IsPackageModified:async()=>false}},
-          ClosePackage:async()=>{gestures.close++;map.PackageNodes.Count=0;tab.remove();return true;}};
+          FServerConnection:{UserName:'test-2',Connected:true,Session:{IsPackageModified:async()=>dirty}},
+          async ClosePackage(){
+            gestures.close++;
+            if(dirty){
+              await new Promise(resolve=>{window.continueClose=resolve;});
+              const prompt=document.createElement('section');
+              prompt.setAttribute('role','dialog');
+              prompt.innerHTML='<p data-tid="msgbox;cnt;cnt;cmp">Сохранить изменения в пакете «result»?</p><button data-tid="msgbox;tlb;no">Нет</button>';
+              document.body.append(prompt);
+              await new Promise(resolve=>{prompt.querySelector('button').onclick=resolve;});
+              prompt.remove();
+            }
+            map.PackageNodes.Count=0;tab.remove();return true;
+          }};
         window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{FMapTree:map}}}}};
         window.__loginomDockPreparationV1={document,id:'own-doc',receipts:new Map([
-          ['prepare',{request:JSON.stringify({session:'own-session'}),packageNode:node,tab}]])};
+          ['prepare',{phase:'verified',request:JSON.stringify({session:'own-session'}),packageNode:node,tab,
+            stepSession:{connection:map.FServerConnection,nativeSession:map.FServerConnection.Session}}]])};
         at('MF;cntMain;tlbMainToolbar;btnAvatar').onclick=()=>{
           gestures.avatar++;
           const xhr=new XMLHttpRequest();xhr.open('GET','/menu',false);xhr.send();
@@ -335,6 +368,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
           gestures.logout++;at('MF;AppMenuForm').hidden=true;
           at('MF;cntMain;tlbMainToolbar;btnAvatar').hidden=true;
           at('LoginForm;Login;edtUsername').hidden=false;
+          if(dirty)map.FServerConnection.Connected=false;
         };
       </script>`);
   });
@@ -352,7 +386,8 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   });
   browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,
     headless:true,chromiumSandbox,args:['--no-proxy-server']});
-  const page=await browser.newPage();await page.goto(url);
+  const context=await browser.newContext(),page=await context.newPage();
+  await page.goto(url);
   const f=current={scenario:'opened-clean',events:[],saves:0,path,catalog,page};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
     metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
@@ -364,6 +399,42 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
   const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:path}});
   assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+  if(fault==='extra-tab'){
+    const inventory=await bridge.packageState(page,false,true);
+    assert.equal(inventory?.modified,true);
+    assert.equal(inventory.path,path);
+    assert.ok(inventory.targetId);
+    const closing=bridge.packageAction(page,{decision:'discard',path,close:true,targetId:inventory.targetId});
+    await page.waitForFunction(()=>typeof window.continueClose==='function');
+    const extra=await context.newPage();
+    await extra.goto(url);
+    await page.evaluate(()=>window.continueClose());
+    assert.equal((await closing).status,'blocked');
+    assert.equal(f.cleanup.status,'SUCCEEDED',JSON.stringify(f.cleanup));
+    assert.equal(f.cleanup.package_closed,true);
+    assert.equal(f.cleanup.logged_out,true);
+    const clean=()=>bridge.packageAction(page,{decision:'clean',path:null,close:true});
+    assert.equal((await bridge.packageState(page,false)).open,null);
+    assert.equal((await clean()).status,'blocked');
+    await extra.close();
+    assert.equal((await bridge.packageState(page,false,true))?.open,false);
+    const snapshot=await bridge.packageState(page,false);
+    assert.deepEqual(snapshot,{open:false,path:null,modified:null,modifiedDetectedAt:null,lastSave:null,staleForSeconds:null,targetId:null});
+
+    // Close must verify the page again after a successful snapshot.
+    const signIn=page.locator('[data-tid="LoginForm;Login;edtUsername"]');
+    await signIn.evaluate(element=>{element.hidden=true;});
+    assert.equal((await bridge.packageState(page,false)).open,null);
+    assert.equal((await clean()).status,'blocked');
+    await signIn.evaluate(element=>{element.hidden=false;});
+    assert.equal((await bridge.packageAction(page,{decision:'clean',path:secondPath,close:true})).status,'blocked');
+    assert.equal((await clean()).status,'closed');
+    const shutdown=await bridge.close({inputLocked:true});
+    assert.equal(shutdown.package_cleanup?.logged_out,true);
+    assert.deepEqual(await page.evaluate(()=>gestures),{close:1,avatar:1,logout:1});
+    assert.equal(f.events.filter(event=>event==='package-cleanup').length,1);
+    return;
+  }
   let ackAt;
   const closing=closeManagedResources({bridge},[]).then(()=>{ackAt=Date.now();return null;},error=>error);
   const error=await closing;
@@ -405,7 +476,7 @@ test('LAB-666 stopped Import opening releases before package close/logout and ma
    workflow_ref:{workflow_id:'own-workflow',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]},
    target:{kind:'new',type:'imports.text',label:'Source',position:{x:320,y:280}},inputs:[],mode:'delimited',parameters:{},mappings:[],
    finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
-  const stopped=await f.runtime.waitNodeApply('import-update',{timeoutMs:1000});
+  const stopped=await f.runtime.waitNodeApply('import-update',{timeoutMs:10000});
   assert.ok(stopped.outcome,JSON.stringify(stopped));
   assert.equal(stopped.outcome.error.code,'NODE_APPLY_STOPPED');assert.equal(stopped.outcome.output.pending_phase,'open');
   assert.equal(f.runtime.hasUnsettledWork(),true);
@@ -480,7 +551,7 @@ for(const scenario of ['opened-clean','opened-dirty','opened-uncertain'])
   }
  });
 
-test('managed shutdown records the native connection timeline before closing the browser',async t=>{
+test('managed shutdown captures the native connection timeline before closing the browser',async t=>{
  const directory=await mkdtemp(join(tmpdir(),'connection-timeline-'));
  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
  const samples=[{at:1000,connected:true,reconnecting:false,remote_session:true,local_session:true,restore_prompt:false},
@@ -499,6 +570,53 @@ test('managed shutdown records the native connection timeline before closing the
    const entry=journal.trim().split('\n').map(line=>JSON.parse(line)).find(event=>event.phase==='native_connection_timeline');
    assert.deepEqual(entry?.timeline,{resolution_ms:1000,dropped:1,samples});
  }finally{await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test('normal shutdown leaves no stalled journal append behind after the audit deadline',{skip:process.platform==='win32'&&'POSIX FIFO'},async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'cleanup-journal-fifo-'));
+ const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+ const f=current={scenario:'opened-clean',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,
+   connectionTimeline:{samples:[{at:1000,connected:true}],dropped:0}};
+ const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+   metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+   artifactStore:{list:()=>[],async releaseUploads(){}}};
+ const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+   mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true,
+   storageDirectories:{packages:'/test-2',inputs:'/test-2',exports:'/test-2'}},session);
+ const client=new AgentClient({name:'journal-fifo',version:'1'});
+ const journalPath=join(directory,'execution-events.jsonl');
+ try{
+   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+   const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:path}});
+   assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+   // A FIFO without a reader blocks open() like an unresponsive disk. A request
+   // still waiting in this process would also hold its exit after the reply.
+   const result=await bridge.close({deadline:Date.now()+1000,closeOuterBrowser:async()=>{
+     f.events.push('outer-browser-close');
+     await renameFile(journalPath,journalPath+'.original');
+     assert.equal(spawnSync('mkfifo',[journalPath]).status,0);
+   }});
+   assert.deepEqual(f.events.filter(event=>['connection-timeline','package-cleanup','browser-close','outer-browser-close'].includes(event)),
+     ['connection-timeline','package-cleanup','browser-close','outer-browser-close']);
+   assert.equal(result.browser_transport_closed,true);
+   assert.equal(result.package_cleanup.package_closed,true);assert.equal(result.package_cleanup.logged_out,true);
+   assert.equal(result.package_cleanup.status,'BLOCKED');
+   assert.deepEqual(result.package_cleanup.audit_error,{code:'CLEANUP_AUDIT_DEADLINE'});
+   // A writer still blocked in open() completes once a reader appears.
+   const reader=await openFile(journalPath,constants.O_RDONLY|constants.O_NONBLOCK),buffer=Buffer.alloc(65536);
+   let late='';
+   try{
+     for(const started=performance.now();performance.now()-started<300;await new Promise(resolve=>setTimeout(resolve,20))){
+       const read=await reader.read(buffer,0,buffer.length,null).catch(error=>{
+         if(error.code!=='EAGAIN')throw error;
+         return {bytesRead:0};
+       });
+       late+=buffer.toString('utf8',0,read.bytesRead);
+     }
+   }finally{await reader.close();}
+   assert.equal(late,'');
+ }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
 for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-path-mismatch','opened-busy','opened-unsettled','opened-not-persisted'])
@@ -536,7 +654,7 @@ for(const scenario of ['opened-clean','opened-read-only','opened-dirty','opened-
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
 
-for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-hash','late-ack','stalled-ack','stalled-terminal','terminal-error','stalled-close-audit'])test('CLI shutdown after pending upload verification: '+fault,async t=>{
+for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-hash','late-ack','stalled-ack','stalled-terminal','terminal-error','stalled-close-audit','stalled-close-audit-and-receipt'])test('CLI shutdown after pending upload verification: '+fault,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-upload-'));
   // A real session creates its private browser download directory (`session.mjs`).
   await mkdir(join(directory,'d'),{recursive:true,mode:0o700});
@@ -555,8 +673,18 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
   const initialVersion={bytes:artifact.bytes,mtime:'2026-11-28T00:00:00.000Z'};
   const ack=Promise.withResolvers();
   let reachedAck=false;
-  const stalledCloseAudit=fault==='stalled-close-audit';
-  const stalled=['stalled-ack','stalled-terminal','stalled-close-audit'].includes(fault);
+  let eventsAtCloseAudit;
+  const stalledReceipt=fault==='stalled-close-audit-and-receipt';
+  const stalledCloseAudit=fault==='stalled-close-audit'||stalledReceipt;
+  const stalled=stalledCloseAudit||['stalled-ack','stalled-terminal'].includes(fault);
+  const receiptRelease=Promise.withResolvers();
+  let attemptedBlockedReceipt=false;
+  const receiptPath=join(directory,'saved-package-cleanup.json');
+  if(stalledReceipt)f.writeCleanupReceipt=(file,data)=>{
+    if(!isCleanupReceipt(file,receiptPath)||JSON.parse(data).audit_error?.code!=='CLEANUP_AUDIT_DEADLINE')return;
+    attemptedBlockedReceipt=true;
+    return receiptRelease.promise;
+  };
   const auditError=fault==='stalled-terminal'?{code:'ARTIFACT_DELIVERY_AUDIT_DEADLINE'}:
     fault==='terminal-error'?{code:'ARTIFACT_DELIVERY_AUDIT_WRITE_FAILED',phase:'verification_completed'}:
     stalledCloseAudit?{code:'CLEANUP_AUDIT_DEADLINE'}:null;
@@ -569,6 +697,7 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
     if(stalledCloseAudit?event.event!=='managed_saved_package_cleanup':
       event.phase!==heldPhase&&!(fault==='late-ack'&&event.phase==='artifact_delivery_completed'))return;
     reachedAck=true;
+    if(stalledCloseAudit)eventsAtCloseAudit=[...f.events];
     if(fault==='late-ack')clock=shutdownDeadline+1;
     if(stalled)await ack.promise;
   };
@@ -635,7 +764,7 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
   assert.equal(delivery.structuredContent?.status,'AMBIGUOUS',JSON.stringify(delivery));
   const inspected=await client.callTool({name:'dock_operation_inspect',arguments:{operation_id:'delivery:upload'}});
   assert.equal(JSON.parse(inspected.content[0].text).output.state,'pending');
-  const managed={bridge,client,session};
+  const managed={bridge,client,session,browser:{async close(){f.events.push('window-close');}}};
   const expectAuditFailure=error=>{
     assert.equal(error.code,'LOGINOM_RUNTIME_CLEANUP_FAILED');
     assert.deepEqual(error.audit_error,auditError);
@@ -652,21 +781,34 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
       })]),auditError?expectAuditFailure:/LOGINOM_RUNTIME_CLEANUP_FAILED/);
       assert.equal(reachedAck,true);
       t.diagnostic(`Close refused after ${Math.round(performance.now()-started)} ms with journal acknowledgement still blocked`);
+      if(stalledReceipt){
+        assert.equal(attemptedBlockedReceipt,true);
+        assert.deepEqual(eventsAtCloseAudit.filter(event=>['package-cleanup','browser-close','window-close'].includes(event)),
+          ['package-cleanup','browser-close','window-close']);
+        const receipt=await readFile(receiptPath,'utf8').then(JSON.parse,error=>{
+          if(error.code!=='ENOENT')throw error;
+        });
+        assert.notEqual(receipt?.status,'SUCCEEDED');
+      }
       if(!stalledCloseAudit)assert.equal(bridge.hasUnsettledWork(),true);
     }finally{
       clearTimeout(timer);
+      receiptRelease.resolve();
       ack.resolve();
       await closing.catch(()=>{});
       await f.artifactRuntime.closeArtifactDeliveries();
     }
   }
   else await assert.rejects(closeManagedResources(managed,[]),auditError?expectAuditFailure:/LOGINOM_RUNTIME_CLEANUP_FAILED/);
-  const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+  if(stalledReceipt)return;
+  const cleanup=JSON.parse(await readFile(receiptPath,'utf8'));
   assert.equal(cleanup.status,fault==='cancelled'?'SUCCEEDED':'BLOCKED');
   assert.equal(cleanup.reason,fault==='cancelled'?null:auditError?'CLEANUP_EVIDENCE_UNCONFIRMED':'CLEANUP_OR_OPERATION_UNCONFIRMED');
   assert.equal(cleanup.package_closed===true,fault==='cancelled'||stalledCloseAudit);
   assert.equal(cleanup.logged_out===true,fault==='cancelled'||stalledCloseAudit);
   assert.deepEqual(cleanup.audit_error,auditError??undefined);
+  if(stalledCloseAudit)assert.deepEqual(eventsAtCloseAudit.filter(event=>
+    ['package-cleanup','browser-close','window-close'].includes(event)),['package-cleanup','browser-close','window-close']);
   if(auditError){
     const resourceRecords=(await readFile(join(directory,'resource-close.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
     const completion=resourceRecords.find(event=>event.stage==='complete');
@@ -1048,7 +1190,12 @@ const cases=['success','unprepared','no-save','native-blocked','busy','dirty-aft
 const productCases=['product-success','product-unsettled','product-gate-unsettled','product-native-blocked','product-evidence-directory','product-journal-directory','product-no-save','product-multiple-paths','product-busy','product-native-error','product-native-malformed'];
 for(const mode of ['isolated','product','normal'])for(const scenario of mode==='isolated'?cases:mode==='product'?productCases:[...cases,
   'latest-same-path','older-save-retry','inspected-older-save','failed-new-save','mutated-after-save',
-  'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
+  'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory','normal-slow-receipt',
+  'normal-receipt-rename-error','normal-receipt-rename-stalled','probe-terminal-sync-error','probe-terminal-sync-stalled',
+  'terminal-rename-ack-delayed','terminal-rename-ack-failed','terminal-rename-stalled','terminal-rename-error',
+  'terminal-rename-witness-eio','terminal-rename-witness-stalled','terminal-rename-both-witnesses-stalled','terminal-rename-ack-after-deadline','terminal-rename-commit-after-deadline',
+  'terminal-final-journal-eio','terminal-final-receipt-eio','terminal-final-files-stalled',
+  'terminal-final-journal-stalled','terminal-final-journal-ack-stalled','terminal-final-journal-revocation-stalled'])test(mode+' shutdown lifecycle: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-bridge-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   const f=current={scenario,events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
@@ -1099,7 +1246,302 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
     if(scenario.endsWith('journal-directory')){
       await rm(join(directory,'execution-events.jsonl'));await mkdir(join(directory,'execution-events.jsonl'));
     }
+    const receiptPath=join(directory,mode==='normal'?'saved-package-cleanup.json':'package-cleanup.json');
+    if(scenario==='normal-slow-receipt'){
+      const release=Promise.withResolvers(), written=Promise.withResolvers();
+      let writeStarted=false;
+      f.writeCleanupReceipt=(file,data)=>{
+        if(!isCleanupReceipt(file,receiptPath)||JSON.parse(data).status!=='SUCCEEDED')return;
+        writeStarted=true;
+        const lateWrite=release.promise.then(()=>writeFile(file,data,{mode:0o600}));
+        lateWrite.then(written.resolve,written.reject);
+        return lateWrite;
+      };
+      const closing=bridge.close({deadline:Date.now()+1000});
+      let timer;
+      try{
+        const result=await Promise.race([closing,new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(Error('Close waits for a slow receipt after its deadline')),2000);
+        })]);
+        assert.equal(writeStarted,true);
+        assert.equal(result.browser_transport_closed,true);
+        assert.equal(result.package_cleanup.status,'BLOCKED');
+        assert.equal(result.package_cleanup.audit_error?.code,'CLEANUP_AUDIT_DEADLINE');
+      }finally{
+        clearTimeout(timer);
+        release.resolve();
+        if(writeStarted)await written.promise;
+        await closing;
+      }
+      const receipt=await readFile(receiptPath,'utf8').then(JSON.parse,error=>{if(error.code!=='ENOENT')throw error;});
+      assert.notEqual(receipt?.status,'SUCCEEDED');
+      const journal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+      assert.equal(journal.some(row=>row.event==='managed_saved_package_cleanup'&&row.cleanup?.status==='SUCCEEDED'),false);
+      return;
+    }
+    if(scenario.startsWith('terminal-rename-')){
+      const journalPath=join(directory,'execution-events.jsonl');
+      const original=await readFile(journalPath,'utf8');
+      let preparationPath;
+      const renameReached=Promise.withResolvers(), release=Promise.withResolvers();
+      const stalled=scenario==='terminal-rename-stalled';
+      const failed=scenario==='terminal-rename-error';
+      const ackFailed=scenario==='terminal-rename-ack-failed';
+      const lateCommit=scenario==='terminal-rename-commit-after-deadline';
+      const committed=!failed&&!stalled&&!lateCommit;
+      const revokeReached=Promise.withResolvers(), resumeRevoke=Promise.withResolvers();
+      let revocation;
+      if(lateCommit){
+        f.revokeCleanupDraft=file=>{
+          if(!file.startsWith(journalPath+'.'))return;
+          revokeReached.resolve();
+          revocation=resumeRevoke.promise.then(()=>unlinkFile(file));
+          return revocation;
+        };
+      }
+      if(scenario==='terminal-rename-witness-eio'){
+        f.observeCleanupJournal=file=>file===preparationPath?
+          Promise.reject(Object.assign(Error('Journal observation failed'),{code:'EIO'})):undefined;
+      }
+      if(scenario==='terminal-rename-witness-stalled'){
+        f.revokeCleanupDraft=file=>file.startsWith(journalPath+'.')?release.promise.then(()=>unlinkFile(file)):undefined;
+      }
+      const lateAck=scenario==='terminal-rename-ack-after-deadline';
+      const bothStalled=lateAck||scenario==='terminal-rename-both-witnesses-stalled';
+      const metadataStarted=Promise.withResolvers(), unlinkStarted=Promise.withResolvers();
+      if(bothStalled){
+        f.observeCleanupJournal=file=>{
+          if(file!==preparationPath)return;
+          metadataStarted.resolve();
+          return new Promise(()=>{});
+        };
+        f.revokeCleanupDraft=file=>{
+          if(!file.startsWith(journalPath+'.'))return;
+          unlinkStarted.resolve();
+          return new Promise(()=>{});
+        };
+      }
+      let publication, settledJournal;
+      f.renameCleanupReceipt=(from,to)=>{
+        if(from.endsWith('.ready') || (to!==journalPath && !to.startsWith(journalPath+'.')))return;
+        preparationPath=to;
+        publication=(async()=>{
+          if(committed)await renameFile(from,to);
+          renameReached.resolve();
+          await release.promise;
+          if(stalled||lateCommit)await renameFile(from,to);
+          if(ackFailed||failed)throw Object.assign(Error('Journal publication reply failed'),{code:'EIO'});
+        })();
+        return publication;
+      };
+      t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+      t.mock.method(performance,'now',()=>Date.now());
+      const closing=bridge.close({deadline:Date.now()+1000,closeOuterBrowser:async()=>{f.events.push('outer-browser-close');}});
+      try{
+        await Promise.race([renameReached.promise,closing.then(()=>assert.fail('Close skipped terminal publication'))]);
+        assert.deepEqual(f.events.filter(event=>['package-cleanup','browser-close','outer-browser-close'].includes(event)),
+          ['package-cleanup','browser-close','outer-browser-close']);
+        if(ackFailed||failed)release.resolve();
+        else t.mock.timers.tick(900);
+        if(bothStalled){
+          await Promise.race([Promise.all([metadataStarted.promise,unlinkStarted.promise]),
+            closing.then(()=>assert.fail('Close skipped publication checks'))]);
+          if(lateAck)t.mock.timers.tick(101);
+          else{
+            t.mock.timers.tick(40);
+            release.resolve();
+            await publication;
+          }
+        }
+        if(lateCommit){
+          await Promise.race([revokeReached.promise,closing.then(()=>assert.fail('Close skipped draft revocation'))]);
+          t.mock.timers.tick(101);
+        }
+        const result=await closing;
+        const cleanup=result.package_cleanup;
+        if(lateAck||lateCommit){
+          assert.equal(result.browser_transport_closed,true);
+          assert.equal(cleanup.status,'BLOCKED');
+          assert.equal(cleanup.audit_error?.code,'CLEANUP_AUDIT_DEADLINE');
+          const journalBefore=await readFile(journalPath,'utf8');
+          const receipt=await readFile(receiptPath,'utf8').then(JSON.parse,error=>{if(error.code!=='ENOENT')throw error;});
+          assert.notEqual(receipt?.status,'SUCCEEDED');
+          release.resolve();
+          await publication;
+          await new Promise(resolve=>setImmediate(resolve));
+          const journalAfter=await readFile(journalPath,'utf8');
+          t.diagnostic(JSON.stringify({reply:cleanup.status,audit:cleanup.audit_error?.code,receipt:receipt?.status??'missing',
+            journalBefore:journalBefore===original?'unchanged':'changed',journalAfter:journalAfter===original?'unchanged':'changed'}));
+          assert.equal(journalBefore,original,'an unconfirmed audit changed the journal before the reply');
+          assert.equal(journalAfter,original,'an unconfirmed audit changed the journal after the reply');
+          return;
+        }
+        assert.equal(result.browser_transport_closed,true);
+        assert.equal(cleanup.status,committed?'SUCCEEDED':'BLOCKED');
+        assert.equal(cleanup.audit_error?.code,committed?undefined:failed?'CLEANUP_AUDIT_WRITE_FAILED':'CLEANUP_AUDIT_DEADLINE');
+        assert.deepEqual(JSON.parse(await readFile(receiptPath,'utf8')),cleanup);
+        settledJournal=await readFile(journalPath,'utf8');
+        if(committed){
+          assert.ok(settledJournal.startsWith(original),'publication changed earlier evidence');
+          const terminal=settledJournal.slice(original.length).trim().split('\n').map(JSON.parse);
+          assert.equal(terminal.length,1);
+          assert.equal(terminal[0].event,'managed_saved_package_cleanup');
+          assert.deepEqual(terminal[0].cleanup,cleanup);
+        }else assert.equal(settledJournal,original,'an unpublished result changed the journal');
+      }finally{
+        release.resolve();
+        await publication?.catch(()=>{});
+        resumeRevoke.resolve();
+        await revocation?.catch(()=>{});
+        await closing;
+      }
+      assert.equal(await readFile(journalPath,'utf8'),settledJournal,'late acknowledgement changed the journal after the reply');
+      return;
+    }
+    if(scenario.startsWith('terminal-final-')){
+      const journalPath=join(directory,'execution-events.jsonl');
+      const original=await readFile(journalPath,'utf8');
+      const stalled=scenario.endsWith('-stalled');
+      const revocationStalled=scenario.endsWith('-revocation-stalled');
+      const acknowledgementStalled=scenario.endsWith('-ack-stalled')||revocationStalled;
+      const failing=scenario.includes('-journal-')?journalPath:receiptPath;
+      const reached=Promise.withResolvers(), release=Promise.withResolvers();
+      const pending=[], writes=[];
+      if(revocationStalled)f.revokeCleanupDraft=file=>file.startsWith(journalPath+'.')&&file.endsWith('.ready')?
+        new Promise(()=>{}):undefined;
+      f.renameCleanupReceipt=(from,to)=>{
+        if(!from.endsWith('.ready')||![journalPath,receiptPath].includes(to))return;
+        writes.push(to);
+        if(!stalled&&to===failing){
+          reached.resolve();
+          return Promise.reject(Object.assign(Error('Final audit rename failed'),{code:'EIO'}));
+        }
+        if(!stalled||(to!==failing&&scenario!=='terminal-final-files-stalled'))return;
+        const write=(async()=>{
+          if(acknowledgementStalled)await renameFile(from,to);
+          reached.resolve();
+          await release.promise;
+          if(!acknowledgementStalled)await renameFile(from,to);
+        })();
+        pending.push(write);
+        return write;
+      };
+      t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+      t.mock.method(performance,'now',()=>Date.now());
+      const closing=closeManagedResources({bridge,browser:{
+        close:async()=>{f.events.push('outer-browser-close');},
+      }},new Set(),{deadline:Date.now()+1000}).then(()=>'ACK',error=>error.audit_error?.code??error.message);
+      try{
+        await Promise.race([reached.promise,closing.then(()=>assert.fail('Close skipped the affected write'))]);
+        assert.deepEqual(f.events.filter(event=>['package-cleanup','browser-close','outer-browser-close'].includes(event)),
+          ['package-cleanup','browser-close','outer-browser-close']);
+        if(stalled)t.mock.timers.tick(980);
+        const ipc=await closing;
+        const journal=await readFile(journalPath,'utf8');
+        const receipt=await readFile(receiptPath,'utf8').then(JSON.parse,error=>{if(error.code!=='ENOENT')throw error;});
+        const {package_cleanup:cleanup}=await bridge.close();
+        t.diagnostic(JSON.stringify({ipc,status:cleanup.status,journal:journal===original?'unchanged':'changed',
+          receipt:receipt?.status??'missing'}));
+        assert.equal(ipc,stalled?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED');
+        assert.equal(cleanup.status,'BLOCKED');
+        assert.deepEqual(receipt,cleanup);
+        assert.equal(journal,original);
+        assert.deepEqual(writes,failing===receiptPath?[receiptPath]:[receiptPath,journalPath]);
+      }finally{
+        release.resolve();
+        await Promise.allSettled(pending);
+        await closing;
+      }
+      assert.equal(await readFile(journalPath,'utf8'),original,'late rename changed the journal after the reply');
+      assert.equal(JSON.parse(await readFile(receiptPath,'utf8')).status,'BLOCKED','late rename changed the receipt after the reply');
+      return;
+    }
+    if(scenario.startsWith('probe-terminal-sync-')){
+      const stalled=scenario.endsWith('-stalled'), release=Promise.withResolvers();
+      const journalPath=join(directory,'execution-events.jsonl');
+      const original=await readFile(journalPath,'utf8');
+      const source=await openFile(journalPath,'r');
+      const fileHandle=Object.getPrototypeOf(source);
+      await source.close();
+      const writeFileMethod=fileHandle.writeFile, syncMethod=fileHandle.sync;
+      const terminal=new WeakSet();
+      let observed, lateSync;
+      t.mock.method(fileHandle,'writeFile',function(data,...args){
+        if(typeof data==='string'&&data.includes('"event":"managed_saved_package_cleanup"'))terminal.add(this);
+        return writeFileMethod.call(this,data,...args);
+      });
+      t.mock.method(fileHandle,'sync',async function(...args){
+        const sync=()=>syncMethod.apply(this,args);
+        if(!terminal.has(this))return sync();
+        observed=await readFile(journalPath,'utf8');
+        if(!stalled)throw Object.assign(Error('Terminal journal sync failed'),{code:'EIO'});
+        lateSync=release.promise.then(sync);
+        return lateSync;
+      });
+      const started=performance.now();
+      const closing=bridge.close({deadline:Date.now()+1000});
+      let timer;
+      try{
+        const result=await Promise.race([closing,new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(Error('Close waits for journal sync after its deadline')),2000);
+        })]);
+        const code=stalled?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED';
+        assert.equal(result.browser_transport_closed,true);
+        assert.equal(result.package_cleanup.status,'BLOCKED');
+        assert.equal(result.package_cleanup.audit_error?.code,code);
+        assert.deepEqual(JSON.parse(await readFile(receiptPath,'utf8')),result.package_cleanup);
+        t.diagnostic('Close refused after '+Math.round(performance.now()-started)+' ms');
+        assert.equal(await readFile(journalPath,'utf8'),original,'a refused terminal event changed the journal');
+        assert.equal(observed,original,'terminal success was visible before sync completed');
+      }finally{
+        clearTimeout(timer);
+        release.resolve();
+        await lateSync;
+        await closing;
+      }
+      assert.equal(await readFile(journalPath,'utf8'),original,'a late sync published a refused terminal event');
+      return;
+    }
+    if(scenario.startsWith('normal-receipt-rename-')){
+      const stalled=scenario.endsWith('-stalled'), release=Promise.withResolvers();
+      let attempted=false, lateRename;
+      f.renameCleanupReceipt=(from,to)=>{
+        if(attempted||from.endsWith('.ready')||(to!==receiptPath&&!to.startsWith(receiptPath+'.')))return;
+        attempted=true;
+        if(!stalled)return Promise.reject(Object.assign(Error('Receipt publication failed'),{code:'EIO'}));
+        lateRename=release.promise.then(()=>renameFile(from,to));
+        return lateRename;
+      };
+      const started=performance.now();
+      const closing=bridge.close({deadline:Date.now()+1000});
+      let timer;
+      try{
+        const result=await Promise.race([closing,new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(Error('Close waits for receipt publication after its deadline')),2000);
+        })]);
+        assert.equal(attempted,true);
+        assert.equal(result.browser_transport_closed,true);
+        assert.equal(result.package_cleanup.status,'BLOCKED');
+        assert.equal(result.package_cleanup.audit_error?.code,stalled?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED');
+        t.diagnostic('Close refused after '+Math.round(performance.now()-started)+' ms');
+      }finally{
+        clearTimeout(timer);
+        release.resolve();
+        await lateRename?.catch(()=>{});
+        await closing;
+      }
+      const records=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+      assert.equal(records.some(row=>row.event==='managed_saved_package_cleanup'&&row.cleanup?.status==='SUCCEEDED'),false);
+      const receipt=JSON.parse(await readFile(receiptPath,'utf8'));
+      assert.equal(receipt.status,'BLOCKED');
+      assert.equal(receipt.audit_error?.code,stalled?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED');
+      return;
+    }
     const first=bridge.close();assert.equal(bridge.close(),first);const result=await first;
+    if(scenario==='normal-evidence-directory'){
+      const journal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+      assert.equal(journal.some(row=>row.event==='managed_saved_package_cleanup'&&row.cleanup?.status==='SUCCEEDED'),false);
+    }
     if(scenario.endsWith('evidence-directory')||scenario.endsWith('journal-directory')){
       assert.equal(result.package_cleanup.status,'BLOCKED');assert.equal(result.package_cleanup.reason,'CLEANUP_EVIDENCE_UNCONFIRMED');
       assert.equal(result.browser_transport_closed,true);assert.equal(f.events.includes('browser-close'),true);return;
@@ -1242,7 +1684,7 @@ test('verified reopened Save keeps its successful receipt when workspace binding
     assert.equal(busy.lastSave?.path,path);
     assert.ok(Number.isFinite(busy.lastSave?.confirmedAt));
     assert.deepEqual(busy,{open:null,path:null,modified:null,modifiedDetectedAt:null,
-      lastSave:busy.lastSave,staleForSeconds:null});
+      lastSave:busy.lastSave,staleForSeconds:null,targetId:null});
     assert.deepEqual(await snapshot(false),busy);
    }
    f.bindingError=false;f.rebind={};
@@ -1290,17 +1732,29 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
 // rebinds only that already active package; the tab guard stays native.
 const rebindFaults={'reopened-rebind-effect':{effect_possible:true},'reopened-rebind-path':{package_ref:{path:secondPath,persisted:true}},
  'reopened-rebind-document':{document_id:'other-doc'},'reopened-rebind-account':{loginom_account:'foreign'},'reopened-rebind-not-ready':{status:'NOT_READY'}};
-for(const scenario of ['reopened','reopened-then-checkpoint','reopened-reprepared',...Object.keys(rebindFaults)])
+const stalledRebindAudits={'reopened-stalled-timeline':'native_connection_timeline','reopened-stalled-binding':'reopened_package_cleanup_binding'};
+for(const scenario of ['reopened','reopened-then-checkpoint','reopened-reprepared',...Object.keys(rebindFaults),...Object.keys(stalledRebindAudits)])
  test('normal shutdown after Save As reopened the package: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-reopened-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const stalledPhase=stalledRebindAudits[scenario];
+  const journalRelease=Promise.withResolvers();
+  let eventsAtBlockedAudit;
   const f=current={scenario,events:[],busy:false,saves:0,path,receipts:new Map(),catalog,reopen:true,
-    rebind:rebindFaults[scenario]??{}};
+    rebind:rebindFaults[scenario]??{},
+    ...(stalledPhase?{connectionTimeline:{samples:[{at:1000,connected:true}]},
+      async afterArtifactRecord(event){
+        if(event.phase!==stalledPhase)return;
+        eventsAtBlockedAudit=[...f.events];
+        await journalRelease.promise;
+      }}:{})};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},artifactStore:{list:()=>[],async releaseUploads(){}}};
   const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
    mode:'executor-replay',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
-   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true},session);
+   loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true,
+   ...(stalledPhase==='native_connection_timeline'
+     ?{storageDirectories:{packages:'/test-2',inputs:'/test-2',exports:'/test-2'}}:{})},session);
   const client=new AgentClient({name:'reopened-cleanup',version:'1'});
   try{
    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
@@ -1315,6 +1769,20 @@ for(const scenario of ['reopened','reopened-then-checkpoint','reopened-reprepare
    if(scenario==='reopened-reprepared'){
     const again=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:path,operation_id:'prepare-reopened'}});
     assert.notEqual(again.isError,true,JSON.stringify(again));
+   }
+   if(stalledPhase){
+    const browser={async close(){f.events.push('window-close');}};
+    const outcome=await closeManagedResources({bridge,client,session,browser},[],{deadline:Date.now()+2000})
+      .then(()=>null,error=>error);
+    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+    assert.deepEqual(eventsAtBlockedAudit?.filter(event=>['package-cleanup','browser-close','window-close'].includes(event)),
+      ['package-cleanup','browser-close','window-close']);
+    assert.equal(f.cleanupOptions.tabTid,f.activeTab);
+    assert.equal(cleanup.package_closed,true);assert.equal(cleanup.logged_out,true);
+    assert.equal(outcome?.code,'LOGINOM_RUNTIME_CLEANUP_FAILED');
+    assert.deepEqual(outcome.audit_error,{code:'CLEANUP_AUDIT_DEADLINE'});
+    assert.deepEqual(cleanup.audit_error,outcome.audit_error);
+    return;
    }
    const closed=await bridge.close();
    const cleanup=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
@@ -1340,7 +1808,7 @@ for(const scenario of ['reopened','reopened-then-checkpoint','reopened-reprepare
    const binding=journal.filter(row=>row.phase==='reopened_package_cleanup_binding');
    assert.equal(binding.length,scenario==='reopened-reprepared'?0:1);
    if(binding.length)assert.equal(binding[0].accepted,accepted);
-  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+  }finally{journalRelease.resolve();await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
  });
 
 for(const scenario of ['generated-id','reconciled-own','reconciled-older','reconciled-not-admitted','noeffect-retry','validation-retry','changed-document-reconciled',

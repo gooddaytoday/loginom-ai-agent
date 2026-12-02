@@ -399,20 +399,31 @@ it.live(
       const sessionID = yield* test.create("package copy permissions")
       yield* test.skills
       const at = `location[directory]=${encodeURIComponent(test.directory)}`
-      const input = { sessionID, operationId: crypto.randomUUID() }
-      const call = () => test.post(`/api/rpc/loginom.package-copy/save-version?${at}`, { input })
-      const allowed = yield* call()
-      expect(yield* Effect.promise(() => allowed.json())).toMatchObject({ _tag: "RpcError", type: "state_check_required" })
-      expect(host.requests("packageCopy")).toMatchObject([{ action: "save-version", operationId: input.operationId }])
+      const revision = "a".repeat(64)
+      const operationId = crypto.randomUUID()
+      const requests = [
+        { action: "save-version", revision },
+        { action: "save-version", operationId },
+        { action: "check-save", revision, copyPath: "/user/copy.lgp" },
+      ]
+      const post = ({ action, ...target }: typeof requests[number]) =>
+        test.post(`/api/rpc/loginom.package-copy/${action}?${at}`, { input: { sessionID, ...target } })
+      for (const request of requests) {
+        const response = yield* post(request)
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "RpcError", type: "state_check_required" })
+      }
+      expect(host.requests("packageCopy")).toMatchObject(requests)
       yield* test.sessions.setPermissions({
         sessionID,
         permissions: table.filter(({ kind }) => kind === "save").map(({ action, resource }) => ({
           action, resource, effect: "deny" as const,
         })),
       })
-      const denied = yield* call()
-      expect(yield* Effect.promise(() => denied.json())).toMatchObject({ _tag: "RpcError", type: "access_denied" })
-      expect(host.requests("packageCopy")).toHaveLength(1)
+      for (const request of requests) {
+        const response = yield* post(request)
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "RpcError", type: "access_denied" })
+      }
+      expect(host.requests("packageCopy")).toHaveLength(requests.length)
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   timeout,
 )

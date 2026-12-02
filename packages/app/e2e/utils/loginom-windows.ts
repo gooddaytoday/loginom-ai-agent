@@ -2,11 +2,14 @@ import type { Page } from "@playwright/test"
 import type { OpenCodeEvent } from "@opencode/client/promise"
 import { Predicate } from "effect"
 import { pageMessagesFrom, seed, SERVER, sessionHref, T0 } from "./app"
+import { packageNodeGuids, savedPackageFixture } from "./loginom-schema"
 import type { MockServerConfig } from "./mock-server"
 import { fixture, mockStressTimeline } from "./session-fixture"
 
 const path = "/demo/Продажи.lgp"
+
 const peerPath = "/demo/Импорт.lgp"
+
 const currentWindow = {
   sessionID: fixture.targetID,
   generation: 7,
@@ -14,6 +17,7 @@ const currentWindow = {
   state: "open",
   openedAt: T0,
 }
+
 const otherWindow = {
   ...currentWindow,
   sessionID: fixture.sourceID,
@@ -42,16 +46,30 @@ export const idleLoginomHeaderRpc: NonNullable<MockServerConfig["onRpc"]> = ({ r
 export async function openLoginomWindowFixture(
   page: Page,
   messageCount = 1,
-  options: { noWindowList?: boolean; peerPackage?: boolean; accessFailures?: number } = {},
+  options: {
+    noWindowList?: boolean
+    peerPackage?: boolean
+    accessFailures?: number
+    canCopy?: boolean
+    storedPath?: boolean
+    savedSchema?: boolean
+    untitled?: boolean
+  } = {},
 ) {
   let open = true
+  const initialPath = options.storedPath ? "/common" + path : path
+  const selectedWindow = { ...currentWindow, package: { ...currentWindow.package, path: initialPath } }
+  let packagePath = options.untitled ? null : initialPath
+  let schemaAvailable = options.savedSchema === true
   let modified: boolean | null = true
   let lastSave: { path: string; confirmedAt: number } | null = null
   let modifiedDetectedAt: number | null = T0
+
   let windows = [
-    currentWindow,
+    options.untitled ? { ...selectedWindow, package: { name: null, path: null } } : selectedWindow,
     options.peerPackage ? { ...otherWindow, package: { name: "Импорт.lgp", path: peerPath } } : otherWindow,
   ]
+
   let busy = false
   let busyUnavailable = false
   let unavailable = false
@@ -61,6 +79,8 @@ export async function openLoginomWindowFixture(
   const snapshotRequests: { directory: string | null; body: unknown }[] = []
   const peerSnapshotRequests: typeof snapshotRequests = []
   const accessRequests: unknown[] = []
+  const variableRequests: typeof snapshotRequests = []
+  const schemaRequests: typeof snapshotRequests = []
   await seed(page, { locale: "ru", theme: { id: "oc-2", scheme: "light" } })
 
   const server = await mockStressTimeline(page, {
@@ -94,6 +114,7 @@ export async function openLoginomWindowFixture(
           body.input.sessionID === fixture.sourceID
         ) {
           peerSnapshotRequests.push({ directory, body })
+
           return {
             output: {
               open: true,
@@ -105,22 +126,39 @@ export async function openLoginomWindowFixture(
             },
           }
         }
+
         snapshotRequests.push({ directory, body })
-        return unavailable
-          ? {
-              output: {
-                open: null,
-                path: null,
-                modified: null,
-                modifiedDetectedAt: null,
-                lastSave: null,
-                staleForSeconds: null,
-              },
-            }
-          : {
-              output: { open, path: open ? path : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null },
-            }
+
+        if (unavailable) {
+          return {
+            output: {
+              open: null,
+              path: null,
+              modified: null,
+              modifiedDetectedAt: null,
+              lastSave: null,
+              staleForSeconds: null,
+            },
+          }
+        }
+
+        const output = { open, path: open ? packagePath : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null }
+
+        if (!options.canCopy || !packagePath || busy || (!open && !lastSave)) return { output }
+
+        return {
+          output: {
+            ...output,
+            copy: {
+              document_id: "package-doc",
+              workflow_id: "package-workflow",
+              path: packagePath,
+              lastSave: modified !== false,
+            },
+          },
+        }
       }
+
       if (rpcID === "loginom.work" && method === "busy")
         return busyUnavailable
           ? { unavailable: true }
@@ -131,12 +169,65 @@ export async function openLoginomWindowFixture(
                   : null,
               },
             }
+
       if (rpcID === "loginom.package-access" && method === "recheck") {
         accessRequests.push(body)
+
         if (accessRequests.length <= (options.accessFailures ?? 0))
-          return { output: { packagePath: path, kind: "unavailable" } }
-        return { output: { packagePath: path, kind: "read_only", lockMarker: "unknown" } }
+          return { output: { packagePath: initialPath, kind: "unavailable" } }
+
+        return { output: { packagePath: initialPath, kind: "read_only", lockMarker: "unknown" } }
       }
+
+      if (rpcID === "loginom.package-variables") {
+        variableRequests.push({ directory, body })
+
+        if (method !== "stored") return { unavailable: true }
+
+        return {
+          output: {
+            snapshot: {
+              source: "saved",
+              definitionsCoverage: "complete",
+              defaultsCoverage: "complete",
+              usagesCoverage: "partial",
+              truncated: false,
+              definitions: [{ name: "Период", type: "dtString" }, { name: "Режим", type: "dtBoolean" }],
+              defaults: [{ name: "Период", value: "Ноябрь" }],
+              usages: [{
+                kind: "binding",
+                scope: "package",
+                name: "Период",
+                module: "Unit1",
+                branch: [],
+                nodeId: packageNodeGuids.filter,
+                nodeLabel: "Фильтр продаж",
+                parameter: "Filter.Expression",
+              }, ...(options.savedSchema ? [{
+                kind: "binding",
+                scope: "package",
+                name: "Период",
+                module: "Unit1",
+                branch: ["Контроль качества"],
+                nodeId: packageNodeGuids.nested,
+                nodeLabel: "Внутренняя проверка",
+                parameter: "Filter.Expression",
+              }] : [])],
+            },
+          },
+        }
+      }
+
+      if (
+        rpcID === "loginom.package" && method === "storedSchema" && directory === fixture.directory &&
+        Predicate.hasProperty(body, "input") && Predicate.hasProperty(body.input, "path") &&
+        Predicate.hasProperty(body.input, "generation") && body.input.path === initialPath && body.input.generation === 7
+      ) {
+        schemaRequests.push({ directory, body })
+
+        return { output: { snapshot: schemaAvailable ? savedPackageFixture : null } }
+      }
+
       if (!options.noWindowList && rpcID === "loginom.windows" && method === "list") return { output: windows }
     },
   })
@@ -161,11 +252,23 @@ export async function openLoginomWindowFixture(
     snapshotRequests,
     peerSnapshotRequests,
     accessRequests,
+    variableRequests,
+    schemaRequests,
+    setSchemaAvailable(value: boolean) {
+      schemaAvailable = value
+    },
     showRequest: () => page.getByLabel("Loginom actions").textContent(),
-    save() {
+    async save(nextPath = packagePath ?? initialPath) {
+      const firstSave = packagePath === null
+      packagePath = nextPath
       modified = false
       modifiedDetectedAt = null
-      lastSave = { path, confirmedAt: T0 + 60_000 }
+      lastSave = { path: nextPath, confirmedAt: T0 + 60_000 }
+
+      if (firstSave) {
+        windows = [{ ...selectedWindow, package: { ...selectedWindow.package, path: nextPath } }, ...windows.slice(1)]
+        await notify()
+      }
     },
     setBusy() {
       busy = true
@@ -183,7 +286,7 @@ export async function openLoginomWindowFixture(
       unavailable = value
     },
     replaceOther() {
-      windows = [currentWindow, { ...otherWindow, openedAt: T0 + 1 }]
+      windows = [selectedWindow, { ...otherWindow, openedAt: T0 + 1 }]
     },
     async closePackage() {
       open = false
