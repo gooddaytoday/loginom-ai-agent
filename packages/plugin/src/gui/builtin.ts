@@ -64,6 +64,7 @@ export interface ProviderSetupProps {
   ) => Promise<void>
 }
 
+/** Determines whether and where the host offers a built-in provider setup. */
 export type ProviderSetupPlacement = "first" | "normal" | "hidden"
 
 /** A form that connects a provider not yet present in the integration catalog. */
