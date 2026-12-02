@@ -100,6 +100,7 @@ export default function CatalogPage() {
   const setQuery = (query: string) => setFilters({ ...filters(), query })
 
   const stageD = stageDEntriesEnabled(ctx.app.channel)
+
   const entries = stageD
     ? catalogItems
     : bundledItems.map((item) => ({ ...item, readiness: "ready" as const }))

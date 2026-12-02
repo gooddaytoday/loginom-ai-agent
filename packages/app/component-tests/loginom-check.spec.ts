@@ -29,6 +29,7 @@ for (const width of [1440, 390]) {
         expect(bounds?.height).toBeGreaterThan(10)
       }
     }
+
     const link = result.getByRole("button", { name: "Show on diagram" })
     await expect(link).toHaveCount(1)
     await link.click()

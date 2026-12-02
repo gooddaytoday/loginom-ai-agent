@@ -429,6 +429,7 @@ for (const viewport of [
 
 test("Loginom Check prepares and sends the built-in skill with the package", async ({ page }) => {
   test.skip(process.env.VITE_LOGINOM_STAGE_D_ENTRIES !== "0", "Exercises the legacy composer with Stage D disabled.")
+
   const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
 
   const view = await openDraft(page, {
@@ -460,6 +461,7 @@ test("Loginom Check prepares and sends the built-in skill with the package", asy
 
 test("Loginom disables a package action when its skill is missing", async ({ page }) => {
   test.skip(process.env.VITE_LOGINOM_STAGE_D_ENTRIES !== "0", "Exercises the legacy composer with Stage D disabled.")
+
   const view = await openDraft(page, {
     name: "LoginomUnavailablePackageSkill",
     provider: loginomModel,

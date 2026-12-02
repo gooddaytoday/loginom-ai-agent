@@ -48,6 +48,7 @@ export function transition(state: State, event: Event): State {
 
       return event.report ? { kind: "result", conversation, report: event.report } : { kind: "unconfirmed", conversation }
     }
+
     case "failed":
       return state.kind === "running"
         ? { kind: "failed", conversation: runningConversation(state) }

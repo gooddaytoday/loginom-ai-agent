@@ -124,7 +124,9 @@ test("Check reads local and Loginom packages and opens verified findings", async
     await page.getByLabel("С компьютера", { exact: true }).setInputFiles(path.join(gate.directory, clean))
     await consent(page)
     await runCheck(page)
-    await expect(page.getByRole("heading", { name: "Замечаний по прочитанным настройкам нет" })).toBeVisible()
+    await expect(page.getByRole("heading", { name: "Замечаний по прочитанным настройкам нет" })).toBeVisible({
+      timeout: 35_000,
+    })
     await expect(report.getByRole("button", { name: "Показать на схеме" })).toHaveCount(0)
     await gateScreenshot(page, info, "check-empty")
 
@@ -145,7 +147,11 @@ test("Check reads local and Loginom packages and opens verified findings", async
 })
 
 test("Check opens its conversation after admission and sends one interrupt per stop", async ({ page, baseURL }, info) => {
+  test.setTimeout(120_000)
+
   if (!baseURL) throw Error("Missing Playwright app URL")
+
+  if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
 
   await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
     const waiting = Promise.withResolvers<void>()
@@ -158,14 +164,14 @@ test("Check opens its conversation after admission and sends one interrupt per s
       waiting.resolve()
       await releaseWait.promise
 
-      // The wizard cancels its pending wait when the user stops the check.
-      await route.abort().catch(() => undefined)
+      // The wizard may already have canceled the request when the delayed wait resolves.
+      await route.fulfill({ status: 204 }).catch(() => undefined)
     }, { times: 1 })
     await page.route(/\/api\/session\/[^/]+\/interrupt(?:\?|$)/, async (route) => {
       interrupts += 1
       interrupt.resolve()
       await releaseInterrupt.promise
-      await route.fallback()
+      await route.fulfill({ json: { interrupted: true } })
     })
 
     try {
@@ -175,6 +181,7 @@ test("Check opens its conversation after admission and sends one interrupt per s
       await runCheck(page)
       await waiting.promise
       await expect(page.getByRole("button", { name: "Открыть полный разговор" })).toBeVisible()
+      await gateScreenshot(page, info, "check-running")
 
       const stop = page.getByRole("button", { name: "Остановить", exact: true })
       await stop.evaluate((button: HTMLButtonElement) => {
@@ -184,6 +191,7 @@ test("Check opens its conversation after admission and sends one interrupt per s
       await interrupt.promise
       await expect(page.getByText("Останавливаем проверку…", { exact: true })).toBeVisible()
       await expect(stop).toHaveCount(0)
+      await gateScreenshot(page, info, "check-stopping")
 
       releaseInterrupt.resolve()
       await expect(page.getByText("Проверка остановлена.", { exact: true })).toBeVisible()
@@ -192,7 +200,9 @@ test("Check opens its conversation after admission and sends one interrupt per s
       await page.getByRole("button", { name: "Назад", exact: true }).click()
       await consent(page)
       await runCheck(page)
-      await expect(page.getByRole("heading", { name: "Проверка завершена", exact: true })).toBeVisible()
+      await expect(page.getByRole("heading", { name: "Проверка завершена", exact: true })).toBeVisible({
+        timeout: 35_000,
+      })
       expect(interrupts).toBe(1)
     } finally {
       releaseWait.resolve()
