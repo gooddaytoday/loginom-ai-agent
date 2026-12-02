@@ -217,7 +217,7 @@ export function packageAction(input: { sessionID: string; path: string | null; d
   return request("package.action", input)
 }
 
-export async function preparePackageQuit(attempt: string) {
+export async function preparePackageQuit(attempt: string, uncheckedSessions?: readonly string[]) {
   const current = state.current
   if (!current) return true
   if (current.packageQuit || current.closing) return false
@@ -229,7 +229,8 @@ export async function preparePackageQuit(attempt: string) {
     return true
   }
   try {
-    return await request("package.quit.prepare", attempt, 8000).catch(() => false) === true
+    const input = uncheckedSessions?.length ? { attempt, uncheckedSessions } : attempt
+    return await request("package.quit.prepare", input, 8000).catch(() => false) === true
   } finally {
     if (current.packageQuit === attempt) current.packageQuit = undefined
   }

@@ -1,4 +1,5 @@
 import { Rpc } from "@opencode/schema/rpc"
+import { PreparePackageQuit } from "@loginom-ai-agent/loginom-host/package-quit"
 import { Schema } from "effect"
 
 const sessionID = { type: "string", minLength: 1 } as const
@@ -96,7 +97,7 @@ export const packageStateRpc = Rpc.define({
         },
       },
     },
-    prepareQuit: { input: quitRequest, output: { type: "boolean" } },
+    prepareQuit: { input: Schema.toStandardSchemaV1(PreparePackageQuit, strict), output: { type: "boolean" } },
     releaseQuit: { input: quitRequest, output: { type: "boolean" } },
     save: {
       ...action,
