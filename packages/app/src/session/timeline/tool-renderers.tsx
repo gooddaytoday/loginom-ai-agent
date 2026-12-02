@@ -14,7 +14,10 @@ type RendererEntry = {
 
 const projectionKey = (messageID: string, callID: string) => JSON.stringify([messageID, callID])
 
-export function createToolRenderers(messages?: () => readonly SessionMessageInfo[]): ToolRenderers {
+export function createToolRenderers(
+  messages?: () => readonly SessionMessageInfo[],
+  sessionKey?: () => string | undefined,
+): ToolRenderers {
   const host = usePluginHost()
   const wrapped = new WeakMap<Item<ToolRenderer>, ToolRenderContribution>()
 
@@ -24,6 +27,35 @@ export function createToolRenderers(messages?: () => readonly SessionMessageInfo
 
     for (const item of host.items(ToolRenderer)) {
       const name = item.value.tool
+      // A new status gives a failed renderer a fresh error boundary.
+
+      const wrap = (draw: ToolRenderer["render"]): ToolRenderContribution["render"] =>
+        (props, fallback) => (
+          <For each={[props.status]}>
+            {() => (
+              <Contribution plugin={item.plugin} fallback={fallback}>
+                {() =>
+                  draw(
+                    mergeProps(props, {
+                      get sessionKey() {
+                        return sessionKey?.()
+                      },
+                      get title() {
+                        return item.value.title
+                      },
+                      get latest() {
+                        const turn = latest()
+                        const call = props.call
+
+                        return !!call && call.turnID === turn.turnID && turn.calls.get(props.tool) === call.toolCallID
+                      },
+                    }),
+                  )
+                }
+              </Contribution>
+            )}
+          </For>
+        )
 
       const renderer =
         wrapped.get(item) ??
@@ -34,33 +66,12 @@ export function createToolRenderers(messages?: () => readonly SessionMessageInfo
           get handlesFailure() {
             return item.value.handlesFailure
           },
-          // A new status gives a failed renderer a fresh error boundary.
-          render: (props, fallback) => (
-            <For each={[props.status]}>
-              {() => (
-                <Contribution plugin={item.plugin} fallback={fallback}>
-                  {() =>
-                    item.value.render(
-                      mergeProps(props, {
-                        get title() {
-                          return item.value.title
-                        },
-                        get latest() {
-                          const turn = latest()
-                          const call = props.call
-
-                          return !!call && call.turnID === turn.turnID && turn.calls.get(props.tool) === call.toolCallID
-                        },
-                      }),
-                    )
-                  }
-                </Contribution>
-              )}
-            </For>
-          ),
+          render: wrap((props) => item.value.render(props)),
+          renderBeforeError: item.value.renderBeforeError && wrap((props) => item.value.renderBeforeError?.(props)),
         } satisfies ToolRenderContribution)
 
       wrapped.set(item, renderer)
+
       const entry = {
         renderer,
         separate: item.value.separate === true,
@@ -101,33 +112,41 @@ export function createToolRenderers(messages?: () => readonly SessionMessageInfo
       if (!hasProjection) return messages
 
       const byRenderer = new Map<RendererEntry, ToolProjectionCall[]>()
+
       for (const message of messages) {
         if (message.type !== "assistant") continue
+
         for (const call of message.content) {
           if (call.type !== "tool" || (call.state.status !== "completed" && call.state.status !== "error")) continue
 
           const entry = find(call.name, call.state.status, call.state.metadata ?? {})
+
           if (!entry?.project) continue
 
           const selected = { key: projectionKey(message.id, call.id), call }
           const calls = byRenderer.get(entry)
+
           if (calls) calls.push(selected)
           else byRenderer.set(entry, [selected])
         }
       }
 
       const display = new Map<string, Record<string, JsonValue> | null>()
+
       for (const [entry, calls] of byRenderer) {
         try {
           const changes = entry.project?.(calls)
+
           for (const { key } of calls) {
             const change = changes?.get(key)
+
             if (change !== undefined) display.set(key, change)
           }
         } catch {
           // A failing contribution leaves its original transcript visible.
         }
       }
+
       if (!display.size) return messages
 
       return messages.map((message): SessionMessageInfo => {
@@ -137,8 +156,11 @@ export function createToolRenderers(messages?: () => readonly SessionMessageInfo
           if (part.type !== "tool") return [part]
 
           const edit = display.get(projectionKey(message.id, part.id))
+
           if (edit === null) return []
+
           if (edit === undefined || (part.state.status !== "completed" && part.state.status !== "error")) return [part]
+
           return [{ ...part, state: { ...part.state, metadata: { ...part.state.metadata, ...edit } } }]
         })
 

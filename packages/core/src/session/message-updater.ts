@@ -277,6 +277,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent) {
       "session.step.first-token": (event) => {
         return updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
           draft.time.firstToken = created
+          if (event.metadata) draft.metadata = castDraft({ ...draft.metadata, ...event.metadata })
         })
       },
       "session.step.streamed": (event) => {

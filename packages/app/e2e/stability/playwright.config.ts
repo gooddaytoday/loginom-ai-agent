@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url"
 import config from "../../playwright.config"
 
 const port = Number(process.env.PLAYWRIGHT_PORT ?? 3000)
@@ -18,6 +19,7 @@ export default {
   webServer: config.webServer
     ? {
         ...config.webServer,
+        cwd: fileURLToPath(new URL("../..", import.meta.url)),
         command: `bun run build && bun e2e/utils/serve.ts --host 127.0.0.1 --port ${port}`,
         reuseExistingServer: false,
       }

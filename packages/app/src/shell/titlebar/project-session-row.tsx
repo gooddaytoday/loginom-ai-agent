@@ -9,6 +9,7 @@ import { Loader } from "@opencode/ui/loader"
 import { Menu } from "@opencode/ui/menu"
 import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
+import { PluginSlot } from "@/runtime/plugin/render"
 import { ServerConnection } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useSessionModelStopped, useSessionTabAvatarState } from "@/shell/layout/project-avatar-state"
@@ -72,14 +73,16 @@ export function ProjectSessionRow(props: {
   const stopped = useSessionModelStopped(ctx, () => props.session)
 
   function DeleteDialog() {
-    const confirm = () => {
+    const confirm = async () => {
       const current = ctx()
 
       const server = props.server
 
       dialog.close()
 
-      if (!current) return
+      const remove = await current?.prepareSessionRemove(props.session.id)
+
+      if (!current || !remove) return
 
       const ids = sessionTreeIDs(current.data.session.list(), props.session.id)
 
@@ -88,8 +91,7 @@ export function ProjectSessionRow(props: {
       queryClient.setQueryData<SessionInfo[]>(["home-sessions", conn], (sessions) =>
         sessions?.filter((session) => !ids.includes(session.id)),
       )
-      void current.data.session
-        .remove(props.session.id)
+      void remove()
         .then(() => {
           notifySessionTabsRemoved({ server, directory: props.session.location.directory, sessionIDs: ids })
         })
@@ -159,6 +161,20 @@ export function ProjectSessionRow(props: {
         <span class="min-w-0 flex-1 truncate" dir="auto">
           {sessionLabel(props.session)}
         </span>
+        <PluginSlot
+          at="session.sidebar.status"
+          input={{
+            get server() {
+              return props.server
+            },
+            get sessionID() {
+              return props.session.id
+            },
+            get busy() {
+              return status.loading()
+            },
+          }}
+        />
         <Show when={props.label}>
           {(label) => (
             <span class="max-w-[40%] shrink-0 truncate text-[11px] leading-[var(--line-height-compact)] text-v2-text-text-faint [font-weight:400]">

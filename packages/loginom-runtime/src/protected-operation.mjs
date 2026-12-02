@@ -25,19 +25,22 @@ export function createProtectedOperation(page, origin) {
   const windowId = randomUUID();
   const listeners = new Set();
   let current;
+  let owner;
   const publish = snapshot => {
     current = snapshot;
     for (const listener of listeners) listener(snapshot);
   };
   return {
     snapshot: () => current,
+    snapshotForWork: () => current && owner ? { ...current, invocation: owner } : current,
     subscribe(listener) {
       if (current?.active) listener(current);
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    async begin(operationId) {
+    async begin(operationId, invocation) {
       if (current?.active) throw Error('A protected Loginom operation is already active');
+      owner = invocation;
       const started = { version: 1, windowId, operationId, active: true };
       const id = 'loginom-agent-busy-' + randomUUID();
       publish(started);

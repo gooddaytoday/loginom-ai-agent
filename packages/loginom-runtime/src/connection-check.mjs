@@ -196,7 +196,7 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
   const network = await trackLoginNetwork(page)
   try {
     const response = reload ? null : await measure("login.navigation", () => page.goto(loginomAddress(candidate.url),
-      { waitUntil: "domcontentloaded", timeout: remaining(60_000) }))
+      { waitUntil: "commit", timeout: remaining(60_000) }))
     try {
       const timing = response?.request?.()?.timing?.()
       if (timing) {
@@ -207,25 +207,35 @@ export async function loginPage(page, candidate, { deadline = Infinity, themeSta
           transfer_ms:span(timing.responseStart,timing.responseEnd) })
       }
     } catch { /* Network timings are optional and contain no URL, headers or body. */ }
-    const field = (name) => page.locator(`[data-tid="LoginForm;Login;${name}"]`)
-    const avatar = page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]')
+    const fieldSelector = (name) => `[data-tid="LoginForm;Login;${name}"]`
+    const field = (name) => page.locator(fieldSelector(name))
+    const avatarSelector = '[data-tid="MF;cntMain;tlbMainToolbar;btnAvatar"]'
+    const avatar = page.locator(avatarSelector)
+    const ready = page.locator(`${avatarSelector}:visible, ${fieldSelector("edtUsername")}:visible`).first()
     for (;;) {
       phase = "form"; phaseStarted = performance.now()
       try {
-        await measure("login.form", () => avatar.or(field("edtUsername")).first().waitFor({ state: "visible", timeout: remaining(60_000) }))
+        await measure("login.form", () => ready.waitFor({ state: "visible", timeout: remaining(60_000) }))
       } finally {
         await emit(network.snapshot())
       }
       phase = "theme"; phaseStarted = performance.now()
-      const missing = await measure("login.theme", () => page.evaluate(function themeStylesheetMissing() {
-        const missing = [...document.querySelectorAll('link[rel~="stylesheet"][href]')].some(link => {
-          const url = new URL(link.href, location.href)
-          if (url.origin !== location.origin || !/\/packages\/deductor-theme\/build\/resources\/deductor-theme-all(?:-debug)?\.css$/.test(url.pathname)) return false
-          try { return !link.sheet || link.sheet.cssRules.length === 0 }
-          catch { return true }
-        })
-        return missing && globalThis.__loginomThemeStartupInteracted === true ? "interacted" : missing
-      }))
+      const missing = await measure("login.theme", async () => {
+        function themeStylesheetMissing() {
+          const missing = [...document.querySelectorAll('link[rel~="stylesheet"][href]')].some(link => {
+            const url = new URL(link.href, location.href)
+            if (url.origin !== location.origin || !/\/packages\/deductor-theme\/build\/resources\/deductor-theme-all(?:-debug)?\.css$/.test(url.pathname)) return false
+            try { return !link.sheet || link.sheet.cssRules.length === 0 }
+            catch { return true }
+          })
+          return missing && globalThis.__loginomThemeStartupInteracted === true ? "interacted" : missing
+        }
+        const observed = await page.evaluate(themeStylesheetMissing)
+        if (!observed || reload) return observed
+        // At commit a stylesheet may still be loading. Confirm failure before reloading.
+        await page.waitForLoadState("domcontentloaded", { timeout: remaining(60_000) })
+        return page.evaluate(themeStylesheetMissing)
+      })
       if (missing !== true && missing !== "interacted") break
       themeState.failed = true
       if (reload || themeState.reloaded || missing === "interacted" || await avatar.isVisible()) throw Error("LOGINOM_LOGIN_UNAVAILABLE")
@@ -405,10 +415,10 @@ function loginFailure(error, candidate, phase, duration, elapsed) {
       // The shared redactor intentionally ignores very short known values;
       // replace only data strings, never serialized JSON syntax or keys before
       // the structured credential policy has run.
-      for (const secret of known.sort((a,b) => b.length - a.length))
-        for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1,-1)]))
-          text = text.replaceAll(variant, "[redacted]")
-      return redactor.text(text)
+      const variants = known.sort((a,b) => b.length - a.length)
+        .flatMap(secret => [...new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1,-1)])])
+      for (const variant of variants) text = text.replaceAll(variant, "[redacted]")
+      return redactor.maskKnownCases(redactor.text(text), variants)
     }
     const clean = value => {
       let input = String(value)
@@ -585,16 +595,21 @@ async function logoutValidation(page, candidate, deadline, onPhase) {
     return left
   }
   try {
-    if (new URL(page.url()).origin !== new URL(candidate.url).origin) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
+    const origin = new URL(candidate.url).origin
+    if (new URL(page.url()).origin !== origin) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
     const avatar = at("MF;cntMain;tlbMainToolbar;btnAvatar")
     const owner = await page.waitForFunction(({ origin, username }) => location.origin === origin
       && globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName === username,
-    { origin: new URL(candidate.url).origin, username: candidate.username }, { timeout: timeout() })
+    { origin, username: candidate.username }, { timeout: timeout() })
     await owner.dispose()
     await avatar.click({ timeout: timeout() })
     await at("MF;AppMenuForm;btnLogOut").click({ timeout: timeout() })
-    await at("LoginForm;Login;edtUsername").waitFor({ state: "visible", timeout: timeout() })
-    await avatar.waitFor({ state: "hidden", timeout: timeout() })
+    // The old form can still be mounted when its visible replacement appears.
+    await page.locator("html").filter({
+      has: at("LoginForm;Login;edtUsername").filter({ visible: true }),
+      hasNot: avatar.filter({ visible: true }),
+    }).waitFor({ state: "attached", timeout: timeout() })
+    if (new URL(page.url()).origin !== origin) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
     await onPhase({ phase: "login.logout", status: "ready", duration_ms: Math.round(performance.now() - started) })
   } catch {
     throw Error("LOGINOM_LOGOUT_UNCONFIRMED")

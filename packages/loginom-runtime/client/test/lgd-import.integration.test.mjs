@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {configureLgdImportBrowser} from '../lib/lgd-import-procedure.mjs';
 test('native LGD import retains properties, checks corruption and refuses a foreign owner',async t=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});t.after(()=>browser.close());
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});t.after(()=>browser.close());
  for(const fault of [null,'header_pending','corrupt','corrupt_early','corrupt_preview','owner','source_variable','unverified_source_variable','checksum_disabled','checksum_retained_disabled','checksum_absent','checksum_both','uncompressed','lzo','32bit','unknown_compression']){
   const page=await browser.newPage();t.after(()=>page.close());
   await page.route('http://lgd.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));await page.goto('http://lgd.test/');

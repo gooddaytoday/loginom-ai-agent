@@ -1,7 +1,13 @@
 // The parts of the SDK only the app's built-in plugins use, for workspace imports only: `tsconfig.build.json` leaves it
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
-import type { FormAnswer, FormInfo, JsonValue, SessionMessageAssistantTool } from "@opencode/client/promise"
+import type {
+  FormAnswer,
+  FormInfo,
+  JsonValue,
+  SessionMessageAssistant,
+  SessionMessageAssistantTool,
+} from "@opencode/client/promise"
 import type { Schema } from "effect"
 import type { OpenCodeClient, OpenCodeEvent, PermissionRequest, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
@@ -164,6 +170,10 @@ export function onIdle(fn: () => void) {
 
 /** The live state and display options of a tool call in the timeline. */
 export interface ToolRendererProps {
+  /** The call's identifier in the transcript, when rendered as a session tool row. */
+  readonly id?: string
+  /** The owning session's key, when rendered on a session route. */
+  readonly sessionKey?: string
   /** The exact tool name in the transcript, even when the renderer registered a prefix. */
   readonly tool: string
   /** The registered display title, which can follow the window's locale. */
@@ -238,6 +248,12 @@ export interface ToolRenderer {
    */
   handlesFailure?(metadata: ToolRendererProps["metadata"]): boolean
   /**
+   * Draws call notices above the timeline's standard error card while leaving its reason and controls intact.
+   * If omitted or if rendering throws, the card appears on its own.
+   * @param props - Live failed call data and the timeline's display options.
+   */
+  renderBeforeError?(props: ToolRendererProps): JSX.Element
+  /**
    * Draws a call under the plugin context. The host shows its tool error card if this throws.
    * @param props - Live call data and the timeline's display options.
    */
@@ -252,6 +268,15 @@ export interface ToolRenderer {
  * ```
  */
 export const ToolRenderer = Registry.define<ToolRenderer>("tool.renderer")
+
+/**
+ * Registers a source key which the timeline reports when a model request used it. Only built-ins
+ * can register keys. Omit the registration to keep that source out of the work summary.
+ *
+ * @example
+ * ctx.add(TimelineInstructionSource, "api/team-instructions")
+ */
+export const TimelineInstructionSource = Registry.define<string>("timeline.instruction-source")
 
 /**
  * Presentation and send check for a built-in plugin's structured composer notes, matched by the note's origin.
@@ -724,8 +749,93 @@ export interface ComposerAddItem {
  */
 export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-item")
 
+/** The transcript and navigation for the end of a settled turn. */
+export interface TurnResultProps {
+  /** The session that owns the turn. */
+  readonly session: MountedSession
+  /** The user message that started the turn. */
+  readonly promptID: string
+  /** Assistant messages associated with the prompt, in transcript order. */
+  readonly messages: readonly SessionMessageAssistant[]
+  /**
+   * Reveals a tool call in the same timeline. Returns whether the call is in the timeline.
+   * @param call - The owning assistant message ID and the original tool call ID within it.
+   */
+  revealTool(call: Pick<NonNullable<ToolRendererProps["call"]>, "messageID" | "toolCallID">): boolean
+}
+
+/** A built-in plugin's optional content under the last assistant row of a settled turn. */
+export interface TurnResultRenderer {
+  /**
+   * Renders in the plugin's contribution boundary.
+   * @param props - The settled turn's input.
+   */
+  render(props: TurnResultProps): JSX.Element
+}
+
+/** Registry of turn-result renderers. The host rejects registration from external plugins. */
+export const TurnResultRenderer = Registry.define<TurnResultRenderer>("session.turn.result")
+
+/** A conversation a user is about to close or delete. */
+export interface SessionCloseTarget {
+  /** The server that owns the conversation. */
+  readonly server: string
+  /** The id of the conversation on that server. */
+  readonly sessionID: string
+}
+
+/** Lets a built-in plugin ask for a decision before the shell closes or deletes a conversation. */
+export interface BeforeSessionClose {
+  /**
+   * Returns false when this guard does not apply to a cascade on the target's server.
+   * If omitted, App obtains a checked tree so the guard can inspect every descendant.
+   * @param target - The root of the conversation subtree to delete.
+   * @param signal - Aborts when the user cancels or the server check stops.
+   */
+  requiresTree?(target: SessionCloseTarget, signal: AbortSignal): Promise<boolean>
+
+  /**
+   * Collects decisions without changing the conversations. False vetoes the whole action. A returned function runs
+   * only after every guard approves, and can report failure with false.
+   * @param input - The conversations and the lifetime of the close attempt.
+   */
+  prepare(input: {
+    /** All conversations affected by the action, including those outside the current route. */
+    readonly targets: readonly SessionCloseTarget[]
+    /** Aborts when the user cancels or after the attempt settles. */
+    readonly signal: AbortSignal
+  }): Promise<false | void | (() => Promise<boolean>)>
+}
+
+/**
+ * Registers a guard for user-initiated conversation closes and deletes.
+ * @example
+ * ```ts
+ * ctx.add(BeforeSessionClose, { prepare: ({ targets, signal }) => prepareClose(targets, signal) })
+ * ```
+ */
+export const BeforeSessionClose = Registry.define<BeforeSessionClose>("session.beforeClose")
+
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
+  /** An extension below the last timeline row, tied to its owning session and route visibility. */
+  readonly "session.timeline.end": {
+    /** The timeline's owning session. */
+    readonly session: SlotMap["session.header"]["session"]
+    /** Whether the timeline's route is visible. */
+    readonly active: boolean
+    /** Whether the session currently has work in progress. */
+    readonly busy: boolean
+  }
+  /** A passive status mark for the conversation in the sidebar or tab strip. */
+  readonly "session.sidebar.status": {
+    /** The connection key for the server that owns this row. */
+    readonly server: string
+    /** The conversation id, if the row represents an existing session. */
+    readonly sessionID: string | undefined
+    /** Whether the conversation currently has work in progress. */
+    readonly busy: boolean
+  }
   /** Controls immediately before the model selector in the conversation and draft composer. */
   readonly "composer.model.before": Record<string, never>
   /** Controls at the end of the window's content header. Empty contributions leave no header row. */
@@ -931,6 +1041,20 @@ export interface BuiltinDesktop extends Desktop {
 
 /** `Layout` with the abilities only built-ins use. */
 export interface BuiltinLayout extends Layout {
+  /**
+   * Opens a draft with an optional skill trial. The named skill must exist on the selected server.
+   *
+   * @param input - The destination, prompt and optional skill to try.
+   */
+  draft(input: Parameters<Layout["draft"]>[0] & {
+    /** Explicit skill to attach to the draft for the trial. */
+    readonly skill?: {
+      /** Stable skill ID on the selected server. */
+      readonly id: string
+      /** Skill name shown in the composer. */
+      readonly name: string
+    }
+  }): void
   /**
    * Runs an app command as the command palette does, e.g. `mcp.toggle` (the `/mcp` dialog). Does nothing when the
    * command is unavailable or disabled. App command ids are the app's own, not a plugin contract.

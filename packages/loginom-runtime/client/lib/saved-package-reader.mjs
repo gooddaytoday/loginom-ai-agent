@@ -10,7 +10,8 @@ export const children = parent => Array.from(parent?.childNodes??[]).filter(elem
 export const child = (parent,name) => children(parent).find(element=>element.localName===name);
 export const items = parent => children(parent).filter(element=>element.localName==='Item');
 
-export async function withSavedPackage(bytes, xmlBudget, read, limitError='PACKAGE_SCHEMA_TOO_LARGE') {
+export async function withSavedPackage(bytes, xmlBudget, read, limitError='PACKAGE_SCHEMA_TOO_LARGE', signal) {
+  signal?.throwIfAborted();
   const {DOMParser}=await import('@xmldom/xmldom');
   const {Uint8ArrayReader,Uint8ArrayWriter,ZipReader}=await import('@zip.js/zip.js');
   // zip.js slices must own their buffers; Buffer.slice retains the original byte offset.
@@ -24,6 +25,7 @@ export async function withSavedPackage(bytes, xmlBudget, read, limitError='PACKA
       members.set(name,entry);
     }
     const xml=async name=>{
+      signal?.throwIfAborted();
       const entry=members.get(normalized(name));
       if(!entry?.getData)return undefined;
       const bounded=xmlBudget!==undefined;
@@ -38,7 +40,7 @@ export async function withSavedPackage(bytes, xmlBudget, read, limitError='PACKA
           if(offset+chunk.byteLength>bytes.byteLength)throw Error(limitError);
           bytes.set(chunk,offset);
           offset+=chunk.byteLength;
-        }}),{checkSignature:true});
+        }}),{checkSignature:true,signal});
         if(offset!==bytes.byteLength)throw Error('PACKAGE_DOCS_XML_INVALID');
       }
       const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
@@ -47,17 +49,19 @@ export async function withSavedPackage(bytes, xmlBudget, read, limitError='PACKA
       return new DOMParser({errorHandler:{warning:fail,error:fail,fatalError:fail}})
         .parseFromString(text,'application/xml').documentElement;
     };
-    const units=async()=>{
-      const index=await xml('PackageIndex.xml');
-      const indexed=items(child(index,'Units')).map(unit=>
-        (unit.getAttribute('BasePath')??'').replaceAll('\\','/').replace(/^\/+|\/+$/g,'')).filter(Boolean);
-      if(indexed.length)return indexed;
+    const units=async({usePackageIndex=true}={})=>{
+      if(usePackageIndex){
+        const index=await xml('PackageIndex.xml');
+        const indexed=items(child(index,'Units')).map(unit=>
+          (unit.getAttribute('BasePath')??'').replaceAll('\\','/').replace(/^\/+|\/+$/g,'')).filter(Boolean);
+        if(indexed.length)return indexed;
+      }
       return [...new Set(entries.flatMap(entry=>{
         const match=/^(Unit_\d+)\/Unit\.xml$/i.exec(entry.filename.replaceAll('\\','/'));
         return match?[match[1]]:[];
       }))].sort();
     };
-    return await read({xml,units});
+    return await read({xml,units,has:name=>members.has(normalized(name))});
   } finally {await zip.close();}
 }
 

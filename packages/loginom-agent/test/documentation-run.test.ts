@@ -13,8 +13,8 @@ test("a documentation run opens a private copy without changing the selected fil
     await mkdir(documents)
     await writeFile(join(root, "user-dirs.dirs"), 'XDG_DOCUMENTS_DIR="$HOME/Мои документы"\n')
     const folders = { documents: () => xdgDocuments(root, root), profile: join(root, "profile") }
-    const first = await prepareDocumentation(path, undefined, folders)
-    const second = await prepareDocumentation(path, undefined, folders)
+    const first = await prepareDocumentation(path, { folders })
+    const second = await prepareDocumentation(path, { folders })
     expect(dirname(first.directory)).toBe(join(documents, "Loginom AI Agent", "Без проекта"))
     expect(first.directory).not.toBe(second.directory)
     expect(first.filename).toBe("Учебный.lgp")
@@ -22,10 +22,10 @@ test("a documentation run opens a private copy without changing the selected fil
     await writeFile(join(first.directory, first.filename), "changed copy")
     expect(await readFile(path, "utf8")).toBe("test package")
     expect(await readFile(join(second.directory, second.filename), "utf8")).toBe("test package")
-    await expect(prepareDocumentation(root, undefined, folders)).rejects.toThrow("PACKAGE_DOCS_LGP_REQUIRED")
+    await expect(prepareDocumentation(root, { folders })).rejects.toThrow("PACKAGE_DOCS_LGP_REQUIRED")
 
     await writeFile(join(root, "user-dirs.dirs"), 'XDG_DOCUMENTS_DIR="$HOME/Учебный.lgp"\n')
-    const fallback = await prepareDocumentation(path, undefined, folders)
+    const fallback = await prepareDocumentation(path, { folders })
     expect(dirname(fallback.directory)).toBe(join(folders.profile, "documentation-runs"))
     expect(await readFile(join(fallback.directory, fallback.filename), "utf8")).toBe("test package")
   } finally {

@@ -82,7 +82,10 @@ function retainedMappingSchemas(node,sourceId,type){
   return {port:m.port,schema};
  });
 }
-export function buildNodeReadRequest(args,source,{saves=[]}={}){
+export function buildNodeReadRequest(args,source,options){
+ return planNodeRead(args,source,options).request;
+}
+export function planNodeRead(args,source,{saves=[]}={}){
  if(source?.kind==='browser_recovery')return buildRecoveredReadRequest(args,source);
  const outcome=source?.outcome,node=outcome?.output,request=source?.parameters;
  // A release after a stopped read keeps the verified configuration and the
@@ -102,9 +105,10 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
      &&['workflow_id','tab_tid','prefix'].every(k=>c.workflow_ref?.[k]===workflow[k]))workflow=c.workflow_ref;
   }
   const budget=args.budget_ms??300000;
-  return {operation_id:args.operation_id,contract_revision:request.contract_revision,document_id:node.node.document_id,workflow_ref:structuredClone(workflow),
+  const defaults={ports:[],variablePorts:[4]};
+  return {defaults,request:{operation_id:args.operation_id,contract_revision:request.contract_revision,document_id:node.node.document_id,workflow_ref:structuredClone(workflow),
    target:{kind:'existing',type:'variables.user',ref:structuredClone(node.node)},inputs:[],mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id},
-   mappings:[],finish:'done',read:{ports:[],variable_ports:[4],sample_rows:0,require_exact_numbers:true},budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
+   mappings:[],finish:'done',read:{ports:defaults.ports,variable_ports:defaults.variablePorts,sample_rows:0,require_exact_numbers:true},budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}}};
  }
  const releasedRead=outcome?.status==='FAILED'&&node?.checkpoint_kind==='local_node_released'&&node.released_phase==='read';
  need((outcome?.status==='SUCCEEDED'||releasedRead)&&outcome.cleanup_complete===true&&node?.cleanup_complete===true
@@ -122,22 +126,23 @@ export function buildNodeReadRequest(args,source,{saves=[]}={}){
  // JS binds to the owned full mapping even when an earlier preview exists.
  const schemas=javascript?retained:[...previews,...retained.filter(p=>!previews.some(s=>s.port===p.port))];
  const observedVariables=node.output?.variable_ports??[];
- const variablePorts=args.read?.variable_ports??observedVariables.map(p=>p.port);
+ const defaults={ports:schemas.map(p=>p.port),variablePorts:observedVariables.map(p=>p.port)};
+ const variablePorts=args.read?.variable_ports??defaults.variablePorts;
  need(variablePorts.every(port=>observedVariables.some(p=>p.port===port&&p.source==='execution'&&p.complete===true&&p.execution_id===node.execution.execution_id)),
   'Invalid parameters.read.variable_ports: choose complete variable outputs of the executed source');
  need(schemas?.length>0||variablePorts.length>0,'Invalid parameters.source_operation_id: the source operation has no verified table output or variable output');
- const ports=args.read?.ports??schemas.map(p=>p.port);
+ const ports=args.read?.ports??defaults.ports;
  need((ports.length>0||variablePorts.length>0)&&ports.every(p=>schemas.some(s=>s.port===p)),
   'Invalid parameters.read.ports: choose ports present in the completed source result');
  const budget=args.budget_ms??300000;
- return {operation_id:args.operation_id,contract_revision:request.contract_revision,
+ return {defaults,request:{operation_id:args.operation_id,contract_revision:request.contract_revision,
   document_id:node.node.document_id,workflow_ref:structuredClone(request.workflow_ref),
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(node.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',schemas:structuredClone(schemas.filter(p=>ports.includes(p.port))),
    ...(crossPolicy?{cross_table_policy:crossPolicy}:{}),
    ...(javascript?{javascript_source:javascriptReadSourceBinding(readback.source)}:{})},
   mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),...(variablePorts.length?{variable_ports:structuredClone(variablePorts)}:{}),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
-  budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
+  budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}}};
 }
 // A browser recovery receipt carries only runtime-proven release facts and the
 // model's attested settings. No schema is trusted from it: the read requires
@@ -147,15 +152,16 @@ function buildRecoveredReadRequest(args,receipt){
  need(receipt.status==='continuable'&&receipt.facts?.includes('node_released_on_quiet_graph')&&receipt.node&&request?.target
   &&!['programming.javascript','exports.text','exports.excel','exports.lgd'].includes(request.target.type),
   'Invalid parameters.source_operation_id: this browser recovery receipt has no readable table node');
- const ports=args.read?.ports??[0];
+ const defaults={ports:[0],variablePorts:[]};
+ const ports=args.read?.ports??defaults.ports;
  const budget=args.budget_ms??300000;
- return {operation_id:args.operation_id,contract_revision:request.contract_revision,
+ return {defaults,request:{operation_id:args.operation_id,contract_revision:request.contract_revision,
   document_id:receipt.node.document_id,workflow_ref:structuredClone(request.workflow_ref),
   target:{kind:'existing',type:request.target.type,...(args.execution==='execute'&&request.target.label!==undefined?{label:request.target.label}:{}),ref:structuredClone(receipt.node)},inputs:[],
   mode:NODE_READ_MODE,parameters:{source_operation_id:args.source_operation_id,execution_policy:args.execution??'existing',observed_schema:true,
    schemas:ports.map(port=>({port,schema:null}))},
   mappings:[],finish:args.execution==='execute'?'execute':'done',read:{ports:structuredClone(ports),sample_rows:args.read?.sample_rows??10,require_exact_numbers:args.read?.require_exact_numbers??false},
-  budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}};
+  budgets:{configure_ms:budget,execute_ms:budget,total_ms:budget}}};
 }
 export function nodeReadHandler(handler){
  return {revision:handler.revision+':read-existing-v1',modes:[NODE_READ_MODE],

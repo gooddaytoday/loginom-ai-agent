@@ -44,7 +44,7 @@ type Resolvable<T> = T | (() => T)
 // A hook's replacement response.
 export type MockAnswer = { status: number; body: unknown }
 
-type MockRpcAnswer = Required<MockResponse<"rpcCall">> | { unavailable: true | "rpc" } | MockRpcError | undefined
+type MockRpcAnswer = Required<MockResponse<"rpcCall">> | { unavailable: true | "rpc" } | undefined | MockRpcError
 
 type ProviderInfo = MockResponse<"provider">["data"][number]
 
@@ -146,6 +146,7 @@ export interface MockServerConfig {
   // directory it resolves.
   onLocationGet?: (directory: string) => void
   sessions: MockSession[]
+  checkedDeletion?: boolean
   pageMessages: (
     sessionId: string,
     limit: number,
@@ -166,7 +167,7 @@ export interface MockServerConfig {
     | ((input: { mode?: string; directory: string; context?: string }) => MockResponse<"vcsDiff">["data"])
   beforeMessagesResponse?: (input: { sessionID: string; before?: string }) => Promise<void>
   beforeAgentsResponse?: () => Promise<void>
-  onMessages?: (input: { sessionID: string; before?: string; phase: "start" | "end" }) => void
+  onMessages?: (input: { sessionID: string; before?: string; limit: number; phase: "start" | "end" }) => void
   message?: (sessionID: string, messageID: string) => SessionMessageInfo | undefined
   onMessage?: (input: { sessionID: string; messageID: string }) => void
   onRevertStage?: (input: { sessionID: string; messageID: string }) => void
@@ -712,6 +713,16 @@ function mockHandlers(
     attempts: Map<string, number>
   },
 ) {
+  const sessionTree = (root: string) => {
+    const ids = new Set([root])
+
+    for (const id of ids) {
+      for (const session of config.sessions) if (session.parentID === id) ids.add(session.id)
+    }
+
+    return ids
+  }
+
   const noContent = Effect.succeed(HttpApiSchema.NoContent.make())
   const configEntries = config.configEntries ?? []
 
@@ -781,7 +792,6 @@ function mockHandlers(
       )
 
       if (response instanceof MockRpcError) return yield* Effect.fail(response)
-
       if (response && "unavailable" in response) {
         if (response.unavailable === "rpc")
           return yield* Effect.fail(new MockRpcError({ type: "rpc.unavailable", message: "RPC unavailable" }))
@@ -793,6 +803,9 @@ function mockHandlers(
 
       // The goal plugin's pill reads each routed session's goal; no scenario sets one.
       if (ctx.params.rpcID === "opencode.goal" && ctx.params.method === "get") return { output: null }
+
+      if (ctx.params.rpcID === "loginom.package-state")
+        return yield* Effect.fail(new MockRpcError({ type: "rpc.unavailable", message: "RPC unavailable" }))
 
       return yield* Effect.fail(
         new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
@@ -1317,6 +1330,7 @@ function mockHandlers(
             })
             .filter(
               (session) =>
+                ctx.query.archived === undefined ||
                 !!currentSession(session, config.directory).time.archived === (ctx.query.archived === "true"),
             )
             .filter((session) => {
@@ -1385,6 +1399,20 @@ function mockHandlers(
               : Effect.fail(new MockSessionNotFound({ sessionID: ctx.params.sessionID, message: "Session not found" }))
           }),
         sessionRemove: () => noContent,
+        sessionTree: (ctx) =>
+          config.checkedDeletion === false
+            ? Effect.fail(new MockNotFound({ message: "Not Found" }))
+            : Effect.succeed({ sessionIDs: [...sessionTree(ctx.params.sessionID)] }),
+        sessionRemoveTree: (ctx) => {
+          if (config.checkedDeletion === false) return Effect.fail(new MockNotFound({ message: "Not Found" }))
+
+          const ids = sessionTree(ctx.params.sessionID)
+          const confirmed = new Set(ctx.payload.confirmedSessionIDs)
+
+          return ids.size === confirmed.size && [...ids].every((id) => confirmed.has(id))
+            ? noContent
+            : Effect.fail(new MockInboxConflict({ resource: ctx.params.sessionID, message: "The session tree changed" }))
+        },
         sessionShell: () => noContent,
         sessionView: (ctx) =>
           Effect.sync(() => {
@@ -1589,15 +1617,17 @@ function mockHandlers(
 
           if (token && !before) return Effect.fail(new MockBadRequest({ message: "Invalid cursor" }))
 
+          const request = { sessionID: ctx.params.sessionID, before, limit: ctx.query.limit ?? 50 }
+
           return Effect.gen(function* () {
-            config.onMessages?.({ sessionID: ctx.params.sessionID, before, phase: "start" })
+            config.onMessages?.({ ...request, phase: "start" })
 
             if (config.beforeMessagesResponse) {
               yield* Effect.promise(() => config.beforeMessagesResponse!({ sessionID: ctx.params.sessionID, before }))
             }
 
-            const pageData = config.pageMessages(ctx.params.sessionID, ctx.query.limit ?? 50, before, ctx.query.type)
-            config.onMessages?.({ sessionID: ctx.params.sessionID, before, phase: "end" })
+            const pageData = config.pageMessages(request.sessionID, request.limit, before, ctx.query.type)
+            config.onMessages?.({ ...request, phase: "end" })
             const cursor = pageData.cursor ? `cursor_${++state.nextCursor}` : undefined
 
             if (cursor) state.cursors.set(cursor, pageData.cursor!)

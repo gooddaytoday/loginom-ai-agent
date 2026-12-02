@@ -41,7 +41,9 @@ const providerIDFor = (address: string) => `${providerPrefix}${createHash("sha25
 
 function withoutSecretIDs(ids: readonly string[], key?: string) {
   const secret = key?.trim()
-  return secret && secret.length >= modelServerSecretMinLength ? ids.filter((id) => !id.includes(secret)) : ids
+  if (!secret || secret.length < modelServerSecretMinLength) return ids
+  const matchesSecret = new RegExp(RegExp.escape(secret), "iu")
+  return ids.filter((id) => !matchesSecret.test(id))
 }
 
 export function modelServerHandlers(options: {

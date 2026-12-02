@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { PackageSchema, readFinding, type Snapshot } from "./contract"
+import { PackageSchema, readFinding, type SchemaPair, type Snapshot } from "./contract"
 import { transition, type Request, type State } from "./machine"
 
 const packageGuid = "28978996-a242-4ee9-9070-36c1cc0a4908"
@@ -31,6 +31,8 @@ test("a finding opens its nested saved workflow, not an identically labelled nod
   )
 
   expect(finding).toEqual({ text: "Check the input", packageGuid, nodeGuids: [nodeGuid] })
+
+  if (!finding) throw new Error("Expected a finding")
   const target: Request = { ...request, finding }
   const loading = transition({ status: "closed" }, { type: "open", request: target })
 
@@ -76,6 +78,44 @@ test("a finding opens its nested saved workflow, not an identically labelled nod
   })
 })
 
+test("a node reference binds to one matching node in its observed workflow or verified saved package", () => {
+  const target = { document_id: "document", workflow_id: "workflow", node_id: nodeGuid }
+  const node = { guid: nodeGuid, label: "Filter", type: "TBGFilterDataEngine", ports: [], position: null }
+  const observed = { document_id: target.document_id, workflow_id: target.workflow_id }
+  const window = {
+    source: "window",
+    scope: "active_workflow",
+    complete: false,
+    observed_at: "2026-11-27T00:00:00.000Z",
+    package: { name: "Sales" },
+    workflow: { ...observed, navigation_path: [], nodes: [node], links: [] },
+  } satisfies Snapshot
+  const workflow = { key: ["workflow"], label: "Workflow", nodes: [node], links: [], submodels: [] }
+  const saved = {
+    source: "saved",
+    scope: "package",
+    complete: true,
+    observed_at: window.observed_at,
+    package: { name: "Sales", guid: packageGuid },
+    workflows: [workflow],
+  } satisfies Snapshot
+  const bound = { ...saved, target: observed }
+  const opened = { ...request, node: target }
+  const loading = transition({ status: "closed" }, { type: "open", request: opened })
+  const load = (snapshot: Snapshot) => transition(loading, { type: "loaded", request: opened, snapshot })
+
+  expect(load(window)).toMatchObject({ status: "ready", selected: 0, path: [] })
+  expect(load(bound)).toMatchObject({ status: "ready", selected: 0, path: [workflow] })
+  expect(load(saved)).toMatchObject({ status: "missing", reason: "otherSnapshot" })
+  expect(load({ ...window, workflow: { ...window.workflow, workflow_id: "other" } })).toMatchObject({
+    status: "missing", reason: "otherSnapshot",
+  })
+  expect(load({ ...bound, target: { ...observed, document_id: "other" } })).toMatchObject({
+    status: "missing", reason: "otherSnapshot",
+  })
+  expect(load({ ...bound, workflows: [workflow, workflow] })).toMatchObject({ status: "missing", reason: "unavailable" })
+})
+
 test("switches to the original workflow and keeps the selected node by GUID", () => {
   const original = { guid: nodeGuid, label: "Original", position: null, type: "TBGFilterDataEngine", ports: [] }
   const added = { ...original, guid: "added", label: "Added" }
@@ -83,12 +123,13 @@ test("switches to the original workflow and keeps the selected node by GUID", ()
 
   const before = {
     source: "saved",
+    packagePath: "/original.lgp",
     scope: "package",
     complete: true,
     observed_at: "2026-11-27T00:00:00.000Z",
     package: { name: "Sales", guid: packageGuid },
     workflows: [workflow],
-  } satisfies Snapshot
+  } satisfies SchemaPair["before"]
 
   const state = transition(
     { status: "closed" },
@@ -102,11 +143,11 @@ test("switches to the original workflow and keeps the selected node by GUID", ()
         packageName: "Sales",
         originalPath: "/original.lgp",
         revision: "a".repeat(64),
-        copyPath: "Sales — agent copy.lgp",
+        copyPath: "/Sales — agent copy.lgp",
         edits: [],
         schemaDiff: {
           before,
-          after: { ...before, workflows: [{ ...workflow, nodes: [added, { ...original, label: "Renamed" }] }] },
+          after: { ...before, packagePath: "/Sales — agent copy.lgp", workflows: [{ ...workflow, nodes: [added, { ...original, label: "Renamed" }] }] },
         },
       },
     },

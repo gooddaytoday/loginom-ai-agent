@@ -4,13 +4,15 @@ export * as LoginomHost from "./adapter"
 
 import { randomUUID } from "node:crypto"
 import { transport, type Port } from "./transport"
+import type { CopyRequest } from "./package-copy"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardDeleteResult, DashboardOperation, DashboardVersionList, PublicationRef, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
 import type { DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { Option, Schema } from "effect"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { Busy, decodeBusy, decodeStepProgress, decodeVerifiedUpload, type DockProgress } from "./step-progress"
+import { BusySnapshot, decodeBusy, decodeManualEditProgress, decodeStepProgress, decodeVerifiedUpload, type DockProgress } from "./step-progress"
+import { NodeOutputSample, type NodeOutputReceipt } from "./node-output"
 
 const state: { connection?: ReturnType<typeof transport> } = {}
 export function connect(port: Port) {
@@ -21,10 +23,15 @@ export function disconnect() {
   state.connection?.close()
   state.connection = undefined
 }
+export async function readNodeOutput(session: string, receipt: NodeOutputReceipt) {
+  if (!state.connection) return null
+  const value = await state.connection.request("nodeOutput", { run: randomUUID(), session, receipt }, 25_000)
+  return Schema.decodeUnknownSync(Schema.NullOr(NodeOutputSample))(value)
+}
 export async function busy(session: string) {
   const connection = state.connection
   if (!connection) return null
-  return Schema.decodeUnknownSync(Schema.NullOr(Busy))(await connection.request("busy", { session }, 6_000))
+  return Schema.decodeUnknownSync(Schema.NullOr(BusySnapshot))(await connection.request("busy", { session }, 6_000))
 }
 export async function acquire(session: string) {
   const connection = state.connection
@@ -127,6 +134,18 @@ export async function acquire(session: string) {
         )
       })
     },
+    async packageCopy(input: CopyRequest, signal?: AbortSignal) {
+      const abort = () => { void connection.request("interrupt", { run }).catch(() => undefined) }
+      return queued(async () => {
+        if (signal?.aborted) return { failure: { code: "not_applied", data: {} } }
+        signal?.addEventListener("abort", abort, { once: true })
+        try {
+          return await connection.request("packageCopy", { run, ...input }, 480_000, observe)
+        } finally {
+          signal?.removeEventListener("abort", abort)
+        }
+      })
+    },
     async tools() {
       return connection.request("tools", { run }, undefined, observe)
     },
@@ -186,6 +205,9 @@ export async function acquire(session: string) {
                   busy,
                 })
                 if (_meta?.loginom) progress({ loginom: _meta.loginom })
+              } else if (value && typeof value === "object" && "loginomFields" in value) {
+                const fields = decodeManualEditProgress(value.loginomFields)
+                if (fields._tag === "Some") progress({ loginomFields: fields.value })
               } else {
                 const update = decodeStepProgress(value)
                 if (update) progress({ loginomStep: update })

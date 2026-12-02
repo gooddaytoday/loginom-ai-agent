@@ -1,18 +1,18 @@
-import { usePlugin, type Plugin } from "@opencode/plugin/gui"
+import { usePlugin, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
-import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor } from "solid-js"
-import { linkKey, workflowAt } from "../compare-schemas"
+import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from "solid-js"
+import { linkKey, schemaNodeChanges, workflowAt } from "../compare-schemas"
+import { FactsTable, PackageChangesCard } from "../package-changes"
+import { nodeRows } from "../package-changes-data"
 import type { PackageSelection } from "../contract"
-import { FactsTable } from "../facts-table"
-import { createPackageChangeActions, PackageChangeActions } from "../package-change-actions"
-import { nodeRows, type ChangesWithSchema } from "../package-changes-data"
+import type { PackageCopy } from "../copy"
 import { profileDirectory } from "../profile-service"
 import { PackageSchema, type Node, type Port } from "./contract"
 import { buildDiagram, cardHeight, cardWidth, componentKey, componentName, nativePortKey, type Diagram } from "./graph"
 import { settings } from "./settings"
 import type definition from "../index"
-import type { Event, SessionRequest, State } from "./machine"
+import { locateSavedNode, type Event, type State } from "./machine"
 import { createSchemaModel } from "./model"
 
 type Translate = Parameters<Plugin.Setup<typeof definition>>[0]["t"]
@@ -90,7 +90,51 @@ function NodeDetails(props: { diagram: Diagram; index: number; t: Translate }) {
   )
 }
 
-function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t: Translate; embedded?: boolean }) {
+function PackagePath(props: { value?: PackageCopy; t: Translate; copy?: () => void }) {
+  const path = () => props.value === "workspaceUnavailable" ? null : props.value
+
+  return (
+    <div class="loginom-schema-section loginom-schema-title">
+      <Show
+        when={path()}
+        fallback={
+          <span class="loginom-schema-muted">
+            {props.t(props.value === "workspaceUnavailable" ? "target.workspaceUnavailable" : "copy.pathUnavailable")}
+          </span>
+        }
+      >
+        {(value) => (
+          <span class="min-w-0">
+            <Show when={value().lastSave}>
+              <span class="loginom-schema-muted block">{props.t("copy.lastSave")}</span>
+            </Show>
+            <code>{value().path}</code>
+          </span>
+        )}
+      </Show>
+      <Button
+        type="button"
+        size="small"
+        variant="ghost"
+        disabled={!path()}
+        onClick={props.copy}
+      >
+        <Icon name="copy" size="small" />
+        {props.t("copy.path")}
+      </Button>
+    </div>
+  )
+}
+
+function WorkflowView(props: {
+  state: Ready
+  dispatch: (event: Event) => void
+  t: Translate
+  embedded?: boolean
+  packageCopy?: PackageCopy
+  copyPackage?: () => void
+  copyText?: (text: string) => void
+}) {
   let details: HTMLDivElement | undefined
 
   const snapshot = () => props.state.snapshot
@@ -165,20 +209,25 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
   const showingChanges = () => comparison()?.mode === "after"
   const changes = createMemo(() => comparison()?.changes)
 
-  const nodeChanges = createMemo(() => {
+  const rows = createMemo(() => {
     const current = changes()
 
     return new Map(current ? nodeRows(current, props.t).map((row) => [row.guid, row]) : [])
   })
+  const marks = createMemo(() => {
+    const pair = diff()
+
+    return pair ? schemaNodeChanges(pair) : undefined
+  })
 
   const changeMark = (node: Node) => {
-    if (showingChanges() && node.guid && !node.boundary_role) return nodeChanges().get(node.guid)?.kind
+    if (showingChanges() && node.guid && !node.boundary_role) return marks()?.get(node.guid)?.kind
   }
 
   const selectedChange = () => {
     const guid = selection()?.guid
 
-    if (showingChanges() && guid) return nodeChanges().get(guid)
+    if (showingChanges() && guid) return rows().get(guid)
   }
 
   const description = (node: Node) => {
@@ -229,31 +278,31 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
             </Show>
           )}
         </Show>
-        <Show when={comparison()}>
-          {(change) => (
-            <div class="loginom-schema-toggle" role="group" aria-label={props.t("schema.mode")}>
-              <Button
-                type="button"
-                size="small"
-                variant={change().mode === "after" ? "outline" : "ghost"}
-                aria-pressed={change().mode === "after"}
-                onClick={() => props.dispatch({ type: "mode", mode: "after" })}
-              >
-                {props.t("schema.withChanges")}
-              </Button>
-              <Button
-                type="button"
-                size="small"
-                variant={change().mode === "before" ? "outline" : "ghost"}
-                aria-pressed={change().mode === "before"}
-                onClick={() => props.dispatch({ type: "mode", mode: "before" })}
-              >
-                {props.t("schema.asBefore")}
-              </Button>
-            </div>
-          )}
-        </Show>
       </header>
+      <Show when={comparison()}>
+        {(change) => (
+          <div class="loginom-schema-toggle" role="group" aria-label={props.t("schema.mode")}>
+            <Button
+              type="button"
+              size="small"
+              variant={change().mode === "after" ? "outline" : "ghost"}
+              aria-pressed={change().mode === "after"}
+              onClick={() => props.dispatch({ type: "mode", mode: "after" })}
+            >
+              {props.t("schema.withChanges")}
+            </Button>
+            <Button
+              type="button"
+              size="small"
+              variant={change().mode === "before" ? "outline" : "ghost"}
+              aria-pressed={change().mode === "before"}
+              onClick={() => props.dispatch({ type: "mode", mode: "before" })}
+            >
+              {props.t("schema.asBefore")}
+            </Button>
+          </div>
+        )}
+      </Show>
       <Show when={showingChanges()}>
         <div class="loginom-schema-section loginom-schema-legend">
           <span class="is-added">{props.t("schema.added")}</span>
@@ -262,6 +311,9 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
           <span class="loginom-schema-link-key is-added">{props.t("schema.linkAdded")}</span>
           <span class="loginom-schema-link-key is-removed">{props.t("schema.linkRemoved")}</span>
         </div>
+      </Show>
+      <Show when={props.packageCopy !== undefined}>
+        <PackagePath value={props.packageCopy} t={props.t} copy={props.copyPackage} />
       </Show>
       <Show when={crumbs().length > 0}>
         <div class="loginom-schema-section loginom-schema-crumbs">
@@ -288,7 +340,10 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                 observer.observe(element)
                 onCleanup(() => observer.disconnect())
                 queueMicrotask(() => {
-                  if (!element.isConnected || !finding()) return
+                  const request = props.state.request
+                  const focused = "sessionID" in request && (request.finding || request.targetGuid)
+
+                  if (!element.isConnected || !focused) return
                   const initial = current.nodes.find((node) => "index" in node && node.index === props.state.selected)
 
                   if (initial && initial.x + cardWidth > element.clientWidth) element.scrollLeft = initial.x - 28
@@ -394,6 +449,17 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
                         aria-description={description(item.node)}
                         aria-pressed={props.state.selected === index}
                         style={style}
+                        ref={(element) => {
+                          const request = props.state.request
+
+                          if (!("sessionID" in request) || request.node?.node_id !== item.node.guid) return
+
+                          queueMicrotask(() => {
+                            if (!element.isConnected || props.state.selected !== index) return
+                            element.focus({ preventScroll: true })
+                            element.scrollIntoView({ block: "nearest", inline: "nearest" })
+                          })
+                        }}
                         onClick={() => {
                           props.dispatch({ type: "select", index })
                           queueMicrotask(() => details?.scrollIntoView({ block: "nearest", inline: "nearest" }))
@@ -420,20 +486,37 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
         )}
       </Show>
       <div class="loginom-schema-section" ref={details}>
-        <Show
-          when={selectedChange()}
-          fallback={
-            <Show when={selection() && diagram()} fallback={props.t("select")}>
-              {(current) => <NodeDetails diagram={current()} index={props.state.selected ?? -1} t={props.t} />}
-            </Show>
-          }
-        >
+        <Show when={selectedChange()} fallback={
+          <Show when={selection() && diagram()} fallback={props.t("select")}>
+            {(current) => <NodeDetails diagram={current()} index={props.state.selected ?? -1} t={props.t} />}
+          </Show>
+        }>
           {(change) => (
             <>
               <h3>{selection()?.label}</h3>
-              <p class="loginom-schema-muted">{props.t("facts.title")}</p>
-              <FactsTable facts={change().facts} />
+              <Show when={change().facts.length}>
+                <FactsTable facts={change().facts} component={change().component} />
+              </Show>
+              <Show when={change().settingsUnavailable}>
+                <p class="loginom-schema-muted">{props.t("facts.settingsUnavailable")}</p>
+              </Show>
+              <Show when={change().linkChanges.length}>
+                <ul aria-label={props.t("facts.linkChanges")}>
+                  <For each={change().linkChanges}>{(entry) => <li>{entry}</li>}</For>
+                </ul>
+              </Show>
             </>
+          )}
+        </Show>
+        <Show when={props.copyText && selection()}>
+          {(node) => (
+            <Button type="button" size="small" variant="ghost" onClick={() => {
+              const branch = snapshot().source === "window" ? crumbs() : path().map((model) => model.label)
+              props.copyText?.([snapshot().package.name, ...branch, nodeLabel(node(), props.t)].filter(Boolean).join(" › "))
+            }}>
+              <Icon name="copy" size="small" />
+              {props.t("copy.node")}
+            </Button>
           )}
         </Show>
         <Show when={nested()}>
@@ -455,31 +538,6 @@ function WorkflowView(props: { state: Ready; dispatch: (event: Event) => void; t
   )
 }
 
-function SchemaChangeActions(props: { changes: ChangesWithSchema; request: SessionRequest }) {
-  const ctx = usePlugin<typeof definition>()
-
-  const actions = createPackageChangeActions(props.changes, props.request, () =>
-    ctx.sessions
-      .list()
-      .find(
-        (session) =>
-          session.id === props.request.sessionID &&
-          session.server.id === props.request.serverID &&
-          !session.pending &&
-          session.location?.directory === props.request.directory,
-      ),
-  )
-
-  return (
-    <>
-      <p role="status" class="loginom-schema-muted">
-        {actions.status()}
-      </p>
-      <PackageChangeActions actions={actions} />
-    </>
-  )
-}
-
 type DiagramProps = {
   state: Accessor<State>
   dispatch: (event: Event) => void
@@ -487,6 +545,10 @@ type DiagramProps = {
   retry: () => void
   embedded?: boolean
   back?: () => void
+  packageCopy?: Accessor<PackageCopy | undefined>
+  copyPackage?: () => void
+  copyText?: (text: string) => void
+  comparisonSession?: MountedSession
 }
 
 function SchemaDiagram(props: DiagramProps) {
@@ -496,12 +558,29 @@ function SchemaDiagram(props: DiagramProps) {
     if (current.status === "ready") return current
   }
 
+  const missing = () => {
+    const current = props.state()
+
+    if (current.status === "missing") return current.reason
+  }
+
   return (
     <section class="loginom-schema-frame">
       <Show when={ready()}>
         {(current) => (
-          <WorkflowView state={current()} dispatch={props.dispatch} t={props.t} embedded={props.embedded} />
+          <WorkflowView
+            state={current()}
+            dispatch={props.dispatch}
+            t={props.t}
+            embedded={props.embedded}
+            packageCopy={props.packageCopy?.()}
+            copyPackage={props.copyPackage}
+            copyText={props.copyText}
+          />
         )}
+      </Show>
+      <Show when={props.state().status === "empty" && props.packageCopy?.()}>
+        <PackagePath value={props.packageCopy?.()} t={props.t} copy={props.copyPackage} />
       </Show>
       <Show when={!ready()}>
         <div class="loginom-schema-section" role="status">
@@ -509,6 +588,7 @@ function SchemaDiagram(props: DiagramProps) {
           <Show when={props.state().status === "empty" || props.state().status === "closed"}>
             {props.t(props.embedded ? "storedSchemaEmpty" : "empty")}
           </Show>
+          <Show when={missing()}>{(reason) => props.t(`target.${reason()}`)}</Show>
           <Show when={props.state().status === "failed"}>
             <p>{props.t("failed")}</p>
             <Button type="button" variant="neutral" onClick={props.retry}>
@@ -519,12 +599,12 @@ function SchemaDiagram(props: DiagramProps) {
       </Show>
       <Show when={props.back && props.state().status !== "closed"}>
         <footer class="loginom-schema-section" classList={{ "loginom-schema-actions": !!ready()?.comparison }}>
-          <Show when={ready()?.comparison?.changes} keyed>
-            {(changes) => {
-              const request = ready()?.request
-
-              if (request && "sessionID" in request) return <SchemaChangeActions changes={changes} request={request} />
-            }}
+          <Show when={props.comparisonSession}>
+            {(session) => (
+              <Show when={ready()?.comparison?.changes} keyed>
+                {(changes) => <PackageChangesCard changes={changes} session={session()} actionsOnly />}
+              </Show>
+            )}
           </Show>
           <Button type="button" variant="neutral" onClick={props.back}>
             {props.t("back")}
@@ -557,8 +637,12 @@ export default function SchemaPage(props: DiagramProps) {
   )
 }
 
-export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
+export function SelectedPackageDiagram(props: {
+  entry: PackageSelection
+  renderVariables: (nodeAction: (guid: string) => (() => void) | undefined) => JSX.Element
+}) {
   const ctx = usePlugin<typeof definition>()
+  let diagram: HTMLDivElement | undefined
 
   const model = createSchemaModel(async (request, lifetime) => {
     if ("file" in request) {
@@ -572,10 +656,10 @@ export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
 
       lifetime.throwIfAborted()
 
-      return savedPackageSchema(file.name, bytes)
+      return { snapshot: await savedPackageSchema(file.name, bytes) }
     }
 
-    if (!("path" in request)) return null
+    if (!("path" in request)) return { snapshot: null }
     const server = ctx.servers.get(request.serverID)
 
     if (!server) throw Error("Server unavailable")
@@ -590,7 +674,7 @@ export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
       .rpc(PackageSchema)
       .storedSchema({ path: request.path, generation: request.generation }, { location, signal })
 
-    return ctx.servers.get(request.serverID)?.client === client ? snapshot : null
+    return { snapshot: ctx.servers.get(request.serverID)?.client === client ? snapshot : null }
   })
 
   onMount(() => {
@@ -601,5 +685,21 @@ export function SelectedPackageDiagram(props: { entry: PackageSelection }) {
       : { serverID: entry.connection.server, generation: entry.connection.generation, path: entry.package.path })
   })
 
-  return <SchemaDiagram {...model} t={ctx.t} embedded />
+  function nodeAction(guid: string) {
+    const state = model.state()
+
+    if (state.status !== "ready" || !locateSavedNode(state.snapshot, guid)) return
+
+    return () => {
+      model.dispatch({ type: "focus", guid })
+      diagram?.scrollIntoView({ block: "start" })
+    }
+  }
+
+  return (
+    <>
+      <div ref={diagram}><SchemaDiagram {...model} t={ctx.t} embedded /></div>
+      {props.renderVariables(nodeAction)}
+    </>
+  )
 }

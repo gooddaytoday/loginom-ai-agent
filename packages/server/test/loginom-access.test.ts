@@ -21,6 +21,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
 import { Location } from "@opencode/schema/location"
 import { Permission } from "@opencode/schema/permission"
+import { table } from "../../loginom-agent/src/permissions"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Skill } from "@opencode/schema/skill"
 import { Global } from "@opencode/util/global"
@@ -385,6 +386,77 @@ it.live(
       const schema = yield* test.post(`/api/rpc/loginom.package/schema?${at}`, { input: { sessionID } })
       expect(schema.status).toBe(200)
       expect(yield* Effect.promise(() => schema.json())).toEqual({ output: { snapshot: null } })
+    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+  timeout,
+)
+
+it.live(
+  "denying the save permission group refuses package copy RPCs before acquiring a Host",
+  () =>
+    Effect.gen(function* () {
+      const host = scriptedHost()
+      const test = yield* boot(undefined, { catalog: "missing", host })
+      const sessionID = yield* test.create("package copy permissions")
+      yield* test.skills
+      const at = `location[directory]=${encodeURIComponent(test.directory)}`
+      const revision = "a".repeat(64)
+      const operationId = crypto.randomUUID()
+      const requests = [
+        { action: "save-version", revision },
+        { action: "save-version", operationId },
+        { action: "check-save", revision, copyPath: "/user/copy.lgp" },
+      ]
+      const post = ({ action, ...target }: typeof requests[number]) =>
+        test.post(`/api/rpc/loginom.package-copy/${action}?${at}`, { input: { sessionID, ...target } })
+      for (const request of requests) {
+        const response = yield* post(request)
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "RpcError", type: "state_check_required" })
+      }
+      expect(host.requests("packageCopy")).toMatchObject(requests)
+      yield* test.sessions.setPermissions({
+        sessionID,
+        permissions: table.filter(({ kind }) => kind === "save").map(({ action, resource }) => ({
+          action, resource, effect: "deny" as const,
+        })),
+      })
+      for (const request of requests) {
+        const response = yield* post(request)
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "RpcError", type: "access_denied" })
+      }
+      expect(host.requests("packageCopy")).toHaveLength(requests.length)
+    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+  timeout,
+)
+
+it.live(
+  "package copy undo and discard require an explicit target and forward it to the Host",
+  () =>
+    Effect.gen(function* () {
+      const host = scriptedHost()
+      const test = yield* boot(undefined, { catalog: "missing", host })
+      const sessionID = yield* test.create("package copy targets")
+      yield* test.skills
+      const at = `location[directory]=${encodeURIComponent(test.directory)}`
+      const path = "/user/Продажи — v2.lgp"
+      const recordID = "a".repeat(64)
+      const revision = "b".repeat(64)
+      const undo = (target: { path: string; recordID?: string }) =>
+        test.post(`/api/rpc/loginom.package-copy/undo-save?${at}`, { input: { sessionID, ...target } })
+      const discard = (target: { revision?: string }) =>
+        test.post(`/api/rpc/loginom.package-copy/discard?${at}`, { input: { sessionID, ...target } })
+
+      expect((yield* undo({ path })).status).toBe(400)
+      expect((yield* discard({})).status).toBe(400)
+      expect(host.requests("packageCopy")).toHaveLength(0)
+      const undoReply = yield* undo({ path, recordID })
+      const discardReply = yield* discard({ revision })
+      for (const response of [undoReply, discardReply]) {
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "RpcError", type: "state_check_required" })
+      }
+      expect(host.requests("packageCopy")).toMatchObject([
+        { action: "undo-save", path, recordID },
+        { action: "discard", revision },
+      ])
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   timeout,
 )

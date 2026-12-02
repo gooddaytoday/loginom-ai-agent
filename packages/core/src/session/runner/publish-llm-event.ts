@@ -22,6 +22,7 @@ type Input = {
   readonly agent: Agent.ID
   readonly model: Model.Ref
   readonly providerMetadataKey: string
+  readonly instructionSources?: readonly string[]
   /** The start snapshot, awaited before `Step.Started` so its capture can overlap the provider request. */
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
   readonly started: number
@@ -154,10 +155,11 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
   const firstToken = Effect.fnUntraced(function* () {
     if (firstTokenPublished) return
     firstTokenPublished = true
-    yield* bus.publish(SessionEvent.Step.FirstToken, {
-      sessionID: input.sessionID,
-      assistantMessageID: yield* startAssistant(),
-    })
+    yield* bus.publish(
+      SessionEvent.Step.FirstToken,
+      { sessionID: input.sessionID, assistantMessageID: yield* startAssistant() },
+      input.instructionSources?.length ? { metadata: { instructionSources: input.instructionSources } } : undefined,
+    )
   })
   const native = (metadata: ProviderMetadata | undefined) => metadata?.[input.providerMetadataKey]
   const fragments = (

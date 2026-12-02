@@ -12,6 +12,7 @@ import { response } from "../location"
 import { WellKnown } from "@opencode/core/wellknown"
 import { Config } from "@opencode/core/config"
 import { ManagedPolicy } from "@opencode/core/managed-policy"
+import { Provider } from "@opencode/core/provider"
 
 const statements = Effect.fnUntraced(function* () {
   const config = yield* Config.Service
@@ -54,17 +55,25 @@ export const IntegrationHandler = HttpApiBuilder.group(Api, "server.integration"
         "integration.list",
         Effect.fn(function* () {
           const service = yield* Integration.Service
+          const providers = yield* Provider.Service
+          const modelUseDenied = yield* providers.modelUseDenied()
           const current = yield* statements()
           return yield* response(
             service
               .list()
               .pipe(
                 Effect.map((integrations) =>
-                  integrations.filter(
-                    (integration) =>
-                      isMcp(integration) ||
-                      ManagedPolicy.decision(current, "integration.connect", integration.id) !== "deny",
-                  ),
+                  integrations
+                    .filter(
+                      (integration) =>
+                        isMcp(integration) ||
+                        ManagedPolicy.decision(current, "integration.connect", integration.id) !== "deny",
+                    )
+                    .map((integration) =>
+                      !isMcp(integration) && modelUseDenied(integration.id)
+                        ? { ...integration, metadata: { ...integration.metadata, modelUseDenied: true } }
+                        : integration,
+                    ),
                 ),
               ),
           )

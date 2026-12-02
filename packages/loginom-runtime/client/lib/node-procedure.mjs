@@ -289,6 +289,8 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(request.requireExactNumbers===true&&['transform.collapse_columns','transform.replace_columns','transform.group_data','transform.sorting','trees.to_table'].includes(readType))
         request={...request,typedVariants:true,...(readType==='transform.replace_columns'?{variantEmptyIsNull:true}:{})};
       if(!preparedNodeContext)throw Error('Prepared node required for direct output read');
+      const finish=operation.nodeOutputWitnesses&&operation.nodeApply?.phases.find(phase=>phase.phase==='finish')?.value;
+      if(finish?.mode==='execute'&&finish.execution_id===request.execution.execution_id)request={...request,captureInput:true};
       const code=makeNodePortOutputCode(preparedNodeContext,request,{origin:targetOrigin,build:targetBuild,deadline:operation.deadline});
       snapshot=null;evidenceSnapshot=null;
       // Only an actual dispatch invalidates the previous read's cleanup proof.
@@ -320,9 +322,13 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         }
         throw error;
       }
-      await entry('node_port_output_read',{outcome:structuredClone(result)});
+      const {input_source,...outputRead}=result;
+      if(operation.nodeOutputWitnesses&&result.output.port_kind!=='tree')operation.nodeOutputWitnesses.set(result.output.port_guid,{
+        binding:structuredClone(preparedNodeContext),request:structuredClone(request),input:input_source,
+      });
+      await entry('node_port_output_read',{outcome:structuredClone(outputRead)});
       checkBudget();
-      return structuredClone(result);
+      return structuredClone(outputRead);
     },
     async openJavascriptPreview(port){
       checkBudget();
@@ -1128,7 +1134,7 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
               throw Error('Owned execution error toast settlement context changed');
             const toastFailure=owned=>{
               const message=channel.nativeErrorText(toast.message);
-              return {code:'NODE_EXECUTION_FAILED',message:owned?message:('Loginom сообщил после запуска: '+message).slice(0,1000),
+              return {code:'NODE_EXECUTION_FAILED',message:owned?message:('Loginom сообщил после запуска: '+message).slice(0,1000).trimEnd(),
                 native:{source:owned?'loginom_error_toast':'loginom_post_launch_error_toast',message,
                   node:structuredClone(launchEvidence.baseline.node),launch_operation_id:launchEvidence.operation_id,
                   ...(owned?{execution_id:execution.execution_id,

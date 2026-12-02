@@ -1,69 +1,47 @@
-import { ToolRenderer } from "@opencode/plugin/gui/builtin"
+import { TurnResultRenderer } from "@opencode/plugin/gui/builtin"
 import type { Plugin } from "@opencode/plugin/gui"
 import { Option } from "effect"
 import { createMemo, lazy, Show, Suspense } from "solid-js"
 import type definition from "./index"
-import { decodePackageChanges, packageChangesTool } from "./package-changes-data"
-import type setupPackageSchema from "./package-schema/renderer"
-import { decodeFacts } from "./step-phrase"
-import type setupSteps from "./step-renderer"
+import { decodePackageChanges } from "./package-changes-data"
+import type { PackageSchemaNavigation } from "./package-schema/renderer"
 
 const Card = lazy(async () => {
   const { PackageChangesCard } = await import("./package-changes")
-
   return { default: PackageChangesCard }
 })
 
-export function registerPackageChanges(
-  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
-  Step: ReturnType<typeof setupSteps>,
-  openSchema: ReturnType<typeof setupPackageSchema>,
-) {
-  ctx.add(ToolRenderer, {
-    tool: packageChangesTool,
-    separate: true,
-    get title() {
-      return ctx.t("changes.title")
-    },
-    matches: (status, metadata) => status === "completed" && !!decodePackageChanges(metadata),
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: PackageSchemaNavigation) {
+  ctx.add(TurnResultRenderer, {
     render(props) {
-      const changes = createMemo(() =>
-        props.status === "completed" ? decodePackageChanges(props.metadata) : undefined,
-      )
-
-      const target = createMemo(() => {
-        const session = ctx.sessions.current()
-
-        if (session && session.id === changes()?.sessionID && !session.pending) {
-          return { sessionID: session.id, serverID: session.server.id, directory: session.directory }
+      const changes = createMemo(() => {
+        for (const message of props.messages.toReversed()) {
+          for (const part of message.content.toReversed()) {
+            if (part.type !== "tool" || part.state.status !== "completed") continue
+            const review = Option.getOrUndefined(decodePackageChanges(part.state.metadata))?.loginomPackageChanges
+            if (review?.sessionID === props.session.id && review.turnID === message.id &&
+                (review.edits.length || review.summary)) {
+              return { key: JSON.stringify([props.session.key, message.id, part.id, review.revision]), review }
+            }
+          }
         }
       })
 
       return (
-        <>
-          <Show when={Option.isSome(decodeFacts(props.metadata.loginom))}>
-            <Step {...props} title={ctx.t("step.label")} />
-          </Show>
-          <Show when={target()} keyed>
-            {(request) => (
-              <Show
-                when={
-                  changes()?.edits.length || changes()?.schemas || changes()?.schemaPair || changes()?.summary
-                    ? changes()
-                    : undefined
-                }
-                keyed
-              >
-                {(value) => (
-                  <Suspense>
-                    <Card changes={value} target={request} openSchema={openSchema} />
-                  </Suspense>
-                )}
-              </Show>
-            )}
-          </Show>
-        </>
+        <Show when={changes()?.key} keyed>
+          {(key) => (
+            <Show when={changes()?.key === key && changes()?.review}>
+              {(review) => (
+                <Suspense>
+                  <Card changes={review()} session={props.session} openSchema={schema.openChanges} />
+                </Suspense>
+              )}
+            </Show>
+          )}
+        </Show>
       )
     },
   })
 }
+
+export default setup

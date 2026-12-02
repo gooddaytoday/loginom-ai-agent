@@ -1,4 +1,5 @@
 import { expect } from "bun:test"
+import { randomUUID } from "node:crypto"
 import { OpenCode } from "@opencode/client/promise"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -19,6 +20,7 @@ import { it } from "../../core/test/lib/effect"
 import { ServiceHost } from "../../loginom-agent/src/host"
 import { packageAccessRpc } from "../../loginom-agent/src/package-access"
 import { PackageSnapshot, packageStateRpc } from "../../loginom-agent/src/package-state-contract"
+import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import { scriptedHost } from "./fixture/loginom-dock-host"
 import { serveRoutes } from "./fixture/routes"
 
@@ -34,9 +36,23 @@ it.live("serves package state only for a conversation in the requested Location"
       modifiedDetectedAt: 200,
       lastSave: { path: "/user/result.lgp", confirmedAt: 100 },
       staleForSeconds: 3,
+      targetId: "original",
     }
     let response: typeof PackageSnapshot.Type | null = snapshot
     const calls: unknown[] = []
+    const admission = { runtimeId: "6aa3b87c-de7d-44d0-b71d-ad7e980ef09e", documentId: "document", startSequence: 11 }
+    const evidence = [
+      { kind: "saved", path: snapshot.path },
+      { kind: "savedFilePresence", fileExists: true },
+      {
+        kind: "savedFileRead", scope: "package", nodeCount: 2, workflowGuidMatch: true,
+        file: { mtime: "2026-11-27T15:00:00.000Z", size: 1024, hash: "b".repeat(64) },
+      },
+      { kind: "reopenedGraphRead", nodeCount: 2, scope: "activeWorkflow" },
+    ]
+    const verificationRequest = { kind: "save", original: true, ...admission }
+    const receiptWindow = { ...admission, confirmedSequence: 12 }
+    let activeSession: string | undefined
     const wakes: string[] = []
     const host = scriptedHost()
     yield* Effect.acquireRelease(
@@ -49,6 +65,22 @@ it.live("serves package state only for a conversation in the requested Location"
               calls.push({ method, input })
               if (method === "package.recheck")
                 return { packagePath: snapshot.path, kind: "read_only", lockMarker: "unknown" }
+              if (method === "package.inventory") {
+                const { open, path, modified } = snapshot
+                return [{ sessionID: activeSession, state: { open, path, modified, targetId: "original" } }]
+              }
+              if (method === "package.quit.prepare" || method === "package.quit.release") return true
+              if (method === "package.action") {
+                if (!input || typeof input !== "object") return { status: "blocked" }
+                if ("decision" in input && input.decision === "save" && "sessionID" in input && input.sessionID === activeSession) {
+                  const receipt = { operationId: "save-operation", state: "settled" as const, status: "SUCCEEDED" }
+                  return withLoginomMetadata({ status: "close" in input && input.close ? "closed" : "saved", lastSave: snapshot.lastSave }, {
+                    receipt, kind: "save", evidence, verificationRequest, receiptWindow,
+                  })
+                }
+                if ("close" in input && input.close) return { status: "closed" }
+                return { status: "not_attempted" }
+              }
               return response
             },
           }),
@@ -76,30 +108,46 @@ it.live("serves package state only for a conversation in the requested Location"
     yield* routes.pluginsLoaded(project)
     const sessions = Context.get(routes.context, Session.Service)
     const directory = AbsolutePath.make(project)
-    const workspace = Location.Ref.make({ directory, workspaceID: WorkspaceID.create() })
+    const workspaceID = WorkspaceID.create()
+    const workspace = Location.Ref.make({ directory, workspaceID })
     const otherWorkspace = Location.Ref.make({ directory, workspaceID: WorkspaceID.create() })
     const create = (location: Location.Ref) => sessions.create({ agent: Agent.ID.make("build"), location })
     const own = yield* create({ directory })
     const foreign = yield* create({ directory: AbsolutePath.make(otherProject) })
-    const workspaceSession = yield* create(workspace)
+    const workspaceSession = yield* sessions.create({ agent: Agent.ID.make("build"), location: workspace, title: "Workspace conversation" })
     const foreignWorkspaceSession = yield* create(otherWorkspace)
-    const call = (route: string, sessionID: string) =>
-      Effect.promise(async () => {
-        const response = await routes.fetch(`http://opencode.local${route}`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ input: { sessionID } }),
-        })
-        return { status: response.status, body: await response.json() }
+    const call = (route: string, input: unknown) => Effect.promise(async () => {
+      const response = await routes.fetch(`http://opencode.local${route}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ input }),
       })
-    const method = "loginom.package-state/snapshot"
-    const directoryRpc = `/api/rpc/${method}?location[directory]=${encodeURIComponent(project)}`
-    expect(yield* call(directoryRpc, own.id)).toEqual({ status: 200, body: { output: snapshot } })
+      return { status: response.status, body: await response.json() }
+    })
+    const directoryQuery = new URLSearchParams({ "location[directory]": project })
+    const request = (method: "active" | "snapshot" | "save" | "close" | "prepareQuit" | "releaseQuit", input: unknown) =>
+      call(`/api/rpc/loginom.package-state/${method}?${directoryQuery}`, input)
+    expect(yield* request("snapshot", { sessionID: own.id })).toEqual({ status: 200, body: { output: snapshot } })
     for (const id of [foreign.id, workspaceSession.id, "ses_missing"])
-      expect((yield* call(directoryRpc, id)).body).toMatchObject({ type: "invalid_session" })
-    expect(
-      (yield* call(`${directoryRpc}&location[workspaceID]=${workspace.workspaceID}`, workspaceSession.id)).body,
-    ).toMatchObject({ type: "invalid_session" })
+      expect((yield* request("snapshot", { sessionID: id })).body).toMatchObject({ type: "invalid_session" })
+    const workspaceQuery = new URLSearchParams(directoryQuery)
+    workspaceQuery.set("location[workspaceID]", workspaceID)
+    expect((yield* call(`/api/rpc/loginom.package-state/snapshot?${workspaceQuery}`, { sessionID: workspaceSession.id })).body)
+      .toMatchObject({ type: "invalid_session" })
+    const save = { sessionID: own.id, path: snapshot.path }
+    expect((yield* request("save", save)).status).not.toBe(200)
+    expect(yield* request("save", { ...save, targetId: "original" }))
+      .toEqual({ status: 200, body: { output: { status: "not_attempted" } } })
+
+    const ownDiscard = { ...save, decision: "discard" }
+    expect((yield* request("close", ownDiscard)).status).not.toBe(200)
+    expect(yield* request("close", { ...ownDiscard, targetId: snapshot.targetId })).toEqual({
+      status: 200,
+      body: { output: { status: "closed" } },
+    })
+    expect((yield* sessions.get(own.id)).metadata).toMatchObject({
+      loginom: { lastClose: { decision: "discard", sessionID: own.id } },
+    })
 
     const publicSession = yield* Effect.promise(async () => {
       const response = await routes.fetch(`http://opencode.local/api/session/${workspaceSession.id}`)
@@ -117,9 +165,9 @@ it.live("serves package state only for a conversation in the requested Location"
       expect(yield* read(foreignWorkspaceSession.id).pipe(Effect.flip)).toMatchObject({ type: "invalid_session" })
     }).pipe(Effect.provide(locations.get(workspace)))
 
-    const sessionRpc = `/api/experimental/rpc/session/${workspaceSession.id}/${method}`
-    expect(yield* call(sessionRpc, workspaceSession.id)).toEqual({ status: 200, body: { output: snapshot } })
-    expect((yield* call(sessionRpc, foreignWorkspaceSession.id)).body).toMatchObject({ type: "invalid_session" })
+    const sessionRpc = `/api/experimental/rpc/session/${workspaceSession.id}/loginom.package-state/snapshot`
+    expect(yield* call(sessionRpc, { sessionID: workspaceSession.id })).toEqual({ status: 200, body: { output: snapshot } })
+    expect((yield* call(sessionRpc, { sessionID: foreignWorkspaceSession.id })).body).toMatchObject({ type: "invalid_session" })
 
     const server = yield* Effect.acquireRelease(
       Effect.sync(() => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => routes.handler(request) })),
@@ -162,14 +210,69 @@ it.live("serves package state only for a conversation in the requested Location"
       })
     })
 
+    const lease = yield* Effect.promise(() => ServiceHost.acquire(workspaceSession.id))
+    expect(lease).toBeDefined()
+    activeSession = workspaceSession.id
+    const active = yield* request("active", {})
+    expect(active).toEqual({ status: 200, body: { output: [{
+      sessionID: workspaceSession.id,
+      directory: project,
+      workspaceID: workspace.workspaceID,
+      title: workspaceSession.title,
+      state: { open: true, path: snapshot.path, modified: true, targetId: "original" },
+    }] } })
+    const target = { sessionID: workspaceSession.id, path: snapshot.path, targetId: "original" }
+    const discard = { ...target, decision: "discard" }
+    expect((yield* request("save", target)).body).toMatchObject({ type: "invalid_session" })
+    expect((yield* request("close", discard)).body).toMatchObject({ type: "invalid_session" })
+    expect((yield* request("close", { ...discard, workspaceID, targetId: undefined })).status).not.toBe(200)
+    expect((yield* request("close", { ...discard, workspaceID: otherWorkspace.workspaceID })).body).toMatchObject({ type: "invalid_session" })
+    expect(yield* request("save", { ...target, workspaceID })).toEqual({ status: 200, body: { output: {
+      status: "saved",
+      lastSave: snapshot.lastSave,
+      metadata: { loginom: {
+        v: 1, operationId: "save-operation", state: "settled", status: "SUCCEEDED", kind: "save",
+        verificationRequest, receiptWindow, evidence,
+      } },
+    } } })
+    expect(yield* request("close", { ...discard, workspaceID })).toEqual({ status: 200, body: { output: { status: "closed" } } })
+
+    expect(yield* request("close", { ...target, decision: "save", workspaceID })).toMatchObject({
+      status: 200,
+      body: { output: { status: "closed", lastSave: snapshot.lastSave } },
+    })
+    expect((yield* sessions.get(workspaceSession.id)).metadata).toMatchObject({
+      loginom: { lastClose: { decision: "save", path: snapshot.path, sessionID: workspaceSession.id } },
+    })
+    expect(yield* request("close", { sessionID: own.id, path: null, decision: "clean" })).toEqual({
+      status: 200,
+      body: { output: { status: "closed" } },
+    })
+
+    const attempt = randomUUID()
+    const partial = { attempt, uncheckedSessions: [foreign.id] }
+    expect(yield* request("prepareQuit", { ...partial, uncheckedSessions: [1] }))
+      .toMatchObject({ status: 400, body: { type: "rpc.invalid_input" } })
+    expect(yield* request("prepareQuit", partial)).toEqual({ status: 200, body: { output: true } })
+    expect(yield* request("releaseQuit", { attempt })).toEqual({ status: 200, body: { output: true } })
+
     expect(calls.splice(0)).toEqual([
       { method: "package.state", input: { sessionID: own.id } },
+      { method: "package.action", input: { ...save, decision: "save", close: false, targetId: "original" } },
+      { method: "package.action", input: { ...ownDiscard, close: true, targetId: snapshot.targetId } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
       { method: "package.recheck", input: { sessionID: workspaceSession.id, packagePath: snapshot.path } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
+      { method: "package.inventory", input: [workspaceSession.id] },
+      { method: "package.action", input: { ...target, decision: "save", close: false } },
+      { method: "package.action", input: { ...discard, close: true } },
+      { method: "package.action", input: { ...target, decision: "save", close: true } },
+      { method: "package.action", input: { sessionID: own.id, path: null, decision: "clean", close: true, targetId: undefined } },
+      { method: "package.quit.prepare", input: partial },
+      { method: "package.quit.release", input: attempt },
     ])
 
     response = snapshot

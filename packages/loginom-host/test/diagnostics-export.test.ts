@@ -2,12 +2,12 @@ import { afterEach, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, posix, win32 } from "node:path"
 import { TextWriter, Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
 import { cliCredentials } from "../src/connection/cli-credentials"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
-import { DIAGNOSTICS_LIMITS, buildDiagnosticsArchive, profileSecrets } from "../src/diagnostics-export"
+import { DIAGNOSTICS_LIMITS, buildDiagnosticsArchive, exportHome, hasExportSecret, profileSecrets } from "../src/diagnostics-export"
 import { secretTool } from "./fixtures/secret-tool"
 
 const roots: string[] = []
@@ -40,6 +40,67 @@ async function unpack(zip: Uint8Array) {
     await reader.close()
   }
 }
+
+test("masks Windows home names with spaces in plain, nested JSON and URL paths", () => {
+  const username = "Probe Winspacetail"
+  const home = win32.join("C:\\", "Users", username)
+  const candidate = win32.join("c:\\", "users", username, "AppData", "report.log")
+  const expected = win32.join("~", "AppData", "report.log")
+  const fileURL = "file:///" + encodeURI(candidate.replaceAll(win32.sep, "/"))
+  const escaped = (value: string) => JSON.stringify(value).slice(1, -1)
+  expect(exportHome(candidate, home)).toBe(expected)
+  expect(exportHome(escaped(candidate), home)).toBe(escaped(expected))
+  expect(exportHome(escaped(escaped(candidate)), home)).toBe(escaped(escaped(expected)))
+  expect(exportHome(encodeURIComponent(candidate), home)).toBe(encodeURIComponent(expected))
+  expect(exportHome(fileURL, home)).toBe("file:///~/AppData/report.log")
+  expect(exportHome(win32.join("D:\\", "Users", "Other Profile", "AppData", "report.log"), home)).toBe(expected)
+  expect(exportHome(posix.join("/", "home", "Other Profile", "reports", "log"), home)).toBe("~/reports/log")
+})
+
+test("archives mask cookie arrays and URL sessions while retaining Dock session IDs", async () => {
+  const p = profile()
+  const file = join(attemptDir(p.runtime, "ses_credentials", "a1"), "execution-events.jsonl")
+  const cookie = 'fixture-cookie-"quoted"'
+  const session = "fixture-browser-session-plain"
+  const cookies = { cookies: [{ name: "LGSID", value: cookie }] }
+  const toolPath = win32.join("c:\\", "users", "Probe Winspacetail", "AppData", "report.log")
+  const encoded = encodeURIComponent(session + ' "quoted"')
+  const url = `https://app.loginom.ai/app/?session=${session}&view=tree`
+  const encodedUrl = `https://app.loginom.ai/app/?%73essionid=${encoded}&session_id=${encoded}&session-id=${encoded}&sid=${encoded}&view=tree`
+  put(file, JSON.stringify({
+    session_id: "fixture-dock-id", ...cookies,
+    output: JSON.stringify({ cookies: [{ name: "LGSID", value: encodeURIComponent(cookie) }], url: encodedUrl, path: toolPath }),
+    url,
+  }) + "\n")
+  put(join(p.logs, "encoded.log"), encodeURIComponent(JSON.stringify({ ...cookies, url: encodedUrl })) + "\n")
+  const { files, text, manifest } = await unpack((await buildDiagnosticsArchive({
+    runtime: p.runtime, logs: [{ dir: p.logs, prefix: "desktop" }],
+  })).zip)
+  expect(files.has("desktop/encoded.log")).toBe(false)
+  expect(manifest.files).toContainEqual(expect.objectContaining({
+    name: "desktop/encoded.log", status: "omitted", reason: "secret-after-redaction",
+  }))
+  const name = `runtime/generations/1/chats/${sha("ses_credentials")}/attempts/a1/execution-events.jsonl`
+  expect(files.has(name)).toBe(true)
+  const row = JSON.parse(text(name))
+  expect(row.session_id).toBe("fixture-dock-id")
+  expect(row.cookies).toBe("[redacted]")
+  expect(row.url).toContain("?session=%5Bredacted%5D&view=tree")
+  const output = JSON.parse(row.output)
+  expect(output.cookies).toBe("[redacted]")
+  expect(output.path).toBe(String.raw`~\AppData\report.log`)
+  expect(output.url).toContain("?%73essionid=%5Bredacted%5D&session_id=%5Bredacted%5D&session-id=%5Bredacted%5D&sid=%5Bredacted%5D&view=tree")
+  const exported = [...files].map(([entry, bytes]) => entry + Buffer.from(bytes).toString()).join("\n")
+  for (const fragment of ["fixture-cookie-", "fixture-browser-session-", "Winspacetail"]) expect(exported).not.toContain(fragment)
+  expect(hasExportSecret(url)).toBe(true)
+  expect(hasExportSecret(JSON.stringify(cookies))).toBe(true)
+  expect(hasExportSecret(JSON.stringify(JSON.stringify(cookies)))).toBe(true)
+  expect(hasExportSecret(encodeURIComponent(JSON.stringify(cookies)))).toBe(true)
+  expect(hasExportSecret(encodeURIComponent(encodedUrl))).toBe(true)
+  expect(hasExportSecret(JSON.stringify({ session_id: "fixture-dock-id", cookies: "[redacted]", url: row.url }))).toBe(false)
+  expect(hasExportSecret(JSON.stringify(JSON.stringify({ cookies: "[redacted]" })))).toBe(false)
+  expect(hasExportSecret(encodeURIComponent(JSON.stringify({ cookies: "[redacted]" })))).toBe(false)
+})
 
 test("secrets planted in the real profile stores never reach any archived byte", async () => {
   const p = profile()
@@ -352,13 +413,10 @@ test("drops lower-priority sources first when the archive budget is short", asyn
   expect(status(`runtime/generations/1/chats/${sha("ses_order")}/attempts/a1/execution-events.jsonl`)).toBe("included")
   expect(status("chat/session.json")).toBe("included")
   expect(status(`runtime/diagnostics/${sha("dock:dock-order")}/events.jsonl`)).toBe("included")
-  // Application logs precede startup failures; both yield to the session sources.
-  expect(status("desktop/run/0.log")).toBe("included")
-  expect(status("desktop/run/1.log")).toBe("included")
-  expect(status("runtime/startup-failures.jsonl")).toBe("omitted")
+  expect(status("runtime/startup-failures.jsonl")).toBe("included")
   const omitted = manifest.files.filter((file: any) => file.status === "omitted")
   expect(omitted.map((file: any) => file.name).sort()).toEqual(
-    ["desktop/run/2.log", "desktop/run/3.log", "desktop/run/4.log", "desktop/run/5.log", "runtime/startup-failures.jsonl"].sort(),
+    Array.from({ length: 6 }, (_, index) => `desktop/run/${index}.log`),
   )
   for (const file of omitted) expect(file.reason).toBe("archive-budget")
 })
@@ -462,6 +520,119 @@ test("P2.1: known values are masked in base64, base64url, double JSON and form e
       JSON.stringify(JSON.stringify(value).slice(1, -1)).slice(1, -1),
       new URLSearchParams({ v: value }).toString().slice(2),
     ])
+})
+
+test("known secret case variants are masked in the archived log and chat", async () => {
+  const p = profile()
+  const encoded = Buffer.from("FixtureEncodedValue").toString("base64")
+  const value = `qz7.known+VALUE qz7.known ExistingValue cASE+VALUE%21 ${encoded}`
+  const expected = "[redacted] qz7.known [redacted] [redacted] [redacted]"
+  put(join(p.logs, "run", "main.log"), value + "\n")
+  const { zip } = await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+    chat: { messages: [{ role: "user", text: value }] },
+    knownSecrets: ["QZ7.Known+Value", "ExistingValue", "Case Value!", "FixtureEncodedValue", encoded.slice(0, 8).toLowerCase()],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  expect([
+    archive.text("desktop/run/main.log").trimEnd(),
+    JSON.parse(archive.text("chat/session.json")).messages[0].text,
+  ]).toEqual([expected, expected])
+})
+
+test.each(["chat", "manifest"])("known secret case masks keep %s JSON syntax", async (entry) => {
+  const { zip } = await buildDiagnosticsArchive({
+    chat: entry === "chat" ? { messages: [{ role: "user", text: "QZ7CASETEXT", quoted: 'literal "QZ7CASETEXT"' }] } : undefined,
+    manifest: entry === "manifest" ? { note: "QZ7CASETEXT", nested: { examples: ["QZ7CASETEXT"] } } : undefined,
+    knownSecrets: ['"qz7casetext"'],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  if (entry === "chat")
+    expect(JSON.parse(archive.text("chat/session.json")).messages).toEqual([
+      { role: "user", text: "QZ7CASETEXT", quoted: "literal [redacted]" },
+    ])
+  else {
+    expect(archive.manifest.note).toBe("QZ7CASETEXT")
+    expect(archive.manifest.nested.examples).toEqual(["QZ7CASETEXT"])
+  }
+})
+
+test("known secret case masks cover the original overlapping spans", async () => {
+  const p = profile()
+  const evidence = "ABcdeFG ordinary qz7case"
+  put(join(p.logs, "run", "main.log"), evidence + "\n")
+  put(join(p.logs, "run", "native.jsonl"), JSON.stringify({ text: evidence }) + "\n")
+  put(join(p.logs, "run", "native.json"), JSON.stringify({ text: evidence }))
+  const { zip } = await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+    chat: { messages: [{ role: "assistant", text: evidence }] },
+    knownSecrets: ["ABCDE", "cdeFG"],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  const chat = JSON.parse(archive.text("chat/session.json"))
+  const masked = "[redacted][redacted] ordinary qz7case"
+  expect(chat.messages[0].text).toBe(masked)
+  expect(JSON.parse(archive.text("desktop/run/native.json")).text).toBe(masked)
+  expect(JSON.parse(archive.text("desktop/run/native.jsonl")).text).toBe(masked)
+  expect(archive.text("desktop/run/main.log")).toBe(masked + "\n")
+})
+
+test("known secret case masks compare the decoded Base64 and Base64URL secret", async () => {
+  const p = profile()
+  const case64 = Buffer.from("éXAMPLE/echo?").toString("base64")
+  const case64url = Buffer.from("éXAMPLE/echo?").toString("base64url")
+  const unrelated = case64.toLowerCase()
+  const evidence = `pre${case64} suffix ${case64url} ${unrelated}`
+  put(join(p.logs, "run", "main.log"), evidence + "\n")
+  const { zip } = await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+    chat: { messages: [{ role: "user", text: evidence }] },
+    knownSecrets: ["Éxample/echo?"],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  const masked = `pre[redacted] suffix [redacted] ${unrelated}`
+  expect(archive.text("desktop/run/main.log")).toBe(masked + "\n")
+  expect(JSON.parse(archive.text("chat/session.json")).messages[0].text).toBe(masked)
+})
+
+test("known numeric secrets are masked in the ZIP and its JSON stays valid", async () => {
+  const p = profile()
+  const evidence = { amount: 70013825, larger: 1700138259, partial: 7001382, output_tokens: 70013825, scale: 1e24 }
+  const embedded = '{"amount":7.0013825e7,"partial":7001382,"id":9007199254740993}'
+  const row = { ...evidence, embedded }
+  const expected = { amount: "[redacted]", larger: "[redacted]", partial: 7001382, output_tokens: "[redacted]", scale: "[redacted]" }
+  put(join(p.logs, "run", "main.log"), "observed 70013825 and 7001382\n")
+  put(join(p.logs, "run", "native.json"), JSON.stringify(row))
+  put(join(p.logs, "run", "native.jsonl"), JSON.stringify(row).replace('"amount":70013825', '"amount":7.0013825e7') + "\n")
+  const { zip } = await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+    chat: { messages: [{ role: "user", ...row }] },
+    manifest: { measurements: evidence },
+    knownSecrets: ["70013825", "1E+24", "9007199254740993"],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  expect(archive.text("desktop/run/main.log")).toBe("observed [redacted] and 7001382\n")
+  expect(archive.manifest.measurements).toEqual(expected)
+  const chat = JSON.parse(archive.text("chat/session.json")).messages[0]
+  for (const item of [chat, JSON.parse(archive.text("desktop/run/native.json")), JSON.parse(archive.text("desktop/run/native.jsonl"))]) {
+    expect(item).toMatchObject(expected)
+    expect(JSON.parse(item.embedded)).toEqual({ amount: "[redacted]", partial: 7001382, id: "[redacted]" })
+  }
+})
+
+test("archive proxy masking keeps the original plain and JSON start-of-value behavior", async () => {
+  const p = profile()
+  put(join(p.logs, "run", "main.log"), "proxy.company.ru:3128\nproxy: proxy.company.ru:3128\n")
+  put(join(p.logs, "run", "native.json"), JSON.stringify({ proxy: "proxy.company.ru:3128" }))
+  const { zip } = await buildDiagnosticsArchive({ logs: [{ dir: p.logs, prefix: "desktop" }] })
+  const archive = await unpack(zip)
+  expect(archive.text("desktop/run/main.log")).toMatch(/^proxy\.company\.ru:3128\nproxy: host-[0-9a-f]{8}:3128\n$/)
+  expect(JSON.parse(archive.text("desktop/run/native.json")).proxy).toMatch(/^host-[0-9a-f]{8}:3128$/)
 })
 
 test("P2.2: URL user info is removed for every scheme and the host is masked", async () => {

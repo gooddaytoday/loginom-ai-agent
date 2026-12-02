@@ -4,15 +4,19 @@ export const LOGINOM_METADATA_FIELD_MAX_BYTES = Object.freeze({
   upload: 8 * 1024,
   busy: 256,
   step: 2 * 1024,
+  stepNode: 8 * 1024,
+  export: 2 * 1024,
   manualEdits: 4 * 1024,
   verificationStale: 5,
   savedPackageGraph: 8 * 1024,
   evidence: 4 * 1024,
   receiptWindow: 512,
   verificationRequest: 512,
+  readSelection: 512,
   packageAccess: 4 * 1024,
   packageVariables: 8 * 1024,
   agentCopy: 8 * 1024,
+  outputConfiguration: LOGINOM_METADATA_MAX_BYTES,
   package_schema: 1024,
   error: 4 * 1024,
 });
@@ -27,10 +31,12 @@ const lists = {
   packageVariables: ['usages', 'defaults', 'definitions'],
 };
 
+const utf8 = new TextEncoder();
+
 export function loginomMetadataBytes(value) {
   try {
     const json = JSON.stringify(value);
-    if (json !== undefined) return Buffer.byteLength(json, 'utf8');
+    if (json !== undefined) return utf8.encode(json).byteLength;
   } catch { /* A field that cannot cross IPC does not have a byte budget. */ }
   return Infinity;
 }
@@ -89,6 +95,15 @@ function fieldList(metadata, key, name) {
 }
 
 function shortenField(metadata, key, fits, names) {
+  if (key === 'export' && typeof metadata.export?.destination === 'string' && !fits(metadata)) {
+    const destination = Array.from(metadata.export.destination);
+    return shorten(destination, length => {
+      const prefix = destination.slice(0, Math.ceil(length / 2)).join('');
+      const suffix = destination.slice(destination.length - Math.floor(length / 2)).join('');
+      const value = {...metadata.export, destination: prefix + '…' + suffix};
+      return noteOmitted({...metadata, export: value}, 'export.destination', destination.length - length);
+    }, fits);
+  }
   if (!Object.hasOwn(lists, key)) return metadata;
   names ??= [...arrayNames(key)].sort((a,b) => listBytes(fieldList(metadata, key, b)) - listBytes(fieldList(metadata, key, a)));
   for (const name of names) {
@@ -119,6 +134,8 @@ const summaryLists = ['files', 'ports'];
 const receiptKeys = new Set(['v','operationId','state','attempt','status','phase','node','executionId','executionStatus',
   'effectPossible','cleanupComplete','limitations','nextStep','ports','files','omitted','dropped']);
 
+const unprojectedRows = {kind:'unavailable', reason:'projection_limit'};
+
 function fit(metadata) {
   if (withinBlock(metadata)) return metadata;
   if (Array.isArray(metadata.ports)) {
@@ -129,10 +146,24 @@ function fit(metadata) {
       const sample = Array.isArray(preview.sample) ? preview.sample : [];
       metadata = shorten(sample, length => {
         const next = ports.slice();
-        next[index] = length ? {...port, preview: {...preview, sample: sample.slice(0, length), sampleComplete: false}} : port;
+        const details = port.details;
+        const limited = details && {
+          ...details,
+          ...(details.delivered?.kind === 'preview' && {delivered:unprojectedRows}),
+          ...(!length && !details.columns && {columnsLimitation:'projection_limit'}),
+        };
+        next[index] = {...port, ...(limited && {details:limited}),
+          ...(length && {preview:{...preview, sample:sample.slice(0, length), sampleComplete:false}})};
         return noteOmitted({...metadata, ports: next}, 'previewRows', sample.length - length);
       }, withinBlock);
       ports[index] = metadata.ports[index];
+      if (withinBlock(metadata)) return metadata;
+    }
+    for (let index = ports.length - 1; index >= 0; index--) {
+      const port = ports[index];
+      if (port?.details?.delivered?.kind !== 'rows') continue;
+      ports[index] = {...port, details:{...port.details, delivered:unprojectedRows}};
+      metadata = {...metadata, ports:ports.slice()};
       if (withinBlock(metadata)) return metadata;
     }
   }
