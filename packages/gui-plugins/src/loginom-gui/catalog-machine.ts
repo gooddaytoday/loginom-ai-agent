@@ -6,7 +6,7 @@ import {
   type SkillDraft,
 } from "@loginom-ai-agent/loginom-agent/own-skills"
 import type { Kind, Tab, Tier } from "./catalog"
-import { removeSkillDetail } from "./conversation-skill-details"
+import { removeSkillDetail, type SkillDetail } from "./conversation-skill-details"
 
 export type CatalogFilters = { tab: Tab; tier?: Tier; kind?: Kind; query: string }
 
@@ -28,7 +28,7 @@ export type SkillForm =
 export type FormEvent =
   | { type: "source"; source: Source }
   | { type: "conversation"; draft: Fields }
-  | { type: "remove-detail"; detail: string }
+  | { type: "remove-detail"; detail: SkillDetail }
   | { type: "read" }
   | { type: "read-failed" }
   | ({ type: "read-done" } & Omit<Selection, "accepted">)

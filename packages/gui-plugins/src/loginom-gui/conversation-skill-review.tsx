@@ -1,12 +1,12 @@
 import type { ConversationSkillDraft } from "@loginom-ai-agent/loginom-agent/conversation-skill"
 import { usePlugin } from "@opencode/plugin/gui"
 import { createMemo, For, Show } from "solid-js"
-import { sensitiveDetails } from "./conversation-skill-details"
+import { sensitiveDetails, type SkillDetail } from "./conversation-skill-details"
 import type definition from "./index"
 
 export function ConversationSkillReview(props: {
   draft: ConversationSkillDraft
-  remove: (detail: string) => void
+  remove: (detail: SkillDetail) => void
   disabled: boolean
 }) {
   const { t, ui } = usePlugin<typeof definition>()
@@ -20,7 +20,7 @@ export function ConversationSkillReview(props: {
           <For each={details()}>
             {(detail) => (
               <li class="flex items-center justify-between gap-2">
-                <code class="min-w-0 wrap-anywhere">{detail}</code>
+                <code class="min-w-0 wrap-anywhere">{detail.text}</code>
                 <ui.Button type="button" disabled={props.disabled} onClick={() => props.remove(detail)}>
                   {t("conversationSkill.remove")}
                 </ui.Button>

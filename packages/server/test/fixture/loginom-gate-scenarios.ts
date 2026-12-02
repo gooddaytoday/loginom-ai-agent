@@ -36,7 +36,10 @@ export const gateSkill = {
   draft: {
     name: "Проверка двух выходов фильтра",
     description: "Когда настраиваешь Фильтр строк в Loginom",
-    instructions: "Задай условие и проверь оба выхода.\n\nПример из разговора: в «Продажи.lgp».",
+    instructions:
+      "Задай условие и проверь оба выхода.\n" +
+      "Отправь отчёт на ann@example.test и копию на joann@example.test.\n\n" +
+      "Пример из разговора: в «Продажи.lgp».",
   },
 }
 

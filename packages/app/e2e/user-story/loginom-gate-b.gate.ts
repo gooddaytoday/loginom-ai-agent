@@ -45,31 +45,53 @@ test("7б · Сохранить навык из разговора", async ({ pa
     await gate.editor.fill(gatePrompts.skillContext)
     await gate.submit.click()
     await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
-    const create = page.getByRole("button", { name: "Сохранить как навык", exact: true })
+    const create = page.getByRole("button", { name: "Save as skill", exact: true })
     await create.click()
-    await expect(page.getByText("Не удалось подготовить черновик навыка. Попробуйте ещё раз.", { exact: true })).toBeVisible()
+    await expect(page.getByText("Could not prepare a skill draft. Try again.", { exact: true })).toBeVisible()
     await create.click()
 
     await expect(page.getByRole("heading", { name: "New skill", exact: true })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Из разговора", exact: true })).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByRole("button", { name: "From conversation", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
     const name = page.getByRole("textbox", { name: "Name", exact: true })
     const description = page.getByRole("textbox", { name: "When the agent should use it", exact: true })
     const instructions = page.getByRole("textbox", { name: "What to do", exact: true })
     await expect(name).toHaveValue(gateSkill.draft.name)
     await expect(description).toHaveValue(gateSkill.draft.description)
     await expect(instructions).toHaveValue(gateSkill.draft.instructions)
-    await page.getByRole("button", { name: "Убрать", exact: true }).click()
-    await expect(instructions).toHaveValue("Задай условие и проверь оба выхода.")
+
+    const remove = (value: string) =>
+      page
+        .getByRole("listitem")
+        .filter({ has: page.getByText(value, { exact: true }) })
+        .getByRole("button", { name: "Remove", exact: true })
+
+    const save = page.getByRole("button", { name: "Save draft", exact: true })
+    await remove("Продажи.lgp").click()
+    await remove("ann@example.test").click()
+    await expect(instructions).toHaveValue(
+      "Задай условие и проверь оба выхода.\nОтправь отчёт и копию на joann@example.test.",
+    )
+    await expect(remove("joann@example.test")).toBeVisible()
+    await expect(save).toBeEnabled()
+    await instructions.scrollIntoViewIfNeeded()
+    await gateScreenshot(page, info, "07b-redacted")
+    await name.fill("solo@example.test")
+    await remove("solo@example.test").click()
+    await expect(name).toHaveValue("")
+    await expect(save).toBeDisabled()
 
     const edited = "Проверка результатов фильтра"
     await name.fill(edited)
     await instructions.fill("Проверь, что записи из обоих выходов в сумме дают исходное число записей.")
     await gateScreenshot(page, info, "07b-skill-draft")
-    await page.getByRole("button", { name: "Save draft", exact: true }).click()
+    await save.click()
 
     await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
     const saved = page.getByRole("article").filter({ has: page.getByRole("heading", { name: edited, exact: true }) })
-    await expect(saved.getByText("Из разговора", { exact: true })).toBeVisible()
+    await expect(saved.getByText("From conversation", { exact: true })).toBeVisible()
     await expect(saved.getByText("Draft", { exact: true })).toBeVisible()
     await expect(page.getByRole("heading", { name: gateSkill.draft.name, exact: true })).toHaveCount(0)
     await page.reload()

@@ -2,7 +2,6 @@
 // (`context`) and rejects what it calls anyway (`execute.before`); both ask `permits`.
 import { connectionRequiredTool } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { HostTaskScope } from "@loginom-ai-agent/loginom-host/task-scope"
-import { skillDraftTool } from "./conversation-skill"
 
 export type Profile = "default" | "package-docs" | "loginom-automation" | "loginom-dashboard"
 // A dashboard's work folder sets its profile for the whole session (B2.9b); nothing grants it.
@@ -48,7 +47,6 @@ const profileTools = new Set(["package_docs_run", "dashboard_draft", "dashboard_
 
 /** Whether a session whose task holds `profile` may see and call `tool` (the model-facing name). */
 export function permits(profile: Profile, tool: string) {
-  if (tool === skillDraftTool) return true
   if (profile === "loginom-dashboard") return dashboard.has(tool)
   if (profile === "package-docs") return docs.has(tool) || local.has(tool)
   if (tool === connectionRequiredTool) return true

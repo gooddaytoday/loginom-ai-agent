@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test"
 import { removeSkillDetail, sensitiveDetails } from "./conversation-skill-details"
 
+function findDetail(draft: Parameters<typeof sensitiveDetails>[0], text: string) {
+  const detail = sensitiveDetails(draft).find((item) => item.field === "instructions" && item.text === text)
+
+  if (!detail) throw new Error(`Missing detail: ${text}`)
+
+  return detail
+}
+
 test("removes the selected detail and preserves other instructions and detected details", () => {
   const draft = {
     name: "Проверка данных",
@@ -12,11 +20,21 @@ test("removes the selected detail and preserves other instructions and detected 
       "пароль: условный",
   }
 
-  expect(sensitiveDetails(draft)).toEqual(expect.arrayContaining([
+  const details = sensitiveDetails(draft)
+
+  expect(details.map((item) => item.text)).toEqual(expect.arrayContaining([
     "Продажи за месяц.lgp", "analyst@example.test", "Иванова А. В.", "C:\\Учебные данные\\Вход.csv", "пароль: условный",
   ]))
 
-  const clean = removeSkillDetail(draft, "Продажи за месяц.lgp")
+  const examples = details.filter((item) => item.text === "Продажи за месяц.lgp")
+  expect(examples).toHaveLength(2)
+  const example = examples.find((item) => item.start > draft.instructions.indexOf("Пример:"))
+
+  if (!example) throw new Error("Missing file in the example")
+
+  const withoutExample = removeSkillDetail(draft, example)
+  expect(withoutExample.instructions).toBe(draft.instructions.replace("Пример: в «Продажи за месяц.lgp».\n", ""))
+  const clean = removeSkillDetail(withoutExample, findDetail(withoutExample, "Продажи за месяц.lgp"))
 
   expect(clean).toEqual({
     ...draft,
@@ -25,5 +43,34 @@ test("removes the selected detail and preserves other instructions and detected 
       "Путь: «C:\\Учебные данные\\Вход.csv».\n" +
       "пароль: условный",
   })
-  expect(sensitiveDetails(clean)).not.toContain("Продажи за месяц.lgp")
+  expect(sensitiveDetails(clean).map((item) => item.text)).not.toContain("Продажи за месяц.lgp")
+})
+
+test("keeps email addresses in other fields and addresses that contain the selected text", () => {
+  const draft = {
+    name: "Проверка рассылки",
+    description: "Отчёт для ann@example.test",
+    instructions: "Отправь отчёт на ann@example.test и копию на joann@example.test.  Сохрани итог.",
+  }
+
+  const clean = removeSkillDetail(draft, findDetail(draft, "ann@example.test"))
+
+  expect(clean).toEqual({ ...draft, instructions: "Отправь отчёт и копию на joann@example.test.  Сохрани итог." })
+  expect(sensitiveDetails(clean).map((item) => item.text)).toEqual(["ann@example.test", "joann@example.test"])
+})
+
+test("keeps the neighboring UNC path and CRLF when removing a quoted drive path", () => {
+  const drive = "C:\\Work folder\\sales.csv"
+  const unc = "\\\\host\\share\\backup.xlsx"
+
+  const draft = {
+    name: "Проверка файлов",
+    description: "Проверь резервную копию",
+    instructions: `Проверь «${drive}», затем «${unc}».\r\nСравни колонки.`,
+  }
+
+  const clean = removeSkillDetail(draft, findDetail(draft, drive))
+
+  expect(clean.instructions).toBe(`Проверь, затем «${unc}».\r\nСравни колонки.`)
+  expect(sensitiveDetails(clean).map((item) => item.text)).toEqual([unc])
 })

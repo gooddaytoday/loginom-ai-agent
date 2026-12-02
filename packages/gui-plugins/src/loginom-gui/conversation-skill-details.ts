@@ -13,38 +13,65 @@ const detailPatterns = [
   /[А-ЯЁ][а-яё-]+ +[А-ЯЁ][а-яё-]+(?:вич|вна|ична) +[А-ЯЁ][а-яё-]+/gu,
 ]
 
-export function sensitiveDetails(draft: ConversationSkillDraft) {
-  const text = [draft.name, draft.description, draft.instructions].join("\n")
-  const found: { detail: string; start: number; end: number }[] = []
+const fields = ["name", "description", "instructions"] as const
 
-  for (const pattern of detailPatterns) {
-    for (const match of text.matchAll(pattern)) {
-      const start = match.index
-      const end = start + match[0].length
+const closingQuote = new Map([
+  ["«", "»"],
+  ['"', '"'],
+  ["`", "`"],
+])
 
-      if (!found.some((item) => start >= item.start && end <= item.end)) found.push({ detail: match[0], start, end })
+export type SkillDetail = { field: (typeof fields)[number]; start: number; end: number; text: string }
+
+export function sensitiveDetails(draft: ConversationSkillDraft): SkillDetail[] {
+  return fields.flatMap((field) => {
+    const found: SkillDetail[] = []
+
+    for (const pattern of detailPatterns) {
+      for (const match of draft[field].matchAll(pattern)) {
+        const start = match.index
+        const end = start + match[0].length
+
+        if (!found.some((item) => start < item.end && item.start < end))
+          found.push({ field, start, end, text: match[0] })
+      }
     }
-  }
 
-  return [...new Set(found.map((item) => item.detail))]
+    return found.sort((left, right) => left.start - right.start)
+  })
 }
 
-export function removeSkillDetail(draft: ConversationSkillDraft, detail: string): ConversationSkillDraft {
-  const fragment = RegExp.escape(detail)
-  const quoted = `(?:«${fragment}»|"${fragment}"|\`${fragment}\`|${fragment})`
-  const pattern = new RegExp(`(?:(?<=\\s|^)(?:в|во|на|из|у|к|с|для|от|at|from|in|to) +)?${quoted}`, "gu")
+export function removeSkillDetail(draft: ConversationSkillDraft, detail: SkillDetail): ConversationSkillDraft {
+  const { field, start, end } = detail
+  const text = draft[field]
 
-  const cut = (text: string) =>
-    text.split("\n").flatMap((line) => {
-      if (!line.includes(detail)) return [line]
+  if (text.slice(start, end) !== detail.text) return draft
 
-      const body = line.trimStart()
-      const result = body.replace(pattern, "").replace(/ {2,}/g, " ").replace(/ +([.,;:!?])/g, "$1").trim()
+  const lineStart = text.lastIndexOf("\n", start - 1) + 1
+  const newline = text.indexOf("\n", end)
+  const lineEnd = newline < 0 ? text.length : newline - Number(text[newline - 1] === "\r")
+  const before = text.slice(lineStart, start)
+  const after = text.slice(end, lineEnd)
+  const quote = closingQuote.get(before.slice(-1))
+  const quoted = quote !== undefined && quote === after[0]
 
-      if (!/[\p{L}\p{N}]/u.test(result) || /^[^:]+:[. ]*$/.test(result)) return []
+  const prefix = (quoted ? before.slice(0, -1) : before).replace(
+    /(^|[ \t])(?:в|во|на|из|у|к|с|для|от|at|from|in|to)[ \t]+$/iu,
+    "$1",
+  )
 
-      return [line.slice(0, line.length - body.length) + result]
-    }).join("\n").trim()
+  const suffix = quoted ? after.slice(1) : after
+  const left = prefix.trimEnd()
+  const right = suffix.trimStart()
+  const gap = left && right && !/^[.,;:!?)]/u.test(right) && (left !== prefix || right !== suffix) ? " " : ""
+  const line = left ? left + gap + right : prefix + right
+  const preceding = text.slice(0, lineStart)
 
-  return { name: cut(draft.name), description: cut(draft.description), instructions: cut(draft.instructions) }
+  if (!/[\p{L}\p{N}]/u.test(line) || /^[^:]+:[. ]*$/u.test(line))
+    return {
+      ...draft,
+      [field]: newline < 0 ? preceding.replace(/(?:\r?\n[ \t]*)+$/u, "") : preceding + text.slice(newline + 1),
+    }
+
+  return { ...draft, [field]: preceding + line + text.slice(lineEnd) }
 }
