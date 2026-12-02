@@ -1123,6 +1123,8 @@ def scenario(name, case_root=None, *, cases=None):
                     data=root / 'fixtures/v040', input_files=['rows.csv'], base=None, sampling_uniform=True,
                     sampling_priority=name.endswith('test-priority'),
                     export_count=6 if name.endswith('test-priority') else 2 if name.startswith('sampling') else 3)
+    if name == 'bh-partition-random':
+        return dict(scenario('partition-random'), prompt=DATA / 'bughunt-2026-11/task-partition-random.md')
     if name in ['sampling-random', 'sampling-stratified', 'sampling-biased', 'partition-random', 'partition-stratified', 'partition-biased']:
         slug = 'preprocessing-sampling' if name.startswith('sampling') else 'preprocessing-datapartition'
         mode = name.rsplit('-', 1)[1]
@@ -3960,6 +3962,12 @@ class Runner:
             write(folder / 'sampling-csvs.json', sampling_csvs)
             self.phase('sampling-oracle', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/sampling-modes.mjs',
                 'main', folder / 'expected.json', folder / 'sampling-replies.json', folder / 'sampling-csvs.json', folder / 'sampling-baseline.json'], folder, timeout=60)
+            if case == 'bh-partition-random':
+                sizes = expected['sampling_modes']['requested_sizes']
+                baseline_ports = read(folder / 'sampling-baseline.json')['ports']
+                observed = {port['port']: len(port['rows']) for port in baseline_ports}
+                required = {0: sizes['train'] + sizes['test'], 1: sizes['train'], 2: sizes['test']}
+                assert observed == required, f'PARTITION_ROW_COUNT: expected {required}, observed {observed}'
         if expected.get('col_union_settings'):
             write(folder / 'col-union-replies.json', [o for _, o in replies])
             self.phase('col-union-settings-oracle', [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/col-union-settings.mjs',
