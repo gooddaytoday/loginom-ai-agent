@@ -34,6 +34,13 @@ import { maxPackageBytes, savedPackageSchema, windowPackageSchema } from "./pack
 import { chatId } from "./host-port"
 import type { WindowIdentity } from "./window-identity"
 
+function resourceStartupError(error: unknown) {
+  // JSON parser errors can quote the contents of the damaged manifest.
+  return error instanceof SyntaxError
+    ? Object.assign(new SyntaxError("Resource manifest contains invalid JSON"), { code: "LOGINOM_RESOURCES_INVALID" })
+    : error
+}
+
 // Installer and CLI setup share the exact Host cache identity and verifier.
 export async function verifyInstallationResources(options: {
   root: string
@@ -344,7 +351,7 @@ export async function createLoginomHost(options: {
             phase: "resources.verify",
             status: "failed",
             duration_ms: Math.round(performance.now() - resourceStarted),
-            error: startupDiagnostic(error),
+            error: startupDiagnostic(resourceStartupError(error)),
           }) + "\n",
           { mode: 0o600 },
         ).catch(() => undefined)
@@ -449,7 +456,7 @@ export async function createLoginomHost(options: {
     const phaseLog = join(startupLogDir ?? (packageFolder === undefined ? root : stateDir), "startup-phases.jsonl")
     if (packageFolder !== undefined) await mkdir(stateDir, { recursive: true, mode: 0o700 })
     if (startupLogDir) await mkdir(startupLogDir, { recursive: true, mode: 0o700 }).catch(() => undefined)
-    const waitFailure = async (error: unknown): Promise<never> => {
+    const failLaunch = async (phase: "resources.wait" | "resources.verify", error: unknown): Promise<never> => {
       await mkdir(failureDir, { recursive: true, mode: 0o700 })
         .then(() =>
           appendFile(
@@ -457,7 +464,8 @@ export async function createLoginomHost(options: {
             JSON.stringify({
               version: 1,
               recorded_at: new Date().toISOString(),
-              phase: "resources.wait",
+              phase,
+              status: "failed",
               generation: connection.generation,
               chat,
               elapsed_ms: Math.round(performance.now() - waitStarted),
@@ -489,7 +497,7 @@ export async function createLoginomHost(options: {
         if (waiting.aborted) cancel()
       }),
     ])
-      .catch(waitFailure)
+      .catch((error: unknown) => failLaunch("resources.wait", error))
       .finally(() => waiting.removeEventListener("abort", cancel))
     await appendFile(
       phaseLog,
@@ -506,14 +514,17 @@ export async function createLoginomHost(options: {
     ).catch(() => undefined)
     signal?.throwIfAborted()
     if (Date.now() >= startupDeadline)
-      return waitFailure(
+      return failLaunch(
+        "resources.wait",
         Error("LOGINOM_RUNTIME_TIMEOUT", {
           cause: Object.assign(Error("Resource prewarm exhausted the startup deadline"), {
             code: "LOGINOM_RESOURCE_PREWARM_PENDING",
           }),
         }),
       )
-    const manifest = JSON.parse(await readFile(join(resources, "resource-manifest.json"), "utf8"))
+    const manifest = await readFile(join(resources, "resource-manifest.json"), "utf8")
+      .then((text) => JSON.parse(text))
+      .catch((error: unknown) => failLaunch("resources.verify", resourceStartupError(error)))
     // Mutate cache state only after the existing resource-verification admission.
     const httpCache = validationHttpCache && await prepareValidationCache(connection)
     const desktopWindow = purpose === "chat" && options.desktopWindow === true && !options.headless

@@ -7,7 +7,9 @@ import path from "node:path"
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
 import { cliCredentials } from "@loginom-ai-agent/loginom-host/connection/cli-credentials"
 import { connectionStore } from "@loginom-ai-agent/loginom-host/connection/connection-store"
+import { createLoginomHost } from "../../../../loginom-host/src/host"
 import { chatId } from "../../../../loginom-host/src/host-port"
+import { stageKnowledgeFixture, waitForKnowledge } from "../../../../loginom-host/test/fixtures/knowledge"
 import { secretTool } from "../../../../loginom-host/test/fixtures/secret-tool"
 import { DebugArchive } from "./debug-archive"
 
@@ -117,6 +119,69 @@ test.skipIf(process.platform !== "linux")(
     expect([...files.keys()]).not.toContain(privateFile)
   },
 )
+
+for (const retired of [false, true]) {
+  test.skipIf(process.platform !== "linux")(`Desktop exports a chat startup failure before Runtime launch, retired=${retired}`, async () => {
+    const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+    if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "desktop-early-start-")))
+    roots.push(root)
+    Object.assign(process.env, (await secretTool(path.join(root, "keyring"))).environment)
+    const data = path.join(root, "data")
+    const loginom = path.join(data, "loginom")
+    const resources = path.join(root, "resources")
+    const previousPassword = "fixture-retired-manifest-password"
+    const currentPassword = "fixture-current-manifest-password"
+    const malformedFragment = "fixture-unparsed-manifest-fragment"
+    const legacy = "runtime/startup-failures.jsonl"
+    const launched = path.join(root, "runtime-launched")
+    await stageKnowledgeFixture(resources)
+    await fs.mkdir(path.join(resources, "bin"))
+    await fs.symlink(node, path.join(resources, "bin", "node"))
+    put(path.join(resources, "runtime/src/managed-entry.mjs"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(launched)}, "1"); process.exit(1);`)
+    put(path.join(resources, "resource-manifest.json"), malformedFragment + currentPassword)
+
+    const codec = cliCredentials("linux", { root: loginom, resources, desktop: true })
+    const store = connectionStore(path.join(loginom, "connection"), codec)
+    const generation = retired ? 2 : 1
+    const connection = { url: "http://127.0.0.1:1/app/", username: "fixture-user", apiKey: "" }
+    if (retired) {
+      await store.stage({ ...connection, generation: 1, revision: 1, password: previousPassword })
+      await store.activate(1)
+      put(path.join(loginom, legacy), JSON.stringify({ message: previousPassword }) + "\n")
+      await Bun.sleep(20)
+    }
+    await store.stage({ ...connection, generation, revision: generation, password: currentPassword })
+    await store.activate(generation)
+    if (retired) await Bun.sleep(20)
+
+    const host = await createLoginomHost({ root: loginom, resources, codec, headless: true })
+    const chat = chatId("ses_fixture-invalid-resource-manifest")
+    try {
+      await waitForKnowledge(host)
+      await expect(host.runtime(generation, chat)).rejects.toBeInstanceOf(Error)
+      expect(await Bun.file(launched).exists()).toBe(false)
+      const { zip, manifest } = await DebugArchive.build({
+        data, resources, dockHome: path.join(root, "dock"), extra: [], logs: [], attachDumps: false, manifest: {},
+      })
+      expect(manifest).toMatchObject({ knownSecrets: "ok" })
+      if (retired) expect(manifest.files).toContainEqual(
+        expect.objectContaining({ name: legacy, status: "omitted", reason: "retired-secret" }),
+      )
+      const files = await unpack(zip)
+      const journal = [...files].find(([name]) => /^runtime\/(?:startup-\d+\/)?startup-failures\.jsonl$/.test(name))
+      const rows = new TextDecoder().decode(journal?.[1]).split("\n").filter(Boolean)
+      expect(rows.map((line) => JSON.parse(line))).toContainEqual(expect.objectContaining({
+        phase: "resources.verify", status: "failed", generation, chat,
+        error: expect.objectContaining({ code: "LOGINOM_RESOURCES_INVALID", message: "Resource manifest contains invalid JSON" }),
+      }))
+      const contents = Buffer.concat([...files].flatMap(([name, value]) => [Buffer.from(name), Buffer.from(value)]))
+      for (const value of [previousPassword, currentPassword, malformedFragment]) expect(contents.includes(value)).toBe(false)
+      expect(await Bun.file(path.join(loginom, "startup-phases.jsonl")).text()).not.toContain(malformedFragment)
+    } finally { await host.close() }
+  })
+}
 
 function put(file: string, text: string) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
