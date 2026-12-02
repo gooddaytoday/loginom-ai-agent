@@ -24,7 +24,7 @@ function fixture(overrides = {}) {
     state.clock+=Math.min(elapsed,settings.timeout);
     if(elapsed>0&&elapsed>=settings.timeout)throw Object.assign(Error('simulated bounded UI timeout'),{name:'TimeoutError'});
   };
-  const node = {DisplayName:'result',get PackageFileName(){return state.path;}, get ReadOnly(){return state.readonly;},
+  let node = {DisplayName:'result',get PackageFileName(){return state.path;}, get ReadOnly(){return state.readonly;},
     Package:{}, HasRunningNodes:() => state.running};
   const m = {PackageNodes:{get Count(){return state.count;}, Items:() => node}, HasRunningNodes:() => state.running,
     FServerConnection:{get UserName(){return state.account;}, Connected:true, Session:{IsPackageModified:async () => {
@@ -45,7 +45,7 @@ function fixture(overrides = {}) {
   const dialog = {getBoundingClientRect:() => ({x:0,y:0,width:10,height:10}),getAttribute:()=>'fixture-mask',closest:()=>dialog,
     textContent:'PRIVATE_DIALOG_CANARY',
     matches:selector=>selector==='.x-message-box' ? state.messageBox===true : selector==='[role="dialog"]'&&state.dialog};
-  const tab = {getAttribute:() => state.tabTid ?? options.tabTid};
+  let tab = {getAttribute:() => state.tabTid ?? options.tabTid};
   const doc = {querySelectorAll:query => {
     if(query.includes('MF;AppMenuForm'))return state.menu ? Array(state.menuCount??1).fill(dialog) : [];
     if(query.includes('btnAvatar'))return state.avatarAbsent ? [] : [dialog];
@@ -56,8 +56,19 @@ function fixture(overrides = {}) {
     ownedPackage:state.foreignPreparedPackage ? {} : node, ownedTab:tab,
     getComputedStyle:() => ({visibility:'visible'}), bg:{app:{Version:'7.4.2', Application:{FInstance:{FMainForm:{FMapTree:m}}}}}});
   vm.runInContext(`globalThis.__loginomDockPreparationV1={document,id:'owned-document',receipts:new Map([['prepare',{request:JSON.stringify({session:'owned-session'}),packageNode:ownedPackage,tab:ownedTab}]])}`,context);
+  Object.assign(context.__loginomDockPreparationV1.receipts.get('prepare'), {
+    phase:'verified',stepSession:{connection:m.FServerConnection,nativeSession:m.FServerConnection.Session},
+  });
+  context.__loginomDockPreparationV1.packageStateIdentity={id:1,node};
   const locator = query => ({
     locator:() => locator(query+' input'),
+    async evaluate(fn, arg) {
+      const logout = query.includes('btnLogOut');
+      return vm.runInContext('('+fn.toString()+')',context)({
+        getBoundingClientRect: () => ({width:10,height:10}), closest: () => null,
+        click: () => { events.push(logout ? 'locked-logout' : 'locked-avatar'); if (logout) state.loggedOut=true; },
+      },arg);
+    },
     async waitFor(settings) {
       assert.ok(settings.timeout > 0 && settings.timeout <= (state.timeoutMs??options.timeoutMs));
       timed(query.includes('LoginForm')?'login_form_wait':'tab_detach',settings);
@@ -121,7 +132,18 @@ function fixture(overrides = {}) {
     },
   };
   const Clock = class extends Date {static now(){return state.clock;}};
-  return {state,events,context,page, run:changed => {
+  return {state,events,context,page, openReplacement({reconnect=false,modified=true}={}) {
+    Object.assign(state,{count:1,tab:true,menu:false,loggedOut:false,modified,failStage:undefined});
+    node=Object.create(node,{Package:{value:{}}});
+    tab={getAttribute:()=>options.tabTid};
+    if(reconnect)m.FServerConnection={...m.FServerConnection,Session:{...m.FServerConnection.Session}};
+    const connection=m.FServerConnection, preparation=context.__loginomDockPreparationV1;
+    preparation.receipts.set('replacement',{
+      phase:'verified', request:JSON.stringify({session:options.sessionId}),packageNode:node,tab,
+      stepSession:{connection,nativeSession:connection.Session},
+    });
+    preparation.packageStateIdentity={id:2,node};
+  }, run:changed => {
     const code=makePackageCleanupCode({...options,timeoutMs:state.timeoutMs??options.timeoutMs,...changed});
     state.deadline=Number(code.match(/,(\d+)\)$/)[1]);
     state.clock=state.deadline-30000;
@@ -137,6 +159,69 @@ test('saved owned package closes with native guards, tabs disappear, then logout
   assert.equal(result.unsaved_changes_discarded,false);
   assert.deepEqual(f.events,['modified-read','close','tab-detached','avatar','logout','login-visible']);
   const again=await f.run();assert.equal(again.reason,'CLEANUP_ALREADY_ATTEMPTED');assert.equal(f.events.filter(e=>e==='close').length,1);
+});
+
+for(const [description,failStage,reconnect,next] of [
+  ['successful Logout',undefined,true,{userDecision:'discard',packageIdentity:2}],
+  ['interrupted Logout','login_form_wait',false,{userDecision:'discard',packageIdentity:2}],
+  ['quit Save of the replacement',undefined,true,{}],
+])test('native cleanup can close a newly opened instance in the same document after '+description,async()=>{
+  const f=fixture({modified:true,failStage});
+  const original={userDecision:'discard',packageIdentity:1};
+  const first=await f.run(original);
+  assert.equal(first.package_closed,true);
+  assert.equal(first.logged_out,!failStage);
+  assert.equal((await f.run({...original,userDecision:'clean'})).reason,'CLEANUP_ALREADY_ATTEMPTED');
+
+  // The replacement can reuse the same file path and tab ID.
+  f.openReplacement({reconnect,modified:next.userDecision==='discard'});
+  const stale=await f.run(original);
+  assert.equal(stale.status,'BLOCKED');
+  assert.equal(f.events.filter(event=>event==='close').length,1);
+  const second=await f.run(next);
+  assert.equal(second.status,'SUCCEEDED',second.reason);
+  assert.equal(second.unsaved_changes_discarded,next.userDecision==='discard');
+  assert.equal(f.events.filter(event=>event==='close').length,2);
+});
+
+test('an unconfirmed native Close still blocks further Close in the same document',async()=>{
+  const f=fixture({closeResult:false});
+  const first=await f.run({userDecision:'clean',packageIdentity:1});
+  assert.equal(first.reason,'NATIVE_CLOSE_UNCONFIRMED');
+  f.openReplacement();
+  const second=await f.run({userDecision:'discard',packageIdentity:2});
+  assert.equal(second.reason,'CLEANUP_ALREADY_ATTEMPTED');
+  assert.equal(f.events.filter(event=>event==='close').length,1);
+});
+
+test('quit cleanup logs out without re-enabling Chromium input',async()=>{
+  const f=fixture(), result=await f.run({inputLocked:true});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.deepEqual(f.events,['modified-read','close','tab-detached','locked-avatar','locked-logout','login-visible']);
+});
+
+test('discard does not close a replacement package at the same path',async()=>{
+  const f=fixture({modified:true});
+  const prep=f.context.__loginomDockPreparationV1;
+  prep.packageStateIdentity={id:1,node:{}};
+  const result=await f.run({userDecision:'discard',packageIdentity:1});
+  assert.equal(result.reason,'PACKAGE_IDENTITY_CHANGED');
+  assert.deepEqual(f.events,[]);
+});
+
+test('an already closed conversation logs out of its original session without repeating Close',async()=>{
+  const f=fixture({count:0,tab:false});
+  const expected={...options,userDecision:'discard',alreadyClosedOperationId:'prepare'};
+  const result=await f.run(expected);
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(result.logged_out,true);
+  assert.equal(parsePackageCleanupResult({content:[{type:'text',text:JSON.stringify(result)}]},expected).packages_before,0);
+  assert.deepEqual(f.events,['tab-detached','avatar','logout','login-visible']);
+
+  const replacement=fixture({count:0,tab:false});
+  replacement.context.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session={};
+  assert.equal((await replacement.run(expected)).reason,'ALREADY_CLOSED_OWNER_UNCONFIRMED');
+  assert.deepEqual(replacement.events,[]);
 });
 
 for(const mode of ['saved','readonly','diagnostic discard'])for(const changedAt of ['native Close','logout account readback'])
@@ -980,6 +1065,20 @@ test('D81 diagnostic retains fixed safe control IDs',async()=>{
   const r=await f.run();
   assert.equal(r.logout_menu_readback.avatar[0].tid,tid);
   assert.equal(r.logout_menu_readback.avatar[0].hit_tid,tid);
+});
+
+test('explicit discard can close a dirty draft after clean close refused, without saving it',async()=>{
+ const f=fixture({path:null,modified:true});
+ const receipt=f.context.__loginomDockPreparationV1.receipts.get('prepare');
+ receipt.request=JSON.stringify({session:options.sessionId,intent:'new_draft'});
+ receipt.phase='verified';receipt.packageInventoryBefore=0;
+ const draft={packagePath:null,unsavedDraft:true};
+ assert.equal((await f.run({...draft,userDecision:'clean'})).reason,'UNSAVED_CHANGES');
+ assert.equal(f.events.includes('close'),false);
+ const result=await f.run({...draft,userDecision:'discard'});
+ assert.equal(result.status,'SUCCEEDED');
+ assert.equal(result.unsaved_changes_discarded,true);
+ assert.deepEqual(f.events.filter(event=>['close','discard','logout'].includes(event)),['close','discard','logout']);
 });
 
 for(const mode of ['clean','navigated','foreign-navigation','dirty','foreign-intent','persisted','foreign-tab','running'])

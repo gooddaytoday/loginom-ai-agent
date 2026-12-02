@@ -92,6 +92,7 @@
       "devDependencies": {
         "@happy-dom/global-registrator": "20.0.11",
         "@hona/strobe": "catalog:",
+        "@loginom-ai-agent/loginom-agent": "workspace:*",
         "@opencode/protocol": "workspace:*",
         "@playwright/test": "catalog:",
         "@sentry/vite-plugin": "catalog:",
@@ -524,6 +525,7 @@
         "ffi-rs": "1.3.7",
         "htmlparser2": "8.0.2",
         "https-proxy-agent": "7.0.6",
+        "yaml": "2.9.1",
       },
       "devDependencies": {
         "@tsconfig/bun": "catalog:",

@@ -233,6 +233,9 @@ the rendering props. A renderer can provide `handlesFailure(metadata)` to render
 facts it understands. The host keeps the standard error card for other failures. In a turn, `props.call` carries the user
 message, assistant message and original tool call IDs for a disclosure or a read tied to the recorded call.
 
+On a session timeline, the renderer receives the owning `sessionKey` and the call's transcript `id`. Use both when
+matching its row to a fact derived from session history; neither field is guaranteed outside a session timeline.
+
 Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
 `session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
 compact or detailed preset. A renderer can also contribute `project(calls)` for the
@@ -308,6 +311,11 @@ SDK icon fields take an `IconName` from `@opencode/plugin/gui`: the names of the
 | [`Style`](../plugin/src/gui/registries.ts)           | window  | CSS imported with `?inline`                                                                                                                                                                                                          |
 | [`Theme`](../plugin/src/gui/registries.ts)           | window  | A color theme in the app's theme file format, listed in Settings › Appearance › Theme                                                                                                                                                |
 | [`MenubarItem`](../plugin/src/gui/main.ts)           | main    | An item of the native app menu                                                                                                                                                                                                       |
+
+A built-in can register a delivered instruction source with `ctx.add(TimelineInstructionSource, "api/team-instructions")`.
+The timeline reads the keys once per plugin change and renders work summaries using recorded source keys.
+
+Only built-ins can add `session.timeline.end` (after the last timeline row) or `session.sidebar.status` (a passive mark beside a conversation in the sidebar or tab strip). Neither slot replaces the timeline or its tool rows.
 
 `BuiltinSlot` has separate draft-screen slots: `session.new.heading`, `session.new.composer.placeholder`,
 `session.new.composer.project` and `session.new.below`. Register Add-menu rows in `ComposerAddItem`;

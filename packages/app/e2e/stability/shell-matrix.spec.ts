@@ -1,3 +1,4 @@
+import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { test } from "@playwright/test"
 import {
   defineVisualRegions,
@@ -127,7 +128,9 @@ test("keeps following row stable when a collapsed shell receives 50 lines", asyn
         completed: false,
       }),
     ],
-    settings: { shellToolPartsExpanded: false },
+    settings: {
+      timelineDetail: { ...timelinePresets[2].value, shell: { placement: "separate", details: "collapsed" } },
+    },
     cpuRate: 4,
     seedHistory: true,
   })

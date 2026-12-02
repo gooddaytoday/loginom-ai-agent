@@ -1,5 +1,66 @@
 import { Rpc } from "@opencode/schema/rpc"
+import { PreparePackageQuit } from "@loginom-ai-agent/loginom-host/package-quit"
 import { Schema } from "effect"
+
+export const PackageCopyPath = Schema.Struct({
+  document_id: Schema.NonEmptyString,
+  workflow_id: Schema.NonEmptyString,
+  workflow_ids: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+  path: Schema.String.check(Schema.isPattern(/^\/[^\r\n]+\.lgp$/i)),
+  lastSave: Schema.Boolean,
+})
+
+const sessionID = { type: "string", minLength: 1 } as const
+const path = { type: ["string", "null"] } as const
+const targetId = { type: "string", minLength: 1, maxLength: 512 } as const
+const workspaceID = { type: "string", minLength: 1 } as const
+const closeInput = {
+  type: "object",
+  required: ["sessionID", "path", "decision"],
+  additionalProperties: false,
+} as const
+const quitRequest = {
+  type: "object",
+  properties: { attempt: { type: "string", format: "uuid" } },
+  required: ["attempt"],
+  additionalProperties: false,
+} as const
+const inventoryState = {
+  type: "object",
+  properties: { open: { type: "boolean" }, path, modified: { type: ["boolean", "null"] }, targetId: { type: ["string", "null"] } },
+  required: ["open", "path", "modified", "targetId"],
+  additionalProperties: false,
+} as const
+const statuses = ["blocked", "clean", "saved", "closed", "cancelled", "not_attempted", "unknown", "needs_destination"] as const
+const action = {
+  errors: { invalid_session: { type: "object", additionalProperties: false } },
+  output: {
+    type: "object",
+    properties: {
+      status: { enum: statuses },
+      lastSave: {
+        type: "object",
+        properties: { path: { type: "string" }, confirmedAt: { type: "integer" } },
+        required: ["path", "confirmedAt"],
+        additionalProperties: false,
+      },
+      metadata: {
+        type: "object",
+        properties: { loginom: { type: "object" } },
+        required: ["loginom"],
+        additionalProperties: false,
+      },
+    },
+    required: ["status"],
+    additionalProperties: false,
+  },
+} as const
+
+export const PackageActionReply = Schema.Struct({
+  status: Schema.Literals(statuses),
+  lastSave: Schema.optional(Schema.Struct({ path: Schema.String, confirmedAt: Schema.Int })),
+  _meta: Schema.optional(Schema.Struct({ loginom: Schema.Unknown })),
+})
 
 /**
  * Read-only snapshot for an existing conversation. Null means unavailable
@@ -13,6 +74,7 @@ export const PackageSnapshot = Schema.Struct({
   modified: Schema.NullOr(Schema.Boolean),
   modifiedDetectedAt: Schema.NullOr(Schema.Int),
   lastSave: Schema.NullOr(Schema.Struct({ path: Schema.String, confirmedAt: Schema.Int })),
+  copy: Schema.optionalKey(Schema.NullOr(PackageCopyPath)),
   staleForSeconds: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 })
 
@@ -25,6 +87,46 @@ export const packageStateRpc = Rpc.define({
       input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.NonEmptyString }), strict),
       errors: { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({}), strict) },
       output: Schema.toStandardSchemaV1(PackageSnapshot, strict),
+    },
+    active: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            sessionID,
+            directory: path,
+            workspaceID: { type: ["string", "null"] },
+            title: { type: ["string", "null"] },
+            state: { anyOf: [inventoryState, { type: "null" }] },
+          },
+          required: ["sessionID", "directory", "workspaceID", "title", "state"],
+          additionalProperties: false,
+        },
+      },
+    },
+    prepareQuit: { input: Schema.toStandardSchemaV1(PreparePackageQuit, strict), output: { type: "boolean" } },
+    releaseQuit: { input: quitRequest, output: { type: "boolean" } },
+    save: {
+      ...action,
+      input: { type: "object", properties: { sessionID, path, targetId, workspaceID }, required: ["sessionID", "path", "targetId"], additionalProperties: false },
+    },
+    close: {
+      ...action,
+      input: {
+        anyOf: [
+          {
+            ...closeInput,
+            properties: { sessionID, path, targetId, workspaceID, decision: { enum: ["clean", "cancel"] } },
+          },
+          {
+            ...closeInput,
+            properties: { sessionID, path, targetId, workspaceID, decision: { enum: ["save", "discard"] } },
+            required: [...closeInput.required, "targetId"],
+          },
+        ],
+      },
     },
   },
   events: {},

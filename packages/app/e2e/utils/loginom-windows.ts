@@ -6,9 +6,9 @@ import { packageNodeGuids, savedPackageFixture } from "./loginom-schema"
 import type { MockServerConfig } from "./mock-server"
 import { fixture, mockStressTimeline } from "./session-fixture"
 
-const path = "/common/demo/Продажи.lgp"
+const path = "/demo/Продажи.lgp"
 
-const peerPath = "/common/demo/Импорт.lgp"
+const peerPath = "/demo/Импорт.lgp"
 
 const currentWindow = {
   sessionID: fixture.targetID,
@@ -46,17 +46,27 @@ export const idleLoginomHeaderRpc: NonNullable<MockServerConfig["onRpc"]> = ({ r
 export async function openLoginomWindowFixture(
   page: Page,
   messageCount = 1,
-  options: { noWindowList?: boolean; peerPackage?: boolean; accessFailures?: number; savedSchema?: boolean; untitled?: boolean } = {},
+  options: {
+    noWindowList?: boolean
+    peerPackage?: boolean
+    accessFailures?: number
+    canCopy?: boolean
+    storedPath?: boolean
+    savedSchema?: boolean
+    untitled?: boolean
+  } = {},
 ) {
   let open = true
-  let packagePath = options.untitled ? null : path
+  const initialPath = options.storedPath ? "/common" + path : path
+  const selectedWindow = { ...currentWindow, package: { ...currentWindow.package, path: initialPath } }
+  let packagePath = options.untitled ? null : initialPath
   let schemaAvailable = options.savedSchema === true
   let modified: boolean | null = true
   let lastSave: { path: string; confirmedAt: number } | null = null
   let modifiedDetectedAt: number | null = T0
 
   let windows = [
-    options.untitled ? { ...currentWindow, package: { name: null, path: null } } : currentWindow,
+    options.untitled ? { ...selectedWindow, package: { name: null, path: null } } : selectedWindow,
     options.peerPackage ? { ...otherWindow, package: { name: "Импорт.lgp", path: peerPath } } : otherWindow,
   ]
 
@@ -119,20 +129,34 @@ export async function openLoginomWindowFixture(
 
         snapshotRequests.push({ directory, body })
 
-        return unavailable
-          ? {
-              output: {
-                open: null,
-                path: null,
-                modified: null,
-                modifiedDetectedAt: null,
-                lastSave: null,
-                staleForSeconds: null,
-              },
-            }
-          : {
-              output: { open, path: open ? packagePath : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null },
-            }
+        if (unavailable) {
+          return {
+            output: {
+              open: null,
+              path: null,
+              modified: null,
+              modifiedDetectedAt: null,
+              lastSave: null,
+              staleForSeconds: null,
+            },
+          }
+        }
+
+        const output = { open, path: open ? packagePath : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null }
+
+        if (!options.canCopy || !packagePath || busy || (!open && !lastSave)) return { output }
+
+        return {
+          output: {
+            ...output,
+            copy: {
+              document_id: "package-doc",
+              workflow_id: "package-workflow",
+              path: packagePath,
+              lastSave: modified !== false,
+            },
+          },
+        }
       }
 
       if (rpcID === "loginom.work" && method === "busy")
@@ -150,9 +174,9 @@ export async function openLoginomWindowFixture(
         accessRequests.push(body)
 
         if (accessRequests.length <= (options.accessFailures ?? 0))
-          return { output: { packagePath: path, kind: "unavailable" } }
+          return { output: { packagePath: initialPath, kind: "unavailable" } }
 
-        return { output: { packagePath: path, kind: "read_only", lockMarker: "unknown" } }
+        return { output: { packagePath: initialPath, kind: "read_only", lockMarker: "unknown" } }
       }
 
       if (rpcID === "loginom.package-variables") {
@@ -197,7 +221,7 @@ export async function openLoginomWindowFixture(
       if (
         rpcID === "loginom.package" && method === "storedSchema" && directory === fixture.directory &&
         Predicate.hasProperty(body, "input") && Predicate.hasProperty(body.input, "path") &&
-        Predicate.hasProperty(body.input, "generation") && body.input.path === path && body.input.generation === 7
+        Predicate.hasProperty(body.input, "generation") && body.input.path === initialPath && body.input.generation === 7
       ) {
         schemaRequests.push({ directory, body })
 
@@ -234,14 +258,15 @@ export async function openLoginomWindowFixture(
       schemaAvailable = value
     },
     showRequest: () => page.getByLabel("Loginom actions").textContent(),
-    async save() {
+    async save(nextPath = packagePath ?? initialPath) {
+      const firstSave = packagePath === null
+      packagePath = nextPath
       modified = false
       modifiedDetectedAt = null
-      lastSave = { path, confirmedAt: T0 + 60_000 }
+      lastSave = { path: nextPath, confirmedAt: T0 + 60_000 }
 
-      if (!packagePath) {
-        packagePath = path
-        windows = [currentWindow, ...windows.slice(1)]
+      if (firstSave) {
+        windows = [{ ...selectedWindow, package: { ...selectedWindow.package, path: nextPath } }, ...windows.slice(1)]
         await notify()
       }
     },
@@ -261,7 +286,7 @@ export async function openLoginomWindowFixture(
       unavailable = value
     },
     replaceOther() {
-      windows = [currentWindow, { ...otherWindow, openedAt: T0 + 1 }]
+      windows = [selectedWindow, { ...otherWindow, openedAt: T0 + 1 }]
     },
     async closePackage() {
       open = false

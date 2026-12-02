@@ -1,3 +1,4 @@
+import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test } from "@playwright/test"
 import { createTwoFilesPatch } from "diff"
 import {
@@ -26,7 +27,9 @@ test("expands and collapses a long completed shell without overlap", async ({ pa
       userMessage(),
       assistantMessage([shell(shellID, "completed", lines(50)), textPart(followingID, "Following shell expansion")]),
     ],
-    settings: { shellToolPartsExpanded: false },
+    settings: {
+      timelineDetail: { ...timelinePresets[2].value, shell: { placement: "separate", details: "collapsed" } },
+    },
     cpuRate: 4,
     seedHistory: true,
   })
@@ -172,14 +175,16 @@ test("expands and collapses an edit diff without moving twice", async ({ page },
         textPart(followingID, "Following edit expansion"),
       ]),
     ],
-    settings: { editToolPartsExpanded: false },
+    settings: {
+      timelineDetail: { ...timelinePresets[2].value, edit: { placement: "separate", details: "collapsed" } },
+    },
     cpuRate: 4,
     seedHistory: true,
   })
 
   const trigger = page
-    .locator(`[data-timeline-part-id="${renderedPartID(editID)}"] [data-slot="collapsible-trigger"]`)
-    .first()
+    .locator(`[data-timeline-part-id="${renderedPartID(editID)}"]`)
+    .getByRole("button", { name: /edit\.ts/ })
 
   await waitForVisualSettle(page, [
     `[data-timeline-part-id="${renderedPartID(editID)}"]`,

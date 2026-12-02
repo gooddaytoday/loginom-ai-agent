@@ -5,13 +5,14 @@ import { createRequire } from "node:module"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { AppInfo, Arch, Packager, type Configuration } from "electron-builder"
+import { AppInfo, Arch, build, Packager, Platform, type Configuration } from "electron-builder"
 import { Product } from "@loginom-ai-agent/product"
 import { bundledLanguages, lcid } from "app-builder-lib/out/util/langs"
 import release from "../product/loginom-release.json"
 import { getConfig } from "./electron-builder.config"
 import { copyIcons } from "./script/copy-icons"
 import { CLI_BINARIES, nodePtyPackage } from "./script/utils"
+import pkg from "./package.json"
 
 const builderRequire = createRequire(import.meta.resolve("electron-builder"))
 
@@ -276,6 +277,46 @@ test.each(channels)(
     ])
   },
 )
+
+test.skipIf(process.platform !== "linux")("the AppImage desktop entry lets AppRun choose the sandbox", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "loginom-appimage-entry-"))
+  const prepackaged = path.join(root, "app")
+  const config = load("dev", "linux-x64")
+
+  try {
+    await mkdir(path.join(prepackaged, "resources"), { recursive: true })
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        name: "loginom-appimage-test",
+        version: "2.3.0",
+        description: "Builder fixture",
+        author: "Loginom",
+      }),
+    )
+
+    let desktopEntry = ""
+    await build({
+      projectDir: root,
+      prepackaged,
+      targets: Platform.LINUX.createTarget("AppImage", Arch.x64),
+      publish: "never",
+      config: {
+        ...config,
+        electronVersion: pkg.devDependencies.electron,
+        linux: { ...config.linux, icon: path.join(import.meta.dirname, "icons/dev/linux") },
+      },
+      effectiveOptionComputed: async ({ desktop }: { desktop?: unknown }) => {
+        if (typeof desktop === "string") desktopEntry = desktop
+        return true
+      },
+    })
+
+    expect(desktopEntry).toMatch(/^Exec=AppRun %U$/m)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test.each(channels)("Linux $channel packages require the Secret Service client and rebuild nothing", ({ channel }) => {
   const config = load(channel)

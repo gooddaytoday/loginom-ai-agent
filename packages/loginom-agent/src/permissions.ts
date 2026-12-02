@@ -29,6 +29,8 @@ import { Wildcard } from "@opencode/util/wildcard"
 
 export type { Kind } from "@loginom-ai-agent/product/permissions"
 
+export const documentationDownload = "loginom_docs_download"
+
 /** The kinds as the user sees them in «Настройки → Разрешения». */
 export const kinds: Record<Kind, string> = {
   read: "Читать файлы проекта",
@@ -53,6 +55,7 @@ export const rules: Permission.Ruleset = [
   ...table.map(({ action, resource, effect }) => ({ action, resource, effect })),
   // File delivery has its own ordinary permission outside the package-save grant.
   { action: "loginom_dock_artifact_deliver", resource: "*", effect: "ask" },
+  { action: documentationDownload, resource: "*", effect: "ask" },
 ]
 
 /** An agent's rules with the defaults right after OpenCode's catch-all allow, or first when it has none. */

@@ -120,7 +120,7 @@ export default [
             "@opencode/gui-plugins > @loginom-ai-agent/loginom-host > @xmldom/xmldom",
             "@opencode/gui-plugins > @loginom-ai-agent/loginom-host > @zip.js/zip.js",
           ],
-          exclude: [...workerDeps, ...officeDeps],
+          exclude: [...workerDeps, ...officeDeps, "@pierre/diffs/worker/worker.js"],
           rolldownOptions: { plugins: [bundleNestedWorkerDeps, skipComponentsLab] },
         },
       }

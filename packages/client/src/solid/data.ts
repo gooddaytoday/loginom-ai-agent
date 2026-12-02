@@ -1086,6 +1086,7 @@ export function createData(config: CreateDataInput) {
       case "session.step.first-token":
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.time.firstToken = event.created
+          if (event.metadata) assistant.metadata = { ...assistant.metadata, ...event.metadata }
         })
         return
       case "session.step.ended": {
@@ -1430,6 +1431,7 @@ export function createData(config: CreateDataInput) {
     switch (event.type) {
       case "provider.updated":
         refreshLocation("provider", result.location.provider, location)
+        refreshLocation("integration", result.location.integration, location)
         break
       case "model.updated":
         refreshLocation("model", result.location.model, location)

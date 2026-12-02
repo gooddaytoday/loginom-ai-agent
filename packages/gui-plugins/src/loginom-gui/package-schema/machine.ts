@@ -1,13 +1,10 @@
-import type { ServerRef } from "@opencode/plugin/gui"
-import { normalizeSchemaGuid, type Finding, type Snapshot, type Workflow } from "./contract"
+import { guid, type Finding, type SessionSnapshot, type Snapshot, type StepNode, type Workflow } from "./contract"
 
-export type SessionRequest = {
-  sessionID: string
-  serverID: string
-  directory: string
-  finding?: Finding
-  storedNode?: { snapshot: Extract<Snapshot, { source: "saved" }>; guid: string; client: ServerRef["client"] }
-}
+export type SessionRequest = { sessionID: string; serverID: string; directory: string } & (
+  | { finding: Finding; node?: never }
+  | { node: StepNode; finding?: never }
+  | { finding?: never; node?: never }
+)
 
 export type StoredRequest = { serverID: string; path: string; generation: number }
 
@@ -16,11 +13,14 @@ export type Request = SessionRequest | StoredRequest | { file: File }
 export type State =
   | { status: "closed" }
   | { status: "loading" | "empty" | "failed"; request: Request }
+  | { status: "missing"; request: Request; reason: "unavailable" | "otherSnapshot" | "saveRequired" | "removed" | "workspaceUnavailable" }
   | { status: "ready"; request: Request; snapshot: Snapshot; path: readonly Workflow[]; selected?: number }
+
+export type LoadResult = Omit<SessionSnapshot, "reason"> & { reason?: SessionSnapshot["reason"] | "workspaceUnavailable" }
 
 export type Event =
   | { type: "open"; request: Request }
-  | { type: "loaded"; request: Request; snapshot: Snapshot | null }
+  | ({ type: "loaded"; request: Request } & LoadResult)
   | { type: "failed"; request: Request }
   | { type: "close" }
   | { type: "module"; workflow: Workflow }
@@ -29,22 +29,27 @@ export type Event =
   | { type: "enter"; workflow: Workflow }
   | { type: "leave" }
 
-function findPath(workflows: readonly Workflow[], guid: string): readonly Workflow[] | undefined {
+function* findNodes(
+  workflows: readonly Workflow[],
+  guid: string,
+  parents: readonly Workflow[] = [],
+): Generator<{ path: readonly Workflow[]; selected: number }> {
   for (const workflow of workflows) {
-    if (workflow.nodes.some((node) => node.guid === guid)) return [workflow]
-    const nested = findPath(workflow.submodels, guid)
+    const path = [...parents, workflow]
 
-    if (nested) return [workflow, ...nested]
+    for (const [selected, node] of workflow.nodes.entries()) {
+      if (node.guid === guid) yield { path, selected }
+    }
+
+    yield* findNodes(workflow.submodels, guid, path)
   }
 }
 
-export function locateSavedNode(snapshot: Snapshot, guid: string) {
+export function locateSavedNode(snapshot: Snapshot, value: string) {
   if (snapshot.source !== "saved") return
-  const nodeGuid = normalizeSchemaGuid(guid) ?? guid
-  const path = findPath(snapshot.workflows, nodeGuid)
-  const selected = path?.at(-1)?.nodes.findIndex((node) => node.guid === nodeGuid)
+  const [match, duplicate] = findNodes(snapshot.workflows, guid(value) ?? value)
 
-  if (path && selected !== undefined && selected >= 0) return { path, selected }
+  if (!duplicate) return match
 }
 
 export function transition(state: State, event: Event): State {
@@ -58,20 +63,52 @@ export function transition(state: State, event: Event): State {
     case "loaded": {
       if (state.status !== "loading" || state.request !== event.request) return state
       const snapshot = event.snapshot
-      const finding = "sessionID" in state.request ? state.request.finding : undefined
-      const storedNode = "sessionID" in state.request ? state.request.storedNode : undefined
+      const { request } = state
+      const session = "sessionID" in request ? request : undefined
+      const { finding, node } = session ?? {}
+
+      if (event.reason === "workspaceUnavailable") return { status: "missing", request, reason: event.reason }
+
+      if (node) {
+        if (!snapshot) return { status: "missing", request, reason: event.reason ?? "unavailable" }
+
+        const owner = snapshot.source === "window" ? snapshot.workflow : snapshot.target
+
+        if (owner?.document_id !== node.document_id || owner.workflow_id !== node.workflow_id)
+          return { status: "missing", request, reason: "otherSnapshot" }
+
+        if (snapshot.source === "saved") {
+          const [match, duplicate] = findNodes(snapshot.workflows, node.node_id)
+
+          if (!match) return { status: "missing", request, reason: "removed" }
+
+          if (duplicate) return { status: "missing", request, reason: "unavailable" }
+
+          return { status: "ready", request, snapshot, ...match }
+        }
+
+        const nodes = snapshot.workflow.nodes
+        const selected = nodes.findIndex((entry) => entry.guid === node.node_id)
+
+        if (selected < 0) return { status: "missing", request, reason: "removed" }
+
+        if (nodes.findLastIndex((entry) => entry.guid === node.node_id) !== selected)
+          return { status: "missing", request, reason: "unavailable" }
+
+        return { status: "ready", request, snapshot, path: [], selected }
+      }
 
       if (!snapshot || (finding && (snapshot.source !== "saved" || snapshot.package.guid !== finding.packageGuid))) {
         return { ...state, status: "empty" }
       }
 
-      if (!("sessionID" in state.request) && snapshot.source !== "saved") return { ...state, status: "empty" }
+      if (!session && snapshot.source !== "saved") return { ...state, status: "empty" }
 
-      if (finding || storedNode) {
-        for (const guid of storedNode ? [storedNode.guid] : (finding?.nodeGuids ?? [])) {
-          const target = locateSavedNode(snapshot, guid)
+      if (snapshot.source === "saved" && finding) {
+        for (const guid of finding.nodeGuids) {
+          const [match] = findNodes(snapshot.workflows, guid)
 
-          if (target) return { status: "ready", request: state.request, snapshot, ...target }
+          if (match) return { status: "ready", request, snapshot, ...match }
         }
 
         return { ...state, status: "empty" }
@@ -88,9 +125,9 @@ export function transition(state: State, event: Event): State {
       return state.status === "ready" ? { ...state, selected: event.index } : state
     case "focus": {
       if (state.status !== "ready") return state
-      const target = locateSavedNode(state.snapshot, event.guid)
+      const match = locateSavedNode(state.snapshot, event.guid)
 
-      return target ? { ...state, ...target } : state
+      return match ? { ...state, ...match } : state
     }
 
     case "enter":

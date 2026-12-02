@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import { loginPage } from '../../src/connection-check.mjs';
 
 for (const mode of ['timeout', 'edtUsername', 'edtPassword', 'pnlLoginFormFields', 'hidden', 'empty', 'unreadable'])
@@ -8,7 +9,7 @@ test('login response classification: ' + mode, {
   skip: !process.env.LOGINOM_DOCK_TEST_BROWSER && 'Set pinned Chromium', timeout: 15000,
 }, async () => {
   const browser = await chromium.launch({ executablePath: process.env.LOGINOM_DOCK_TEST_BROWSER,
-    headless: true, chromiumSandbox: true });
+    headless: true, chromiumSandbox });
   try {
     const page = await browser.newPage();
     await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: `

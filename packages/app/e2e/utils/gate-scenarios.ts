@@ -1,7 +1,9 @@
 import type { Step } from "../../../cli/test/fixture/product-run"
+import { connectionRequiredTool } from "../../../loginom-host/src/settings-rpc"
 
 export const gatePassword = "gate-fixture"
 export const gateModelID = "test/test-model"
+export const publicStand = { url: "https://app.loginom.ai/", username: "user" }
 export const gateLoginom = {
   username: "first-user",
   password: "fixture-password",
@@ -10,11 +12,30 @@ export const gateLoginom = {
 }
 export const salesPackage = { path: "/first-user/Продажи.lgp", name: "Продажи", operationID: "gate-read-sales" }
 
+export const existingConversation = {
+  first: { prompt: "Разговор до сохранения правил", answer: "Разговор начат." },
+  followUp: { prompt: "Продолжи уже открытый разговор", answer: "Разговор продолжен." },
+}
+
+const publicConnection = {
+  prompt: "Проверь пакет «Продажи.lgp» на сервере Loginom.",
+  waiting: "Подключитесь к Loginom, чтобы продолжить.",
+  answer: "Loginom подключён. Продолжаю проверку пакета.",
+}
+
 export const gateScenarios = {
   first: {
     prompt: "Что такое пакет Loginom?",
     answer: "Пакет Loginom хранит сценарий обработки данных.",
     steps: [{ text: "Пакет Loginom хранит сценарий обработки данных." }],
+  },
+  publicConnection: {
+    ...publicConnection,
+    steps: [
+      { tools: [{ name: connectionRequiredTool, input: {} }] },
+      { text: publicConnection.waiting },
+      { text: publicConnection.answer },
+    ],
   },
   documentation: {
     prompt: "Документируй «Качество данных.lgp» для коллеги в PDF и Word.",
@@ -24,6 +45,8 @@ export const gateScenarios = {
     prompt: `Открой пакет ${salesPackage.path} для проверки сценария продаж.`,
     answer: "Пакет «Продажи» открыт.",
     steps: [
+      { text: existingConversation.first.answer },
+      { text: existingConversation.followUp.answer },
       { tools: [{ name: "skill", input: { id: "loginom-automation" } }] },
       {
         tools: [

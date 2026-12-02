@@ -5,7 +5,7 @@ import { REMOTE_SERVER, seed, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
 import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
-import { expectSessionTitle } from "../utils/waits"
+import { expectAppVisible, expectSessionTitle } from "../utils/waits"
 import { mockRemoteServer, mockWorkspace, openSession } from "../utils/workspace"
 
 const tabs = (page: Page) => page.locator('[data-slot="titlebar-tabs"] a')
@@ -621,10 +621,14 @@ test.describe("rename", () => {
 
       if (request.method() === "PATCH" && match) renames.push({ sessionID: match[1]!, body: request.postDataJSON() })
     })
-    await mockStressTimeline(page)
-    await page.goto("/")
-    await page.locator('[data-component="home-session-row"]').filter({ hasText: fixture.expected.targetTitle }).click()
-    await expect(heading(page, fixture.expected.targetTitle)).toBeVisible()
+    await openSession(page, {
+      name: fixture.project.name,
+      directory: fixture.directory,
+      project: fixture.project,
+      sessions: fixture.sessions,
+      sessionID: fixture.targetID,
+      seed: { tabs: [] },
+    })
   })
 
   for (const commit of ["Enter", "blur", "click outside"]) {
@@ -634,16 +638,23 @@ test.describe("rename", () => {
       await expect(input).toBeFocused()
       await input.fill("Renamed session")
 
+      const saved = page.waitForResponse(
+        (response) =>
+          response.request().method() === "PATCH" &&
+          new URL(response.url()).pathname === `/api/session/${fixture.targetID}`,
+      )
+
       if (commit === "Enter") await input.press("Enter")
 
       if (commit === "blur") await input.press("Tab")
 
       if (commit === "click outside") await page.locator('[data-component="composer-editor"]').click()
+      expect((await saved).ok()).toBe(true)
       await expect(heading(page, "Renamed session")).toBeVisible()
       await expect(tabs(page).filter({ hasText: "Renamed session" })).toBeVisible()
-      await expect.poll(() => renames).toEqual([{ sessionID: fixture.targetID, body: { title: "Renamed session" } }])
+      expect(renames).toEqual([{ sessionID: fixture.targetID, body: { title: "Renamed session" } }])
       await page.reload()
-      await expect(heading(page, "Renamed session")).toBeVisible()
+      await expectAppVisible(heading(page, "Renamed session"))
     })
   }
 
@@ -658,7 +669,7 @@ test.describe("rename", () => {
       await input.press(edit.key)
       await expect(heading(page, fixture.expected.targetTitle)).toBeVisible()
       await page.reload()
-      await expect(heading(page, fixture.expected.targetTitle)).toBeVisible()
+      await expectAppVisible(heading(page, fixture.expected.targetTitle))
       expect(renames).toEqual([])
     })
   }
@@ -695,7 +706,7 @@ test.describe("rename", () => {
     await expect(heading(page, "Renamed from tab")).toBeVisible()
     await expect.poll(() => renames).toEqual([{ sessionID: fixture.targetID, body: { title: "Renamed from tab" } }])
     await page.reload()
-    await expect(heading(page, "Renamed from tab")).toBeVisible()
+    await expectAppVisible(heading(page, "Renamed from tab"))
     const renamed = tabs(page).filter({ hasText: "Renamed from tab" })
     await renamed.click({ button: "right" })
     await page.getByRole("menuitem", { name: "Close tab", exact: true }).click()
@@ -722,7 +733,7 @@ test.describe("rename", () => {
     await expect(heading(page, "Inactive tab renamed")).toBeVisible()
     expect(renames).toEqual([{ sessionID: fixture.targetID, body: { title: "Inactive tab renamed" } }])
     await page.reload()
-    await expect(heading(page, "Inactive tab renamed")).toBeVisible()
+    await expectAppVisible(heading(page, "Inactive tab renamed"))
   })
 })
 
@@ -920,10 +931,45 @@ test.describe("revert", () => {
 })
 
 for (const width of [1280, 390]) {
+  test(`Loginom copies the confirmed path from the working package row at ${width}px`, async ({ page, context }, testInfo) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"])
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const loginom = await openLoginomWindowFixture(page, 1, { canCopy: true })
+    const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
+    const copy = row.getByRole("button", { name: "Скопировать путь", exact: true })
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
+    const newPath = "/demo/Продажи — версия 2.lgp"
+
+    await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(copy).toBeVisible()
+    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
+    await copy.click()
+    await expect.poll(clipboard).toBe("/demo/Продажи.lgp")
+
+    await loginom.save(newPath)
+    await copy.click()
+    await expect.poll(clipboard).toBe(newPath)
+    await expect(row.getByText(newPath, { exact: true })).toBeVisible()
+    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`working-package-copy-${width}.png`), animations: "disabled" })
+
+    await loginom.closePackage()
+    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
+    await page.evaluate(() => navigator.clipboard.writeText(""))
+    await copy.click()
+    await expect.poll(clipboard).toBe(newPath)
+
+    loginom.setUnavailable(true)
+    await copy.click()
+    await expect(page.getByText("Путь пакета недоступен", { exact: true })).toBeVisible()
+    expect(await clipboard()).toBe(newPath)
+    await expect(copy).toHaveCount(0)
+  })
+
   test(`Loginom package state and window menu at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     await page.clock.install()
-    const loginom = await openLoginomWindowFixture(page, 1, { accessFailures: 1 })
+    const loginom = await openLoginomWindowFixture(page, 1, { accessFailures: 1, storedPath: true })
     const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
     await expect(row).toBeInViewport({ timeout: 30_000 })
     await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
@@ -1035,7 +1081,7 @@ for (const width of [1280, 390]) {
 for (const width of [1280, 390]) {
   test(`Loginom untitled package shows unread variables until it has a saved file at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
-    const loginom = await openLoginomWindowFixture(page, 1, { untitled: true })
+    const loginom = await openLoginomWindowFixture(page, 1, { untitled: true, storedPath: true })
     const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
     const unread = page.getByRole("region", { name: "Переменные", exact: true })
     const table = page.getByRole("table", { name: "Переменные", exact: true })
@@ -1063,7 +1109,7 @@ for (const width of [1280, 390]) {
 
   test(`Loginom working package variables open schema nodes at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
-    const loginom = await openLoginomWindowFixture(page, 1, { savedSchema: true })
+    const loginom = await openLoginomWindowFixture(page, 1, { savedSchema: true, storedPath: true })
     const graph = page.getByRole("region", { name: "Схема пакета" })
 
     for (const label of ["Фильтр продаж", "Внутренняя проверка"]) {

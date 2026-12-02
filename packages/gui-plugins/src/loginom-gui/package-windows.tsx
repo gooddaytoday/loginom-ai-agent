@@ -10,21 +10,21 @@ import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { getFilename } from "@opencode/util/path"
 import { Effect, Schema } from "effect"
-import { batch, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { LoginomWindow, type WindowFeedback } from "./contract"
+import { copyText, reportUnavailableCopy, samePackage } from "./copy"
 import type definition from "./index"
 import { PackageSchema } from "./package-schema/contract"
-import { locateSavedNode, type SessionRequest } from "./package-schema/machine"
+import { locateSavedNode } from "./package-schema/machine"
+import type setupPackageSchema from "./package-schema/renderer"
 import { watchVariables } from "./package-selection"
 import { PackageVariables, PackageVariablesUnread } from "./package-variables"
-import { initial, lastSave, savedState, updatePackage } from "./package-window-machine"
-import { BusySnapshot, WindowList, Windows, Work, type ListedWindow } from "./package-window-rpc"
+import { copyAttempt, initial, initialCopy, lastSave, savedState, transitionCopy, updatePackage } from "./package-window-machine"
+import { WindowList, Windows, type ListedWindow } from "./package-window-rpc"
 import { showWindowFeedback } from "./window-renderer"
 import { windowTarget } from "./window-request"
 
 const decodeSnapshot = Schema.decodeUnknownSync(PackageSnapshot)
-
-const decodeBusy = Schema.decodeUnknownSync(BusySnapshot)
 
 const decodeAccess = Schema.decodeUnknownSync(PackageAccess)
 
@@ -34,17 +34,20 @@ const pollDelay = 2_000
 
 const accessRetryDelays = [0, 2_000, 4_000]
 
-function observe(session: MountedSession) {
+function observe(session: MountedSession, busy: () => boolean) {
   const lifetime = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
+  const [copyState, setCopyState] = createSignal(initialCopy)
+  const dispatchCopy = (event: Parameters<typeof transitionCopy>[1]) => setCopyState((state) => transitionCopy(state, event))
+
   onCleanup(() => {
+    dispatchCopy({ type: "disposed" })
     lifetime.abort()
     clearTimeout(timer)
   })
 
   const [revision, refresh] = createSignal(0)
   const [state, setState] = createSignal(initial)
-  const [busy, setBusy] = createSignal(false)
   const target = { sessionID: session.id }
 
   const request = (signal: AbortSignal, sessionID = session.id, location = session.location) => ({
@@ -156,26 +159,11 @@ function observe(session: MountedSession) {
       return
     }
 
-    const client = session.server.client
-
-    const options = request(lifetime.signal)
-
-    const [snapshot, work] = await Promise.all([
-      readSnapshot(session.id, options),
-      client
-        .rpc(Work)
-        .busy(target, options)
-        .then(decodeBusy)
-        .catch(() => undefined),
-    ])
+    const snapshot = await readSnapshot(session.id, request(lifetime.signal))
 
     if (lifetime.signal.aborted) return
 
-    batch(() => {
-      setState((previous) => updatePackage(previous, snapshot, Date.now()))
-
-      if (work) setBusy(work.busy?.active === true)
-    })
+    setState((previous) => updatePackage(previous, snapshot, Date.now()))
   }
 
   function tick() {
@@ -190,6 +178,16 @@ function observe(session: MountedSession) {
     visit: session.visit,
     state,
     busy,
+    dispatchCopy,
+    copyAttempt: () => copyAttempt(copyState()),
+    async readCopy(signal: AbortSignal) {
+      if (!session.location || !session.server.connected) return
+
+      const options = request(signal)
+      const snapshot = await readSnapshot(session.id, options)
+
+      if (!options.signal.aborted && snapshot?.staleForSeconds === null) return snapshot.copy
+    },
     readOnly() {
       const current = access.latest
 
@@ -252,7 +250,8 @@ function observe(session: MountedSession) {
 
 export function registerPackageWindows(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
-  openStoredNode: (session: MountedSession, target: NonNullable<SessionRequest["storedNode"]>) => void,
+  busy: () => boolean,
+  openNode: ReturnType<typeof setupPackageSchema>["openNode"],
 ) {
   const [observation, setObservation] = createSignal<ReturnType<typeof observe>>()
   const ipc = ctx.use(LoginomWindow)
@@ -262,7 +261,7 @@ export function registerPackageWindows(
 
       if (session && !session.pending) return session
     },
-    (session) => setObservation(observe(session)),
+    (session) => setObservation(observe(session, busy)),
     {
       equals: (previous, next) => previous.visit === next.visit && previous.directory === next.directory,
       otherwise: () => setObservation(undefined),
@@ -327,6 +326,7 @@ export function registerPackageWindows(
               !!previous && !!next &&
               previous.client === next.client &&
               previous.location.directory === next.location.directory &&
+              previous.location.workspaceID === next.location.workspaceID &&
               previous.signal === next.signal &&
               previous.openedAt === next.openedAt &&
               previous.input.generation === next.input.generation &&
@@ -375,6 +375,37 @@ export function registerPackageWindows(
         if (value?.type === "stale") return value
       }
 
+      const confirmedCopy = () => {
+        const value = status()
+
+        if (value?.type === "fresh" && !current()?.busy()) return value.snapshot.copy
+      }
+
+      const path = () => confirmedCopy()?.path ?? (snapshot() ? snapshot()?.path : window()?.package?.path)
+
+      async function copyPath() {
+        const observer = current()
+        const shown = confirmedCopy()
+
+        if (!observer || !shown) return
+
+        const attempt = {}
+
+        if (copyAttempt(observer.dispatchCopy({ type: "start", attempt })) !== attempt) return
+
+        try {
+          const fresh = await observer.readCopy(ctx.signal)
+
+          if (current() !== observer || observer.copyAttempt() !== attempt || observer.signal.aborted || ctx.signal.aborted)
+            return
+
+          if (fresh && !observer.busy() && samePackage(fresh, shown)) await copyText(ctx, fresh.path)
+          else reportUnavailableCopy(ctx, fresh)
+        } finally {
+          observer.dispatchCopy({ type: "settled", attempt })
+        }
+      }
+
       const name = () => {
         const value = snapshot()
         const entry = window()?.package
@@ -389,15 +420,25 @@ export function registerPackageWindows(
       }
 
       return (
-        <Show when={status() && (snapshot()?.open !== false || window() || saved() || current()?.busy())}>
+        <Show when={status() && (snapshot()?.open !== false || window() || saved() || confirmedCopy() || current()?.busy())}>
           <div
             role="status"
             aria-label={ctx.t("package.working")}
             class="mx-3 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 border-b border-v2-border-border-base px-2 py-1.5 text-xs text-v2-text-text-base md:mx-6"
           >
             <Show when={name()}>{(label) => <strong class="min-w-0 break-words">{label()}</strong>}</Show>
-            <Show when={snapshot() ? snapshot()?.path : window()?.package?.path}>
-              {(path) => <span class="min-w-0 max-w-full break-all text-v2-text-text-muted">{path()}</span>}
+            <Show when={path()}>
+              {(value) => <span class="min-w-0 max-w-full break-all text-v2-text-text-muted">{value()}</span>}
+            </Show>
+            <Show when={confirmedCopy()}>
+              {(value) => (
+                <>
+                  <Show when={value().lastSave}><span>{ctx.t("copy.lastSave")}</span></Show>
+                  <Button type="button" size="small" variant="ghost" disabled={!!current()?.copyAttempt()} onClick={() => void copyPath()}>
+                    {ctx.t("copy.path")}
+                  </Button>
+                </>
+              )}
             </Show>
             <Show when={window()}>{(item) => <span>{ctx.t(`windows.${item().state}`)}</span>}</Show>
             <Show when={snapshot()?.open === false || (window()?.package === null && !snapshot()?.open)}>
@@ -442,12 +483,24 @@ export function registerPackageWindows(
                       const diagram = schema.latest
                       const snapshot = diagram?.snapshot
 
-                      if (schema.loading || schema.error || diagram?.target() !== target || snapshot?.source !== "saved" ||
-                        !locateSavedNode(snapshot, usage.nodeId)) return
+                      if (schema.loading || schema.error || diagram?.target() !== target || snapshot?.source !== "saved") return
+                      const match = locateSavedNode(snapshot, usage.nodeId)
+                      const workflow = match?.path.at(-1)
+                      const nodeID = match && workflow?.nodes[match.selected]?.guid
+
+                      if (!nodeID || !workflow) return
+
+                      const owner = {
+                        document_id: JSON.stringify(["saved", target.input.generation, target.input.path]),
+                        workflow_id: JSON.stringify(workflow.key),
+                      }
 
                       return () => {
                         if (variableTarget() === target)
-                          openStoredNode(input.session, { snapshot, guid: usage.nodeId, client: target.client })
+                          openNode(input.session, { ...owner, node_id: nodeID }, {
+                            client: target.client,
+                            snapshot: { ...snapshot, target: owner },
+                          })
                       }
                     }}
                   />

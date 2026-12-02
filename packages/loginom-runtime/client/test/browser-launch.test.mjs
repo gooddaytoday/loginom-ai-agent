@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {browserLaunch} from '../lib/browser-launch.mjs';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 
 test('acceptance viewport is explicit, bounded and headless only',()=>{
  assert.deepEqual(browserLaunch(true,'linux',{LOGINOM_AI_AGENT_ACCEPTANCE_VIEWPORT:'1024x633'}).viewport,{width:1024,height:633});
@@ -50,7 +51,7 @@ test('headed launch keeps the Files refresh control visible without a window man
   const {chromium} = await import('playwright-core');
   const launch = browserLaunch(false, 'linux', {});
   const browser = await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,
-    headless:false, chromiumSandbox:true, args:launch.args});
+    headless:false, chromiumSandbox, args:launch.args});
   try {
     const page = await browser.newPage({viewport:launch.viewport});
     // Loginom's Files toolbar retains its minimum width in a smaller window.

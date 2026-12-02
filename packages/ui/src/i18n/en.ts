@@ -152,6 +152,8 @@ const source = {
   "ui.timeline.activity.used": "Used",
   "ui.timeline.activity.worked": "Worked {{duration}}",
   "ui.timeline.activity.workedUnknown": "Worked",
+  "ui.timeline.activity.instructionsUsed": "Used your instructions",
+  "ui.timeline.activity.instructionsUsedSummary": "{{worked}} · used your instructions",
   "ui.timeline.activity.files.one": "{{count}} file",
   "ui.timeline.activity.files.other": "{{count}} files",
   "ui.timeline.activity.reads.one": "{{count}} read",
@@ -291,6 +293,7 @@ const source = {
   "ui.tool.agent": "{{type}} Agent",
   "ui.tool.agent.default": "Agent",
   "ui.tool.agent.delegating": "Delegating agent…",
+  "ui.sessionTimeline.notice.appliedSkill": "Applied skill “{{name}}”",
   "ui.tool.skill": "Skill",
 
   "ui.basicTool.called": "Called `{{tool}}`",

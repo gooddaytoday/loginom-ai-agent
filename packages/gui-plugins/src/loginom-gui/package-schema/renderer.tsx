@@ -1,31 +1,148 @@
-import { CodeBlock, Slot, Style, createKeyed, type MountedSession, type Plugin } from "@opencode/plugin/gui"
+import { CodeBlock, Slot, Style, createKeyed, createLatest, type MountedSession, type Plugin, type ServerRef } from "@opencode/plugin/gui"
 import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { uuid } from "@opencode/util/uuid"
-import { lazy, Suspense, untrack } from "solid-js"
-import { PackageSchema, readFinding } from "./contract"
-import type { SessionRequest } from "./machine"
+import { Option } from "effect"
+import { createMemo, createResource, lazy, Suspense, untrack } from "solid-js"
+import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
+import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
+import { transition, type LoadResult, type SessionRequest, type State } from "./machine"
 import { createSchemaModel } from "./model"
 import type definition from "../index"
+import { decodeFacts, nativeFailure, verifiedFailureNode } from "../step-phrase"
 import styles from "./schema.css?inline"
 
 const pageID = "package-schema"
 
 const SchemaPage = lazy(() => import("./page"))
 
-const setup = (ctx: Parameters<Plugin.Setup<typeof definition>>[0]) => {
+type SchemaPreview = { client: ServerRef["client"]; snapshot: Extract<Snapshot, { source: "saved" }> }
+
+function packageWorkflow(state: State) {
+  if (state.status !== "ready") return
+
+  return state.snapshot.source === "window" ? state.snapshot.workflow : state.snapshot.target
+}
+
+function sessionRequest(session: MountedSession) {
+  return {
+    sessionID: session.id,
+    serverID: session.server.id,
+    directory: session.directory,
+  }
+}
+
+function nodeRequest(session: MountedSession, node: StepNode): SessionRequest {
+  return { ...sessionRequest(session), node }
+}
+
+function workflowKey(node: StepNode) {
+  return JSON.stringify([node.document_id, node.workflow_id])
+}
+
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   ctx.add(Style, styles)
   const router = builtinContext(ctx).router
-  const visits = new Map<string, SessionRequest>()
+  const visits = new Map<string, { request: SessionRequest; preview?: SchemaPreview }>()
 
-  const open = (session: MountedSession, source: Pick<SessionRequest, "finding" | "storedNode"> = {}) => {
+  const open = (session: MountedSession, target?: Pick<SessionRequest, "finding" | "node">, preview?: SchemaPreview) => {
     const visit = uuid()
-    visits.set(visit, { sessionID: session.id, serverID: session.server.id, directory: session.directory, ...source })
+    const base = sessionRequest(session)
+    const request = target?.finding ? { ...base, finding: target.finding } : target?.node ? { ...base, node: target.node } : base
+    visits.set(visit, { request, preview })
     const oldest = visits.keys().next()
 
     if (visits.size > 32 && !oldest.done) visits.delete(oldest.value)
     router.openPage(pageID, new URLSearchParams({ visit }))
   }
+
+  async function readSchema(request: SessionRequest, signal: AbortSignal): Promise<LoadResult> {
+    const server = ctx.servers.get(request.serverID)
+
+    if (!server) throw Error("Server unavailable")
+
+    const input = request.finding
+      ? { sessionID: request.sessionID, source: "saved" as const }
+      : request.node
+        ? {
+            sessionID: request.sessionID,
+            target: { document_id: request.node.document_id, workflow_id: request.node.workflow_id },
+          }
+        : { sessionID: request.sessionID }
+
+    try {
+      return await server.client.rpc(PackageSchema).schema(input, {
+        location: { directory: request.directory },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(request.node ? 43_000 : 15_000)]),
+      })
+    } catch (error) {
+      if (isInvalidSession(error)) return { snapshot: null, reason: "workspaceUnavailable" }
+      throw error
+    }
+  }
+
+  const availabilityTarget = createMemo(
+    () => {
+      const session = ctx.sessions.current()
+
+      if (!session?.location || !session.server.connected || session.server.data.session.status(session.id) !== "idle")
+        return
+
+      const messages = session.server.data.session.message.list(session.id)
+      const latest = messages.findLast((message) => message.type === "assistant")
+      const targets = new Map<string, StepNode>()
+
+      for (const message of messages) {
+        if (message.type !== "assistant") continue
+
+        for (const part of message.content) {
+          if (part.type !== "tool" || !part.name.startsWith("loginom_")) continue
+
+          if (part.state.status !== "error" && part.state.status !== "completed") continue
+          const node = verifiedFailureNode(nativeFailure(Option.getOrUndefined(decodeFacts(part.state.metadata?.loginom))))
+
+          if (node) targets.set(workflowKey(node), node)
+        }
+      }
+
+      if (targets.size)
+        return {
+          session,
+          client: session.server.client,
+          location: session.location,
+          latest: latest?.id,
+          completed: latest?.time.completed,
+          signature: JSON.stringify([...targets.keys()]),
+          targets,
+        }
+    },
+    undefined,
+    {
+      equals: (a, b) =>
+        a?.session.visit === b?.session.visit &&
+        a?.client === b?.client &&
+        a?.location.directory === b?.location.directory &&
+        a?.location.workspaceID === b?.location.workspaceID &&
+        a?.latest === b?.latest &&
+        a?.completed === b?.completed &&
+        a?.signature === b?.signature,
+    },
+  )
+
+  const availability = createLatest(availabilityTarget, async (target, signal) => {
+    const snapshots = new Map<string, LoadResult>()
+
+    // Runtime has one read at a time. Errors in the same workflow share a snapshot.
+    for (const [key, node] of target.targets) {
+      signal.throwIfAborted()
+      const request = nodeRequest(target.session, node)
+      const result = await readSchema(request, signal).catch(() => undefined)
+
+      if (result) snapshots.set(key, result)
+    }
+
+    return { current: () => availabilityTarget() === target, snapshots }
+  })
 
   ctx.add(Page, {
     id: pageID,
@@ -33,43 +150,88 @@ const setup = (ctx: Parameters<Plugin.Setup<typeof definition>>[0]) => {
       return ctx.t("schema")
     },
     render() {
+      const visit = () => visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? "")
+
       const model = createSchemaModel(async (request, signal) => {
-        if (!("sessionID" in request)) return null
-        const server = ctx.servers.get(request.serverID)
+        signal.throwIfAborted()
 
-        if (!server) throw Error("Server unavailable")
+        if (!("sessionID" in request)) return { snapshot: null }
+        const preview = visit()?.preview
 
-        if (request.storedNode)
-          return server.client === request.storedNode.client ? request.storedNode.snapshot : null
+        if (preview)
+          return { snapshot: ctx.servers.get(request.serverID)?.client === preview.client ? preview.snapshot : null }
 
-        const input = request.finding
-          ? { sessionID: request.sessionID, source: "saved" as const }
-          : { sessionID: request.sessionID }
-
-        const { snapshot } = await server.client.rpc(PackageSchema).schema(input, {
-          location: { directory: request.directory },
-          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-        })
-
-        return snapshot
+        return readSchema(request, signal)
       })
 
       createKeyed(
         () => {
-          const request = visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? "")
+          const current = visit()
 
-          if (!request?.storedNode || ctx.servers.get(request.serverID)?.client === request.storedNode.client)
-            return request
+          if (!current?.preview || ctx.servers.get(current.request.serverID)?.client === current.preview.client)
+            return current
         },
-        (request) => model.load({ ...request }),
+        ({ request }) => model.load({ ...request }),
         { otherwise: model.close },
       )
+
+      const [copy, { refetch, mutate }] = createResource(
+        () => {
+          if (visit()?.preview) return
+          const current = model.state()
+
+          if (current.status === "closed" || !("sessionID" in current.request)) return
+
+          if (packageWorkflow(current) || (current.status === "empty" && !current.request.finding)) return current.request
+        },
+        (request) => readPackageCopy(ctx, request),
+      )
+
+      const verifiedCopy = () => {
+        const current = model.state()
+
+        if (copy.loading || copy.state === "unresolved") return
+        const path = copy()
+
+        if (current.status === "empty" && "sessionID" in current.request && !current.request.finding) return path ?? null
+        const workflow = packageWorkflow(current)
+
+        if (!workflow) return
+
+        if (path === "workspaceUnavailable") return path
+
+        return path && samePackage(path, workflow) ? path : null
+      }
+
+      const copyPackage = async () => {
+        const current = model.state()
+        const displayed = verifiedCopy()
+
+        if (current.status === "closed" || !displayed || displayed === "workspaceUnavailable") return
+        const workflow = packageWorkflow(current) ?? displayed
+        const fresh = await refetch()
+        const latest = model.state()
+
+        if (latest.status === "closed" || latest.request !== current.request) return
+
+        if (fresh && fresh !== "workspaceUnavailable" && samePackage(fresh, workflow)) {
+          await copyText(ctx, fresh.path)
+
+          return
+        }
+
+        if (latest.status === "empty" && fresh && fresh !== "workspaceUnavailable") mutate(null)
+        reportUnavailableCopy(ctx, fresh)
+      }
 
       return (
         <Suspense fallback={<p role="status">{ctx.t("schemaLoading")}</p>}>
           <SchemaPage
             {...model}
             t={ctx.t}
+            packageCopy={verifiedCopy}
+            copyPackage={() => void copyPackage()}
+            copyText={(text) => void copyText(ctx, text)}
             back={() => {
               const current = untrack(model.state)
 
@@ -117,8 +279,18 @@ const setup = (ctx: Parameters<Plugin.Setup<typeof definition>>[0]) => {
   })
 
   return {
-    openStoredNode(session: MountedSession, stored: NonNullable<SessionRequest["storedNode"]>) {
-      open(session, { storedNode: stored })
+    openNode: (session: MountedSession, node: StepNode, preview?: SchemaPreview) => open(session, { node }, preview),
+    canOpen(sessionKey: string | undefined, node: StepNode) {
+      const target = availabilityTarget()
+      const value = availability.latest
+
+      if (!target || target.session.key !== sessionKey || !value?.current()) return false
+      const result = value.snapshots.get(workflowKey(node))
+
+      if (!result) return false
+      const request = nodeRequest(target.session, node)
+
+      return transition({ status: "loading", request }, { type: "loaded", request, ...result }).status === "ready"
     },
   }
 }

@@ -12,6 +12,7 @@ import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom-host/dashboard"
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
+import type { PackageWorkflow } from "@loginom-ai-agent/loginom-host/package-schema"
 import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
@@ -40,6 +41,8 @@ type Started = {
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
   held: Map<Lease, string>
+  sessions: Set<string>
+  packageQuit?: string
   closing?: Promise<void>
 }
 
@@ -104,6 +107,7 @@ export async function start(input: {
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
     held: new Map(),
+    sessions: new Set(),
   }
   current.ready = (connect?.() ?? Promise.resolve(undefined)).then(
     (connection) => {
@@ -141,10 +145,10 @@ export async function networkMode(config: string) {
 }
 
 /** Read the conversation's existing runtime without taking a run lease. */
-export async function packageSchema(sessionID: string) {
+export async function packageSchema(sessionID: string, target?: typeof PackageWorkflow.Type, signal?: AbortSignal) {
   if (!connected()) return null
   const connection = await state.current?.ready
-  return connection?.request?.("package.schema", { sessionID }, 14_000) ?? null
+  return connection?.request?.("package.schema", target ? { sessionID, target } : { sessionID }, target ? 40_000 : 14_000, signal) ?? null
 }
 
 /** Whether the Host finished its handshake: before that, `acquire` waits for it (up to the handshake's 180 s). */
@@ -205,6 +209,41 @@ export async function packageState(sessionID: string, signal: AbortSignal) {
     : decodePackageSnapshot(result)
 }
 
+export async function packageInventory() {
+  const sessions = [...(state.current?.sessions ?? [])]
+  return sessions.length ? request("package.inventory", sessions) : []
+}
+
+export function packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId?: string }) {
+  return request("package.action", input)
+}
+
+export async function preparePackageQuit(attempt: string, uncheckedSessions?: readonly string[]) {
+  const current = state.current
+  if (!current) return true
+  if (current.packageQuit || current.closing) return false
+  current.packageQuit = attempt
+  if (!connected() && !current.sessions.size) {
+    setTimeout(() => {
+      if (current.packageQuit === attempt) current.packageQuit = undefined
+    }, 120_000).unref()
+    return true
+  }
+  try {
+    const input = uncheckedSessions?.length ? { attempt, uncheckedSessions } : attempt
+    return await request("package.quit.prepare", input, 8000).catch(() => false) === true
+  } finally {
+    if (current.packageQuit === attempt) current.packageQuit = undefined
+  }
+}
+
+export async function releasePackageQuit(attempt: string) {
+  const current = state.current
+  const released = !connected() || await request("package.quit.release", attempt, 4500).catch(() => false) === true
+  if (released && current?.packageQuit === attempt) current.packageQuit = undefined
+  return released
+}
+
 export async function checkStepState(input: typeof StepCheckRequest.Type): Promise<typeof StepCheckResult.Type> {
   return request("checkStepState", input)
     .then(Schema.decodeUnknownSync(StepCheckResult))
@@ -262,7 +301,11 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   return request("packages.upload", input, 145_000, signal)
 }
 
-async function storedPackage(method: "packages.schema" | "packages.variables", input: StoredPackage, signal: AbortSignal) {
+async function readStoredPackage(
+  method: "packages.schema" | "packages.download" | "packages.variables",
+  input: StoredPackage,
+  signal: AbortSignal,
+) {
   signal.throwIfAborted()
   const view = await connectionView()
   if (view.generation !== input.generation) return null
@@ -276,13 +319,11 @@ async function storedPackage(method: "packages.schema" | "packages.variables", i
   return snapshot
 }
 
-export function storedPackageSchema(input: StoredPackage, signal: AbortSignal) {
-  return storedPackage("packages.schema", input, signal)
-}
+export const storedPackageSchema = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.schema", input, signal)
 
-export function storedPackageVariables(input: StoredPackage, signal: AbortSignal) {
-  return storedPackage("packages.variables", input, signal)
-}
+export const downloadPackage = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.download", input, signal)
+
+export const storedPackageVariables = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.variables", input, signal)
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {
   const current = state.current
@@ -320,8 +361,8 @@ export function close() {
  */
 export async function acquire(session: string) {
   const current = state.current
-  if (!current || current.closing) return undefined
-  if (!(await current.ready) || current.closing) return undefined
+  if (!current || current.closing || current.packageQuit) return undefined
+  if (!(await current.ready) || current.closing || current.packageQuit) return undefined
   // Recorded before the Host run exists, so a process killed at any point after this leaves the record behind.
   const file = join(current.directory, randomUUID() + ".json")
   await writeFile(file + ".tmp", JSON.stringify({ session, pid: process.pid }), { mode: 0o600 })
@@ -335,6 +376,7 @@ export async function acquire(session: string) {
     return undefined
   }
   current.held.set(lease, file)
+  current.sessions.add(session)
   return lease
 }
 
