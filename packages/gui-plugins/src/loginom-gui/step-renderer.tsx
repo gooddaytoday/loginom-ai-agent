@@ -1,13 +1,16 @@
+import { Menu } from "@opencode/ui/menu"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Spinner } from "@opencode/ui/spinner"
 import { Option } from "effect"
-import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
+import { createMemo, createResource, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
+import { copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
+import { readStepNode, type StepNode } from "./package-schema/contract"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
-import type { setupPackageSchema } from "./package-schema/renderer"
+import type setupPackageSchema from "./package-schema/renderer"
 import { NodeOutputPort } from "./node-output-view"
 import type { createStepProtection } from "./step-busy"
 import {
@@ -20,12 +23,15 @@ import {
   hostFailureTitle,
   loginomStepPhrase,
   nativeFailure,
+  verifiedFailureNode,
   stepDetails,
   uploadPhrase,
 } from "./step-phrase"
 import { projectUploadSteps } from "./upload-timeline"
 
 const modes = ["compact", "detailed"] as const
+
+type OpenNode = ReturnType<typeof setupPackageSchema>["openNode"]
 
 type StepConfirmation = (sessionKey: string, id: string) => boolean
 
@@ -104,6 +110,7 @@ export function registerSteps(
       isProtectedMetadata(metadata) ||
       (status === "error" && isHostFailure(metadata)) ||
       Option.isSome(decodeFacts(metadata.loginom)) ||
+      Option.isSome(readStepNode(metadata)) ||
       ((stopped || status === "running" || status === "streaming") &&
         (busySnapshot(metadata.loginom) !== undefined || Option.isSome(decodeProgress(metadata.loginomStep)))),
     handlesFailure: (metadata) => {
@@ -126,6 +133,101 @@ export function registerSteps(
   })
 }
 
+function StepActions(props: { node: StepNode; openNode: OpenNode; sessionKey?: string; showMenu: boolean }) {
+  const ctx = usePlugin<typeof definition>()
+  const [request, setRequest] = createSignal<{ serverID: string; sessionID: string; directory: string }>()
+  const [path] = createResource(request, (location) => readPackageCopy(ctx, location))
+
+  const copy = () => {
+    if (path.loading) return
+    const current = path()
+
+    if (current && current !== "workspaceUnavailable" && samePackage(current, props.node)) return current
+  }
+
+  const copyPackage = async () => {
+    const location = request()
+    const session = ctx.sessions.current()
+    const node = props.node
+
+    if (
+      !location ||
+      !session ||
+      session.id !== location.sessionID ||
+      session.server.id !== location.serverID ||
+      session.directory !== location.directory ||
+      !copy()
+    )
+      return
+
+    const fresh = await readPackageCopy(ctx, location)
+
+    if (ctx.sessions.current() !== session || props.node !== node) return
+
+    if (fresh && fresh !== "workspaceUnavailable" && samePackage(fresh, node)) await copyText(ctx, fresh.path)
+    else reportUnavailableCopy(ctx, fresh)
+  }
+
+  const copyBadge = () => {
+    if (path.loading) return ctx.t("copy.loading")
+
+    if (path() === "workspaceUnavailable") return ctx.t("target.workspaceUnavailable")
+
+    if (copy()?.lastSave) return ctx.t("copy.lastSave")
+  }
+
+  const showNode = () => {
+    const session = ctx.sessions.current()
+
+    if (session && (!props.sessionKey || session.key === props.sessionKey)) props.openNode(session, props.node)
+  }
+
+  return (
+    <>
+      <Button type="button" size="small" variant="ghost" onClick={showNode}>
+        {ctx.t("showOnSchema")}
+      </Button>
+      <Show when={props.showMenu}>
+        <Menu
+          modal={false}
+          placement="bottom-end"
+          onOpenChange={(open) => {
+            const session = open && ctx.sessions.current()
+            setRequest(
+              session ? { serverID: session.server.id, sessionID: session.id, directory: session.directory } : undefined,
+            )
+          }}
+        >
+          <Menu.Trigger as={Button} size="small" variant="ghost" aria-label={ctx.t("step.actions")}>
+            <Icon name="outline-dots" size="small" />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Content>
+              <Menu.Item
+                disabled={!copy()}
+                badge={copyBadge()}
+                onSelect={() => void copyPackage()}
+              >
+                {ctx.t("copy.path")}
+              </Menu.Item>
+              <Menu.Item
+                disabled={!props.node.label}
+                onSelect={() => {
+                  const name = props.node.label
+
+                  if (name) void copyText(ctx, name)
+                }}
+              >
+                {ctx.t("copy.node")}
+              </Menu.Item>
+            </Menu.Content>
+          </Menu.Portal>
+        </Menu>
+      </Show>
+    </>
+  )
+}
+
 function Step(
   props: ToolRendererProps & {
     confirmed: StepConfirmation
@@ -143,6 +245,7 @@ function Step(
   const upload = () => completedUpload(facts())
   const uploadIsPrimary = () => facts()?.kind === "upload"
 
+  const node = createMemo(() => Option.getOrUndefined(readStepNode(props.metadata)))
   const output = createMemo(() => decodeNodeOutput(props.metadata.loginom))
   const ports = createMemo(() => output()?.ports.filter((port) => port.details) ?? [])
 
@@ -167,10 +270,10 @@ function Step(
       (upload()?.issue !== "response_budget" && (props.status === "error" || props.metadata.isError === true)))
 
   const nodeOnSchema = createMemo(() => {
-    const failure = native()
+    if (!failed()) return node()
+    const target = verifiedFailureNode(native())
 
-    if (failed() && failure?.kind === "node_failed" && failure.node && props.packageSchema.canOpen(props.sessionKey, failure.node))
-      return failure.node
+    if (target && props.packageSchema.canOpen(props.sessionKey, target)) return target
   })
 
   const running = () => !props.stopped && !failed() && (props.status === "streaming" || props.status === "running")
@@ -310,16 +413,14 @@ function Step(
         </Show>
       </div>
       <Show when={nodeOnSchema()}>
-        {(node) => (
-          <div class="mt-1 ps-7">
-            <Button
-              type="button"
-              size="small"
-              variant="neutral"
-              onClick={() => props.packageSchema.open(props.sessionKey, node())}
-            >
-              {ctx.t("showOnSchema")}
-            </Button>
+        {(current) => (
+          <div class="flex flex-wrap items-center gap-1 ps-7">
+            <StepActions
+              node={current()}
+              openNode={props.packageSchema.openNode}
+              sessionKey={props.sessionKey}
+              showMenu={!failed()}
+            />
           </div>
         )}
       </Show>

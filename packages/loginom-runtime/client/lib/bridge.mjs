@@ -168,6 +168,9 @@ export async function createBridge(config, session, { browserTransport: managedB
   const saveAdmissions = new Map();
   let receiptOrdinal = 0;
   const receiptSequence = {id:randomUUID(),next:()=>++receiptOrdinal};
+  // A newly prepared package must never inherit confirmations from the previous one.
+  let packageSaveFloor=0;
+  let openedPackage=null;
   const knownSecrets = [config.apiKey, ...browserSecrets];
   const maskSavedGraph = createRedactor(knownSecrets,{includeShortKnownValues:true}).text;
   let savedFileRead;
@@ -185,10 +188,27 @@ export async function createBridge(config, session, { browserTransport: managedB
     } catch {}
     return false;
   };
+  const readSavedFile = async (options, operationId) => {
+    if (savedFileRead && !(await savedFileReleased())) throw Error('Previous saved package stream release is unconfirmed');
+    const token = randomUUID();
+    const code = makeSavedPackageGraphCode({...options, token});
+    savedFileRead = {token,operationId};
+    try {
+      const response = await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:24000});
+      if (savedPackageReadRejected(response)) savedFileRead = undefined;
+      const file = parseSavedPackageRead(response);
+      savedFileRead = undefined;
+      return file;
+    } catch (error) {
+      if (error instanceof McpError && error.code === ErrorCode.MethodNotFound) savedFileRead = undefined;
+      else await savedFileReleased();
+      throw error;
+    }
+  };
   const savedFileCleanupError=()=>savedFileRead?.restartRequired?{code:'SAVED_PACKAGE_READ_RESTART_REQUIRED',
-    message:'The previous Save is confirmed, but stream release cannot be verified in this page. Restart the Loginom runtime before another Save. Do not repeat the confirmed Save.'}
+    message:'The previous saved package read could still hold an open stream. Restart the Loginom runtime before another Save. Do not repeat a confirmed Save.'}
     :{code:'SAVED_PACKAGE_READ_CLEANUP_PENDING',
-    message:'The previous Save is confirmed, but its read stream may still lock the file. Save is blocked until native release is confirmed. Inspect the previous Save rather than repeating it.'};
+    message:'The previous saved package read may still lock the file. Save is blocked until native release is confirmed. Do not repeat a confirmed Save.'};
   let lastSavedPackage = null;
   // The conversation retains Save evidence after the old document loses ownership.
   let lastConfirmedSave = null;
@@ -284,6 +304,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         throw error;
       }
       lastSavedPackage=null;
+      openedPackage={documentID:opened.document_id,workflowID:opened.workflow_ref.workflow_id,path};
       reopenedSave=null;
       ownedUnsavedDraft=null;
       nativeStepDocument=reopenedNativeStepDocument;
@@ -648,6 +669,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           let workspace = null;
           if (actionRuntime) {
             const preparation = await dockGate(request.params.name, async () => {
+              const previous = session.metadata.workspacePreparation;
               const blocked = stepRetry?.blockedOperation();
               const requestedPreparation = preparationRequest;
               const copyForEdit = args.copy_for_edit === true;
@@ -748,6 +770,13 @@ export async function createBridge(config, session, { browserTransport: managedB
               assertTarget: target => assertCatalogTarget(pinnedActions, target), record: recordExecution,
               save: () => session.save(catalog),
               });
+              if (state.status === 'READY' && preparationRequest.intent !== 'existing_workflow'
+                  && (state.operation_id !== previous?.operation_id || state.document_id !== previous?.state?.document_id)) {
+                packageSaveFloor = receiptOrdinal;
+                const path = preparationRequest.package_path;
+                openedPackage = preparationRequest.intent === 'open_package' && state.package_ref?.persisted === true
+                  && path && state.package_ref.path === path ? { documentID: state.document_id, workflowID: state.workflow_ref.workflow_id, path } : null;
+              }
               if(state.status==='READY'&&preparationRequest.intent==='new_draft'&&state.created_draft===true
                 &&state.package_ref?.persisted===false&&state.package_ref.path===null)
                 ownedUnsavedDraft={document_id:state.document_id,tab_tid:state.workflow_ref?.tab_tid,account:state.loginom_account};
@@ -1037,7 +1066,8 @@ export async function createBridge(config, session, { browserTransport: managedB
             const newSave=saveRequest&&!saveAdmissions.has(operationId);
             const saveAdmission=newSave?{
               sequence:receiptSequence.next(),action_key:args.action_key,path:args.parameters?.path,createsOwnedPackage,quit:quitSave!==undefined,
-              document_id:session.metadata.workspacePreparation?.state?.document_id}:null;
+              document_id:session.metadata.workspacePreparation?.state?.document_id,
+              workflow_id:session.metadata.workspacePreparation?.state?.workflow_ref?.workflow_id}:null;
             if(quitSave)quitSave.dispatched=true;
             const outcome = request.params.name === 'dock_workspace_observe' ? await actionRuntime.observe({ signal: extra.signal, scope: args.scope, cursor: args.cursor, rootRef: args.root_ref, observationId: args.observation_id, storageName: args.storage_name })
               : request.params.name === 'dock_operation_inspect' ? await actionRuntime.inspect({ operationId: args.operation_id, signal: extra.signal })
@@ -1079,12 +1109,13 @@ export async function createBridge(config, session, { browserTransport: managedB
             // An older receipt can never supersede a later confirmed mutation.
             const newlyConfirmed=ownedConfirmation
               &&admission.document_id===session.metadata.workspacePreparation?.state?.document_id
+              &&admission.sequence>packageSaveFloor
               &&(!lastConfirmedSave||admission.sequence>lastConfirmedSave.sequence)
               &&(!admission.quit || confirmedSave.cleanup_complete === true && confirmedSave.output.package_ref.active_identity === admission.path);
             if(newlyConfirmed) {
               savedPackages.set(admission.path,confirmedSave.operation_id);
               lastSavedPackage={path:admission.path,operation_id:confirmedSave.operation_id,
-                document_id:admission.document_id,sequence:admission.sequence,confirmedAt:Date.now()};
+                document_id:admission.document_id,workflow_id:admission.workflow_id,sequence:admission.sequence,confirmedAt:Date.now()};
               lastConfirmedSave=lastSavedPackage;
               if(admission.createsOwnedPackage)ownedPreparedPackages.add(admission.path);
               if(confirmedSave.output?.reopened===true||confirmedSave.trace?.some(e=>e.event==='save_continuations_observed'
@@ -1181,23 +1212,16 @@ export async function createBridge(config, session, { browserTransport: managedB
                     if(config.storageDirectories)requireStorageDestination(admission.path,config.storageDirectories,'packages');
                     const workflow=normalizedWorkspace?.workflow_ref??prepared.workflow_ref;
                     const intendedLabels=actionRuntime.saveNodeLabels(prepared.document_id,workflow.workflow_id);
-                    const token=randomUUID();
-                    const code=makeSavedPackageGraphCode({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
-                      path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,account:savedState.account,token});
                     admission.savedFile={fileExists:null};
-                    savedFileRead={token,operationId:savedOutcome.operation_id};
-                    const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:24000});
-                    if(savedPackageReadRejected(response)) savedFileRead=undefined;
-                    const file=parseSavedPackageRead(response);
-                    savedFileRead=undefined;
+                    const file=await readSavedFile({origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity.loginom_build,
+                      path:admission.path,tabTid:workflow.tab_tid,documentId:prepared.document_id,sessionId:session.metadata.sessionId,
+                      account:savedState.account},savedOutcome.operation_id);
                     const {graphs,evidence,fileExists}=await readSavedPackageFacts({file,before});
                     admission.savedFile={fileExists,evidence};
                     if(!graphs||!before) throw Error('Saved graph comparison unavailable');
                     const graph=await compareSavedPackageGraph({bytes:file.bytes,graphs,before,intendedLabels});
                     admission.savedGraph={...identity,status:'compared',...graph};
-                  } catch (error) {
-                    if(error instanceof McpError && error.code===ErrorCode.MethodNotFound) savedFileRead=undefined;
-                    else await savedFileReleased();
+                  } catch {
                     admission.savedGraph={...identity,status:'unavailable'};
                   }
                 } else if (savedFileRead) {
@@ -1332,7 +1356,8 @@ export async function createBridge(config, session, { browserTransport: managedB
       hasUnconfirmedNodeOutputCleanup: () => actionRuntime?.hasUnconfirmedNodeOutputCleanup() === true,
       recheckNodeOutputCleanup: () => actionRuntime?.recheckNodeOutputCleanup() ?? true,
       async packageState(page, busy, inventory = false) {
-        const state = await readPackageState(page, lastConfirmedSave, busy, inventory);
+        const save = lastSavedPackage?.sequence > packageSaveFloor ? lastSavedPackage : null;
+        const state = await readPackageState(page, lastConfirmedSave, busy, inventory, false, { save, openedPackage });
         if (state || !inventory) return state;
         return (await readDeferredClose(page, busy))?.inventory ?? null;
       },
@@ -1454,6 +1479,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           ?createHash('sha256').update(JSON.stringify([account,path,navigation.map(part=>part.label)])).digest('hex')
           :null;
         const snapshot=redactor.redact({
+          name:state.package_ref?.name, navigation_path:navigation?.slice(3).map(crumb=>crumb.label),
           document:graph.document_id,workflow:graph.workflow_ref.workflow_id,
           nodes:graph.nodes.map(({ref,type,label,position,boundary_role})=>({
             guid:ref.node_id,type,label,position:boundary_role==='output'?{x:0,y:0}:position,
@@ -1476,6 +1502,43 @@ export async function createBridge(config, session, { browserTransport: managedB
         }},undefined,{timeout:3000,signal});
         const snapshot=parseCapabilityResult(response,{redactor}).output?.snapshot;
         return snapshot?redactor.redact(snapshot):null;
+      },
+      async packageSchema(page, target, signal) {
+        const snapshot = await this.schemaSnapshot(signal).catch(() => null);
+        // The product already displays the package name ahead of branch breadcrumbs.
+        const window = snapshot ? {...snapshot, navigation_path:snapshot.navigation_path.slice(3)} : null;
+        if (!target || window?.document === target.document_id && window.workflow === target.workflow_id) return window;
+        const preparation = session.metadata.workspacePreparation;
+        const prepared = preparation?.state;
+        if (!userProfile || !config.storageDirectories || !session.metadata.workspaceReady || prepared?.status !== 'READY'
+          || prepared.document_id !== target.document_id || nativeStepDocument !== prepared.document_id
+          || actionRuntime?.hasUnsettledWork() || actionRuntime?.hasActiveWork() || recovery.unsettled()
+          || clipboardUncertain || heldLeases.size > 0) return window;
+        try {
+          const current = await this.packageState(page, false);
+          const path = current.copy?.path;
+          if (!path || current.open !== true || current.path !== path || session.metadata.workspacePreparation !== preparation)
+            return window;
+          if (!current.copy.workflow_ids?.includes(target.workflow_id)) return window;
+          if (current.modified === true) return { source: 'save_required' };
+          if (current.modified !== false) return window;
+          signal.throwIfAborted();
+          requireStorageDestination(path, config.storageDirectories, 'packages');
+          const {bytes} = await readSavedFile({
+            origin: new URL(config.loginomUrl).origin, build: session.metadata.targetIdentity.loginom_build,
+            path, documentId: prepared.document_id,
+            sessionId: session.metadata.sessionId, account: prepared.loginom_account,
+            target: {preparationId: preparation.operation_id, workflowId: target.workflow_id},
+          }, preparation.operation_id);
+          signal.throwIfAborted();
+          if (!bytes) return window;
+          return session.metadata.workspacePreparation === preparation
+            ? {source:'saved', name:path.split('/').at(-1), base64:bytes.toString('base64')}
+            : null;
+        } catch (error) {
+          if (error?.code === 'PACKAGE_SCHEMA_SAVE_REQUIRED') return { source: 'save_required' };
+          return window;
+        }
       },
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,
       async inspectWithoutRecovery(args, options) {

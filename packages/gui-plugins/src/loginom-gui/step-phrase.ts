@@ -2,6 +2,7 @@ import { LoginomEvidence, LoginomMetadata } from "@loginom-ai-agent/loginom-agen
 import { Effect, Function, Option, Schema } from "effect"
 import type { Plugin } from "@opencode/plugin/gui"
 import type definition from "./index"
+import { guid, type StepNode } from "./package-schema/contract"
 
 type Copy = Pick<Parameters<Plugin.Setup<typeof definition>>[0], "t">
 
@@ -90,6 +91,13 @@ export function nativeFailure(facts?: Facts) {
 
   if (error.attribution === "verified_node")
     return { kind: "node_failed", message: error.message, node: error.node } as const
+}
+
+export function verifiedFailureNode(failure: ReturnType<typeof nativeFailure>): StepNode | undefined {
+  if (failure?.kind !== "node_failed" || !failure.node) return
+  const node_id = guid(failure.node.node_id)
+
+  if (node_id) return { ...failure.node, node_id }
 }
 
 export function completedUpload(facts?: Facts) {

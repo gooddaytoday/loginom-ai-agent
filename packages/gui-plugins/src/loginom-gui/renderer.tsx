@@ -31,7 +31,7 @@ import { transitionDashboard, type DashboardState, type DashboardStore } from ".
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import type definition from "./index"
-import { setupPackageSchema } from "./package-schema/renderer"
+import setupPackageSchema from "./package-schema/renderer"
 import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
 import { watchPackageSelection } from "./package-selection"
@@ -280,6 +280,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
 
   const Catalog = lazy(() => import("./catalog-page"))
+  const NewSkill = lazy(() => import("./new-skill-page"))
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
   const history = ctx.stores.recent
@@ -409,6 +410,18 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     render: () => (
       <Suspense>
         <Catalog />
+      </Suspense>
+    ),
+  })
+
+  ctx.add(Page, {
+    id: "new-skill",
+    get title() {
+      return ctx.t("catalog.own.new")
+    },
+    render: () => (
+      <Suspense>
+        <NewSkill />
       </Suspense>
     ),
   })

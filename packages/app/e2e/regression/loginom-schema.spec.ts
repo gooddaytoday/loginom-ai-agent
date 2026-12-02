@@ -1,11 +1,6 @@
 import { expect, test } from "@playwright/test"
-import { openLoginomSchemaConversation, packageFinding } from "../utils/loginom-schema"
+import { openConversationDiagram, openLoginomSchemaConversation, packageFinding } from "../utils/loginom-schema"
 import { sessionHref } from "../utils/app"
-
-async function openConversationDiagram(page: Parameters<typeof openLoginomSchemaConversation>[0]) {
-  await page.getByRole("button", { name: "Schema", exact: true }).click()
-  await page.getByRole("menuitem", { name: "Схема разговора" }).click()
-}
 
 for (const width of [1280, 390]) {
   test(`a finding opens the saved Loginom diagram and returns to the conversation at ${width}px`, async ({

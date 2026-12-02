@@ -14,6 +14,14 @@ import {
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const id = Schema.NonEmptyString
+const stepNodeID = Schema.NonEmptyString.check(Schema.isMaxLength(256))
+const stepNode = Schema.Struct({
+  document_id: stepNodeID,
+  workflow_id: stepNodeID,
+  node_id: stepNodeID,
+  label: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(2048))),
+})
+
 const nodeIdentity = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/))
 const guid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 const manualEditsInput = Schema.Union([
@@ -199,6 +207,7 @@ const extensionFields = {
   step: Step,
   export: ExportMetadata,
   manualEdits: ManualEdits,
+  stepNode,
   verificationStale: Schema.Boolean,
   savedPackageGraph,
   evidence: Schema.Array(LoginomEvidence),

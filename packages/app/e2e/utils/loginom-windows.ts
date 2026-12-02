@@ -6,7 +6,9 @@ import type { MockServerConfig } from "./mock-server"
 import { fixture, mockStressTimeline } from "./session-fixture"
 
 const path = "/demo/Продажи.lgp"
+
 const peerPath = "/demo/Импорт.lgp"
+
 const currentWindow = {
   sessionID: fixture.targetID,
   generation: 7,
@@ -14,6 +16,7 @@ const currentWindow = {
   state: "open",
   openedAt: T0,
 }
+
 const otherWindow = {
   ...currentWindow,
   sessionID: fixture.sourceID,
@@ -42,16 +45,19 @@ export const idleLoginomHeaderRpc: NonNullable<MockServerConfig["onRpc"]> = ({ r
 export async function openLoginomWindowFixture(
   page: Page,
   messageCount = 1,
-  options: { noWindowList?: boolean; peerPackage?: boolean; accessFailures?: number } = {},
+  options: { noWindowList?: boolean; peerPackage?: boolean; accessFailures?: number; canCopy?: boolean } = {},
 ) {
   let open = true
+  let packagePath = path
   let modified: boolean | null = true
   let lastSave: { path: string; confirmedAt: number } | null = null
   let modifiedDetectedAt: number | null = T0
+
   let windows = [
     currentWindow,
     options.peerPackage ? { ...otherWindow, package: { name: "Импорт.lgp", path: peerPath } } : otherWindow,
   ]
+
   let busy = false
   let busyUnavailable = false
   let unavailable = false
@@ -94,6 +100,7 @@ export async function openLoginomWindowFixture(
           body.input.sessionID === fixture.sourceID
         ) {
           peerSnapshotRequests.push({ directory, body })
+
           return {
             output: {
               open: true,
@@ -105,22 +112,39 @@ export async function openLoginomWindowFixture(
             },
           }
         }
+
         snapshotRequests.push({ directory, body })
-        return unavailable
-          ? {
-              output: {
-                open: null,
-                path: null,
-                modified: null,
-                modifiedDetectedAt: null,
-                lastSave: null,
-                staleForSeconds: null,
-              },
-            }
-          : {
-              output: { open, path: open ? path : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null },
-            }
+
+        if (unavailable) {
+          return {
+            output: {
+              open: null,
+              path: null,
+              modified: null,
+              modifiedDetectedAt: null,
+              lastSave: null,
+              staleForSeconds: null,
+            },
+          }
+        }
+
+        const output = { open, path: open ? packagePath : null, modified, modifiedDetectedAt, lastSave, staleForSeconds: null }
+
+        if (!options.canCopy || busy || (!open && !lastSave)) return { output }
+
+        return {
+          output: {
+            ...output,
+            copy: {
+              document_id: "package-doc",
+              workflow_id: "package-workflow",
+              path: packagePath,
+              lastSave: modified !== false,
+            },
+          },
+        }
       }
+
       if (rpcID === "loginom.work" && method === "busy")
         return busyUnavailable
           ? { unavailable: true }
@@ -131,12 +155,16 @@ export async function openLoginomWindowFixture(
                   : null,
               },
             }
+
       if (rpcID === "loginom.package-access" && method === "recheck") {
         accessRequests.push(body)
+
         if (accessRequests.length <= (options.accessFailures ?? 0))
           return { output: { packagePath: path, kind: "unavailable" } }
+
         return { output: { packagePath: path, kind: "read_only", lockMarker: "unknown" } }
       }
+
       if (!options.noWindowList && rpcID === "loginom.windows" && method === "list") return { output: windows }
     },
   })
@@ -162,10 +190,11 @@ export async function openLoginomWindowFixture(
     peerSnapshotRequests,
     accessRequests,
     showRequest: () => page.getByLabel("Loginom actions").textContent(),
-    save() {
+    save(nextPath = packagePath) {
+      packagePath = nextPath
       modified = false
       modifiedDetectedAt = null
-      lastSave = { path, confirmedAt: T0 + 60_000 }
+      lastSave = { path: packagePath, confirmedAt: T0 + 60_000 }
     },
     setBusy() {
       busy = true

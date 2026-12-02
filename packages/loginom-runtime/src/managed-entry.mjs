@@ -25,6 +25,31 @@ import { observeLoginomReplies, withStepProgress } from "../client/lib/step-prog
 import { createProtectedOperation } from "./protected-operation.mjs"
 import { withLoginomMetadata, withUploadFeedFields } from "../client/lib/loginom-feed-metadata.mjs"
 
+function normalizePackageGuid(value) {
+  const bare = value.replace(/^\{([^{}]+)\}$/, "$1")
+  return /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(bare) ? bare.toLowerCase() : value
+}
+
+// The node identity comes from the bounded runtime receipt. Captions come from
+// the owned workflow snapshot and are optional when the window cannot be read.
+function stepNode(result, graph) {
+  const receipt = result.structuredContent
+  const node = receipt?.node
+  const validID = (id) => typeof id === "string" && id.length > 0 && id.length <= 256
+  if (receipt?.result_version !== "user-v1" || receipt.state !== "settled"
+    || !validID(node?.document_id) || !validID(node.workflow_id) || !validID(node.node_id)) return
+  const nodeID = normalizePackageGuid(node.node_id)
+  const ref = { document_id: node.document_id, workflow_id: node.workflow_id, node_id: nodeID }
+  if (graph?.document !== ref.document_id || graph.workflow !== ref.workflow_id) return ref
+  if (!Array.isArray(graph.nodes) || !Array.isArray(graph.navigation_path)) return ref
+  const matches = graph.nodes.filter((item) => typeof item.guid === "string" && normalizePackageGuid(item.guid) === nodeID)
+  if (matches.length !== 1 || typeof matches[0].label !== "string" || !matches[0].label.trim()) return ref
+  const names = [graph.name, ...graph.navigation_path, matches[0].label]
+    .flatMap((name) => typeof name === "string" && name.trim() ? [name.trim()] : [])
+  const label = names.join(" › ")
+  return label.length <= 2048 ? { ...ref, label } : ref
+}
+
 const require = createRequire(new URL("../client/package.json", import.meta.url))
 const sampleCleanupUnconfirmed = Error("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
 process.umask(0o077)
@@ -212,7 +237,7 @@ async function handle(message) {
           || typeof input.packageBrowserProfile !== "string" || !isAbsolute(input.packageBrowserProfile)))
         throw Error("LOGINOM_START_INVALID")
       state.owner = { chat: input.chat, generation: input.generation, attempt: randomUUID() }
-      state.startupStateDir = input.stateDir
+      state.startupStateDir = input.startupLogDir ?? input.stateDir
       state.startupStarted = performance.now()
       state.uploadDirectory = `/${input.connection.username}`
       // Match the existing supervisor allowance; retries never restart it.
@@ -615,7 +640,7 @@ async function handle(message) {
       const controller = new AbortController()
       state.controller = controller
       try {
-        state.schemaRead = state.bridge.schemaSnapshot(controller.signal).catch(() => null)
+        state.schemaRead = state.bridge.packageSchema(state.windowPage, message.input, controller.signal).catch(() => null)
         const result = await state.schemaRead
         send({ id: message.id, result: controller.signal.aborted ? null : result })
       } finally {
@@ -714,7 +739,9 @@ async function handle(message) {
       }
       const read = state.packageStateRead ??= state.bridge.packageState(state.windowPage, false)
         .finally(() => { state.packageStateRead = undefined })
-      send({ id: message.id, result: await read })
+      const result = await read
+      if (result?.copy && (state.controller || state.bridge.hasActiveWork())) delete result.copy
+      send({ id: message.id, result })
       return
     }
     if (message.operation === "packageAction") {
@@ -902,12 +929,19 @@ async function handle(message) {
       const writeVerdict = writeReceipt ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args) : undefined
       const recoveryPending = state.bridge.hasUnsettledWork()
       const graphAfter = recoveryPending ? null : await snapshot()
+      const node = name.startsWith("dock_node_")
+        ? stepNode(result, graphAfter)
+        : undefined
       send({
         id: message.id,
         result: {
-          result: outputFiles.length || schemaRef ? { ...result, _meta: { ...result._meta,
+          result: outputFiles.length || schemaRef || node ? { ...result, _meta: { ...result._meta,
             ...(outputFiles.length ? { outputFiles } : {}),
-            ...(schemaRef ? { loginomFields: { ...result._meta?.loginomFields, package_schema: schemaRef } } : {}),
+            ...(schemaRef || node ? { loginomFields: {
+              ...result._meta?.loginomFields,
+              ...(schemaRef ? { package_schema: schemaRef } : {}),
+              ...(node ? { stepNode: node } : {}),
+            } } : {}),
           } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
           recoveryPending,

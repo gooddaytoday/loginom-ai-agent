@@ -1,16 +1,10 @@
-import type { LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
-import type { MountedSession } from "@opencode/plugin/gui"
-import { guid, type Finding, type Graph, type Snapshot, type Workflow } from "./contract"
+import type { Finding, SessionSnapshot, Snapshot, StepNode, Workflow } from "./contract"
 
-export type FailedNode = NonNullable<NonNullable<LoginomMetadata["error"]>["node"]>
-
-export type SessionRequest = {
-  sessionID: string
-  serverID: string
-  location: NonNullable<MountedSession["location"]>
-  finding?: Finding
-  failedNode?: FailedNode
-}
+export type SessionRequest = { sessionID: string; serverID: string; directory: string } & (
+  | { finding: Finding; node?: never }
+  | { node: StepNode; finding?: never }
+  | { finding?: never; node?: never }
+)
 
 export type StoredRequest = { serverID: string; path: string; generation: number }
 
@@ -19,11 +13,14 @@ export type Request = SessionRequest | StoredRequest | { file: File }
 export type State =
   | { status: "closed" }
   | { status: "loading" | "empty" | "failed"; request: Request }
+  | { status: "missing"; request: Request; reason: "unavailable" | "otherSnapshot" | "saveRequired" | "removed" | "workspaceUnavailable" }
   | { status: "ready"; request: Request; snapshot: Snapshot; path: readonly Workflow[]; selected?: number }
+
+export type LoadResult = Omit<SessionSnapshot, "reason"> & { reason?: SessionSnapshot["reason"] | "workspaceUnavailable" }
 
 export type Event =
   | { type: "open"; request: Request }
-  | { type: "loaded"; request: Request; snapshot: Snapshot | null }
+  | ({ type: "loaded"; request: Request } & LoadResult)
   | { type: "failed"; request: Request }
   | { type: "close" }
   | { type: "module"; workflow: Workflow }
@@ -31,47 +28,20 @@ export type Event =
   | { type: "enter"; workflow: Workflow }
   | { type: "leave" }
 
-function findPath(workflows: readonly Workflow[], guid: string): readonly Workflow[] | undefined {
+function* findNodes(
+  workflows: readonly Workflow[],
+  guid: string,
+  parents: readonly Workflow[] = [],
+): Generator<{ path: readonly Workflow[]; selected: number }> {
   for (const workflow of workflows) {
-    if (workflow.nodes.some((node) => node.guid === guid)) return [workflow]
-    const nested = findPath(workflow.submodels, guid)
+    const path = [...parents, workflow]
 
-    if (nested) return [workflow, ...nested]
+    for (const [selected, node] of workflow.nodes.entries()) {
+      if (node.guid === guid) yield { path, selected }
+    }
+
+    yield* findNodes(workflow.submodels, guid, path)
   }
-}
-
-function* matchingNodes(graph: Graph, target: string) {
-  for (const [index, node] of graph.nodes.entries()) {
-    if (node.guid && guid(node.guid) === target) yield index
-  }
-}
-
-function* savedMatches(workflows: readonly Workflow[], target: string, ancestors: readonly Workflow[] = []): Generator<{
-  path: readonly Workflow[]
-  selected: number
-}> {
-  for (const workflow of workflows) {
-    const path = [...ancestors, workflow]
-
-    for (const selected of matchingNodes(workflow, target)) yield { path, selected }
-    yield* savedMatches(workflow.submodels, target, path)
-  }
-}
-
-export function failedNodeSelection(snapshot: Snapshot | null, node: FailedNode) {
-  const target = guid(node.node_id)
-
-  if (!snapshot || !target) return
-  const binding = snapshot.source === "window" ? snapshot.workflow : snapshot.windowBinding
-
-  if (!binding || binding.document_id !== node.document_id || binding.workflow_id !== node.workflow_id) return
-
-  const matches =
-    snapshot.source === "window"
-      ? Array.from(matchingNodes(snapshot.workflow, target), (selected) => ({ path: [], selected }))
-      : Array.from(savedMatches(snapshot.workflows, target))
-
-  if (matches.length === 1) return matches[0]
 }
 
 export function transition(state: State, event: Event): State {
@@ -85,30 +55,52 @@ export function transition(state: State, event: Event): State {
     case "loaded": {
       if (state.status !== "loading" || state.request !== event.request) return state
       const snapshot = event.snapshot
-      const session = "sessionID" in state.request ? state.request : undefined
-      const finding = session?.finding
+      const { request } = state
+      const session = "sessionID" in request ? request : undefined
+      const { finding, node } = session ?? {}
 
-      if (snapshot && session?.failedNode) {
-        const selection = failedNodeSelection(snapshot, session.failedNode)
+      if (event.reason === "workspaceUnavailable") return { status: "missing", request, reason: event.reason }
 
-        if (selection) return { status: "ready", request: state.request, snapshot, ...selection }
-        return { ...state, status: "empty" }
+      if (node) {
+        if (!snapshot) return { status: "missing", request, reason: event.reason ?? "unavailable" }
+
+        const owner = snapshot.source === "window" ? snapshot.workflow : snapshot.target
+
+        if (owner?.document_id !== node.document_id || owner.workflow_id !== node.workflow_id)
+          return { status: "missing", request, reason: "otherSnapshot" }
+
+        if (snapshot.source === "saved") {
+          const [match, duplicate] = findNodes(snapshot.workflows, node.node_id)
+
+          if (!match) return { status: "missing", request, reason: "removed" }
+
+          if (duplicate) return { status: "missing", request, reason: "unavailable" }
+
+          return { status: "ready", request, snapshot, ...match }
+        }
+
+        const nodes = snapshot.workflow.nodes
+        const selected = nodes.findIndex((entry) => entry.guid === node.node_id)
+
+        if (selected < 0) return { status: "missing", request, reason: "removed" }
+
+        if (nodes.findLastIndex((entry) => entry.guid === node.node_id) !== selected)
+          return { status: "missing", request, reason: "unavailable" }
+
+        return { status: "ready", request, snapshot, path: [], selected }
       }
 
       if (!snapshot || (finding && (snapshot.source !== "saved" || snapshot.package.guid !== finding.packageGuid))) {
         return { ...state, status: "empty" }
       }
 
-      if (!("sessionID" in state.request) && snapshot.source !== "saved") return { ...state, status: "empty" }
+      if (!session && snapshot.source !== "saved") return { ...state, status: "empty" }
 
       if (snapshot.source === "saved" && finding) {
         for (const guid of finding.nodeGuids) {
-          const path = findPath(snapshot.workflows, guid)
+          const [match] = findNodes(snapshot.workflows, guid)
 
-          if (!path) continue
-          const selected = path.at(-1)?.nodes.findIndex((node) => node.guid === guid)
-
-          return { status: "ready", request: state.request, snapshot, path, selected }
+          if (match) return { status: "ready", request, snapshot, ...match }
         }
 
         return { ...state, status: "empty" }

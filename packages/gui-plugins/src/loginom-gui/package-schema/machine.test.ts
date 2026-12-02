@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test"
 import { PackageSchema, readFinding, type Snapshot } from "./contract"
-import { failedNodeSelection, transition, type Request, type State } from "./machine"
+import { transition, type Request, type State } from "./machine"
 
 const packageGuid = "28978996-a242-4ee9-9070-36c1cc0a4908"
 
 const nodeGuid = "98c84fbe-ad51-491a-bc90-a8bbc87067f8"
 
-const request = { sessionID: "ses_schema", serverID: "local", location: { directory: "/workspace" } }
+const request = { sessionID: "ses_schema", serverID: "local", directory: "/workspace" }
 
 test("only the current conversation's request can finish loading", () => {
   const replaced = { ...request, sessionID: "ses_other" }
@@ -31,6 +31,8 @@ test("a finding opens its nested saved workflow, not an identically labelled nod
   )
 
   expect(finding).toEqual({ text: "Check the input", packageGuid, nodeGuids: [nodeGuid] })
+
+  if (!finding) throw new Error("Expected a finding")
   const target: Request = { ...request, finding }
   const loading = transition({ status: "closed" }, { type: "open", request: target })
 
@@ -76,8 +78,8 @@ test("a finding opens its nested saved workflow, not an identically labelled nod
   })
 })
 
-test("a failed node binds to one matching node in its observed workflow or verified saved package", () => {
-  const target = { document_id: "document", workflow_id: "workflow", node_id: "{" + nodeGuid.toUpperCase() + "}" }
+test("a node reference binds to one matching node in its observed workflow or verified saved package", () => {
+  const target = { document_id: "document", workflow_id: "workflow", node_id: nodeGuid }
   const node = { guid: nodeGuid, label: "Filter", type: "TBGFilterDataEngine", ports: [], position: null }
   const observed = { document_id: target.document_id, workflow_id: target.workflow_id }
   const window = {
@@ -97,19 +99,19 @@ test("a failed node binds to one matching node in its observed workflow or verif
     package: { name: "Sales", guid: packageGuid },
     workflows: [workflow],
   } satisfies Snapshot
-  const bound = { ...saved, windowBinding: { source: "window" as const, generation: 1, ...observed } }
-
-  expect(failedNodeSelection(window, target)).toEqual({ selected: 0, path: [] })
-  expect(failedNodeSelection(bound, target)).toEqual({ selected: 0, path: [workflow] })
-  expect(failedNodeSelection(saved, target)).toBeUndefined()
-  expect(failedNodeSelection(window, { ...target, workflow_id: "other" })).toBeUndefined()
-  expect(failedNodeSelection(bound, { ...target, document_id: "other" })).toBeUndefined()
-  expect(failedNodeSelection({ ...bound, workflows: [workflow, workflow] }, target)).toBeUndefined()
-
-  const opened = { ...request, failedNode: target }
+  const bound = { ...saved, target: observed }
+  const opened = { ...request, node: target }
   const loading = transition({ status: "closed" }, { type: "open", request: opened })
-  expect(transition(loading, { type: "loaded", request: opened, snapshot: saved })).toEqual({
-    status: "empty",
-    request: opened,
+  const load = (snapshot: Snapshot) => transition(loading, { type: "loaded", request: opened, snapshot })
+
+  expect(load(window)).toMatchObject({ status: "ready", selected: 0, path: [] })
+  expect(load(bound)).toMatchObject({ status: "ready", selected: 0, path: [workflow] })
+  expect(load(saved)).toMatchObject({ status: "missing", reason: "otherSnapshot" })
+  expect(load({ ...window, workflow: { ...window.workflow, workflow_id: "other" } })).toMatchObject({
+    status: "missing", reason: "otherSnapshot",
   })
+  expect(load({ ...bound, target: { ...observed, document_id: "other" } })).toMatchObject({
+    status: "missing", reason: "otherSnapshot",
+  })
+  expect(load({ ...bound, workflows: [workflow, workflow] })).toMatchObject({ status: "missing", reason: "unavailable" })
 })

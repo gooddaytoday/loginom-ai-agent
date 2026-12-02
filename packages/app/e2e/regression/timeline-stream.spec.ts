@@ -6,7 +6,11 @@ import { Schema } from "effect"
 import { readFile } from "node:fs/promises"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { compareSavedPackageGraph, savedGraphMessage } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
+import {
+  compareSavedPackageGraph,
+  readSavedPackageFacts,
+  savedGraphMessage,
+} from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
 import { withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
@@ -3437,23 +3441,26 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
   const packagePath = "/user/ABC-анализ.lgp"
   const operationId = "save"
   const nodeId = "770a65bc-5ea0-47f2-80f8-ab900e5e43c2"
+
   const bytes = await readFile(
     new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
   )
-  const graph = await compareSavedPackageGraph({
-    bytes,
-    graphs: undefined,
-    before: { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] },
-  })
+
+  const before = { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] }
+  const { graphs } = await readSavedPackageFacts({ file: { fileExists: true, bytes }, before })
+  const graph = await compareSavedPackageGraph({ bytes, graphs, before })
   const report = { ...graph, status: "compared", save_operation_id: operationId, package_path: packagePath }
+
   const save = {
     action_key: "package.save_checkpoint",
     operation_id: operationId,
     status: "SUCCEEDED",
     output: { package_ref: { path: packagePath } },
   }
+
   const busy = { version: 1, operationId, windowId: "09a4db75-00cf-4ee0-912d-c252afbaba0f", active: false }
   const packageAccess = { kind: "writable", packagePath }
+
   const raw = withSavedPackageGraph(
     {
       content: [{ type: "text", text: savedGraphMessage(report) }],
@@ -3463,13 +3470,16 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
     report,
     (value: string) => value,
   )
+
   const receipt = { operationId, state: "settled", status: save.status } as const
   const { _meta } = withLoginomMetadata(raw, { receipt })
+
   const loginom = decodeLoginomMetadata(_meta?.loginom, {
     toolCallId: operationId,
     host: _meta?.loginomFields,
     agent: { kind: "save", evidence: [{ kind: "saved", path: packagePath }] },
   })
+
   expect(loginom).toMatchObject({
     v: 1,
     operationId,
@@ -3662,6 +3672,7 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
   const upload = {
     operationId: "stopped:upload", name: "Demo.lgp", folder: "/user", destination: "/user/Demo.lgp",
   }
+
   await setupTimeline(page, {
     locale: "ru",
     viewport: { width: 1280, height: 900 },
@@ -4065,14 +4076,18 @@ for (const width of [1280, 390]) {
         ], { completed: false }),
       ],
     })
+
     const name = "loginom_dock_artifact_delivery_status"
+
     const upload = {
       operationId: "transfer:upload", name: "sales#2025.csv", folder: "/user", destination: "/user/sales_2025.csv",
       runtimeId: "11111111-1111-4111-8111-111111111111",
     }
+
     const metadata = {
       loginom: { v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId: upload.operationId, upload },
     }
+
     const phrase = page.getByText("Загрузил «sales#2025.csv» в /user", { exact: true })
     await expect(page.getByText("Жду подтверждения передачи.", { exact: true })).toBeVisible()
     await expect(phrase).toHaveCount(0)
@@ -4091,11 +4106,13 @@ for (const width of [1280, 390]) {
     await expect(phrase).toHaveCount(1)
 
     const again = { ...upload, runtimeId: "33333333-3333-4333-8333-333333333333" }
+
     for (const id of ["prt_same_destination", "prt_repeated_same_destination"]) {
       await timeline.send(partUpdated(toolPart(id, name, "completed", {}, {
         metadata: { loginom: { ...metadata.loginom, upload: again } },
       })))
     }
+
     await expect(phrase).toHaveCount(2)
     await page.screenshot({ path: testInfo.outputPath(`loginom-upload-${width}.png`), animations: "disabled" })
   })
@@ -4111,6 +4128,7 @@ for (const width of [1280, 390]) {
       operationId,
       upload: { operationId, name, folder: "/user", destination: `/user/${name}` },
     })
+
     const sales = file("sales:upload", "sales.csv")
     const north = file("north:upload", "north.tsv")
     const uploads = [sales, sales, north]
@@ -4135,6 +4153,7 @@ for (const width of [1280, 390]) {
       await expect(receipt).toHaveCount(1)
       await expect(receipt).toBeVisible()
     }
+
     await page.screenshot({ path: testInfo.outputPath(`loginom-reused-call-id-${width}.png`), animations: "disabled" })
   })
 }
@@ -4144,14 +4163,18 @@ for (const width of [1280, 390]) {
     const packageUpload = {
       operationId: "package:upload", name: "Demo.lgp", folder: "/user", destination: "/user/Demo.lgp",
     }
+
     const dataUpload = {
       operationId: "data:upload", name: "sales.csv", folder: "/user", destination: "/user/sales.csv",
     }
+
     const settled = { v: 1, state: "settled", status: "SUCCEEDED" }
+
     const read = {
       ...settled, operationId: "node:read", kind: "read", upload: dataUpload,
       node: { guid: "sales", label: "Sales", type: "transform.filter_data" },
     }
+
     await setupTimeline(page, {
       locale: "ru",
       viewport: { width, height: 900 },
@@ -4560,13 +4583,14 @@ for (const width of [1280, 390]) {
     }
     const saved = {
       ...savedPackageFixture,
-      windowBinding: { ...binding, source: "window", generation: 1 },
+      target: binding,
     }
     const source = width === 1280 ? live : saved
     const changed = width === 1280
       ? { ...live, workflow: { ...live.workflow, workflow_id: "other-workflow" } }
-      : { ...saved, windowBinding: { ...saved.windowBinding, document_id: "other-document" } }
+      : { ...saved, target: { ...saved.target, document_id: "other-document" } }
     let snapshot = source
+    const schemaInputs: unknown[] = []
     const schemaRequest = (response: { url(): string }) => response.url().includes("/api/rpc/loginom.package/schema")
 
     await setupTimeline(page, {
@@ -4578,12 +4602,17 @@ for (const width of [1280, 390]) {
         assistantMessage([
           toolPart("prt_confirmed_node", "loginom_dock_node_wait", "error", {}, { metadata: { loginom: failure } }),
           toolPart("prt_unconfirmed_node", "loginom_dock_node_wait", "error", {}, {
-            metadata: { loginom: receipts.nativeFailureWithoutNode },
+            metadata: {
+              loginom: { ...receipts.nativeFailureWithoutNode, stepNode: { ...binding, node_id: selected.guid } },
+            },
           }),
         ]),
       ],
-      onRpc: ({ rpcID, method }) => {
-        if (rpcID === "loginom.package" && method === "schema") return { output: { snapshot } }
+      onRpc: ({ rpcID, method, body }) => {
+        if (rpcID !== "loginom.package" || method !== "schema") return
+
+        schemaInputs.push(body)
+        return { output: { snapshot } }
       },
     })
 
@@ -4594,6 +4623,8 @@ for (const width of [1280, 390]) {
     const target = graph.getByRole("button", { name: selected.label, exact: true })
 
     await expect(target).toHaveAttribute("aria-pressed", "true")
+    await expect(target).toBeFocused()
+    expect(schemaInputs).toEqual(Array(2).fill({ input: { sessionID, target: binding } }))
     await expect(target).toBeInViewport({ ratio: 1 })
     await expect(graph.getByRole("button", { name: "CSV продаж", exact: true })).toHaveAttribute("aria-pressed", "false")
     await expect(page.getByRole("heading", { name: selected.label, exact: true })).toBeVisible()
@@ -4603,7 +4634,7 @@ for (const width of [1280, 390]) {
     await expect(showNode).toBeVisible()
     snapshot = changed
     await showNode.click()
-    await expect(page.getByText("Для этого разговора нет доступной схемы пакета.")).toBeVisible()
+    await expect(page.getByText("Для этого шага доступен только другой снимок схемы.")).toBeVisible()
     await expect(graph).toHaveCount(0)
 
     const refreshed = page.waitForResponse(schemaRequest)
