@@ -12,6 +12,16 @@ export function profileService(ctx: Context) {
   return local.length === 1 ? local.at(0) : undefined
 }
 
+export function catalogProfileService(ctx: Context) {
+  const local = profileService(ctx)
+
+  if (local || ctx.desktop) return local
+  const listed = ctx.servers.list()
+
+  // A standalone web client can be connected to one Loginom server on a separate origin.
+  return listed.length === 1 && listed[0] ? ctx.servers.get(listed[0]) : undefined
+}
+
 export async function profileDirectory(server: ReturnType<typeof profileService>, signal: AbortSignal) {
   return (
     server?.data.location.default().directory ||

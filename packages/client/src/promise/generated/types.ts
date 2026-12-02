@@ -2621,6 +2621,7 @@ export type ConfigEntry =
           shell_timeout_background?: boolean
           console_watches?: boolean
           mcp_events?: boolean
+          loginom_own_actions?: boolean
           part_rows?: boolean
           image_generate?: boolean | { model?: string | { providerID: string; model: string; variant?: string } }
           subagent_depth?: number

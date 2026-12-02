@@ -1,7 +1,9 @@
 import { usePlugin } from "@opencode/plugin/gui"
+import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { For, Match, Show, Switch } from "solid-js"
 import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
+import OwnPackageActions from "./own-package-actions"
 import type { watchPackageVariables } from "./package-selection"
 import { PackageVariables } from "./package-variables"
 import { SelectedPackageDiagram } from "./package-schema/page"
@@ -9,6 +11,7 @@ import { SelectedPackageDiagram } from "./package-schema/page"
 export default function Packages(props: {
   selected?: PackageSelection
   actions: readonly PackageAction[]
+  ownActions: readonly PackageAction[]
   choose: () => void
   upload: (file?: File) => void
   variables: ReturnType<typeof watchPackageVariables>
@@ -98,9 +101,24 @@ export default function Packages(props: {
               </div>
             )}
           </Show>
-          <a class="w-fit text-13-medium underline" href={`/page/${encodeURIComponent(ctx.id)}/catalog`}>
-            {ctx.t("packages.moreActions")}
-          </a>
+          <Show
+            when={props.ownActions.length > 0 && remote()}
+            fallback={
+              <a class="w-fit text-13-medium underline" href={`/page/${encodeURIComponent(ctx.id)}/catalog`}>
+                {ctx.t("packages.moreActions")}
+              </a>
+            }
+          >
+            {(entry) => (
+              <div>
+                <OwnPackageActions
+                  actions={props.ownActions}
+                  run={(action) => props.run(action, entry())}
+                  catalog={() => builtinContext(ctx).router.openPage("catalog")}
+                />
+              </div>
+            )}
+          </Show>
         </section>
       </div>
     </main>

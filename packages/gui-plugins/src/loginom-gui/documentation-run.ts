@@ -2,8 +2,6 @@ import { documentName, type Format } from "@loginom-ai-agent/loginom-host/runner
 import type { OpenCodeClient } from "@opencode/client/promise"
 import { Match, Option, Schema } from "effect"
 
-export const formats: readonly Format[] = ["pdf", "docx", "md"]
-
 export type Content = "brief" | "detailed" | "custom"
 
 export type Outcome = "ready" | "unconfirmed" | "unknown" | "failed" | "stopped"

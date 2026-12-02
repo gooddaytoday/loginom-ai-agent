@@ -1,3 +1,4 @@
+import type { OwnAction } from "@loginom-ai-agent/loginom-agent/own-actions"
 import type { SkillCard } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { usePlugin } from "@opencode/plugin/gui"
@@ -8,6 +9,7 @@ import type definition from "./index"
 import { bundledItems, kinds, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
 import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
+import type { ownActionProfile } from "./own-action-profile"
 
 const chip =
   "rounded-md border border-v2-border-border-muted px-2.5 py-1.5 text-sm hover:bg-v2-background-bg-layer-02 aria-pressed:bg-v2-background-bg-layer-02 aria-pressed:font-semibold"
@@ -89,7 +91,10 @@ export function CatalogDetail(props: {
   )
 }
 
-export default function CatalogPage() {
+export default function CatalogPage(props: {
+  ownActions: ReturnType<typeof ownActionProfile>
+  runOwnAction: (action: OwnAction) => void
+}) {
   const ctx = usePlugin<typeof definition>()
   const { t, ui } = ctx
   const router = builtinContext(ctx).router
@@ -145,6 +150,28 @@ export default function CatalogPage() {
         [skill.name, skill.description].some((value) => value.toLocaleLowerCase().includes(search)),
     )
   })
+
+  const actions = createMemo(() => {
+    if (tab() !== "mine" || (tier() && tier() !== "own") || (kind() && kind() !== "action")) return []
+    const search = query().trim().toLocaleLowerCase()
+
+    return props.ownActions.actions().filter((action) =>
+      [action.name, action.summary].some((value) => value.toLocaleLowerCase().includes(search)),
+    )
+  })
+
+  async function remove(action: OwnAction) {
+    const confirmed = await ctx.dialogs.confirm({
+      title: t("catalog.action.confirmDelete", { name: action.name }),
+      confirm: t("catalog.action.delete"),
+      danger: true,
+    })
+
+    if (!confirmed || ctx.signal.aborted) return
+    const removed = await props.ownActions.change({ type: "delete", id: action.id })
+
+    if (!removed && !ctx.signal.aborted) ctx.toast.show({ variant: "error", title: t("catalog.action.deleteFailed") })
+  }
 
   const reset = () => setFilters(catalogFilters(tab()))
 
@@ -233,7 +260,11 @@ export default function CatalogPage() {
             </h1>
             <p class="text-sm text-v2-text-text-muted">{t("catalog.description")}</p>
           </div>
-          <ui.Button icon="plus" onClick={() => router.openPage("new-skill")}>
+          <ui.Button
+            icon="plus"
+            disabled={props.ownActions.loading()}
+            onClick={() => router.openPage(props.ownActions.enabled() ? "create-own" : "new-skill")}
+          >
             {t("catalog.create")}
           </ui.Button>
         </header>
@@ -294,7 +325,7 @@ export default function CatalogPage() {
         </div>
 
         <Show
-          when={items().length + own().length > 0}
+          when={items().length + own().length + actions().length > 0}
           fallback={
             <div class="flex flex-col items-center gap-3 rounded-lg border border-v2-border-border-muted p-6 text-center">
               <p role="status">
@@ -331,6 +362,22 @@ export default function CatalogPage() {
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <ui.Button onClick={() => open(item)}>{t(`catalog.use.${item.kind}`)}</ui.Button>
                     <span class="text-xs text-v2-text-text-muted">{t("catalog.included")}</span>
+                  </div>
+                </article>
+              )}
+            </For>
+            <For each={actions()}>
+              {(action) => (
+                <article class="flex min-w-0 flex-col gap-3 break-words rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-01 p-4">
+                  <p class="text-xs text-text-weak">{t("catalog.action.base")}</p>
+                  <h2 class="text-16-medium text-text-strong">{action.name}</h2>
+                  <Show when={action.summary}><p class="text-sm text-text-weak">{action.summary}</p></Show>
+                  <div class="flex flex-wrap gap-2">
+                    <ui.Button onClick={() => props.runOwnAction(action)}>{t("catalog.use.action")}</ui.Button>
+                    <ui.Button onClick={() => router.openPage("own-action", new URLSearchParams({ id: action.id }))}>
+                      {t("catalog.action.edit")}
+                    </ui.Button>
+                    <ui.Button onClick={() => void remove(action)}>{t("catalog.action.delete")}</ui.Button>
                   </div>
                 </article>
               )}

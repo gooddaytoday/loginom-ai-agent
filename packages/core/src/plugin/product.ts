@@ -19,15 +19,17 @@ import createLoginomAgent, {
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
+import { ownActionHandlers, OwnActionsRpc } from "@loginom-ai-agent/loginom-agent/own-actions"
 import { Integration } from "@opencode/schema/integration"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
+import { Context, Effect, Layer, Option, Schema, Scope, Semaphore, Stream } from "effect"
 import { Config } from "../config.js"
 import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
 import { ConfigManaged } from "../config/managed.js"
 import { Credential } from "../credential.js"
+import { Flag } from "../flag.js"
 import { Formatter } from "../formatter.js"
 import type { KV } from "../kv.js"
 import { ManagedPolicy } from "../managed-policy.js"
@@ -97,6 +99,17 @@ export const plugins: readonly InternalPlugin[] = [
         })
         yield* registerWindowRpc(ctx).pipe(Effect.orDie)
         yield* registerPackageReferencesRpc(ctx).pipe(Effect.orDie)
+        const flags = yield* Flag.Service
+        yield* ctx.rpc
+          .register(
+            OwnActionsRpc,
+            ownActionHandlers({
+              storage: ctx.storage,
+              enabled: flags.enabled("loginom_own_actions"),
+              lock: policy.ownActions,
+            }),
+          )
+          .pipe(Effect.orDie)
         // The public session representation omits workspaceID.
         const readSession = (id: string) =>
           Effect.runPromise(
@@ -231,7 +244,12 @@ export const ids: readonly string[] = plugins.map((plugin) => plugin.id)
 // An embedded server without that Host reads its profile when this global layer starts.
 export class Policy extends Context.Service<
   Policy,
-  { readonly packagesAllowed: boolean; readonly terminalDisabled: boolean; readonly ownSkills: ReturnType<typeof ownSkillsProfile> }
+  {
+    readonly packagesAllowed: boolean
+    readonly terminalDisabled: boolean
+    readonly ownSkills: ReturnType<typeof ownSkillsProfile>
+    readonly ownActions: Semaphore.Semaphore
+  }
 >()("@opencode/PluginProduct/Policy") {}
 
 export function configured(allowed = true) {
@@ -242,7 +260,12 @@ export function configured(allowed = true) {
       Effect.gen(function* () {
         const global = yield* Global.Service
         const network = yield* Effect.promise(() => ServiceHost.networkMode(global.config))
-        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device", ownSkills: ownSkillsProfile() })
+        return Policy.of({
+          packagesAllowed: allowed,
+          terminalDisabled: network === "device",
+          ownSkills: ownSkillsProfile(),
+          ownActions: Semaphore.makeUnsafe(1),
+        })
       }),
     ),
     deps: [Global.node],

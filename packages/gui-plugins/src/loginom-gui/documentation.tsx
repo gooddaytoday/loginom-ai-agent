@@ -1,8 +1,10 @@
+import { instructionsLimit, type OwnAction } from "@loginom-ai-agent/loginom-agent/own-actions"
 import { documentName, type Format } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import { PackagePicker, type PackageInput } from "./contract"
-import { formats, type ChatAction } from "./documentation-run"
+import { DocumentationFormats } from "./documentation-formats"
+import type { ChatAction } from "./documentation-run"
 import { documentationDriver } from "./documentation-driver"
 import { initial, view, type State } from "./documentation-machine"
 import type definition from "./index"
@@ -14,15 +16,37 @@ const stages = ["docs.prepare", "docs.extract", "docs.draft", "docs.save"] as co
 
 const contents = ["brief", "detailed", "custom"] as const
 
-export default function Documentation(props: { source?: PackageInput; onChatAction: (action: ChatAction) => void }) {
+export type DocumentationPreset = { action: OwnAction; serverID: string }
+
+export default function Documentation(props: {
+  source?: PackageInput
+  preset?: DocumentationPreset
+  onChatAction: (action: ChatAction) => void
+}) {
   const ctx = usePlugin<typeof definition>()
   const Button = ctx.ui.Button
-  const [state, write] = createSignal<State>(initial)
+  const preset = props.preset
+  const action = preset?.action
+
+  const [state, write] = createSignal<State>(
+    action
+      ? {
+          ...initial,
+          form: {
+            ...initial.form,
+            formats: action.formats.length ? action.formats : initial.form.formats,
+            content: action.instructions ? "custom" : "detailed",
+            description: action.instructions,
+          },
+        }
+      : initial,
+  )
+
   const wizard = createMemo(() => view(state()))
   const { dispatch, start, stop, check, dispose } = documentationDriver(state, write)
   onCleanup(dispose)
 
-  const server = createMemo(() => profileService(ctx))
+  const server = createMemo(() => (preset ? ctx.servers.get(preset.serverID) : profileService(ctx)))
 
   const picker = ctx.use(PackagePicker)
   const source = () => wizard().form.source
@@ -135,8 +159,8 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
   return (
     <section class="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col text-text-base">
       <div class="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-8">
-        <h1 class="text-20-medium text-text-strong">{ctx.t("docs.title")}</h1>
-        <p class="mt-2 text-text-weak">{ctx.t("docs.intro")}</p>
+        <h1 class="text-20-medium break-words text-text-strong">{action?.name ?? ctx.t("docs.title")}</h1>
+        <p class="mt-2 text-text-weak">{ctx.t(preset ? "catalog.action.wizard" : "docs.intro")}</p>
         <ol class="mt-6 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label={ctx.t("docs.steps")}>
           <For each={steps}>
             {(label, index) => (
@@ -189,30 +213,10 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
               <Show when={wizard().pickFailed}>
                 <p role="alert">{ctx.t("docs.pickFailed")}</p>
               </Show>
-              <fieldset class="flex flex-wrap gap-4">
-                <legend class="mb-2 font-semibold">{ctx.t("docs.format")}</legend>
-                <For each={formats}>
-                  {(format) => (
-                    <label class="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={wizard().form.formats.includes(format)}
-                        onChange={(event) =>
-                          dispatch({
-                            type: "edit",
-                            form: {
-                              formats: event.currentTarget.checked
-                                ? [...wizard().form.formats, format]
-                                : wizard().form.formats.filter((item) => item !== format),
-                            },
-                          })
-                        }
-                      />
-                      {ctx.t(`docs.${format}`)}
-                    </label>
-                  )}
-                </For>
-              </fieldset>
+              <DocumentationFormats
+                selected={wizard().form.formats}
+                change={(formats) => dispatch({ type: "edit", form: { formats } })}
+              />
               <fieldset class="flex flex-wrap gap-4">
                 <legend class="mb-2 font-semibold">{ctx.t("docs.content")}</legend>
                 <For each={contents}>
@@ -235,6 +239,7 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
                   <textarea
                     class="rounded border border-border-base bg-background-base p-2"
                     rows="3"
+                    maxLength={preset ? instructionsLimit : undefined}
                     value={wizard().form.description}
                     onInput={(event) => dispatch({ type: "edit", form: { description: event.currentTarget.value } })}
                   />

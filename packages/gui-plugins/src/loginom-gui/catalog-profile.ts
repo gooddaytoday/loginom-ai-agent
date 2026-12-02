@@ -5,7 +5,7 @@ import { retry } from "@opencode/util/retry"
 import { Schema } from "effect"
 import { createResource, onCleanup } from "solid-js"
 import type definition from "./index"
-import { profileDirectory, profileService } from "./profile-service"
+import { catalogProfileService, profileDirectory } from "./profile-service"
 
 const isUnavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
 
@@ -14,15 +14,7 @@ export function useCatalogProfile() {
   const lifetime = new AbortController()
   onCleanup(() => lifetime.abort())
 
-  const server = () => {
-    const local = profileService(ctx)
-
-    if (local || ctx.desktop) return local
-    const listed = ctx.servers.list()
-    // A standalone web client can be connected to one Loginom server on a separate origin.
-
-    return listed.length === 1 && listed[0] ? ctx.servers.get(listed[0]) : undefined
-  }
+  const server = () => catalogProfileService(ctx)
 
   const [inventory, actions] = createResource(
     () => {
@@ -79,6 +71,6 @@ export function useCatalogProfile() {
   }
 }
 
-function ownSkillClient(server: NonNullable<ReturnType<typeof profileService>>) {
+function ownSkillClient(server: NonNullable<ReturnType<typeof catalogProfileService>>) {
   return server.client.rpc(OwnSkillsRpc)
 }

@@ -18,7 +18,8 @@
     "./package-list": "./src/package-list-contract.ts",
     "./package-variables": "./src/package-variables-contract.ts",
     "./step-attempts": "./src/step-attempts.ts",
-    "./own-skills": "./src/own-skills-contract.ts"
+    "./own-skills": "./src/own-skills-contract.ts",
+    "./own-actions": "./src/own-actions.ts"
   },
   "scripts": {
     "typecheck": "bun check --no-script",
