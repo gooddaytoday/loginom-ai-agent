@@ -41,7 +41,7 @@ function workflowKey(node: StepNode) {
   return JSON.stringify([node.document_id, node.workflow_id])
 }
 
-function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], connected: PackageViewConnection) {
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], connected: PackageViewConnection, watchConnection: () => void) {
   ctx.add(Style, styles)
   const { router, timeline } = builtinContext(ctx)
   const visits = new Map<string, {
@@ -254,7 +254,10 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], connected: P
           if (!current?.preview || ctx.servers.get(current.request.serverID)?.client === current.preview.client)
             return current
         },
-        ({ request }) => model.load({ ...request }),
+        ({ request }) => {
+          watchConnection()
+          model.load({ ...request })
+        },
         { otherwise: model.close },
       )
 

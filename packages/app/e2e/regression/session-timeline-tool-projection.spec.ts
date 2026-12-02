@@ -151,6 +151,7 @@ test("D4c replaces the displayed comparison after a manual Save", async ({ page 
   await page.evaluate(() => window.dispatchEvent(new Event("focus")))
   await expect(card.getByText(/Прежняя сверка запуском устарела/)).toBeVisible()
   await expect(check).toHaveCount(0)
+  await card.getByRole("button", { name: "Изменённые узлы (1)", exact: true }).click()
   await expect(card.getByText("Итоги после ручного Save", { exact: true })).toBeVisible()
   await expect(card.getByText("Итоги продаж", { exact: true })).toHaveCount(0)
   await card.getByText("Настройки и связи", { exact: true }).click()

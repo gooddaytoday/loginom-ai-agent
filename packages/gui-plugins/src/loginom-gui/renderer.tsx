@@ -119,7 +119,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const failure = registerStepFailure(ctx)
   const protection = createStepProtection(() => ctx.sessions.current())
   const connection = createConnection(ctx)
-  const packageSchema = setupPackageSchema(ctx, connection.packageViewConnection)
+  const packageSchema = setupPackageSchema(ctx, connection.packageViewConnection, connection.watchDiagramConnection)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
   setupPackageChanges(ctx, connection.packageViewConnection, packageSchema.openPackage)
   closeConversation(ctx)
