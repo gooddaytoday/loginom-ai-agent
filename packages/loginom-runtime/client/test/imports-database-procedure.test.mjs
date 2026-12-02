@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {createDatabaseImportNodeSupport} from '../lib/imports-database-node.mjs';
 
 test('database SQL configuration waits for its editor on the first mode switch',async t=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
  t.after(()=>browser.close());
  for(const fault of ['delayed','absent','native_error','owner'])await t.test(fault,async t=>{
   const page=await browser.newPage();t.after(()=>page.close());

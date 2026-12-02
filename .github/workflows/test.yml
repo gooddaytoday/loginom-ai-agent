@@ -1,7 +1,6 @@
 name: loginom-checks
 
-# Product tests on Linux (B5.1m). The file keeps the name `test.yml` because
-# packages/loginom-runtime/client/test/bridge.test.mjs reads the client suite budget from this path.
+# Product tests on Linux (B5.1m).
 # check-test.yml leaves these packages out of `turbo test` (guarded by packages/product/test/loginom-checks.test.ts).
 on:
   push:

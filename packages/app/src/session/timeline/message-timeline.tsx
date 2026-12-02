@@ -4,7 +4,7 @@ import { ModelRetry, ModelStop, readModelContinuation, stopReason } from "./mode
 import { MODEL_STOP_ACTION_TIMEOUT_MS } from "./model-stop-machine"
 import { sameModel } from "../free-limit-reset"
 import { modelConnectionRestricted, useSessionConfig } from "../config"
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Accessor, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, For, Show, type Accessor, type JSX } from "solid-js"
 import { Predicate } from "effect"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { abort } from "@opencode/util/abort"
@@ -212,6 +212,7 @@ function MessageTimelineView(
     presentationKey: () => `${props.next ? "next:" : ""}${JSON.stringify(props.data.timelineDetail())}`,
     keepsDisclosure: props.next,
     projection,
+    working: () => sessionStatus().type !== "idle",
     showHeader,
     extraHeaderHeight,
     follow: props.follow,
@@ -501,6 +502,18 @@ function MessageTimelineView(
         )}
       </Show>
     ),
+    work: {
+      grouped: (turnID: string) => virtualized.workedSteps(turnID) !== undefined,
+      render: (turnID: string, onSizeChange?: () => void): JSX.Element => (
+        <For each={virtualized.workedSteps(turnID)}>
+          {(step) => (
+            <li>
+              <rowRenderer.Row row={() => step} onSizeChange={onSizeChange} />
+            </li>
+          )}
+        </For>
+      ),
+    },
   }
 
   const rowRenderer = props.next
@@ -725,6 +738,24 @@ function MessageTimelineView(
 
   return (
     <VirtualizedTimeline
+      bottomContent={
+        <div class={`w-full min-w-0 ${turnPadding()}`} classList={{ "md:max-w-session md:mx-auto": props.centered }}>
+          <PluginSlot
+            at="session.timeline.end"
+            input={{
+              get session() {
+                return props.view
+              },
+              get active() {
+                return props.active !== false
+              },
+              get busy() {
+                return sessionStatus().type === "busy"
+              },
+            }}
+          />
+        </div>
+      }
       bottomSpacer={
         <>
           {props.footer}

@@ -7,6 +7,7 @@ import type {
   DialogHandle,
   Dialogs,
   Live,
+  Registry as RegistryToken,
   SessionRef,
   SessionScreen,
 } from "@opencode/plugin/gui"
@@ -205,6 +206,34 @@ story(
     await host.evaluate((host) => host.unmount())
   },
 )
+
+story("the host reserves mobile header contributions and timeline presets for built-ins", async ({ page }) => {
+  const results = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, Registry, Slot, until } = await import(fixture)
+    const mobile: RegistryToken<{ at: string; render: () => null }> = Registry.define(Slot.id)
+    const checks: { timeline: boolean; slots: number }[] = []
+
+    for (const builtin of [false, true]) {
+      const host = mountPluginHost({ builtins: new Set(builtin ? ["fixture"] : []) })
+      await until(() => host.count() === 1)
+      let timeline = false
+      host.load((ctx: Context) => {
+        timeline = "timeline" in ctx
+        ctx.add(mobile, { at: "session.header.mobile", render: () => null })
+      })
+      await until(() => host.status() === "active" || host.status() === "failed")
+      checks.push({ timeline, slots: host.entries(Slot.id) })
+      host.unmount()
+    }
+
+    return checks
+  }, fixture)
+
+  expect(results).toEqual([
+    { timeline: false, slots: 0 },
+    { timeline: true, slots: 1 },
+  ])
+})
 
 story("a plugin page that fails to render shows a way back to Home", async ({ page }) => {
   const host = await page.evaluateHandle(async (fixture) => {
@@ -1939,6 +1968,45 @@ story("declared global stores load before setup, so setup reads the stored value
   }, fixture)
 
   expect(result).toEqual({ held: { status: "loading", seen: [] }, seen: [true] })
+})
+
+story("only built-ins can contribute timeline and conversation status UI", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { BuiltinSlot, mountPlugins, until } = await import(fixture)
+    const points = ["session.timeline.end", "session.sidebar.status"] as const
+    const host = mountPlugins({
+      builtins: new Set(["builtin"]),
+      definitions: [
+        ...points.map((at) => ({
+          id: at,
+          windowEntry: async () => ({
+            default: (ctx: Context) => {
+              ctx.add(BuiltinSlot, { at, render: () => null })
+            },
+          }),
+        })),
+        {
+          id: "builtin",
+          windowEntry: async () => ({
+            default: (ctx: Context) => {
+              for (const at of points) ctx.add(BuiltinSlot, { at, render: () => null })
+            },
+          }),
+        },
+      ],
+    })
+    await until(() => host.ready())
+    const result = {
+      admitted: host.entries(BuiltinSlot.id),
+      failures: points.map((at) => host.failure(at)?.error),
+    }
+    host.unmount()
+
+    return result
+  }, fixture)
+
+  const rejection = expect.stringContaining("Only built-in plugins can add timeline and conversation status slots")
+  expect(result).toEqual({ admitted: 2, failures: [rejection, rejection] })
 })
 
 story("startup enable state does not wait for the manager, and live updates beat older replies", async ({ page }) => {

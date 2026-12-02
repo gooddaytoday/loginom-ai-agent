@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import {
   child, children, items, readSavedNode, readSavedWorkflow, withSavedPackage,
   type SavedNode, type SavedWorkflow, type XmlElement,
-} from "./saved-package-reader.mjs"
+} from "../../../loginom-runtime/client/lib/saved-package-reader.mjs"
 
 const portNames: Record<string, string> = {
   "58f7e6c3-511e-39d7-8853-036e0a1a7612": "DataSet",

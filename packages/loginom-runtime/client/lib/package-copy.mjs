@@ -14,6 +14,7 @@ export class PackageCopyError extends Error {
 const newCopyID = () => randomBytes(32).toString('hex');
 const copyChanged = () => new PackageCopyError('copy_changed');
 const draft = copy => ({originalPath:copy.original, path:copy.path, revision:copyRevision(copy)});
+const activeDraft = copy => copy && !copy.discarded && !copy.replacement && !copy.version;
 const missing = () => new PackageCopyError('copy_missing');
 const uncertain = () => new PackageCopyError('state_check_required');
 const notApplied = () => new PackageCopyError('not_applied');
@@ -269,7 +270,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const directory = root + '/Копии агента';
       if (!packageCopyPath(original) || !(original.startsWith(root + '/') || original.startsWith('/common/')) || original.startsWith(directory + '/'))
         throw new PackageCopyError('access_denied');
-      if (copy && !copy.discarded && !copy.replacement && !copy.version) {
+      if (activeDraft(copy)) {
         if (copy.original === original) {
           await exact(copy.path);
           return draft(copy);
@@ -487,6 +488,16 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     }
   }
   return {
+    reusePrepared(prepared, signal) {
+      return enqueue(async () => {
+        abortBeforeDispatch(signal);
+        const {copy, pending} = await read();
+        if (pending || !activeDraft(copy) || copy.path !== prepared.path || copy.original !== prepared.originalPath
+            || copyRevision(copy) !== prepared.revision) return;
+        await exact(copy.path);
+        return draft(copy);
+      });
+    },
     async draftFor(path) {
       const {copy} = await read();
       return copy && copy.path === path && !copy.discarded ? draft(copy) : undefined;
@@ -494,7 +505,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     editAccess(path) {
       return enqueue(async () => {
         const {copy} = await reconcile(await read());
-        if (copy && !copy.discarded && !copy.replacement && !copy.version)
+        if (activeDraft(copy))
           return copy.path === path ? 'draft' : 'blocked';
         return copy && copy.path === path ? 'blocked' : 'unowned';
       });

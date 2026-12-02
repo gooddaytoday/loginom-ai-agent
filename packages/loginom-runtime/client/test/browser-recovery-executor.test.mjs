@@ -10,6 +10,8 @@ import { compactNodeResult } from '../lib/user-results.mjs';
 import { createExcelImportNodeSupport } from '../lib/imports-excel-node.mjs';
 import { createJavascriptCodeNodeSupport } from '../lib/javascript-code-node.mjs';
 import { createRedactor } from '../lib/redact.mjs';
+import { createStepRetry } from '../lib/step-retry.mjs';
+import { compactActionResult } from '../lib/user-results.mjs';
 
 const node = { document_id: 'doc', workflow_id: 'wf', node_id: 'new' };
 const workflow = { workflow_id: 'wf', tab_tid: 'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1', prefix: 'MF;TF-1', navigation_path: [{ tid: 'path', label: 'Scenario' }] };
@@ -25,7 +27,7 @@ const proved = () => ({ verified: true, cleanup_complete: true, effect_possible:
 const blocked = () => { throw new NodeReleaseBlocked('A Loginom wizard of this node is open', 'Ask the user to close it with Cancel.'); };
 
 function fixture({ browserRecovery = true, release = blocked, releasePendingPhases, recoveryReleasePending,
-  nodeType = 'imports.text', stopPhase = 'finish', probePreparedPage, reopenNodePackage, now } = {}) {
+  nodeType = 'imports.text', stopPhase = 'finish', probePreparedPage, reopenNodePackage, now, record = e => e } = {}) {
   const calls = [], events = [];
   const graph = { complete: true, document_id: 'doc', workflow_ref: workflow, nodes: [], links: [], foreign_links: [] };
   if(reopenNodePackage)graph.interaction_ready=true;
@@ -79,7 +81,7 @@ function fixture({ browserRecovery = true, release = blocked, releasePendingPhas
       }
       return drivers;
     },
-    onRecord: async e => { events.push(e); return e; } });
+    onRecord: async e => { events.push(e); return record(e); } });
   return { runtime, calls, events, state, request: (id, target) => ({...request(id, target), mode,
     target: {...request(id, target).target, type: nodeType}}) };
 }
@@ -385,6 +387,100 @@ test('reopened graph proof received after the original release deadline stays pe
   assert.match(outcome.error.message,/REOPENED_GRAPH_UNVERIFIED/);
   assert.equal(outcome.output.original_operation_pending,true);
   assert.equal(f.runtime.hasUnsettledWork(),true);
+});
+
+// The CLI has no Check Step State RPC. Its guard is wired like the bridge to the
+// real executor; only the native window is a fixture that counts graph reads.
+const stepSignal = new AbortController().signal;
+const stepReply = value => ({content:[{type:'text',text:JSON.stringify(compactActionResult(value))}]});
+const nextSave = {operation_id:'next-save',action_key:'package.save_checkpoint'};
+function stepGuard(f, workspace, reads, drift = () => false) {
+  return createStepRetry({workspace,
+    observe:async scope=>{
+      reads.push(scope.document_id);
+      return {status:'READY',...scope,modified:drift(),package_ref:{path:'/user/scenario.lgp',persisted:true},
+        graph:{...scope,complete:true,interaction_ready:true,nodes:[],links:[],foreign_links:[]}};
+    },
+    receipt:id=>f.runtime.stepReceipt(id),busy:f.runtime.stepCheckBusy,unsettled:f.runtime.hasUnsettledWork,
+    rebound:id=>f.runtime.stepReboundScope(id),
+    checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
+    settleUnapplied:(id,graph,signal)=>f.runtime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
+    confirmedSave:()=>null,label:()=>'Фильтр'});
+}
+
+for(const variant of ['reopened','unstable_then_inspected','moved_again','publish_failed'])test('CLI step guard after recovery reopens the saved package: '+variant,async()=>{
+  const original={document_id:'doc',workflow_ref:workflow};
+  let scope=original,unstable=variant==='unstable_then_inspected';
+  const reads=[];
+  const opened=reopenedGraphReceipt(async recordRelease=>{
+    if(variant==='publish_failed')throw Error('workspace save failed');
+    scope=opened.ref;
+    await recordRelease();
+  });
+  const f=fixture({stopPhase:'configure',nodeType:'transform.filter_data',probePreparedPage:async()=>reloadProbe,
+    reopenNodePackage:async()=>opened});
+  const guard=stepGuard(f,()=>scope,reads,()=>unstable&&reads.length%2===0);
+  const args={operation_id:'apply'};
+  const admitted=guard.admit('dock_node_apply',args);
+  await stopForReload(f);
+  await guard.finish('dock_node_apply',args,stepReply(f.runtime.stepReceipt('apply')),admitted.step,stepSignal);
+  assert.equal(guard.admit('dock_action_run',nextSave).blocked.operationId,'apply');
+  await guard.finish('dock_operation_inspect',args,stepReply(await f.runtime.inspect({operationId:'apply'})),undefined,stepSignal);
+  assert.equal(guard.admit('dock_action_run',nextSave).blocked.operationId,'apply');
+  assert.deepEqual(reads,[]);
+  const recoverArgs={operation_id:'apply',strategy:'abandon_operation',recovery_operation_id:'reload-1'};
+  const recovered=await f.runtime.recover('apply',retryOptions(recoverArgs.recovery_operation_id));
+  if(variant==='moved_again')scope={document_id:'other-doc',workflow_ref:{...workflow,workflow_id:'other-wf'}};
+  const released=await guard.finish('dock_operation_recover',recoverArgs,stepReply(recovered),undefined,stepSignal);
+  if(variant==='publish_failed'||variant==='moved_again'){
+    assert.equal(recovered.status,variant==='publish_failed'?'AMBIGUOUS':'SUCCEEDED');
+    assert.deepEqual(reads,[]);
+    assert.equal(guard.admit('dock_action_run',nextSave).blocked.operationId,'apply');
+    return;
+  }
+  assert.equal(recovered.status,'SUCCEEDED',JSON.stringify(recovered));
+  assert.deepEqual(reads,['reloaded-doc','reloaded-doc']);
+  if(variant==='unstable_then_inspected'){
+    assert.equal(guard.admit('dock_action_run',nextSave).blocked.operationId,'apply');
+    unstable=false;
+    await guard.finish('dock_operation_inspect',args,stepReply(await f.runtime.inspect({operationId:'apply'})),undefined,stepSignal);
+    assert.deepEqual(reads,['reloaded-doc','reloaded-doc','reloaded-doc','reloaded-doc']);
+  }else{
+    assert.equal(released._meta.loginomFields.step.reason,'partial_effect');
+    assert.equal(released._meta.loginomFields.step.retryAvailable,false);
+  }
+  assert.ok(guard.admit('dock_action_run',nextSave)?.step);
+});
+
+test('CLI step guard releases a failure that inspection settles after a refused release journal',async()=>{
+  let journalDown=true;
+  const f=fixture({release:proved,record:e=>{
+    if(journalDown&&e.phase==='operation_abandoned'){journalDown=false;throw Error('Journal unavailable');}
+    return e;
+  }});
+  const scope={document_id:'doc',workflow_ref:workflow},reads=[];
+  const guard=stepGuard(f,()=>scope,reads);
+  const args={operation_id:'apply'};
+  const admitted=guard.admit('dock_node_apply',args);
+  await stopAtFinish(f);
+  await guard.finish('dock_node_apply',args,stepReply(f.runtime.stepReceipt('apply')),admitted.step,stepSignal);
+  const recoverArgs={operation_id:'apply',strategy:'abandon_operation',recovery_operation_id:'release-1'};
+  const refused=await f.runtime.recover('apply',retryOptions(recoverArgs.recovery_operation_id));
+  assert.equal(refused.status,'AMBIGUOUS');
+  await guard.finish('dock_operation_recover',recoverArgs,stepReply(refused),undefined,stepSignal);
+  assert.equal(guard.admit('dock_action_run',nextSave).blocked.operationId,'apply');
+  // Inspection redelivers the released node and settles the original operation.
+  const inspected=await f.runtime.inspect({operationId:'apply'});
+  assert.equal(inspected.output.state,'resolved');
+  assert.equal(inspected.output.cleanup_confirmed,true);
+  assert.deepEqual([inspected.output.outcome.status,inspected.output.outcome.effect_possible,inspected.output.outcome.cleanup_complete],
+    ['FAILED',true,true]);
+  await assert.rejects(f.runtime.recover('apply',retryOptions('release-2')),/pending operation/);
+  const released=await guard.finish('dock_operation_inspect',args,stepReply(inspected),undefined,stepSignal);
+  assert.deepEqual(reads,['doc','doc']);
+  assert.equal(released._meta.loginomFields.step.reason,'partial_effect');
+  assert.equal(released._meta.loginomFields.step.retryAvailable,false);
+  assert.ok(guard.admit('dock_action_run',nextSave)?.step);
 });
 
 test('without the capability the existing user_action contract is unchanged', async () => {

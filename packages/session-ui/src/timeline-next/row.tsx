@@ -35,6 +35,7 @@ import { SessionCompactionMessage, SessionCompactionQueued } from "../message/me
 import { taskAgentName, type ContextGroupPart } from "../tools/tool-renderer"
 import { SessionRetry, type SessionRetryOverride } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
+import { WorkedRow } from "../timeline/worked-row"
 import type { TimelineDetail } from "../timeline/detail"
 import { TimelineRow, type PartRef } from "../timeline/timeline-row"
 import { userMessageRuns, userRunSpring } from "../timeline/user-runs"
@@ -52,7 +53,7 @@ import { unwrapErrorMessage } from "./errors"
 import { TimelineEventRow } from "./event-row"
 import { noticeEvent, toolEvent } from "./events"
 import { trackNestedRails } from "./nested-rail"
-import { contentEntries, createNextTimelineProjection, resolveContent, workedDuration } from "./projection"
+import { contentEntries, createNextTimelineProjection, resolveContent } from "./projection"
 import { contentOpens, diffOpens, goal as goalMessage, thoughtOpens, toolRule, userShellOpens } from "./rules"
 import { Separator } from "./separator"
 import { timelineGaps } from "./spacing"
@@ -93,6 +94,10 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
   renderError?: (presentation: Accessor<ErrorPresentation>) => JSX.Element
   renderRetry?: SessionRetryOverride
   renderUserNotice?: (message: SessionMessageUser) => JSX.Element
+  work?: {
+    grouped(turnID: string): boolean
+    render(turnID: string, onSizeChange?: () => void): JSX.Element
+  }
   renderAnswerNote?: (userMessageID: string, answer: SessionMessageAssistant) => JSX.Element
   timelineDetail: Accessor<TimelineDetail>
   foldUserMessages?: Accessor<boolean>
@@ -1283,34 +1288,23 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
         return value
       }
 
-      const label = createMemo(() => {
-        const id = current().userMessageID
-        const user = input.projection.messageByID().get(id)
-
-        const ms = workedDuration(
-          user?.type === "user" ? user : undefined,
-          input.projection.assistantMessagesByParent().get(id) ?? emptyAssistantMessages,
-        )
-
-        if (ms === undefined) return i18n.t("ui.timeline.activity.workedUnknown")
-        const total = Math.round(ms / 1000)
-        const numfmt = new Intl.NumberFormat(i18n.locale())
-
-        return i18n.t("ui.timeline.activity.worked", {
-          duration:
-            total < 60
-              ? i18n.t("ui.message.duration.seconds", { count: numfmt.format(total) })
-              : i18n.t("ui.message.duration.minutesSeconds", {
-                  minutes: numfmt.format(Math.floor(total / 60)),
-                  seconds: numfmt.format(total % 60),
-                }),
-        })
-      })
+      const id = () => current().userMessageID
+      const disclosureKey = () => TimelineRow.key(current())
 
       return (
         <Frame row={current()}>
           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
-            <div class="text-13-regular leading-text-compact text-v2-text-text-muted">{label()}</div>
+            <WorkedRow
+              user={input.projection.messageByID().get(id())}
+              steps={input.projection.assistantMessagesByParent().get(id()) ?? emptyAssistantMessages}
+              instructions={current().instructions}
+              grouped={input.work?.grouped(id())}
+              detail={input.timelineDetail?.()}
+              open={input.disclosure.value(disclosureKey()) ?? false}
+              onOpenChange={(open) => input.disclosure.set(disclosureKey(), open)}
+            >
+              {input.work?.render(id(), onSizeChange)}
+            </WorkedRow>
           </div>
         </Frame>
       )
