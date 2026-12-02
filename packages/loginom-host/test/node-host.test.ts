@@ -136,7 +136,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       }
       if (operation === 'close') process.send({id,result:{closed:true}},()=>process.disconnect());
       if (operation === 'interrupt') reply({interrupted:true});
-      if (operation === 'list') reply({prepared:true,tools:['dock_action_run','dock_workspace_observe','dock_node_apply','dock_node_wait','dock_node_stop','dock_node_cancel','dock_operation_recover'].map(name=>({name,inputSchema:{type:'object'}}))});
+      if (operation === 'list') reply({prepared:true,tools:['dock_action_run','dock_workspace_observe','dock_node_apply','dock_node_wait','dock_node_stop','dock_node_cancel','dock_operation_recover','dock_operation_inspect'].map(name=>({name,inputSchema:{type:'object'}}))});
       if (operation === 'write-outcome.prepare') {
         const intent = writeIntent(input, {document_id:'doc',workflow_ref:{workflow_id:'workflow'},package_ref:{path}},
           {owner,knownOperation:operationId=>receipts.has(operationId)});
@@ -186,6 +186,14 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       if (input.name === 'dock_node_apply') {
         if(operationID==='removed-node')receipts.set(operationID,step(operationID,'released','node_removed'));
         return reply({result:{state:'running'},recoveryPending:true,activeWork:true});
+      }
+      if (input.name === 'dock_operation_inspect' && ['removed-node-by-inspect', 'different-inspect'].includes(operationID)) {
+        const original='removed-node-by-inspect';
+        return answer({
+          structuredContent:{operation_id:original,action_key:'operation.inspect',status:'SUCCEEDED',
+            output:{state:'resolved',cleanup_confirmed:true}},
+          _meta:{loginomFields:{operationId:original,state:'settled',step:step(original,'released','node_removed')}},
+        });
       }
       if (input.name === 'dock_operation_recover') return answer({control:input.name,id:operationID},true);
       if (['dock_node_stop','dock_node_cancel'].includes(input.name)) return answer({control:input.name,id:input.arguments.operation_id});
@@ -378,6 +386,15 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await check("chat", "removed-node")).toMatchObject({ status: "released",
       step: { outcome: "released", reason: "node_removed", retryAvailable: false } })
     expect(await write("save-after-node-removal")).toMatchObject({ saved: true })
+    expect(await call("one", "dock_node_apply", { operation_id: "removed-node-by-inspect" })).toEqual({ state: "running" })
+    await call("one", "dock_operation_inspect", { operation_id: "different-inspect" })
+    await expect(write("blocked-after-different-inspect")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect(await call("one", "dock_operation_inspect", { operation_id: "removed-node-by-inspect" }))
+      .toMatchObject({
+        structuredContent: { output: { state: "resolved", cleanup_confirmed: true } },
+        _meta: { loginomFields: { step: { outcome: "released", reason: "node_removed" } } },
+      })
+    expect(await write("save-after-removal-inspect")).toMatchObject({ saved: true })
     await expect(write("partial")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     const unknown = await check()
     expect(await copy()).toEqual(uncertainCopy)
@@ -432,13 +449,14 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await check()).toMatchObject({ status: "unknown", writeID: expect.any(String), readback: "changed" })
     expect(await check("chat", "committed")).toMatchObject({ status: "applied", step: { outcome: "completed", save: { path: target } } })
     expect(await check("chat", "removed-node")).toMatchObject({ status: "released", step: { reason: "node_removed" } })
+    expect(await check("chat", "removed-node-by-inspect")).toMatchObject({ status: "released", step: { reason: "node_removed" } })
     expect(await check("third-chat", "undelivered")).toMatchObject({ status: "applied", step: { outcome: "completed", persistence: "saved_through" } })
     await prepare("one", "chat")
     expect(await call("one", "dock_workspace_observe")).toEqual({ path: target, reconnected: true })
     await expect(write("blocked-restart")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
       .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", ...readbackEffects,
-        "unrelated-to-copy", "committed", "save-after-node-removal", "partial", "unrelated", "undelivered", "dead"])
+        "unrelated-to-copy", "committed", "save-after-node-removal", "save-after-removal-inspect", "partial", "unrelated", "undelivered", "dead"])
   } finally {
     await host.close()
   }

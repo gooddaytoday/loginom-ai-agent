@@ -382,7 +382,8 @@ export function decodeLoginomMetadata(
     typeof input?.host === "object" && input.host !== null ? { ...input.host } : {}
   const { error: runtimeError, ...host } = hostFields
   let result: { _meta?: Record<string, unknown> } = {}
-  if (base && typeof value === "object" && value !== null) {
+  // The pending step's identity owns the feed even when the current call has its own receipt.
+  if (base && (!writeStep || writeStep.operationId === base.operationId) && typeof value === "object" && value !== null) {
     const { accepted, dropped, omitted } = readFields(value as Record<string, unknown>)
     if (input?.duplicateArtifactId && Array.isArray(accepted.files)) {
       const files = accepted.files.filter((file) => file.artifactId !== input.duplicateArtifactId)

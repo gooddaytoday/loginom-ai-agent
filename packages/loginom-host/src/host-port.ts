@@ -862,9 +862,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           && (!("operation_id" in args) || args.operation_id === undefined)
           ? { ...args, operation_id: randomUUID() }
           : args
-        const stepId = stepWrite && callArgs && typeof callArgs === "object" && "operation_id" in callArgs
+        const requestedOperationId = callArgs && typeof callArgs === "object" && "operation_id" in callArgs
           && Schema.is(StepOperationId)(callArgs.operation_id)
           ? callArgs.operation_id : undefined
+        const stepId = stepWrite ? requestedOperationId : undefined
         const recovery = { id: undefined as string | undefined }
         const writes = service.writes
         let write: WriteRecord | undefined
@@ -1044,7 +1045,9 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 || result.writeVerdict === "not_applied" && (!write.copyRetryKey || write.status !== "unknown")))
                 await writes.finish(write, result.writeVerdict)
             }
-            if (!write && input.name === "dock_node_wait" && step && verdict && !result.recoveryPending) {
+            const inspectedRelease = input.name === "dock_operation_inspect" && verdict === "released"
+              && step?.operationId === requestedOperationId
+            if (!write && (input.name === "dock_node_wait" || inspectedRelease) && step && verdict && !result.recoveryPending) {
               const entry = writes.find(run.chat, undefined, step.operationId)
               if (entry?.status === "unknown" && entry.receipt.fresh && entry.generation === lease.generation &&
                 (verdict !== "released" || entry.effect === "node") &&

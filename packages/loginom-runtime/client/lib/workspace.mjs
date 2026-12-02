@@ -26,9 +26,12 @@ async function captureWorkspaceStep(page, options) {
     const refused=reason=>({status:'NOT_READY',reason});
     if(location.origin!==origin||location.pathname!==pathname||app?.Version!==expectedBuild
       ||state?.document!==document||workflowRef&&state.id!==workflowRef.document_id) return refused('WORKFLOW_LOST');
-    // Remember the opening even if its controls cannot be safely sampled.
-    if(captureDraft&&continuation.node.surface==='wizard')
-      state.retainedDraft={key:continuation.observed.key,verify:()=>false};
+    if(captureDraft){
+      state.retainedDraft?.dispose?.();
+      delete state.retainedDraft;
+      // Remember the opening even if its controls cannot be safely sampled.
+      if(continuation.node.surface==='wizard')state.retainedDraft={key:continuation.observed.key,verify:()=>false};
+    }
     if([...state.receipts.values()].some(r=>r.restore?.pending||r.restore?.replaced))return refused('NATIVE_MESSAGE_BOX_BLOCKED');
     const activation=state.stepActivation;
     const request=JSON.stringify({session:sessionId,intent,packagePath,workflowRef});
@@ -178,6 +181,7 @@ async function captureWorkspaceStep(page, options) {
       surface={node,crumbs,document:ui.epoch,revision:ui.revision,dialogs:dialogRefs,detail:observed.detail};
       const revision=ui.revision;
       const originalValues=new Map(original.fields.map((field,i)=>[field,original.values[i]]));
+      let wizardChanged;
       verifySurface=(exactWindow=true)=>{
         if(location.origin!==origin||location.pathname!==pathname||app.Version!==expectedBuild
           ||state!==globalThis.__loginomDockPreparationV1||state.document!==document
@@ -193,6 +197,7 @@ async function captureWorkspaceStep(page, options) {
             :model.FView!==view||view?.el?.dom!==root)
           ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false
           ||!roots.every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return false;
+        if(wizardChanged?.())return 'RETAINED_DRAFT_CHANGED';
         ui.captureMutations(ui.observer.takeRecords());
         const live=draft();
         // Native inputs can change without a mutation. Compare values only
@@ -203,7 +208,32 @@ async function captureWorkspaceStep(page, options) {
           &&live.fields.length===original.fields.length&&live.fields.every((field,i)=>field===original.fields[i]);
       };
       if(captureDraft){
-        state.retainedDraft={key:observed.key,verify:verifySurface};
+        const opening={key:observed.key,verify:verifySurface};
+        if(node.surface==='wizard'){
+          // A page switch can hide an edit and restore the original controls.
+          // Keep the change sticky without retaining mutation payloads.
+          let changed=false;
+          const parent=root.parentElement,events=new AbortController();
+          const markChanged=()=>{changed=true;opening.dispose();};
+          const inspectMutations=records=>{
+            if(records.some(record=>{
+              if(record.target===parent)return [...record.addedNodes,...record.removedNodes].includes(root);
+              // Editor cursor visibility is presentation, even while the draft is untouched.
+              if(record.type!=='attributes'||record.attributeName!=='style'
+                ||!record.target.classList?.contains('CodeMirror-cursors'))return true;
+              const wrapper=record.target.closest('.CodeMirror');
+              return !wrapper||wrapper.CodeMirror?.getWrapperElement?.()!==wrapper;
+            }))markChanged();
+          };
+          const observer=new MutationObserver(inspectMutations);
+          opening.dispose=()=>{observer.disconnect();events.abort();};
+          observer.observe(root,{subtree:true,childList:true,attributes:true,characterData:true});
+          if(parent)observer.observe(parent,{childList:true});
+          for(const event of ['beforeinput','input','change'])
+            root.addEventListener(event,markChanged,{capture:true,signal:events.signal});
+          wizardChanged=()=>{inspectMutations(observer.takeRecords());return changed;};
+        }
+        state.retainedDraft=opening;
         return {status:'READY'};
       }
     }else if(!samePath(source.crumbs,crumbs)){
