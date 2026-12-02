@@ -1,12 +1,25 @@
 import { expect, test } from "bun:test"
-import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { Schema } from "effect"
+import {
+  LOGINOM_METADATA_FIELD_MAX_BYTES,
+  withLoginomMetadata,
+} from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import { loginomSaveMetadata, withSavedPackageGraph } from "../../loginom-runtime/client/lib/user-results.mjs"
 import { dockToolResult, prepareOperationId } from "../src/dock"
-import { decodeLoginomMetadata, type LoginomMetadataFields } from "../src/loginom-metadata"
+import { decodeLoginomMetadata, LoginomMetadata, type LoginomMetadataFields } from "../src/loginom-metadata"
 
 const receipt = { operation_id: "operation", state: "settled", status: "SUCCEEDED" }
 const node = { guid: "node-guid", label: "Фильтр", type: "transform.filter_data" }
 const feed = { v: 1, operationId: "operation", state: "settled", status: "SUCCEEDED", node } as const
+const exportFile = {
+  artifactId: "file",
+  verificationId: "operation:export-download",
+  destination: "/exports/отчёт.csv",
+  name: "отчёт.csv",
+  bytes: 42,
+  sha256: "a".repeat(64),
+  node: { documentId: "document", workflowId: "workflow", nodeId: node.guid },
+}
 const reply = (value: typeof receipt, loginom?: unknown) => ({
   content: [{ type: "text", text: JSON.stringify(value) }],
   structuredContent: value,
@@ -224,11 +237,12 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     },
   } as const
   const agentCopy = { originalPath: "/original.lgp", path: "/package.lgp" }
+  const verificationRequest = { kind: "node", execute: true, tableRead: false } as const
   const updates = [
     { step },
     { manualEdits, verificationStale: true },
     { savedPackageGraph },
-    { kind: "save", evidence: runtimeEvidence, receiptWindow },
+    { kind: "save", evidence: runtimeEvidence, receiptWindow, verificationRequest },
   ]
   const initial = { ...reply(receipt, feed), _meta: { loginom: feed, loginomFields: host } }
   const result = updates.reduce((current, update) => withLoginomMetadata(current, update), initial)
@@ -243,13 +257,35 @@ test("Dock retains all scenario 10 fields written by independent feed producers"
     kind: "save",
     evidence: [...runtimeEvidence, ...host.evidence],
     receiptWindow,
+    verificationRequest,
     agentCopy,
+    export: exportFile,
   }
-  expect(Buffer.byteLength(JSON.stringify(loginom))).toBeLessThanOrEqual(16 * 1024)
-  expect(await dockToolResult(result, 4, { toolCallId: "call_other", host: { ...host, busy }, agent: { agentCopy } })).toEqual({
+  const combined = await dockToolResult(result, 4, {
+    toolCallId: "call_other",
+    host: { ...host, busy },
+    agent: { agentCopy, export: exportFile },
+  })
+  expect(combined).toEqual({
     content: JSON.stringify(receipt),
     metadata: { generation: 4, loginom },
   })
+  expect(Buffer.byteLength(JSON.stringify(combined.metadata?.loginom))).toBeLessThanOrEqual(16 * 1024)
+})
+
+test("Dock keeps the export under its own UTF-8 budget and marks a shortened destination", async () => {
+  const destination = `/exports/${"📁".repeat(979)}/${exportFile.name}`
+  const result = await dockToolResult(reply(receipt, feed), 4, {
+    toolCallId: "call_export",
+    agent: { export: { ...exportFile, destination } },
+  })
+  const loginom = Schema.decodeUnknownSync(LoginomMetadata)(result.metadata?.loginom)
+  expect(loginom.export).toMatchObject({
+    ...exportFile,
+    destination: expect.stringMatching(/^\/exports\/📁+…📁+\/отчёт\.csv$/u),
+  })
+  expect(loginom.omitted?.["export.destination"]).toBeGreaterThan(0)
+  expect(Buffer.byteLength(JSON.stringify(loginom.export))).toBeLessThanOrEqual(LOGINOM_METADATA_FIELD_MAX_BYTES.export)
 })
 
 test("Dock uses the hashed tool call ID for package metadata without a runtime receipt", async () => {

@@ -919,22 +919,26 @@ export async function createLoginomHost(options: {
     acquire(...args: Parameters<typeof service.acquire>) {
       if (!packageQuit) return service.acquire(...args)
     },
-    async preparePackageQuit(attempt: string) {
+    async preparePackageQuit(attempt: string, uncheckedSessions: readonly string[] = []) {
       if (packageQuit || closingPackages) return false
       const expiry = globalThis.setTimeout(() => { void releasePackageQuit(attempt) }, 120_000)
       expiry.unref()
       const lock: PackageQuit = { attempt, children: new Set(), expiry, cancelled: false }
       packageQuit = lock
       const leases = service.updateWorkState()
-      const tracked = [...generations.values()].flatMap((entry) => [...entry.children.values()])
-      if (!leases.activeWork && !leases.unsettledWork && !lost.size && !stale.size && !packageOperations.size && !dashboardOperations.size) {
+      const unchecked = new Set(uncheckedSessions.map(chatKey))
+      const unavailable = () => [...lost, ...stale].some((chat) => !unchecked.has(chat))
+      const tracked = [...generations.values()].flatMap((entry) =>
+        [...entry.children].flatMap(([chat, child]) => unchecked.has(chat) ? [] : [child]),
+      )
+      if (!leases.activeWork && !leases.unsettledWork && !unavailable() && !packageOperations.size && !dashboardOperations.size) {
         const ready = tracked.map((child) => readyRuntimes.get(child))
         if (ready.every((child) => child !== undefined)) {
           for (const child of ready) {
             lock.children.add(child)
           }
           const results = await Promise.all(ready.map((child) => child.request("preparePackageQuit", attempt, 6000).catch(() => false)))
-          if (packageQuit === lock && !lock.cancelled && !lost.size && !stale.size && results.every((result) => result === true))
+          if (packageQuit === lock && !lock.cancelled && !unavailable() && results.every((result) => result === true))
             return true
         }
       }
