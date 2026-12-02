@@ -349,7 +349,7 @@ export function validateNodeApplyEnvelope(args) {
  }
  return args;
 }
-export async function dispatchNodeApi(runtime,name,args,{signal,scanReceipt}={}) {
+export async function dispatchNodeApi(runtime,name,args,{signal,scanReceipt,continuation}={}) {
  const definition=runtime.tools.find(tool=>tool.name===name);
  if(!definition||!isNodeApiTool(name))throw Error('Node operation tool is unavailable in this session');
  if(name==='dock_node_read'){
@@ -364,7 +364,7 @@ export async function dispatchNodeApi(runtime,name,args,{signal,scanReceipt}={})
   case 'dock_node_apply':return runtime.startNodeApply(args,{scanReceipt});
   case 'dock_node_resume':
    if(Object.keys(args).length>1)validateActionParameters(nodeApplyInputSchema,args);
-   return runtime.startNodeApply(args,{resume:true});
+   return runtime.startNodeApply(args,{resume:true,...(continuation?{continuation}:{})});
   case 'dock_node_status':return runtime.nodeApplyStatus(args.operation_id);
   case 'dock_node_wait':return runtime.waitNodeApply(args.operation_id,{timeoutMs:args.timeout_ms??1000,signal});
   case 'dock_node_cancel':return runtime.cancelNodeApply(args.operation_id);

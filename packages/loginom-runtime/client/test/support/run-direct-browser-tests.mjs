@@ -6,6 +6,8 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright-core';
 
+assert.notEqual(process.getuid?.(), 0, 'Native Chromium acceptance requires a non-root user with the Chromium sandbox enabled');
+
 const pinned = JSON.parse(await readFile(new URL('../../../../product/loginom-release.json', import.meta.url), 'utf8'));
 assert.equal(process.versions.node, pinned.nodeVersion, 'Use the pinned test Node');
 const browser = process.env.LOGINOM_DOCK_TEST_BROWSER || chromium.executablePath();

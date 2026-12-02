@@ -60,7 +60,14 @@ async function loginomFixture(evidence, logoutFails) {
       return { dispose: async () => {} }
     },
     locator: (selector) => ({
-      or: () => ({ first: () => ({ waitFor: async () => {} }) }),
+      first: () => ({ waitFor: async () => assert.equal(loggedIn, true) }),
+      filter: ({ visible, has, hasNot }) => {
+        if (visible === true) return { selector }
+        assert.equal(selector, "html")
+        assert.match(has.selector, /edtUsername/)
+        assert.match(hasNot.selector, /btnAvatar/)
+        return { waitFor: async () => assert.equal(loggedIn, false) }
+      },
       isVisible: async () => loggedIn,
       click: async () => {
         assert.equal(loggedIn, true)
@@ -69,10 +76,6 @@ async function loginomFixture(evidence, logoutFails) {
           loggedIn = false
           await appendFile(evidence, "logout\n")
         } else assert.match(selector, /btnAvatar/)
-      },
-      waitFor: async ({ state }) => {
-        assert.equal(loggedIn, false)
-        assert.match(selector, state === "visible" ? /edtUsername/ : /btnAvatar/)
       },
     }),
   }
@@ -127,11 +130,11 @@ for (const logoutFails of [false, true]) test(
     assert.equal(reply.id, operation)
     return reply
   }
-  assert.deepEqual((await request("start", {
+  assert.deepEqual(await request("start", {
     protocol: 1, generation: 2, chat: "fixture", stateDir: join(directory, "state"), resources: directory,
     packageScan: true, headless: true,
     connection: { url: "http://127.0.0.1", username: "fixture", password: "", apiKey: "" },
-  })).result, { packageScan: true, protocol: 1, generation: 2 })
+  }), { id: "start", result: { packageScan: true, protocol: 1, generation: 2 } })
   assert.deepEqual(await request("packageList", "/"), { id: "packageList", result: { folder: "/", slow: false, entries: [
     { kind: "folder", name: "common", path: "/common" },
     { kind: "folder", name: "granted", path: "/granted" },

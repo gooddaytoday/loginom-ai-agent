@@ -495,6 +495,8 @@ export function fromPromise(plugin: Plugin) {
                 (decoded) => host.permission.reply(decoded, resolveNotice && Effect.promise(resolveNotice)),
               )(input)
             },
+            ask: (input) =>
+              run(Schema.decodeUnknownEffect(AssertInput)(input).pipe(Effect.flatMap(host.permission.ask))),
             assert: (input) =>
               run(Schema.decodeUnknownEffect(AssertInput)(input).pipe(Effect.flatMap(host.permission.assert))),
           },

@@ -8,6 +8,7 @@ import {
   PermissionDock,
   QuestionRenderer,
   ShellNavigation,
+  TimelineInstructionSource,
   subscribeBuiltinDeepLinks,
   type NavigationActivity,
   type NavigationSession,
@@ -15,7 +16,7 @@ import {
   type ShellNavigationInput,
 } from "@opencode/plugin/gui/builtin"
 import { Option, Schema } from "effect"
-import { createMemo, createSignal, lazy, onCleanup, Show, Suspense } from "solid-js"
+import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
 import { registerComposer } from "./composer"
 import {
@@ -38,9 +39,12 @@ import PermissionPrompt from "./permission-dock"
 import { permissionDescription } from "./permission-model"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerPackageWindows } from "./package-windows"
+import { profileService } from "./profile-service"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
-import setupSteps from "./step-renderer"
+import { registerStepFailure } from "./step-failure/register"
+import { createStepProtection } from "./step-busy"
+import { registerSteps } from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
 import { createConnection } from "./connection"
@@ -57,6 +61,7 @@ function Navigation(props: {
   input: ShellNavigationInput
   text: SidebarText
   create(name: string, signal: AbortSignal): Promise<void>
+  renderAttention: ComponentProps<typeof ConversationSidebar>["renderAttention"]
 }) {
   const loose = createMemo(() => props.input.sessions.filter((session) => session.hiddenProject))
 
@@ -96,20 +101,21 @@ function Navigation(props: {
       onLoadProjectSessions={props.input.loadProjectSessions}
       onOpenProject={props.input.openProject}
       onOpenConversation={props.input.openSession}
+      renderAttention={props.renderAttention}
     />
   )
 }
 
-function packageInput(selection: PackageSelection): PackageInput {
-  return selection.kind === "loginom" ? { kind: "loginom", package: selection.package } : selection
-}
-
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  setupSteps(ctx)
-  setupPackageSchema(ctx)
+  ctx.add(TimelineInstructionSource, "api/loginom-profile")
+
+  const failure = registerStepFailure(ctx)
+  const protection = createStepProtection(() => ctx.sessions.current())
+  const packageSchema = setupPackageSchema(ctx)
+  registerSteps(ctx, protection, failure.confirmed, packageSchema)
   registerNodeContext(ctx)
   windowSetup(ctx)
-  registerPackageWindows(ctx)
+  registerPackageWindows(ctx, () => protection.active() !== undefined)
 
   const connection = createConnection(ctx)
 
@@ -274,6 +280,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
 
   const Catalog = lazy(() => import("./catalog-page"))
+  const NewSkill = lazy(() => import("./new-skill-page"))
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
   const history = ctx.stores.recent
@@ -299,6 +306,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           upload={!!options.upload}
           initialFile={options.file}
           acceptsFile={options.action?.acceptsFile ?? !options.action}
+          chooseLocal={options.action?.chooseLocal}
           recent={(account) => history.value.accounts[account] ?? []}
           refreshSelection={() => {
             setConnectionCheck((value) => value + 1)
@@ -324,7 +332,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             }
 
             dialog.close()
-            options.action?.run(packageInput(input))
+            options.action?.run(input)
             options.select?.(input)
           }}
         />
@@ -335,7 +343,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const upload = (file?: File) => open({ upload: true, file, select: setSelected })
 
   const pick = (select: (input: PackageInput) => void, showPage: () => void) =>
-    open({ select: (selection) => select(packageInput(selection)), showPage })
+    open({ select, showPage })
 
   ctx.provide(PackagePicker, {
     open: (action) => open({ action }),
@@ -356,7 +364,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
     })
 
-    action.run(packageInput(selection))
+    action.run(selection)
   }
 
   registerComposer(ctx, {
@@ -406,6 +414,18 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ),
   })
 
+  ctx.add(Page, {
+    id: "new-skill",
+    get title() {
+      return ctx.t("catalog.own.new")
+    },
+    render: () => (
+      <Suspense>
+        <NewSkill />
+      </Suspense>
+    ),
+  })
+
   ctx.add(PermissionDock, {
     id: "loginom",
     matches: (request) => permissionDescription(request) !== undefined,
@@ -431,6 +451,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   if (ctx.desktop) {
     const folders = ctx.main(ManagedFolders)
     const ProjectPage = lazy(() => import("./project-page"))
+    const server = createMemo(() => profileService(ctx))
 
     ctx.add(ShellNavigation, {
       get newSessionTitle() {
@@ -446,6 +467,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         <Navigation
           input={input}
           text={(key) => ctx.t(key)}
+          renderAttention={(session) => (
+            <failure.Attention server={server()?.id} sessionID={session().id} busy={session().activity !== "idle"} />
+          )}
           create={async (requested, attempt) => {
             const signal = AbortSignal.any([attempt, ctx.signal])
             const names = await input.projectNames(signal)

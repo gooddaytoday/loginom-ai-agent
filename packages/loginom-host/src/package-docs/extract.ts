@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { basename } from "node:path"
 import { extractPackageBytes } from "./extract-bytes"
-import { child, items, withSavedPackage } from "./saved-package-reader.mjs"
+import { child, items, withSavedPackage } from "../../../loginom-runtime/client/lib/saved-package-reader.mjs"
 
 export { extractPackageBytes, extractPackageVariables, type PackageStructure } from "./extract-bytes"
 

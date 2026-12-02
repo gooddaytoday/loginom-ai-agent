@@ -4,7 +4,7 @@
 // profiles: {canonical|compact:{functions,constants,datetime}}. The loaded build,
 // reported by collect, selects its complete pin set; the interface selects only
 // the method id and its getter pin.
-export async function createNativeVariantReader(source,{deadline,stable,variableValue=false,treeValue=false,directSource=false},decode,collect,profiles,treePins,sourcePins) {
+export async function createNativeVariantReader(source,{deadline,stable,variableValue=false,treeValue=false,directSource=false,drainPending=false},decode,collect,profiles,treePins,sourcePins) {
  const need=(ok,message)=>{if(!ok)throw Error('Variant read: '+message);};
  const session=source.$S,identity=source.$,owner=identity?.$OW,object=identity?.$O;
  const interfaceId=treeValue?166:variableValue?427:directSource?71:116;
@@ -56,7 +56,7 @@ export async function createNativeVariantReader(source,{deadline,stable,variable
    }catch(error){try{request?.Release();}catch{uncertain=true;}throw error;}
    const cell=await new Promise((resolve,reject)=>{
     pending++;
-    const timer=setTimeout(()=>{retired=true;reject(Error('Variant read: deadline; native cancellation unproven'));},Math.max(1,Math.min(30000,deadline-Date.now())));
+    const timer=drainPending?undefined:setTimeout(()=>{retired=true;reject(Error('Variant read: deadline; native cancellation unproven'));},Math.max(1,Math.min(30000,deadline-Date.now())));
     try{session.DispatchMessageAsync(request,false).continueWith(task=>{
      let response,cell,error;
      try{

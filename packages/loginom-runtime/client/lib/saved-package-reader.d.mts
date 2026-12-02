@@ -18,7 +18,7 @@ export function withSavedPackage<T>(
   xmlBudget: number | undefined,
   read: (archive: {
     xml: (name: string) => Promise<XmlElement | undefined>
-    units: () => Promise<string[]>
+    units: (options?: { usePackageIndex?: boolean }) => Promise<string[]>
     has: (name: string) => boolean
   }) => Promise<T>,
   limitError?: string,
