@@ -21,7 +21,8 @@ export type CheckConversation = Pick<MountedSession, "id" | "server" | "director
 
 type State =
   | { kind: "parameters" | "access" }
-  | { kind: "running" | "stopped" | "failed" | "unconfirmed"; conversation?: CheckConversation }
+  | { kind: "running"; conversation?: CheckConversation; admitted?: true }
+  | { kind: "stopped" | "failed" | "unconfirmed"; conversation?: CheckConversation }
   | { kind: "result"; conversation: CheckConversation; report: CheckReport }
 
 const steps = ["docs.parameters", "docs.access", "docs.execution", "docs.result"] as const
@@ -198,6 +199,9 @@ export default function PackageCheck(props: {
       )
 
       if (!admitted.granted) throw Error("PACKAGE_CHECK_SCOPE_DENIED")
+
+      signal.throwIfAborted()
+      setState({ kind: "running", conversation: run, admitted: true })
       await target.client.experimental.session.wait({ sessionID: session.id }, request(300_000))
       const report = reportFrom(await target.client.session.context({ sessionID: session.id }, request(15_000)))
 
@@ -359,7 +363,7 @@ export default function PackageCheck(props: {
                 <p role="status">{t("check.running")}</p>
                 <div class="mt-3 flex flex-wrap gap-2">
                   <ui.Button onClick={() => void stop()}>{t("docs.stop")}</ui.Button>
-                  <Show when={current.kind === "running" && current.conversation}>
+                  <Show when={current.kind === "running" && current.admitted && current.conversation}>
                     {(target) => <ui.Button onClick={() => conversation(target())}>{t("docs.fullChat")}</ui.Button>}
                   </Show>
                 </div>
