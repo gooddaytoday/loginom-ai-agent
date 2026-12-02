@@ -11,6 +11,9 @@ const calculating = "Идёт расчёт"
 const dashboardLabel = "Dashboard"
 const pageSize = 100
 const dataLabel = "Данные узла"
+const desktopChannels = [["prod", "Открыть чат в Desktop"], ["beta", "Desktop Beta"], ["dev", "Desktop Dev"]] as const
+type DesktopChannel = (typeof desktopChannels)[number][0]
+declare const DESKTOP_SCHEMES: Readonly<Record<DesktopChannel, string>>
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
   const node = doc.createElement(tag)
@@ -36,6 +39,7 @@ start()
 function start() {
   const studioHttpsPort = doc.currentScript?.getAttribute("data-dashboard-studio-https-port")
   let supported: boolean | undefined
+  const windows = /\bWindows\b/.test(navigator.userAgent)
   async function post(path: string, body: unknown, signal?: AbortSignal) {
     const res = await fetch(location.origin + "/dashboard/" + path, {
       method: "POST",
@@ -195,14 +199,17 @@ function start() {
           }))
         }
         title.textContent = nodeName
-        const chatUrl = (id: string) => `loginom-ai-agent://dashboard?id=${id}&action=${lookup.hash ? "edit" : "create"}`
-        const desktopLink = (id: string) => {
-          const link = element("a", "Открыть чат в Desktop")
-          link.href = chatUrl(id)
-          link.target = "_blank"
-          link.rel = "noopener"
-          return link
-        }
+        const chatUrl = (id: string, action: "create" | "edit", channel: DesktopChannel = "prod") =>
+          `${DESKTOP_SCHEMES[channel]}://dashboard?id=${id}&action=${action}`
+        const desktopLinks = (id: string, action: "create" | "edit") =>
+          desktopChannels.slice(0, windows ? 3 : 1).map(([channel, label]) => {
+            const link = element("a", label)
+            link.href = chatUrl(id, action, channel)
+            link.target = "_blank"
+            link.rel = "noopener"
+            link.style.cssText = "white-space:nowrap;margin-inline-end:.75em"
+            return link
+          })
         const snapshotAction = (action: (id: string) => void | Promise<void>) => {
           const task = pending.then(async () => {
             if (overlay !== section) return
@@ -233,10 +240,11 @@ function start() {
         if (!lookup.hash) {
           const snapshot = await capture()
           if (!snapshot || overlay !== section) return
-          const chat = desktopLink(snapshot.id)
-          note.replaceChildren("Опишите dashboard для узла «" + nodeName + "» в чате. ", chat)
-          // A long first execution can outlive the browser's user gesture. The same link remains clickable.
-          chat.click()
+          const links = desktopLinks(snapshot.id, "create")
+          note.replaceChildren("Опишите dashboard для узла «" + nodeName + "» в чате. ", ...links)
+          // On Windows a person can select the installed channel before opening the chat.
+          // Elsewhere a long calculation can exhaust the gesture, so leave a clickable link.
+          if (!windows) links[0].click()
         } else await show(available)
         schedule()
         function schedule() {
@@ -264,11 +272,11 @@ function start() {
           chat.style.textDecoration = "underline"
           chat.onclick = () => snapshotAction(id => {
             // A queued calculation can outlive the user gesture required for opening Desktop.
-            if (!navigator.userActivation?.isActive) {
-              inform("Продолжите в Desktop: ", desktopLink(id))
+            if (windows || !navigator.userActivation?.isActive) {
+              inform("Продолжите в Desktop: ", ...desktopLinks(id, "edit"))
               return
             }
-            window.open(chatUrl(id), "_blank", "noopener")
+            window.open(chatUrl(id, "edit"), "_blank", "noopener")
           })
           const state = async (params = available) => {
             const error = errors.get(lookup.key) ?? null
