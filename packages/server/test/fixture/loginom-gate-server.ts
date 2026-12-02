@@ -161,6 +161,14 @@ await Effect.runPromise(
           const conversation = request.messages
             .flatMap((message) => message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])))
             .join("\n")
+          if (prompt?.includes(catalogSkill.followUp)) {
+            assert(conversation.includes(catalogSkill.tryReply))
+            const leaked = conversation.includes(catalogSkill.instructions) || guidance.includes(catalogSkill.instructions)
+            return TestLLM.text(
+              leaked ? "Получил инструкции пробы в обычном запросе." : catalogSkill.followUpReply,
+              crypto.randomUUID(),
+            )
+          }
           if (prompt?.includes(catalogSkill.enabled)) {
             assert(guidance.includes(catalogSkill.description))
             assert(!conversation.includes(catalogSkill.instructions))

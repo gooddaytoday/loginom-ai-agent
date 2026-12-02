@@ -7,6 +7,8 @@
       "title": "User skill authoring and explicit draft skill mentions (LAB-2837)",
       "paths": [
         "packages/core/src/plugin/product.ts",
+        "packages/core/src/session/recent-text.ts",
+        "packages/util/src/skill-attachment-scope.ts",
         "packages/app/src/shell/tabs/tabs.tsx",
         "packages/app/src/composer/state.ts",
         "packages/app/src/composer/schema.ts",
@@ -23,7 +25,7 @@
         "packages/server/test/fixture/loginom-gate-server.ts",
         "packages/server/test/fixture/loginom-gate-scenarios.ts"
       ],
-      "note": "The product registers reference files through the internal skill service and applies the location policy. Built-in draft navigation seeds the existing skill mention, the composer marks its trial, and the transcript shows delivered skill attachments. The public plugin contracts keep their existing shapes."
+      "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes."
     },
     {
       "id": "CAT-28",
