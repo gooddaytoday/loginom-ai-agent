@@ -64,18 +64,20 @@ export interface ProviderSetupProps {
   ) => Promise<void>
 }
 
+export type ProviderSetupPlacement = "first" | "normal" | "hidden"
+
 /** A form that connects a provider not yet present in the integration catalog. */
 export interface ProviderSetup {
   /** Stable identifier for the setup action. */
   readonly id: string
   /** Localized label for the action and dialog. */
   readonly title: string
-  /** Reports whether to list this action first, initially and on changes until the dialog aborts the signal. */
-  readonly preferFirst?: (
+  /** Reports where to offer setup, initially and on changes until the host aborts the signal. */
+  readonly placement?: (
     client: () => OpenCodeClient,
     directory: string | undefined,
     signal: AbortSignal,
-    report: (first: boolean) => void,
+    report: (placement: ProviderSetupPlacement) => void,
     listen: (handler: (event: OpenCodeEvent) => void) => VoidFunction,
   ) => Promise<void>
   /** Identifies configured providers to place alongside the action in Settings. */

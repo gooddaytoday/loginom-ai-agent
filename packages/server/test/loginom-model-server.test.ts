@@ -1,7 +1,9 @@
 import { expect } from "bun:test"
+import { createHash } from "node:crypto"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { OpenCode } from "@opencode/client/promise"
+import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Deferred, Effect, Fiber, Layer, PlatformError, Schedule } from "effect"
@@ -65,6 +67,57 @@ const fixture = (ids: readonly string[], echo?: { key: string; id: string }) =>
     }),
     ({ server }) => Effect.promise(() => server.stop(true)),
   )
+
+for (const policy of ["none", "only test", "allow one address", "deny custom servers"]) {
+  it.live(`reports custom setup and discovery under policy: ${policy}`, () =>
+    Effect.gen(function* () {
+      const { path } = yield* tmpdirScoped("loginom-model-server-policy-")
+      const model = yield* fixture(["alpha"])
+      const addressID = `loginom-model-server-${createHash("sha256").update(model.address).digest("hex")}`
+      const policies: ConfigPolicy.Info[] =
+        policy === "none"
+          ? []
+          : [
+              {
+                action: "integration.connect",
+                resource: policy === "deny custom servers" ? "loginom-model-server-*" : "*",
+                effect: "deny",
+              },
+              {
+                action: "integration.connect",
+                resource: policy === "allow one address" ? addressID : "test",
+                effect: "allow",
+              },
+            ]
+      const routes = yield* serveRoutes({
+        database: { path: ":memory:" },
+        config: { directory: path, project: false, content: JSON.stringify({ policies }) },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      yield* routes.pluginsLoaded(path)
+      const client = OpenCode.make({
+        baseUrl: "http://opencode.local",
+        fetch: Object.assign(
+          (input: RequestInfo | URL, init?: RequestInit) => routes.handler(new Request(input, init)),
+          { preconnect: fetch.preconnect },
+        ),
+      })
+      const rpc = client.rpc(ModelServerRpc)
+      const options = { location: { directory: path } }
+      const allowed = policy === "none" || policy === "allow one address"
+
+      expect(yield* Effect.promise(() => rpc.catalogAvailable({}, options))).toMatchObject({
+        ok: true,
+        connectAllowed: allowed,
+      })
+      expect(yield* Effect.promise(() => rpc.discover({ address: model.address }, options))).toEqual(
+        allowed ? { ok: true, value: ["alpha"] } : { ok: false, issue: "modelServerDenied" },
+      )
+      expect(model.requests).toHaveLength(allowed ? 1 : 0)
+    }),
+  )
+}
 
 it.live(
   "discovers, reconnects and removes two model servers without exposing credentials or following redirects",

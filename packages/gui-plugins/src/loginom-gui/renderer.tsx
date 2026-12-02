@@ -196,12 +196,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("modelServerTitle")
     },
     matchesProvider: isModelServerID,
-    async preferFirst(client, directory, signal, report, listen) {
+    async placement(client, directory, signal, report, listen) {
       const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
 
       if (signal.aborted) return
 
-      const isAvailability = Schema.is(ModelServerRpc.events.catalogAvailabilityChanged.schema)
       let revision = 0
 
       const refresh = async () => {
@@ -215,18 +214,17 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           },
         )
 
-        if (!signal.aborted && requested === revision && result.ok) report(!result.value)
+        if (!signal.aborted && requested === revision && result.ok)
+          report(result.connectAllowed === false ? "hidden" : result.value ? "normal" : "first")
       }
 
       const unsubscribe = listen((event) => {
-        if (event.type === "server.connected") return void refresh().catch(() => undefined)
-
-        if (event.type !== `rpc.${ModelServerRpc.id}.catalogAvailabilityChanged`) return
-
-        if (!isAvailability(event.data)) return
-
-        revision++
-        report(!event.data.available)
+        if (
+          event.type === "server.connected" ||
+          event.type === "config.updated" ||
+          event.type === `rpc.${ModelServerRpc.id}.catalogAvailabilityChanged`
+        )
+          void refresh().catch(() => undefined)
       })
 
       signal.addEventListener("abort", unsubscribe, { once: true })
