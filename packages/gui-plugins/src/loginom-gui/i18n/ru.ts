@@ -751,6 +751,11 @@ export default {
   "catalog.noResults": "Ничего не нашлось",
   "catalog.empty": "В этом разделе пока ничего нет",
   "catalog.reset": "Сбросить фильтры",
+  "catalog.soon": "Скоро",
+  "catalog.item.package-improve.title": "Улучшить",
+  "catalog.item.regression-studio.title": "Regression Studio",
+  "catalog.item.scenario-tournament.title": "Scenario Tournament",
+  "catalog.item.migration-bridge.title": "Migration Bridge",
   "catalog.item.loginom-automation.title": "Построить сценарий Loginom",
   "catalog.item.loginom-automation.draft": "Помоги построить сценарий Loginom.",
   "catalog.item.loginom-automation.description":

@@ -12,6 +12,7 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
+import { stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { watchPackageSelection } from "./package-selection"
@@ -23,7 +24,9 @@ const packageFile = {
 
 const check = { label: "composerCheck", skill: "package-linter", prompt: "composerCheckPrompt" } as const
 
-const catalogActions = ["composerImprove", "composerCompare"] as const
+const legacyCatalogActions = ["composerImprove", "composerCompare"] as const
+
+const upcomingLocalActions = upcomingPackageActions.filter((item) => item.id !== check.skill)
 
 export function registerComposer(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
@@ -38,6 +41,7 @@ export function registerComposer(
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
   const drafts = new WeakMap<object, Signal<RemotePackageSelection | undefined>>()
+  const stageD = stageDEntriesEnabled(ctx.app.channel)
 
   const draftPackage = (draft: ComposerSlotInput["draft"]) => {
     const existing = drafts.get(draft)
@@ -154,26 +158,41 @@ export function registerComposer(
               </Button>
             </Tooltip>
           </Show>
-          <For each={catalogActions}>
-            {(action) => (
-              <Button
-                type="button"
-                variant="ghost-muted"
-                size="small"
-                title={ctx.t("composerAddAction")}
-                onClick={() => catalog(props.input)}
-              >
-                <Icon name="plus" size="small" />
-                {ctx.t(action)}
-              </Button>
-            )}
-          </For>
+          <Show
+            when={stageD}
+            fallback={
+              <For each={legacyCatalogActions}>
+                {(action) => (
+                  <Button
+                    type="button"
+                    variant="ghost-muted"
+                    size="small"
+                    title={ctx.t("composerAddAction")}
+                    onClick={() => catalog(props.input)}
+                  >
+                    <Icon name="plus" size="small" />
+                    {ctx.t(action)}
+                  </Button>
+                )}
+              </For>
+            }
+          >
+            <For each={props.source === "file" ? upcomingLocalActions : upcomingPackageActions}>
+              {(action) => (
+                <Button type="button" variant="ghost-muted" size="small" disabled>
+                  {ctx.t(action.packageLabel)} · {ctx.t("catalog.soon")}
+                </Button>
+              )}
+            </For>
+          </Show>
           <Button type="button" variant="ghost-muted" size="small" onClick={() => catalog(props.input)}>
             {ctx.t("composerMore")}
           </Button>
           <Show when={props.source === "loginom"}>
             <div class="flex w-full flex-wrap items-center gap-1">
-              <span class="text-xs text-v2-text-text-muted">{ctx.t("composerLocalPackageRequired")}</span>
+              <Show when={!stageD}>
+                <span class="text-xs text-v2-text-text-muted">{ctx.t("composerLocalPackageRequired")}</span>
+              </Show>
               <Button type="button" variant="ghost-muted" size="small" onClick={() => props.input.attach()}>
                 {ctx.t("composerChooseLocalPackage")}
               </Button>

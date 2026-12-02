@@ -48,12 +48,11 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
     await test.step("Открыть каталог и карточку комплектного действия", async () => {
       await openCatalog(page, "Каталог")
       const cards = page.getByRole("article")
-      await expect(cards.getByRole("heading")).toHaveText([
-        "Построить сценарий Loginom",
-        "Документировать",
-        "Создать дашборд",
-        "Проверить",
-      ])
+
+      for (const name of ["Построить сценарий Loginom", "Документировать", "Создать дашборд", "Проверить"]) {
+        await expect(cards.getByRole("heading", { name, exact: true })).toBeVisible()
+      }
+
       await expect(page.getByRole("button", { name: "Создать своё", exact: true })).toBeEnabled()
       await gateScreenshot(page, info, "07-catalog")
 
