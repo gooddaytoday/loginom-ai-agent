@@ -447,7 +447,7 @@ async function managedFixture() {
                 end();
               }
             }
-            const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/bridge.mjs", import.meta.url).href)});
+            const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/action-reply.mjs", import.meta.url).href)});
             const { boundedUserToolReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-response-budget.mjs", import.meta.url).href)});
             const reply = actionReply({
               status: mode === 'NOT_APPLIED' || mode === 'FAILED' ? mode : 'SUCCEEDED',

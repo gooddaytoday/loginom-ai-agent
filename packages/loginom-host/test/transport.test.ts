@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test"
 import { supervise } from "../src/supervisor"
-import { fileURLToPath } from "node:url"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 test("private disconnect rejects pending and future requests without waiting for timeout", async () => {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
@@ -12,7 +15,11 @@ test("private disconnect rejects pending and future requests without waiting for
     target: "node",
   })
   if (!built.success) throw new Error("Transport test bundle failed")
-  const module = "data:text/javascript;base64," + Buffer.from(await built.outputs[0].text()).toString("base64")
+  // The bundle can exceed Linux's 128 KiB limit on one argument, so the child imports it from a file.
+  const directory = await mkdtemp(join(tmpdir(), "loginom-transport-"))
+  const bundle = join(directory, "transport.mjs")
+  await Bun.write(bundle, built.outputs[0])
+  const module = pathToFileURL(bundle).href
   const script = `
     import { MessageChannel } from "node:worker_threads";
     import assert from "node:assert/strict";
@@ -44,6 +51,7 @@ test("private disconnect rejects pending and future requests without waiting for
   } finally {
     clearTimeout(timeout)
     child.kill()
+    await rm(directory, { recursive: true, force: true })
   }
 })
 
