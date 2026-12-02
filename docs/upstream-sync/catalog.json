@@ -131,12 +131,16 @@
     {
       "id": "CAT-19",
       "title": "Initial profile instruction entries",
-      "note": "LAB-2839: record only initial instruction-entry source keys when their payloads reach the prepared primary system prompt and the model produces output. The native Worked row summarizes the profile source once per turn and discloses it as a step. No GUI SDK seam is added.",
+      "note": "LAB-2839: record only initial instruction-entry source keys when their payloads reach the prepared primary system prompt and the model produces output. Match payloads after context hooks independently of their framing and discount occurrences already present outside the entry. A declarative built-in registry supplies source keys to the timeline. The native Worked row groups the instruction notice and work steps of a finished turn.",
       "paths": [
         "packages/core/src/session/runner/llm.ts", "packages/core/src/session/runner/step.ts",
         "packages/core/src/session/runner/publish-llm-event.ts", "packages/core/src/session/message-updater.ts",
         "packages/client/src/solid/data.ts", "packages/core/src/session/instruction-entry.ts",
         "packages/app/src/session/timeline/controller.tsx", "packages/session-ui/src/timeline-next/row.tsx",
+        "packages/app/src/session/timeline/message-timeline.tsx", "packages/app/src/session/timeline/virtualizer.tsx",
+        "packages/app/src/session/timeline/worked-steps.ts", "packages/app/src/runtime/plugin/host.tsx",
+        "packages/app/component-tests/timeline-virtualizer.fixture.tsx",
+        "packages/plugin/src/gui/builtin.ts", "packages/gui-plugins/README.md",
         "packages/session-ui/src/timeline/session-timeline-row.tsx", "packages/session-ui/src/timeline-next/projection.ts",
         "packages/session-ui/src/timeline/projection.ts", "packages/session-ui/src/timeline/timeline-row.ts",
         "packages/session-ui/src/timeline-next/projection.test.ts",

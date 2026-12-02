@@ -73,7 +73,7 @@ type Input = {
   queuedCompactionIDs: readonly string[]
   turnDiffs: boolean
   toolSeparate?: ToolSeparation
-  instructionSource?: string
+  instructionSources?: ReadonlySet<string>
   /** Whether a part shows. Text and thoughts are read through signals, so a streamed delta does not rebuild the rows. */
   shows: (content: Content) => boolean
 }
@@ -109,7 +109,7 @@ export function createNextTimelineProjection(input: {
   /** Summarize each finished turn's changed files after it. */
   turnDiffs?: Accessor<boolean>
   toolSeparate?: Accessor<ToolSeparation | undefined>
-  instructionSource?: string
+  instructionSources?: Accessor<ReadonlySet<string>>
 }) {
   const sessionMessageByID = createMemo(
     () => new Map(input.sessionMessages().map((message) => [message.id, message] as const)),
@@ -151,7 +151,7 @@ export function createNextTimelineProjection(input: {
       queuedCompactionIDs: input.queuedCompactionIDs?.() ?? [],
       turnDiffs: input.turnDiffs?.() ?? false,
       toolSeparate: input.toolSeparate?.(),
-      instructionSource: input.instructionSource,
+      instructionSources: input.instructionSources?.(),
       shows: (content) =>
         content.type === "tool"
           ? contentShows(detail, content)
@@ -310,7 +310,7 @@ function constructRows(input: Input) {
         visible,
         commentary,
         input.toolSeparate,
-        input.instructionSource,
+        input.instructionSources,
       )
     }),
   ]
@@ -451,7 +451,7 @@ function turnRows(
   isVisible: (content: Content) => boolean,
   commentary: ReadonlySet<Content>,
   toolSeparate?: ToolSeparation,
-  instructionSource?: string,
+  instructionSources?: ReadonlySet<string>,
 ) {
   const rows: TimelineRow.TimelineRow[] = []
   const assistantMessages = turn.entries.flatMap((entry) => (entry.type === "assistant" ? [entry.message] : []))
@@ -463,7 +463,7 @@ function turnRows(
   if (previousTurn) rows.push(new TimelineRow.TurnGap({ userMessageID: turn.id }))
 
   if (turn.user) rows.push(new TimelineRow.UserMessage({ userMessageID: turn.id }))
-  const worked = instructionWorkedRow(turn.id, assistantMessages, instructionSource)
+  const worked = instructionWorkedRow(turn.id, assistantMessages, instructionSources)
 
   if (worked) rows.push(worked)
 

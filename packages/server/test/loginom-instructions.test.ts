@@ -24,7 +24,7 @@ it.live(
     Effect.gen(function* () {
       const profile = (yield* tmpdirScoped("loginom-instructions-profile-")).path
       const project = (yield* tmpdirScoped("loginom-instructions-project-")).path
-      const projectText = "Project instructions: use test data."
+      const projectText = "Project instructions: use a test dataset."
       const profileText = "Profile instructions: answer in Russian."
       const provider = Provider.ID.claudeAgent
       yield* Effect.promise(() => Bun.write(path.join(project, "AGENTS.md"), projectText))
@@ -146,33 +146,54 @@ it.live(
         data: [expect.objectContaining({ metadata: { instructionSources: ["api/loginom-profile"] } })],
       }
       expect(yield* messages(original.id)).toMatchObject(recordedSource)
-      const reformatted = yield* create("Reformatted instructions")
+      const inline = yield* create("Instructions after an inline heading")
+      const multiline = yield* create("Instructions after a standalone heading")
       const dropped = yield* create("Dropped instructions")
+      yield* rpc(profile, "save", { text: "a" })
+      const short = yield* create("Dropped short instruction")
+      yield* rpc(profile, "save", { text: profileText })
       const services = Context.get(server.context, LocationServiceMap.Service).get(location)
       const hooks = yield* PluginHooks.Service.pipe(Effect.provide(services))
-      const originalBlock = `<context key="loginom-profile">\n${profileText}\n</context>`
-      const header = "# Department rules\n"
+      const headings = new Map([
+        [inline.id, "Department rules: "],
+        [multiline.id, "# Department rules\n"],
+      ])
       yield* hooks.register("session", "context", (event) =>
         Effect.sync(() => {
-          if (event.sessionID !== reformatted.id && event.sessionID !== dropped.id) return
-          const replacement = event.sessionID === reformatted.id ? header + profileText : ""
-          event.system = event.system.map((part) => ({ ...part, text: part.text.replace(originalBlock, replacement) }))
+          const header = headings.get(event.sessionID)
+          if (header === undefined && event.sessionID !== dropped.id && event.sessionID !== short.id) return
+
+          const body = event.sessionID === short.id ? "a" : profileText
+          const block = `<context key="loginom-profile">\n${body}\n</context>`
+          const replacement = header === undefined ? "" : header + body
+          event.system = event.system.map((part) => {
+            if (!part.text.includes(block)) return part
+
+            const text = part.text.replace(block, replacement)
+
+            return event.sessionID === inline.id ? { type: part.type, text } : { ...part, text }
+          })
           const claudeInstructions = event.options.claudeCodeInstructions
           if (typeof claudeInstructions === "string")
-            event.options.claudeCodeInstructions = claudeInstructions.replace(originalBlock, replacement)
+            event.options.claudeCodeInstructions = claudeInstructions.replace(block, replacement)
         }),
       )
-      yield* sessions.prompt({ sessionID: reformatted.id, text: "Use the reformatted instructions" })
-      yield* sessions.wait(reformatted.id)
-      yield* checkRequest(reformatted.id, "primary", header + profileText)
-      const reformattedMessages = yield* messages(reformatted.id)
-      expect(reformattedMessages).toMatchObject(recordedSource)
-      expect(JSON.stringify(reformattedMessages)).not.toContain(profileText)
+      for (const [id, heading] of headings) {
+        yield* sessions.prompt({ sessionID: id, text: "Use the reformatted instructions" })
+        yield* sessions.wait(id)
+        yield* checkRequest(id, "primary", heading + profileText)
+        const reformattedMessages = yield* messages(id)
 
-      yield* sessions.prompt({ sessionID: dropped.id, text: "Continue with the remaining context" })
-      yield* sessions.wait(dropped.id)
-      yield* checkRequest(dropped.id, "primary")
-      expect(JSON.stringify(yield* messages(dropped.id))).not.toContain("api/loginom-profile")
+        expect(reformattedMessages).toMatchObject(recordedSource)
+        expect(JSON.stringify(reformattedMessages)).not.toContain(profileText)
+      }
+
+      for (const session of [dropped, short]) {
+        yield* sessions.prompt({ sessionID: session.id, text: "Continue with the remaining context" })
+        yield* sessions.wait(session.id)
+        yield* checkRequest(session.id, "primary")
+        expect(JSON.stringify(yield* messages(session.id))).not.toContain("api/loginom-profile")
+      }
 
       const unprompted = yield* create("Generate before any prompt")
       yield* sessions.generate({ sessionID: unprompted.id, prompt: "First request" })

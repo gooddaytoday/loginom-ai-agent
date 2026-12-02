@@ -1,4 +1,5 @@
-import { profileInstructionSource } from "@opencode/gui-plugins/loginom-gui/contract"
+import { TimelineInstructionSource } from "@opencode/plugin/gui/builtin"
+import { usePluginHost } from "@/runtime/plugin/host"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { DialogFooter, DialogHeader, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { Button } from "@opencode/ui/button"
@@ -85,6 +86,8 @@ export function createTimelineController(input: {
   const data = server.ctx.data
   const toolRenderers = useData().toolRenderers
   const settings = useSettings()
+  const plugins = usePluginHost()
+  const instructionSources = createMemo(() => new Set(plugins.items(TimelineInstructionSource).map((item) => item.value)))
   const tabs = useTabs()
   const dialog = useDialog()
   const language = useLanguage()
@@ -218,7 +221,7 @@ export function createTimelineController(input: {
     queuedCompactionIDs,
     turnDiffs: settings.general.showTurnDiffs,
     toolSeparate: toolRenderers?.separate,
-    instructionSource: profileInstructionSource,
+    instructionSources,
   }
 
   const projection = input.next

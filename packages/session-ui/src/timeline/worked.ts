@@ -1,14 +1,21 @@
 import type { SessionMessageAssistant, SessionMessageUser } from "@opencode/client/promise"
+import { Schema } from "effect"
 import { TimelineRow } from "./timeline-row"
 import { isInterruptedError } from "./turn-phase-machine"
 
-export function instructionWorkedRow(turnID: string, steps: readonly SessionMessageAssistant[], source?: string) {
-  if (!source) return
+const isSourceKey = Schema.is(Schema.String)
+
+export function instructionWorkedRow(
+  turnID: string,
+  steps: readonly SessionMessageAssistant[],
+  sources?: ReadonlySet<string>,
+) {
+  if (!sources?.size) return
 
   const used = steps.some((step) => {
-    const sources: unknown = step.metadata?.instructionSources
+    const delivered: unknown = step.metadata?.instructionSources
 
-    return Array.isArray(sources) && sources.includes(source)
+    return Array.isArray(delivered) && delivered.some((key) => isSourceKey(key) && sources.has(key))
   })
 
   if (used) return new TimelineRow.Worked({ userMessageID: turnID, instructions: true })

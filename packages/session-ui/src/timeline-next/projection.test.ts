@@ -41,7 +41,7 @@ describe("New timeline projection", () => {
         sessionMessages: () => messages,
         status: () => ({ type: "idle" }),
         timelineDetail: () => detailed,
-        instructionSource: source,
+        instructionSources: () => new Set([source]),
       })
 
       const rows = timeline.rows()

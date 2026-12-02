@@ -274,6 +274,7 @@ const layer = Layer.effect(
           messages: loaded.messages,
           includeMetadataOnly: true,
         })
+        const before = transcript.system.map((part) => ({ ...part }))
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -313,7 +314,11 @@ const layer = Layer.effect(
             // A tool call can arrive during a reload; its permission check reads the session's agent.
             executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
           },
-          instructionSources: InstructionEntry.sourcesInSystem(loaded.initial, prepared.request.system),
+          instructionSources: InstructionEntry.sourcesInSystem({
+            initial: loaded.initial,
+            before,
+            system: prepared.request.system,
+          }),
           retryAttempt,
           retry: (cause, error, proposed) =>
             retry.decide({

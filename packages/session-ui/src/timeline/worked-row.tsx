@@ -2,7 +2,7 @@ import type { SessionMessageAssistant, SessionMessageInfo } from "@opencode/clie
 import { Collapsible } from "@opencode/ui/collapsible"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { Icon } from "@opencode/ui/icon"
-import { createMemo, Show } from "solid-js"
+import { createMemo, Show, type JSX } from "solid-js"
 import { timelinePreset, type TimelineDetail } from "./detail"
 import { workedDuration } from "./worked"
 
@@ -10,6 +10,8 @@ export function WorkedRow(props: {
   user: SessionMessageInfo | undefined
   steps: readonly SessionMessageAssistant[]
   instructions?: true
+  grouped?: boolean
+  children?: JSX.Element
   detail?: TimelineDetail
   open: boolean
   onOpenChange(open: boolean): void
@@ -47,13 +49,14 @@ export function WorkedRow(props: {
         <Icon name="post-skill" size="small" />
         <span>{i18n.t("ui.timeline.activity.instructionsUsed")}</span>
       </li>
+      {props.children}
     </ul>
   )
 
   return (
     <div class="w-full text-13-regular leading-text-compact text-v2-text-text-muted">
       <Show
-        when={props.instructions && !detailed()}
+        when={props.instructions && props.grouped && !detailed()}
         fallback={
           <>
             {label()}

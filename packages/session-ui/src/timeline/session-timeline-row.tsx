@@ -102,6 +102,10 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
   renderError?: (presentation: Accessor<ErrorPresentation>) => JSX.Element
   renderRetry?: SessionRetryOverride
   renderUserNotice?: (message: SessionMessageUser) => JSX.Element
+  work?: {
+    grouped(turnID: string): boolean
+    render(turnID: string, onSizeChange?: () => void): JSX.Element
+  }
   renderAnswerNote?: (userMessageID: string, answer: SessionMessageAssistant) => JSX.Element
   reasoningMode: Accessor<ReasoningMode>
   shellToolDefaultOpen: Accessor<boolean>
@@ -1336,10 +1340,13 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
               user={input.projection.messageByID().get(id())}
               steps={input.projection.assistantMessagesByParent().get(id()) ?? emptyAssistantMessages}
               instructions={current().instructions}
+              grouped={input.work?.grouped(id())}
               detail={input.timelineDetail?.()}
               open={input.disclosure.value(disclosureKey()) ?? false}
               onOpenChange={(open) => input.disclosure.set(disclosureKey(), open)}
-            />
+            >
+              {input.work?.render(id(), onSizeChange)}
+            </WorkedRow>
           </div>
         </Frame>
       )
