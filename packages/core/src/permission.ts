@@ -100,18 +100,32 @@ export class ReplyInProgressError extends Schema.TaggedError<ReplyInProgressErro
 
 export type Error = BlockedError | CorrectedError
 
-/** Saved web approvals match the URL as written. Unusual authorities get only a literal URL when it is safe to save. */
+function webOrigin(url: string) {
+  return /^https?:\/\/[^/\\?#@\s*]+(?=[/\\?#]|$)/i.exec(url)?.[0]
+}
+
+/** Save the site's authority as written. An unusual URL can only be saved literally when it has no wildcards. */
 export function site(url: string) {
-  const origin = /^https?:\/\/[^/\\?#@\s*]+(?=[/\\?#]|$)/i.exec(url)?.[0]
+  const origin = webOrigin(url)
   if (origin) return [origin, `${origin}/*`]
   return /[*?]/.test(url) ? [] : [url]
 }
 
 export function evaluate(action: string, resource: string, ...rulesets: Permission.Ruleset[]): Permission.Rule {
+  const origin = action === "webfetch" ? webOrigin(resource) : undefined
+  // A slashless query requests the same root path. Check both spellings against configured and saved rules.
+  const withRootPath =
+    origin !== undefined && resource[origin.length] === "?" ? `${origin}/${resource.slice(origin.length)}` : undefined
+
   return (
     rulesets
       .flat()
-      .findLast((rule) => Wildcard.match(action, rule.action) && Wildcard.match(resource, rule.resource)) ?? {
+      .findLast(
+        (rule) =>
+          Wildcard.match(action, rule.action) &&
+          (Wildcard.match(resource, rule.resource) ||
+            (withRootPath !== undefined && Wildcard.match(withRootPath, rule.resource))),
+      ) ?? {
       action,
       resource: "*",
       effect: "ask",

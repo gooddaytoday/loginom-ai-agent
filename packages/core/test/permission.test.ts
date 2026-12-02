@@ -642,6 +642,31 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("reuses a saved web approval for a root URL with a query and no slash", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const origin = "https://docs.example.test"
+      const url = `${origin}?lang=ru`
+      const web = (resource: string) =>
+        assertion({
+          id: Permission.ID.create(),
+          action: "webfetch",
+          resources: [resource],
+          save: Permission.site(resource),
+        })
+      const { service, fiber, request } = yield* waitForRequest(web(url))
+      yield* service.reply({ requestID: request.id, reply: "always" })
+      yield* Fiber.join(fiber)
+
+      expect((yield* service.ask(web(url))).effect).toBe("allow")
+      expect((yield* service.ask(web("https://docs.example.test.other.test?lang=ru"))).effect).toBe("ask")
+      expect((yield* service.ask(web(`${origin}:8443?lang=ru`))).effect).toBe("ask")
+
+      yield* setRules([{ action: "webfetch", resource: `${origin}/*`, effect: "deny" }])
+      expect((yield* service.ask(web(url))).effect).toBe("deny")
+    }),
+  )
+
   it.effect("edits saved approvals and enforces the edited rule", () =>
     Effect.gen(function* () {
       yield* setup()

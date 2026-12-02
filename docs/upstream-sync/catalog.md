@@ -74,7 +74,7 @@ C5.4: отдельная сессия в `packages/gui-plugins/src/updater/platf
 
 ## CAT-05 Сессия, инструменты, вложения, права, сервер
 
-- **Сохранённое веб-разрешение (LAB-3029, [upstream #66000](https://github.com/anomalyco/opencode/pull/66000)).** `packages/core/src/permission.ts` ограничивает «Всегда разрешать» сайтом для `webfetch` (`tool/plugin/webfetch.ts`), Code Mode (`codemode/fetch.ts`) и загрузки изображений (`tool/plugin/image-generate.ts`). Сохранение поддерживают тесты `packages/core/test/{permission,tool-execute,tool-webfetch,tool-image-generate}.test.ts`. Область действия описана в `services/site/src/docs/content/permissions.mdx`.
+- **Сохранённое веб-разрешение (LAB-3029, [upstream #66000](https://github.com/anomalyco/opencode/pull/66000)).** `packages/core/src/permission.ts` ограничивает «Всегда разрешать» сайтом для `webfetch` (`tool/plugin/webfetch.ts`), Code Mode (`codemode/fetch.ts`) и загрузки изображений (`tool/plugin/image-generate.ts`). Сопоставление учитывает оба написания корневого URL с query. Регрессия в `packages/core/test/permission.test.ts` проверяет повтор, другой хост, другой порт и явный запрет. Вызовы проверяют `packages/core/test/{tool-execute,tool-webfetch,tool-image-generate}.test.ts`. Область действия описана в `services/site/src/docs/content/permissions.mdx`.
 
 - **Полный запрет инструмента (LAB-3029, [upstream #65899](https://github.com/anomalyco/opencode/pull/65899)).** `packages/core/src/permission.ts` сохраняет полный запрет действия после частного запрета ресурса. Частичные `allow` и `ask` сохраняют доступ к действию. Регрессии в `packages/core/test/permission.test.ts` и `tool-registry.test.ts`.
 
