@@ -72,9 +72,13 @@ export async function confirmPackageQuit(input: {
     }
   }
 
-  const seal = async () => {
+  const seal = async (uncheckedSessions: string[]) => {
     const target = { rpcID, input: { attempt: randomUUID() } }
-    const confirmed = await input.rpc.call({ ...target, method: "prepareQuit" }, { signal: AbortSignal.timeout(10500) })
+    const confirmed = await input.rpc.call({
+      ...target,
+      method: "prepareQuit",
+      input: { ...target.input, ...(uncheckedSessions.length && { uncheckedSessions }) },
+    }, { signal: AbortSignal.timeout(10500) })
       .then(({ output }) => output === true, () => false)
     if (confirmed) return true
     await input.rpc.call({ ...target, method: "releaseQuit" }, { signal: AbortSignal.timeout(2000) }).catch(() => undefined)
@@ -158,7 +162,7 @@ export async function confirmPackageQuit(input: {
     }
   }
 
-  return unchecked.length > 0 || seal()
+  return seal(unchecked.flatMap(({ sessionID, state }) => !state || state.modified === null ? [sessionID] : []))
 }
 
 type PackageTarget = NonNullable<ReturnType<typeof packageTarget>>

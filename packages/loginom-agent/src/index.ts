@@ -956,7 +956,7 @@ export default (
           }
         }))
       },
-      prepareQuit: (value) => ServiceHost.preparePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
+      prepareQuit: ({ attempt, uncheckedSessions }) => ServiceHost.preparePackageQuit(attempt, uncheckedSessions),
       releaseQuit: (value) => ServiceHost.releasePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
       save: async (value, call) => {
         const input = Schema.decodeUnknownSync(savePackageInput)(value)

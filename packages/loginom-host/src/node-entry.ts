@@ -15,6 +15,7 @@ import { WindowChat, WindowPlacement } from "./browser-window"
 import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
 import { StepOperationId } from "./step-state"
 import { PackageRecheck } from "./package-access"
+import { PackageQuitAttempt, PreparePackageQuit } from "./package-quit"
 
 declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
 
@@ -205,12 +206,17 @@ async function dispatch(message: unknown) {
       reply({ id: message.id, result: await state.host.packageInventory(input) })
       return
     }
-    if (message.method === "package.quit.prepare" || message.method === "package.quit.release") {
-      const attempt = Schema.decodeUnknownSync(Schema.String.check(Schema.isUUID()))(input)
-      const result = message.method === "package.quit.prepare"
-        ? await state.host.preparePackageQuit(attempt)
-        : await state.host.releasePackageQuit(attempt)
-      reply({ id: message.id, result })
+    if (message.method === "package.quit.prepare") {
+      const request = Schema.decodeUnknownSync(Schema.Union([PackageQuitAttempt, PreparePackageQuit]))(input)
+      const prepared = typeof request === "string"
+        ? await state.host.preparePackageQuit(request)
+        : await state.host.preparePackageQuit(request.attempt, request.uncheckedSessions)
+      reply({ id: message.id, result: prepared })
+      return
+    }
+    if (message.method === "package.quit.release") {
+      const attempt = Schema.decodeUnknownSync(PackageQuitAttempt)(input)
+      reply({ id: message.id, result: await state.host.releasePackageQuit(attempt) })
       return
     }
     if (message.method === "package.action") {
