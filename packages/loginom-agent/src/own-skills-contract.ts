@@ -10,7 +10,7 @@ export const skillMarkdownLimit = 39_000
 export const skillArchiveLimit = skillImportLimit + 256 * 1024
 
 const identifier = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u))
-const origin = Schema.Literals(["scratch", "file"])
+const origin = Schema.Literals(["scratch", "file", "conversation"])
 const text = Schema.String.check(Schema.isMaxLength(skillFileLimit))
 const file = Schema.Struct({ path: Schema.String.check(Schema.isMaxLength(512)), text })
 const fields = {

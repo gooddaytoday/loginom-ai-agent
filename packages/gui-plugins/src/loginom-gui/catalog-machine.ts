@@ -7,6 +7,7 @@ import {
   type SkillExportLocation,
 } from "@loginom-ai-agent/loginom-agent/own-skills"
 import type { Kind, Tab, Tier } from "./catalog"
+import { removeSkillDetail, type SkillDetail } from "./conversation-skill-details"
 
 export type CatalogFilters = { tab: Tab; tier?: Tier; kind?: Kind; query: string }
 
@@ -21,12 +22,14 @@ type Fields = Pick<SkillDraft, "name" | "description" | "instructions">
 type Selection = { draft: SkillDraft; skipped: readonly string[]; accepted: boolean }
 
 export type SkillForm =
-  | { source: "scratch"; draft: SkillDraft; saving: boolean; saved?: true; issue?: "save" | "stale" }
+  | { source: "scratch" | "conversation"; draft: SkillDraft; saving: boolean; saved?: true; issue?: "save" | "stale" }
   | { source: "file"; phase: "choose" | "reading"; issue?: "file" }
   | ({ source: "file"; phase: "edit"; saving: boolean; saved?: true; issue?: "save" | "stale" } & Selection)
 
 export type FormEvent =
   | { type: "source"; source: Source }
+  | { type: "conversation"; draft: Fields }
+  | { type: "remove-detail"; detail: SkillDetail }
   | { type: "read" }
   | { type: "read-failed" }
   | ({ type: "read-done" } & Omit<Selection, "accepted">)
@@ -43,6 +46,10 @@ export function skillForm(source: Source = "scratch", draft?: SkillDraft, accept
     return { source, draft: draft ?? { name: "", description: "", instructions: "", files: [] }, saving: false }
   if (draft) return { source, phase: "edit", draft, skipped: [], accepted, saving: false }
   return { source, phase: "choose" }
+}
+
+export function conversationSkillForm(draft: Fields): SkillForm {
+  return { source: "conversation", draft: { ...draft, files: [] }, saving: false }
 }
 
 export function canSave(form: SkillForm) {
@@ -65,6 +72,8 @@ export function transitionSkill(form: SkillForm, event: FormEvent): SkillForm {
 
   if (event.type === "source") return event.source === form.source ? form : skillForm(event.source)
 
+  if (event.type === "conversation") return conversationSkillForm(event.draft)
+
   if (event.type === "read" && form.source === "file") return { source: "file", phase: "reading" }
 
   if (form.source === "file" && form.phase === "reading") {
@@ -82,6 +91,9 @@ export function transitionSkill(form: SkillForm, event: FormEvent): SkillForm {
   }
 
   if (!("draft" in form)) return form
+
+  if (event.type === "remove-detail" && form.source === "conversation")
+    return { ...form, draft: { ...removeSkillDetail(form.draft, event.detail), files: [] }, issue: undefined }
 
   if (event.type === "accept" && form.source === "file") return { ...form, accepted: event.value }
 
