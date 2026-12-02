@@ -404,12 +404,10 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
         saveBrowserCalls: ["prepare:gate-write", "apply:gate-write"],
       })
       await expect(page.getByRole("heading", { name: "Нужно проверить состояние", exact: true })).toBeVisible()
+      await expect(page.getByText("Loginom отвечает.", { exact: true })).toBeVisible()
       await expect(retry).toBeDisabled()
-      await expect(page.getByRole("button", { name: "Проверить состояние", exact: true })).toBeVisible()
-      // The released connection probe reports a ready Host as unreachable. Verify the same check via its RPC.
-      expect(await gate.rpc("loginom.write-outcome/check", { operationId: "gate-write" })).toEqual({
-        output: { status: "applied", operationId: "gate-write" },
-      })
+      await page.getByRole("button", { name: "Проверить состояние", exact: true }).click()
+      await expect(page.getByRole("heading", { name: "Шаг применён", exact: true })).toBeVisible()
       expect((await gate.status()).saveBrowserCalls).toEqual(["prepare:gate-write", "apply:gate-write", "receipt:gate-write"])
       await gateScreenshot(page, info, "08-write-checked")
       await gate.editor.fill(gatePrompts.check)
@@ -532,6 +530,7 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
   if (!baseURL) throw new Error("Missing Playwright app URL")
   await withLoginomGate({ page, baseURL, scenario: "10", info }, async (gate) => {
     const packageStatus = page.getByRole("status", { name: "Working package" })
+    const retry = page.getByRole("button", { name: "Retry step", exact: true })
     await test.step("Приложить sales-demo.csv и разрешить разовую доставку в Loginom", async () => {
       await page.locator('input[type="file"]').setInputFiles({
         name: salesFile,
@@ -571,18 +570,20 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
       await expect(page.getByText("Схема изменилась во время шага. Подключение узла «Результат» не менялось.", { exact: true })).toBeVisible()
       await expect(page.getByRole("heading", { name: "Check the package state", exact: true })).toBeVisible()
       await expect(page.getByRole("button", { name: "Loginom step Учёл ваши правки в Loginom", exact: true })).toBeVisible()
-      await expect(page.getByRole("button", { name: "Retry step", exact: true })).toBeDisabled()
+      await expect(page.getByText("Loginom is responding.", { exact: true })).toBeVisible()
+      await expect(retry).toBeDisabled()
       expect((await gate.status()).graph).toEqual({
         links: ["import→result", "import→filter"], resultRows: 12, importLabel: "Импорт вручную",
       })
       await gateScreenshot(page, info, "10-graph-conflict")
-      expect(await gate.rpc("loginom.write-outcome/check", { operationId: "gate-result-conflict" })).toEqual({
-        output: { status: "not_applied", operationId: "gate-result-conflict" },
-      })
+      await page.getByRole("button", { name: "Check state", exact: true }).click()
+      await expect(page.getByText("The check found that the step was not applied.", { exact: true })).toBeVisible()
+      await expect(retry).toBeEnabled()
+      await gateScreenshot(page, info, "10-graph-retry")
     })
     await test.step("Перечитать схему, повторить только конфликтный шаг и проверить 8 строк", async () => {
-      await gate.editor.fill(gatePrompts.retryGraph)
-      await gate.submit.click()
+      await retry.click()
+      await expect(page.getByText("You retried the step", { exact: true })).toBeVisible()
       await expect(
         page.getByText(
           "Связь «Импорт → Результат» заменена на «Импорт → Фильтр → Результат». В узле «Результат» 8 строк за 2026 год.",

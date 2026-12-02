@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { savedGatePackage } from "../../../loginom-host/test/gate-saved-package.fixture"
 import { assertActionOutcome, validateActionParameters } from "../../../loginom-runtime/client/lib/action-catalog.mjs"
 import { createActionRuntime, executorTools } from "../../../loginom-runtime/client/lib/executor.mjs"
+import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import { deliveryApiTools, dispatchNodeApi, nodeApiTools } from "../../../loginom-runtime/client/lib/node-api.mjs"
 import { validateNodeApplyRequest } from "../../../loginom-runtime/client/lib/node-apply.mjs"
 import { describeNodeTypes } from "../../../loginom-runtime/client/lib/node-contracts.mjs"
@@ -235,7 +236,11 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
       assert.equal(outcome.effect_possible, false)
       assert.equal(outcome.cleanup_complete, true)
       graphConflictChecked = true
-      return { operationId: "gate-result-conflict", status: "not_applied" }
+      return {
+        operationId: "gate-result-conflict",
+        status: "not_applied",
+        step: { outcome: "not_applied", reason: "graph_conflict", retryAvailable: true, persistence: "step_unsaved", save: null },
+      }
     },
     packageState: () => ({
       open: prepared,
@@ -307,13 +312,15 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
         if (name === "dock_artifact_deliver") workflows.rememberDelivery(result, args)
         const options = { userProfile: true, tool: name }
         const reply = nodeResultReply(result, options)
-        if (result.outcome?.error?.code !== "NODE_GRAPH_CONFLICT") return reply
+        if (result.operation_id !== "gate-result-conflict" && result.operation_id !== "gate-result-relinked") return reply
+        const receipt = { operationId: result.operation_id, state: result.state, status: result.outcome?.status }
+        if (result.outcome?.error?.code !== "NODE_GRAPH_CONFLICT") return withLoginomMetadata(reply, { receipt })
         assert(graph)
         const { importLabel } = graph.snapshot()
         return {
           ...reply,
           _meta: {
-            loginom: { v: 1, operationId: result.operation_id, state: "settled", status: result.outcome.status },
+            loginom: { v: 1, ...receipt },
             loginomFields: {
               operationId: result.operation_id,
               state: "settled",

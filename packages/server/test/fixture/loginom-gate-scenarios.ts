@@ -28,7 +28,7 @@ export const gatePrompts = {
   closed: "Ответь, доступна ли модель организации.",
   import: "Импортируй учебную таблицу sales-demo.csv, подключи «Импорт» к узлу «Результат» и запусти «Результат».",
   filter: "Вставь фильтр перед «Результат»: только 2026 год.",
-  retryGraph: "Перечитай схему с ручной правкой и повтори только подключение узла «Результат».",
+  retryGraph: "Retry only the failed Loginom step (loginom_dock_node_apply, call ",
   save: "Сохрани учебный пакет продаж в Loginom.",
 }
 
