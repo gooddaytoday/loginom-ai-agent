@@ -20,17 +20,23 @@ export function readSavedBytes(page, input) {
     if (!ownsSession()) return null;
     const storage = await session.get_FileStorage();
     if (!ownsSession()) return null;
-    const info = await storage.GetFileInfo(path);
-    if (!info) return null;
-    let size;
-    try { size = await info.Size; } finally { await ReleaseObject(info, true); }
+    const fileSize = async () => {
+      const info = await storage.GetFileInfo(path);
+      if (!info) return null;
+      try { return await info.Size; } finally { await ReleaseObject(info, true); }
+    };
+    const size = await fileSize();
     if (!ownsSession() || !Number.isSafeInteger(size) || size < 1 || size > limit) return null;
     const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead);
     if (!stream) return null;
     try {
-      if (await stream.Size !== size || !ownsSession()) return null;
+      // Some servers' FileStorage streams report no Size. Then the file's size, taken again after the read, must still
+      // be the size read, so a file that changed meanwhile is not read as its prefix.
+      const streamSize = await stream.Size;
+      if ((streamSize !== undefined && streamSize !== size) || !ownsSession()) return null;
       const bytes = new Uint8Array(size);
       await stream.ReadBuffer(bytes);
+      if (streamSize === undefined && await fileSize() !== size) return null;
       let binary = '';
       for (let offset = 0; offset < bytes.length; offset += 16384)
         binary += String.fromCharCode(...bytes.subarray(offset, offset + 16384));
