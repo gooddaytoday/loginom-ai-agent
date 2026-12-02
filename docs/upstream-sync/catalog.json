@@ -89,6 +89,9 @@
       "title": "Session, tools, attachments, permissions, server",
       "paths": [
         "packages/core/src/permission.ts", "packages/core/src/plugin/host.ts", "packages/core/src/session/message-updater.ts",
+        "packages/core/src/config/plugin/policy.ts", "packages/core/test/fixture/policy.ts",
+        "packages/core/test/config/reload.test.ts", "packages/core/src/provider.ts",
+        "packages/server/src/handlers/integration.ts", "packages/server/test/integration-policy.test.ts",
         "packages/core/src/session/projector.ts", "packages/core/src/session/runner/to-llm-message.ts",
         "packages/core/test/fixture/policy.ts", "packages/core/test/plugin/host.ts", "packages/core/test/plugin/plan.test.ts",
         "packages/core/test/permission.test.ts", "packages/schema/src/permission.ts", "packages/schema/src/session-event.ts",
@@ -102,7 +105,7 @@
         "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
       ],
       "notes": {
-        "packages/core/test/fixture/policy.ts": "LAB-2842: complete the permission domain in the policy test fixture.",
+        "packages/core/test/fixture/policy.ts": "LAB-2842: complete the permission domain in the policy test fixture. LAB-2840: supply the provider transform to the standalone policy fixture.",
         "packages/core/test/plugin/host.ts": "LAB-2842: complete the permission domain in the plugin host test fixture.",
         "packages/core/test/plugin/plan.test.ts": "LAB-2842: complete the permission domain in the plan test fixture.",
         "packages/core/src/plugin/host.ts": "LAB-2842: expose the existing permission ask operation for an application action that already collected a user decision.",
@@ -110,6 +113,12 @@
         "packages/plugin/src/promise/permission.ts": "LAB-2842: declare permission ask in the promise plugin interface.",
         "packages/plugin/src/promise/adapter.ts": "LAB-2842: decode permission ask inputs through the same schema as assert.",
         "packages/server/test/loginom-package-docs.test.ts": "LAB-2842: verify one-time permission, confirmed Loginom copy and timeline notices on the real server.",
+        "packages/core/src/config/plugin/policy.ts": "LAB-2840: associate each provider's policy decision with the integration that supplies it.",
+        "packages/core/src/provider.ts": "LAB-2840: compute model recommendation eligibility in the same provider catalog pass that removes denied definitions.",
+        "packages/core/test/config/reload.test.ts": "LAB-2840: verify that a policy-only edit updates integration recommendations.",
+        "packages/server/src/handlers/integration.ts": "LAB-2840: include current recommendation eligibility in the integration response.",
+        "packages/server/test/integration-policy.test.ts": "LAB-2840: compare model availability and integration recommendations through HTTP, including a well-known gateway.",
+        "packages/client/src/solid/data.ts": "LAB-2840: refresh loaded integration recommendations when the provider catalog changes.",
         "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions.",
         "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions.",
         "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
@@ -151,7 +160,7 @@
         "packages/server/test/loginom-permissions.test.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures.",
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin. LAB-2676: Match mock JSON responses to the protocol by HTTP method and path.",
         "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types.",
         "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission."
@@ -439,7 +448,7 @@
         "packages/app/e2e/utils/direction.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation.",
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation. LAB-2835: wait for the lazy session route to render before checking the pending worktree screen.",
         "packages/app/src/session/preparing-composer.tsx": "LAB-2767: use the composer slot during worktree creation so moving the connection chip out of the header cannot shift the conversation."
       }
     },
@@ -669,7 +678,9 @@
         "packages/app/e2e/regression/session-request-docks.spec.ts": "LAB-2676: Check the elicitation forms against the client form type.",
         "packages/app/e2e/regression/mcp-workspace-toggle.spec.ts": "LAB-2676: Supply labeled OAuth methods and valid MCP statuses.",
         "packages/app/e2e/regression/home.spec.ts": "LAB-2676: Use typed project inventory seeds.",
-        "packages/app/src/providers/connect/dialog.tsx": "C2.6: pass the reconnecting server event stream to built-in provider setup priority.",
+        "packages/app/src/providers/catalog/integrations.ts": "LAB-2840: share the server-filtered recommendations between model and provider pickers.",
+        "packages/app/src/providers/connect/dialog.tsx": "C2.6: pass the reconnecting server event stream to built-in provider setup priority. LAB-2840: hide provider recommendations denied by policy.",
+        "packages/app/src/providers/models/unpaid.tsx": "LAB-2840: use policy-filtered recommendations in the model picker.",
         "packages/app/src/runtime/i18n/ru.ts": "C2.6 (В-90): Russian label for the remaining providers group.",
         "packages/app/test-browser/builtin-plugins.test.ts": "C2.1: covers registration of the Loginom built-in in gui-plugins/src/main.ts and gui-plugins/src/renderer.ts. LAB-2394: these three paths stay with CAT-10.",
         "packages/app/e2e/regression/menu-scrollbars.spec.ts": "LAB-2621: exercise the overflowing list through the Search action moved in PR #1461.",
