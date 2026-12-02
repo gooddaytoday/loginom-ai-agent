@@ -57,9 +57,12 @@ const additionalNativeSpan = new RegExp([
 const nextPathRoot = new RegExp(pathRoot, 'giu');
 const pathSeparator = /[\\/]/;
 const pathStop = /[\s,;:|()[\]{}<>"`«»‹›“”']/g;
-const pathContinuation = /[ \t,;"'’»”]*(?![ \t,;"'’»”])[^\r\n,;:|[\]{}<>"'`«»‹›“”=/\\]+(?<=\S)[\\/]/y;
+const pathContinuation = /[ \t,;"'’»”]*(?![ \t,;"'’»”])(?:\[[^[\]\\/\r\n]*\]|[^\r\n,;:|[\]{}<>"'`«»‹›“”=/\\])+(?<=\S)[\\/]/y;
+const directoryQualifier = /(?:\([^()\\/\r\n]*\)|\[[^[\]\\/\r\n]*\])[\\/]$/;
 const fileExtension = /\.[\p{L}\p{N}_-]+$/u;
 const fileUriDrive = /(?:\\?\/)*[a-z]:[\\/]/iy;
+const fileUriSuffix = /[?#]/;
+const fileUriPathStop = new RegExp(pathStop.source + '|' + fileUriSuffix.source, 'g');
 const urlHostLabel = String.raw`(?:[\p{L}\p{N}_-]|\[redacted\])+`;
 const urlAuthority = new RegExp(
   String.raw`^(?<userInfo>[^/?#\\@]*@)?(?:\[[a-f\d:.]*:[a-f\d:.]+\]|\[::\]|${urlHostLabel}(?:\.${urlHostLabel})*\.?)` +
@@ -198,30 +201,36 @@ function nativeScanBounds(raw) {
     return close < 0 ? bound : close;
   }
 
-  function pathEdit(start, rootEnd, boundEnd = raw.length) {
+  function pathEdits(start, rootEnd, boundEnd = raw.length) {
+    const fileUri = /^file:/i.test(raw.slice(start,start + 5));
     fileUriDrive.lastIndex = rootEnd;
-    if (/^file:/i.test(raw.slice(start,start + 5)) && fileUriDrive.test(raw)) rootEnd = fileUriDrive.lastIndex;
+    if (fileUri && fileUriDrive.test(raw)) rootEnd = fileUriDrive.lastIndex;
     const quoted = Boolean(closers[raw[start - 1]]);
-    let end = quoted ? pathEnd(start, rootEnd, boundEnd) : Math.min(endOfLine(start), boundEnd);
+    const bound = quoted ? pathEnd(start, rootEnd, boundEnd) : Math.min(endOfLine(start), boundEnd);
+    let pathLimit = bound;
+    if (quoted && fileUri) pathLimit = firstMatch(raw, rootEnd, bound, fileUriSuffix);
     if (!quoted) {
-      // Continue across spaces in a directory until a complete filename or a diagnostic separator.
+      // A balanced directory qualifier immediately before a separator can follow a dotted name.
+      const stops = fileUri ? fileUriPathStop : pathStop;
       let componentStart = rootEnd;
-      pathStop.lastIndex = componentStart;
+      stops.lastIndex = componentStart;
       let stop;
-      while ((stop = pathStop.exec(raw)) && stop.index < end) {
+      while ((stop = stops.exec(raw)) && stop.index < bound) {
         pathContinuation.lastIndex = stop.index;
-        if (fileExtension.test(raw.slice(componentStart, stop.index))
-            || !pathContinuation.test(raw) || pathContinuation.lastIndex > end) {
-          end = stop.index;
+        const continuation = fileUri && fileUriSuffix.test(stop[0]) ? null : pathContinuation.exec(raw);
+        if (!continuation || pathContinuation.lastIndex > bound
+            || fileUri && fileUriSuffix.test(continuation[0])
+            || fileExtension.test(raw.slice(componentStart, stop.index)) && !directoryQualifier.test(continuation[0])) {
+          pathLimit = stop.index;
           break;
         }
         componentStart = pathContinuation.lastIndex;
-        pathStop.lastIndex = componentStart;
+        stops.lastIndex = componentStart;
       }
     }
-    const value = raw.slice(start, end);
+    const value = raw.slice(start, pathLimit);
     const last = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
-    let maskEnd = end, replacement = '[путь скрыт]';
+    let maskEnd = pathLimit, replacement = '[путь скрыт]';
     // UNC server names and paths ending in a separator have no filename.
     if (last >= 0 && last + 1 < value.length && !(last === 1 && pathSeparator.test(value[0]))) {
       let separator = last;
@@ -232,7 +241,13 @@ function nativeScanBounds(raw) {
         replacement += value.slice(0, last + 1);
       }
     }
-    return {end, edit:{start,end:maskEnd,replacement}};
+    const edits = [{start,end:maskEnd,replacement}];
+    let end = pathLimit;
+    if (fileUri && pathLimit < bound && fileUriSuffix.test(raw[pathLimit])) {
+      end = quoted ? bound : urlEnd(start, pathLimit, boundEnd);
+      edits.push({start:pathLimit,end,replacement:''});
+    }
+    return {end, edits};
   }
 
   function withInnerPath(from, end) {
@@ -250,7 +265,7 @@ function nativeScanBounds(raw) {
     return /^[^\p{L}\p{N}&=?#%+/\\@~_-]*$/u.test(raw.slice(close + 1, after)) ? close : Math.max(space, after);
   }
 
-  return {endOfLine, nextPath, findCloser, pathEdit, withInnerPath, urlEnd};
+  return {endOfLine, nextPath, findCloser, pathEdits, withInnerPath, urlEnd};
 }
 
 function isOrdinaryToken(raw, start, key, separator, value) {
@@ -327,7 +342,7 @@ function nativeUrlEdits(raw, start, authorityStart, end) {
 // Store edits in source coordinates so an extension can mask a continuation
 // without having to reconstruct a discarded quote or separator from a marker.
 function baseNativeEdits(raw) {
-  const {endOfLine, findCloser, pathEdit, withInnerPath, urlEnd} = nativeScanBounds(raw);
+  const {endOfLine, findCloser, pathEdits, withInnerPath, urlEnd} = nativeScanBounds(raw);
   const edits = [];
   function valueEnd(start, stop) {
     if (raw.startsWith(marker, start)) return start + marker.length;
@@ -352,8 +367,8 @@ function baseNativeEdits(raw) {
     from = value;
     let end, replacement, maskStart = start;
     if (path) {
-      const {end, edit} = pathEdit(start, value);
-      edits.push(edit);
+      const {end, edits: pathMasks} = pathEdits(start, value);
+      edits.push(...pathMasks);
       from = end;
       continue;
     } else if (url) {
@@ -393,7 +408,7 @@ function baseNativeEdits(raw) {
 }
 
 function additionalNativeEdits({raw,tokens}) {
-  const {endOfLine, nextPath, findCloser, pathEdit, withInnerPath, urlEnd} = nativeScanBounds(raw);
+  const {endOfLine, nextPath, findCloser, pathEdits, withInnerPath, urlEnd} = nativeScanBounds(raw);
   // A quoted or braced connection property after a semicolon starts a new value.
   const userInfoStop = /[\s/@\\]|;(?=[a-z][a-z0-9_-]*(?:=>|:=|[:=])(?:["{]|'[^'\s]*[ \t]))/gi;
   const userInfoHost = new RegExp(`(?:/{2})?${authorityHost}`, 'iy');
@@ -466,9 +481,9 @@ function additionalNativeEdits({raw,tokens}) {
       start += offset;
     }
     if (path || scheme && /^file:/i.test(raw.slice(start, start + 5))) {
-      const {end, edit} = pathEdit(start, matchEnd, bound);
+      const {end, edits: pathMasks} = pathEdits(start, matchEnd, bound);
       additionalNativeSpan.lastIndex = Math.max(end, matchEnd);
-      edits.push(edit);
+      edits.push(...pathMasks);
       continue;
     }
     if (scheme || oracle || hostEnd !== undefined) {
@@ -724,11 +739,14 @@ function omitWorkspaceUiField(record,key,value) {
 
 function encodedKnownPattern(secret) {
   if (!secret.isWellFormed()) return undefined;
-  const encoded = encodeURIComponent(secret);
-  if (encoded === secret) return undefined;
-  // Hex digits in escapes are case-insensitive. The rest of the value is exact.
-  const pattern = encoded.split(/(%[\dA-F]{2})/).map((part,index) => index % 2
-    ? part.replace(/[A-F]/g, hex => '[' + hex + hex.toLowerCase() + ']') : RegExp.escape(part)).join('');
+  // Each scalar can appear literally or as its UTF-8 bytes. Both forms
+  // consume the original spelling, so the native intervals keep source offsets.
+  const pattern = Array.from(secret, character => {
+    const escaped = encodeURIComponent(character);
+    const encoded = escaped === character ? '%' + character.charCodeAt(0).toString(16).toUpperCase() : escaped;
+    const bytes = encoded.replace(/[A-F]/g, hex => '[' + hex + hex.toLowerCase() + ']');
+    return '(?:' + RegExp.escape(character) + '|' + bytes + ')';
+  }).join('');
   return new RegExp(pattern, 'g');
 }
 

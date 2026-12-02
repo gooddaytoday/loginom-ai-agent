@@ -330,9 +330,19 @@ for(const [label,message,expected,hidden] of [
   'Open [путь скрыт]/sales.csv access/denied',['/srv/private']],
  ['encoded known value','Open file:///srv/private/fixture%2bkey',
   'Open [путь скрыт]/[redacted]',['/srv/private','fixture%2bkey']],
+ ['dotted directory with a qualifier',String.raw`Open C:\Data\Jane.Doe (Finance)\Private\sales.csv failed`,
+  String.raw`Open [путь скрыт]\sales.csv failed`,['Jane.Doe','Finance','Private']],
+ ['directory with square brackets',String.raw`Open C:\Data\Q1 [Archive]\Private\sales.csv failed`,
+  String.raw`Open [путь скрыт]\sales.csv failed`,['Q1','Archive','Private']],
+ ['encoded ordinary letters in a known value','Open file:///srv/private/%66ixture%2Bkey',
+  'Open [путь скрыт]/[redacted]',['/srv/private','%66ixture%2Bkey']],
+ ['file URI with ordinary query and fragment','Open file:///srv/private/sales.csv?view=quarterly#internal-notes',
+  'Open [путь скрыт]/sales.csv',['/srv/private','quarterly','internal-notes']],
+ ['file URI with a credential query','Open file:///srv/private/sales.csv?token=fixture-query#internal-notes',
+  'Open [путь скрыт]/sales.csv',['/srv/private','fixture-query','internal-notes']],
  ['encoded URL tail','https%3A%2F%2Ffixture.test%2Fprivate@example.test',
   'https%3A%2F%2Ffixture.test',['private@example.test']],
-])test('a confirmed native failure stays masked in v1 and JSONL: '+label,async context=>{
+])test('a confirmed native failure stays masked in the model reply, v1 and JSONL: '+label,async context=>{
  const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
  context.after(()=>rm(directory,{recursive:true,force:true}));
  const redactor=createRedactor(['fixture+key'],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
@@ -340,10 +350,18 @@ for(const [label,message,expected,hidden] of [
  const result=await applyToast(fixture,record);
  assert.equal(result.status,'FAILED');
  assert.equal(result.cleanup_complete,true);
- assert.deepEqual(waitReply(result)._meta.loginom.error,
+ const reply=waitReply(result);
+ const modelText=reply.content[0].text;
+ const modelError=JSON.parse(modelText).error;
+ assert.equal(modelError.native.message,expected);
+ assert.equal(modelError.message,'Loginom сообщил после запуска: '+expected);
+ assert.deepEqual(reply._meta.loginom.error,
   {code:'NODE_EXECUTION_FAILED',source:'loginom',attribution:'after_launch',message:expected});
  const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
- for(const fragment of hidden)assert.ok(!journal.includes(fragment),fragment);
+ for(const fragment of hidden) {
+  assert.ok(!modelText.includes(fragment),fragment);
+  assert.ok(!journal.includes(fragment),fragment);
+ }
  const released=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_operation_released');
  assert.equal(released.result.error.message,'Loginom сообщил после запуска: '+expected);
  assert.equal(released.result.error.native.message,expected);

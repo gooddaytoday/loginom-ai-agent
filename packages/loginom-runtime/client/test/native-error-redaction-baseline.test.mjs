@@ -206,6 +206,40 @@ if (process.argv[2] === '--snapshot') {
     }
   });
 
+  test('a bracketed directory qualifier is part of the unquoted path even after a dot',()=>{
+    const redact = createRedactor();
+    for (const [directory, suffix] of [
+      [String.raw`C:\Data\Jane.Doe (Finance)\Private`, String.raw`\sales.csv failed`],
+      [String.raw`C:\Data\Q1 [Archive]\Private`, String.raw`\sales.csv failed`],
+      ['/srv/Q1.release [Archive]/private', '/sales.csv access/denied'],
+    ]) {
+      const prefix = 'Open ';
+      const message = prefix + directory + suffix;
+      assert.deepEqual(ranges(redact,message),[[prefix.length,prefix.length + directory.length]]);
+      assert.equal(redact.nativeText(message),prefix+'[путь скрыт]'+suffix);
+    }
+  });
+
+  test('a file URI keeps the basename and masks all query and fragment positions',()=>{
+    const redact = createRedactor();
+    for (const [head, suffix, after] of [
+      ['Open file:///srv/private','?view=quarterly#internal-notes',' failed'],
+      ['Open "file:///srv/private','?view=quarterly/report#internal notes','" failed'],
+      ['Open file:///srv/private','#internal-notes',' failed'],
+      ['Open file:///srv/private','?token=fixture:value/subdir#internal-notes',' failed'],
+    ]) {
+      const path = head+'/sales.csv';
+      const message = path+suffix+after;
+      const prefix = head.startsWith('Open "') ? 'Open "' : 'Open ';
+      const expected = prefix+'[путь скрыт]/sales.csv'+after;
+      assert.deepEqual(ranges(redact,message),[[prefix.length,head.length],[path.length,path.length+suffix.length]]);
+      assert.equal(redact.nativeText(message),expected);
+      assert.equal(redact.nativeText(expected),expected);
+    }
+    assert.equal(redact.nativeText('Open /srv/private/sales#2026.csv failed'),'Open [путь скрыт]/sales#2026.csv failed');
+    assert.equal(redact.nativeText('Open file:///srv/private/sales%232026.csv failed'),'Open [путь скрыт]/sales%232026.csv failed');
+  });
+
   test('checking for another directory component stays bounded on a long diagnostic separator',()=>{
     const redact = createRedactor();
     const message = 'Open /srv/cache' + ' '.repeat(100 * 1024) + '/sales.csv failed';
@@ -231,6 +265,19 @@ if (process.argv[2] === '--snapshot') {
     }
     assert.equal(redact.nativeText(prefix + '/Fixture%2b%c3%a9'),'Open [путь скрыт]/Fixture%2b%c3%a9');
     assert.equal(createRedactor(['a+']).nativeText(prefix + '/a%2b'),'[сообщение скрыто]');
+  });
+
+  test('URI encoding of ordinary letters still masks the exact known value',()=>{
+    const redact = createRedactor(['fixture+key','éclair','plain']);
+    const prefix = 'Open file:///srv/private';
+    for (const name of ['%66ixture%2Bkey','f%69xture+%6Bey','%66%69%78%74%75%72%65%2b%6b%65%79',
+      '%c3%A9%63lair','p%6cain']) {
+      const message = prefix+'/'+name;
+      assert.deepEqual(ranges(redact,message),[[5,prefix.length],[prefix.length+1,message.length]]);
+      assert.equal(redact.nativeText(message),'Open [путь скрыт]/[redacted]');
+    }
+    assert.equal(redact.nativeText(prefix+'/%46ixture%2Bkey'),'Open [путь скрыт]/%46ixture%2Bkey');
+    assert.equal(createRedactor(['a+']).nativeText(prefix+'/%61%2b'),'[сообщение скрыто]');
   });
 
   test('an encoded URL tail cannot supply the host, while encoded raw userinfo can precede it',()=>{
