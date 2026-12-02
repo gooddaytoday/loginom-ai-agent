@@ -182,6 +182,7 @@ test("mobile changes summarize expanded diffs, stage comments, wrap by setting, 
     "POST /api/rpc/loginom.package-state/snapshot",
     "POST /api/rpc/loginom.work/busy",
     "POST /api/rpc/loginom.windows/list",
+    "POST /api/rpc/loginom.conversation-skill/available",
   ]
 
   const recordWrite = (request: Request) => {

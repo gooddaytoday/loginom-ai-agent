@@ -30,6 +30,7 @@ import selectorCatalog from "../../../loginom-runtime/executor/catalog-releases/
 import { gateGraph, output } from "./loginom-gate-graph"
 import {
   doc,
+  gateRestart,
   nodeRef,
   packagePath,
   salesCsv,
@@ -146,7 +147,8 @@ const saveBrowser = (action: (typeof actionCatalog.actions)[number], graph?: Ret
         graph.reopenSaved()
       }
       completed.set(operation, outcome)
-      if (operation === "gate-write") throw Error("Browser transport disconnected after Save")
+      if (operation === "gate-write" || operation === gateRestart.pending)
+        throw Error("Browser transport disconnected after Save")
       return outcome
     },
   }
@@ -301,11 +303,11 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
     catalog: () => (graph ? fixtureTools : fixtureTools.filter(({ name }) => name !== "dock_node_read")),
     saveBrowserCalls: browser.calls,
     reachable: () => reads <= 1,
-    async checkInterruptedSave() {
-      const receipt = await inspect({ operationId: "gate-write" })
+    async checkInterruptedSave(operationId = "gate-write") {
+      const receipt = await inspect({ operationId })
       assert.equal(receipt.output.state, "resolved")
       assert.equal(receipt.output.effect_state, "verified")
-      return { operationId: "gate-write", status: "applied" }
+      return { operationId, status: "applied" }
     },
     checkGraphConflict() {
       const { outcome } = jobs.status("gate-result-conflict")
@@ -508,6 +510,9 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
             status: receipt.status,
             ...(name === "dock_workspace_observe" && { kind: "read" }),
             ...(name === "dock_action_run" && { kind: "save" }),
+            ...(name === "dock_action_run" && receipt.status === "SUCCEEDED" && {
+              evidence: [{ kind: "saved", path: packagePath }],
+            }),
           },
         },
       }
