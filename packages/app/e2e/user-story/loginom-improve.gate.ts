@@ -1,5 +1,6 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test"
 import { writeFile } from "node:fs/promises"
+import { Schema } from "effect"
 import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
 
 const source = "/user/Продажи.lgp"
@@ -13,6 +14,8 @@ const success = "Внёс правки в рабочую копию."
 const exactPath = JSON.stringify(source)
 
 const once = "Разрешить один раз"
+
+const readAdmitted = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
 
 const composer = (page: Page) => page.locator('[data-component="composer"]')
 
@@ -55,12 +58,14 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
   await gateScreenshot(page, info, name)
 }
 
-async function finishTurn(page: Page, number: number, allowSave: boolean) {
+async function finishTurn(page: Page, promptID: string, allowSave: boolean) {
   if (allowSave) {
     await permission(page).filter({ hasNotText: copyQuestion }).getByRole("button", { name: once, exact: true }).click()
   }
 
-  await expect(page.getByText(success, { exact: true })).toHaveCount(number)
+  const turn = page.locator(`[data-message-id=${JSON.stringify(promptID)}]`)
+
+  await expect(turn.getByText(success, { exact: true })).toBeVisible()
   const card = page.getByRole("region", { name: "Изменения пакета" }).last()
   await expect(card).toContainText("/user/Копии агента/Продажи — правка агента.lgp")
   await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
@@ -68,8 +73,18 @@ async function finishTurn(page: Page, number: number, allowSave: boolean) {
   await expect(copyDock(page)).toHaveCount(0)
 }
 
-function startTurn(page: Page) {
-  return page.locator('[data-action="composer-submit"]:visible').click()
+async function startTurn(page: Page) {
+  const submitted = page.waitForResponse(
+    (response) => response.request().method() === "POST" && /^\/api\/session\/[^/]+\/prompt$/.test(new URL(response.url()).pathname),
+  )
+
+  await page.locator('[data-action="composer-submit"]:visible').click()
+
+  const response = await submitted
+
+  expect(response.status()).toBe(200)
+
+  return readAdmitted(await response.json()).data.id
 }
 
 test("Improve drafts from catalog, a package and its composer", async ({ page, baseURL }, info) => {
@@ -152,13 +167,13 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
     await expect(question.getByText(copyFolder, { exact: true })).toBeVisible()
     await screenshot(page, info, "04-question")
     await question.getByRole("button", { name: once, exact: true }).click()
-    await finishTurn(page, 1, true)
+    await finishTurn(page, readAdmitted(await requested.json()).data.id, true)
     await screenshot(page, info, "05-changes")
 
     await editor(page).fill("Улучши ещё раз пакет Loginom по исходному пути " + exactPath)
-    await startTurn(page)
+    const repeated = await startTurn(page)
     await question.getByRole("button", { name: once, exact: true }).click()
-    await finishTurn(page, 2, true)
+    await finishTurn(page, repeated, true)
     const status = (await gate.status()).improve
     expect(status?.calls).toEqual(["begin", "checkpoint", "begin", "checkpoint"])
     expect(status?.original).toBe(original)
@@ -186,17 +201,17 @@ for (const mode of ["conversation", "allowed"] as const) {
       }
 
       await fromPackage(page)
-      await startTurn(page)
+      const first = await startTurn(page)
 
       if (mode === "conversation") {
         await copyDock(page).getByRole("button", { name: "Разрешать в этом разговоре", exact: true }).click()
       }
 
-      await finishTurn(page, 1, mode === "conversation")
+      await finishTurn(page, first, mode === "conversation")
 
       await editor(page).fill("Улучши ещё раз пакет Loginom по исходному пути " + exactPath)
-      await startTurn(page)
-      await finishTurn(page, 2, mode === "conversation")
+      const repeated = await startTurn(page)
+      await finishTurn(page, repeated, mode === "conversation")
       expect((await gate.status()).improve?.calls).toEqual(["begin", "checkpoint", "begin", "checkpoint"])
     })
   })

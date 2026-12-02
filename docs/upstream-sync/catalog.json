@@ -37,7 +37,7 @@
         "packages/app/component-tests/loginom-catalog.spec.ts": "LAB-2991: verify Improve is available and the other upcoming actions remain disabled.",
         "packages/app/component-tests/loginom-check.spec.ts": "LAB-2965: verify node links, module-level findings, the empty report and visible desktop column headings.",
         "packages/app/e2e/user-story/loginom-check.gate.ts": "LAB-2965: verify both package sources, verified findings, diagram navigation and the running and stopping wizard states.",
-        "packages/app/e2e/user-story/loginom-improve.gate.ts": "LAB-2991: exercise the Improve entry points, the check follow-up, and copy permissions in Chromium at 1440 and 390 px.",
+        "packages/app/e2e/user-story/loginom-improve.gate.ts": "LAB-2991: exercise the Improve entry points, the check follow-up and copy permissions in Chromium. Match each result to its admitted turn on the virtualized timeline.",
         "packages/app/playwright.gate-b.config.ts": "LAB-2991: run Improve against the isolated Gate service.",
         "packages/app/e2e/utils/loginom-gate.ts": "LAB-2965: serve the check scenario from the browser app origin and record reads. LAB-2991: read the copy fixture outcomes and hashes.",
         "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-2957: verify ready and coming-soon catalog entries on desktop and narrow viewports. LAB-2965 and LAB-2991: Check and Improve are available.",
