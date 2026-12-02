@@ -1,6 +1,7 @@
 import {
   skillArchiveLimit,
   skillDescriptionLimit,
+  skillFileLimit,
   skillNameLimit,
   SkillSaveIntent,
   type SkillSnapshot,
@@ -9,7 +10,7 @@ import { usePlugin } from "@opencode/plugin/gui"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { Schema } from "effect"
-import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
+import { createMemo, createResource, createSignal, For, Index, onCleanup, Show } from "solid-js"
 import {
   canSave,
   readSkillSelection,
@@ -180,6 +181,7 @@ function SkillFormPage(props: {
               name,
               description,
               instructions,
+              files: current.draft.files,
               ...(action ? { use: { action, accept: accepted() } } : {}),
             },
             options,
@@ -340,16 +342,47 @@ function SkillFormPage(props: {
                 <Show when={draft()?.files.length}>
                   <h2 class="font-medium">{t("catalog.own.files")}</h2>
                   <ul class="flex flex-col gap-1">
-                    <For each={draft()?.files}>
-                      {(file) => (
+                    <Index each={draft()?.files}>
+                      {(file, index) => (
                         <li class="break-words">
                           <details>
-                            <summary>{file.path}</summary>
-                            <pre class="mt-1 max-h-40 overflow-auto whitespace-pre-wrap">{file.text}</pre>
+                            <summary>
+                              <Show when={initial}>{index + 1}. </Show>
+                              {file().path}
+                            </summary>
+                            <Show
+                              when={initial}
+                              fallback={
+                                <pre class="mt-1 max-h-40 overflow-auto whitespace-pre-wrap">{file().text}</pre>
+                              }
+                            >
+                              <textarea
+                                aria-label={t("catalog.own.referenceContents", { path: file().path })}
+                                class={field}
+                                rows={4}
+                                maxLength={skillFileLimit}
+                                value={file().text}
+                                disabled={locked()}
+                                onInput={(event) =>
+                                  dispatch({
+                                    type: "edit-reference",
+                                    index,
+                                    text: event.currentTarget.value,
+                                  })
+                                }
+                              />
+                              <ui.Button
+                                type="button"
+                                disabled={locked()}
+                                onClick={() => dispatch({ type: "remove-reference", index })}
+                              >
+                                {t("catalog.own.removeReference")}
+                              </ui.Button>
+                            </Show>
                           </details>
                         </li>
                       )}
-                    </For>
+                    </Index>
                   </ul>
                 </Show>
                 <Show

@@ -19,8 +19,9 @@ export function createRedactor(
 ): {
   redact(value: unknown, options?: { omitWorkspaceUiText?: boolean; preserveJsonText?: boolean; preserveUnredacted?: boolean; sanitizeNativeErrors?: boolean }): unknown
   prime(value: unknown): void
-  text(raw: string): string
+  text(raw: string, preserveUnredacted?: boolean): string
   nativeText(raw: string): string
+  nativeIntervals(raw: string): TextEdit[]
   maskKnownCases(raw: string, extra?: string[]): string
 }
 export function maskKnownValues(raw: string, variants: string[]): string

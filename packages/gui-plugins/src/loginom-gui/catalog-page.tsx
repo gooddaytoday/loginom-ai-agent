@@ -1,4 +1,4 @@
-import type { SkillCard } from "@loginom-ai-agent/loginom-agent/own-skills"
+import { SensitiveSkillExport, type SkillCard } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { usePlugin } from "@opencode/plugin/gui"
 import { Checkbox } from "@opencode/ui/checkbox"
@@ -154,8 +154,14 @@ export default function CatalogPage() {
     try {
       await run(server)
       if (!profile.signal.aborted) setOperation({ type: "idle" })
-    } catch {
-      if (!profile.signal.aborted) setOperation({ type: "failed", id: skill.id })
+    } catch (error) {
+      if (profile.signal.aborted) return
+
+      setOperation(
+        SensitiveSkillExport(error)
+          ? { type: "export-blocked", id: skill.id, locations: error.data.locations }
+          : { type: "failed", id: skill.id },
+      )
     }
   }
 
@@ -198,14 +204,15 @@ export default function CatalogPage() {
 
   function saveFile(skill: SkillCard) {
     return perform(skill, async (server) => {
-      const { content } = await profile.request(server, ({ rpc, options }) => rpc.export({ id: skill.id }, options))
+      const { content, name } = await profile.request(server, ({ rpc, options }) =>
+        rpc.export({ id: skill.id }, options),
+      )
       if (profile.signal.aborted || server !== profile.server()) return
       const blob = new Blob([Uint8Array.fromBase64(content)], { type: "application/zip" })
       const url = URL.createObjectURL(blob)
       const link = document.createElement("a")
-      const name = skill.name.replace(/[\\/:*?"<>|]/g, " ").trim()
       link.href = url
-      link.download = `${name || "skill"}.loginom-skill`
+      link.download = `${name.replace(/[\\/:*?"<>|]/g, " ").trim() || "skill"}.loginom-skill`
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 1000)
     })
@@ -432,12 +439,35 @@ export default function CatalogPage() {
                     when={(() => {
                       const state = operation()
 
-                      return state.type === "failed" && state.id === skill.id
+                      if ((state.type === "failed" || state.type === "export-blocked") && state.id === skill.id)
+                        return state
                     })()}
                   >
-                    <p role="alert" class="text-sm">
-                      {t("catalog.own.actionFailed")}
-                    </p>
+                    {(failure) => {
+                      const error = failure()
+                      if (error.type === "failed")
+                        return (
+                          <p role="alert" class="text-sm">
+                            {t("catalog.own.actionFailed")}
+                          </p>
+                        )
+                      return (
+                        <div role="alert" class="text-sm">
+                          <p>{t("catalog.own.exportBlocked")}</p>
+                          <ul class="list-disc ps-5">
+                            <For each={error.locations}>
+                              {(item) => (
+                                <li>
+                                  {item.part === "reference"
+                                    ? t("catalog.own.exportReference", { number: item.number })
+                                    : t(`catalog.own.${item.part}`)}
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </div>
+                      )
+                    }}
                   </Show>
                 </article>
               )}

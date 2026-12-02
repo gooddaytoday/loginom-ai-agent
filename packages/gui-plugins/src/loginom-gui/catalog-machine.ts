@@ -4,6 +4,7 @@ import {
   skillFileLimit,
   skillImportLimit,
   type SkillDraft,
+  type SkillExportLocation,
 } from "@loginom-ai-agent/loginom-agent/own-skills"
 import type { Kind, Tab, Tier } from "./catalog"
 
@@ -31,6 +32,8 @@ export type FormEvent =
   | ({ type: "read-done" } & Omit<Selection, "accepted">)
   | { type: "accept"; value: boolean }
   | { type: "edit"; field: keyof Fields; value: string }
+  | { type: "edit-reference"; index: number; text: string }
+  | { type: "remove-reference"; index: number }
   | { type: "save" }
   | { type: "save-failed"; stale?: boolean }
   | { type: "saved" }
@@ -84,6 +87,16 @@ export function transitionSkill(form: SkillForm, event: FormEvent): SkillForm {
 
   if (event.type === "edit") return { ...form, draft: { ...form.draft, [event.field]: event.value }, issue: undefined }
 
+  if (event.type === "edit-reference") {
+    const files = form.draft.files.map((file, index) => (index === event.index ? { ...file, text: event.text } : file))
+    return { ...form, draft: { ...form.draft, files }, issue: undefined }
+  }
+
+  if (event.type === "remove-reference") {
+    const files = form.draft.files.filter((_, index) => index !== event.index)
+    return { ...form, draft: { ...form.draft, files }, issue: undefined }
+  }
+
   if (event.type === "save" && canSave(form)) return { ...form, saving: true, issue: undefined }
 
   return form
@@ -121,4 +134,8 @@ export async function readSkillSelection(input: readonly File[], directory: bool
 
 export type SkillAction = "try" | "enable" | "disable"
 
-export type CatalogOperation = { type: "idle" } | { type: "pending" | "failed"; id: string }
+export type CatalogOperation =
+  | { type: "idle" }
+  | { type: "pending"; id: string }
+  | { type: "failed"; id: string }
+  | { type: "export-blocked"; id: string; locations: readonly SkillExportLocation[] }

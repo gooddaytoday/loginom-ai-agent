@@ -7,6 +7,7 @@ import type { SkillEditor } from "@opencode/plugin/promise/skill"
 import { Schema } from "effect"
 import { parseDocument } from "yaml"
 import { packSkill, skillMarkdown, unpackSkill } from "./own-skills-archive"
+import { skillExportFindings } from "./own-skills-export"
 import {
   InspectSkill,
   isSkillReference,
@@ -242,9 +243,12 @@ export function ownSkillsProfile() {
           if (!previous) return call.error("missing", "Skill not found")
           if (contentVersion(previous) !== input.version)
             return call.error("stale", "The skill changed since it was opened")
+          const files = input.files ?? previous.files
+          if (files.some((file) => !previous.files.some((saved) => saved.path === file.path)))
+            return call.error("invalid", "An edit can change or remove existing references")
           let draft: SkillDraft
           try {
-            draft = clean({ ...input, files: previous.files })
+            draft = clean({ ...input, files })
           } catch {
             return call.error("invalid", "Invalid skill instructions")
           }
@@ -272,7 +276,11 @@ export function ownSkillsProfile() {
         const skill = skills.find((item) => item.id === id)
         if (!skill) return call.error("missing", "Skill not found")
         try {
-          return { content: await packSkill(clean(skill)), version: contentVersion(skill) }
+          const draft = clean(skill)
+          const locations = skillExportFindings(draft)
+          if (locations.length)
+            return call.error("sensitive", "Remove credentials and local paths before exporting", { locations })
+          return { name: draft.name, content: await packSkill(draft), version: contentVersion(skill) }
         } catch {
           return call.error("invalid", "Invalid skill instructions or files")
         }

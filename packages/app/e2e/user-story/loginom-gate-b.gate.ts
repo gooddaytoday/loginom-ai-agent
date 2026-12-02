@@ -380,6 +380,7 @@ test("E8 · локальный цикл навыка в «Моих»", async ({ 
     const updatedName = "Сверка: столбцы #1"
     const updatedInstructions = "Сначала проверь заголовки. Затем сравни типы столбцов."
     const versionLabel = page.getByText(/^Сохранённая версия [a-f0-9]{12}$/)
+    const backToMine = page.getByRole("main").getByRole("button", { name: "Мои", exact: true })
 
     await openCatalog(page, "Каталог")
     await button("Создать своё").click()
@@ -422,7 +423,7 @@ test("E8 · локальный цикл навыка в «Моих»", async ({ 
     await expect(versionLabel).toHaveAttribute("title", /^[a-f0-9]{64}$/)
     expect(await versionLabel.getAttribute("title")).not.toBe(previousVersion)
     await gateScreenshot(page, info, "e8-edit")
-    await button("Мои").last().click()
+    await backToMine.click()
 
     const [download] = await Promise.all([
       page.waitForEvent("download"),
@@ -459,7 +460,7 @@ test("E8 · локальный цикл навыка в «Моих»", async ({ 
     await page.reload()
     await card(updatedName).getByRole("button", { name: "Изменить" }).click()
     await expect(instructions).toHaveValue(importedInstructions)
-    await button("Мои").last().click()
+    await backToMine.click()
     await expect(card(updatedName).getByText("Не проверен Loginom", { exact: true })).toBeVisible()
     await card(updatedName).getByRole("button", { name: "Включить" }).click()
     const consent = page.getByRole("dialog", { name: updatedName })
@@ -467,6 +468,80 @@ test("E8 · локальный цикл навыка в «Моих»", async ({ 
     await consent.getByRole("button", { name: "Понимаю, продолжить" }).click()
     await expect(card(updatedName).getByText("Включён", { exact: true })).toBeVisible()
     await expect(card(updatedName).getByText("Из файла", { exact: true })).toBeVisible()
+  })
+})
+
+test("E8 · экспорт требует исправить секреты и локальные пути", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw new Error("Missing Playwright app URL")
+
+  if (page.viewportSize()?.width === 1280) await page.setViewportSize({ width: 1440, height: 900 })
+
+  await withLoginomGate({ page, baseURL, scenario: "7", info }, async () => {
+    const button = (name: string) => page.getByRole("button", { name, exact: true })
+    const name = "Проверка содержимого файла навыка"
+    const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name, exact: true }) })
+    const placeholder = ["e8", "fictional", "451"].join("-")
+    const unixPath = "/srv/e8-fixture/input.csv"
+    const windowsPath = String.raw`D:\E8-fixture\report.txt`
+    const description = page.getByLabel("Когда агент его применяет", { exact: true })
+    const instructions = page.getByLabel("Что делать", { exact: true })
+    const folder = info.outputPath("skill")
+    const reference = "references/rules.txt"
+
+    await mkdir(path.join(folder, "references"), { recursive: true })
+    await Promise.all([
+      writeFile(
+        path.join(folder, "SKILL.md"),
+        `---\nname: ${name}\ndescription: ${JSON.stringify("Пароль: " + placeholder)}\n---\nПрочти ${unixPath}.`,
+      ),
+      writeFile(path.join(folder, reference), `Возьми образец из ${windowsPath}.`),
+    ])
+    await openCatalog(page, "Каталог")
+    await button("Создать своё").click()
+    await button("Из файла").click()
+    await page.getByLabel("Выбрать папку с навыком").setInputFiles(folder)
+    await expect(instructions).toHaveValue(`Прочти ${unixPath}.`)
+    await button("Сохранить черновик").click()
+
+    const [rejected] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.own-skills/export"),
+      card.getByRole("button", { name: "Сохранить в файл" }).click(),
+    ])
+    expect(rejected.status()).toBe(400)
+    expect(await rejected.json()).toEqual({
+      _tag: "RpcError",
+      type: "sensitive",
+      message: expect.any(String),
+      data: { locations: [{ part: "description" }, { part: "instructions" }, { part: "reference", number: 1 }] },
+    })
+    const warning = card.getByRole("alert")
+    await expect(warning).toContainText("Файл не сохранён")
+    await expect(warning.getByRole("listitem")).toHaveText([
+      "Когда агент его применяет",
+      "Что делать",
+      "Справочный файл 1",
+    ])
+
+    await card.getByRole("button", { name: "Изменить" }).click()
+    await description.fill("Когда сверяешь типы полей")
+    await instructions.fill("Сверь типы по текстовой справке.")
+    await page.getByText(`1. ${reference}`, { exact: true }).click()
+    await page.getByLabel(`Содержимое файла ${reference}`).fill("Типы перечислены в справке: https://example.invalid/docs/types")
+    await button("Сохранить").click()
+    await expect(card.getByText("Из файла", { exact: true })).toBeVisible()
+
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      card.getByRole("button", { name: "Сохранить в файл" }).click(),
+    ])
+    const file = info.outputPath(download.suggestedFilename())
+    await download.saveAs(file)
+    await button("Создать своё").click()
+    await button("Из файла").click()
+    await page.getByLabel("Выбрать SKILL.md, ZIP или файл навыка", { exact: true }).setInputFiles(file)
+    await expect(instructions).toHaveValue("Сверь типы по текстовой справке.")
+    await page.getByText(reference, { exact: true }).click()
+    await expect(page.getByText("Типы перечислены в справке: https://example.invalid/docs/types")).toBeVisible()
   })
 })
 

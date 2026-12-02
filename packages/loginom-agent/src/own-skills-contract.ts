@@ -37,11 +37,26 @@ const snapshot = Schema.Struct({ ...card.fields, draft, version })
 const action = Schema.Literals(["enable", "disable", "try"])
 const skillUse = Schema.Struct({ action, accept: Schema.Boolean })
 const target = { id: summary.id, version }
+const exportLocation = Schema.Union([
+  Schema.Struct({ part: Schema.Literals(["name", "description", "instructions"]) }),
+  Schema.Struct({
+    part: Schema.Literal("reference"),
+    number: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: skillFileCount })),
+  }),
+])
+const exportFindings = Schema.Array(exportLocation).check(Schema.isMaxLength(skillFileCount + 3))
 export const StoredSkills = Schema.Array(Schema.Struct({ ...draft.fields, ...summary, lastSave }))
 export const SkillDraft = draft
 export type SkillDraft = typeof draft.Type
 export type SkillCard = typeof card.Type
 export type SkillSnapshot = typeof snapshot.Type
+export type SkillExportLocation = typeof exportLocation.Type
+export const SensitiveSkillExport = Schema.is(
+  Schema.Struct({
+    type: Schema.Literal("sensitive"),
+    data: Schema.Struct({ locations: exportFindings }),
+  }),
+)
 export const InspectSkill = Schema.Struct({ markdown: text, files: draft.fields.files })
 
 export function isSkillReference(path: string) {
@@ -105,6 +120,7 @@ export const OwnSkillsRpc = Rpc.define({
         Schema.Struct({
           ...target,
           ...fields,
+          files: Schema.optionalKey(draft.fields.files),
           use: Schema.optionalKey(skillUse),
         }),
       ),
@@ -117,8 +133,8 @@ export const OwnSkillsRpc = Rpc.define({
     },
     export: {
       input: standard(Schema.Struct({ id: summary.id })),
-      output: standard(Schema.Struct({ content: Schema.String, version })),
-      errors: { ...refused, invalid, missing },
+      output: standard(Schema.Struct({ name: fields.name, content: Schema.String, version })),
+      errors: { ...refused, invalid, missing, sensitive: standard(Schema.Struct({ locations: exportFindings })) },
     },
     use: {
       input: standard(
