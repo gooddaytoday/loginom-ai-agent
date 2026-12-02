@@ -177,8 +177,10 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(released)step.releasedReceipt=current;
       // Inspection can recheck a window that was changing after a confirmed release,
       // and its offered continuation needs the same window check as the Desktop RPC.
-      if(released||name==='dock_operation_inspect'&&(step.name==='dock_node_apply'||step.retainedDraftChanged
-        ||step.releasedReceipt===current&&current||offersResume(reply,id))){
+      const advice=step.name==='dock_node_apply'&&inspected===undefined&&name==='dock_operation_inspect'
+        ?replyReceipt(reply,id)?.output?.next_steps:undefined;
+      if(released||name==='dock_operation_inspect'&&(step.retainedDraftChanged||step.releasedReceipt===current&&current
+        ||offersResume(reply,id)||advice?.some(next=>next.tool==='dock_operation_inspect'))){
         await check(id,signal);
         if(step.outcome==='released'&&inspectReleasedDraft)
           reply=await inspectReleasedDraft(id,signal).catch(()=>reply);

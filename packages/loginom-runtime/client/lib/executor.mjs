@@ -3256,7 +3256,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const settleEditedDraft=async(id,graph,signal,verifyWindow)=>{
     const operation=pending,state=operation?.nodeApply,node=state?.node;
     if(operation?.id!==id||!node||!state.pending||running||leased||nodeJobs.busy
-      ||operation.transportUncertain||graph.document_id!==node.document_id||graph.workflow_ref?.workflow_id!==node.workflow_id)return false;
+      ||operation.transportUncertain||operation.releaseRefused?.identityChanged
+      ||graph.document_id!==node.document_id||graph.workflow_ref?.workflow_id!==node.workflow_id)return false;
     const nodeRemoved=!graph.nodes.some(n=>n.ref.document_id===node.document_id
       &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id);
     if(!nodeRemoved&&!operation.retainedDraftChanged)return false;
