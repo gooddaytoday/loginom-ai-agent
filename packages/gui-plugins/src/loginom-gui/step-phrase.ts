@@ -248,11 +248,11 @@ export function failureTitle(copy: Copy, facts?: Facts) {
   return action
 }
 
-export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>) {
+export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>, graphEditsShown = false) {
   if (!facts) return []
 
   const path = savedPath(facts)
-  const omittedEdits = facts.manualEdits?.omitted
+  const omittedEdits = graphEditsShown ? undefined : facts.manualEdits?.omitted
 
   const evidence = (facts.evidence ?? []).flatMap((item) => {
     const fact = Option.getOrUndefined(decodeEvidence(item))

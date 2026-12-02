@@ -1,3 +1,5 @@
+import graph from "./graph-en"
+
 export const dict = {
   "detail.label": "Timeline detail",
   "detail.compact": "Brief",
@@ -276,6 +278,7 @@ export default {
   tab: "Tab",
   space: "Space",
   ...dict,
+  ...graph,
   "node.remove": "Remove node",
   "node.differentPackage": "This conversation is linked to a different Loginom package. Remove the node to send.",
   "node.missingPackage": "Could not verify the Loginom package linked to this conversation.",

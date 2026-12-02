@@ -1,3 +1,4 @@
+import graph from "./graph-ru"
 import type { dict as en } from "./en"
 
 export const dict = {
@@ -282,6 +283,7 @@ export default {
   tab: "Табуляция",
   space: "Пробел",
   ...dict,
+  ...graph,
   "node.remove": "Убрать узел",
   "node.differentPackage": "К этому разговору привязан другой пакет Loginom. Уберите узел, чтобы отправить сообщение.",
   "node.missingPackage": "Не удалось проверить, какой пакет Loginom привязан к разговору.",
