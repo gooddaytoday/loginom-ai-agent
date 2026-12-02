@@ -823,13 +823,13 @@ export default (
       turn: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))
           return call.error("not_found", "Turn not found")
-        const stored = receipts.turn(input)
         const messages = await ctx.session.turnMessages({
           sessionID: input.sessionID,
           promptID: input.messageID,
         }).catch(() => undefined)
+        if (!messages?.length) return call.error("not_found", "Turn not found")
+        const stored = receipts.turn(input)
         if (stored) return exportSummary(messages, stored.files)
-        if (!messages) return call.error("not_found", "Turn not found")
         const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
         const parent = session?.fork?.sessionID
         if (parent) {
@@ -844,7 +844,7 @@ export default (
           if (copy) return copy
         } else {
           const summary = exportSummary(messages, [])
-          if (summary.incomplete) return summary
+          if (summary.files.length || summary.incomplete) return summary
         }
         return call.error("not_found", "Turn not found")
       },
