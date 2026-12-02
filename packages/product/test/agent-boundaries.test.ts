@@ -14,7 +14,11 @@ test("entry keeps the action boundaries visible before any reference is read", (
   expect(entry).toContain("`loginom_file_profile` проверяет допуск файла к загрузке")
   expect(entry).toContain("только его `next_step`/recovery, затем отчёт о блокере")
   expect(entry).toContain("без чтения\nжурналов, diagnostics и исходников продукта")
-  expect(entry).toContain("Конвертация и производные файлы — с\nсогласия")
+  expect(entry).toMatch(
+    /Если запрошенному импорту нужна\s+штатная выборка `loginom_file_sample`, создай и доставь её без отдельного вопроса\s+в чате/,
+  )
+  expect(entry).toMatch(/Соблюдай разрешения инструментов и ограничения запроса/)
+  expect(entry).toMatch(/Прочие\s+производные файлы и конвертация — с согласия/)
   expect(entry).toContain("[границы](references/workflow.md#границы-действий)")
   // The 39 000 B internal limit leaves headroom under the owner's 40 000 B budget.
   expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(39_000)
@@ -31,7 +35,12 @@ test("workflow reference defines Loginom-only results, standard recovery and con
     expect(boundaries).toContain(internal)
   expect(boundaries).toContain("Читать можно только\nсправку этого skill")
   expect(boundaries).toContain("не из журналов")
-  expect(boundaries).toContain("SQLite")
+  expect(boundaries).toMatch(
+    /Если запрошенному импорту нужна штатная выборка, создай её через\s+`loginom_file_sample`, зарегистрируй и доставь без отдельного вопроса в чате/,
+  )
+  expect(boundaries).toMatch(/соблюдая разрешения инструментов и ограничения запроса/)
+  expect(boundaries).toMatch(/Конвертацию \(XLSX→CSV, SQLite, разбиение листа\s+или файла, свой конвертер\)/)
+  expect(boundaries).toMatch(/другие копии данных и загрузку других производных\s+файлов в Loginom/)
   expect(boundaries).toContain("только с явного согласия\nпользователя")
   expect(boundaries).toMatch(/64 столбца[\s\S]*?до `loginom_dock_node_apply`[\s\S]*?Не\nсоздавай пустой или неполный импорт/)
 })
