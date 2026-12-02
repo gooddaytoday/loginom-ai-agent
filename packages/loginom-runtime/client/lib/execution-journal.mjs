@@ -6,9 +6,14 @@ import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { createRedactor } from './redact.mjs';
 
-const redactJournalEvent=(redactor,event)=>redactor.redact(event,{
-  preserveJsonText:true,omitWorkspaceUiText:true,sanitizeNativeErrors:true,
-});
+function redactJournalEvent(redactor,event) {
+  const preparationErrorOwner = event?.event === 'workspace_prepared' ? event
+    : event?.phase === 'cold_package_opened' ? event.prepared
+    : event?.phase === 'cold_open_refused_native' ? event.open_failure : undefined;
+  return redactor.redact(event,{
+    preserveJsonText:true,omitWorkspaceUiText:true,sanitizeNativeErrors:true,preparationErrorOwner,
+  });
+}
 
 const appendFlags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0);
 

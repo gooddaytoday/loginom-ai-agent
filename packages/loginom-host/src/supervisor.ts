@@ -28,6 +28,7 @@ export type Launch = {
   packageQuery?: string
   packageUpload?: UploadInput
   packagePath?: string
+  packageDownload?: true
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
