@@ -361,8 +361,10 @@ async function managedFixture() {
         checkStepState: async (id, signal) => {
           if (id !== work().checkId) return { state: 'unavailable', retryAvailable: false };
           if (work().holdCheck) {
-            writeFileSync(${JSON.stringify(work)} + '.' + id, '');
-            while (work().holdCheck) {
+            const entered = ${JSON.stringify(work)} + '.' + id;
+            writeFileSync(entered, '');
+            // The parent rewrites work.json while the check is held.
+            while (!existsSync(entered + '.release')) {
               signal.throwIfAborted();
               await setTimeout(20);
             }
@@ -1336,14 +1338,15 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     }
     for (const expired of [false, true]) {
       const checkId = expired ? "expired-check" : state.checkId
+      const entered = work + "." + checkId
       runtime.request = (operation, value, timeout, progress) =>
         request(operation, value, expired && operation === "checkStepState" ? 1_000 : timeout, progress)
       await Bun.write(work, JSON.stringify({ ...state, checkId, holdCheck: true }))
       const checking = privateHost.request("checkStepState", { sessionID, operationId: checkId }, 5000)
       try {
         const deadline = Date.now() + 3_000
-        while (Date.now() < deadline && !(await stat(work + "." + checkId).catch(() => false))) await Bun.sleep(20)
-        expect(await stat(work + "." + checkId)).toBeDefined()
+        while (Date.now() < deadline && !(await stat(entered).catch(() => false))) await Bun.sleep(20)
+        expect(await stat(entered)).toBeDefined()
         if (expired) await expect(checking).resolves.toEqual({ state: "unavailable", retryAvailable: false })
         await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).rejects.toThrow(
           "LOGINOM_CALL_BUSY",
@@ -1352,6 +1355,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         expect(host.journal.pending()).toEqual([])
       } finally {
         await Bun.write(work, JSON.stringify(state))
+        await Bun.write(entered + ".release", "")
         runtime.request = request
         if (!expired)
           expect(await checking).toMatchObject({ state: "observed", resumeAvailable: true, retryAvailable: false })
