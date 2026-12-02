@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import vm from 'node:vm';
 import {createRedactor} from '../lib/redact.mjs';
 import {createExecutionJournal} from '../lib/execution-journal.mjs';
+import {redactOutputRows} from '../lib/node-output-view.mjs';
 import {nodeOutputForJournal,createCandidateNodeSupport} from '../lib/node-support.mjs';
 import {isUnchangedTextImportExecution,isUnchangedTransformExecution} from '../lib/node-read-contract.mjs';
 import {readDeferredImportCounts} from '../lib/text-import-node.mjs';
@@ -28,6 +29,12 @@ test('REST/Join JSON cells retain the exact phase ACK through the real journal r
 
 test('output redaction failure cannot become accepted table evidence',()=>{
  assert.throws(()=>nodeOutputForJournal({}, {redact:()=>({type:'redaction_failure'})}),/could not be redacted/);
+});
+
+test('ordinary JSON preview keeps the preparation_error data field',()=>{
+ const value='{"preparation_error":"ordinary data","rows":3}';
+ const preview=redactOutputRows([[{type:'string',value}]],[{name:'example', type:'string'}],createRedactor());
+ assert.equal(preview[0][0].value,value);
 });
 
 test('JSON source numbers survive secret redaction and repeated durable ACK without binary64 conversion',async()=>{
