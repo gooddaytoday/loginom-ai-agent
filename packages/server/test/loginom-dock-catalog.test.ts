@@ -1870,6 +1870,9 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           undefined,
           undefined,
         ])
+        expect(
+          calls.map((part) => (part.state.status === "error" ? part.state.metadata?.loginomHostError : undefined)),
+        ).toEqual([undefined, undefined, "LOGINOM_CALL_BUSY", "LOGINOM_CALL_BUSY"])
         expect(JSON.stringify(messages.body)).toContain(JSON.stringify(refused.error))
         expect(JSON.stringify(messages.body)).toContain(JSON.stringify(reported.error))
         expect(JSON.stringify(messages.body)).toContain("LOGINOM_CALL_BUSY")

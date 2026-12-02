@@ -69,7 +69,7 @@ function inspectedOutcome(reply,id) {
     &&result.output?.state==='resolved'&&result.output.cleanup_confirmed===true&&original?.operation_id===id)return original;
 }
 
-export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,markEditedDraft,isEditedDraft,settleEditedDraft,inspectReleasedDraft,busy,unsettled,confirmedSave,label,now=Date.now}) {
+export function createStepRetry({workspace,observe,receipt,rebound,checkContinuation,settleUnapplied,markEditedDraft,isEditedDraft,manualGraphEditObserved,settleEditedDraft,inspectReleasedDraft,busy,unsettled,confirmedSave,label,now=Date.now}) {
   const steps=new Map();
   let blocked, completed, saved;
   let sequence=0;
@@ -80,6 +80,8 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     return {operationId:step.id,state:'settled',step:{
       outcome,retryAvailable:outcome==='not_applied',
       ...(step.reason?{reason:step.reason}:{}),
+      ...(outcome!=='completed'&&(step.retainedDraftChanged||isEditedDraft?.(step.id)||manualGraphEditObserved?.(step.id))
+        ?{manualEditObserved:true}:{}),
       persistence:outcome==='not_applied'?'step_unsaved':'unknown',
       save,
     }};
