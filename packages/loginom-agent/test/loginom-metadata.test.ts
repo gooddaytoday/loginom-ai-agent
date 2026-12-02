@@ -137,6 +137,30 @@ test("Dock keeps the native error and the original model error text", async () =
   })
 })
 
+test("Dock keeps the blocked operation and its observed manual edit in a failed tool receipt", async () => {
+  const fields = {
+    operationId: "original-operation",
+    state: "settled",
+    step: {
+      outcome: "check_required",
+      reason: "graph_conflict",
+      retryAvailable: false,
+      manualEditObserved: true,
+      persistence: "unknown",
+      save: null,
+    },
+  } as const
+  const result = {
+    content: [{ type: "text", text: "The original step is blocked." }],
+    isError: true,
+    _meta: { loginomFields: fields },
+  }
+
+  await expect(dockToolResult(result, 4, { toolCallId: "different-call" })).rejects.toMatchObject({
+    metadata: { generation: 4, isError: true, loginom: { v: 1, ...fields } },
+  })
+})
+
 test("Dock attaches a safe host code when the host refuses a call before producing a receipt", () => {
   const error = dockHostFailure(new Error("LOGINOM_CALL_BUSY"), 4)
 

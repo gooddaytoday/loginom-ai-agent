@@ -38,6 +38,7 @@ export const dict = {
   "field.manualEdits.omitted": "Omitted manual edits · {{count}}",
   "failure.packageOpenUnconfirmed": "Opening the package in Loginom could not be confirmed",
   "failure.generic": "Could not complete the step in Loginom",
+  "failure.manualEdit": "You changed the workflow during the step. The step stopped and your changes are still in the window.",
   "failure.graphConflict": "Loginom could not verify the workflow state",
   "failure.host.busy": "Loginom host: another request is in progress",
   "failure.host.unavailable": "Loginom host: the connection is unavailable",

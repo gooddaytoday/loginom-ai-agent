@@ -385,7 +385,8 @@ export async function dockTools(input: {
     const schemaRef = name === "dock_prepare" ? decodeSchemaRef(host) : undefined
     if (schemaRef?._tag === "Some" && forwarded.intent !== "existing_workflow") {
       // A new package supersedes the previous local file. Storage failure does not invalidate the prepared window.
-      await rememberSavedPackage(plugin.storage, call.sessionID, packageSource).catch(() => undefined)
+      await rememberSavedPackage(plugin.storage, call.sessionID, packageSource, schemaRef.value.package_schema)
+        .catch(() => undefined)
     }
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,

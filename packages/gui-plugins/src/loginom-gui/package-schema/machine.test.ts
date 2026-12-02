@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test"
 import { PackageSchema, readFinding, type Snapshot } from "./contract"
-import { transition, type Request, type State } from "./machine"
+import { failedNodeSelection, transition, type Request, type State } from "./machine"
 
 const packageGuid = "28978996-a242-4ee9-9070-36c1cc0a4908"
 
 const nodeGuid = "98c84fbe-ad51-491a-bc90-a8bbc87067f8"
 
-const request = { sessionID: "ses_schema", serverID: "local", directory: "/workspace" }
+const request = { sessionID: "ses_schema", serverID: "local", location: { directory: "/workspace" } }
 
 test("only the current conversation's request can finish loading", () => {
   const replaced = { ...request, sessionID: "ses_other" }
@@ -73,5 +73,43 @@ test("a finding opens its nested saved workflow, not an identically labelled nod
   })
   expect(load({ ...snapshot, package: { ...snapshot.package, guid: "other-package" } })).toMatchObject({
     status: "empty",
+  })
+})
+
+test("a failed node binds to one matching node in its observed workflow or verified saved package", () => {
+  const target = { document_id: "document", workflow_id: "workflow", node_id: "{" + nodeGuid.toUpperCase() + "}" }
+  const node = { guid: nodeGuid, label: "Filter", type: "TBGFilterDataEngine", ports: [], position: null }
+  const observed = { document_id: target.document_id, workflow_id: target.workflow_id }
+  const window = {
+    source: "window",
+    scope: "active_workflow",
+    complete: false,
+    observed_at: "2026-11-27T00:00:00.000Z",
+    package: { name: "Sales" },
+    workflow: { ...observed, navigation_path: [], nodes: [node], links: [] },
+  } satisfies Snapshot
+  const workflow = { key: ["workflow"], label: "Workflow", nodes: [node], links: [], submodels: [] }
+  const saved = {
+    source: "saved",
+    scope: "package",
+    complete: true,
+    observed_at: window.observed_at,
+    package: { name: "Sales", guid: packageGuid },
+    workflows: [workflow],
+  } satisfies Snapshot
+  const bound = { ...saved, windowBinding: { source: "window" as const, generation: 1, ...observed } }
+
+  expect(failedNodeSelection(window, target)).toEqual({ selected: 0, path: [] })
+  expect(failedNodeSelection(bound, target)).toEqual({ selected: 0, path: [workflow] })
+  expect(failedNodeSelection(saved, target)).toBeUndefined()
+  expect(failedNodeSelection(window, { ...target, workflow_id: "other" })).toBeUndefined()
+  expect(failedNodeSelection(bound, { ...target, document_id: "other" })).toBeUndefined()
+  expect(failedNodeSelection({ ...bound, workflows: [workflow, workflow] }, target)).toBeUndefined()
+
+  const opened = { ...request, failedNode: target }
+  const loading = transition({ status: "closed" }, { type: "open", request: opened })
+  expect(transition(loading, { type: "loaded", request: opened, snapshot: saved })).toEqual({
+    status: "empty",
+    request: opened,
   })
 })

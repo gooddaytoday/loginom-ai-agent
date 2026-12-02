@@ -1,3 +1,4 @@
+import { PackageSchemaRef } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
 import { StoredPackage, StoredPackageSchemaErrors } from "@loginom-ai-agent/loginom-host/package-folder"
 import { Rpc } from "@opencode/schema/rpc"
 import { Option, Schema } from "effect"
@@ -87,6 +88,7 @@ const snapshot = Schema.Union([
     observed_at: Schema.String,
     package: Schema.Struct({ name: Schema.String, guid: Schema.NullOr(Schema.String) }),
     workflows: Schema.Array(saved),
+    windowBinding: Schema.optionalKey(PackageSchemaRef),
   }),
   Schema.Struct({
     source: Schema.Literal("window"),
@@ -127,7 +129,7 @@ export const PackageSchema = Rpc.define({
   events: {},
 })
 
-function guid(value: string) {
+export function guid(value: string) {
   const normalized = value.replace(/^\{(.*)\}$/, "$1").toLowerCase()
 
   return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(normalized) ? normalized : undefined

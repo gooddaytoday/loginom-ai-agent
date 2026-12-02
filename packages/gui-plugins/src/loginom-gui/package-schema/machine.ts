@@ -1,6 +1,16 @@
-import type { Finding, Snapshot, Workflow } from "./contract"
+import type { LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
+import type { MountedSession } from "@opencode/plugin/gui"
+import { guid, type Finding, type Graph, type Snapshot, type Workflow } from "./contract"
 
-export type SessionRequest = { sessionID: string; serverID: string; directory: string; finding?: Finding }
+export type FailedNode = NonNullable<NonNullable<LoginomMetadata["error"]>["node"]>
+
+export type SessionRequest = {
+  sessionID: string
+  serverID: string
+  location: NonNullable<MountedSession["location"]>
+  finding?: Finding
+  failedNode?: FailedNode
+}
 
 export type StoredRequest = { serverID: string; path: string; generation: number }
 
@@ -30,6 +40,40 @@ function findPath(workflows: readonly Workflow[], guid: string): readonly Workfl
   }
 }
 
+function* matchingNodes(graph: Graph, target: string) {
+  for (const [index, node] of graph.nodes.entries()) {
+    if (node.guid && guid(node.guid) === target) yield index
+  }
+}
+
+function* savedMatches(workflows: readonly Workflow[], target: string, ancestors: readonly Workflow[] = []): Generator<{
+  path: readonly Workflow[]
+  selected: number
+}> {
+  for (const workflow of workflows) {
+    const path = [...ancestors, workflow]
+
+    for (const selected of matchingNodes(workflow, target)) yield { path, selected }
+    yield* savedMatches(workflow.submodels, target, path)
+  }
+}
+
+export function failedNodeSelection(snapshot: Snapshot | null, node: FailedNode) {
+  const target = guid(node.node_id)
+
+  if (!snapshot || !target) return
+  const binding = snapshot.source === "window" ? snapshot.workflow : snapshot.windowBinding
+
+  if (!binding || binding.document_id !== node.document_id || binding.workflow_id !== node.workflow_id) return
+
+  const matches =
+    snapshot.source === "window"
+      ? Array.from(matchingNodes(snapshot.workflow, target), (selected) => ({ path: [], selected }))
+      : Array.from(savedMatches(snapshot.workflows, target))
+
+  if (matches.length === 1) return matches[0]
+}
+
 export function transition(state: State, event: Event): State {
   switch (event.type) {
     case "open":
@@ -41,7 +85,15 @@ export function transition(state: State, event: Event): State {
     case "loaded": {
       if (state.status !== "loading" || state.request !== event.request) return state
       const snapshot = event.snapshot
-      const finding = "sessionID" in state.request ? state.request.finding : undefined
+      const session = "sessionID" in state.request ? state.request : undefined
+      const finding = session?.finding
+
+      if (snapshot && session?.failedNode) {
+        const selection = failedNodeSelection(snapshot, session.failedNode)
+
+        if (selection) return { status: "ready", request: state.request, snapshot, ...selection }
+        return { ...state, status: "empty" }
+      }
 
       if (!snapshot || (finding && (snapshot.source !== "saved" || snapshot.package.guid !== finding.packageGuid))) {
         return { ...state, status: "empty" }

@@ -40,6 +40,7 @@ export const dict = {
   "field.manualEdits.omitted": "Не показано ручных правок · {{count}}",
   "failure.packageOpenUnconfirmed": "Не удалось подтвердить открытие пакета в Loginom",
   "failure.generic": "Не удалось выполнить шаг в Loginom",
+  "failure.manualEdit": "Вы изменили схему во время шага: шаг остановлен, ваши правки остались в окне",
   "failure.graphConflict": "Не удалось сверить состояние схемы Loginom",
   "failure.host.busy": "Хост Loginom уже выполняет другой запрос",
   "failure.host.unavailable": "Хост Loginom недоступен",

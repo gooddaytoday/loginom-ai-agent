@@ -31,7 +31,7 @@ import { transitionDashboard, type DashboardState, type DashboardStore } from ".
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import type definition from "./index"
-import setupPackageSchema from "./package-schema/renderer"
+import { setupPackageSchema } from "./package-schema/renderer"
 import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
 import { watchPackageSelection } from "./package-selection"
@@ -111,8 +111,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const failure = registerStepFailure(ctx)
   const protection = createStepProtection(() => ctx.sessions.current())
-  registerSteps(ctx, protection, failure.confirmed)
-  setupPackageSchema(ctx)
+  const packageSchema = setupPackageSchema(ctx)
+  registerSteps(ctx, protection, failure.confirmed, packageSchema)
   registerNodeContext(ctx)
   windowSetup(ctx)
   registerPackageWindows(ctx, () => protection.active() !== undefined)

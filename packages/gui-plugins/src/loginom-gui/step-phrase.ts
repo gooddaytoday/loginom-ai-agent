@@ -13,7 +13,7 @@ const positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 const displayField = <S extends Schema.Constraint>(schema: S) =>
   Schema.catchDecoding<S>(() => Effect.succeed(Option.none()))(schema)
 
-const { v, operationId, state, status, kind, node, attempt, error, ports, files, busy, upload } = LoginomMetadata.fields
+const { v, operationId, state, status, kind, node, attempt, error, ports, files, busy, upload, step } = LoginomMetadata.fields
 
 const Receipt = Schema.Struct({
   v,
@@ -26,6 +26,7 @@ const Receipt = Schema.Struct({
   error: displayField(error),
   ports: displayField(ports),
   upload: displayField(upload),
+  step: displayField(step),
   files: displayField(files),
   manualEdits: displayField(Schema.optional(Schema.Struct({ omitted: count }))),
   evidence: displayField(Schema.optional(Schema.Array(Schema.Unknown))),
@@ -183,7 +184,13 @@ export function hostFailureTitle(copy: Copy, error: unknown) {
   }
 }
 
+function manualEdit(facts?: Facts) {
+  return facts?.state === "settled" && facts.step?.outcome !== "completed" && facts.step?.manualEditObserved === true
+}
+
 export function failureReason(copy: Copy, facts?: Facts) {
+  if (manualEdit(facts)) return copy.t("failure.manualEdit")
+
   const error = facts?.error
 
   if (error?.code === "NODE_GRAPH_CONFLICT") return copy.t("failure.graphConflict")
@@ -201,6 +208,8 @@ export function failureReason(copy: Copy, facts?: Facts) {
 }
 
 export function failureTitle(copy: Copy, facts?: Facts) {
+  if (manualEdit(facts)) return copy.t("failure.manualEdit")
+
   if (facts?.error?.source === "host") return failureReason(copy, facts) ?? copy.t("failure.generic")
 
   const action = (() => {

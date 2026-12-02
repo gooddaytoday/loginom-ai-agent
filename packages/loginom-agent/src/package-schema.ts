@@ -6,6 +6,7 @@ import { maxPackageBytes, savedPackageSchema } from "@loginom-ai-agent/loginom-h
 import type { Plugin } from "@opencode/plugin"
 import { Option, Schema } from "effect"
 import { fileSnapshot } from "./file-snapshot"
+import { PackageSchemaRef } from "./loginom-metadata"
 import { ServiceHost } from "./host"
 import type { localFiles } from "./local-file"
 
@@ -53,6 +54,7 @@ const SavedRef = Schema.Struct({
   path: Schema.NonEmptyString,
   sourcePath: Schema.optionalKey(Schema.NonEmptyString),
   sha256: Schema.NonEmptyString,
+  windowBinding: Schema.optionalKey(PackageSchemaRef),
 })
 const decodeSavedRef = Schema.decodeUnknownOption(SavedRef)
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
@@ -62,11 +64,17 @@ export async function rememberSavedPackage(
   storage: Pick<Plugin.Context["storage"], "set">,
   sessionID: string,
   source: { canonicalPath: string; sourcePath: string; file: { data: string } } | undefined,
+  windowBinding?: typeof PackageSchemaRef.Type,
 ) {
   await storage.set(
     storageKey(sessionID),
     source
-      ? { path: source.canonicalPath, sourcePath: source.sourcePath, sha256: digest(Buffer.from(source.file.data, "base64")) }
+      ? {
+          path: source.canonicalPath,
+          sourcePath: source.sourcePath,
+          sha256: digest(Buffer.from(source.file.data, "base64")),
+          ...(windowBinding ? { windowBinding } : {}),
+        }
       : null,
   )
 }
@@ -114,7 +122,7 @@ export async function registerPackageSchema(
               if (stored === null) return null
               const ref = decodeSavedRef(stored)
               if (ref._tag === "Some") {
-                const { path, sourcePath = path, sha256 } = ref.value
+                const { path, sourcePath = path, sha256, windowBinding } = ref.value
                 await files.checkPackagePath(input.sessionID, sourcePath, signal)
                 if (await realpath(sourcePath) !== path) return null
                 if (path !== sourcePath) await files.checkPackagePath(input.sessionID, path, signal)
@@ -125,7 +133,9 @@ export async function registerPackageSchema(
                   if (current.dev !== opened.dev || current.ino !== opened.ino) throw Error("LOGINOM_FILE_CHANGED")
                 })
                 if (digest(bytes) !== sha256) return null
-                return savedPackageSchema(basename(path), bytes)
+                const snapshot = await savedPackageSchema(basename(path), bytes)
+
+                return windowBinding ? { ...snapshot, windowBinding } : snapshot
               }
               const attached = await files.attachedPackage(input.sessionID, signal)
               return attached && savedPackageSchema(attached.name, attached.bytes)

@@ -10,6 +10,7 @@ import { compareSavedPackageGraph, savedGraphMessage } from "../../../loginom-ru
 import { withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
+import { savedPackageFixture } from "../utils/loginom-schema"
 import { holdRoute } from "../utils/app"
 import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
 import outputEdge from "../fixtures/loginom-node-output-edge.json" with { type: "json" }
@@ -4481,6 +4482,23 @@ for (const width of [1280, 390]) {
 
   test(`Loginom renders native, host and graph failures safely at ${width}px`, async ({ page }, testInfo) => {
     const tool = "loginom_dock_node_wait"
+    const manualEdit = decodeLoginomMetadata(
+      { ...receipts.graphConflict, operationId: "edited-step" },
+      undefined,
+      {
+        operationId: "edited-step",
+        state: "settled",
+        step: {
+          outcome: "check_required",
+          retryAvailable: false,
+          reason: "graph_conflict",
+          manualEditObserved: true,
+          persistence: "unknown",
+          save: null,
+        },
+      },
+    )
+
     await setupTimeline(page, {
       locale: "ru",
       viewport: { width, height: 900 },
@@ -4499,6 +4517,7 @@ for (const width of [1280, 390]) {
             { metadata: { loginom: receipts.nativeFailureWithoutNode } },
           ),
           toolPart("prt_graph_conflict", tool, "error", {}, { metadata: { loginom: receipts.graphConflict } }),
+          toolPart("prt_manual_edit", tool, "error", {}, { metadata: { loginom: manualEdit } }),
           toolPart("prt_old_pending", tool, "completed", {}, { metadata: receipts.pending }),
         ]),
       ],
@@ -4509,11 +4528,85 @@ for (const width of [1280, 390]) {
     await expect(page.getByText("Хост Loginom уже выполняет другой запрос", { exact: true })).toBeVisible()
     await expect(page.getByText("Узел не выполнился: Поле «Выручка» не найдено")).toBeVisible()
     await expect(page.getByText(/Не удалось сверить состояние схемы Loginom/)).toBeVisible()
-    await expect(page.getByText(/Вы изменили схему/)).toHaveCount(0)
+    await expect(page.getByText(
+      "Вы изменили схему во время шага: шаг остановлен, ваши правки остались в окне",
+      { exact: true },
+    )).toBeVisible()
     await expect(page.getByRole("button", { name: "Показать на схеме" })).toHaveCount(0)
     await expect(page.getByText("LOGINOM_CALL_BUSY")).toHaveCount(0)
     await expect(page.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
     await expect(page.getByText(/Агент работает в окне Loginom/)).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`loginom-failures-${width}.png`), animations: "disabled" })
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`Loginom selects only the confirmed failed node on its diagram at ${width}px`, async ({ page }, testInfo) => {
+    const workflow = savedPackageFixture.workflows[0]!
+    const selected = workflow.nodes[2]!
+    const binding = { document_id: "owned-document", workflow_id: "owned-workflow" }
+    const native = receipts.nativeNodeFailure
+    const failure = {
+      ...native,
+      error: { ...native.error, node: { ...binding, node_id: "{" + selected.guid.toUpperCase() + "}" } },
+    }
+    const live = {
+      source: "window",
+      scope: "active_workflow",
+      complete: false,
+      observed_at: savedPackageFixture.observed_at,
+      package: { name: "Продажи из окна" },
+      workflow: { ...binding, navigation_path: [workflow.label], nodes: workflow.nodes, links: workflow.links },
+    }
+    const saved = {
+      ...savedPackageFixture,
+      windowBinding: { ...binding, source: "window", generation: 1 },
+    }
+    const source = width === 1280 ? live : saved
+    const changed = width === 1280
+      ? { ...live, workflow: { ...live.workflow, workflow_id: "other-workflow" } }
+      : { ...saved, windowBinding: { ...saved.windowBinding, document_id: "other-document" } }
+    let snapshot = source
+    const schemaRequest = (response: { url(): string }) => response.url().includes("/api/rpc/loginom.package/schema")
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_confirmed_node", "loginom_dock_node_wait", "error", {}, { metadata: { loginom: failure } }),
+          toolPart("prt_unconfirmed_node", "loginom_dock_node_wait", "error", {}, {
+            metadata: { loginom: receipts.nativeFailureWithoutNode },
+          }),
+        ]),
+      ],
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.package" && method === "schema") return { output: { snapshot } }
+      },
+    })
+
+    const showNode = page.getByRole("button", { name: "Показать на схеме", exact: true })
+    await expect(showNode).toHaveCount(1)
+    await showNode.click()
+    const graph = page.getByRole("region", { name: "Схема пакета" })
+    await expect(graph.getByRole("button", { name: selected.label, exact: true })).toHaveAttribute("aria-pressed", "true")
+    await expect(graph.getByRole("button", { name: "CSV продаж", exact: true })).toHaveAttribute("aria-pressed", "false")
+    await expect(page.getByRole("heading", { name: selected.label, exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`loginom-failed-node-${width}.png`) })
+
+    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await expect(showNode).toBeVisible()
+    snapshot = changed
+    await showNode.click()
+    await expect(page.getByText("Для этого разговора нет доступной схемы пакета.")).toBeVisible()
+    await expect(graph).toHaveCount(0)
+
+    const refreshed = page.waitForResponse(schemaRequest)
+    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await refreshed
+    await expect(page.getByText("Узел не выполнился: В источнике отсутствует столбец «Дата»")).toBeVisible()
+    await expect(showNode).toHaveCount(0)
   })
 }

@@ -7,6 +7,7 @@ import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
+import type { setupPackageSchema } from "./package-schema/renderer"
 import { NodeOutputPort } from "./node-output-view"
 import type { createStepProtection } from "./step-busy"
 import {
@@ -37,6 +38,7 @@ export function registerSteps(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
   protection: ReturnType<typeof createStepProtection>,
   confirmed: StepConfirmation,
+  packageSchema: ReturnType<typeof setupPackageSchema>,
 ) {
   const timeline = builtinContext(ctx).timeline
   const isProtectedMetadata = (metadata: ToolRendererProps["metadata"]) => protection.row()?.metadata === metadata
@@ -112,17 +114,31 @@ export function registerSteps(
         Boolean(completedUpload(facts) || failureReason(ctx, facts))
       )
     },
-    render: (props) => <Step {...props} confirmed={confirmed} selection={selection} showProtection={isProtected(props.call)} />,
+    render: (props) => (
+      <Step
+        {...props}
+        confirmed={confirmed}
+        packageSchema={packageSchema}
+        selection={selection}
+        showProtection={isProtected(props.call)}
+      />
+    ),
   })
 }
 
 function Step(
-  props: ToolRendererProps & { confirmed: StepConfirmation; selection: OutputSelection; showProtection: boolean },
+  props: ToolRendererProps & {
+    confirmed: StepConfirmation
+    packageSchema: ReturnType<typeof setupPackageSchema>
+    selection: OutputSelection
+    showProtection: boolean
+  },
 ) {
   const ctx = usePlugin<typeof definition>()
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
   const facts = () => Option.getOrUndefined(outcome())
+  const native = createMemo(() => nativeFailure(facts()))
 
   const upload = () => completedUpload(facts())
   const uploadIsPrimary = () => facts()?.kind === "upload"
@@ -149,6 +165,13 @@ function Step(
     (upload()?.issue === "open_unconfirmed" ||
       (facts()?.state === "settled" && facts()?.status !== undefined && facts()?.status !== "SUCCEEDED") ||
       (upload()?.issue !== "response_budget" && (props.status === "error" || props.metadata.isError === true)))
+
+  const nodeOnSchema = createMemo(() => {
+    const failure = native()
+
+    if (failed() && failure?.kind === "node_failed" && failure.node && props.packageSchema.canOpen(props.sessionKey, failure.node))
+      return failure.node
+  })
 
   const running = () => !props.stopped && !failed() && (props.status === "streaming" || props.status === "running")
 
@@ -188,9 +211,9 @@ function Step(
     if (failed()) {
       if (upload()?.issue === "open_unconfirmed") return ctx.t("failure.packageOpenUnconfirmed")
 
-      const native = nativeFailure(facts())
+      const failure = native()
 
-      if (native) return ctx.t(`failure.${native.kind}`, { message: native.message })
+      if (failure) return ctx.t(`failure.${failure.kind}`, { message: failure.message })
 
       return hostFailureTitle(ctx, props.metadata.loginomHostError) ?? failureTitle(ctx, facts())
     }
@@ -286,6 +309,20 @@ function Step(
           </button>
         </Show>
       </div>
+      <Show when={nodeOnSchema()}>
+        {(node) => (
+          <div class="mt-1 ps-7">
+            <Button
+              type="button"
+              size="small"
+              variant="neutral"
+              onClick={() => props.packageSchema.open(props.sessionKey, node())}
+            >
+              {ctx.t("showOnSchema")}
+            </Button>
+          </div>
+        )}
+      </Show>
       <Show when={props.showProtection}>
         <p
           class="mt-1 flex items-start gap-2 rounded-md bg-v2-state-bg-warning px-2 py-1 font-medium text-v2-text-text-base"

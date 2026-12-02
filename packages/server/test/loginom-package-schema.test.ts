@@ -222,10 +222,12 @@ test("loginom.package.schema reads the requested source and confines it to the c
       const preparedPath = join(other, "prepared.lgp")
       yield* Effect.promise(() => copyFile(fixture, preparedPath))
       const storage = PluginHost.storage(Context.get(context, KV.Service), "loginom.product")
+      const windowBinding = { source: "window" as const, generation: 1, document_id: "doc", workflow_id: "workflow" }
       yield* Effect.promise(() => rememberSavedPackage(
         { set: (key, value) => Effect.runPromise(storage.set(key, value)) },
         session.id,
         { canonicalPath: preparedPath, sourcePath: preparedPath, file: { data: original.toString("base64") } },
+        windowBinding,
       ))
       for (const action of ["external_directory", "read"] as const) {
         yield* permissions(action)
@@ -233,7 +235,7 @@ test("loginom.package.schema reads the requested source and confines it to the c
       }
       yield* permissions()
       expect(yield* call(project, "saved")).toMatchObject({
-        status: 200, body: { output: { snapshot: { source: "saved" } } },
+        status: 200, body: { output: { snapshot: { source: "saved", windowBinding } } },
       })
       yield* Effect.promise(() => writeFile(preparedPath, Buffer.concat([original, Buffer.of(0)])))
       expect(yield* call(project, "saved")).toEqual(unavailable)

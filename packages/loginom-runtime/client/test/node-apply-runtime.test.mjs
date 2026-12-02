@@ -74,6 +74,7 @@ for(const variant of ['neighbour','new','during_gesture','changed_again'])test('
  const stopped=await f.runtime.runNodeApply(r);
  assert.equal(stopped.error.code,'NODE_GRAPH_CONFLICT');
  assert.deepEqual(f.calls,['source','create']);
+ if(variant==='during_gesture')assert.equal(f.runtime.manualGraphEditObserved('apply'),false);
  if(edited==='new'){
   await assert.rejects(f.runtime.checkStepContinuation('apply',AbortSignal.timeout(1000)),/graph changed/);
   assert.deepEqual(f.calls,['source','create']);
@@ -224,6 +225,7 @@ for(const variant of ['before_create','expired_before_check','expires_during_che
   },
   busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
   receipt:id=>f.runtime.stepReceipt(id),rebound:id=>f.runtime.stepReboundScope(id),
+  manualGraphEditObserved:f.runtime.manualGraphEditObserved,
   checkContinuation:(id,signal,graph)=>f.runtime.checkStepContinuation(id,signal,graph),
   settleUnapplied:(id,graph,signal)=>f.runtime.settleUnappliedStep(id,graph,{signal,deadline:time+6000}),
   confirmedSave:()=>null,label:()=>r.target.label,
@@ -233,7 +235,8 @@ for(const variant of ['before_create','expired_before_check','expires_during_che
  const stopped=await f.runtime.runNodeApply(r);
  assert.equal(stopped.error.code,'NODE_GRAPH_CONFLICT');
  assert.ok(stopped.output.phases.some(phase=>phase.phase==='workflow'));
- await step.finish(apply,r,{structuredContent:stopped},admitted.step,signal);
+ const reply=await step.finish(apply,r,{structuredContent:stopped},admitted.step,signal);
+ assert.equal(reply._meta.loginomFields.step.manualEditObserved,true);
  if(!retained)f.graph.nodes[0].label='Neighbour';
  if(variant==='expired_before_check')time=deadline;
  const checked=await step.check(r.operation_id,signal);
