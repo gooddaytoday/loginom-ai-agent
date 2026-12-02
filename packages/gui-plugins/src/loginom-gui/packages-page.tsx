@@ -1,6 +1,6 @@
 import { usePlugin } from "@opencode/plugin/gui"
 import { For, Match, Show, Switch } from "solid-js"
-import { upcomingPackageActions } from "./catalog"
+import { checkAction, upcomingPackageActions } from "./catalog"
 import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
 import { SelectedPackageDiagram } from "./package-schema/page"
@@ -16,6 +16,7 @@ export default function Packages(props: {
   const ui = ctx.ui
   const local = () => props.selected?.kind === "file" ? props.selected.file : undefined
   const remote = () => props.selected?.kind === "loginom" ? props.selected : undefined
+  const actions = () => remote() ? props.actions : props.actions.filter((action) => action.id === checkAction.id)
 
   return (
     <main class="h-full min-h-0 w-full overflow-auto">
@@ -64,24 +65,26 @@ export default function Packages(props: {
           <h2 class="text-16-medium">{ctx.t("packages.actions")}</h2>
           <Show when={props.selected}>
             <div class="grid gap-2 sm:grid-cols-2">
-              <Show when={remote()}>
-                {(entry) => (
-                  <For each={props.actions} fallback={<p class="text-text-weak">{ctx.t("packages.noActions")}</p>}>
-                    {(action) => (
-                      <button
-                        type="button"
-                        class="rounded-lg border border-border-weak-base p-3 text-start hover:bg-surface-base-hover"
-                        onClick={() => props.run(action, entry())}
-                      >
-                        <span class="block text-13-medium">{action.title}</span>
-                        <Show when={action.description}>
-                          <span class="text-12-regular text-text-weak">{action.description}</span>
-                        </Show>
-                      </button>
-                    )}
-                  </For>
+              <For each={actions()} fallback={<Show when={remote()}><p class="text-text-weak">{ctx.t("packages.noActions")}</p></Show>}>
+                {(action) => (
+                  <button
+                    type="button"
+                    class="rounded-lg border border-border-weak-base p-3 text-start hover:bg-surface-base-hover"
+                    onClick={() => {
+                      const entry = props.selected
+
+                      if (entry?.kind === "loginom") props.run(action, entry)
+
+                      if (entry?.kind === "file") action.run(entry)
+                    }}
+                  >
+                    <span class="block text-13-medium">{action.title}</span>
+                    <Show when={action.description}>
+                      <span class="text-12-regular text-text-weak">{action.description}</span>
+                    </Show>
+                  </button>
                 )}
-              </Show>
+              </For>
               <For each={upcomingPackageActions}>
                 {(action) => (
                   <button

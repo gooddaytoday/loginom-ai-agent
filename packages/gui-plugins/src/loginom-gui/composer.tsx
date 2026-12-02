@@ -242,7 +242,7 @@ export function registerComposer(
                   name={file.filename}
                   source="file"
                   actions={packages.actions().filter((action) => action.acceptsFile)}
-                  run={(action) => action.run({ kind: "path", name: file.filename, path: file.path })}
+                  run={(action) => action.run({ kind: "path", name: file.filename, path: file.path, server: input.server })}
                   diagram={() => void showAttached(input, file, lifetime())}
                   remove={() => input.removeFile(file.id)}
                 />

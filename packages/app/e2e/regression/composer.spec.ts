@@ -338,7 +338,7 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await expect(page.getByRole("button", { name: "Схема пакета", exact: true })).toBeVisible()
   await expect(actions.getByRole("button")).toContainText([
     "Example package action",
-    "Проверить · Скоро",
+    "Проверить",
     "Улучшить · Скоро",
     "Сравнить · Скоро",
     "Ещё",
@@ -400,7 +400,7 @@ for (const viewport of [
     const draftURL = page.url()
     rpc.length = 0
 
-    for (const name of ["Проверить · Скоро", "Улучшить · Скоро", "Сравнить · Скоро"]) {
+    for (const name of ["Улучшить · Скоро", "Сравнить · Скоро"]) {
       const button = actions.getByRole("button", { name, exact: true })
       await expect(button).toBeDisabled()
       await button.evaluate((element: HTMLButtonElement) => element.click())
@@ -417,6 +417,11 @@ for (const viewport of [
     await expect(page.getByRole("heading", { name: "Документировать пакет", exact: true })).toBeVisible()
     await expect(page.getByRole("textbox", { name: "Локальный пакет (.lgp)" })).toHaveValue(/Продажи\.LGP$/)
     await expect(page.getByRole("group", { name: "Формат документа" })).toBeVisible()
+    expect(prompts).toEqual([])
+    await page.goBack()
+    await actions.getByRole("button", { name: "Проверить", exact: true }).click()
+    await expect(page.getByRole("heading", { name: "Проверить", exact: true })).toBeVisible()
+    await expect(page.getByText("Продажи.LGP · С компьютера", { exact: true })).toBeVisible()
     expect(prompts).toEqual([])
   })
 }

@@ -1,11 +1,13 @@
 // Loginom access grants and the tool policy (guarantee G1). The product plugin hides what a session's task may not use
 // (`context`) and rejects what it calls anyway (`execute.before`); both ask `permits`.
+import { checkToolName } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { connectionRequiredTool } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { HostTaskScope } from "@loginom-ai-agent/loginom-host/task-scope"
 
-export type Profile = "default" | "package-docs" | "loginom-automation" | "loginom-dashboard"
+type HostProfile = HostTaskScope.Profile
+export type Profile = HostProfile | "package-check"
 // A dashboard's work folder sets its profile for the whole session (B2.9b); nothing grants it.
-export type Grant = Exclude<Profile, "default" | "loginom-dashboard">
+export type Grant = Exclude<HostProfile, "default" | "loginom-dashboard">
 
 // Skill IDs whose activation grants their profile, by the user (prompt skill attachment) or the agent (`skill` tool).
 // Only the bundled catalog may use these IDs (B2.4, G6); a Hub skill has its own ID and grants nothing.
@@ -43,10 +45,11 @@ const dashboard = new Set([
   "dashboard_publish",
   "dashboard_delete",
 ])
-const profileTools = new Set(["package_docs_run", "dashboard_draft", "dashboard_publish", "dashboard_delete"])
+const profileTools = new Set([checkToolName, "package_docs_run", "dashboard_draft", "dashboard_publish", "dashboard_delete"])
 
 /** Whether a session whose task holds `profile` may see and call `tool` (the model-facing name). */
 export function permits(profile: Profile, tool: string) {
+  if (profile === "package-check") return tool === checkToolName
   if (profile === "loginom-dashboard") return dashboard.has(tool)
   if (profile === "package-docs") return docs.has(tool) || local.has(tool)
   if (tool === connectionRequiredTool) return true
@@ -60,7 +63,7 @@ export function permits(profile: Profile, tool: string) {
  * `loginom-dashboard`.
  */
 export function next(current: Profile, requested: unknown): Profile {
-  if (!isGrant(requested)) return current
+  if (current === "package-check" || !isGrant(requested)) return current
   return HostTaskScope.permits(current, requested) ? requested : current
 }
 

@@ -21,11 +21,13 @@ export interface Item {
 
 export const documentAction = { id: "package-docs", tier: "loginom", kind: "action", installed: true, readiness: "ready" } as const satisfies Item
 
+export const checkAction = { id: "package-linter", tier: "loginom", kind: "action", installed: true, readiness: "ready", packageLabel: "composerCheck" } as const satisfies Item
+
 export const catalogItems = [
   { id: "loginom-automation", tier: "loginom", kind: "skill", installed: true, readiness: "ready" },
   documentAction,
   { id: "loginom-dashboard", tier: "loginom", kind: "skill", installed: true, readiness: "ready" },
-  { id: "package-linter", tier: "loginom", kind: "action", installed: true, readiness: "soon", packageLabel: "composerCheck" },
+  checkAction,
   { id: "package-improve", tier: "loginom", kind: "action", installed: false, readiness: "soon", packageLabel: "composerImprove" },
   { id: "regression-studio", tier: "loginom", kind: "action", installed: false, readiness: "soon" },
   { id: "scenario-tournament", tier: "loginom", kind: "action", installed: false, readiness: "soon", packageLabel: "composerCompare" },

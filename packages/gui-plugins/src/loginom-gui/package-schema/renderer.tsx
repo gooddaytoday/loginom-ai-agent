@@ -5,7 +5,7 @@ import { uuid } from "@opencode/util/uuid"
 import { Option } from "effect"
 import { createMemo, createResource, lazy, Suspense, untrack } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
-import { PackageSchema, readFinding, type StepNode } from "./contract"
+import { PackageSchema, readFinding, type CheckedFinding, type StepNode } from "./contract"
 import { transition, type LoadResult, type SessionRequest, type State } from "./machine"
 import { createSchemaModel } from "./model"
 import type definition from "../index"
@@ -22,7 +22,7 @@ function packageWorkflow(state: State) {
   return state.snapshot.source === "window" ? state.snapshot.workflow : state.snapshot.target
 }
 
-function sessionRequest(session: MountedSession) {
+function sessionRequest(session: Pick<MountedSession, "id" | "server" | "directory">) {
   return {
     sessionID: session.id,
     serverID: session.server.id,
@@ -43,7 +43,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   const router = builtinContext(ctx).router
   const visits = new Map<string, SessionRequest>()
 
-  const open = (session: MountedSession, target?: Pick<SessionRequest, "finding" | "node">) => {
+  const open = (session: Pick<MountedSession, "id" | "server" | "directory">, target?: Pick<SessionRequest, "finding" | "node">) => {
     const visit = uuid()
     const request = sessionRequest(session)
     visits.set(visit, target?.finding ? { ...request, finding: target.finding } : target?.node ? { ...request, node: target.node } : request)
@@ -59,7 +59,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
     if (!server) throw Error("Server unavailable")
 
     const input = request.finding
-      ? { sessionID: request.sessionID, source: "saved" as const }
+      ? { sessionID: request.sessionID, source: "checked" in request.finding ? "checked" as const : "saved" as const }
       : request.node
         ? {
             sessionID: request.sessionID,
@@ -94,6 +94,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
 
         for (const part of message.content) {
           if (part.type !== "tool" || !part.name.startsWith("loginom_")) continue
+
           if (part.state.status !== "error" && part.state.status !== "completed") continue
           const node = verifiedFailureNode(nativeFailure(Option.getOrUndefined(decodeFacts(part.state.metadata?.loginom))))
 
@@ -259,6 +260,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   })
 
   return {
+    openChecked: (session: Pick<MountedSession, "id" | "server" | "directory">, finding: CheckedFinding) =>
+      open(session, { finding }),
     openNode: (session: MountedSession, node: StepNode) => open(session, { node }),
     canOpen(sessionKey: string | undefined, node: StepNode) {
       const target = availabilityTarget()

@@ -5,7 +5,7 @@ import { Checkbox } from "@opencode/ui/checkbox"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import type definition from "./index"
-import { bundledItems, catalogItems, isReady, kinds, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
+import { bundledItems, catalogItems, checkAction, isReady, kinds, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
 import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
 
@@ -209,7 +209,9 @@ export default function CatalogPage() {
         close={dialog.close}
         use={() => {
           dialog.close()
-          ctx.layout.draft({ prompt: t(`catalog.item.${item.id}.draft`) })
+
+          if (item.id === checkAction.id) router.openPage("check-package", new URLSearchParams({ source: "catalog" }))
+          else ctx.layout.draft({ prompt: t(`catalog.item.${item.id}.draft`) })
         }}
       />
     ))

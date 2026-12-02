@@ -19,7 +19,12 @@
         "packages/session-ui/src/message/current-message.tsx",
         "packages/ui/src/i18n/en.ts",
         "packages/ui/src/i18n/ru.ts",
+        "packages/app/component-tests/loginom-catalog.spec.ts",
+        "packages/app/component-tests/loginom-check.spec.ts",
         "packages/app/e2e/utils/loginom-gate.ts",
+        "packages/app/e2e/user-story/loginom-check.gate.ts",
+        "packages/app/playwright.gate-b.config.ts",
+        "packages/server/test/fixture/loginom-check-model.ts",
         "packages/app/e2e/regression/loginom-catalog.spec.ts",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts",
         "packages/server/test/fixture/loginom-gate-server.ts",
@@ -28,7 +33,11 @@
       ],
       "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes.",
       "notes": {
-        "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-2957: verify ready and coming-soon catalog entries on desktop and narrow viewports.",
+        "packages/app/component-tests/loginom-check.spec.ts": "LAB-2965: verify node links, module-level findings and the empty report.",
+        "packages/app/e2e/user-story/loginom-check.gate.ts": "LAB-2965: verify both package sources, verified findings and diagram navigation.",
+        "packages/app/e2e/utils/loginom-gate.ts": "LAB-2965: serve the check scenario from the browser app origin and record reads.",
+        "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-2957: verify ready and coming-soon catalog entries on desktop and narrow viewports. LAB-2965: Check is now available.",
+        "packages/server/test/fixture/loginom-gate-server.ts": "LAB-2965: serve temporary package files and count the check's reads and model calls.",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2957: include the coming-soon cards in the Loginom catalog inventory. LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step.",
         "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed.",
         "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button."
@@ -461,8 +470,8 @@
       "notes": {
         "packages/app/src/composer/model.ts": "LAB-2220: name the server that runs the draft in the composer slot input, so an attached .lgp is read where it was uploaded.",
         "packages/plugin/src/gui/builtin.ts": "LAB-2220: `ComposerSlotInput.server` (file classified in CAT-28).",
-        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2695 verifies that leaving a conversation cancels an attached package read even when the conversation is reopened. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed. LAB-2793: attach both fixtures in one file picker and observe cancellation of the stale package read before the new diagram opens. LAB-2957: verify coming-soon actions and the documentation entry on the Loginom package page.",
-        "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type. LAB-2957: verify coming-soon actions and the documentation entry in the Loginom composer."
+        "packages/app/e2e/regression/tabs.spec.ts": "LAB-2592 uses the Search button introduced in PR #1461, stubs the optional header RPCs for the tab request test after PR #1533, and waits for the server to record the Recent session view. LAB-2695 verifies that leaving a conversation cancels an attached package read even when the conversation is reopened. LAB-2648: verify Ctrl+N on reload while the restored session route is still loading. LAB-2676: Check the generated session rows against the typed seed. LAB-2793: attach both fixtures in one file picker and observe cancellation of the stale package read before the new diagram opens. LAB-2957: verify coming-soon actions and the documentation entry on the Loginom package page. LAB-2965: Check is now available.",
+        "packages/app/e2e/regression/composer.spec.ts": "LAB-2619: remove ignored legacy defaults from model-limit fixtures. Each scenario already sets its session model. LAB-2621: release a held model catalog after the Go limit appears and verify that the tray stays open until selection changes. LAB-2676: Check the queued prompt fixture against the inbox item type. LAB-2957: verify coming-soon actions and the documentation entry in the Loginom composer. LAB-2965: open Check with the attached package."
       }
     },
     {

@@ -1,7 +1,7 @@
-import type { Finding, SessionSnapshot, Snapshot, StepNode, Workflow } from "./contract"
+import type { CheckedFinding, Finding, SessionSnapshot, Snapshot, StepNode, Workflow } from "./contract"
 
 export type SessionRequest = { sessionID: string; serverID: string; directory: string } & (
-  | { finding: Finding; node?: never }
+  | { finding: Finding | CheckedFinding; node?: never }
   | { node: StepNode; finding?: never }
   | { finding?: never; node?: never }
 )

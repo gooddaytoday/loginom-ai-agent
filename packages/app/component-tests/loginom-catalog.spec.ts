@@ -49,7 +49,7 @@ story("the catalog presents unavailable actions without opening their details", 
     await page.setViewportSize({ width, height: 900 })
     const cards = page.getByRole("article")
 
-    for (const name of ["Check", "Improve", "Regression Studio", "Scenario Tournament", "Migration Bridge"]) {
+    for (const name of ["Improve", "Regression Studio", "Scenario Tournament", "Migration Bridge"]) {
       const card = cards.filter({ has: page.getByRole("heading", { name, exact: true }) })
       await expect(card.getByText("Coming soon", { exact: true })).toBeVisible()
       const start = card.getByRole("button", { name: "Run", exact: true })
