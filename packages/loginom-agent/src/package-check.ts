@@ -2,7 +2,7 @@ import { posix } from "node:path"
 import {
   CheckFindingInput,
   type CheckGoal,
-  type CheckReport,
+  CheckReport,
   type CheckRun,
   checkToolName,
   maxCheckFileBytes,
@@ -26,6 +26,7 @@ const Input = Schema.Union([
 const StoredCheck = Schema.Struct({
   name: Schema.String,
   source: Schema.Literals(["file", "loginom"]),
+  sourcePath: CheckReport.fields.sourcePath,
   snapshot: SavedPackageSnapshot,
 })
 type StoredCheck = typeof StoredCheck.Type
@@ -53,7 +54,7 @@ export async function prepareCheck(
     throw Error("PACKAGE_CHECK_SOURCE_INVALID")
   const snapshot = await savedPackageSchema(name, bytes, signal)
   if (!snapshot.workflows.length) throw Error("PACKAGE_CHECK_SOURCE_INVALID")
-  return { name, source: source.kind, snapshot }
+  return { name, source: source.kind, ...(source.kind === "loginom" && { sourcePath: source.path }), snapshot }
 }
 
 const goals: Record<CheckGoal, { ru: string; en: string }> = {
@@ -108,7 +109,7 @@ export function packageCheck(
       const stored = decodeCheck(await ctx.storage.get(checkKey(call.sessionID)))
       call.signal.throwIfAborted()
       if (stored._tag === "None") throw Error("PACKAGE_CHECK_SOURCE_UNAVAILABLE")
-      const { name, source, snapshot } = stored.value
+      const { name, source, sourcePath, snapshot } = stored.value
       const entries = workflows(snapshot)
       if (input.operation === "read")
         return {
@@ -156,6 +157,7 @@ export function packageCheck(
       const report: CheckReport = {
         name,
         source,
+        ...(sourcePath && { sourcePath }),
         nodeCount: entries.reduce((sum, { workflow }) => sum + workflow.nodes.length, 0),
         packageGuid: snapshot.package.guid,
         findings,

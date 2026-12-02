@@ -37,7 +37,10 @@ const readStatus = Schema.decodeUnknownSync(
       local: Schema.String, remote: Schema.String, clean: Schema.String,
       storageCalls: Schema.Array(Schema.String), modelRequests: Schema.Int, hostAcquisitions: Schema.Int,
     })),
-    graph: Schema.optional(Schema.Struct({ links: Schema.Array(Schema.String), resultRows: Schema.Number, importLabel: Schema.String })),
+    improve: Schema.optional(Schema.Struct({
+    calls: Schema.Array(Schema.String), original: Schema.String, copy: Schema.String,
+  })),
+  graph: Schema.optional(Schema.Struct({ links: Schema.Array(Schema.String), resultRows: Schema.Number, importLabel: Schema.String })),
   }),
 )
 

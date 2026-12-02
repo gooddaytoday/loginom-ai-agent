@@ -19,6 +19,8 @@ import { productSkills } from "../../../loginom-host/src/bundled-skills"
 import { resourceInventory } from "../../../loginom-runtime/src/resource-inventory.mjs"
 import { reservedSkillNames } from "../../../product/src/skills"
 import { scriptedHost } from "./loginom-dock-host"
+import { projectPackageReview } from "../../../loginom-host/src/package-review-project"
+import { savedPackageSchema } from "../../../loginom-host/src/package-schema"
 import { savedCheckFixture } from "../../../loginom-host/test/package-check.fixture"
 import { checkModel, checkPackageName, cleanPackageName } from "./loginom-check-model"
 import { gateGraph } from "./loginom-gate-graph"
@@ -55,6 +57,14 @@ let received = 0
 let outageModelRequests = 0
 let checkRequests = 0
 const storageCalls: string[] = []
+const checkPath = "/user/" + checkPackageName
+const improvedPath = "/user/Копии агента/Продажи — правка агента.lgp"
+const prepareCopy = { intent: "open_package", copy_for_edit: true, package_path: checkPath }
+const checkpoint = { action_key: "package.save_checkpoint", parameters: { path: improvedPath, conflict_policy: "replace" } }
+const reply = (value: object) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
+const copyCalls: string[] = []
+
+
 const host = scriptedHost({
   catalog: runtime.catalog,
   admit: runtime.admit,
@@ -64,6 +74,29 @@ const host = scriptedHost({
       : null,
   ...(scenario === "10" && { artifactUploadTarget: { name: salesFile, destination: uploadPath } }),
   call: async (request) => {
+    if (scenario === "check") {
+      if (request.name === "dock_prepare") {
+        assert.partialDeepStrictEqual(request.args, prepareCopy)
+        if (!(await Bun.file(serverCopy).exists())) {
+          await fs.mkdir(path.dirname(serverCopy), { recursive: true })
+          await fs.copyFile(serverCheck, serverCopy)
+        }
+        copyCalls.push("begin")
+        return reply({ prepared: true, agent_copy: { path: improvedPath, originalPath: checkPath } })
+      }
+
+      assert.equal(request.name, "dock_action_run")
+      assert.partialDeepStrictEqual(request.args, checkpoint)
+      await Bun.write(serverCopy, await savedCheckFixture("improved"))
+      copyCalls.push("checkpoint")
+      const review = await projectPackageReview({
+        originalPath: checkPath, copyPath: improvedPath, revision: "a".repeat(64),
+        original: (await fs.readFile(serverCheck)).toString("base64"),
+        copy: (await fs.readFile(serverCopy)).toString("base64"),
+      })
+      assert(review)
+      return { ...reply({ status: "SUCCEEDED", output: { package_ref: { path: improvedPath } } }), _meta: { packageCopyReview: review } }
+    }
     const expected = expectedCalls[received]
     try {
       assert(expected, `Unexpected Loginom call: ${request.name}`)
@@ -128,14 +161,15 @@ const directory = path.join(root, "workspace")
 await Promise.all([directory, system].map((dir) => fs.mkdir(dir, { recursive: true })))
 const localCheck = path.join(directory, checkPackageName)
 const cleanCheck = path.join(directory, cleanPackageName)
-const serverCheck = path.join(root, "stored", checkPackageName)
-const checkPath = "/user/" + checkPackageName
+const serverCheck = path.join(root, "stored", checkPath)
+const serverCopy = path.join(root, "stored", improvedPath)
 const digest = async (file: string) => createHash("sha256").update(await fs.readFile(file)).digest("hex")
 if (scenario === "check") {
+  await fs.mkdir(path.dirname(serverCheck), { recursive: true })
   const sales = await savedCheckFixture()
   await Bun.write(localCheck, sales)
   await Bun.write(serverCheck, sales)
-  await Bun.write(cleanCheck, await savedCheckFixture(true))
+  await Bun.write(cleanCheck, await savedCheckFixture("clean"))
 }
 if (scenario === "9") {
   await Bun.write(
@@ -196,10 +230,18 @@ await Effect.runPromise(
                       kind: "package", name: checkPackageName, path: checkPath, modifiedAt: "", sizeBytes: (await fs.stat(serverCheck)).size,
                     }], slow: false }], skippedFolders: [], truncated: false }
                   }
+                  if (method === "packages.schema") {
+                    assert.deepEqual(input, { path: checkPath, generation: 1 })
+                    return savedPackageSchema(checkPackageName, await fs.readFile(serverCheck))
+                  }
                   if (method === "packages.download") {
                     assert.deepEqual(input, { path: checkPath, generation: 1 })
                     storageCalls.push(method)
                     return (await fs.readFile(serverCheck)).toString("base64")
+                  }
+                  if (method === "package-copy.status") {
+                    assert.partialDeepStrictEqual(input, { copyPath: improvedPath })
+                    return { kind: (await Bun.file(serverCopy).exists()) ? "draft" : "unavailable" }
                   }
                   if (method.startsWith("packages.")) storageCalls.push(method)
                 }
@@ -246,6 +288,27 @@ await Effect.runPromise(
         if (scenario === "check" && prompt?.startsWith("Проверь сценарий") && request.tools.length) {
           checkRequests++
           return checkModel(request, prompt.includes(cleanPackageName))
+        }
+        if (scenario === "check" && prompt?.includes(JSON.stringify(checkPath)) && request.tools.length) {
+          const answers = request.messages.slice(user + 1)
+          const dock = answers.flatMap((message) =>
+            message.role === "tool" ? message.content.filter((part) => part.name.startsWith("loginom_dock_")) : [],
+          )
+          const copy = dock[0]
+          if (!copy) {
+            if (!request.tools.some((tool) => tool.name === "loginom_dock_prepare")) {
+              assert.equal(answers.filter((message) => message.role === "assistant").length, 0)
+              return TestLLM.toolCall(crypto.randomUUID(), "skill", { id: automationSkill })
+            }
+            return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_prepare", { ...prepareCopy, operation_id: crypto.randomUUID() })
+          }
+          assert.equal(copy.name, "loginom_dock_prepare")
+          if (copy.result.type === "error") return TestLLM.text("Копия не создана.", crypto.randomUUID())
+          assert.equal(copy.result.type, "text")
+          assert(typeof copy.result.value === "string" && copy.result.value.includes(improvedPath))
+          if (!dock[1]) return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_action_run", { ...checkpoint, operation_id: crypto.randomUUID() })
+          assert.equal(dock[1].result.type, "text")
+          return TestLLM.text("Внёс правки в рабочую копию.", crypto.randomUUID())
         }
         const turn = turns.find((item) => prompt?.includes(item.prompt))
         if (!turn && request.tools.length === 0) return TestLLM.text(title, "title")
@@ -425,6 +488,7 @@ await Effect.runPromise(
               calls: host.requests("call").map((call) => call.name),
               graph: graph?.snapshot(),
               ...(scenario === "check" && {
+                ...(copyCalls.length && { improve: { calls: copyCalls, original: await digest(serverCheck), copy: await digest(serverCopy) } }),
                 check: {
                   local: await digest(localCheck), remote: await digest(serverCheck), clean: await digest(cleanCheck),
                   storageCalls, modelRequests: checkRequests, hostAcquisitions: host.requests("acquire").length,

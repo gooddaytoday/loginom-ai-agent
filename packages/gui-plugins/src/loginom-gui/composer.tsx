@@ -5,13 +5,13 @@ import {
   ComposerFileType,
   type ComposerSlotInput,
 } from "@opencode/plugin/gui/builtin"
-import type { Plugin } from "@opencode/plugin/gui"
+import { createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
-import { upcomingPackageActions } from "./catalog"
+import { improveAction, upcomingPackageActions } from "./catalog"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { watchPackageSelection } from "./package-selection"
@@ -28,6 +28,8 @@ export function registerComposer(
     refresh: Accessor<number>
     choose(select: (selection: PackageSelection) => void, showPage: () => void): void
     selected: Accessor<PackageSelection | undefined>
+    opened: Accessor<{ server: string; sessionID: string; selection: RemotePackageSelection } | undefined>
+    clearOpened(): void
     showDiagram(selection: PackageSelection): void
     run(action: PackageAction, selection: RemotePackageSelection): void
   },
@@ -193,6 +195,19 @@ export function registerComposer(
     at: "composer.above",
     render: (input) => {
       const [selection, setSelection] = draftPackage(input.draft)
+      createKeyed(
+        () => {
+          const opened = packages.opened()
+          const session = ctx.sessions.current()
+
+          if (opened && !input.isNewSession && session?.id === opened.sessionID && input.server === opened.server)
+            return opened.selection
+        },
+        (entry) => {
+          setSelection(entry)
+          packages.clearOpened()
+        },
+      )
       // The guard shows a Loginom package only after the current connection confirms it and drops it on another one.
       const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), packages.refresh)
 
@@ -214,7 +229,27 @@ export function registerComposer(
                 run={async (action) => {
                   const entry = item()
 
-                  if ((await guard.verify(entry)) && selection() === entry) packages.run(action, entry)
+                  if (!(await guard.verify(entry)) || selection() !== entry) return
+
+                  if (action.id === improveAction.id) {
+                    const prompt = ctx.t("composerImprovePrompt", { path: JSON.stringify(entry.package.path) })
+                    const screen = !input.isNewSession && ctx.screen.current()
+
+                    if (screen) {
+                      screen.composer.insert(prompt)
+                      screen.composer.focus()
+
+                      return
+                    }
+
+                    if (input.hasSkill("loginom-automation")) {
+                      input.appendSkillPrompt("loginom-automation", prompt)
+
+                      return
+                    }
+                  }
+
+                  packages.run(action, entry)
                 }}
                 diagram={() => {
                   reading?.abort()

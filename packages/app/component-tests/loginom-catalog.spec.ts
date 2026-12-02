@@ -49,7 +49,7 @@ story("the catalog presents unavailable actions without opening their details", 
     await page.setViewportSize({ width, height: 900 })
     const cards = page.getByRole("article")
 
-    for (const name of ["Improve", "Regression Studio", "Scenario Tournament", "Migration Bridge"]) {
+    for (const name of ["Regression Studio", "Scenario Tournament", "Migration Bridge"]) {
       const card = cards.filter({ has: page.getByRole("heading", { name, exact: true }) })
       await expect(card.getByText("Coming soon", { exact: true })).toBeVisible()
       const start = card.getByRole("button", { name: "Run", exact: true })
@@ -58,6 +58,15 @@ story("the catalog presents unavailable actions without opening their details", 
     }
 
     await expect(page.getByRole("dialog")).toHaveCount(0)
+    const improve = cards.filter({ has: page.getByRole("heading", { name: "Improve", exact: true }) })
+    await expect(improve.getByText("Coming soon")).toHaveCount(0)
+    await improve.getByRole("button", { name: "Run", exact: true }).click()
+    const improveDetail = page.getByRole("dialog", { name: "Improve", exact: true })
+    await expect(improveDetail).toContainText("Create a working copy")
+    await expect(improveDetail.getByRole("button", { name: "Run", exact: true })).toBeEnabled()
+    await page.keyboard.press("Escape")
+    await expect(improveDetail).toBeHidden()
+
     const document = cards.filter({ has: page.getByRole("heading", { name: "Document", exact: true }) })
     await document.getByRole("button", { name: "Run", exact: true }).click()
     const detail = page.getByRole("dialog", { name: "Document", exact: true })

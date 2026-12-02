@@ -23,12 +23,14 @@ export const documentAction = { id: "package-docs", tier: "loginom", kind: "acti
 
 export const checkAction = { id: "package-linter", tier: "loginom", kind: "action", installed: true, readiness: "ready", packageLabel: "composerCheck" } as const satisfies Item
 
+export const improveAction = { id: "package-improve", tier: "loginom", kind: "action", installed: false, readiness: "ready", packageLabel: "composerImprove" } as const satisfies Item
+
 export const catalogItems = [
   { id: "loginom-automation", tier: "loginom", kind: "skill", installed: true, readiness: "ready" },
   documentAction,
   { id: "loginom-dashboard", tier: "loginom", kind: "skill", installed: true, readiness: "ready" },
   checkAction,
-  { id: "package-improve", tier: "loginom", kind: "action", installed: false, readiness: "soon", packageLabel: "composerImprove" },
+  improveAction,
   { id: "regression-studio", tier: "loginom", kind: "action", installed: false, readiness: "soon" },
   { id: "scenario-tournament", tier: "loginom", kind: "action", installed: false, readiness: "soon", packageLabel: "composerCompare" },
   { id: "migration-bridge", tier: "loginom", kind: "action", installed: false, readiness: "soon" },

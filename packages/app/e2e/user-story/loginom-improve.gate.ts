@@ -1,0 +1,203 @@
+import { expect, test, type Page, type TestInfo } from "@playwright/test"
+import { writeFile } from "node:fs/promises"
+import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
+
+const source = "/user/Продажи.lgp"
+
+const copyQuestion = "Сделать копию «Продажи.lgp» в «Копии агента»?"
+
+const copyFolder = "Копии агента"
+
+const success = "Внёс правки в рабочую копию."
+
+const exactPath = JSON.stringify(source)
+
+const once = "Разрешить один раз"
+
+const composer = (page: Page) => page.locator('[data-component="composer"]')
+
+const editor = (page: Page) => composer(page).locator('[data-component="composer-editor"]')
+
+const permission = (page: Page) => page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+
+const copyDock = (page: Page) => permission(page).filter({ hasText: copyQuestion })
+
+const sales = (page: Page) => page.getByRole("dialog")
+  .getByRole("group", { name: "Содержимое папки", exact: true })
+  .getByRole("button", { name: /Продажи\.lgp/ })
+
+async function openPage(page: Page, id: "packages" | "catalog") {
+  await page.goto(new URL("/page/loginom-gui/" + id, page.url()).href)
+}
+
+async function fromPackage(page: Page, info?: TestInfo) {
+  await openPage(page, "packages")
+  await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
+  await sales(page).click()
+  await expect(page.getByRole("heading", { name: "Продажи.lgp", exact: true })).toBeVisible()
+  const improve = page.getByRole("button", { name: /^Улучшить/ })
+  await expect(improve).toBeEnabled()
+  await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: /Строки продаж/ })).toBeVisible()
+
+  if (info) {
+    await improve.scrollIntoViewIfNeeded()
+    await screenshot(page, info, "02-package")
+  }
+
+  await improve.click()
+  await expect(editor(page)).toContainText(exactPath)
+  await expect(page.getByRole("button", { name: "Убрать пакет Продажи.lgp", exact: true })).toBeVisible()
+  await expect(page).toHaveURL(/\/session\//)
+}
+
+async function screenshot(page: Page, info: TestInfo, name: string) {
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()?.width)
+  await gateScreenshot(page, info, name)
+}
+
+async function finishTurn(page: Page, number: number, allowSave: boolean) {
+  if (allowSave) {
+    await permission(page).filter({ hasNotText: copyQuestion }).getByRole("button", { name: once, exact: true }).click()
+  }
+
+  await expect(page.getByText(success, { exact: true })).toHaveCount(number)
+  const card = page.getByRole("region", { name: "Изменения пакета" }).last()
+  await expect(card).toContainText("/user/Копии агента/Продажи — правка агента.lgp")
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await expect(card).toContainText("Выручка по городам")
+  await expect(copyDock(page)).toHaveCount(0)
+}
+
+function startTurn(page: Page) {
+  return page.locator('[data-action="composer-submit"]:visible').click()
+}
+
+test("Improve drafts from catalog, a package and its composer", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw Error("Missing Playwright app URL")
+  test.setTimeout(120_000)
+
+  if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
+
+  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+    await fromPackage(page, info)
+    const previous = page.url()
+    const improve = page.getByRole("group", { name: "Что сделать с пакетом" }).getByRole("button", { name: "Улучшить", exact: true })
+    await expect(improve).toBeVisible()
+    await editor(page).fill("")
+    await screenshot(page, info, "03-composer")
+    await improve.click()
+    await expect(editor(page)).toContainText(exactPath)
+    await expect(page).toHaveURL(previous)
+
+    await openPage(page, "catalog")
+    const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Улучшить", exact: true }) })
+    await card.scrollIntoViewIfNeeded()
+    const run = card.getByRole("button", { name: "Запустить", exact: true })
+    await expect(run).toBeEnabled()
+    await screenshot(page, info, "01-catalog")
+    await run.click()
+    await page.getByRole("dialog", { name: "Улучшить" }).getByRole("button", { name: "Запустить", exact: true }).click()
+    const folder = page.getByRole("dialog", { name: "Открыть проект", exact: true })
+    await expect(editor(page).or(folder).first()).toBeVisible()
+
+    if (await folder.isVisible()) await folder.getByRole("button", { name: "Выбрать папку", exact: true }).click()
+    await expect(editor(page)).toContainText("Внеси улучшения в пакет Loginom")
+    await expect(page).toHaveURL(/\/new-session\?/)
+    const draft = page.url()
+    await page.getByRole("button", { name: "Добавить изображения и файлы", exact: true }).click()
+    await page.getByRole("menuitem", { name: "Пакет из Loginom…", exact: true }).click()
+    await sales(page).click()
+    await editor(page).fill("")
+    await improve.click()
+    await expect(editor(page)).toContainText(exactPath)
+    await expect(page).toHaveURL(draft)
+    expect((await gate.status()).improve).toBeUndefined()
+  })
+})
+
+test("Make improvements sends a new turn for the exact checked path and Allow once asks again", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw Error("Missing Playwright app URL")
+  test.setTimeout(120_000)
+
+  if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
+
+  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+    const original = (await gate.status()).check?.remote
+    await openPage(page, "catalog")
+    const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Проверить", exact: true }) })
+    await card.getByRole("button", { name: "Запустить", exact: true }).click()
+    await page.getByRole("dialog", { name: "Проверить" }).getByRole("button", { name: "Запустить", exact: true }).click()
+    await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
+    await sales(page).click()
+    await page.getByRole("button", { name: "Далее", exact: true }).click()
+    await page.getByRole("combobox", { name: "Модель", exact: true }).selectOption("test/gate")
+    const check = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.runner/startCheck")
+    await page.getByRole("button", { name: "Разрешить и запустить" }).click()
+    const started = await check
+    expect(started.status()).toBe(200)
+    const checkedSession = started.request().postDataJSON().input.sessionID
+
+    const report = page.getByRole("region", { name: "Результат", exact: true })
+    await expect(report.getByRole("rowheader")).toHaveCount(3)
+    const admitted = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/session/${checkedSession}/prompt`)
+    await report.getByRole("button", { name: "Внести улучшения", exact: true }).click()
+    const requested = await admitted
+    expect(requested.status()).toBe(200)
+    expect(requested.request().postDataJSON().text).toContain(exactPath)
+
+    const question = copyDock(page)
+    await expect(question).toContainText("Пакет")
+    await expect(question).toContainText(source)
+    await expect(question.getByText("Папка", { exact: true })).toBeVisible()
+    await expect(question.getByText(copyFolder, { exact: true })).toBeVisible()
+    await screenshot(page, info, "04-question")
+    await question.getByRole("button", { name: once, exact: true }).click()
+    await finishTurn(page, 1, true)
+    await screenshot(page, info, "05-changes")
+
+    await editor(page).fill("Улучши ещё раз пакет Loginom по исходному пути " + exactPath)
+    await startTurn(page)
+    await question.getByRole("button", { name: once, exact: true }).click()
+    await finishTurn(page, 2, true)
+    const status = (await gate.status()).improve
+    expect(status?.calls).toEqual(["begin", "checkpoint", "begin", "checkpoint"])
+    expect(status?.original).toBe(original)
+    expect(status?.copy).toMatch(/^[a-f0-9]{64}$/)
+    expect(status?.copy).not.toBe(original)
+    const evidence = info.outputPath(`copy-evidence-${page.viewportSize()?.width}.json`)
+    await writeFile(evidence, JSON.stringify({ sessionID: checkedSession, original, status }, null, 2) + "\n")
+    await info.attach("copy evidence", { path: evidence, contentType: "application/json" })
+  })
+})
+
+for (const mode of ["conversation", "allowed"] as const) {
+  test(`Improve honors the ${mode} copy permission`, async ({ page, baseURL }, info) => {
+    if (!baseURL) throw Error("Missing Playwright app URL")
+    test.setTimeout(120_000)
+
+    await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+      if (mode === "allowed") {
+        await page.goto(new URL("/settings?tab=permissions", page.url()).href)
+        const setting = page.getByRole("combobox", { name: "Сохранять пакеты в Loginom", exact: true })
+        await expect(setting).toHaveValue("ask")
+        await setting.selectOption({ label: "Разрешено" })
+        await expect(setting).toBeEnabled()
+        await expect(setting).toHaveValue("allow")
+      }
+
+      await fromPackage(page)
+      await startTurn(page)
+
+      if (mode === "conversation") {
+        await copyDock(page).getByRole("button", { name: "Разрешать в этом разговоре", exact: true }).click()
+      }
+
+      await finishTurn(page, 1, mode === "conversation")
+
+      await editor(page).fill("Улучши ещё раз пакет Loginom по исходному пути " + exactPath)
+      await startTurn(page)
+      await finishTurn(page, 2, mode === "conversation")
+      expect((await gate.status()).improve?.calls).toEqual(["begin", "checkpoint", "begin", "checkpoint"])
+    })
+  })
+}

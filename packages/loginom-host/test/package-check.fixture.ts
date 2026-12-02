@@ -29,7 +29,10 @@ const groupEngine = '<Engine xsi:type="TBGGroupDataEngine"/>'
 const link = (from: string, to: string) =>
   `<Item><SourcePort NodeGuid="${from}" PortGuid="${output}"/><TargetPort NodeGuid="${to}" PortGuid="${input}"/></Item>`
 
-export async function savedCheckFixture(clean = false) {
+export async function savedCheckFixture(variant: "original" | "clean" | "improved" = "original") {
+  const clean = variant === "clean"
+  const improved = variant === "improved"
+  const missing = "6a71ef36-8bb4-4af6-8936-73a8d7eabaac"
   const ids = salesCheckNodes
   const source = node(
     ids.source,
@@ -42,14 +45,18 @@ export async function savedCheckFixture(clean = false) {
     ? [source]
     : [
         source,
-        node(ids.regionFilter, "Фильтр по дате · Регионы", 300, 30, filter),
-        node(ids.cityFilter, "Фильтр по дате · Города", 300, 370, filter),
+        node(ids.regionFilter, improved ? "Общий фильтр по дате" : "Фильтр по дате · Регионы", 300, 30, filter),
+        ...(improved
+          ? [node(missing, "Проверка пустых значений", 430, 200, '<Engine xsi:type="TBGFilterDataEngine"/>')]
+          : [node(ids.cityFilter, "Фильтр по дате · Города", 300, 370, filter)]),
         node(ids.region, "Выручка по регионам", 580, 30, groupEngine, group("Регион")),
-        node(ids.city, "Узел14", 580, 370, groupEngine, group("Город")),
+        node(ids.city, improved ? "Выручка по городам" : "Узел14", 580, 370, groupEngine, group("Город")),
       ]
   const links = clean
     ? []
-    : [
+    : improved
+      ? [link(ids.source, ids.regionFilter), link(ids.regionFilter, missing), link(missing, ids.region), link(missing, ids.city)]
+      : [
         link(ids.source, ids.regionFilter),
         link(ids.source, ids.cityFilter),
         link(ids.regionFilter, ids.region),

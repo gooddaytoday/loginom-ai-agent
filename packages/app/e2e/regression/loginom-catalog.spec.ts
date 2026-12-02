@@ -139,7 +139,7 @@ for (const viewport of [
     await expect(cards).toHaveCount(8)
     rpc.length = 0
 
-    for (const name of ["Улучшить", "Regression Studio", "Scenario Tournament", "Migration Bridge"]) {
+    for (const name of ["Regression Studio", "Scenario Tournament", "Migration Bridge"]) {
       const card = cards.filter({ has: page.getByRole("heading", { name, exact: true }) })
       await expect(card.getByText("Скоро", { exact: true })).toBeVisible()
       const run = card.getByRole("button", { name: "Запустить", exact: true })

@@ -41,6 +41,7 @@ const CheckFinding = Schema.Struct({
 export const CheckReport = Schema.Struct({
   name: Schema.String,
   source: Schema.Literals(["file", "loginom"]),
+  sourcePath: Schema.optionalKey(StoredPackage.fields.path),
   nodeCount: Schema.Number,
   packageGuid: Schema.NullOr(Schema.String),
   findings: Schema.Array(CheckFinding),

@@ -20,7 +20,7 @@ import {
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
-import { checkAction, documentAction, isReady } from "./catalog"
+import { checkAction, documentAction, improveAction, isReady } from "./catalog"
 import { registerComposer } from "./composer"
 import {
   DashboardLink,
@@ -44,7 +44,7 @@ import PermissionPrompt from "./permission-dock"
 import { permissionDescription } from "./permission-model"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerPackageWindows } from "./package-windows"
-import { profileService } from "./profile-service"
+import { profileDirectory, profileService } from "./profile-service"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
 import setupPackageChanges from "./package-changes-renderer"
@@ -128,13 +128,90 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const Documentation = lazy(() => import("./documentation"))
   const Check = lazy(() => import("./package-check"))
-  const [chatAction, setChatAction] = createSignal<ChatAction | { kind: "improve"; server: string; sessionID: string; name: string }>()
+
+  const [chatAction, setChatAction] = createSignal<
+    ChatAction | { kind: "draft-prompt"; server: string; sessionID: string; prompt: string }
+  >()
+
+  const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
   const [checked, setChecked] = createSignal<PackageInput>()
   const router = builtinContext(ctx).router
 
-  const improve = (conversation: CheckConversation, report: CheckReport) => {
-    setChatAction({ kind: "improve", sessionID: conversation.id, server: conversation.server.id, name: report.name })
-    ctx.tabs.open({ server: conversation.server.id, id: conversation.id }, { focus: true })
+  const sending = new Set<string>()
+
+  const improve = async (conversation: CheckConversation, report: CheckReport) => {
+    const { id, server } = conversation
+
+    if (report.source !== "loginom" || !report.sourcePath) {
+      setChatAction({ kind: "draft-prompt", sessionID: id, server: server.id, prompt: ctx.t("check.improvePrompt", { name: report.name }) })
+      ctx.tabs.open({ server: server.id, id }, { focus: true })
+
+      return
+    }
+
+    const key = JSON.stringify([server.id, id])
+
+    if (sending.has(key)) return
+    sending.add(key)
+
+    try {
+      await server.client.session.prompt(
+        { sessionID: id, text: ctx.t("check.improveServerPrompt", { path: JSON.stringify(report.sourcePath) }) },
+        { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)]) },
+      )
+
+      if (!ctx.signal.aborted) ctx.tabs.open({ server: server.id, id }, { focus: true })
+    } catch {
+      if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
+    } finally {
+      sending.delete(key)
+    }
+  }
+
+  let opening = false
+
+  const openImprove = async (selection: RemotePackageSelection) => {
+    const server = ctx.servers.get(selection.connection.server)
+
+    if (!server || opening) return
+    opening = true
+
+    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)])
+    const path = router.path()
+
+    try {
+      const directory = await profileDirectory(server, signal)
+
+      if (ctx.signal.aborted || router.path() !== path) return
+
+      if (!directory) throw Error("Loginom conversation directory unavailable")
+
+      const session = await server.client.session.create(
+        { title: `${ctx.t("composerImprove")} · ${selection.package.name}`, agent: "build", location: { directory } },
+        { signal },
+      )
+
+      if (ctx.signal.aborted || router.path() !== path) return
+      setOpened({ server: server.id, sessionID: session.id, selection })
+      setChatAction({
+        kind: "draft-prompt",
+        server: server.id,
+        sessionID: session.id,
+        prompt: ctx.t("composerImprovePrompt", { path: JSON.stringify(selection.package.path) }),
+      })
+      builtinContext(ctx).tabs.open({ server: server.id, id: session.id }, {
+        focus: true,
+        onUnavailable: () => {
+          if (opened()?.sessionID === session.id) setOpened(undefined)
+
+          if (chatAction()?.sessionID === session.id) setChatAction(undefined)
+        },
+      })
+    } catch {
+      if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
+    } finally {
+      opening = false
+    }
   }
 
   // The package that «What to do with the package» handed to the wizard; the wizard opens with it.
@@ -157,6 +234,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         },
       }))
     }
+
+    onCleanup(picker.register({
+      id: improveAction.id,
+      get title() {
+        return ctx.t("composerImprove")
+      },
+      get description() {
+        return ctx.t("catalog.item.package-improve.description")
+      },
+      run(input) {
+        if (input.kind === "loginom") void openImprove(input)
+      },
+    }))
 
     if (!isReady(documentAction)) return
 
@@ -197,8 +287,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       if (action.kind === "preview") ctx.links.open({ href: action.file, exact: true, session })
 
-      if (action.kind === "improve") {
-        screen.composer.insert(ctx.t("check.improvePrompt", { name: action.name }))
+      if (action.kind === "draft-prompt") {
+        screen.composer.insert(action.prompt)
         screen.composer.focus()
       }
 
@@ -262,7 +352,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
               improve={() => {
                 const current = session()
 
-                if (current) improve(current, report())
+                if (current) void improve(current, report())
               }}
             />
           )}
@@ -465,6 +555,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     choose: (select, showPage) => open({ select, showPage }),
     selected,
     showDiagram: setSelected,
+    opened,
+    clearOpened: () => setOpened(undefined),
     run,
   })
   registerStartScreen(ctx)
