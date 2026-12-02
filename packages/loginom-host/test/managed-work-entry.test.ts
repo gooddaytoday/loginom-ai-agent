@@ -309,9 +309,11 @@ async function managedFixture() {
           return state.graphUnavailable || (state.requirePreparation && !session.metadata.workspaceReady) ? null : state.graph ?? null;
         },
         packageAction: async () => ({ status:'saved' }),
-        schemaSnapshot: async signal => {
+        packageSchema: async (_context, target, signal) => {
           if (work().holdSchema) await new Promise((resolve, reject) =>
             signal.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
+          if (target?.workflow_id === 'saved-workflow' && target.document_id === work().schema?.document)
+            return work().savedSchema;
           return work().schema;
         },
         async packageState(page, busy, inventory) {
@@ -437,6 +439,16 @@ async function managedFixture() {
             return { content: [{ type: 'text', text: JSON.stringify({ actions: [], node_types: [] }) }] };
           }
           if (input.arguments.failAfterDispatch) throw Error('LOGINOM_FILE_CHANGED');
+          if (input.name === 'dock_node_apply' && input.arguments.nodeFixture) {
+            return { content: [{ type: 'text', text: 'original node result' }],
+              _meta: { loginom: { v: 1, operationId: 'node-step', state: 'settled', status: 'SUCCEEDED',
+                node: { guid: 'fca4ee21-7521-4b4b-b99f-000000000008', label: 'Фильтр по дате', type: 'transform.filter_rows' } } },
+              structuredContent: {
+              result_version: 'user-v1', state: 'settled', status: 'SUCCEEDED', operation_id: 'node-step',
+              node: { document_id: 'fixture-doc', workflow_id: 'fixture-workflow',
+                node_id: '{FCA4EE21-7521-4B4B-B99F-000000000008}' },
+            } };
+          }
           if (input.arguments.spoofCleanupRefusal) throw Error('LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED');
           if (input.arguments.afterSample) {
             if (!require('node:fs').existsSync(${JSON.stringify(finishSample)})) throw Error('sample still running');
@@ -938,6 +950,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     const call = runtime
       .request("call", { name: "fixture", arguments: { hold: true } })
       .catch((error: unknown) => error)
+    expect(await runtime.request("packageSchema")).toBeNull()
     const platform = process.platform === "win32" ? "manual" : "focused"
     try {
       expect(await runtime.request("packageSchema")).toBeNull()
@@ -1126,8 +1139,10 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       lockMarker: "unknown",
     })
     await run.call("dock_prepare", {}, "msg_original")
+    const archive = await readFile(join(import.meta.dir, "fixtures/package-docs/deep.lgp"))
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true,
-      schema: { ...snapshot, name: "Fixture", navigation_path: [] } }))
+      schema: { ...snapshot, name: "Fixture", navigation_path: [] },
+      savedSchema: { source: "saved", name: "deep.lgp", base64: archive.toString("base64") } }))
     expect(await host.packageSchema("other-conversation")).toBeNull()
     expect(await host.packageSchema(sessionID)).toMatchObject({
       source: "window", generation: 1, workflow: { document_id: snapshot.document, workflow_id: snapshot.workflow },
@@ -1139,6 +1154,14 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         package: { name: "Sales.lgp", path: "/user/Sales.lgp" },
       },
     ])
+    const target = { document_id: snapshot.document, workflow_id: "saved-workflow" }
+    expect(await host.packageSchema("other-conversation", target)).toBeNull()
+    expect(await host.packageSchema(sessionID, target)).toMatchObject({
+      source: "saved", target, workflows: [{ submodels: [{ submodels: [expect.anything()] }] }],
+    })
+    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true,
+      schema: { ...snapshot, name: "Fixture", navigation_path: [] }, savedSchema: { source: "save_required" } }))
+    expect(await host.packageSchema(sessionID, target)).toEqual({ source: "save_required" })
     await run.tools()
     const manualSessionID = Session.ID.make("ses_manual_edits")
     const messageID = SessionMessage.ID.make("msg_original")
@@ -1207,6 +1230,53 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(journalBytes.includes("secret-password")).toBe(false)
     await Bun.sleep(1_600)
     expect(updates).toHaveLength(4)
+    const nodeID = "fca4ee21-7521-4b4b-b99f-000000000008"
+    const nodeTool = tools.get("loginom_dock_node_apply")
+    if (!nodeTool) throw Error("Node tool not registered")
+    await Bun.write(
+      work,
+      JSON.stringify({
+        activeWork: false,
+        unsettledWork: false,
+        prepared: true,
+        graph: {
+          ...snapshot,
+          name: "Продажи.lgp",
+          navigation_path: ["Подготовка"],
+          nodes: [{ guid: nodeID, label: "Фильтр по дате", type: "transform.filter_rows", position: { x: 70, y: 70 } }],
+        },
+      }),
+    )
+    const nodeResult = await nodeTool.execute(
+      { nodeFixture: true },
+      {
+        sessionID,
+        messageID,
+        agent: Agent.ID.make("fixture"),
+        id: Tool.CallID.make("node-fixture"),
+        signal: new AbortController().signal,
+        progress: async () => undefined,
+      },
+    )
+    expect(nodeResult).toEqual({
+      content: "original node result",
+      metadata: {
+        generation: 1,
+        loginom: {
+          v: 1,
+          operationId: "node-step",
+          state: "settled",
+          node: { guid: nodeID, label: "Фильтр по дате", type: "transform.filter_rows" },
+          status: "SUCCEEDED",
+          stepNode: {
+            document_id: "fixture-doc",
+            workflow_id: "fixture-workflow",
+            node_id: nodeID,
+            label: "Продажи.lgp › Подготовка › Фильтр по дате",
+          },
+        },
+      },
+    })
     for (const [name, code] of [
       ["missing", "LOGINOM_FILE_NOT_FOUND"],
       ["directory", "LOGINOM_FILE_NOT_REGULAR"],

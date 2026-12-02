@@ -352,7 +352,8 @@
         "packages/app/component-tests/plugin-host.spec.ts",
         "packages/app/component-tests/plugin-graph.spec.ts",
         "packages/app/e2e/fixtures/loginom-feed-receipts.json",
-        "packages/app/e2e/regression/timeline-stream.spec.ts"
+        "packages/app/e2e/regression/timeline-stream.spec.ts",
+        "packages/app/e2e/regression/loginom-node-links.spec.ts"
       ],
       "notes": {
         "packages/app/src/session/requests/session-permission-dock.tsx": "C3.2 (В-22, В-31). Штатный док предлагает разовое разрешение и отказ для любых действий, в том числе при сбое встроенного дока.",

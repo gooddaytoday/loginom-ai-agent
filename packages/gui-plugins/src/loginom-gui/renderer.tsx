@@ -109,8 +109,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
   const failure = registerStepFailure(ctx)
-  setupSteps(ctx, failure.confirmed)
-  setupPackageSchema(ctx)
+  setupSteps(ctx, setupPackageSchema(ctx), failure.confirmed)
   registerNodeContext(ctx)
   windowSetup(ctx)
   registerPackageWindows(ctx)
