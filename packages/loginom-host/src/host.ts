@@ -242,6 +242,7 @@ export async function createLoginomHost(options: {
   closeSavedPackageOnShutdown?: boolean
   // Private launcher capability baked into packaged release builds; never from env or the model.
   browserRecovery?: boolean
+  checkKnowledge?: () => Promise<void>
   // The Node entry may wrap replacement preparation in a CON-08 fixture build.
   prepareConnectionSwitch?: (prepare: () => Promise<RuntimeHandle>, signal: AbortSignal) => Promise<RuntimeHandle>
   onConnectionApplication?: Loginom.ConnectionApplicationListener
@@ -609,6 +610,7 @@ export async function createLoginomHost(options: {
     void ready.catch(() => undefined)
     return {
       ready,
+      exited: knowledge.exited,
       async reset() {
         const results = await Promise.allSettled(
           [...generation.children.entries()].map(async ([chat, child]) => {
@@ -662,6 +664,7 @@ export async function createLoginomHost(options: {
           signal?.addEventListener("abort", cancel, { once: true })
           try {
             signal?.throwIfAborted()
+            await options.checkKnowledge?.()
             await knowledge.request("list")
             signal?.throwIfAborted()
           } finally {
