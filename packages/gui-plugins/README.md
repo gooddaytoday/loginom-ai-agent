@@ -122,6 +122,8 @@ createKeyed(ctx.use(Changes), (changes) =>
 
 ### The routed session
 
+Built-in window plugins can register `BeforeSessionClose` to check all conversations in a close or delete request. The guard can return a callback for package changes. The host calls those callbacks after every guard approves, and aborts the request when the owner dismisses the confirmation. The `session.timeline.end` built-in slot shows content below the messages.
+
 ```mermaid
 flowchart LR
   route["route: A → B → A"] --> objects["MountedSession objects: A₁, B₁, A₂"]
@@ -344,6 +346,11 @@ action.
 session context plus its `label` and `icon`; one contribution owns it. Without a contribution, the host keeps its
 static location row. Use it to attach location actions directly
 to the displayed repository or worktree instead of adding a second menu item.
+
+`TurnResultRenderer` from `@opencode/plugin/gui/builtin` adds content below the last assistant row of a settled
+turn in either timeline. The host accepts registrations from built-ins and runs each renderer in its plugin's
+contribution boundary. Renderers receive the mounted session, prompt ID, associated assistant messages, and
+`revealTool` for navigation to a tool call. Check the turn for relevant tool calls before requesting plugin data.
 
 ### Host APIs
 

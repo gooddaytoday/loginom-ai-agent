@@ -5,6 +5,8 @@ import { openSession } from "./workspace"
 
 const id = (number: number) => `fca4ee21-7521-4b4b-b99f-${number.toString().padStart(12, "0")}`
 
+export const packageNodeGuids = { filter: id(4), nested: id(8) }
+
 const port = (number: number, direction: "input" | "output", index: number, name: string) => ({
   guid: id(number),
   direction,
@@ -50,7 +52,7 @@ const root = {
       text_import: { file_or_url: "sales.csv", column_separator: ";" },
     },
     {
-      guid: id(4),
+      guid: packageNodeGuids.filter,
       label: "Фильтр продаж",
       type: "TBGFilterDataEngine",
       position: point(305, 110),
@@ -77,7 +79,7 @@ const root = {
       label: "Контроль качества",
       nodes: [
         {
-          guid: id(8),
+          guid: packageNodeGuids.nested,
           label: "Внутренняя проверка",
           type: "TBGFilterDataEngine",
           position: point(140, 100),

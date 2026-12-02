@@ -15,28 +15,53 @@ const header = { removedIDs: ["ses_a"], nextID: "ses_b" }
 
 const home = { removedIDs: ["ses_a", "ses_a_child"] }
 
+const remove = async () => {}
+
+const checked = { type: "guard.checked", attempt: 1, remove } as const
+
+const committing = { type: "guard.committing", attempt: 1 } as const
+
+const afterApproval = (target: typeof header | typeof home) =>
+  replay([{ type: "confirm.requested", target }, committing, checked])
+
 test.each([
   ["session header", header],
   ["Home", home],
-])("%s Delete claims the request at once, so a double click or Cancel waits for it", (_name, target) => {
-  const deleting = transitionSessionDelete(createSessionDeleteState("ses_a"), { type: "confirm.requested", target })
+])("%s waits for the guard and only then claims one delete", (_name, target) => {
+  const checking = transitionSessionDelete(createSessionDeleteState("ses_a"), { type: "confirm.requested", target })
+  expect(checking.effects).toEqual([{ type: "guard.run", attempt: 1, sessionID: "ses_a" }])
+  expect(selectSessionDeleteView(checking.state)).toMatchObject({ busy: true, canCancel: true })
+  expect(transitionSessionDelete(checking.state, { type: "confirm.requested", target }).effects).toEqual([])
 
-  expect(deleting.effects).toEqual([
-    { type: "delete.run", attempt: 1, sessionID: "ses_a", target },
+  const waiting = transitionSessionDelete(checking.state, committing).state
+  expect(selectSessionDeleteView(waiting).canCancel).toBe(false)
+  expect(transitionSessionDelete(waiting, { type: "cancel.requested" }).effects).toEqual([])
+  expect(transitionSessionDelete(waiting, checked).effects).toEqual([
+    { type: "delete.run", attempt: 1, remove, target },
     { type: "timer.start", attempt: 1 },
   ])
-  expect(selectSessionDeleteView(deleting.state).busy).toBe(true)
+})
 
-  for (const event of [{ type: "confirm.requested", target }, { type: "cancel.requested" }] as const) {
-    const next = transitionSessionDelete(deleting.state, event)
+test("cancel or dismissal during package inspection prevents a late delete", () => {
+  const checking = replay([{ type: "confirm.requested", target: header }])
 
-    expect(next.state).toBe(deleting.state)
-    expect(next.effects).toEqual([])
+  for (const event of [{ type: "cancel.requested" }, { type: "disposed" }] as const) {
+    const cancelled = transitionSessionDelete(checking, event).state
+    expect(replay([committing, checked], cancelled)).toBe(cancelled)
   }
 })
 
+test("a guard veto returns to confirmation and a late answer cannot authorize a retry", () => {
+  const checking = replay([{ type: "confirm.requested", target: header }])
+  const vetoed = replay([{ ...checked, remove: false }], checking)
+  expect(vetoed.status).toBe("confirming")
+
+  const retry = replay([{ type: "confirm.requested", target: header }], vetoed)
+  expect(replay([committing, checked], retry)).toBe(retry)
+})
+
 test("a delete that fails or hangs returns to the confirmation", () => {
-  const deleting = replay([{ type: "confirm.requested", target: header }])
+  const deleting = afterApproval(header)
 
   for (const event of [
     { type: "delete.failed", attempt: deleting.attempt, cause: new Error("no") },
@@ -51,7 +76,7 @@ test("a delete that fails or hangs returns to the confirmation", () => {
 })
 
 test("a delete closes the dialog and leaves the session, even when it lands after the dialog went", () => {
-  const deleting = replay([{ type: "confirm.requested", target: header }])
+  const deleting = afterApproval(header)
 
   const done = transitionSessionDelete(deleting, {
     type: "delete.succeeded",
