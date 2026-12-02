@@ -36,6 +36,7 @@ $appId = 'com.loginom.aiagent' + $(if ($Channel -ne 'prod') { '.' + $Channel })
 $name = 'Loginom AI Agent' + $(if ($Channel -eq 'dev') { ' Dev' } elseif ($Channel -eq 'beta') { ' Beta' })
 $servicePort = @{ prod=28288; beta=28289; dev=28290 }[$Channel]
 $userData = Join-Path $env:APPDATA $appId
+$logs = Join-Path $userData 'logs'
 $serviceData = Join-Path $env:USERPROFILE ".local\share\$slug"
 $registration = Join-Path $env:USERPROFILE ".local\state\$slug\service-desktop.json"
 $updaterCache = Join-Path $env:LOCALAPPDATA '@loginom-ai-agentdesktop-updater'
@@ -91,6 +92,18 @@ function Test-CrashLog([string]$Text) {
 function Test-ErrorLogLine([string]$Line) {
     $record = Convert-LogRecord $Line
     return ($record.level -in @('error', 'fatal') -or $Line -match '\[(error|fatal)\]|level=(ERROR|FATAL)|uncaught|unhandled rejection|FATAL ERROR')
+}
+function Get-LogFiles([string]$Root) {
+    Get-ChildItem -LiteralPath $Root -Recurse -File -Filter '*.log' -ErrorAction SilentlyContinue
+}
+function Check-Logs([string]$Root, [string[]]$ExistingLogs) {
+    $currentLogs = @(Get-LogFiles $Root | Where-Object { $_.FullName -notin $ExistingLogs })
+    $unexpectedCrashes = @($currentLogs | Where-Object {
+        $_.Name -eq 'crash.log' -and -not (Test-CrashLog ([IO.File]::ReadAllText($_.FullName)))
+    } | ForEach-Object FullName)
+    Check 'no-crash-events' ($unexpectedCrashes.Count -eq 0) ('unexpected content in: ' + ($unexpectedCrashes -join '; '))
+    $errors = @($currentLogs | Select-String -Pattern '.' -Encoding UTF8 | Where-Object { Test-ErrorLogLine $_.Line })
+    Check 'no-error-lines' ((Test-Path -LiteralPath $Root) -and $errors.Count -eq 0) (($errors | Select-Object -First 20 | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Line)" }) -join "`n")
 }
 function Test-RetiredEndpoint([string]$Directory, [string]$Ripgrep) {
     $found = @(& $Ripgrep --text --files-with-matches --fixed-strings --hidden --no-ignore -- 'mcp.loginom.ai' $Directory)
@@ -343,10 +356,9 @@ function Launch([int]$Run, [int]$Previous) {
         $observation.service.version = $answer.version
         $observation.sessions = [ordered]@{ count=[int]$answer.sessions; assistantMessages=[int]$answer.assistantMessages }
         $observation.skills = $answer.skills.actual
-        $logs = Join-Path $userData 'logs'
         $mainLog = Wait-For {
             @(Get-ChildItem -LiteralPath $logs -Filter main.log -Recurse -ErrorAction SilentlyContinue |
-                Where-Object { $_.LastWriteTime -ge $started } | Where-Object {
+                Where-Object { $_.LastWriteTime -ge $started -and $_.FullName -notin $existingLogs } | Where-Object {
                     Read-LogRecords $_.FullName | Where-Object { Test-LogEvent $_ 'v2 CLI background service ready' } | Select-Object -First 1
                 }) | Select-Object -First 1
         }
@@ -453,6 +465,8 @@ try {
     }
     [IO.File]::WriteAllText($marker, $token)
     New-Item -ItemType Directory -Path $workspace | Out-Null
+    # A connection smoke keeps the 0.4 profile, including logs already there before the installer starts.
+    $existingLogs = @(Get-LogFiles $logs | ForEach-Object FullName)
     $installAttempted = $true
     # NSIS requires /D last and unquoted, including when the directory contains spaces.
     $seconds = Run-Installer $Installer "/S /currentuser /D=$install"
@@ -599,15 +613,9 @@ try {
             if ($cacheLock) { $cacheLock.Dispose() }
             Check 'cleanup' $false $_.Exception.Message
         }
-        $logs = Join-Path $userData 'logs'
-        $crashLogs = @(Get-ChildItem -LiteralPath $userData -Recurse -File -Filter crash.log -ErrorAction SilentlyContinue)
-        $unexpectedCrashes = @($crashLogs | Where-Object { -not (Test-CrashLog ([IO.File]::ReadAllText($_.FullName))) } | ForEach-Object { $_.FullName })
-        Check 'no-crash-events' ($unexpectedCrashes.Count -eq 0) ('unexpected content in: ' + ($unexpectedCrashes -join '; '))
+        Check-Logs $logs $existingLogs
         $dumps = @(Get-ChildItem -LiteralPath $userData -Recurse -File -Filter '*.dmp' -ErrorAction SilentlyContinue)
         Check 'no-minidumps' ($dumps.Count -eq 0) (($dumps | Select-Object -ExpandProperty FullName) -join '; ')
-        $errors = @(Get-ChildItem -LiteralPath $logs -Recurse -File -Filter '*.log' -ErrorAction SilentlyContinue |
-            Select-String -Pattern '.' -Encoding UTF8 | Where-Object { Test-ErrorLogLine $_.Line })
-        Check 'no-error-lines' ((Test-Path -LiteralPath $logs) -and $errors.Count -eq 0) (($errors | Select-Object -First 20 | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Line)" }) -join "`n")
         foreach ($id in @('silent-install','installed-apps','install-path','verify-resources','resource-hashes','bundled-chromium','app-window','renderer-loaded','service-ready','uri-scheme-registered','process-names','silent-uninstall','uri-scheme-removed','updater-cache-removed','shortcut-removed','preserves-user-data')) {
             if (-not @($checks | Where-Object id -eq $id).Count) { Check $id $false 'Not reached; see execution/cleanup failure' }
         }
