@@ -169,6 +169,14 @@ test('the card rehydrates actual save, replacement, and restore outcomes from th
   assert.deepEqual(await status(revision), {kind:'draft'});
   const version = await server.execute('save-version', {revision});
   assert.deepEqual(await status(revision), {kind:'saved', ...version});
+  assert.deepEqual(await server.execute('open', {path:version.path}), {path:version.path});
+  const selection = {confirmed:true,sourcePath:version.path,fingerprint:version.fingerprint,recordID:version.recordID};
+  const published = files.raw(version.path);
+  files.set(version.path, 'edited published version');
+  await assert.rejects(server.execute('replace-original', selection), {code:'copy_changed'});
+  assert.equal(files.get(original), 'original package');
+  assert.equal(files.has(backupPath), false);
+  files.set(version.path, published);
   files.set(copy, 'edited between Save and confirmation');
   await assert.rejects(server.execute('replace-original', {confirmed:true,sourcePath:copy,fingerprint:revision}), {code:'copy_changed'});
   const replaced = await server.execute('replace-original', {
@@ -181,13 +189,13 @@ test('the card rehydrates actual save, replacement, and restore outcomes from th
   assert.equal(files.get(original), 'original package');
 });
 
-test('the reviewed revision saves its own version and viewing is not a copy action', async t => {
+test('viewing can resolve the reviewed version and draft but is limited to this conversation', async t => {
   const {server, review, copy, files} = await fixture(t);
   const {revision} = await review();
   assert.equal((await server.execute('save-version', {revision})).path, firstVersion);
   assert.equal(files.get(firstVersion), edited);
-  // The agent's window is not a viewer: «Посмотреть в Loginom» needs its own window (В-72).
-  for (const path of [firstVersion, copy]) await assert.rejects(server.execute('open', {path}), {code:'access_denied'});
+  for (const path of [firstVersion, copy]) assert.deepEqual(await server.execute('open', {path}), {path});
+  await assert.rejects(server.execute('open', {path:'/foreign/Plan.lgp'}), {code:'copy_missing'});
 });
 
 for (const bytes of ['new edit in the second tab', edited]) {

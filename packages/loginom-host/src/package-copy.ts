@@ -28,6 +28,7 @@ export const CopyRequest = Schema.Union([
   Schema.Struct({ action: Schema.Literal("save-version"), ...byOperation }),
   Schema.Struct({ action: Schema.Literals(["save-version", "discard"]), ...byReview }),
   Schema.Struct({ action: Schema.Literal("check-save"), ...CopyCard.fields }),
+  Schema.Struct({ action: Schema.Literal("open"), path: PackagePath }),
   Schema.Struct({ action: Schema.Literal("undo-save"), ...CopyUndoTarget }),
   Schema.Struct({ action: Schema.Literal("replace-original"), confirmed: Schema.Literal(true), ...ReplacementSelection }),
   Schema.Struct({ action: Schema.Literal("restore-previous"), ...RestoreSelection }),

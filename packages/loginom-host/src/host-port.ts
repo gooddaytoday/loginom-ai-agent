@@ -521,7 +521,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             ? { action: "save-version" as const, revision: request.revision }
             : request
           let legacyID: string | undefined
-          if (writes) {
+          if (writes && mutation.action !== "open") {
             try {
               const { legacyRecord, ...target } = await service.copyWriteTarget(lease.generation, run.chat, mutation)
               // Older Host receipts omitted the ID of an older Runtime record.
