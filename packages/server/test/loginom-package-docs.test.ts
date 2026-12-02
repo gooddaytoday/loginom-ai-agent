@@ -356,7 +356,7 @@ describe("package_docs_run (B2.5c)", () => {
           await expect(runner.prepareDocumentation({ loginom: remote, runID: cancelledID }, origin)).rejects.toBeDefined()
         })
 
-        for (const outcome of ["reload", "denied", "logout", "report"]) {
+        for (const outcome of ["reload", "denied", "logout", "collision", "report"]) {
           logoutUnconfirmed = outcome === "logout"
           const denied = outcome === "denied"
           const previousDownloads = downloads.length
@@ -386,11 +386,14 @@ describe("package_docs_run (B2.5c)", () => {
             continue
           }
 
-          if (logoutUnconfirmed) {
+          if (logoutUnconfirmed || outcome === "collision") {
+            const existing = outcome === "collision" ? Buffer.from("existing") : undefined
+            if (existing) yield* Effect.promise(() => fs.writeFile(copy, existing))
             yield* Effect.promise(async () => { await expect(transfer()).rejects.toBeDefined() })
             yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: true }, origin))
             yield* Effect.promise(() => test.client.session.remove({ sessionID: session.id }))
-            expect(yield* Effect.promise(() => fs.readdir(prepared.directory))).toEqual([])
+            expect(yield* Effect.promise(() => fs.readdir(prepared.directory))).toEqual(existing ? [prepared.filename] : [])
+            if (existing) expect(yield* Effect.promise(() => fs.readFile(copy))).toEqual(existing)
             expect(downloads.slice(previousDownloads)).toEqual([remote])
             expect(yield* test.llm.requests()).toEqual([])
             continue
