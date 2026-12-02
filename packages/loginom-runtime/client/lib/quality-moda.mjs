@@ -5,18 +5,19 @@ import {makeNodePortOutputCode} from './node-port-output.mjs';
 
 // Private, single-column capability. The ordinary completed-port reader owns
 // document/workflow/node/port/execution/source guards and proxy disposal.
-export async function readQualityPortOutput(execute,binding,request,options){
+export async function readQualityPortOutput(execute,binding,request,options,readOutput=execute){
  if(request.port!==4||request.rowOffset!==undefined)throw Error('Quality Moda requires output 4 without a private row window');
  const binding_id='quality-'+randomUUID();
  const args={document_id:binding.document_id,node_id:binding.node.node_id,origin:options.origin,binding_id};
  const proof=await execute(`async page=>(${bindLoadedNativeRuntime.toString()})(page,${JSON.stringify(args)},${collectNativeRuntime.toString()})`,{timeout:10000});
+ if(options.cancelId!==undefined&&proof?.verified===false&&proof.cleanup_complete===true&&proof.reason==='storage_identity')return proof;
  verifyLoadedNativeRuntime(proof,{binding_id,document_id:binding.document_id});
- return execute(makeNodePortOutputCode(binding,request,options,{binding_id,read:readQualityModa,decode:decodeVariantFrame}),{timeout:Math.max(5000,options.deadline-Date.now()+5000)});
+ return readOutput(makeNodePortOutputCode(binding,request,options,{binding_id,read:readQualityModa,decode:decodeVariantFrame}),{timeout:Math.max(5000,options.deadline-Date.now()+5000)});
 }
 
 // Serialized with the existing bounded frame decoder, never an AsVariant
 // conversion: that conversion loses the native variant subtype.
-export async function readQualityModa({source,node,port,portIndex,rowCount,rows,schema,bindingId,deadline,stable},decode){
+export async function readQualityModa({source,node,port,portIndex,rowCount,rows,schema,bindingId,deadline,stable,drainPending=false},decode){
  const need=(v,m)=>{if(!v)throw Error('Quality Moda: '+m);};
  need(node?.FIconCls==='bg-vendor-icon-quality'&&port?.parent===node&&portIndex===4
   &&node.FPorts[1].FCollection.filter(p=>p.FSubType===1)[4]===port,'owned Quality summary port');
@@ -33,8 +34,8 @@ export async function readQualityModa({source,node,port,portIndex,rowCount,rows,
  state.used.add(bindingId);state.active=op;
  let stopPending;
  op.stop=reason=>{if(op.status!=='running')return false;op.status=reason;state.poisoned=true;stopPending?.();return true;};
- const timer=setTimeout(()=>op.stop('deadline_exceeded'),timeout),cells=[],messages=new Set();
- const live=()=>{need(op.status==='running'&&Date.now()<deadline,'deadline or cancellation');stable();runtime.check(session);};
+ const timer=drainPending?undefined:setTimeout(()=>op.stop('deadline_exceeded'),timeout),cells=[],messages=new Set();
+ const live=()=>{stable();need(op.status==='running'&&Date.now()<deadline,'deadline or cancellation');runtime.check(session);};
  try{
   for(let row=0;row<rows;row++){
    live();need(op.receivedBytes+60<=1048576,'native byte bound');
@@ -72,6 +73,13 @@ export async function readQualityModa({source,node,port,portIndex,rowCount,rows,
   }
   live();need(op.pending===0&&op.requests===rows&&op.releasedRequests===rows&&op.releasedResponses===rows,'native cleanup');
   op.status='completed';op.published=true;return cells;
- }catch(error){if(op.status==='running')op.status='failed';if(op.requests>0)state.poisoned=true;error.qualityNativeUncertain=op.pending>0;throw error;}
+ }catch(error){
+  if(op.status==='running')op.status='failed';
+  const drained=op.pending===0&&op.releasedRequests===op.requests&&op.releasedResponses===op.requests;
+  const cancelled=['NODE_OUTPUT_SAMPLE_CANCELLED','NODE_OUTPUT_SAMPLE_DEADLINE'].includes(error.code)&&drained;
+  if(op.requests>0&&!cancelled)state.poisoned=true;
+  error.qualityNativeUncertain=!drained;
+  throw error;
+ }
  finally{clearTimeout(timer);delete op.stop;state.last=op;state.active=null;}
 }

@@ -91,14 +91,18 @@ test.each([
           sample: [[{ type: "integer", is_null: false, value: 0 }]],
           sampleComplete: true,
         },
+        details: { delivered: { kind: "preview" } },
       },
     ],
   },
   { kind: "export", files: [{ artifactId: "file", name: "report.csv", bytes: 42 }] },
 ])("Dock forwards the $kind feed without altering the model reply", async (details) => {
   const loginom = { ...feed, ...details }
-  const result = await dockToolResult(reply(receipt, loginom), 4)
-  expect(result).toEqual({ content: JSON.stringify(receipt), metadata: { generation: 4, loginom } })
+  const host = details.kind === "execute"
+    ? { outputConfiguration: { kind: "confirmed", readback: { kind: "row_filter", conditions: [] } } }
+    : undefined
+  const result = await dockToolResult(reply(receipt, loginom), 4, { toolCallId: "call_node", host })
+  expect(result).toEqual({ content: JSON.stringify(receipt), metadata: { generation: 4, loginom: { ...loginom, ...host } } })
 })
 
 test("Dock keeps the native error and the original model error text", async () => {

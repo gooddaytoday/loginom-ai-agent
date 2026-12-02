@@ -26,6 +26,11 @@ import { makeWorkspaceUiCode, validateUiAction, uiActionSchema } from './workspa
 import { createObservationPages } from './observation-pages.mjs';
 import { editedDraftAdvice, makeWorkspaceBootstrapCode, packageReadOnlyAdvice, retainedDraftCaptureCode, verifyRetainedDraft, verifyRetainedStep } from './workspace.mjs';
 import { createNodeProcedure } from './node-procedure.mjs';
+import {cancelNodePortOutput,makeNodePortOutputCode,nodePortOutputCleanupConfirmed} from './node-port-output.mjs';
+import {nodeOutputReadBudget,nodeOutputCleanupAllowance} from '../../src/call-timeout.mjs';
+import {readQualityPortOutput} from './quality-moda.mjs';
+import {linkedInputReceipt} from './user-results.mjs';
+import {confirmedTablePort,sampleFromReceipt} from './node-output-view.mjs';
 import { applyNode, validateNodeApplyRequest, reconcileNodeWorkflow, releaseNodeApply, NodeVariableInputError } from './node-apply.mjs';
 import {reconcileOutputMappingPhase} from './node-output-mapping-recovery.mjs';
 import {reconcileInputMappingPhase} from './node-input-mapping-recovery.mjs';
@@ -2469,9 +2474,11 @@ export function parseCapabilityResult(response,{redactor}={}) {
 export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, retainedWorkspace, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
   nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
-  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation }) {
+  browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true, receiptSequence, protectOperation, nodeOutputRedactor, nodeOutputPages }) {
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
   const downloadDirectory=cacheDirectory&&browserDownloadsPath(dirname(cacheDirectory));
+  let nextNodeOutputRead=0;
+  let nodeOutputCleanupUnconfirmed;
   const executeBrowser=execute;
   execute=async(...args)=>{
     let result;
@@ -4226,6 +4233,60 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       finally{running=false;}
     },
     nodeApplyStatus:id=>sourceReads.has(id)?sourceReads.status(id):nodeJobs.status(id),
+    nodeOutputInput(operationId,port) {
+      const operation=operations.get(operationId);
+      const witness=operation?.nodeOutputWitnesses?.get(port.port_guid);
+      if(!witness?.input||witness.request.execution.execution_id!==port.execution_id)return;
+      if(!operation.nodeInputLink)return;
+      for(const source of operations.values()){
+        const receipt=linkedInputReceipt(witness.input,source,witness.binding.node,operation.nodeInputLink);
+        if(receipt)return receipt;
+      }
+    },
+    async readNodeOutput(receipt,signal) {
+      if(!nodeOutputRedactor||nodeOutputCleanupUnconfirmed||signal?.aborted||running||pending||nodeJobs.unsettled||sourceReads.unsettled||delivery.unsettled)return null;
+      const operation=operations.get(receipt.operationId),outcome=operation?.outcome,node=outcome?.output;
+      if(outcome?.status!=='SUCCEEDED'||outcome.cleanup_complete!==true||node?.execution?.status!=='completed'
+        ||node.execution.execution_id!==receipt.executionId)return null;
+      const port=node.output?.ports?.find(port=>port.port_guid===receipt.portGuid&&confirmedTablePort(port,receipt.executionId));
+      const witness=port&&operation.nodeOutputWitnesses?.get(port.port_guid);
+      if(!witness||witness.request.execution.execution_id!==receipt.executionId)return null;
+      const {captureInput,rowOffset,...original}=witness.request;
+      const request={...original,sampleRows:100,expectedPortGuid:port.port_guid};
+      const options={origin:targetOrigin,build:targetBuild,deadline:now()+nodeOutputReadBudget,cancelId:++nextNodeOutputRead};
+      const cancel=async()=>cancelNodePortOutput(nodeOutputPages(),witness.binding.document_id,options.cancelId);
+      const abort=()=>{void cancel().catch(()=>undefined);};
+      const envelope={status:'SUCCEEDED',action_key:'node.output.read',action_revision:'1',operation_id:operation.id,
+        phase:'read',effect_possible:false,cleanup_complete:true,trace:[],error:null};
+      const onStorageIdentityRefusal={...envelope,status:'NOT_APPLIED',phase:'storage_identity',
+        output:{value:{verified:false,cleanup_complete:true,reason:'storage_identity'}}};
+      const dispatch=async(code,{timeout=Infinity}={})=>{
+        const remaining=options.deadline-now();
+        const response=await execute('async page=>({...'+JSON.stringify(envelope)+',output:{value:await ('+code+')(page)}})',{
+          timeout:Math.min(timeout,remaining+nodeOutputCleanupAllowance),storageSession:'node-output-read',onStorageIdentityRefusal});
+        if(response?.action_key!==envelope.action_key||response.operation_id!==operation.id)return;
+        if(response.status==='NOT_APPLIED'&&response.phase===onStorageIdentityRefusal.phase
+          &&response.effect_possible===false&&response.cleanup_complete===true)return onStorageIdentityRefusal.output.value;
+        if(response.status==='SUCCEEDED'&&response.phase===envelope.phase)return response.output?.value;
+      };
+      const read=async(code,settings)=>{
+        if(signal?.aborted||now()>=options.deadline)return;
+        const result=await dispatch(code,settings).catch(()=>undefined);
+        if(result?.cleanup_complete!==true){
+          nodeOutputCleanupUnconfirmed={documentId:witness.binding.document_id,cancelId:options.cancelId,origin:options.origin};
+          return;
+        }
+        return result;
+      };
+      running=true;
+      signal?.addEventListener('abort',abort,{once:true});
+      try{
+        const result=operation.parameters.target.type==='research.quality'&&request.port===4?
+          await readQualityPortOutput(dispatch,witness.binding,request,options,read):
+          await read(makeNodePortOutputCode(witness.binding,request,options));
+        return signal?.aborted?null:sampleFromReceipt(port,result,nodeOutputRedactor);
+      }finally{signal?.removeEventListener('abort',abort);running=false;}
+    },
     nodeApplyWorkflow:id=>nodeJobs.workflow(id),
     savedGraphBefore: id => operations.get(id)?.saveGraph,
     saveNodeLabels(documentId, workflowId) {
@@ -5021,6 +5082,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           operation={id:operationId,signature,parameters:request,scanReceipt:structuredClone(scanReceipt),nativeErrorRedactor:redactor,
             action:{action_key:'node.apply',capability:'node.apply',revision:request.contract_revision},
             checkpoint:{document_id:request.document_id,workflow_ref:request.workflow_ref},deadline:admissionDeadline};
+          if(nodeOutputRedactor)operation.nodeOutputWitnesses=new Map();
           if(admissionUncertainty?.child){
             const child=admissionUncertainty.child;
             operation.lastReceipt=child.lastReceipt;
@@ -5177,6 +5239,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
                   await sourcePreflight();
                   if(preflight?.target_inputs)throw Error('Checkpointed source preflight cannot replace target inputs');
                 }}:{})});
+              const checkpoint=operation.targetPhase?.final_graph,nodeId=result.node?.ref?.node_id;
+              if(result.status==='SUCCEEDED'&&!result.replayed&&request.finish==='execute'&&operation.nodeOutputWitnesses
+                &&checkpoint?.links.filter(link=>link.target===nodeId).length===1&&ctx.deadline-now()>2000){
+                const observed=await operation.nodeTargetAdapter.observeInputLink?.(targetRequest,nodeId,now()+2000).catch(()=>undefined);
+                if(observed?.input_link){
+                  const {input_link,...observedGraph}=observed;
+                  if(sameDomainGraph(checkpoint,observedGraph))operation.nodeInputLink=input_link;
+                }
+              }
             }finally{operation.deadline=overallDeadline;}
             if(result.status!=='SUCCEEDED'){
               const error=Object.assign(new Error(result.error??'Node target is not verified'),{code:result.error_code});
@@ -5355,7 +5426,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }});
   // Internal delivery calls retain the original runtime methods. The returned
   // facade prevents a second caller from changing UI between transfer stages.
-  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','saveNodeLabels','waitNodeApply']);
+  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','saveNodeLabels','waitNodeApply','nodeOutputInput']);
   const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode']);
   const exposed=Object.fromEntries(Object.entries(runtime).map(([name,value])=>[name,typeof value!=='function'||readOnly.has(name)?value:
     (...args)=>{
@@ -5378,7 +5449,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   return Object.freeze({...exposed,...browserRecoveryApi,
     nodeFeedFacts:id=>{
       const admission={verificationRequest:nodeJobs.verificationRequest(id),readSelection:nodeJobs.readSelection(id)};
-      const state=operations.get(id)?.nodeApply;
+      const operation=operations.get(id),state=operation?.nodeApply;
       const observed=state?.phases.find(phase=>phase.phase==='target')?.value?.target?.node;
       if(!observed||observed.ref?.node_id!==state.node?.node_id)return admission;
       const finish=state.phases.find(phase=>phase.phase==='finish')?.value;
@@ -5387,7 +5458,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const kind=request.mode===NODE_READ_MODE?'read':request.mode==='add_only'?'add':request.finish==='execute'
         ?observed.type?.startsWith('exports.')?'export':'execute'
         :request.finish==='done'?'configure':undefined;
-      return {...admission,node:{ref:observed.ref,label,type:observed.type},kind,
+      return {...admission,node:{ref:observed.ref,label,type:observed.type},kind,configuration:operation.outcome?.output?.configuration,
         launchedExecutionId:finish?.mode==='execute'?finish.execution_id:undefined,
         executionWindow:receiptSequence&&{runtimeId:receiptSequence.id,documentId:observed.ref.document_id,
           startSequence:state.execution_started,confirmedSequence:state.execution_confirmed}};
@@ -5493,6 +5564,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // recovery mode.
     hasActiveWork:()=>!!(storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
     knowsWriteOperation: id => operations.has(id) || auxiliary.has(id) || nodeJobs.has(id),
+    hasUnconfirmedNodeOutputCleanup:()=>nodeOutputCleanupUnconfirmed!==undefined,
+    async recheckNodeOutputCleanup(){
+      const receipt=nodeOutputCleanupUnconfirmed;
+      if(receipt&&await nodePortOutputCleanupConfirmed(nodeOutputPages(),receipt))nodeOutputCleanupUnconfirmed=undefined;
+      return nodeOutputCleanupUnconfirmed===undefined;
+    },
     hasUnsettledWork:()=>!!(storageNavigating||serverDownloads?.unsettled||running||pending||leased||nodeJobs.unsettled||delivery.unsettled||sourceReads.unsettled),
     deliverArtifact:(request,options)=>delivery.deliver(request,options),
     deliverPackageArtifact:(request,options)=>delivery.deliver(request,{...options,packageUpload:true}),
