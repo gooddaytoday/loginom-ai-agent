@@ -22,6 +22,8 @@ export default function NewSessionPage(props: { draftId: string }) {
     tabs.store.find((tab): tab is DraftTab => tab.type === "draft" && tab.draftID === search.draftId),
   )
 
+  const projectPageDirectory = () => (draftTab()?.projectPage ? draftTab()?.directory : undefined)
+
   const workspace = createNewSessionWorkspaceController({
     selectedWorktree: () => draftTab()?.worktree,
     selectedBranch: () => draftTab()?.branch,
@@ -51,6 +53,7 @@ export default function NewSessionPage(props: { draftId: string }) {
     captureStarted: () => {
       const origin = draftTab()?.promptOrigin
       const listeners = [...started]
+
       return () => listeners.forEach((listener) => listener(origin))
     },
     mcp,
@@ -74,11 +77,11 @@ export default function NewSessionPage(props: { draftId: string }) {
   useNewSessionCommands({
     restoreFocus: model.restoreFocus,
     project: {
-      empty: project.empty,
+      empty: () => !!projectPageDirectory() || project.empty(),
       open: () => location(),
     },
     workspace: {
-      enabled: workspace.bar.visible,
+      enabled: () => !projectPageDirectory() && workspace.bar.visible(),
       cycle: workspace.selection.cycle,
     },
   })
@@ -120,6 +123,7 @@ export default function NewSessionPage(props: { draftId: string }) {
           project={project}
           workspace={workspace}
           location={location}
+          projectPageDirectory={projectPageDirectory()}
           insertPrompt={(text, origin) => {
             tabs.updateDraft(props.draftId, { promptOrigin: origin })
             model.onInput(
@@ -131,6 +135,7 @@ export default function NewSessionPage(props: { draftId: string }) {
           }}
           onStarted={(listener) => {
             started.add(listener)
+
             return () => started.delete(listener)
           }}
         />

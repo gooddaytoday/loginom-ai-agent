@@ -116,9 +116,9 @@ test.describe("timeline visual lifecycle stability", () => {
       cpuRate: 4,
     })
 
-    await timeline.send(status("busy"), 120)
-    await expect(page.locator('[data-timeline-row="Thinking"]')).toBeVisible()
-    const initialReasoning = reasoningPart(reasoningID, "")
+    const thinking = page.locator('[data-timeline-row="Thinking"]')
+    await timeline.send(partUpdated(reasoningPart(reasoningID, "")))
+    await expect(thinking).toBeVisible()
     const initialText = textPart(textID, "Starting")
 
     const regions = defineVisualRegions({
@@ -134,11 +134,9 @@ test.describe("timeline visual lifecycle stability", () => {
     })
 
     await startVisualProbe(page, regions)
-    await timeline.send(partUpdated(initialReasoning), 100)
-    await expect(page.locator(`[data-timeline-part-id="${renderedPartID(reasoningID)}"]`)).toHaveCount(0)
-    await timeline.send(partUpdated(reasoningPart(reasoningID, "## Planning\n\nChecking the visible timeline.")), 160)
+    await timeline.send(partUpdated(reasoningPart(reasoningID, "## Planning\n\nChecking the visible timeline.")))
     await timeline.waitForPart(reasoningID)
-    await expect(page.locator('[data-timeline-row="Thinking"]')).toHaveCount(0)
+    await expect(thinking).toHaveCount(0)
     await timeline.send(partUpdated(initialText), 100)
     await timeline.send(partDelta(textID, " **stable"), 90)
     await timeline.send(partDelta(textID, " output** with `code` and [a link"), 130)

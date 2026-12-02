@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
+import {createHash} from 'node:crypto';
+import {verifyColdPackageFile} from '../../../../scripts/node-acceptance/cold-reader-policy.mjs';
 import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromium} from 'playwright';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, parseSavedPackageBytes, parseSavedPackageRead, readSavedPackageFacts, readSaveGraph, savedGraphMessage} from '../lib/saved-package-graph.mjs';
 
 const join = '4527f5b0-c77f-4fcc-91be-fccae0406581';
@@ -36,6 +39,32 @@ async function compare({graph=before,intendedLabels,...options}={}) {
   const bytes = parseSavedPackageBytes(await fixture(options));
   return {status:'compared', ...await compareSavedPackageGraph({bytes,before:graph,intendedLabels})};
 }
+
+test('cold reread verifies the actual native release contract and archive version', async t => {
+  const {bytes} = parseSavedPackageRead(await fixture());
+  const native = {fileExists:true, mtime, size:bytes.length, base64:bytes.toString('base64')};
+  const version = {mtime, size:bytes.length, hash:createHash('sha256').update(bytes).digest('hex')};
+  const owner = {token:'fixture-owner'};
+  const load = () => import('../lib/saved-package-graph.mjs');
+  for (const [state, expected, reason] of [
+    ['released', version, null],
+    ['released', {...version, mtime:'2026-11-27T15:00:01.000Z'}, 'CASE_PORT_OPENED_FILE_VERSION_CHANGED'],
+    ['pending', version, 'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],
+    ['unavailable', version, 'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],
+  ]) await t.test(state+' / '+(reason ?? 'verified'), async () => {
+    const document = {};
+    const read = {document, token:owner.token, released:state==='released'};
+    const context = vm.createContext({document, __loginomDockSavedFileReadV1:state==='unavailable'?undefined:read});
+    const page = {evaluate:(fn, token) => vm.runInContext('('+fn.toString()+')',context)(token)};
+    let calls = 0;
+    const execute = async code => ++calls===1 ? native : vm.runInNewContext('('+code+')')(page);
+    const proof = await verifyColdPackageFile({load,execute,owner,expected});
+    assert.equal(calls,2);
+    if (reason===null) assert.deepEqual(proof, {file:version,reason});
+    else if (state==='released') assert.deepEqual(proof, {file:version,reason,diagnostic:{stage:'compare',release_state:state}});
+    else assert.deepEqual(proof, {reason,diagnostic:{stage:'release',release_state:state}});
+  });
+});
 
 test('a saved rename follows the node GUID and offers a request, not a mutation', async () => {
   const report = await compare({label:'Левое'});
@@ -131,6 +160,16 @@ test('an unverified archive cannot be reported as an unchanged graph', async () 
   assert.match(savedGraphMessage({status:'unavailable'}), /Пакет сохранён, но/);
 });
 
+test('a saved workflow match must be unique even when the package index omits a unit', async () => {
+  const archive = new ZipWriter(new Uint8ArrayWriter(), {useWebWorkers:false});
+  await archive.add('PackageIndex.xml', new TextReader('<PackageIndex><Units><Item BasePath="Unit_0"/></Units></PackageIndex>'));
+  const xml = `<Unit><WorkFlow><Nodes><Item Guid="${join}" DisplayName="Слияние"/></Nodes></WorkFlow></Unit>`;
+  await archive.add('Unit_0/Unit.xml', new TextReader(xml));
+  await archive.add('Unit_1/Unit.xml', new TextReader(xml));
+  const bytes = await archive.close();
+  await assert.rejects(compareSavedPackageGraph({bytes,before}), /Saved workflow identity unavailable/);
+});
+
 test('the same package node count can have a different workflow GUID inventory', async () => {
   const {evidence} = await readSavedPackageFacts({file:parseSavedPackageRead(await fixture()),before});
   assert.equal(evidence.kind,'savedFileRead');
@@ -145,7 +184,7 @@ test('the same package node count can have a different workflow GUID inventory',
 
 test('saved-file read releases the file for the next Save and closes only its own Files tab', async () => {
   const origin='https://loginom.invalid', path='/account/saved.lgp', tabTid='fixture-workflow';
-  const browser=await chromium.launch({chromiumSandbox:true, executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER, args:['--no-proxy-server']});
+  const browser=await chromium.launch({chromiumSandbox, executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER, args:['--no-proxy-server']});
   try {
     const page=await browser.newPage();
     await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:

@@ -1,6 +1,7 @@
+import { execFile } from "node:child_process"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
 import type { DiscoverOptions, Endpoint, Info } from "./service.js"
 import { defaultEnsureTiming } from "./service-timing.js"
 import { matchesVersion } from "./service-version.js"
@@ -43,7 +44,13 @@ export function fallback() {
 
 /** Whether two registrations describe the same service instance. */
 export function same(left: Info, right: Info) {
-  return left.id === right.id && left.version === right.version && left.url === right.url && left.pid === right.pid
+  return (
+    left.id === right.id &&
+    left.version === right.version &&
+    left.url === right.url &&
+    left.pid === right.pid &&
+    left.processStart === right.processStart
+  )
 }
 
 export async function isServiceProcessAlive(pid: number) {
@@ -63,11 +70,66 @@ export async function isServiceProcessAlive(pid: number) {
   }
 }
 
+/** OS creation identity distinguishes a reused PID from the instance in the registration. */
+export async function serviceProcessStart(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined
+
+  if (process.platform === "linux") {
+    const [boot, stat] = await Promise.all([
+      readFile("/proc/sys/kernel/random/boot_id", "utf8"),
+      readFile(`/proc/${pid}/stat`, "utf8"),
+    ]).catch(() => [])
+    if (!boot || !stat) return undefined
+
+    // Field 22, counting after the parenthesized process name, which can contain spaces and parentheses.
+    const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
+    return ticks && /^\d+$/.test(ticks) ? `linux:${boot.trim()}:${ticks}` : undefined
+  }
+
+  if (process.platform === "darwin") {
+    const date = await processOutput("/bin/ps", ["-p", String(pid), "-o", "lstart="], {
+      ...process.env,
+      LC_ALL: "C",
+      TZ: "UTC",
+    })
+    return date ? `darwin:${date}` : undefined
+  }
+
+  if (process.platform === "win32") {
+    const root = process.env.SystemRoot ?? process.env.SYSTEMROOT
+    if (!root || !win32.isAbsolute(root)) return undefined
+
+    const ticks = await processOutput(win32.join(root, "System32/WindowsPowerShell/v1.0/powershell.exe"), [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `[Console]::Write([Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc())`,
+    ])
+    return ticks && /^\d+$/.test(ticks) ? `win32:${ticks}` : undefined
+  }
+}
+
+function processOutput(file: string, args: string[], env?: NodeJS.ProcessEnv) {
+  return new Promise<string | undefined>((resolve) => {
+    execFile(file, args, { env, windowsHide: true, timeout: 3_000, maxBuffer: 1024 }, (error, stdout) =>
+      resolve(error ? undefined : stdout.trim() || undefined),
+    )
+  })
+}
+
+export async function isRegisteredServiceAlive(info: Info) {
+  if (!(await isServiceProcessAlive(info.pid))) return false
+  if (info.processStart === undefined) return true
+
+  const current = await serviceProcessStart(info.pid)
+  return current === undefined ? isServiceProcessAlive(info.pid) : current === info.processStart
+}
+
 /** Ask a registered owner for its health and classify the answer. */
 export async function probeResult(info: Info, timeout = defaultEnsureTiming.requestTimeout) {
   const endpoint = endpointOf(info)
   const signal = AbortSignal.timeout(timeout)
-  const result = await fetch(new URL("/api/info", info.url), { headers: headers(endpoint), signal })
+  const result = await fetch(new URL("/api/info", info.url), { headers: headers(endpoint), redirect: "error", signal })
     .then(async (response) => ({
       response,
       body: response.status === 404 ? undefined : ((await response.json()) as unknown),

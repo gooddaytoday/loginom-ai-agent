@@ -13,23 +13,7 @@ const positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
 const displayField = <S extends Schema.Constraint>(schema: S) =>
   Schema.catchDecoding<S>(() => Effect.succeed(Option.none()))(schema)
 
-const { v, operationId, state, status, kind, node, attempt, error, ports, files, busy } = LoginomMetadata.fields
-
-// C3.12 adds a reference within a verified native error, separately from the receipt's display node.
-const nodeIdentity = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/))
-
-const guid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
-
-const NativeNode = Schema.Struct({
-  document_id: nodeIdentity,
-  workflow_id: nodeIdentity,
-  node_id: Schema.String.check(Schema.isPattern(new RegExp(`^(?:\\{${guid}\\}|${guid})$`, "i"))),
-})
-
-const displayError = Schema.Struct({
-  ...error.schema.members[0].fields,
-  node: displayField(Schema.optional(NativeNode)),
-})
+const { v, operationId, state, status, kind, node, attempt, error, ports, files, busy, upload } = LoginomMetadata.fields
 
 const Receipt = Schema.Struct({
   v,
@@ -39,8 +23,9 @@ const Receipt = Schema.Struct({
   kind: displayField(kind),
   node: displayField(node),
   attempt: displayField(attempt),
-  error: displayField(Schema.optional(displayError)),
+  error: displayField(error),
   ports: displayField(ports),
+  upload: displayField(upload),
   files: displayField(files),
   manualEdits: displayField(Schema.optional(Schema.Struct({ omitted: count }))),
   evidence: displayField(Schema.optional(Schema.Array(Schema.Unknown))),
@@ -106,6 +91,15 @@ export function nativeFailure(facts?: Facts) {
     return { kind: "node_failed", message: error.message, node: error.node } as const
 }
 
+export function completedUpload(facts?: Facts) {
+  // This field is projected only from a confirmed transfer, independently of the companion operation.
+  return facts?.upload
+}
+
+export function uploadPhrase(copy: Copy, upload: NonNullable<Facts["upload"]>) {
+  return copy.t("step.upload", { name: upload.name, directory: upload.folder })
+}
+
 function operation(facts?: Facts) {
   if (facts?.kind !== "read" && facts?.node?.type.startsWith("imports.") && facts.ports?.length) return "import"
 
@@ -134,6 +128,11 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
   const kind = operation(facts)
 
   switch (kind) {
+    case "upload": {
+      const upload = completedUpload(facts)
+      if (upload) return uploadPhrase(copy, upload)
+      break
+    }
     case "import":
       return copy.t("step.import")
     case "save": {

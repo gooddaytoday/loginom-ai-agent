@@ -243,7 +243,7 @@ story("a restored plugin page shows a loader while waiting for settings and whil
   await host.evaluate((host) => host.unmount())
 })
 
-for (const registry of ["page", "question.renderer"]) {
+for (const registry of ["page", "question.renderer", "shell-navigation"]) {
   story(`a third-party plugin cannot register ${registry} with a public registry token`, async ({ page }) => {
     const result = await page.evaluate(async ({ fixture, registry }) => {
       const { mountPluginHost, Registry, until } = await import(fixture)
@@ -265,6 +265,109 @@ for (const registry of ["page", "question.renderer"]) {
     expect(result).toEqual({ status: "failed", entries: 0 })
   })
 }
+
+story("a third-party plugin cannot register a composer note handler", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, Registry, until } = await import(fixture)
+    const host = mountPluginHost()
+
+    try {
+      host.load((ctx: Context) =>
+        ctx.add(Registry.define("composer.note"), { render: () => null, check: async () => undefined }),
+      )
+      await until(() => host.status() === "failed" || host.status() === "active")
+
+      return { status: host.status(), handlers: host.entries("composer.note") }
+    } finally {
+      host.unmount()
+    }
+  }, fixture)
+
+  expect(result).toEqual({ status: "failed", handlers: 0 })
+})
+
+story("uses the checked registry ID for registration and cleanup when a third-party token changes", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, until } = await import(fixture)
+    const host = mountPluginHost()
+    const publicID = "fixture-public"
+    const protectedID = "permission-dock"
+    let evaluated = false
+    let remove = () => {}
+
+    try {
+      host.load((ctx: Context) => {
+        remove = ctx.add(
+          {
+            kind: "registry",
+            get id() {
+              return evaluated ? protectedID : publicID
+            },
+          },
+          () => {
+            evaluated = true
+
+            return { id: "fixture", waiting: "", matches: () => true, render: () => null }
+          },
+        )
+      })
+      await until(() => host.status() === "active")
+      const registered = [host.entries(publicID), host.entries(protectedID)]
+      remove()
+
+      return { registered, afterRemoval: [host.entries(publicID), host.entries(protectedID)] }
+    } finally {
+      host.unmount()
+    }
+  }, fixture)
+
+  expect(result).toEqual({ registered: [1, 0], afterRemoval: [0, 0] })
+})
+
+story("reserved contracts are visible only to built-in plugins", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { BuiltinContract, Contract, mountPlugins, until } = await import(fixture)
+    const draft: Contract<{ label: string }, "provider.builtin.draft"> = BuiltinContract.define("provider.builtin.draft")
+    const publicToken: typeof draft = Contract.define(draft.id)
+    const read: Record<string, () => Live<{ label: string }>> = {}
+
+    const host = mountPlugins({
+      builtins: new Set(["provider", "builtin-consumer"]),
+      definitions: [
+        {
+          id: "provider",
+          windowEntry: async () => ({ default: (ctx: Context) => void ctx.provide(draft, { label: "Draft" }) }),
+        },
+        ...["builtin-consumer", "external-consumer"].map((id) => ({
+          id,
+          windowEntry: async () => ({ default: (ctx: Context) => void (read[id] = ctx.use(publicToken)) }),
+        })),
+        {
+          id: "external-provider",
+          windowEntry: async () => ({
+            default: (ctx: Context) => void ctx.provide(Contract.define("external-provider.builtin.draft"), {}),
+          }),
+        },
+      ],
+    })
+
+    try {
+      await until(
+        () =>
+          read["builtin-consumer"]?.().status === "active" &&
+          host.status("external-consumer") === "active" &&
+          host.status("external-provider") === "failed",
+      )
+
+      return { builtin: read["builtin-consumer"]?.(), external: read["external-consumer"]?.() }
+    } finally {
+      host.unmount()
+    }
+  }, fixture)
+
+  expect(result.builtin).toMatchObject({ status: "active", value: { label: "Draft" } })
+  expect(result.external).toMatchObject({ status: "inactive" })
+})
 
 for (const at of ["session.header.mobile", "session.header.below"]) {
   story(`${at} and timeline preferences are restricted to built-in plugins`, async ({ page }) => {
@@ -1838,6 +1941,45 @@ story("declared global stores load before setup, so setup reads the stored value
   expect(result).toEqual({ held: { status: "loading", seen: [] }, seen: [true] })
 })
 
+story("only built-ins can contribute timeline and conversation status UI", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { BuiltinSlot, mountPlugins, until } = await import(fixture)
+    const points = ["session.timeline.end", "session.sidebar.status"] as const
+    const host = mountPlugins({
+      builtins: new Set(["builtin"]),
+      definitions: [
+        ...points.map((at) => ({
+          id: at,
+          windowEntry: async () => ({
+            default: (ctx: Context) => {
+              ctx.add(BuiltinSlot, { at, render: () => null })
+            },
+          }),
+        })),
+        {
+          id: "builtin",
+          windowEntry: async () => ({
+            default: (ctx: Context) => {
+              for (const at of points) ctx.add(BuiltinSlot, { at, render: () => null })
+            },
+          }),
+        },
+      ],
+    })
+    await until(() => host.ready())
+    const result = {
+      admitted: host.entries(BuiltinSlot.id),
+      failures: points.map((at) => host.failure(at)?.error),
+    }
+    host.unmount()
+
+    return result
+  }, fixture)
+
+  const rejection = expect.stringContaining("Only built-in plugins can add timeline and conversation status slots")
+  expect(result).toEqual({ admitted: 2, failures: [rejection, rejection] })
+})
+
 story("startup enable state does not wait for the manager, and live updates beat older replies", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { Contract, mountPlugins, until } = await import(fixture)
@@ -2521,3 +2663,78 @@ story("code block content follows plugins that join and leave after the message 
   await expect(root.getByTestId("chart")).toHaveCount(0)
   await expect(root.locator("pre code")).toHaveText("A,B")
 })
+
+story("a third-party plugin cannot register a permission dock", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, Registry, until } = await import(fixture)
+    const host = mountPluginHost()
+
+    try {
+      host.load((ctx: Context) =>
+        ctx.add(Registry.define("permission-dock"), {
+          id: "third-party",
+          waiting: "",
+          matches: () => true,
+          render: () => null,
+        }),
+      )
+      await until(() => host.status() === "failed" || host.status() === "active")
+
+      return { status: host.status(), entries: host.entries("permission-dock") }
+    } finally {
+      host.unmount()
+    }
+  }, fixture)
+
+  expect(result).toEqual({ status: "failed", entries: 0 })
+})
+
+story("falls back to the native permission dock when the Loginom plugin is disabled", async ({ page }) => {
+  const host = await page.evaluateHandle(async (fixture) => {
+    const { mountPermissionComposer } = await import(fixture)
+    const host = mountPermissionComposer()
+    host.release()
+
+    return host
+  }, fixture)
+
+  const dock = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+  await expect(dock.getByRole("button", { name: /Allow in this conversation/ })).toBeVisible()
+  await host.evaluate((fixture) => fixture.disable(["loginom-gui"]))
+  await expect(dock.getByText("Permission required")).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Allow always", exact: true })).toHaveCount(0)
+  await expect(dock.getByRole("button", { name: "Allow once", exact: true })).toBeVisible()
+  await expect(dock.getByRole("button", { name: "Deny", exact: true })).toBeVisible()
+  await expect(dock.getByRole("button", { name: /Allow in this conversation/ })).toHaveCount(0)
+})
+
+for (const terminal of [false, true]) {
+  const action = terminal ? "shell" : "edit"
+
+  story(`the native ${action} dock allows a one-time answer when a built-in renderer throws`, async ({ page }) => {
+    const host = await page.evaluateHandle(
+      async ({ fixture, terminal }) => {
+        const { mountPermissionComposer } = await import(fixture)
+        const host = mountPermissionComposer({ broken: true, terminal })
+        host.release()
+
+        return host
+      },
+      { fixture, terminal },
+    )
+
+    const allow = page.getByRole("button", { name: "Allow once", exact: true })
+    await expect(allow).toBeVisible()
+    await expect(page.getByRole("button", { name: "Deny", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Allow always", exact: true })).toHaveCount(0)
+    await expect
+      .poll(() => host.evaluate((fixture) => fixture.failure("broken-permission")))
+      .toMatchObject({
+        phase: "render",
+        error: expect.stringContaining("Fixture permission renderer failed"),
+      })
+    await allow.click()
+    expect(await host.evaluate((fixture) => fixture.decisions)).toEqual(["once"])
+    expect(await host.evaluate((fixture) => fixture.escaped())).toEqual([])
+  })
+}

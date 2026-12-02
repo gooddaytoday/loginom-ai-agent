@@ -1,18 +1,23 @@
 export const LOGINOM_METADATA_MAX_BYTES: number
 export const LOGINOM_METADATA_FIELD_MAX_BYTES: Readonly<{
   kind: number
+  upload: number
   busy: number
   step: number
+  export: number
   manualEdits: number
   verificationStale: number
   savedPackageGraph: number
   evidence: number
   receiptWindow: number
   verificationRequest: number
+  readSelection: number
   packageAccess: number
   packageVariables: number
   agentCopy: number
+  outputConfiguration: number
   package_schema: number
+  error: number
 }>
 
 type Identity = { operationId: string; state: "running" | "settled" }

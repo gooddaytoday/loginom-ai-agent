@@ -4,20 +4,44 @@ import {runInNewContext} from 'node:vm';
 import {createNodeTargetBrowserAdapter,mutateGraph} from '../lib/node-target-browser.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
 import {samePlacementGraph} from '../lib/node-placement.mjs';
-import {verifyNodeTargetEffect} from '../lib/node-target.mjs';
+import {prepareNodeTarget,verifyNodeTargetEffect} from '../lib/node-target.mjs';
 import {Page,actions,selectors} from './support/executor-fixture.mjs';
 
-function fixture(kind,fault) {
+const createConflicts={
+ label:graph=>{graph.nodes[0].label='Changed';},
+ position:graph=>{graph.nodes[0].position.x++;},
+ type:graph=>{graph.nodes[0].type='transform.calculator';},
+ added_node:graph=>{graph.nodes.push({...graph.nodes[0],ref:{...graph.nodes[0].ref,node_id:'other'}});},
+ removed_node:graph=>{graph.nodes.pop();},
+ order:graph=>{graph.nodes.reverse();},
+ link:graph=>{graph.links.push({source:'node',output:0,target:'node',input:0});},
+ root:graph=>{graph.dom_epoch++;},
+ busy:graph=>{graph.interaction_ready=false;},
+};
+
+function fixture(kind,fault,createdType='programming.javascript',onWait=()=>{}) {
  const prefix='MF;TF',tid=prefix+';Graph;Sort',ref={document_id:'doc',workflow_id:'flow',node_id:'node'};
- const workflow_ref={workflow_id:'flow',prefix,tab_tid:'tab'};
+ const tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';
+ const workflow_ref={workflow_id:'flow',prefix,tab_tid:tabTid,navigation_path:[{tid:'path',label:'Scenario'}]};
  const graph={complete:true,interaction_ready:true,document_id:'doc',workflow_ref,dom_epoch:1,
   nodes:[{ref,type:'transform.sorting',label:'Sort',dom_epoch:2,position:{x:936,y:80},locked:false,inputs:[0],outputs:[0]}],links:[],foreign_links:[]};
+ const horizontalBoundaryMove=fault==='horizontal_boundary_move';
+ const nativeGridMove=fault?.startsWith('native_grid_');
+ if(horizontalBoundaryMove)Object.assign(graph.nodes[0],{type:'control.supernode_output',boundary_role:'output'});
+ const movePosition=nativeGridMove?{x:fault==='native_grid_missing_move'?952:944,y:80}:{x:648,y:horizontalBoundaryMove?80:400};
  if(fault?.startsWith('deselect_')){graph.nodes[0].position={x:152,y:1528};graph.nodes[0].type='transform.calculator';graph.nodes[0].label='Поля справочника стран';}
+ if(fault?.endsWith('_order'))graph.nodes.push({...structuredClone(graph.nodes[0]),ref:{...ref,node_id:'second'}});
+ if(fault?.startsWith('before_create_'))graph.nodes[0].dom_epoch=11;
  const before=structuredClone(graph),order=[];let revealed=false,held=false,edited='',deselected=false;
+ let pointer,dragStart;
+ if(fault?.startsWith('before_create_')){
+  graph.nodes[0].dom_epoch++;
+  createConflicts[fault.slice('before_create_'.length)]?.(graph);
+ }
  const canvas={scrollLeft:0,scrollTop:0,getBoundingClientRect:()=>({x:0,y:50,width:1280,height:750,right:1280,bottom:800}),contains:e=>e===canvas||e===body||e===label,closest:()=>null};
  const body={parent:canvas,getAttribute:()=>tid,getBoundingClientRect:()=>({x:revealed?700:1380,y:200,width:56,height:60}),contains:e=>e===body||e===label};
  const label={parent:body,getAttribute:()=>tid+';Label;Label',getBoundingClientRect:()=>({x:revealed?690:1370,y:175,width:80,height:20}),contains:e=>e===label};
- const tab={classList:{contains:()=>true}},document={querySelectorAll:q=>q==='[data-tid="tab"]'?[tab]:q==='[data-tid="'+prefix+';ModelForm;cmpDiagram"]'?[canvas]:[],elementFromPoint:(x,y)=>{
+ const tab={classList:{contains:()=>true}},document={querySelectorAll:q=>q==='[data-tid='+JSON.stringify(tabTid)+']'?[tab]:q==='[data-tid="'+prefix+';ModelForm;cmpDiagram"]'?[canvas]:[],elementFromPoint:(x,y)=>{
   for(const e of [label,body]){const b=e.getBoundingClientRect();if(x>=b.x&&x<=b.x+b.width&&y>=b.y&&y<=b.y+b.height&&x<1280)return e;}return x<1280&&y<800?canvas:null;
  }};
  const nativeNode={FGuid:'node',FCell:{}},nativeNodes=[nativeNode],view={scale:1,translate:{x:0,y:0},getState:()=>({shape:{node:body}})};
@@ -26,14 +50,28 @@ function fixture(kind,fault) {
  const context={innerWidth:1280,innerHeight:800,document,__loginomDockPreparationV1:{document,id:'doc',receipts:new Map([['prepare',{phase:'verified',workflowId:'flow',tab}]]),nodeTargetDomEpochs:{objects:new Map([[canvas,1]])}},
   bg:{app}};
  const evaluate=(fn,...args)=>runInNewContext('('+fn.toString()+')',context)(...args);
+ let paletteMeasured=false;
  const locator=selector=>{
   const element=selector.includes('Label;Label')?label:selector.includes(';Graph;Sort')?body:canvas;
-  return {locator,boundingBox:async()=>canvas.getBoundingClientRect(),count:async()=>1,isVisible:async()=>true,isEnabled:async()=>true,evaluate:async(fn,arg)=>evaluate(fn,element,arg),
+  return {locator,boundingBox:async()=>canvas.getBoundingClientRect(),count:async()=>1,isVisible:async()=>true,isEnabled:async()=>true,evaluate:async(fn,arg)=>{
+   if(selector.includes(';colVendors_')&&!paletteMeasured&&fault?.startsWith('before_drag_')){
+    paletteMeasured=true;
+    graph.nodes[0].dom_epoch++;
+    createConflicts[fault.slice('before_drag_'.length)]?.(graph);
+   }
+   return evaluate(fn,element,arg);
+  },
    dblclick:async()=>{assert.ok(revealed);order.push('rename');},click:async()=>{},press:async key=>{
     if(key==='Enter'){graph.nodes[0].label=edited;graph.nodes[0].dom_epoch++;}
    }};
  };
- const page={locator,evaluate:async(fn,arg)=>evaluate(fn,arg),waitForTimeout:async()=>{},keyboard:{type:async text=>{edited=text;},press:async()=>{}},mouse:{
+ let createPending=false;
+ const publishCreate=()=>{
+  createPending=false;
+  nativeNodes.push({FGuid:'created',FIconCls:fault==='foreign_icon'?'foreign':NODE_TYPES[createdType].icon_class});
+  graph.nodes.push({...structuredClone(graph.nodes[0]),ref:{...ref,node_id:'created'},type:createdType,position:{x:400,y:80}});
+ };
+ const page={locator,evaluate:async(fn,arg)=>evaluate(fn,arg),waitForTimeout:async()=>{if(createPending)publishCreate();onWait();},keyboard:{type:async text=>{edited=text;},press:async()=>{}},mouse:{
   click:async()=>{
    deselected=true;
    if(fault?.startsWith('deselect_')){
@@ -45,12 +83,27 @@ function fixture(kind,fault) {
     if(fault==='deselect_document')graph.document_id='foreign';
     if(fault==='deselect_links')graph.foreign_links.push('foreign');
    }
-  },move:async()=>{},down:async()=>{assert.ok(revealed);order.push('move');held=true;},up:async()=>{if(held){if(kind==='create'){nativeNodes.push({FGuid:'created',FIconCls:fault==='foreign_icon'?'foreign':NODE_TYPES['programming.javascript'].icon_class});graph.nodes.push({...structuredClone(graph.nodes[0]),ref:{...ref,node_id:'created'},type:'programming.javascript',position:{x:400,y:80}});}else{graph.nodes[0].position=fault?.startsWith('deselect_')?{x:184,y:400}:{x:648,y:400};graph.nodes[0].dom_epoch++;}held=false;}}
+  },move:async(x,y)=>{pointer={x,y};},down:async()=>{assert.ok(revealed);order.push('move');dragStart=pointer;held=true;},up:async()=>{
+   if(!held)return;
+   held=false;
+   if(kind==='create'){
+    if(fault==='before_drag_delayed_create')createPending=true;
+    else publishCreate();
+    return;
+   }
+   if(nativeGridMove){
+    // Native scaleGrid=false snaps screen deltas in 8 px increments.
+    if(fault!=='native_grid_missing_move')for(const axis of ['x','y'])
+     graph.nodes[0].position[axis]+=Math.round((pointer[axis]-dragStart[axis])/8)*8/view.scale;
+    if(fault==='native_grid_scroll_changed')canvas.scrollLeft++;
+   }else graph.nodes[0].position=fault?.startsWith('deselect_')?{x:184,y:400}:movePosition;
+   graph.nodes[0].dom_epoch++;
+  }
  }};
  const reveal=async args=>{
   order.push('reveal');
   if(kind!=='create'){assert.equal(args.nodeId,'node');assert.deepEqual(args.position,before.nodes[0].position);}
-  revealed=true;view.scale=fault?.startsWith('deselect_')?.3855432894295314:.75;graph.nodes[0].dom_epoch++;
+  revealed=true;view.scale=(nativeGridMove||fault?.startsWith('deselect_'))?.3855432894295314:.75;graph.nodes[0].dom_epoch++;
   if(fault==='unknown'){const e=Error('Lost viewport reply');e.placement_navigation_unverified=true;throw e;}
   if(fault==='foreign')graph.nodes[0].ref.node_id='foreign';
   await args.guard();return {point:{x:400,y:180},fully_visible:fault!=='not_visible',zoom_steps:2,outline_closed:true};
@@ -73,10 +126,10 @@ function fixture(kind,fault) {
    if(fault==='deselect_late_readiness')graph.interaction_ready=false;
    if(fault==='deselect_late_native_links')graph.links.push({source:'node',output:0,target:'foreign',input:0});
   }
-  if(kind==='create'&&graph.nodes.length===2&&pendingReads++<2)throw Error('Node identity is not rendered');return structuredClone(graph);
+  if(kind==='create'&&createdType==='programming.javascript'&&graph.nodes.length===2&&pendingReads++<2)throw Error('Node identity is not rendered');return structuredClone(graph);
  };
- const effect={id:'effect',kind,before,parameters:kind==='create'?{type:'programming.javascript',position:{x:400,y:80}}:{ref,...(kind==='rename'?{label:'Debt descending'}:{position:fault?.startsWith('deselect_')?{x:180,y:400}:{x:648,y:400}})}};
- return {order,effect,run:()=>mutateGraph(page,{effect,request:{document_id:'doc',workflow_ref},types:NODE_TYPES,deadline:Date.now()+15000},read,null,null,null,reveal,samePlacementGraph)};
+ const effect={id:'effect',kind,before,parameters:kind==='create'?{type:createdType,position:{x:400,y:80}}:{ref,...(kind==='rename'?{label:'Debt descending'}:{position:fault?.startsWith('deselect_')?{x:180,y:400}:movePosition})}};
+ return {order,effect,read,run:(preparedEffect=effect)=>mutateGraph(page,{effect:preparedEffect,request:{document_id:'doc',workflow_ref},types:NODE_TYPES,deadline:Date.now()+15000},read,null,null,null,reveal,samePlacementGraph)};
 }
 for(const kind of ['rename','move'])test('target '+kind+' reveals its exact offscreen node and rebinds only drawing epochs',async()=>{
  const f=fixture(kind),r=await f.run();assert.equal(r.status,'SUCCEEDED',r.error);
@@ -95,6 +148,37 @@ for(const fault of ['settles','foreign_icon'])test('one JavaScript drop waits fo
  assert.equal(f.order.filter(e=>e==='move').length,1);
  if(fault==='settles')assert.equal(r.after.nodes.length,2);
  else assert.match(r.error,/Created JavaScript rendering owner changed/);
+});
+
+for(const phase of ['before_create','before_drag']){
+ test('LAB-2658 '+phase+' SVG redraw still creates one text import',async()=>{
+  const f=fixture('create',phase+'_redraw','imports.text'),r=await f.run();
+  assert.equal(r.status,'SUCCEEDED',r.error);
+  assert.deepEqual(f.order,['reveal','move','reveal']);
+  assert.deepEqual(r.after.nodes.map(n=>n.type),['transform.sorting','imports.text']);
+ });
+ for(const fault of Object.keys(createConflicts))test('LAB-2658 '+phase+' refuses changed '+fault,async()=>{
+  const f=fixture('create',phase+'_'+fault,'imports.text'),r=await f.run();
+  assert.equal(r.status,'NOT_APPLIED');
+  assert.equal(r.effect_possible,false);
+  assert.equal(r.error_code,['root','busy'].includes(fault)?undefined:'NODE_GRAPH_CONFLICT');
+  assert.deepEqual(f.order,phase==='before_create'?[]:['reveal']);
+ });
+}
+
+test('Review LAB-2670: redraw before drag waits for graph creation readback',async()=>{
+ const f=fixture('create','before_drag_delayed_create','imports.text'),r=await f.run();
+ assert.deepEqual(f.order.filter(event=>event==='move'),['move']);
+ assert.equal(r.status,'SUCCEEDED',r.error);
+ assert.deepEqual(r.after.nodes.map(n=>n.type),['transform.sorting','imports.text']);
+});
+
+test('Review LAB-2670: an explicit horizontal output boundary move settles',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:10000});
+ const f=fixture('move','horizontal_boundary_move',undefined,()=>t.mock.timers.tick(15000)),r=await f.run();
+ assert.equal(r.status,'SUCCEEDED',r.error);
+ assert.deepEqual(f.order,['reveal','move']);
+ assert.deepEqual(r.after.nodes[0].position,{x:648,y:80});
 });
 
 // D49/J2 move-country-params: selection can repaint SVG before any node drag.
@@ -240,4 +324,29 @@ for(const placement of ['offscreen source','distant target','minimum zoom','LAB-
  assert.deepEqual(after.links,[effect.parameters.edge]);
  assert.deepEqual(after.nodes.map(({dom_epoch,...node})=>node),before.nodes.map(({dom_epoch,...node})=>node));
  assert.equal((await adapter.reconcile(effect,after,Date.now()+15000)).completed,true);
+});
+for(const [fault,expected] of [
+ ['same_position','SUCCEEDED'],
+ ['missing_move','AMBIGUOUS'],
+ ['scroll_changed','AMBIGUOUS'],
+])test('LAB-2693: native-grid move with unchanged position and '+fault,async t=>{
+ t.mock.timers.enable({apis:['Date'],now:10000});
+ const f=fixture('move','native_grid_'+fault,undefined,()=>t.mock.timers.tick(15000));
+ const browserAdapter=createNodeTargetBrowserAdapter({origin:'http://example.test',build:'7.4.2',execute:()=>{throw Error('Unexpected transport');}});
+ const request={document_id:f.effect.before.document_id,workflow_ref:f.effect.before.workflow_ref,inputs:[],
+  target:{kind:'existing',type:'transform.sorting',...f.effect.parameters}};
+ const operation={id:'native-grid-move',deadline:25000};
+ let receipt;
+ const adapter={preflight:async()=>{},observe:f.read,positionMatches:browserAdapter.positionMatches,
+  mutate:async effect=>{receipt=await f.run(effect);return receipt;}};
+ const result=await prepareNodeTarget({request,operation,adapter,record:async event=>event,now:()=>10000});
+ assert.deepEqual(f.order,['reveal','move']);
+ assert.deepEqual((await f.read()).nodes[0].position,{x:936,y:80});
+ assert.equal(result.status,expected,JSON.stringify({browser_error:receipt?.error,operation_error:result.error,pending:result.pending}));
+ if(expected==='SUCCEEDED'){
+  assert.equal(operation.targetPhase.pending,null);
+  assert.deepEqual(result.effects.map(({kind,verified})=>[kind,verified]),[['move',true]]);
+ }else{
+  assert.equal(operation.targetPhase.pending.kind,'move');
+ }
 });

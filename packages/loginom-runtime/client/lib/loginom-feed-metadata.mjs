@@ -1,18 +1,23 @@
 export const LOGINOM_METADATA_MAX_BYTES = 16 * 1024;
 export const LOGINOM_METADATA_FIELD_MAX_BYTES = Object.freeze({
   kind: 16,
+  upload: 8 * 1024,
   busy: 256,
   step: 2 * 1024,
+  export: 2 * 1024,
   manualEdits: 4 * 1024,
   verificationStale: 5,
   savedPackageGraph: 8 * 1024,
   evidence: 4 * 1024,
   receiptWindow: 512,
   verificationRequest: 512,
+  readSelection: 512,
   packageAccess: 4 * 1024,
   packageVariables: 8 * 1024,
   agentCopy: 8 * 1024,
+  outputConfiguration: LOGINOM_METADATA_MAX_BYTES,
   package_schema: 1024,
+  error: 4 * 1024,
 });
 
 const lists = {
@@ -25,10 +30,12 @@ const lists = {
   packageVariables: ['usages', 'defaults', 'definitions'],
 };
 
+const utf8 = new TextEncoder();
+
 export function loginomMetadataBytes(value) {
   try {
     const json = JSON.stringify(value);
-    if (json !== undefined) return Buffer.byteLength(json, 'utf8');
+    if (json !== undefined) return utf8.encode(json).byteLength;
   } catch { /* A field that cannot cross IPC does not have a byte budget. */ }
   return Infinity;
 }
@@ -87,6 +94,15 @@ function fieldList(metadata, key, name) {
 }
 
 function shortenField(metadata, key, fits, names) {
+  if (key === 'export' && typeof metadata.export?.destination === 'string' && !fits(metadata)) {
+    const destination = Array.from(metadata.export.destination);
+    return shorten(destination, length => {
+      const prefix = destination.slice(0, Math.ceil(length / 2)).join('');
+      const suffix = destination.slice(destination.length - Math.floor(length / 2)).join('');
+      const value = {...metadata.export, destination: prefix + '…' + suffix};
+      return noteOmitted({...metadata, export: value}, 'export.destination', destination.length - length);
+    }, fits);
+  }
   if (!Object.hasOwn(lists, key)) return metadata;
   names ??= [...arrayNames(key)].sort((a,b) => listBytes(fieldList(metadata, key, b)) - listBytes(fieldList(metadata, key, a)));
   for (const name of names) {
@@ -115,7 +131,9 @@ const withinBlock = metadata => loginomMetadataBytes(metadata) <= LOGINOM_METADA
 const listBytes = value => Array.isArray(value) && value.length ? loginomMetadataBytes(value) : 0;
 const summaryLists = ['files', 'ports'];
 const receiptKeys = new Set(['v','operationId','state','attempt','status','phase','node','executionId','executionStatus',
-  'effectPossible','cleanupComplete','limitations','nextStep','ports','error','files','omitted','dropped']);
+  'effectPossible','cleanupComplete','limitations','nextStep','ports','files','omitted','dropped']);
+
+const unprojectedRows = {kind:'unavailable', reason:'projection_limit'};
 
 function fit(metadata) {
   if (withinBlock(metadata)) return metadata;
@@ -127,10 +145,24 @@ function fit(metadata) {
       const sample = Array.isArray(preview.sample) ? preview.sample : [];
       metadata = shorten(sample, length => {
         const next = ports.slice();
-        next[index] = length ? {...port, preview: {...preview, sample: sample.slice(0, length), sampleComplete: false}} : port;
+        const details = port.details;
+        const limited = details && {
+          ...details,
+          ...(details.delivered?.kind === 'preview' && {delivered:unprojectedRows}),
+          ...(!length && !details.columns && {columnsLimitation:'projection_limit'}),
+        };
+        next[index] = {...port, ...(limited && {details:limited}),
+          ...(length && {preview:{...preview, sample:sample.slice(0, length), sampleComplete:false}})};
         return noteOmitted({...metadata, ports: next}, 'previewRows', sample.length - length);
       }, withinBlock);
       ports[index] = metadata.ports[index];
+      if (withinBlock(metadata)) return metadata;
+    }
+    for (let index = ports.length - 1; index >= 0; index--) {
+      const port = ports[index];
+      if (port?.details?.delivered?.kind !== 'rows') continue;
+      ports[index] = {...port, details:{...port.details, delivered:unprojectedRows}};
+      metadata = {...metadata, ports:ports.slice()};
       if (withinBlock(metadata)) return metadata;
     }
   }
@@ -227,4 +259,42 @@ function mergeEvidence(existing, updates) {
     known.add(json);
     return true;
   })];
+}
+
+const deliveryTools = new Set([
+  'dock_artifact_deliver',
+  'dock_artifact_delivery_status',
+  'dock_artifact_delivery_resume',
+  'dock_artifact_delivery_cancel',
+]);
+
+export function withUploadFeedFields(tool, reply, runtimeId) {
+  const result = reply.structuredContent;
+  const isPackage = tool === 'dock_prepare';
+  const isDelivered = deliveryTools.has(tool) && result?.state === 'settled' && result.status === 'SUCCEEDED';
+  const proof = isPackage ? result?.local_package_upload : isDelivered ? result.output : undefined;
+  if (proof?.status !== 'SUCCEEDED' || proof.upload_completion_verified !== true
+    || proof.cleanup_complete !== true || proof.reused === true) return reply;
+
+  const {upload_operation_id: operationId, destination} = proof;
+  if (typeof operationId !== 'string' || !operationId || typeof destination !== 'string'
+    || !destination.startsWith('/') || destination.endsWith('/')) return reply;
+
+  const slash = destination.lastIndexOf('/');
+  const serverName = destination.slice(slash + 1);
+  // Byte admissions prefix the server filename with their opaque identity.
+  const stagedName = isPackage || proof.bytes_source !== 'native_file_store';
+  const name = typeof proof.source_name === 'string' ? proof.source_name
+    : stagedName ? serverName.replace(/^[a-f0-9]{64}-\d+-/, '') : serverName;
+  if (!name) return reply;
+  const issue = isPackage && result.local_package_open === 'unconfirmed' ? 'open_unconfirmed'
+    : result.result_delivery === 'refused' ? 'response_budget' : undefined;
+  const upload = {operationId, name, folder: destination.slice(0, slash) || '/', destination,
+    ...(runtimeId ? {runtimeId} : {}), ...(issue ? {issue} : {})};
+  if (loginomMetadataBytes(upload) > LOGINOM_METADATA_FIELD_MAX_BYTES.upload) return reply;
+
+  return {
+    ...reply,
+    _meta: {...reply._meta, loginomFields: {...reply._meta?.loginomFields, upload}},
+  };
 }

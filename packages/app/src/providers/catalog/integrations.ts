@@ -23,8 +23,11 @@ export function useIntegrations(directory: Accessor<string | undefined>) {
     return value ? { directory: value } : undefined
   }
 
+  const list = () => data.location.integration.list(location()) ?? []
+
   return {
     ready: () => data.location.integration.list(location()) !== undefined,
-    list: () => data.location.integration.list(location()) ?? [],
+    list,
+    modelProviders: () => list().filter((integration) => integration.metadata?.modelUseDenied !== true),
   }
 }

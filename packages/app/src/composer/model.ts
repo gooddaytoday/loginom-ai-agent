@@ -2,7 +2,7 @@ import { ImagePreview } from "@opencode/ui/image-preview"
 import { useDialog } from "@opencode/ui/context/dialog"
 import type { ReferenceInfo } from "@opencode/client/promise"
 import type { Links, MountedSession } from "@opencode/plugin/gui"
-import { ComposerFileType, type ComposerSlotInput } from "@opencode/plugin/gui/builtin"
+import { ComposerFileType, ComposerNoteHandler, type ComposerSlotInput } from "@opencode/plugin/gui/builtin"
 import { createComponent, createEffect, createMemo, on, onCleanup } from "solid-js"
 import { Predicate } from "effect"
 import type { ComposerSuggestion } from "./types"
@@ -320,6 +320,22 @@ export function createComposerModel(
   const modelLimited = () => !freeModelLimits.canSend(selectedModel())
 
   const submission = createComposerSubmit({
+    async checkNote(note, target, signal) {
+      const mounted = plugins.current()
+
+      const session =
+        mounted && mounted.id === target?.id && mounted.directory === target.directory ? mounted : undefined
+
+      const handler = host.items(ComposerNoteHandler).find((item) => item.plugin === note.origin)?.value
+
+      if (!handler || note.data === undefined) return language.t("common.requestFailed")
+
+      try {
+        return await handler.check(note.data, session, signal)
+      } catch {
+        return language.t("common.requestFailed")
+      }
+    },
     adapter,
     mode,
     modelLimited,
@@ -338,6 +354,7 @@ export function createComposerModel(
       return (alternate ? queue.alternate() : queue.delivery()) ?? "steer"
     },
     queueFirst: (inboxID) => options?.queue?.first(inboxID),
+    recovery: options?.queue?.recovery,
     notify: {
       missingSelection: () =>
         showToast({
@@ -580,7 +597,8 @@ export function createComposerModel(
           if (queue?.undoing()) return
 
           if (queue?.editing()) {
-            if (!modelLimited()) queue.confirmEdit()
+            if (!modelLimited() && submitView().canSubmit)
+              queue.confirmEdit(submitOptions?.alternate ? "steer" : "queue", submission.checkEdit)
 
             return
           }
@@ -608,6 +626,7 @@ export function createComposerModel(
     input: {
       draft: prompt.identity,
       isNewSession: adapter.kind === "new-session",
+      server: server.key,
       get files() {
         return controller.attachments().filter((part) => part.type === "path")
       },

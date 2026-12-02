@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
-import { project, provider, sessionHref } from "../utils/app"
-import { mockOpenCodeServer } from "../utils/mock-server"
+import { blockFileViewer, project, provider, sessionHref } from "../utils/app"
+import { mockOpenCodeServer, type MockProject } from "../utils/mock-server"
 import { expectAppVisible } from "../utils/waits"
 import { openSession } from "../utils/workspace"
 
@@ -8,12 +8,10 @@ const directory = "C:/OpenCode/NewProject"
 
 test("creates a session in a new project and selects its model", async ({ page }) => {
   // An empty draft must remain usable when the file viewer is unavailable.
-  await page.route(/(?:\/_assets\/file-(?!icon-)[^/]+\.js|\/session-ui\/src\/components\/file\.tsx)(?:\?|$)/, (route) =>
-    route.abort(),
-  )
+  await blockFileViewer(page)
   const created = project({ id: "proj_model_selection_flow", directory, name: "NewProject" })
   // The server knows no project until the user adds this one.
-  const projects: unknown[] = []
+  const projects: MockProject[] = []
   await mockOpenCodeServer(page, {
     directory,
     project: created,

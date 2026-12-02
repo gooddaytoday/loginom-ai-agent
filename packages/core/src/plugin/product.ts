@@ -3,6 +3,7 @@ export * as PluginProduct from "./product.js"
 // Fork seam U1 (catalog CAT-07): the Loginom AI Agent product plugin is built in, runs last in `post`, and its ID is
 // guarded against config removals and reserved against packages that claim it.
 import createLoginomAgent, {
+  checkNodeDraftDelivery,
   Dashboard,
   instructionsKey,
   isModelServerID,
@@ -12,13 +13,15 @@ import createLoginomAgent, {
   ModelServerRpc,
   profileInstructions,
   registerWindowRpc,
+  removeExportReceipts,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
@@ -31,11 +34,14 @@ import { InstructionEntry } from "../session/instruction-entry.js"
 import { Session } from "../session.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
+import type { Rpc } from "../rpc.js"
 import { storageNamespace } from "./storage.js"
 
 export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
   return productUsesSessionRpcLocation(rpcID, method)
 }
+
+export const removeSessionExportReceipts = (sessionID: Session.ID) => Effect.sync(() => removeExportReceipts(sessionID))
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
 
@@ -47,6 +53,14 @@ ModelResolver.registerTransportFetch((model) => {
     return modelServerFetch
 })
 
+export const checkPromptDelivery = (rpc: Rpc.Interface, sessionID: string, metadata: unknown) =>
+  checkNodeDraftDelivery(sessionID, metadata, () =>
+    rpc.call("loginom.package-state", "snapshot", { sessionID }).pipe(
+      Effect.timeoutOption("8 seconds"),
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    ),
+  )
 const profileEntry = InstructionEntry.Key.make("loginom-profile")
 
 export const initialInstructions = Effect.fn("PluginProduct.initialInstructions")(function* (
@@ -78,17 +92,33 @@ export const plugins: readonly InternalPlugin[] = [
         })
         yield* registerWindowRpc(ctx).pipe(Effect.orDie)
         // The public session representation omits workspaceID.
-        const ownsSession = (id: string) =>
+        const readSession = (id: string) =>
           Effect.runPromise(
             decodeSessionID(id).pipe(
               Effect.flatMap(sessions.get),
-              Effect.map(({ location }) =>
-                location.directory === ctx.location.directory && location.workspaceID === ctx.location.workspaceID,
-              ),
-              Effect.orElseSucceed(() => false),
+              Effect.orElseSucceed(() => undefined),
             ),
           )
-        const product = createLoginomAgent(ownsSession, policy.terminalDisabled)
+        async function* copiedAssistants(sessionID: Session.ID) {
+          const limit = 64
+          let after: SessionMessage.ID | undefined
+          while (true) {
+            const messages = await Effect.runPromise(sessions.messagesWithRefs({
+              sessionID,
+              type: "assistant",
+              order: "asc",
+              limit,
+              cursor: after ? { id: after, direction: "next" } : undefined,
+            }))
+            yield messages
+            after = messages.at(-1)?.id
+            if (messages.length < limit || !after) return
+          }
+        }
+        const product = createLoginomAgent(readSession, {
+          terminalDisabled: policy.terminalDisabled,
+          readMessage: (input) => Effect.runPromise(sessions.message(input)),
+        }, copiedAssistants)
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const config = yield* Config.Service
         const credential = yield* Credential.Service
