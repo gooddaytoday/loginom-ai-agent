@@ -9,16 +9,24 @@ import { trackedSnapshot } from "./tracked"
 const root = resolve(import.meta.dir, "../../..")
 const { paths: tracked, read } = trackedSnapshot(root)
 
-const FORK_ONLY = ["product", "loginom-host", "runtime", "site", "evals", "dashboard", "loginom-agent"]
+const FORK_ONLY = new Map([
+  ["packages/product/package.json", "product"],
+  ["packages/loginom-host/package.json", "loginom-host"],
+  ["packages/loginom-runtime/package.json", "runtime"],
+  ["apps/loginom-site/package.json", "site"],
+  ["evals/package.json", "evals"],
+  ["packages/dashboard/package.json", "dashboard"],
+  ["packages/loginom-agent/package.json", "loginom-agent"],
+])
 
 const NAME_CHAR = "[A-Za-z0-9._~-]"
 const NAME_END = `(?![A-Za-z0-9_~-]|\\.${NAME_CHAR})`
 const pluginName = "@loginom-ai-agent/plugin"
-const forkOnlyName = `@loginom-ai-agent/${FORK_ONLY[0]}`
+const forkOnlyName = "@loginom-ai-agent/product"
 const pluginInstallName = new RegExp(`${pluginName}${NAME_END}`, "g")
 const pluginInstallFiles = new Set(["packages/product/test/names.test.ts"])
 const forkScopeOutsideForkOnly = new RegExp(
-  `@loginom-ai-agent/(?!(?:${FORK_ONLY.join("|")})${NAME_END})${NAME_CHAR}+`,
+  `@loginom-ai-agent/(?!(?:${[...FORK_ONLY.values()].join("|")})${NAME_END})${NAME_CHAR}+`,
 )
 const withoutPluginInstallName = (text: string) => text.replaceAll(pluginInstallName, "")
 const requestsPluginInstallName = (text: string) => text.search(pluginInstallName) !== -1
@@ -32,8 +40,8 @@ describe("package names", () => {
   test("upstream packages keep upstream names, fork packages keep the fork scope", () => {
     const offenders = names.filter(({ path, name }) => {
       if (path === "packages/dashboard/template/package.json") return name !== "loginom-dashboard"
-      if (name.startsWith("@opencode/")) return false
-      return !FORK_ONLY.some((pkg) => name === `@loginom-ai-agent/${pkg}`)
+      const fork = FORK_ONLY.get(path)
+      return fork === undefined ? !name.startsWith("@opencode/") : name !== `@loginom-ai-agent/${fork}`
     })
     expect(offenders).toEqual([])
   })

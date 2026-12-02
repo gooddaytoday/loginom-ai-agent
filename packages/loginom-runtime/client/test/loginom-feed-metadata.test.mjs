@@ -372,8 +372,8 @@ test('projection masks credential columns and recognizable tokens but preserves 
 test('projection masks explicit secret names and keeps analytics keys visible', () => {
   const tool = 'dock_node_wait';
   const secretNames = ['db_pwd', 'dbPass', 'Ключ доступа', 'credential', 'api_key', 'apikey', 'apiKey',
-    'secret', 'access_token', 'password', 'Пароль'];
-  const visibleNames = ['compass', 'Ключ клиента', 'Ключ заказа', 'tokenizer', 'Ключ'];
+    'secret', 'access_token', 'password', 'Пароль', 'API.Key', 'Ключ'];
+  const visibleNames = ['compass', 'Ключ клиента', 'Ключ заказа', 'tokenizer', 'invoiceTokenizer', 'tokenization'];
   const schema = [...secretNames, 'service_auth', ...visibleNames].map((name, index) => ({
     ...column, name, index, label: name === 'service_auth' ? 'Ключ API' : column.label,
   }));
