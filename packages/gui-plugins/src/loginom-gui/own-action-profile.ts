@@ -17,9 +17,7 @@ export function ownActionProfile(ctx: Parameters<Plugin.Setup<typeof definition>
 
   type Target = NonNullable<ReturnType<typeof source>>
 
-  type Snapshot = { target: Target; result: OwnActionInventory }
-
-  const migrated = new WeakSet<Target["client"]>()
+  type Snapshot = { target: Target; result: OwnActionInventory; legacy: "pending" | "imported" }
 
   const [inventory, { refetch }] = createResource<Snapshot | undefined, Target>(source, async (target, { value }) => {
     try {
@@ -32,14 +30,25 @@ export function ownActionProfile(ctx: Parameters<Plugin.Setup<typeof definition>
         retryIf: (error) => !request.options.signal.aborted && isStarting(error),
       })
 
+      const snapshot: Snapshot = { target, result, legacy: value?.target === target ? value.legacy : "pending" }
+
+      if (!result.enabled || snapshot.legacy === "imported" || target !== source()) return snapshot
+
+      // Older builds stored presets for the Desktop sidecar or the renderer's origin. A remote fallback has no owner key.
+      const owner = ctx.desktop
+        ? target.server.builtin
+        : target.server.id === location.origin && target.server.url === location.origin
+
+      if (!owner) return snapshot
+
       const legacy = ctx.stores.ownActions.value.actions
 
-      if (!result.enabled || !legacy.length || migrated.has(target.client)) return { target, result }
+      if (!legacy.length) return snapshot
 
+      request.options.signal.throwIfAborted()
       const imported = await request.rpc.change({ type: "import", actions: legacy }, request.options)
-      migrated.add(target.client)
 
-      return { target, result: imported }
+      return { target, result: imported, legacy: "imported" }
     } catch {
       return value?.target === target ? value : undefined
     }

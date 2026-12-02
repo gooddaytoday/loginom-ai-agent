@@ -3,7 +3,21 @@ import { readFile } from "node:fs/promises"
 import path from "node:path"
 import { draftHref, seed } from "../utils/app"
 import { gateScreenshot, withGate } from "../utils/gate"
-import { gateLoginom, gateMessageContents, gateModelID, wizardDocumentation } from "../utils/gate-scenarios"
+import { gateLoginom, gateMessageContents, gateModelID, gatePassword, wizardDocumentation } from "../utils/gate-scenarios"
+
+const legacyStorage = {
+  "opencode.global.dat:plugin.loginom-gui.ownActions": {
+    actions: [
+      {
+        id: "8a65ecff-d5c0-4cd7-8460-f8643533a321",
+        name: "Действие из предыдущей сборки",
+        summary: "Прежнее описание",
+        formats: ["docx"],
+        instructions: "Перечисли модули.",
+      },
+    ],
+  },
+}
 
 test("Своё действие использует сохранённые параметры и оставляет пакет без изменений", async ({
   page,
@@ -171,21 +185,7 @@ test("две вкладки сохраняют изменения в общем 
   const second = await page.context().newPage()
   const viewport = info.project.name === "desktop" ? { width: 1440, height: 900 } : { width: 390, height: 844 }
   await Promise.all([page.setViewportSize(viewport), second.setViewportSize(viewport)])
-  await seed(page, {
-    storage: {
-      "opencode.global.dat:plugin.loginom-gui.ownActions": {
-        actions: [
-          {
-            id: "8a65ecff-d5c0-4cd7-8460-f8643533a321",
-            name: "Действие из предыдущей сборки",
-            summary: "Прежнее описание",
-            formats: ["docx"],
-            instructions: "Перечисли модули.",
-          },
-        ],
-      },
-    },
-  })
+  await seed(page, { storage: legacyStorage })
 
   await withGate(page, baseURL, "first", async ({ url }) => {
     const catalog = new URL("/page/loginom-gui/catalog?tab=mine", url).href
@@ -262,6 +262,56 @@ test("две вкладки сохраняют изменения в общем 
     await expect(card(page, "Последняя версия")).toBeVisible()
     await expect(card(page, "Устаревшая версия")).toHaveCount(0)
   })
+})
+
+test("отдельный Web-клиент не передаёт старое действие двум подключённым серверам", async ({
+  page,
+  baseURL,
+}, info) => {
+  if (info.project.name === "desktop") await page.setViewportSize({ width: 1440, height: 900 })
+  const first = await page.context().newPage()
+  const second = await page.context().newPage()
+  const catalog = "/page/loginom-gui/catalog?tab=mine"
+  const listPath = "/api/rpc/loginom.own-actions/list"
+  const writes: string[] = []
+
+  await seed(page, { locale: "ru", storage: legacyStorage })
+  page.on("request", (request) => {
+    const url = new URL(request.url())
+
+    if (url.pathname === "/api/rpc/loginom.own-actions/change" && request.method() === "POST") writes.push(url.origin)
+  })
+
+  await withGate(first, baseURL, "first", (a) =>
+    withGate(second, baseURL, "first", async (b) => {
+      for (const { url } of [a, b]) {
+        await seed(page, {
+          storage: {
+            "opencode.global.dat:server": { list: [{ type: "http", http: { url, password: gatePassword } }] },
+          },
+        })
+
+        const listed = page.waitForResponse((response) => {
+          const target = new URL(response.url())
+
+          return target.origin === url && target.pathname === listPath && response.ok()
+        })
+
+        await page.goto(catalog)
+        expect(await (await listed).json()).toEqual({ output: { enabled: true, actions: [] } })
+        await page.getByRole("button", { name: "Создать своё", exact: true }).click()
+        await expect(page.getByRole("button", { name: /^Своё действие/ })).toBeVisible()
+      }
+
+      expect(writes).toEqual([])
+
+      for (const { tab, url } of [{ tab: first, url: a.url }, { tab: second, url: b.url }]) {
+        const listed = tab.waitForResponse((response) => new URL(response.url()).pathname === listPath && response.ok())
+        await tab.goto(new URL(catalog, url).href)
+        expect(await (await listed).json()).toEqual({ output: { enabled: true, actions: [] } })
+      }
+    }),
+  )
 })
 
 test("выключенный флаг оставляет прежний вход в создание навыка", async ({ page, baseURL }, info) => {

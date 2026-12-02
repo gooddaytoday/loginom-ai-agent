@@ -11,6 +11,7 @@ import { createSignal, onCleanup, Show } from "solid-js"
 import { DocumentationFormats } from "./documentation-formats"
 import { initial } from "./documentation-machine"
 import type definition from "./index"
+import { initialSave, saveView, transitionSave } from "./own-action-machine"
 
 const field = "w-full rounded-md border border-border-weak-base bg-background-base px-3 py-2 text-sm"
 
@@ -30,11 +31,22 @@ export default function OwnActionPage(props: {
   const [summary, setSummary] = createSignal(existing?.summary ?? "")
   const [formats, setFormats] = createSignal(existing?.formats ?? initial.form.formats)
   const [instructions, setInstructions] = createSignal(existing?.instructions ?? "")
-  const [saving, setSaving] = createSignal(false)
-  const [failed, setFailed] = createSignal(false)
-  const valid = () => !!name().trim() && !saving()
+  const [saveState, setSaveState] = createSignal(initialSave)
+  const view = () => saveView(saveState())
+  const valid = () => !!name().trim() && view().canSubmit
   const lifetime = new AbortController()
-  onCleanup(() => lifetime.abort())
+
+  function dispatch(event: Parameters<typeof transitionSave>[1]) {
+    const next = transitionSave(saveState(), event)
+    setSaveState(next.state)
+
+    if (next.close) props.close()
+  }
+
+  onCleanup(() => {
+    dispatch({ type: "dispose" })
+    lifetime.abort()
+  })
 
   async function save(event: SubmitEvent) {
     event.preventDefault()
@@ -49,19 +61,10 @@ export default function OwnActionPage(props: {
       instructions: instructions().trim(),
     }
 
-    setSaving(true)
-    setFailed(false)
-
-    const saved = await props.save(
-      existing ? { type: "edit", before: existing, action } : { type: "create", action },
-      lifetime.signal,
-    )
-
-    if (lifetime.signal.aborted) return
-    setSaving(false)
-
-    if (saved) props.close()
-    else setFailed(true)
+    dispatch({ type: "submit" })
+    const change: OwnActionChange = existing ? { type: "edit", before: existing, action } : { type: "create", action }
+    const saved = await props.save(change, lifetime.signal).catch(() => false)
+    dispatch({ type: "settled", saved })
   }
 
   return (
@@ -110,7 +113,7 @@ export default function OwnActionPage(props: {
                 />
               </label>
               <p class="text-xs text-text-weak">{t("catalog.action.instructionsHint")}</p>
-              <Show when={failed()}>
+              <Show when={view().failed}>
                 <p role="alert">{t("catalog.action.saveFailed")}</p>
               </Show>
               <div class="flex flex-wrap gap-2">
@@ -119,7 +122,7 @@ export default function OwnActionPage(props: {
                 </ui.Button>
                 <Show when={existing}>
                   {(action) => (
-                    <ui.Button type="button" disabled={saving()} onClick={() => props.run(action())}>
+                    <ui.Button type="button" disabled={view().saving} onClick={() => props.run(action())}>
                       {t("catalog.use.action")}
                     </ui.Button>
                   )}

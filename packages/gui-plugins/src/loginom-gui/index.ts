@@ -8,7 +8,7 @@ import { History } from "./package-model"
 export default Plugin.define({
   i18n: builtinCatalog({ en, ru: () => import("./i18n/ru") }),
   stores: {
-    // The profile service imports presets saved by earlier builds under this key.
+    // The old key is scoped to the Desktop installation or browser origin, without a remote server identity.
     ownActions: Store.global(Schema.Struct({ actions: Schema.Array(OwnAction) }), { actions: [] }),
     recent: Store.global(History, { accounts: {} }, "packages-recent"),
     startExamples: Store.global(Schema.Struct({ dismissed: Schema.Boolean, ownSessions: Schema.Int }), {
