@@ -79,7 +79,8 @@ function FromConversation(props: {
       }).then((result) => result.available, () => false),
   )
 
-  const canDraft = () => available() === true && !available.loading
+  // Loading this action must leave the session and its composer mounted.
+  const canDraft = () => available.state === "ready" && available.latest === true
   const usable = () => canDraft() && !props.busy && props.session.server.connected && request().kind !== "waiting"
 
   createKeyed(
