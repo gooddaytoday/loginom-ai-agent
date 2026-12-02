@@ -1,38 +1,20 @@
 import type { Mode, Network, SaveModeResult } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { usePlugin } from "@opencode/plugin/gui"
 import { Icon } from "@opencode/ui/icon"
-import { createSignal, onCleanup, Show } from "solid-js"
+import { Show } from "solid-js"
 import { AdministratorLock } from "../administrator-lock"
 import type definition from "./index"
 
 export default function ModeSettings(props: {
   network: Network
-  save: (mode: Mode, signal: AbortSignal) => Promise<SaveModeResult>
+  busy: boolean
+  failure?: Exclude<SaveModeResult, "saved">
+  save: (mode: Mode) => void
 }) {
   const ctx = usePlugin<typeof definition>()
   const { ui, t } = ctx
-  const [saved, setSaved] = createSignal<Mode>()
-  const [saving, setSaving] = createSignal(false)
-  const [failure, setFailure] = createSignal<"managed" | "unavailable">()
-  const controller = new AbortController()
-  onCleanup(() => controller.abort())
-
-  const selection = () => saved() ?? props.network.preference ?? props.network.mode
+  const selection = () => props.network.preference ?? props.network.mode
   const label = (mode: Mode) => t(`network.mode.${mode}`)
-
-  async function save(mode: Mode) {
-    if (saving() || controller.signal.aborted || mode === selection()) return
-    setSaving(true)
-    setFailure(undefined)
-    const signal = AbortSignal.any([controller.signal, ctx.signal, AbortSignal.timeout(35_000)])
-    const result = await props.save(mode, signal).catch(() => "unavailable" as const)
-
-    if (controller.signal.aborted || ctx.signal.aborted) return
-
-    if (result === "saved") setSaved(mode)
-    else setFailure(result)
-    setSaving(false)
-  }
 
   function enableClosed() {
     ctx.dialogs.open((dialog) => (
@@ -46,7 +28,7 @@ export default function ModeSettings(props: {
               variant="contrast"
               onClick={() => {
                 dialog.close()
-                void save("intranet")
+                props.save("intranet")
               }}
             >
               {t("network.mode.enable")}
@@ -87,8 +69,8 @@ export default function ModeSettings(props: {
             type="button"
             class={card}
             aria-pressed={selection() === "online"}
-            disabled={saving()}
-            onClick={() => void save("online")}
+            disabled={props.busy}
+            onClick={() => props.save("online")}
           >
             <Icon name="globe" aria-hidden="true" />
             <strong>{label("online")}</strong>
@@ -98,7 +80,7 @@ export default function ModeSettings(props: {
             type="button"
             class={card}
             aria-pressed={selection() !== "online"}
-            disabled={saving()}
+            disabled={props.busy}
             onClick={() => {
               if (selection() === "online") enableClosed()
             }}
@@ -113,11 +95,11 @@ export default function ModeSettings(props: {
             <select
               class="max-w-full rounded-md border border-border-base bg-surface-raised-base px-2 py-1 text-text-strong"
               aria-label={t("network.mode.scope")}
-              disabled={saving()}
+              disabled={props.busy}
               onChange={(event) => {
                 const mode = event.currentTarget.value
 
-                if (mode === "intranet" || mode === "device") void save(mode)
+                if (mode === "intranet" || mode === "device") props.save(mode)
                 event.currentTarget.value = selection()
               }}
             >
@@ -133,7 +115,7 @@ export default function ModeSettings(props: {
         <Show when={selection() !== props.network.mode}>
           <p role="status">{t("network.mode.pending", { mode: label(selection()) })}</p>
         </Show>
-        <Show when={failure()}>{(result) => <p role="alert">{t(`network.mode.${result()}`)}</p>}</Show>
+        <Show when={props.failure}>{(result) => <p role="alert">{t(`network.mode.${result()}`)}</p>}</Show>
       </Show>
       <Show when={props.network.updates}>
         {(policy) => (

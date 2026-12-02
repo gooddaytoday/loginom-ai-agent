@@ -1,13 +1,16 @@
-import type { SaveResult, Status } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import type { Mode, SaveModeResult, SaveResult, Status } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 
 type Issue = Exclude<SaveResult, "saved"> | "unconfirmed"
 
-type Form = { status: Status; draft: string }
+type ModeIssue = Exclude<SaveModeResult, "saved">
+
+type Form = { status: Status; draft: string; modeIssue?: ModeIssue }
 
 export type State = { attempt: number } & (
   | { type: "loading" | "unavailable" | "disposed" }
   | ({ type: "ready"; issue?: Issue } & Form)
   | ({ type: "saving" | "reconciling"; port: number } & Form)
+  | ({ type: "saving-mode" | "reconciling-mode"; mode: Mode } & Form)
 )
 
 type Event =
@@ -17,10 +20,13 @@ type Event =
   | { type: "edit"; draft: string }
   | { type: "save" }
   | { type: "saved"; attempt: number; result?: SaveResult }
+  | { type: "save-mode"; mode: Mode }
+  | { type: "mode-saved"; attempt: number; result?: SaveModeResult }
 
 export type Command =
   | { type: "status"; attempt: number }
   | { type: "save"; attempt: number; port: number }
+  | { type: "save-mode"; attempt: number; mode: Mode }
   | { type: "cancel" }
 
 export const initial: State = { type: "loading", attempt: 0 }
@@ -52,6 +58,14 @@ export function transition(state: State, event: Event): Transition {
         }
       }
 
+      if (state.type === "reconciling-mode") {
+        const observed = status ?? state.status
+        const failure = observed.network?.locked ? "managed" : "unavailable"
+        const modeIssue = observed.network?.preference === state.mode ? undefined : failure
+
+        return { state: { type: "ready", attempt, status: observed, draft: state.draft, modeIssue } }
+      }
+
       if (state.type !== "loading") return { state }
 
       return event.status
@@ -74,6 +88,38 @@ export function transition(state: State, event: Event): Transition {
         state: { type: "saving", attempt: attempt + 1, status: state.status, draft: state.draft, port },
         command: { type: "save", attempt: attempt + 1, port },
       }
+    }
+
+    case "save-mode": {
+      if (state.type !== "ready") return { state }
+      const { network } = state.status
+
+      if (!network || network.locked || event.mode === (network.preference ?? network.mode)) return { state }
+
+      const next = attempt + 1
+      return {
+        state: { ...state, type: "saving-mode", attempt: next, mode: event.mode, modeIssue: undefined },
+        command: { type: "save-mode", attempt: next, mode: event.mode },
+      }
+    }
+
+    case "mode-saved": {
+      if (state.type !== "saving-mode" || event.attempt !== attempt) return { state }
+      const { draft, mode, status } = state
+
+      if (!event.result) {
+        const next = attempt + 1
+        return {
+          state: { ...state, type: "reconciling-mode", attempt: next },
+          command: { type: "status", attempt: next },
+        }
+      }
+
+      if (event.result !== "saved") return { state: { type: "ready", attempt, draft, status, modeIssue: event.result } }
+
+      const network = status.network && { ...status.network, preference: mode }
+
+      return { state: { type: "ready", attempt, draft, status: { ...status, network } } }
     }
 
     case "saved": {

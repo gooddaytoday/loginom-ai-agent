@@ -56,3 +56,26 @@ test("an explicit machine mode and invalid policy take precedence over a saved u
     await rm(config, { recursive: true, force: true })
   }
 })
+
+test("Desktop resolves the saved service config directory with the same machine priority as the CLI", async () => {
+  const config = await mkdtemp(path.join(tmpdir(), "loginom-service-network-"))
+  try {
+    const filename = "service-desktop.json"
+    const other = path.join(config, "other")
+    const env = { LOGINOM_AI_AGENT_CONFIG_DIR: other }
+    const absent: MachinePolicy.Result = { kind: "absent", file }
+
+    await NetworkMode.save(config, "online")
+    await NetworkMode.save(other, "device")
+    await writeFile(path.join(config, filename), JSON.stringify({ env, remote: false }))
+    expect(await NetworkMode.readService(config, filename, absent)).toBe("device")
+
+    const locked = MachinePolicy.parse('{"network":"intranet"}', file)
+    expect(await NetworkMode.readService(config, filename, locked)).toBe("intranet")
+
+    await writeFile(path.join(config, filename), JSON.stringify({ env, port: "invalid" }))
+    expect(await NetworkMode.readService(config, filename, absent)).toBe("online")
+  } finally {
+    await rm(config, { recursive: true, force: true })
+  }
+})

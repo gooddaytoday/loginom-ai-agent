@@ -1,4 +1,5 @@
 import { desktopServiceProxy, MODEL_PROXY_URLS, probeProxyUrl } from "@loginom-ai-agent/loginom-host/system-proxy"
+import type { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { Product } from "@loginom-ai-agent/product"
 import { SystemProxy, type SystemProxySetting } from "@opencode/gui-plugins/loginom-gui/contract"
 import { withWslProxy } from "@opencode/gui-plugins/main"
@@ -22,6 +23,7 @@ export function desktopProxyPreference(state: StateStore) {
 export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* (
   appState: () => State,
   preference: ReturnType<typeof desktopProxyPreference>,
+  network: NetworkMode.Mode,
   resolve = resolveProxy,
 ) {
   const shutdown = yield* Shutdown.Service
@@ -36,7 +38,11 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
     if (current) return current
     const controller = new AbortController()
 
-    const pending = Promise.try(() => resolve(preference.value, controller.signal))
+    const pending = Promise.try(() =>
+      network === "online"
+        ? resolve(preference.value, controller.signal)
+        : desktopServiceProxy({ enabled: false, environment: process.env, signal: controller.signal }),
+    )
       .catch(async (): Promise<Detection> => {
         const fallback = await desktopServiceProxy({ enabled: false, environment: process.env })
 

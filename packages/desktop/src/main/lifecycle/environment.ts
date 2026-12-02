@@ -1,3 +1,4 @@
+import type { Mode } from "@loginom-ai-agent/product/network-mode"
 import http from "node:http"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
 import { app } from "electron"
@@ -37,9 +38,9 @@ export const installContextMenu = Effect.gen(function* () {
   })
 })
 
-export const prepareApplicationEnvironment = Effect.gen(function* () {
+export const prepareApplicationEnvironment = Effect.fnUntraced(function* (network: Mode) {
   yield* loadSystemCertificates
-  yield* loadProxyEnvironment
+  yield* loadProxyEnvironment(network)
 })
 
 export const preferApplicationEnvironment = Effect.gen(function* () {
@@ -71,9 +72,12 @@ export const prepareDesktop = Effect.gen(function* () {
   applySpellcheck()
 })
 
-export const loadProxyEnvironment = Effect.gen(function* () {
+const loadProxyEnvironment = Effect.fnUntraced(function* (network: Mode) {
   yield* Effect.try(() => {
     ensureLoopbackNoProxy()
+
+    if (network !== "online") return
+
     // SAFETY: Electron 41.2 ships a Node with http.setGlobalProxyFromEnv, which the current @types/node lacks.
     const proxyAwareHttp = http as typeof http & { setGlobalProxyFromEnv(): void }
     proxyAwareHttp.setGlobalProxyFromEnv()
