@@ -9,9 +9,10 @@ import type { Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
+import { Tooltip } from "@opencode/ui/tooltip"
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
-import { upcomingPackageActions } from "./catalog"
+import { checkAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { watchPackageSelection } from "./package-selection"
@@ -20,6 +21,8 @@ const packageFile = {
   mime: "application/vnd.loginom.package",
   matches: (filename: string) => filename.toLowerCase().endsWith(".lgp"),
 } satisfies ComposerFileType
+
+const legacyCatalogActions = ["composerImprove", "composerCompare"] as const
 
 export function registerComposer(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
@@ -34,6 +37,7 @@ export function registerComposer(
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
   const drafts = new WeakMap<object, Signal<RemotePackageSelection | undefined>>()
+  const stageD = stageDEntriesEnabled(ctx.app.channel)
 
   const draftPackage = (draft: ComposerSlotInput["draft"]) => {
     const existing = drafts.get(draft)
@@ -91,6 +95,9 @@ export function registerComposer(
     diagram?(): void
     remove(): void
   }) {
+    const available = () => props.input.hasSkill(checkAction.id)
+    const hint = () => ctx.t("composerSkillUnavailable", { skill: checkAction.id })
+
     return (
       <div class="flex min-w-0 flex-col gap-2 text-v2-text-text-base">
         <div class="flex min-w-0 items-center gap-2 rounded-lg border border-v2-border-border-base px-2 py-1">
@@ -133,18 +140,55 @@ export function registerComposer(
               </Button>
             )}
           </For>
-          <For each={upcomingPackageActions}>
-            {(action) => (
-              <Button type="button" variant="ghost-muted" size="small" disabled>
-                {ctx.t(action.packageLabel)} · {ctx.t("catalog.soon")}
+          <Show when={!stageD && props.source === "file"}>
+            <Tooltip value={hint()} inactive={available()} triggerTabIndex={0}>
+              <Button
+                type="button"
+                variant="ghost-muted"
+                size="small"
+                disabled={!available()}
+                aria-description={available() ? undefined : hint()}
+                onClick={() => props.input.appendSkillPrompt(checkAction.id, ctx.t("composerCheckPrompt", { name: props.name }))}
+              >
+                {ctx.t(checkAction.packageLabel)}
               </Button>
-            )}
-          </For>
+            </Tooltip>
+          </Show>
+          <Show
+            when={stageD}
+            fallback={
+              <For each={legacyCatalogActions}>
+                {(action) => (
+                  <Button
+                    type="button"
+                    variant="ghost-muted"
+                    size="small"
+                    title={ctx.t("composerAddAction")}
+                    onClick={() => catalog(props.input)}
+                  >
+                    <Icon name="plus" size="small" />
+                    {ctx.t(action)}
+                  </Button>
+                )}
+              </For>
+            }
+          >
+            <For each={upcomingPackageActions}>
+              {(action) => (
+                <Button type="button" variant="ghost-muted" size="small" disabled>
+                  {ctx.t(action.packageLabel)} · {ctx.t("catalog.soon")}
+                </Button>
+              )}
+            </For>
+          </Show>
           <Button type="button" variant="ghost-muted" size="small" onClick={() => catalog(props.input)}>
             {ctx.t("composerMore")}
           </Button>
           <Show when={props.source === "loginom"}>
             <div class="flex w-full flex-wrap items-center gap-1">
+              <Show when={!stageD}>
+                <span class="text-xs text-v2-text-text-muted">{ctx.t("composerLocalPackageRequired")}</span>
+              </Show>
               <Button type="button" variant="ghost-muted" size="small" onClick={() => props.input.attach()}>
                 {ctx.t("composerChooseLocalPackage")}
               </Button>

@@ -22,7 +22,7 @@ import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type Compone
 import { unwrap } from "solid-js/store"
 import setupAppVerified from "./app-verified"
 import closeConversation from "./close-conversation"
-import { checkAction, documentAction, isReady } from "./catalog"
+import { checkAction, documentAction, isReady, stageDEntriesEnabled } from "./catalog"
 import { registerComposer } from "./composer"
 import {
   DashboardLink,
@@ -145,7 +145,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [documented, setDocumented] = createSignal<PackageInput>()
 
   createKeyed(ctx.use(PackagePicker), (picker) => {
-    if (isReady(checkAction)) {
+    if (stageDEntriesEnabled(ctx.app.channel)) {
       onCleanup(picker.register({
         id: checkAction.id,
         get title() {

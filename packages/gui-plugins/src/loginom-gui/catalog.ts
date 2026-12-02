@@ -1,3 +1,5 @@
+import type { Context } from "@opencode/plugin/gui"
+
 export const tiers = ["loginom", "verified", "community", "own"] as const
 
 export const kinds = ["action", "skill", "scenario", "connection"] as const
@@ -35,6 +37,14 @@ export const catalogItems = [
 ] as const satisfies readonly Item[]
 
 export const bundledItems = catalogItems.filter((item) => item.installed)
+
+export function stageDEntriesEnabled(channel: Context["app"]["channel"]) {
+  const override = import.meta.env.VITE_LOGINOM_STAGE_D_ENTRIES
+
+  if (override === "0") return false
+
+  return override === "1" || channel === "local" || channel === "dev"
+}
 
 export function isReady<T extends Item>(item: T): item is T & { readiness: "ready" } {
   return item.readiness === "ready"

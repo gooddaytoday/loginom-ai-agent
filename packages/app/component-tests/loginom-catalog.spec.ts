@@ -37,32 +37,28 @@ story("a community skill requires fresh consent each time its dialog opens", asy
   await expect(page.getByText("Conversation started")).toBeVisible()
 })
 
-story("the catalog presents unavailable actions without opening their details", async ({ mount, page }) => {
+story("the release catalog keeps the existing actions while stage D is disabled", async ({ mount, page }) => {
   await mount("ui-line-comment--editor")
   await page.evaluate(async (fixtures) => {
     const { mountPlugins } = await import(fixtures.host)
     const { catalogPagePlugin } = await import(fixtures.plugin)
-    mountPlugins({ definitions: [catalogPagePlugin], builtins: new Set([catalogPagePlugin.id]) }).release()
+    mountPlugins({
+      definitions: [catalogPagePlugin],
+      builtins: new Set([catalogPagePlugin.id]),
+      apiOverrides: {
+        app: () => ({ name: "opencode", version: "", channel: "prod", platform: "desktop", packaged: true }),
+      },
+    }).release()
   }, fixtures)
 
-  for (const width of [1440, 390]) {
-    await page.setViewportSize({ width, height: 900 })
-    const cards = page.getByRole("article")
-
-    for (const name of ["Improve", "Regression Studio", "Scenario Tournament", "Migration Bridge"]) {
-      const card = cards.filter({ has: page.getByRole("heading", { name, exact: true }) })
-      await expect(card.getByText("Coming soon", { exact: true })).toBeVisible()
-      const start = card.getByRole("button", { name: "Run", exact: true })
-      await expect(start).toBeDisabled()
-      await start.evaluate((button: HTMLButtonElement) => button.click())
-    }
-
-    await expect(page.getByRole("dialog")).toHaveCount(0)
-    const document = cards.filter({ has: page.getByRole("heading", { name: "Document", exact: true }) })
-    await document.getByRole("button", { name: "Run", exact: true }).click()
-    const detail = page.getByRole("dialog", { name: "Document", exact: true })
-    await expect(detail.getByRole("button", { name: "Run", exact: true })).toBeEnabled()
-    await page.keyboard.press("Escape")
-    await expect(detail).toBeHidden()
-  }
+  const cards = page.getByRole("article")
+  await expect(cards.getByRole("heading")).toHaveText([
+    "Build a Loginom scenario",
+    "Document",
+    "Create a dashboard",
+    "Check",
+  ])
+  const check = cards.filter({ has: page.getByRole("heading", { name: "Check", exact: true }) })
+  await check.getByRole("button", { name: "Run", exact: true }).click()
+  await expect(page.getByRole("dialog", { name: "Check", exact: true })).toBeVisible()
 })
