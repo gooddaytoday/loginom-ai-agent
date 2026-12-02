@@ -14,7 +14,10 @@ type RendererEntry = {
 
 const projectionKey = (messageID: string, callID: string) => JSON.stringify([messageID, callID])
 
-export function createToolRenderers(messages?: () => readonly SessionMessageInfo[]): ToolRenderers {
+export function createToolRenderers(
+  messages?: () => readonly SessionMessageInfo[],
+  sessionKey?: () => string | undefined,
+): ToolRenderers {
   const host = usePluginHost()
   const wrapped = new WeakMap<Item<ToolRenderer>, ToolRenderContribution>()
 
@@ -34,6 +37,9 @@ export function createToolRenderers(messages?: () => readonly SessionMessageInfo
                 {() =>
                   draw(
                     mergeProps(props, {
+                      get sessionKey() {
+                        return sessionKey?.()
+                      },
                       get title() {
                         return item.value.title
                       },

@@ -11,16 +11,21 @@ import createLoginomAgent, {
   modelServerHandlers,
   pluginID,
   ModelServerRpc,
+  ownSkillsProfile,
   profileInstructions,
   registerWindowRpc,
+  removeExportReceipts,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Config } from "../config.js"
+import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
+import { ConfigManaged } from "../config/managed.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
 import type { KV } from "../kv.js"
@@ -30,6 +35,7 @@ import { ModelsDev } from "../models-dev.js"
 import { Provider } from "../provider.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { Session } from "../session.js"
+import { Skill } from "../skill.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
 import type { Rpc } from "../rpc.js"
@@ -38,6 +44,8 @@ import { storageNamespace } from "./storage.js"
 export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
   return productUsesSessionRpcLocation(rpcID, method)
 }
+
+export const removeSessionExportReceipts = (sessionID: Session.ID) => Effect.sync(() => removeExportReceipts(sessionID))
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
 
@@ -95,9 +103,40 @@ export const plugins: readonly InternalPlugin[] = [
               Effect.orElseSucceed(() => undefined),
             ),
           )
-        const product = createLoginomAgent(readSession, policy.terminalDisabled)
-        yield* PluginPromise.fromPromise(product).effect(ctx)
         const config = yield* Config.Service
+        const skills = yield* Skill.Service
+        const run = Effect.runPromiseWith(yield* Effect.context<Scope.Scope>())
+        const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.skill.reload())
+        const skillPolicy = (id: string, managedOnly: boolean) => {
+          const entries = managedOnly
+            ? loaded.entries.filter((entry) => entry instanceof ConfigManaged.Document)
+            : loaded.entries
+          return ManagedPolicy.match(ManagedPolicy.statements(entries), "skill.use", id)?.effect
+        }
+        async function* copiedAssistants(sessionID: Session.ID) {
+          const limit = 64
+          let after: SessionMessage.ID | undefined
+          while (true) {
+            const messages = await Effect.runPromise(sessions.messagesWithRefs({
+              sessionID,
+              type: "assistant",
+              order: "asc",
+              limit,
+              cursor: after ? { id: after, direction: "next" } : undefined,
+            }))
+            yield messages
+            after = messages.at(-1)?.id
+            if (messages.length < limit || !after) return
+          }
+        }
+        const product = createLoginomAgent(readSession, {
+          terminalDisabled: policy.terminalDisabled,
+          readMessage: (input) => Effect.runPromise(sessions.message(input)),
+          bindOwnSkills: policy.ownSkills,
+          registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),
+          skillPolicy,
+        }, copiedAssistants)
+        yield* PluginPromise.fromPromise(product).effect(ctx)
         const credential = yield* Credential.Service
         const models = yield* ModelsDev.Service
         const allowed = (id: string) =>
@@ -190,7 +229,7 @@ export const ids: readonly string[] = plugins.map((plugin) => plugin.id)
 // An embedded server without that Host reads its profile when this global layer starts.
 export class Policy extends Context.Service<
   Policy,
-  { readonly packagesAllowed: boolean; readonly terminalDisabled: boolean }
+  { readonly packagesAllowed: boolean; readonly terminalDisabled: boolean; readonly ownSkills: ReturnType<typeof ownSkillsProfile> }
 >()("@opencode/PluginProduct/Policy") {}
 
 export function configured(allowed = true) {
@@ -201,7 +240,7 @@ export function configured(allowed = true) {
       Effect.gen(function* () {
         const global = yield* Global.Service
         const network = yield* Effect.promise(() => ServiceHost.networkMode(global.config))
-        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device" })
+        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device", ownSkills: ownSkillsProfile() })
       }),
     ),
     deps: [Global.node],

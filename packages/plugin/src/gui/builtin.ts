@@ -164,6 +164,10 @@ export function onIdle(fn: () => void) {
 
 /** The live state and display options of a tool call in the timeline. */
 export interface ToolRendererProps {
+  /** The call's identifier in the transcript, when rendered as a session tool row. */
+  readonly id?: string
+  /** The owning session's key, when rendered on a session route. */
+  readonly sessionKey?: string
   /** The exact tool name in the transcript, even when the renderer registered a prefix. */
   readonly tool: string
   /** The registered display title, which can follow the window's locale. */
@@ -258,6 +262,15 @@ export interface ToolRenderer {
  * ```
  */
 export const ToolRenderer = Registry.define<ToolRenderer>("tool.renderer")
+
+/**
+ * Registers a source key which the timeline reports when a model request used it. Only built-ins
+ * can register keys. Omit the registration to keep that source out of the work summary.
+ *
+ * @example
+ * ctx.add(TimelineInstructionSource, "api/team-instructions")
+ */
+export const TimelineInstructionSource = Registry.define<string>("timeline.instruction-source")
 
 /**
  * Presentation and send check for a built-in plugin's structured composer notes, matched by the note's origin.
@@ -732,6 +745,24 @@ export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-it
 
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
+  /** An extension below the last timeline row, tied to its owning session and route visibility. */
+  readonly "session.timeline.end": {
+    /** The timeline's owning session. */
+    readonly session: SlotMap["session.header"]["session"]
+    /** Whether the timeline's route is visible. */
+    readonly active: boolean
+    /** Whether the session currently has work in progress. */
+    readonly busy: boolean
+  }
+  /** A passive status mark for the conversation in the sidebar or tab strip. */
+  readonly "session.sidebar.status": {
+    /** The connection key for the server that owns this row. */
+    readonly server: string
+    /** The conversation id, if the row represents an existing session. */
+    readonly sessionID: string | undefined
+    /** Whether the conversation currently has work in progress. */
+    readonly busy: boolean
+  }
   /** Controls immediately before the model selector in the conversation and draft composer. */
   readonly "composer.model.before": Record<string, never>
   /** Controls at the end of the window's content header. Empty contributions leave no header row. */
@@ -937,6 +968,20 @@ export interface BuiltinDesktop extends Desktop {
 
 /** `Layout` with the abilities only built-ins use. */
 export interface BuiltinLayout extends Layout {
+  /**
+   * Opens a draft with an optional skill trial. The named skill must exist on the selected server.
+   *
+   * @param input - The destination, prompt and optional skill to try.
+   */
+  draft(input: Parameters<Layout["draft"]>[0] & {
+    /** Explicit skill to attach to the draft for the trial. */
+    readonly skill?: {
+      /** Stable skill ID on the selected server. */
+      readonly id: string
+      /** Skill name shown in the composer. */
+      readonly name: string
+    }
+  }): void
   /**
    * Runs an app command as the command palette does, e.g. `mcp.toggle` (the `/mcp` dialog). Does nothing when the
    * command is unavailable or disabled. App command ids are the app's own, not a plugin contract.

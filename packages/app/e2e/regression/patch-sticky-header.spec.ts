@@ -218,7 +218,7 @@ for (const scenario of scenarios) {
             .poll(() =>
               header.evaluate((element) => {
                 const viewport = element.closest<HTMLElement>(".scroll-view__viewport")!
-                const title = viewport.querySelector("[data-session-title]")?.firstElementChild
+                const title = viewport.querySelector("[data-session-title]")
 
                 const toolTitle = element
                   .closest('[data-component="edit-tool"]')
@@ -229,7 +229,11 @@ for (const scenario of scenarios) {
                   .closest('[data-component="collapsed-tool-group"]')
                   ?.querySelector(':scope > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
 
-                const sessionTop = viewport.getBoundingClientRect().top + (title?.getBoundingClientRect().height ?? 0)
+                // The sticky stack starts below the full header, excluding the fade's reserved inset.
+                const headerHeight = title
+                  ? title.getBoundingClientRect().height - parseFloat(getComputedStyle(title).paddingBottom)
+                  : 0
+                const sessionTop = viewport.getBoundingClientRect().top + headerHeight
                 const top = sessionTop + (group?.getBoundingClientRect().height ?? 0)
                 const rect = element.getBoundingClientRect()
                 const trigger = element.querySelector("button")!

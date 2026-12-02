@@ -41,6 +41,11 @@ const readGraphFields = Schema.decodeUnknownOption(
   }),
 )
 
+export function readManualEdits(value: unknown) {
+  const fields = Option.getOrUndefined(readGraphFields(value))
+  return Option.getOrUndefined(decodeManualEdits(fields?.manualEdits))
+}
+
 export function GraphNotices(props: {
   ctx: Context
   metadata: ToolRendererProps["metadata"]
@@ -51,7 +56,7 @@ export function GraphNotices(props: {
   const t = props.ctx.t
   const fields = createMemo(() => Option.getOrUndefined(readGraphFields(props.metadata.loginom)))
 
-  const editsReport = createMemo(() => Option.getOrUndefined(decodeManualEdits(fields()?.manualEdits)))
+  const editsReport = createMemo(() => readManualEdits(props.metadata.loginom))
   const edits = () => editsReport()?.edits ?? []
   const omitted = () => editsReport()?.omitted ?? 0
 

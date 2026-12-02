@@ -55,7 +55,7 @@ const raw = {
 
 const reply = { content: [{ type: "text", text: JSON.stringify(raw) }], structuredContent: raw }
 
-const projection = loginomFeedMetadata(reply, { tool, facts: undefined })
+const projection = loginomFeedMetadata(reply, { tool, facts: undefined, inputReceipt: undefined })
 
 if (!projection || projection.error?.source !== "loginom") throw Error("The runtime returned no native error")
 

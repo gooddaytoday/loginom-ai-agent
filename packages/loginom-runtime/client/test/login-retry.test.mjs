@@ -4,6 +4,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loginBrowser } from '../../src/connection-check.mjs';
+import { productBrowserExecutable } from './support/chromium-fixture.mjs';
 import { createProtectedOperation } from '../../src/protected-operation.mjs';
 
 const browserPath=process.env.LOGINOM_DOCK_TEST_BROWSER;
@@ -16,7 +17,8 @@ test('only the authenticated conversation page warns while a protected operation
   const url='http://login-busy.invalid/app/';
   let context;
   try {
-    const {page,context:browser}=await loginBrowser({browserPath,profile,headless:true,keepOpen:true,
+    const executable=await productBrowserExecutable(browserPath,profile);
+    const {page,context:browser}=await loginBrowser({browserPath:executable,profile,headless:true,keepOpen:true,
       candidate:{url,username:'worker',password:''},
       onContextCreated:async value=>{
         await value.route('**/*',route=>route.fulfill({contentType:'text/html',body:html('worker')}));
@@ -51,7 +53,8 @@ test('production browser login retry: '+mode+', keepOpen='+keepOpen,{skip:!brows
   let authenticated;
   try {
     const started=Date.now();
-    const promise=loginBrowser({browserPath,profile,headless:true,keepOpen,
+    const executable=await productBrowserExecutable(browserPath,profile);
+    const promise=loginBrowser({browserPath:executable,profile,headless:true,keepOpen,
       candidate:{url:'http://login-retry.invalid/app/',username:'worker',password:'wrong-password',apiKey:'private-key'},
       signal:controller.signal,deadline:Date.now()+10000,
       onRetry:mode==='journal'?undefined:async event=>{

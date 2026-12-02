@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {configureVariablesReplace,revealVariablesReplaceControl} from '../lib/variables-replace-procedure.mjs';
 const options={skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:15000};
 test('an onscreen mapping cell can remount without waiting on its old scroll handle',options,async t=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});t.after(()=>browser.close());
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});t.after(()=>browser.close());
  const page=await browser.newPage(),tid='MF;TF;WizrdMCF;DerivedVariablesMappingEngineOutputPortWizard;colDisplayName_Count';
  await page.setContent(`<style>@keyframes moving {from {transform:translateX(0px)} to {transform:translateX(40px)}} td {animation:moving 1s infinite alternate}</style><table><tr><td data-tid="${tid}">Количество</td></tr></table>`);
  await page.evaluate(()=>{setTimeout(()=>{const e=document.querySelector('td'),copy=e.cloneNode(true);copy.style.animation='none';e.replaceWith(copy);},200);});
  await assert.doesNotReject(()=>revealVariablesReplaceControl(page,tid));
 });
 test('mapping waits for the native mask, rendered rows and asynchronous label Apply',options,async t=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});t.after(()=>browser.close());
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});t.after(()=>browser.close());
  const page=await browser.newPage();await page.route('http://variables.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));await page.goto('http://variables.test/');
  await page.evaluate(()=>{
   const rootTid='MF;TF;WizrdMCF',components=new Map();let serial=0;

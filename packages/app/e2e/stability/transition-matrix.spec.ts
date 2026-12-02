@@ -1,3 +1,4 @@
+import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test } from "@playwright/test"
 import {
   defineVisualRegions,
@@ -13,6 +14,7 @@ import {
   messageUpdated,
   partDelta,
   partUpdated,
+  reasoningPart,
   renderedPartID,
   setupTimeline,
   status,
@@ -112,8 +114,14 @@ test("inserts a completed question between stable rows", async ({ page }, testIn
 
 test("replaces thinking with an assistant error without a blank turn", async ({ page }, testInfo) => {
   const assistant = assistantMessage([], { completed: false })
-  const timeline = await setupTimeline(page, { messages: [userMessage(), assistant], cpuRate: 4 })
-  await timeline.send(status("busy"), 150)
+  const timeline = await setupTimeline(page, {
+    messages: [userMessage(), assistant],
+    settings: {
+      timelineDetail: { ...timelinePresets[2].value, thinking: { placement: "separate", details: "collapsed" } },
+    },
+    cpuRate: 4,
+  })
+  await timeline.send(partUpdated(reasoningPart("prt_error_thought", "")))
   await expect(page.locator('[data-timeline-row="Thinking"]')).toBeVisible()
 
   const regions = defineVisualRegions({

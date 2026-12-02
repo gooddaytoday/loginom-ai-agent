@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { Option } from "effect"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { dict } from "./i18n/ru"
-import { decodeFacts, failureReason, failureTitle, loginomStepPhrase } from "./step-phrase"
+import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure, stepDetails } from "./step-phrase"
 
 function russianCopy() {
   const messages = new Map(Object.entries(dict))
@@ -73,6 +73,15 @@ test("falls back for an older receipt and distinguishes pending work", () => {
   )
 })
 
+test("step details display the omitted manual edits even when every edit was omitted", () => {
+  const details = (omitted: number) =>
+    stepDetails(russianCopy(), Option.getOrUndefined(decodeFacts({ ...settled, manualEdits: { edits: [], omitted } })))
+
+  expect(details(2)).toEqual(["Не показано ручных правок · 2"])
+  expect(details(0)).toEqual([])
+  expect(details(-1)).toEqual([])
+})
+
 test("uses the confirmed error code and short reason without inferring a retry limit", () => {
   const facts = Option.getOrUndefined(
     decodeFacts({
@@ -93,4 +102,25 @@ test("uses the confirmed error code and short reason without inferring a retry l
     "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED — Loginom не ответил · попытка 1",
   )
   expect(failureReason(russianCopy(), undefined)).toBeUndefined()
+})
+
+test("only a verified native failure supplies a workflow node reference", () => {
+  const node = { document_id: "sales", workflow_id: "main", node_id: "{fc94c88b-6b37-451b-9d57-a9378122d8a3}" }
+
+  const error = {
+    code: "NODE_EXECUTION_FAILED",
+    message: "Ошибка чтения",
+    source: "loginom",
+  }
+
+  const failure = (details: { attribution: "verified_node" | "after_launch"; node?: typeof node }) =>
+    nativeFailure(
+      Option.getOrUndefined(
+        decodeFacts(decodeLoginomMetadata({ ...settled, status: "FAILED", error: { ...error, ...details } })),
+      ),
+    )
+
+  expect(failure({ attribution: "verified_node", node })).toEqual({ kind: "node_failed", message: "Ошибка чтения", node })
+  expect(failure({ attribution: "after_launch" })).toEqual({ kind: "post_launch_message", message: "Ошибка чтения" })
+  expect(failure({ attribution: "after_launch", node })).toBeUndefined()
 })

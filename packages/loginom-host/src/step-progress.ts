@@ -24,6 +24,10 @@ export const Busy = Schema.Struct({
   active: Schema.Boolean,
 })
 export const decodeBusy = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(Busy)(value))
+export const Invocation = Schema.Struct({ turn: Schema.NonEmptyString, call: Schema.NonEmptyString })
+export const BusySnapshot = Schema.Struct({ ...Busy.fields, invocation: Schema.optional(Invocation) })
+export const decodeBusySnapshot = Schema.decodeUnknownOption(BusySnapshot)
+
 const VerifiedUpload = Schema.Struct({ upload: Schema.Unknown, generation: Schema.Int })
 export const decodeVerifiedUpload = Schema.decodeUnknownOption(VerifiedUpload)
 const ManualEditProgress = Schema.Struct({ manualEdits: ManualEdits, verificationStale: Schema.Literal(true) })
