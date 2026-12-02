@@ -180,6 +180,16 @@ export const PackageSchemaRef = Schema.Struct({
   workflow_id: id,
 })
 
+export const ExportMetadata = Schema.Struct({
+  artifactId: id,
+  verificationId: id,
+  name: id,
+  destination: id,
+  bytes: count,
+  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  node: Schema.Struct({ documentId: id, workflowId: id, nodeId: id }),
+})
+
 const Upload = Schema.Struct({
   operationId: id,
   runtimeId: Schema.optional(Schema.String.check(Schema.isUUID())),
@@ -195,6 +205,7 @@ const extensionFields = {
   upload: Upload,
   busy: Busy,
   step: Step,
+  export: ExportMetadata,
   manualEdits: ManualEdits,
   stepNode,
   verificationStale: Schema.Boolean,
@@ -294,6 +305,7 @@ export type LoginomMetadataInput = {
   operation?: Pick<LoginomMetadata, "operationId" | "state">
   host?: unknown
   agent?: LoginomMetadataFields
+  duplicateArtifactId?: string
 }
 
 const decodeIdentity = Schema.decodeUnknownOption(LoginomReceiptIdentity)
@@ -370,14 +382,13 @@ export function decodeLoginomMetadata(
     typeof input?.host === "object" && input.host !== null ? { ...input.host } : {}
   const { error: runtimeError, ...host } = hostFields
   let result: { _meta?: Record<string, unknown> } = {}
-  // A blocked write names the original operation, which can differ from the current call.
-  if (
-    base &&
-    (!writeStep || writeStep.operationId === base.operationId) &&
-    typeof value === "object" &&
-    value !== null
-  ) {
+  if (base && typeof value === "object" && value !== null) {
     const { accepted, dropped, omitted } = readFields(value as Record<string, unknown>)
+    if (input?.duplicateArtifactId && Array.isArray(accepted.files)) {
+      const files = accepted.files.filter((file) => file.artifactId !== input.duplicateArtifactId)
+      if (files.length) accepted.files = files
+      else delete accepted.files
+    }
     const terminalFailure =
       base.state === "settled" &&
       (accepted.status === "FAILED" || accepted.status === "AMBIGUOUS" || accepted.status === "NOT_APPLIED")

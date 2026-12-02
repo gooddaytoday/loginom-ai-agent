@@ -5,6 +5,7 @@ export const LOGINOM_METADATA_FIELD_MAX_BYTES: Readonly<{
   busy: number
   step: number
   stepNode: number
+  export: number
   manualEdits: number
   verificationStale: number
   savedPackageGraph: number

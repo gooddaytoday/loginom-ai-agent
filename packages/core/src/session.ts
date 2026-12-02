@@ -425,8 +425,12 @@ const layer = Layer.effect(
         // Delete the parent before its children: an interrupted child settles through the report
         // path, and a report admitted just before the parent's deletion wakes an execution whose
         // lifecycle write then fails on the deleted row.
-        yield* environments.clear(sessionID)
-        yield* bus.publish(SessionEvent.Deleted, { sessionID })
+        // Keep the session available for a retry if its profile journal cannot be cleared.
+        yield* PluginProduct.removeSessionExportReceipts(sessionID).pipe(
+          Effect.andThen(environments.clear(sessionID)),
+          Effect.andThen(bus.publish(SessionEvent.Deleted, { sessionID })),
+          Effect.uninterruptible,
+        )
         yield* bus.remove(sessionID)
         yield* Effect.forEach(children, (child) => result.remove(child.id), { concurrency: 1, discard: true })
       }),

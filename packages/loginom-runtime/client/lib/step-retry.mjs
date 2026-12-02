@@ -9,6 +9,7 @@ export function stepWriteTool(name,args) {
 }
 
 const sameScope=(a,b)=>!!a&&!!b&&a.document_id===b.document_id&&a.workflow_ref?.workflow_id===b.workflow_ref?.workflow_id;
+
 const quiet=state=>state?.status==='READY'&&state.graph?.complete===true&&state.graph.interaction_ready===true
   &&state.graph.nodes.every(node=>node.locked===false);
 const sameWindow=(a,b)=>sameScope(a,b)&&a.modified===b.modified&&isDeepStrictEqual(a.package_ref,b.package_ref)
