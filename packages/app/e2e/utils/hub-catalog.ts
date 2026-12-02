@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
 import { isolatedEnv } from "../../../cli/test/fixture/environment"
+import type { MockServerConfig } from "./mock-server"
 
 const backend = fileURLToPath(new URL("../../../server/test/fixture/loginom-hub-server.ts", import.meta.url))
 
@@ -17,9 +18,11 @@ const ready = Schema.decodeUnknownSync(
   }),
 )
 
+const rpcBody = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Json }))
+
 export async function withHubCatalog(
   run: (fixture: {
-    list: () => Promise<{ output: unknown }>
+    onRpc: NonNullable<MockServerConfig["onRpc"]>
     publish: (name: "valid" | "broken" | "foreign" | "rollback") => Promise<void>
   }) => Promise<void>,
 ) {
@@ -56,14 +59,16 @@ export async function withHubCatalog(
       ])
 
       await run({
-        async list() {
-          const url = new URL(fixture.rpc)
+        async onRpc({ rpcID, method, body }) {
+          if (rpcID !== "loginom.hub-catalog") return
+
+          const url = new URL(method, fixture.rpc)
           url.searchParams.set("location[directory]", fixture.directory)
 
           const response = await fetch(url, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ input: {} }),
+            body: JSON.stringify(rpcBody(body)),
           })
 
           if (!response.ok) throw new Error(`Hub RPC answered HTTP ${response.status}: ${await response.text()}`)

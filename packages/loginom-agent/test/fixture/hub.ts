@@ -66,6 +66,27 @@ export function testCatalog() {
       files: { "action.json": Buffer.from('{"adapter":"review"}') },
     },
     {
+      tier: "verified",
+      item: {
+        ...presets,
+        id: "review-columns",
+        kind: "skill",
+        title: "Проверить структуру таблицы",
+        summary: "Подскажет, как проверить столбцы таблицы.",
+        description: "Поможет проверить типы и названия столбцов перед анализом.",
+        publisher: "Мария Соколова",
+        review: {
+          date: "2026-11-18",
+          reviewer: "М. Орлова",
+          permissions: true,
+          visibleText: true,
+          files: true,
+          example: true,
+        },
+      },
+      files: { "SKILL.md": Buffer.from("# Review columns\nCheck types and column names.\n") },
+    },
+    {
       tier: "community",
       item: {
         ...presets,
@@ -76,7 +97,10 @@ export function testCatalog() {
         description: "Предложит план проверки качества данных и пояснит, как читать результат.",
         publisher: "Сообщество аналитиков",
       },
-      files: { "SKILL.md": Buffer.from("Look for missing values and duplicate rows.") },
+      files: {
+        "SKILL.md": Buffer.from("# Проверка качества\nПроверьте пропуски и дубликаты\u200b.\n<!-- HUB_REVIEW_COMMENT -->\nСм. references/checklist.txt.\n"),
+        "references/checklist.txt": Buffer.from("HUB_REFERENCE_ORIGINAL\nСначала посчитайте пропуски.\n"),
+      },
     },
   ]
   return (version: number, patch: Partial<Build> & { foreignVerifiedKey?: boolean } = {}) =>

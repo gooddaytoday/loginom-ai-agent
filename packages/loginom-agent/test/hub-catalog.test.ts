@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { readOnlineCatalog } from "../src/hub-catalog"
+import { readOnlineCatalog, readOnlineSkill } from "../src/hub-catalog"
 import { testCatalog } from "./fixture/hub"
 
 async function fixture() {
@@ -22,6 +22,12 @@ async function fixture() {
       return bytes ? new Response(Buffer.from(bytes)) : new Response(null, { status: 404 })
     },
   })
+  const options = {
+    baseURL: server.url,
+    profile: join(directory, "profile"),
+    online: true,
+    trustedRoot,
+  }
   return {
     build,
     file(path: string, bytes: Uint8Array) {
@@ -31,15 +37,17 @@ async function fixture() {
       files = next.files
     },
     requests: () => requests,
-    list: (options?: { online?: boolean; trustedRoot?: string }) =>
+    list: (overrides?: { online?: boolean; trustedRoot?: string }) =>
       readOnlineCatalog({
-        baseURL: server.url,
-        profile: join(directory, "profile"),
-        online: true,
-        trustedRoot,
-        signal: AbortSignal.timeout(10_000),
         ...options,
+        signal: AbortSignal.timeout(10_000),
+        ...overrides,
       }),
+    preview: () => readOnlineSkill(
+      { ...options, signal: AbortSignal.timeout(10_000) },
+      { tier: "community", id: "clean-data", version: "1.2.0" },
+      () => true,
+    ),
     async [Symbol.asyncDispose]() {
       await server.stop(true)
       await rm(directory, { recursive: true, force: true })
@@ -62,6 +70,7 @@ test("signed metadata supplies the original cards and the reviewing role", async
         publisher: "Мария Соколова",
         review: { date: "2026-11-18", reviewer: "М. Орлова" },
       },
+      { tier: "verified", id: "review-columns", kind: "skill" },
       { tier: "community", id: "clean-data", kind: "skill" },
     ],
   })
@@ -111,7 +120,7 @@ test("signed revocations remove the affected version, and unsigned edits cannot 
   hub.publish(next)
   const result = await hub.list()
   if (result.status !== "ready") throw new Error(result.status)
-  expect(result.cards.map(({ id }) => id)).toEqual(["describe-metrics", "check-sales"])
+  expect(result.cards.map(({ id }) => id)).toEqual(["describe-metrics", "check-sales", "review-columns"])
 
   for (const path of next.files.keys()) {
     if (path.endsWith(".revoked.json")) hub.file(path, Buffer.from("[]"))
@@ -126,4 +135,23 @@ test("device mode and a missing installed trust anchor make no requests", async 
     status: "unconfigured",
   })
   expect(hub.requests()).toBe(0)
+})
+
+test("the verified archive supplies the original text and rejects archive bytes changed in transit", async () => {
+  await using hub = await fixture()
+  const result = await hub.preview()
+  expect(result?.files).toEqual([
+    {
+      path: "SKILL.md",
+      text: "# Проверка качества\nПроверьте пропуски и дубликаты\u200b.\n<!-- HUB_REVIEW_COMMENT -->\nСм. references/checklist.txt.\n",
+    },
+    { path: "references/checklist.txt", text: "HUB_REFERENCE_ORIGINAL\nСначала посчитайте пропуски.\n" },
+  ])
+
+  const newer = await hub.build(2)
+  hub.publish(newer)
+  const archive = [...newer.files.keys()].find((path) => path.startsWith("targets/community/clean-data/"))
+  if (!archive) throw new Error("Missing test skill archive")
+  hub.file(archive, Buffer.from("damaged"))
+  expect(await hub.preview()).toBeUndefined()
 })

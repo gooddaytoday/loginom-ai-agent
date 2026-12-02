@@ -37,23 +37,13 @@ async function verified(resources: string) {
   )
 }
 
-/**
- * Community skills from Hub (В-41, stage E): ones the user installed and accepted as not checked by Loginom. Each has
- * its own ID; one that claims a reserved ID or name is dropped like any other non-bundled skill.
- */
-export interface Hub {
-  readonly skills: () => readonly Skill.Info[]
-}
+/** Installations own the three Hub namespaces. Reserve them even when the profile has no matching skill. */
+export const isHubSkillName = (name: string) => /^(?:loginom|verified|community)\./u.test(name)
 
-/** Hub arrives in stage E; until then it contributes nothing. */
-export const hub: Hub = { skills: () => [] }
-
-/** The product's skill transform: Hub skills, then bundled ones over any skill with the same ID, then `admits`. */
-export function apply(editor: SkillEditor, catalog: readonly Skill.Info[], community: Hub) {
-  community.skills().forEach((skill) => editor.add(skill))
+export function apply(editor: SkillEditor, catalog: readonly Skill.Info[]) {
   catalog.forEach((skill) => editor.add(skill))
   editor
     .list()
-    .filter((skill) => !admits(skill, catalog))
+    .filter((skill) => !admits(skill, catalog) || isHubSkillName(skill.id) || isHubSkillName(skill.name))
     .forEach((skill) => editor.remove(skill.id))
 }

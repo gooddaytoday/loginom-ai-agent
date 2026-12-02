@@ -38,6 +38,13 @@ export function useCatalogProfile() {
     return { current, result }
   })
 
+  const [installed, installedActions] = createResource(source, async (current) => {
+    const result = await requestHub(current.server, ({ rpc, options }) => rpc.installed({}, options))
+      .catch(() => undefined)
+
+    return { current, result }
+  })
+
   const [inventory, actions] = createResource(
     source,
     (current) => request(current.server, ({ rpc, options }) => rpc.list({}, options)).catch(() => undefined),
@@ -52,6 +59,17 @@ export function useCatalogProfile() {
     cancellation = lifetime.signal,
   ) {
     return call(current, (options, service) => run({ rpc: ownSkillClient(service), options }), cancellation)
+  }
+
+  function requestHub<A>(
+    current: ReturnType<typeof server>,
+    run: (input: {
+      rpc: ReturnType<typeof hubClient>
+      options: { location: { directory: string }; signal: AbortSignal }
+    }) => Promise<A>,
+    cancellation = lifetime.signal,
+  ) {
+    return call(current, (options, service) => run({ rpc: hubClient(service), options }), cancellation)
   }
 
   async function call<A>(
@@ -80,17 +98,21 @@ export function useCatalogProfile() {
     if (inventory.state === "ready" || inventory.state === "refreshing") return inventory.latest
   }
 
-  function trySkill(current: ReturnType<typeof server>, skill: SkillCard) {
+  function trySkill(current: ReturnType<typeof server>, skill: Pick<SkillCard, "id" | "name">, source: "own" | "hub" = "own") {
     if (!current || current !== server() || lifetime.signal.aborted) return
     builtinContext(ctx).layout.draft({
       server: current.id,
-      prompt: ctx.t("catalog.own.prompt", { name: skill.name }),
+      prompt: ctx.t(source === "hub" ? "catalog.hub.prompt" : "catalog.own.prompt", { name: skill.name }),
       skill: { id: skill.id, name: skill.name },
     })
   }
 
   return {
     inventory: currentInventory,
+    installed: () => (installed.state === "ready" || installed.state === "refreshing") &&
+      installed.latest?.current === source() ? installed.latest?.result : undefined,
+    refreshInstalled: installedActions.refetch,
+    requestHub,
     hub: () => hub.state === "ready" && hub.latest?.current === source() ? hub.latest?.result : undefined,
     hubLoading: () => hub.loading,
     refreshHub: hubActions.refetch,
@@ -105,4 +127,8 @@ export function useCatalogProfile() {
 
 function ownSkillClient(server: NonNullable<ReturnType<typeof profileService>>) {
   return server.client.rpc(OwnSkillsRpc)
+}
+
+function hubClient(server: NonNullable<ReturnType<typeof profileService>>) {
+  return server.client.rpc(HubCatalogRpc)
 }

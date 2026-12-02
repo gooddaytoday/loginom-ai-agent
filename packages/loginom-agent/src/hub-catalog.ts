@@ -8,11 +8,14 @@ import {
   readItem,
   Revocations,
   rolePaths,
+  zipLimit,
+  type Item,
   type ItemRole,
 } from "@loginom-ai-agent/loginom-hub-schema"
-import { treeDigest } from "@loginom-ai-agent/loginom-hub-schema/digest"
+import { sha256, treeDigest } from "@loginom-ai-agent/loginom-hub-schema/digest"
+import { readSkillTree } from "@loginom-ai-agent/loginom-hub-schema/skill-tree"
 import { Flock } from "@opencode/util/flock"
-import { Metadata, MetadataKind } from "@tufjs/models"
+import { Metadata, MetadataKind, type TargetFile } from "@tufjs/models"
 import { Schema } from "effect"
 import { BaseFetcher, Updater } from "tuf-js"
 import { DownloadHTTPError } from "tuf-js/dist/error"
@@ -23,7 +26,7 @@ const metadataFiles = ["root", "timestamp", "snapshot", "targets", ...delegated]
 const savedFiles = Schema.Record(Schema.String, Schema.String)
 const decodeCard = Schema.decodeUnknownSync(Card)
 const decodeRevocations = Schema.decodeUnknownSync(Revocations, { onExcessProperty: "error" })
-const sha256 = /^[a-f0-9]{64}$/u
+const sha256Pattern = /^[a-f0-9]{64}$/u
 const byteLimit = 5 * 1024 * 1024
 
 function missing(error: Error) {
@@ -51,17 +54,48 @@ class CatalogFetcher extends BaseFetcher {
   }
 
   override downloadBytes(url: string, maxLength: number) {
-    return super.downloadBytes(url, Math.min(maxLength, byteLimit))
+    return super.downloadBytes(url, Math.min(maxLength, zipLimit))
   }
 }
 
-export async function readOnlineCatalog(input: {
+type OnlineCatalog = {
   baseURL: URL
   trustedRoot: string | undefined
   profile: string
   online: boolean
   signal: AbortSignal
-}): Promise<CatalogResult> {
+}
+
+type SignedTarget = { item: Item; card: HubCard; target: TargetFile }
+type OnlineResult<A> = { status: "ready"; value: A } | Exclude<CatalogResult, { status: "ready" }>
+
+export async function readOnlineCatalog(input: OnlineCatalog): Promise<CatalogResult> {
+  const result = await withOnlineCatalog(input, async ({ cards }) => cards)
+  return result.status === "ready" ? { status: "ready", cards: result.value } : result
+}
+
+export async function readOnlineSkill(
+  input: OnlineCatalog,
+  selection: Pick<HubCard, "tier" | "id" | "version">,
+  allowed: (card: HubCard) => boolean,
+) {
+  const result = await withOnlineCatalog(input, async ({ cards, targets, update }, dir) => {
+    const path = itemPath(selection.tier, selection)
+    const entry = targets.get(path)
+    if (!entry || entry.item.kind !== "skill" || !cards.includes(entry.card) || !allowed(entry.card)) return
+    const { card, item, target } = entry
+    const file = await update.downloadTarget(target, join(dir, "skill.zip"))
+    const bytes = await readFile(file)
+    if (bytes.length !== card.size || sha256(bytes) !== target.hashes.sha256) throw new Error("Invalid Hub skill archive")
+    return { card, item, files: await readSkillTree(item, bytes) }
+  })
+  return result.status === "ready" ? result.value : undefined
+}
+
+async function withOnlineCatalog<A>(
+  input: OnlineCatalog,
+  use: (catalog: Awaited<ReturnType<typeof verifyCatalog>>, dir: string) => Promise<A>,
+): Promise<OnlineResult<A>> {
   if (!input.online) return { status: "disabled" }
   if (!input.trustedRoot) return { status: "unconfigured" }
 
@@ -95,7 +129,7 @@ export async function readOnlineCatalog(input: {
             )
           }
 
-          const cards = await verifyCatalog(dir, input.baseURL, fetcher)
+          const catalog = await verifyCatalog(dir, input.baseURL, fetcher)
           const records = await Promise.all(
             metadataFiles.map(async (file) => [file, await readFile(join(dir, file), "utf8")] as const),
           )
@@ -104,7 +138,9 @@ export async function readOnlineCatalog(input: {
           const next = join(dir, "online.json")
           await writeFile(next, JSON.stringify(Object.fromEntries(records)), { mode: 0o600 })
           await rename(next, cache)
-          return { status: "ready", cards } satisfies CatalogResult
+          const value = await use(catalog, dir)
+          signal.throwIfAborted()
+          return { status: "ready", value } satisfies OnlineResult<A>
         } finally {
           await rm(dir, { recursive: true, force: true })
         }
@@ -146,7 +182,7 @@ async function verifyCatalog(dir: string, baseURL: URL, fetcher: CatalogFetcher)
   })
   if (new Set(keys).size !== keys.length) throw new Error("Shared key across Hub roles")
 
-  const cards: HubCard[] = []
+  const entries = new Map<string, SignedTarget>()
   const sources = new Map<string, ItemRole>()
   for (const tier of itemRoles) {
     // The impossible item ID forces lookup through this exact terminating role without adding a catalog index.
@@ -157,13 +193,13 @@ async function verifyCatalog(dir: string, baseURL: URL, fetcher: CatalogFetcher)
       const item = readItem(tier, target.custom)
       if (
         target.path !== itemPath(tier, item) ||
-        !sha256.test(target.hashes.sha256 ?? "") ||
+        !sha256Pattern.test(target.hashes.sha256 ?? "") ||
         item.tree !== treeDigest(item.files) ||
         (sources.has(item.id) && sources.get(item.id) !== tier)
       )
         throw new Error("Invalid Hub item target")
       sources.set(item.id, tier)
-      cards.push(decodeCard({ ...item, tier, size: target.length }))
+      entries.set(target.path, { item, card: decodeCard({ ...item, tier, size: target.length }), target })
     }
   }
 
@@ -174,13 +210,14 @@ async function verifyCatalog(dir: string, baseURL: URL, fetcher: CatalogFetcher)
     revocations.delegations ||
     Object.keys(revocations.targets).length !== 1 ||
     revoked.length > byteLimit ||
-    !sha256.test(revoked.hashes.sha256 ?? "")
+    !sha256Pattern.test(revoked.hashes.sha256 ?? "")
   )
     throw new Error("Invalid Hub revocation target")
   const path = await update.downloadTarget(revoked, join(dir, "revoked.json"))
-  const entries = decodeRevocations(JSON.parse(await readFile(path, "utf8")))
+  const withdrawn = decodeRevocations(JSON.parse(await readFile(path, "utf8")))
   const hidden = new Set(
-    entries.flatMap(({ tier, id, versions }) => versions.map((version) => itemPath(tier, { id, version }))),
+    withdrawn.flatMap(({ tier, id, versions }) => versions.map((version) => itemPath(tier, { id, version }))),
   )
-  return latestCards(cards.filter((card) => !hidden.has(itemPath(card.tier, card))))
+  const cards = latestCards([...entries].filter(([path]) => !hidden.has(path)).map(([, entry]) => entry.card))
+  return { cards, targets: entries, update }
 }

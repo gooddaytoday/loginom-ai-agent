@@ -1,4 +1,4 @@
-import type { HubCard } from "@loginom-ai-agent/loginom-agent/hub-catalog"
+import type { HubCard, HubInstallation } from "@loginom-ai-agent/loginom-agent/hub-catalog"
 import type { SkillCard } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { usePlugin } from "@opencode/plugin/gui"
@@ -118,10 +118,17 @@ export default function CatalogPage() {
     return hub?.status === "ready" ? hub.cards : []
   }
 
+  const hubInstallations = () => profile.installed()?.skills ?? []
+
+  const installationFor = (item: HubCard) => hubInstallations().find(
+    ({ card }) => card.id === item.id && card.tier === item.tier && card.version === item.version,
+  )
+
   const source = createMemo<readonly CatalogItem[]>(() => {
     if (tab() === "mine") return []
 
-    if (tab() === "installed") return bundledItems.filter((item) => item.installed)
+    if (tab() === "installed")
+      return [...bundledItems.filter((item) => item.installed), ...hubInstallations().map(({ card }) => card)]
 
     return [...bundledItems, ...hubCards()]
   })
@@ -232,10 +239,35 @@ export default function CatalogPage() {
 
   const open = (item: CatalogItem) => {
     if ("publisher" in item) {
+      const server = profile.server()
+      const online = tab() === "catalog"
+      const { id, tier, version } = item
+      const installed = installationFor(item)
+
+      const start = (installation: HubInstallation) => {
+        profile.trySkill(server, { id: installation.skillID, name: installation.card.title }, "hub")
+      }
+
       ctx.dialogs.open((dialog) => (
-        <Show when={hubCards().find((card) => card.id === item.id && card.version === item.version)}>
-          {(card) => <HubDetail item={card()} close={dialog.close} />}
-        </Show>
+        <HubDetail
+          item={item}
+          installation={installed}
+          preview={online && item.kind === "skill" && installed?.status !== "blocked"
+            ? (signal) => profile.requestHub(server, ({ rpc, options }) => rpc.preview({ id, tier, version }, options), signal)
+            : undefined}
+          install={async (ticket, accepted, signal) => {
+            try {
+              return await profile.requestHub(server, ({ rpc, options }) => rpc.install({ ticket, accepted }, options), signal)
+            } finally {
+              void profile.refreshInstalled()
+            }
+          }}
+          start={(installation) => {
+            dialog.close()
+            start(installation)
+          }}
+          close={dialog.close}
+        />
       ))
 
       return
@@ -339,6 +371,10 @@ export default function CatalogPage() {
           )}
         </Show>
 
+        <Show when={tab() === "installed" && profile.installed()?.damaged}>
+          <p role="alert">{t("catalog.hub.damaged")}</p>
+        </Show>
+
         <Show
           when={items().length + own().length > 0}
           fallback={
@@ -364,6 +400,7 @@ export default function CatalogPage() {
             <For each={items()}>
               {(item) => {
                 const hub = "publisher" in item ? item : undefined
+                const installed = () => hub && installationFor(hub)
                 const title = () => "publisher" in item ? item.title : copy(item).title
                 const description = () => "publisher" in item ? item.summary : copy(item).description
 
@@ -399,9 +436,14 @@ export default function CatalogPage() {
                     </p>
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <ui.Button onClick={() => open(item)}>
-                        {t(hub ? "catalog.hub.details" : `catalog.use.${item.kind}`)}
+                        {t(hub && (hub.kind !== "skill" || (tab() === "installed" && installed()?.status !== "ready"))
+                          ? "catalog.hub.details"
+                          : `catalog.use.${item.kind}`)}
                       </ui.Button>
-                      <span class="text-xs text-v2-text-text-muted">{hub?.version ?? t("catalog.included")}</span>
+                      <span class="text-xs text-v2-text-text-muted">
+                        {hub?.version ?? t("catalog.included")}
+                        <Show when={installed()}>{(entry) => ` · ${t(`catalog.hub.installed.${entry().status}`)}`}</Show>
+                      </span>
                     </div>
                   </article>
                 )

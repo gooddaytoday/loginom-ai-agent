@@ -6,6 +6,7 @@ import createLoginomAgent, {
   checkNodeDraftDelivery,
   Dashboard,
   instructionsKey,
+  hubSkillsProfile,
   isModelServerID,
   modelServerFetch,
   modelServerHandlers,
@@ -135,6 +136,7 @@ export const plugins: readonly InternalPlugin[] = [
           terminalDisabled: policy.terminalDisabled,
           readMessage: (input) => Effect.runPromise(sessions.message(input)),
           bindOwnSkills: policy.ownSkills,
+          bindHubSkills: policy.hubSkills,
           registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),
           skillPolicy,
         }, copiedAssistants)
@@ -231,7 +233,12 @@ export const ids: readonly string[] = plugins.map((plugin) => plugin.id)
 // An embedded server without that Host reads its profile when this global layer starts.
 export class Policy extends Context.Service<
   Policy,
-  { readonly packagesAllowed: boolean; readonly terminalDisabled: boolean; readonly ownSkills: ReturnType<typeof ownSkillsProfile> }
+  {
+    readonly packagesAllowed: boolean
+    readonly terminalDisabled: boolean
+    readonly ownSkills: ReturnType<typeof ownSkillsProfile>
+    readonly hubSkills: ReturnType<typeof hubSkillsProfile>
+  }
 >()("@opencode/PluginProduct/Policy") {}
 
 export function configured(allowed = true) {
@@ -242,7 +249,12 @@ export function configured(allowed = true) {
       Effect.gen(function* () {
         const global = yield* Global.Service
         const network = yield* Effect.promise(() => ServiceHost.networkMode(global.config))
-        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device", ownSkills: ownSkillsProfile() })
+        return Policy.of({
+          packagesAllowed: allowed,
+          terminalDisabled: network === "device",
+          ownSkills: ownSkillsProfile(),
+          hubSkills: hubSkillsProfile(),
+        })
       }),
     ),
     deps: [Global.node],

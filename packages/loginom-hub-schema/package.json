@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/catalog.ts",
     "./build": "./src/build.ts",
-    "./digest": "./src/digest.ts"
+    "./digest": "./src/digest.ts",
+    "./skill-tree": "./src/skill-tree.ts"
   },
   "scripts": {
     "test": "bun test",

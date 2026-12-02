@@ -17,11 +17,11 @@ export const fileLimit = 1024 * 1024
 export const treeLimit = 5 * fileLimit
 export const zipLimit = treeLimit + fileLimit
 
-const id = Schema.String.check(Schema.isPattern(/^(?!loginom|package-docs$)[a-z0-9]+(?:-[a-z0-9]+)*$/u)).check(
+export const itemID = Schema.String.check(Schema.isPattern(/^(?!loginom|package-docs$)[a-z0-9]+(?:-[a-z0-9]+)*$/u)).check(
   Schema.isMinLength(3),
   Schema.isMaxLength(64),
 )
-const version = Schema.String.check(
+export const itemVersion = Schema.String.check(
   Schema.isMaxLength(100),
   Schema.makeFilter((value) => /^\d/u.test(value) && value === value.trim() && !!semver.valid(value)),
 )
@@ -58,8 +58,8 @@ const review = Schema.Struct({
   reviewer: text(120),
 })
 const details = {
-  id,
-  version,
+  id: itemID,
+  version: itemVersion,
   title: text(160),
   summary: text(500),
   description: text(5_000),
@@ -119,8 +119,8 @@ export type Card = typeof Card.Type
 export const Revocations = Schema.Array(
   Schema.Struct({
     tier: itemRole,
-    id,
-    versions: Schema.NonEmptyArray(version),
+    id: itemID,
+    versions: Schema.NonEmptyArray(itemVersion),
     reason: text(500),
     date,
   }),

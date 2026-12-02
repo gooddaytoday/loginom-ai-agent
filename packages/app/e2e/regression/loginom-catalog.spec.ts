@@ -113,9 +113,7 @@ for (const width of [1440, 390]) {
         name: "SignedHub",
         provider: mockModel,
         seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
-        onRpc: (request) => request.rpcID === "loginom.hub-catalog" && request.method === "list"
-          ? hub.list()
-          : undefined,
+        onRpc: hub.onRpc,
       })
 
       const bundledTitle = "Документировать"
@@ -129,7 +127,7 @@ for (const width of [1440, 390]) {
       await expect(skills.getByText("Сообщество", { exact: true })).toBeVisible()
       await expect(actions.getByText("Проверено Loginom", { exact: true })).toBeVisible()
       await expect(page.getByRole("heading", { name: bundledTitle, exact: true })).toBeVisible()
-      await expect(page.getByRole("article")).toHaveCount(7)
+      await expect(page.getByRole("article")).toHaveCount(8)
 
       if (width === 1440) {
         await actions.scrollIntoViewIfNeeded()
@@ -150,7 +148,7 @@ for (const width of [1440, 390]) {
       await types.getByRole("button", { name: "Действия", exact: true }).click()
       await expect(page.getByRole("article")).toHaveCount(0)
       await page.getByRole("button", { name: "Сбросить фильтры" }).click()
-      await expect(page.getByRole("article")).toHaveCount(7)
+      await expect(page.getByRole("article")).toHaveCount(8)
       await search.fill("группировки продаж")
       await expect(page.getByRole("article").getByRole("heading")).toHaveText([actionTitle])
       await actions.getByRole("button", { name: "В избранное", exact: true }).click()
@@ -198,6 +196,85 @@ for (const width of [1440, 390]) {
       await page.getByRole("button", { name: "Повторить", exact: true }).click()
       await expect(actions.getByRole("button", { name: "Убрать из избранного" })).toBeVisible()
       await expect(page.getByRole("alert")).toHaveCount(0)
+    })
+  })
+}
+
+for (const width of [1440, 390]) {
+  test(`installs the reviewed Hub skill and starts a conversation at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 })
+    await withHubCatalog(async (hub) => {
+      await openDraft(page, {
+        name: "SignedHub",
+        provider: mockModel,
+        seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+        onRpc: hub.onRpc,
+      })
+      await page.goto("/page/loginom-gui/catalog")
+      const community = "Проверить качество данных"
+      const verified = "Проверить структуру таблицы"
+      const start = "Начать разговор"
+
+      const open = async (title: string) => {
+        await page.getByRole("article").filter({ has: page.getByRole("heading", { name: title, exact: true }) })
+          .getByRole("button", { name: start }).click()
+
+        return page.getByRole("dialog", { name: title })
+      }
+
+      const draft = page.locator('[data-component="composer-editor"]')
+
+      const startDraft = async (id: string, title: string) => {
+        await page.getByRole("dialog", { name: "Готово", exact: true }).getByRole("button", { name: start }).click()
+        const folder = page.getByRole("dialog", { name: "Открыть проект", exact: true })
+        await expect(draft.or(folder)).toBeVisible()
+
+        if (await folder.isVisible()) await folder.getByRole("button", { name: "Выбрать папку", exact: true }).click()
+        await expect(draft).toContainText(`Помоги применить навык «${title}».`)
+        await expect(draft.locator(`[data-id="${id}"]`)).toBeVisible()
+      }
+
+      const reviewed = await open(verified)
+      await expect(reviewed.getByRole("heading", { name: "SKILL.md" })).toBeVisible()
+      await expect(reviewed.getByText("Проверено Loginom · Мария Соколова")).toBeVisible()
+      await expect(reviewed.getByRole("checkbox")).toHaveCount(0)
+      await reviewed.getByText("Check types and column names.", { exact: false }).scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "verified-preview")
+      await reviewed.getByRole("button", { name: "Установить", exact: true }).click()
+      const done = page.getByRole("dialog", { name: "Готово", exact: true })
+      await expect(done.getByRole("heading", { name: verified })).toBeVisible()
+      await gateScreenshot(page, info, "verified-done")
+      await startDraft("verified.review-columns", verified)
+      await page.goto("/page/loginom-gui/catalog")
+
+      const detail = await open(community)
+      const install = detail.getByRole("button", { name: "Установить", exact: true })
+      const consent = detail.getByRole("checkbox")
+      const consentLabel = detail.getByText(/^Понимаю: Loginom это/)
+
+      await expect(install).toBeDisabled()
+      await consentLabel.scrollIntoViewIfNeeded()
+      await expect(detail.getByText("[[U+200B]]", { exact: false })).toBeInViewport()
+      await expect(detail.getByText("<!-- HUB_REVIEW_COMMENT -->", { exact: false })).toBeInViewport()
+      await expect(detail.getByRole("heading", { name: "references/checklist.txt" })).toBeInViewport()
+      await expect(detail.getByText("HUB_REFERENCE_ORIGINAL", { exact: false })).toBeInViewport()
+      await expect(install).toBeInViewport()
+      await gateScreenshot(page, info, "community-before-consent")
+      await consentLabel.click()
+      await expect(consent).toBeChecked()
+      await expect(install).toBeEnabled()
+      await install.click()
+      await expect(done.getByRole("heading", { name: community })).toBeVisible()
+      await gateScreenshot(page, info, "community-done")
+      await startDraft("community.clean-data", community)
+      await gateScreenshot(page, info, "community-conversation")
+      await page.goto("/page/loginom-gui/catalog")
+      await page.getByRole("button", { name: "Установленные", exact: true }).click()
+
+      for (const title of [verified, community]) {
+        const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: title }) })
+        await expect(card.getByText("1.2.0 · Установлено")).toBeVisible()
+      }
     })
   })
 }

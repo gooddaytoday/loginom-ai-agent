@@ -45,6 +45,7 @@ import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, prof
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { HubCatalogRpc } from "./hub-catalog-contract"
+import { hubSkillID, hubSkillsProfile } from "./hub-skills"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
@@ -74,11 +75,11 @@ import {
   withDefaults,
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
-import { apply, bundled, hub } from "./skills"
+import { apply, bundled } from "./skills"
 import { OwnSkillsRpc } from "./own-skills-contract"
 import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 
-export { ownSkillsProfile }
+export { hubSkillsProfile, ownSkillsProfile }
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
 import { LoginomWorkRpc } from "./work-contract"
 
@@ -177,6 +178,7 @@ export default (
     terminalDisabled: boolean
     readMessage: ReadNodeOutputMessage
     bindOwnSkills: ReturnType<typeof ownSkillsProfile>
+    bindHubSkills: ReturnType<typeof hubSkillsProfile>
     registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
     skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
   },
@@ -217,9 +219,25 @@ export default (
       if (!id.startsWith("file.")) return true
       return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
     })
+    const hubSkills = options.bindHubSkills(
+      {
+        baseURL: new URL("https://hub.loginom.ai/"),
+        trustedRoot: resources && isAbsolute(resources) ? join(resources, "hub", "root.json") : undefined,
+        profile: join(Global.Path.data, "hub"),
+      },
+      async () => !options.terminalDisabled &&
+        await ServiceHost.networkMode(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? Global.Path.config) === "online",
+      (card) => {
+        const id = hubSkillID(card)
+        if (options.skillPolicy(id, false) === "deny") return false
+        if (!options.terminalDisabled) return true
+        return !card.needs.internet && (card.tier !== "community" || options.skillPolicy(id, true) === "allow")
+      },
+    )
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
-      apply(editor, catalog, hub)
+      apply(editor, catalog)
+      hubSkills.apply(editor)
     })
     // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
     // the prompt, so reading on each step or tool call grows with the square of a long task's calls. The prompt and its
@@ -452,6 +470,10 @@ export default (
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
+      if (event.action === "skill" && event.effect !== "deny" && event.resources.some((id) => !hubSkills.canInvoke(id))) {
+        event.effect = "deny"
+        return
+      }
       const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       if (event.action === "skill" && event.effect !== "deny" && event.source?.type === "tool" &&
         event.resources.some((id) => !ownSkills.canInvoke(id))) {
@@ -781,6 +803,8 @@ export default (
     // A task holds a grant only when the user attached a bundled product skill or the wizard issued it.
     await ctx.session.hook("prompt", async (event) => {
       await bound(event.sessionID)
+      // Attachments read the skill catalog directly, before any model tool or permission hook runs.
+      if (event.prompt.skills?.some(({ id }) => !hubSkills.canInvoke(id))) await ctx.skill.reload()
       // An attached agent asks for a subagent, which a dashboard session does not run (0.4 refused its subtask).
       if (event.prompt.agents?.length && dashboard())
         throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session does not run subagents")
@@ -1147,21 +1171,10 @@ export default (
         return visible.filter((row) => row !== undefined)
       },
     })
-    await ctx.rpc.register(HubCatalogRpc, {
-      list: async (_, { signal }) => {
-        const { readOnlineCatalog } = await import("./hub-catalog")
-        const network = await ServiceHost.networkMode(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? Global.Path.config)
-        return readOnlineCatalog({
-          baseURL: new URL("https://hub.loginom.ai/"),
-          trustedRoot: resources && isAbsolute(resources) ? join(resources, "hub", "root.json") : undefined,
-          profile: join(Global.Path.data, "hub"),
-          online: !options.terminalDisabled && network === "online",
-          signal,
-        })
-      },
-    })
+    await ctx.rpc.register(HubCatalogRpc, hubSkills.handlers)
     await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
     const unsubscribeSkills = ownSkills.watch(() => ctx.skill.reload())
+    const unsubscribeHub = hubSkills.watch(() => ctx.skill.reload())
     await ctx.skill.reload()
     const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
       void windows.events.emit("changed", {}).catch(() => undefined)
@@ -1173,6 +1186,7 @@ export default (
       unsubscribeApplication()
       unsubscribeWindows()
       unsubscribeSkills()
+      unsubscribeHub()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()
