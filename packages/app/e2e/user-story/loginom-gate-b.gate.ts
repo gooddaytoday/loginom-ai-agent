@@ -5,6 +5,7 @@ import { Schema } from "effect"
 import {
   catalogSkill,
   gatePrompts,
+  gateRestart,
   gateSkill,
   packagePath,
   salesCsv,
@@ -557,7 +558,6 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       await expect(repeats).toHaveCount(1)
       expect((await gate.status()).calls).toEqual(stoppedCalls)
     })
-    await test.step.skip("C3.16 · «Ход прерван» и «Продолжить»: #1502 в базе, интерфейс ещё не подключён", async () => {})
     await test.step(
       "LAB-2228 · модель повторяет чтение один раз, приложение останавливает ход после второго отказа",
       async () => {
@@ -588,6 +588,51 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       await expect(packageStatus.getByText("Продажи.lgp", { exact: true })).toBeVisible()
       await expect(packageStatus.getByText("только чтение", { exact: true })).toBeVisible()
       await gateScreenshot(page, info, "08-package-access")
+    })
+    await test.step("Б4 · UI «Ход прерван» и «Продолжить» после перезапуска", async () => {
+      const heading = page.getByRole("heading", { name: "Ход прерван", exact: true })
+      await expect(heading).toHaveCount(0)
+      await gate.editor.fill(gateRestart.prompt)
+      await gate.submit.click()
+      await expect.poll(gate.status).toMatchObject({ waitingWrite: true })
+
+      const sessionURL = page.url()
+      await gate.restart()
+      await expect(page).toHaveURL(sessionURL)
+      const notice = page.getByRole("status").filter({ has: heading })
+      await expect(notice.getByText("Причина — перезапуск.", { exact: false })).toBeVisible()
+      await expect(notice.getByText(/^Последняя активность — /)).toBeVisible()
+      await expect(
+        notice.getByText("Последний завершённый шаг — сохранил «Продажи.lgp» в /gate", { exact: true }),
+      ).toBeVisible()
+      const recovered = await gate.status()
+      expect(recovered).toMatchObject({ continuationChecks: 0, continuations: 0 })
+      const resume = page.getByRole("button", { name: "Продолжить", exact: true })
+      await expect(resume).toBeEnabled()
+      await resume.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "08-turn-interrupted")
+
+      await resume.click()
+      await expect(notice.getByText("Не удалось подтвердить исход записи в Loginom.", { exact: true })).toBeVisible()
+      await expect(page.getByText("Продолжить прерванный ход", { exact: true })).toHaveCount(0)
+      expect(await gate.status()).toMatchObject({ continuationChecks: 1, continuations: 0, calls: recovered.calls })
+      await gateScreenshot(page, info, "08-turn-check-needed")
+
+      await resume.click()
+      await expect(page.getByText("Продолжить прерванный ход", { exact: true })).toHaveCount(1)
+      const reply = page.getByText(gateRestart.reply, { exact: true })
+      await expect(reply).toBeVisible()
+      await expect(page).toHaveURL(sessionURL)
+      await expect(heading).toHaveCount(0)
+      await expect(resume).toHaveCount(0)
+      expect(await gate.status()).toMatchObject({
+        continuationChecks: 2,
+        continuations: 1,
+        calls: recovered.calls,
+        saveBrowserCalls: [...recovered.saveBrowserCalls, `receipt:${gateRestart.pending}`],
+      })
+      await reply.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "08-turn-continued")
     })
     await test.step("Лимит модели останавливает ход, приложение отправляет системное уведомление", async () => {
       await expect.poll(() => recorded.notifications).toContainEqual({ title: "Ход закончен", body: "Шлюз C · 8" })

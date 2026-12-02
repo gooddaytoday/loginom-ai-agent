@@ -20,7 +20,7 @@ import { CopyStatus, packageCopyReviewTimeout, type CopyStatusRequest } from "@l
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
-import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { ResumeWriteCheck, ResumeWriteResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
@@ -367,9 +367,14 @@ export async function openPackageView(input: typeof PackageViewRequest.Type): Pr
   return Schema.is(PackageViewStatus)(result) ? result : "unavailable"
 }
 
-export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type): Promise<typeof WriteOutcomeResult.Type> {
-  const reply = await request("loginom.write-outcome.check", input)
+export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type, signal: AbortSignal): Promise<typeof WriteOutcomeResult.Type> {
+  const reply = await request("loginom.write-outcome.check", input, undefined, signal)
   return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
+}
+
+export async function checkBeforeContinue(input: typeof ResumeWriteCheck.Type, signal: AbortSignal) {
+  const reply = await request("loginom.write-outcome.checkBeforeContinue", input, 40_000, signal)
+  return Schema.decodeUnknownSync(ResumeWriteResult)(reply)
 }
 
 /** Releases every lease still held, disconnects and closes the Host. Idempotent: soft stop (B2.3b) may call it first. */

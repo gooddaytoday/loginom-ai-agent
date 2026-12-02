@@ -1037,7 +1037,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(input.name === "dock_node_apply" && "scanReceipt" in input ? { scanReceipt: input.scanReceipt } : {}),
               ...(stepProgress ? { stepProgress: true } : {}),
               ...(invocation ? { invocation } : {}),
-              ...(write ? { writeReceipt: write.receipt } : {}),
+              ...(write ? { writeReceipt: {
+                ...write.receipt,
+                ...(write.effect === "save" && { saveProof: { id: write.id, path: write.baseline.packagePath } }),
+              } } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,
