@@ -1,10 +1,13 @@
 import { dialog } from "electron"
 import { join } from "node:path"
 import { Effect, Exit, Schema, Scope } from "effect"
-import { Product } from "@loginom-ai-agent/product"
+import { Product, productChannel, productSlug } from "@loginom-ai-agent/product"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
+import { roots } from "@opencode/util/global-roots"
 import { builtinMainContext } from "@opencode/plugin/gui/builtin"
 import { MenubarItem, type Plugin } from "@opencode/plugin/gui/main"
-import { Updater } from "@opencode/plugin/gui/updater"
+import { Updater, type UpdaterState } from "@opencode/plugin/gui/updater"
 import { logContext } from "./log"
 import { make } from "./machine"
 import { systemProxyPreference } from "./proxy-preference"
@@ -26,6 +29,10 @@ const setup: Plugin.MainSetup = async (ctx) => {
     from: { settings: "ready", file: Product.stores.updater },
   })
 
+  const policy = await MachinePolicy.read(ctx.signal)
+  const managed = policy.kind === "valid" && MachinePolicy.updateManaged(policy.fields)
+  const withManagement = (state: UpdaterState): UpdaterState => (managed ? { ...state, managed: true } : state)
+
   const settings =
     build.packaged && build.channel !== "dev"
       ? await (async () => {
@@ -35,11 +42,14 @@ const setup: Plugin.MainSetup = async (ctx) => {
             from: { settings: "channel", file: Product.stores.updater },
           })
 
-          const { readUpdateSettings, updatePolicyPath } = await import("../update-feed")
+          const { readUpdateSettings } = await import("../update-feed")
 
           try {
+            const { config } = roots(productSlug(productChannel(build.channel)))
+
             return readUpdateSettings({
-              policyPath: updatePolicyPath(process.platform, process.env.ProgramData),
+              policy,
+              network: await NetworkMode.read(config, policy),
               s3Path: join(process.resourcesPath, "updates-s3.json"),
               preference: preference.value,
               feed: Product.updateFeed,
@@ -84,8 +94,8 @@ const setup: Plugin.MainSetup = async (ctx) => {
   )
 
   const provider = ctx.provide(Updater, {
-    state: () => updater.state(),
-    check: () => runPromise(updater.check),
+    state: () => withManagement(updater.state()),
+    check: () => runPromise(updater.check).then(withManagement),
     install: () => runPromise(updater.install),
   })
 

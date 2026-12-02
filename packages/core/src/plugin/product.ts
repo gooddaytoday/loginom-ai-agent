@@ -18,6 +18,7 @@ import createLoginomAgent, {
   removeExportReceipts,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
+import { permissionKinds, permissionTable } from "@loginom-ai-agent/product/permissions"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
 import type { SessionMessage } from "@opencode/schema/session-message"
@@ -36,11 +37,13 @@ import { ModelsDev } from "../models-dev.js"
 import { Provider } from "../provider.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { Session } from "../session.js"
+import { TerminalPolicy } from "../terminal-policy.js"
 import { Skill } from "../skill.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
 import type { Rpc } from "../rpc.js"
 import { storageNamespace } from "./storage.js"
+import { Wildcard } from "@opencode/util/wildcard"
 
 export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
   return productUsesSessionRpcLocation(rpcID, method)
@@ -91,6 +94,7 @@ export const plugins: readonly InternalPlugin[] = [
         const sessions = yield* Session.Service
         const formatter = yield* Formatter.Service
         const policy = yield* Policy
+        const terminal = yield* TerminalPolicy.Service
         const dashboard = Dashboard.latch(ctx.location.directory)
         yield* formatter.transform((editor) => {
           if (dashboard()) editor.list().forEach((name) => editor.remove(name))
@@ -109,11 +113,39 @@ export const plugins: readonly InternalPlugin[] = [
         const skills = yield* Skill.Service
         const run = Effect.runPromiseWith(yield* Effect.context<Scope.Scope>())
         const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.skill.reload())
+        const managedStatements = () =>
+          ManagedPolicy.statements(loaded.entries.filter((entry) => entry instanceof ConfigManaged.Document))
+        const managedPermissions = () => {
+          const statements = managedStatements().filter((statement) => statement.action === "tool.use")
+          const denied = (target: string) => ManagedPolicy.decision(statements, "tool.use", target) === "deny"
+          return permissionKinds.flatMap((kind) => {
+            const coverage = permissionTable.filter((rule) => rule.kind === kind).map(({ action, resource }) => {
+              const prefix = `${action}:`
+              const suffixes = (pattern: string) =>
+                [...pattern.matchAll(/:/g)].flatMap(({ index }) =>
+                  Wildcard.match(action, pattern.slice(0, index)) ? [pattern.slice(index + 1)] : [],
+                )
+              const rule = ManagedPolicy.match(statements, "tool.use", prefix + resource)
+              const whole = rule?.effect === "deny" && (
+                !resource.endsWith("*") || rule.resource === "*" ||
+                suffixes(rule.resource).some((suffix) => /^[^*?]*\*$/.test(suffix) && Wildcard.match(resource, suffix))
+              )
+              // Check concrete resources for narrower statements using the same precedence as permission evaluation.
+              const targeted = statements
+                .flatMap((statement) => suffixes(statement.resource))
+                .map((pattern) => pattern.replace(/[*?]/g, "x"))
+                .filter((sample) => Wildcard.match(sample, resource))
+              if (whole && targeted.every((sample) => denied(prefix + sample))) return "deny"
+              if (whole || targeted.some((sample) => denied(prefix + sample))) return "mixed"
+              return "allow"
+            })
+            if (coverage.every((effect) => effect === "allow")) return []
+            return [{ kind, effect: coverage.every((effect) => effect === "deny") ? "deny" as const : "mixed" as const }]
+          })
+        }
         const skillPolicy = (id: string, managedOnly: boolean) => {
-          const entries = managedOnly
-            ? loaded.entries.filter((entry) => entry instanceof ConfigManaged.Document)
-            : loaded.entries
-          return ManagedPolicy.match(ManagedPolicy.statements(entries), "skill.use", id)?.effect
+          const statements = managedOnly ? managedStatements() : ManagedPolicy.statements(loaded.entries)
+          return ManagedPolicy.match(statements, "skill.use", id)?.effect
         }
         async function* copiedAssistants(sessionID: Session.ID) {
           const limit = 64
@@ -133,6 +165,8 @@ export const plugins: readonly InternalPlugin[] = [
         }
         const product = createLoginomAgent(readSession, {
           terminalDisabled: policy.terminalDisabled,
+          terminalSource: () => Effect.runPromise(terminal.source),
+          managedPermissions,
           readMessage: (input) => Effect.runPromise(sessions.message(input)),
           bindOwnSkills: policy.ownSkills,
           registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),
@@ -242,7 +276,7 @@ export function configured(allowed = true) {
       Effect.gen(function* () {
         const global = yield* Global.Service
         const network = yield* Effect.promise(() => ServiceHost.networkMode(global.config))
-        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device", ownSkills: ownSkillsProfile() })
+        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network !== "online", ownSkills: ownSkillsProfile() })
       }),
     ),
     deps: [Global.node],

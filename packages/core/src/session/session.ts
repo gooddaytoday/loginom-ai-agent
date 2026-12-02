@@ -220,17 +220,16 @@ export const make = Effect.fn("Session.make")(function* () {
     const session = yield* get(sessionID)
     // The server owns completion recording even if the submitting client disconnects.
     const running = yield* Effect.gen(function* () {
+      const startFailed = (error: { message: string }) =>
+        synthetic(sessionID, {
+          text: `User shell command failed to start:\n${input.command}\n\n${error.message}`,
+          description: input.command,
+          metadata: { source: "shell", state: "error" },
+          resume: false,
+        }).pipe(Effect.orDie, Effect.andThen(Effect.die(error)))
       const started = yield* SessionShell.start({ session, command: input.command }).pipe(
         Effect.provideService(Instance.Service, instances),
-        Effect.tapError((error) =>
-          synthetic(sessionID, {
-            text: `User shell command failed to start:\n${input.command}\n\n${error.message}`,
-            description: input.command,
-            metadata: { source: "shell", state: "error" },
-            resume: false,
-          }),
-        ),
-        Effect.orDie,
+        Effect.catchTags({ AppProcessError: startFailed, "FileSystem.DirectoryNotFoundError": startFailed }),
       )
       yield* bus.publish(
         SessionEvent.Shell.Started,

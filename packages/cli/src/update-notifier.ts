@@ -3,6 +3,7 @@ export * as UpdateNotifier from "./update-notifier"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Product } from "@loginom-ai-agent/product"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { verifyUpdateSignature } from "@loginom-ai-agent/product/update-signature"
 import { LOGINOM_AI_AGENT_VERSION } from "./version"
 import { NetworkMode } from "./network-mode"
@@ -28,7 +29,7 @@ export async function notify(input: {
   isTTY?: boolean
   platform?: NodeJS.Platform
   arch?: string
-  policyFile?: string
+  policy?: MachinePolicy.Result
   publicKeys?: readonly string[]
   now?: number
   timeout?: number
@@ -66,12 +67,11 @@ export async function notify(input: {
     const current = input.current ?? LOGINOM_AI_AGENT_VERSION
     if (!releaseVersion(current)) return
     const platform = input.platform ?? process.platform
-    const policy = await readSettings(input.policyFile ?? policyPath(platform, env), signal)
-    if (policy.updates === "off") return
-    // Loginom AI Agent (B2.8): «Только этот компьютер» checks for no updates.
-    if ((await NetworkMode.read(input.config)) === "device") return
+    const policy = input.policy ?? (await MachinePolicy.read(signal))
+    if (policy.kind === "valid" && policy.fields.updates === "off") return
+    if ((await NetworkMode.read(input.config, policy)) !== "online") return
     const config = await readSettings(path.join(input.config, "updates.json"), signal)
-    const channel = policy.channel ?? config.channel ?? "stable"
+    const channel = (policy.kind === "valid" ? policy.fields.channel : undefined) ?? config.channel ?? "stable"
     if (channel !== "stable" && channel !== "unstable") return
     const base = new URL(`${feed.replace(/\/+$/, "")}/${channel}/`)
     if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) return
@@ -121,13 +121,6 @@ export async function notify(input: {
   } finally {
     controller.abort()
   }
-}
-
-export function policyPath(platform: NodeJS.Platform, env: NodeJS.ProcessEnv) {
-  if (platform === "win32")
-    return path.win32.join(env.ProgramData ?? "C:\\ProgramData", "Loginom AI Agent", "policy.json")
-  if (platform === "darwin") return "/Library/Application Support/Loginom AI Agent/policy.json"
-  return "/etc/loginom-ai-agent/policy.json"
 }
 
 async function readSettings(file: string, signal: AbortSignal) {

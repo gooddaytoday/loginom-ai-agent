@@ -1,0 +1,81 @@
+import { expect, test } from "bun:test"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import path from "node:path"
+import { NetworkMode } from "../src/network-mode"
+import { MachinePolicy } from "../src/policy"
+
+const file = "/etc/loginom-ai-agent/policy.json"
+
+test("the machine policy keeps the existing platform paths", () => {
+  expect(MachinePolicy.filePath("linux")).toBe(file)
+  expect(MachinePolicy.filePath("darwin")).toBe("/Library/Application Support/Loginom AI Agent/policy.json")
+  expect(MachinePolicy.filePath("win32", "D:\\ProgramData")).toBe("D:\\ProgramData\\Loginom AI Agent\\policy.json")
+})
+
+test.each([
+  "null",
+  "[]",
+  "{",
+  '{"network":"closed"}',
+  '{"unknown":true}',
+  '{"updates":false}',
+  '{"channel":"beta"}',
+  '{"feedUrl":"http://updates.example.test"}',
+  '{"feedUrl":"https://user:pass@updates.example.test"}',
+  '{"feedUrl":"https://updates.example.test?token=sample"}',
+])("a malformed or unsupported policy has a safe diagnostic (%s)", (input) => {
+  expect(MachinePolicy.parse(input, file)).toEqual({ kind: "invalid", reason: "format", file })
+})
+
+test("network and update locks belong to the fields the administrator set", () => {
+  const network = MachinePolicy.parse('{"network":"intranet"}', file)
+  expect(network.kind === "valid" && MachinePolicy.updateManaged(network.fields)).toBe(false)
+  expect(NetworkMode.managedMode(network)).toBe("intranet")
+
+  const updates = MachinePolicy.parse(
+    '{"updates":"off","channel":"stable","feedUrl":"https://updates.example.test"}',
+    file,
+  )
+  expect(updates.kind === "valid" && MachinePolicy.updateManaged(updates.fields)).toBe(true)
+  expect(NetworkMode.managedMode(updates)).toBeUndefined()
+})
+
+test("an explicit machine mode and invalid policy take precedence over a saved user preference", async () => {
+  const config = await mkdtemp(path.join(tmpdir(), "loginom-network-policy-"))
+  try {
+    await writeFile(path.join(config, "loginom-ai-agent.jsonc"), '{"network":"device"}')
+    const absent: MachinePolicy.Result = { kind: "absent", file }
+    expect(await NetworkMode.read(config, absent)).toBe("device")
+    await NetworkMode.save(config, "intranet")
+    expect(await NetworkMode.read(config, absent)).toBe("intranet")
+    expect(await NetworkMode.read(config, MachinePolicy.parse('{"network":"online"}', file))).toBe("online")
+    expect(await NetworkMode.read(config, MachinePolicy.parse('{"unknown":true}', file))).toBe("device")
+    expect(await NetworkMode.read(config, absent)).toBe("intranet")
+  } finally {
+    await rm(config, { recursive: true, force: true })
+  }
+})
+
+test("Desktop resolves the saved service config directory with the same machine priority as the CLI", async () => {
+  const config = await mkdtemp(path.join(tmpdir(), "loginom-service-network-"))
+  try {
+    const filename = "service-desktop.json"
+    const other = path.join(config, "other")
+    const env = { LOGINOM_AI_AGENT_CONFIG_DIR: other }
+    const absent: MachinePolicy.Result = { kind: "absent", file }
+
+    await NetworkMode.save(config, "online")
+    await NetworkMode.save(other, "device")
+    await writeFile(path.join(config, filename), JSON.stringify({ env, remote: false }))
+    expect(await NetworkMode.readService(config, filename, absent)).toBe("device")
+
+    const locked = MachinePolicy.parse('{"network":"intranet"}', file)
+    expect(await NetworkMode.readService(config, filename, locked)).toBe("intranet")
+
+    await writeFile(path.join(config, filename), JSON.stringify({ env, port: "invalid" }))
+    expect(await NetworkMode.readService(config, filename, absent)).toBe("online")
+  } finally {
+    await rm(config, { recursive: true, force: true })
+  }
+})

@@ -3,6 +3,7 @@ import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { TextField } from "@opencode/ui/text-field"
 import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js"
 import type definition from "./index"
+import ModeSettings from "./network-mode"
 import { initial, transition, type Command, type State } from "./network/machine"
 import { profileDirectory, profileService } from "./profile-service"
 
@@ -20,7 +21,7 @@ export default function NetworkPage() {
   const form = () => {
     const value = state()
 
-    return value.type === "ready" || value.type === "saving" || value.type === "reconciling" ? value : undefined
+    return "status" in value ? value : undefined
   }
 
   const port = () => form()?.status.port
@@ -40,7 +41,7 @@ export default function NetworkPage() {
   }
 
   const reconciling = () => state().type === "reconciling"
-  const busy = () => state().type === "saving" || reconciling()
+  const busy = () => form()?.type !== "ready"
   let controller: AbortController | undefined
 
   function dispatch(event: Parameters<typeof transition>[1]) {
@@ -55,7 +56,8 @@ export default function NetworkPage() {
 
     if (command.type === "cancel") return
     controller = new AbortController()
-    const signal = AbortSignal.any([controller.signal, ctx.signal, AbortSignal.timeout(12_000)])
+    const timeout = command.type === "save-mode" ? 35_000 : 12_000
+    const signal = AbortSignal.any([controller.signal, ctx.signal, AbortSignal.timeout(timeout)])
     const selected = untrack(target)
 
     const directory = await profileDirectory(selected?.server, signal)
@@ -67,6 +69,12 @@ export default function NetworkPage() {
       case "status": {
         const status = options && (await rpc?.status({}, options).catch(() => undefined))
         dispatch({ type: "loaded", attempt: command.attempt, status })
+        break
+      }
+
+      case "save-mode": {
+        const result = options && (await rpc?.saveMode({ mode: command.mode }, options).catch(() => undefined))
+        dispatch({ type: "mode-saved", attempt: command.attempt, result })
         break
       }
 
@@ -95,6 +103,16 @@ export default function NetworkPage() {
           </div>
         }
       >
+        <Show when={form()?.status.network}>
+          {(network) => (
+            <ModeSettings
+              network={network()}
+              busy={busy()}
+              failure={form()?.modeIssue}
+              save={(mode) => dispatch({ type: "save-mode", mode })}
+            />
+          )}
+        </Show>
         <ui.SettingsSection>
           <ui.SettingsRow
             id="network-proxy"

@@ -33,6 +33,7 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { ShellSelect } from "@opencode/core/shell/select"
+import { TerminalPolicy } from "@opencode/core/terminal-policy"
 import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -269,6 +270,7 @@ const locations = makeGlobalNode({
                 ),
               ),
             ),
+            Layer.succeed(TerminalPolicy.Service, { source: Effect.undefined, assertAllowed: Effect.void }),
             Layer.mock(McpTool.Service, { flush: Effect.void }),
             Layer.succeed(
               ShellSelect.Service,

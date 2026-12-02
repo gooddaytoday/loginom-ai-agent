@@ -100,6 +100,7 @@ import { WellKnown } from "../wellknown.js"
 import { WriteTool } from "../tool/plugin/write.js"
 import { AgentPlugin } from "./agent.js"
 import BrowserPlugin from "@opencode/plugin-browser"
+import { TerminalPolicy } from "../terminal-policy.js"
 import { PluginProduct } from "./product.js"
 import { CommandPlugin } from "./command.js"
 import { IdentityPlugin } from "./identity.js"
@@ -158,6 +159,7 @@ const services = [
   Npm.Service,
   Permission.Service,
   PluginProduct.Policy,
+  TerminalPolicy.Service,
   Form.Service,
   ReadToolFileSystem.Service,
   Reference.Service,
@@ -221,6 +223,7 @@ export const requirements = LayerNode.group([
   Npm.node,
   Permission.node,
   PluginProduct.node,
+  TerminalPolicy.node,
   Form.node,
   ReadToolFileSystem.node,
   Reference.node,
