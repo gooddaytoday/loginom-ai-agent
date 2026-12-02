@@ -660,9 +660,8 @@ async function handle(message) {
         if (sampleRetirement && !cleanupPending) return "released"
         if (!sampleRetirement && cleanupPending) return refused
         const snapshot = await state.bridge.packageState(page, false, true)
-        const clean = snapshot?.open === false || snapshot?.modified === false
-          && (!sampleRetirement || snapshot.open === true && typeof snapshot.path === "string" && snapshot.path.length > 0)
-        if (lock.cancelled || !ownsAllPages() || (!page.isClosed() && lock.inputLocked !== true) || !clean) return refused
+        const canClose = snapshot?.open === false || (!sampleRetirement && snapshot?.modified === false)
+        if (lock.cancelled || !ownsAllPages() || (!page.isClosed() && lock.inputLocked !== true) || !canClose) return refused
         return sampleRetirement ? "ready" : true
       })
       send({ id: message.id, result: await ready.catch(() => refused) })

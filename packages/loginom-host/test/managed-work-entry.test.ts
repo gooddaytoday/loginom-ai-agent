@@ -323,9 +323,13 @@ async function managedFixture() {
         },
         async packageState(page, busy, inventory) {
           if (page.isClosed()) return readPackage(page, null, busy, inventory);
-          if (inventory) return page.context().inputLocked && !work().unknownInventory
-            ? { open: true, path: work().pathlessDraft ? null : '/user/Sales.lgp',
-                modified: work().dirty === true || filter === 'draft-filter' } : null;
+          if (inventory) {
+            const state = work();
+            if (!page.context().inputLocked || state.unknownInventory) return null;
+            if (state.emptyWindow) return { open: false, path: null, modified: null };
+            return { open: true, path: state.pathlessDraft ? null : '/user/Sales.lgp',
+              modified: state.dirty === true || filter === 'draft-filter' };
+          }
           if (!existsSync(${JSON.stringify(snapshotHold)})) return { open: true, path: '/user/Sales.lgp' };
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await setTimeout(5);
           return { staleForSeconds: busy ? 2 : null };
@@ -596,7 +600,7 @@ async function managedDock(
   return { dock, tools, receipts }
 }
 
-test("a lost sample reply allows Save and the next step after reopening the window", async () => {
+test("a lost sample reply allows Save and the next step after replacing an empty window", async () => {
   const { node, directory, work } = await managedFixture()
   const { host, close } = await managedHost(directory, node, true)
   const session = Session.ID.make("ses_sample_cleanup")
@@ -604,9 +608,10 @@ test("a lost sample reply allows Save and the next step after reopening the wind
   const path = "/user/Sales.lgp"
   const prepare = { intent: "open_package", package_path: path }
   const receipt = { generation: 1, operationId: "sample", executionId: "execution", portGuid: "lost-reply" }
+  const preparedWindow = { activeWork: false, unsettledWork: false, prepared: true, requirePreparation: true }
   try {
     await waitForKnowledge(host)
-    await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, prepared: true, requirePreparation: true }))
+    await Bun.write(work, JSON.stringify(preparedWindow))
     const first = await LoginomHost.acquire(session)
     if (!first) throw Error("Adapter unavailable")
     await first.scope("bind", { taskMessageID: task, profile: "loginom-automation" })
@@ -616,8 +621,10 @@ test("a lost sample reply allows Save and the next step after reopening the wind
     expect(await LoginomHost.readNodeOutput(session, receipt)).toBeNull()
     expect(host.journal.pending()).toEqual([])
 
+    await Bun.write(work, JSON.stringify({ ...preparedWindow, emptyWindow: true }))
     const next = await LoginomHost.acquire(session)
     if (!next) throw Error("Adapter unavailable")
+    await Bun.write(work, JSON.stringify(preparedWindow))
     await next.scope("bind", { taskMessageID: task, profile: "loginom-automation" })
     const refused = await next.call("dock_prepare", { ...prepare, fixtureNotReady: true }, task)
     expect(await dockToolResult(Schema.decodeUnknownSync(DockReply)(refused), next.generation)).toMatchObject({
@@ -646,7 +653,7 @@ test("a lost sample reply allows Save and the next step after reopening the wind
   }
 }, 30_000)
 
-test.each(["late cleanup before acquire", "dirty package", "unknown package state", "pathless draft"])(
+test.each(["late cleanup before acquire", "clean open package", "dirty package", "unknown package state", "pathless draft"])(
   "sample cleanup protects the original window with %s",
   async (scenario) => {
     const { node, directory, work, lateSampleCleanup } = await managedFixture()

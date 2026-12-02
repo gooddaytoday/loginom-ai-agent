@@ -1214,7 +1214,7 @@ export async function createLoginomHost(options: {
             if (result === "released") sampleCleanupPending.delete(child)
             continue
           }
-          // Keep the input lock through close so a clean package cannot become dirty between proof and retirement.
+          // Keep input locked through close so a package cannot be opened after the empty-window check.
           readCleanupRestarts.add(chat)
         }
         generation.children.delete(chat)
