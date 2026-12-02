@@ -15,3 +15,9 @@ export function runtimeCallTimeout(name, args) {
       ? args.budget_ms : args.kind === "context" ? 600_000 : 300_000
   return budget + 15_000
 }
+
+export const nodeOutputReadBudget = 12_000
+export const nodeOutputCleanupAllowance = 3_000
+export const nodeOutputCleanupProbeTimeout = 2_000
+export const writeOutcomePrepareTimeout =
+  nodeOutputReadBudget + nodeOutputCleanupAllowance + nodeOutputCleanupProbeTimeout + 8_000

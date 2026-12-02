@@ -3,20 +3,28 @@ import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
+import type { LoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { decodeFacts } from "./step-phrase"
 
 const text = Schema.NonEmptyString
 
-// #1510 adds this projection to the v1 block. The turn RPC still uses the producer's wire records.
+type ProducerReceipt = NonNullable<LoginomMetadata["export"]>
+
 const receipt = Schema.Struct({
   artifactId: text,
   destination: text,
   bytes: NonNegativeInt,
   name: text,
   node: Schema.Struct({ nodeId: text }),
-})
+}) satisfies Schema.Decoder<
+  Pick<ProducerReceipt, "artifactId" | "destination" | "bytes" | "name"> & { node: Pick<ProducerReceipt["node"], "nodeId"> }
+>
 
-const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({ export: receipt }))
+const destinationOmitted = Schema.is(Schema.Struct({ "export.destination": NonNegativeInt }))
+const decodeReceipt = Schema.decodeUnknownOption(
+  Schema.Struct({ export: receipt, omitted: Schema.optionalKey(Schema.Unknown) }),
+)
+const decodeDestination = Schema.decodeUnknownOption(text)
 
 const decodeOutputFiles = Schema.decodeUnknownOption(
   Schema.Array(
@@ -66,8 +74,15 @@ export function confirmedExport(tool: string, status: string | undefined, metada
 
   const facts = Option.getOrUndefined(decodeFacts(metadata?.loginom))
 
-  if (facts?.state === "settled" && facts.status === "SUCCEEDED")
-    return Option.getOrUndefined(decodeReceipt(metadata?.loginom))?.export
+  if (facts?.state !== "settled" || facts.status !== "SUCCEEDED") return
+
+  const decoded = Option.getOrUndefined(decodeReceipt(metadata?.loginom))
+  if (!decoded) return
+
+  const destination = destinationOmitted(decoded.omitted)
+    ? Option.getOrUndefined(decodeDestination(metadata?.loginomExportDestination))
+    : undefined
+  return destination ? { ...decoded.export, destination } : decoded.export
 }
 
 export function localExportPath(receipt: ExportReceipt, metadata: ToolMetadata) {

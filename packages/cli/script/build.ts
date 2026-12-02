@@ -189,7 +189,8 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
       simulationGraphPlugin,
       modelsSnapshot,
     ],
-    external: ["node-gyp"],
+    // Bun follows ffi-rs's static requires, including its ia32 branch on Windows x64.
+    external: ["node-gyp", "@yuuang/ffi-rs-win32-ia32-msvc"],
     format: "esm",
     minify: true,
     bytecode: true,

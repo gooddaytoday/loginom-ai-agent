@@ -12,15 +12,17 @@ import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { type DashboardRead, PublicationSource } from "@loginom-ai-agent/loginom-host/dashboard"
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
+import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
-import { decodeFolderListings, packageConnectionError, type ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
+import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
 import { PackageSnapshot } from "./package-state-contract"
 
@@ -34,9 +36,12 @@ export type Connection = {
 type Started = {
   readonly directory: string
   readonly network?: NetworkMode.Mode
+  readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
   held: Map<Lease, string>
+  sessions: Set<string>
+  packageQuit?: string
   closing?: Promise<void>
 }
 
@@ -69,6 +74,7 @@ const decodePackageSnapshot = Schema.decodeUnknownSync(PackageSnapshot, { onExce
  */
 export async function start(input: {
   data: string
+  networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
   network?: NetworkMode.Mode
   connect?: () => Promise<Connection>
@@ -96,9 +102,11 @@ export async function start(input: {
   const current: Started = {
     directory,
     network: input.network,
+    networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
     held: new Map(),
+    sessions: new Set(),
   }
   current.ready = (connect?.() ?? Promise.resolve(undefined)).then(
     (connection) => {
@@ -200,11 +208,48 @@ export async function packageState(sessionID: string, signal: AbortSignal) {
     : decodePackageSnapshot(result)
 }
 
+export async function packageInventory() {
+  const sessions = [...(state.current?.sessions ?? [])]
+  return sessions.length ? request("package.inventory", sessions) : []
+}
+
+export function packageAction(input: { sessionID: string; path: string | null; decision: "save" | "discard" | "clean"; close: boolean; targetId?: string }) {
+  return request("package.action", input)
+}
+
+export async function preparePackageQuit(attempt: string, uncheckedSessions?: readonly string[]) {
+  const current = state.current
+  if (!current) return true
+  if (current.packageQuit || current.closing) return false
+  current.packageQuit = attempt
+  if (!connected() && !current.sessions.size) {
+    setTimeout(() => {
+      if (current.packageQuit === attempt) current.packageQuit = undefined
+    }, 120_000).unref()
+    return true
+  }
+  try {
+    const input = uncheckedSessions?.length ? { attempt, uncheckedSessions } : attempt
+    return await request("package.quit.prepare", input, 8000).catch(() => false) === true
+  } finally {
+    if (current.packageQuit === attempt) current.packageQuit = undefined
+  }
+}
+
+export async function releasePackageQuit(attempt: string) {
+  const current = state.current
+  const released = !connected() || await request("package.quit.release", attempt, 4500).catch(() => false) === true
+  if (released && current?.packageQuit === attempt) current.packageQuit = undefined
+  return released
+}
+
 export async function checkStepState(input: typeof StepCheckRequest.Type): Promise<typeof StepCheckResult.Type> {
   return request("checkStepState", input)
     .then(Schema.decodeUnknownSync(StepCheckResult))
     .catch(() => ({ state: "unavailable", retryAvailable: false }))
 }
+
+export const networkSettings = () => state.current?.networkSettings
 
 export const connectionSettings = {
   request,
@@ -255,6 +300,19 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   return request("packages.upload", input, 145_000, signal)
 }
 
+export async function storedPackageSchema(input: StoredPackage, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const view = await connectionView()
+  if (view.generation !== input.generation) return null
+  if (view.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
+  const snapshot = await request("packages.schema", input, 145_000, signal)
+  signal.throwIfAborted()
+  const after = await connectionView()
+  if (after.generation !== input.generation) return null
+  if (after.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
+  return snapshot
+}
+
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {
   const current = state.current
   const connection = await current?.ready
@@ -291,8 +349,8 @@ export function close() {
  */
 export async function acquire(session: string) {
   const current = state.current
-  if (!current || current.closing) return undefined
-  if (!(await current.ready) || current.closing) return undefined
+  if (!current || current.closing || current.packageQuit) return undefined
+  if (!(await current.ready) || current.closing || current.packageQuit) return undefined
   // Recorded before the Host run exists, so a process killed at any point after this leaves the record behind.
   const file = join(current.directory, randomUUID() + ".json")
   await writeFile(file + ".tmp", JSON.stringify({ session, pid: process.pid }), { mode: 0o600 })
@@ -306,6 +364,7 @@ export async function acquire(session: string) {
     return undefined
   }
   current.held.set(lease, file)
+  current.sessions.add(session)
   return lease
 }
 

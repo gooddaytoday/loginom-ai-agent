@@ -4,7 +4,8 @@ import type {
   SessionMessageAssistantTool,
   SessionMessageToolStateError,
 } from "@opencode/client/promise"
-import { isExportRequest } from "./export-receipt"
+import { dockToolResult } from "../../../loginom-agent/src/dock"
+import { confirmedExport, isExportRequest } from "./export-receipt"
 
 function tool(name: string, input: SessionMessageToolStateError["input"]): SessionMessageAssistantTool {
   return {
@@ -39,4 +40,39 @@ test("only an earlier apply classifies an otherwise unknown export resume", () =
   expect(isExportRequest(resume, current, () => [current, later])).toBe(false)
   expect(isExportRequest(resume, assistant("msg_current", apply, resume), () => [])).toBe(true)
   expect(isExportRequest(resume, assistant("msg_current", resume, apply), () => [])).toBe(false)
+})
+
+test("recovers a long destination from the producer's confirmed export metadata", async () => {
+  const destination = "/server/exports/" + Array(9).fill("界".repeat(75)).join("/") + "/отчёт.csv"
+  const { metadata } = await dockToolResult(
+    {
+      content: [{ type: "text", text: "Export confirmed" }],
+      _meta: { loginom: { v: 1, operationId: "sales", state: "settled", status: "SUCCEEDED" } },
+    },
+    1,
+    {
+      toolCallId: "sales",
+      agent: {
+        export: {
+          artifactId: "artifact-sales",
+          verificationId: "sales:export-download",
+          destination,
+          name: "отчёт.csv",
+          bytes: 24,
+          sha256: "a".repeat(64),
+          node: { documentId: "doc", workflowId: "flow", nodeId: "node-sales" },
+        },
+      },
+    },
+  )
+
+  expect(confirmedExport("loginom_dock_node_cancel", "completed", metadata)?.destination).toBe(destination)
+  expect(metadata?.loginom).toMatchObject({
+    v: 1,
+    operationId: "sales",
+    state: "settled",
+    status: "SUCCEEDED",
+    export: { destination: expect.stringContaining("…") },
+    omitted: { "export.destination": expect.any(Number) },
+  })
 })

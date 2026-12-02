@@ -9,7 +9,13 @@ import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { locationErrors, requestRef, sessionInfo } from "../location"
 
-export const callPluginRpc = (params: { rpcID: string; method: string }, payload: { input?: unknown }) =>
+export const callRpc = ({
+  params,
+  payload,
+}: {
+  params: { rpcID: string; method: string }
+  payload: { input?: unknown }
+}) =>
   Effect.gen(function* () {
     const rpc = yield* Rpc.Service
     const output = yield* rpc.call(params.rpcID, params.method, payload.input)
@@ -38,7 +44,7 @@ export const RpcHandler = HttpApiBuilder.group(Api, "server.rpc", (handlers) =>
     const instances = yield* Instance.Service
 
     return handlers.handle("rpc.call", ({ params, payload, request }) => {
-      const call = callPluginRpc(params, payload)
+      const call = callRpc({ params, payload })
       const sessionID = request.headers["x-opencode-session"]
       if (sessionID === undefined || !PluginProduct.usesSessionRpcLocation(params.rpcID, params.method)) return call
 

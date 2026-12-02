@@ -23,4 +23,6 @@ export const Busy = Schema.Struct({
   active: Schema.Boolean,
 })
 export const decodeBusy = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(Busy)(value))
-export type DockProgress = { loginomStep: StepProgress } | { loginom: unknown }
+const VerifiedUpload = Schema.Struct({ upload: Schema.Unknown, generation: Schema.Int })
+export const decodeVerifiedUpload = Schema.decodeUnknownOption(VerifiedUpload)
+export type DockProgress = { loginomStep: StepProgress } | { loginom: unknown } | typeof VerifiedUpload.Type

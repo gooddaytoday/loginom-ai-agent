@@ -15,9 +15,12 @@ import {loginBrowser} from '../../src/connection-check.mjs';
 import {browserProcessEnvironment} from '../lib/bridge.mjs';
 import {browserServerDownloadProgress} from '../lib/executor.mjs';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox, productBrowserExecutable} from './support/chromium-fixture.mjs';
+
+const browserPath = process.env.LOGINOM_DOCK_TEST_BROWSER;
 
 test('Chromium progress tracks only the owned page transfer before saveAs completes',{
- skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,timeout:30000,
+ skip:!browserPath,timeout:30000,
 },async t=>{
  const directory=await mkdtemp(join(tmpdir(),'server-byte-progress-'));
  const responses=[];
@@ -30,9 +33,13 @@ test('Chromium progress tracks only the owned page transfer before saveAs comple
  });
  await new Promise(resolve=>http.listen(0,'127.0.0.1',resolve));
  const origin=`http://127.0.0.1:${http.address().port}`;
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,
-  chromiumSandbox:true,downloadsPath:directory});
- t.after(async()=>{await browser.close();http.closeAllConnections();await new Promise(resolve=>http.close(resolve));await rm(directory,{recursive:true,force:true});});
+ let browser;
+ t.after(async()=>{
+  try{await browser?.close();}
+  finally{http.closeAllConnections();await new Promise(resolve=>http.close(resolve));await rm(directory,{recursive:true,force:true});}
+ });
+ browser=await chromium.launch({executablePath:browserPath,headless:true,
+  chromiumSandbox,downloadsPath:directory});
  const context=await browser.newContext({acceptDownloads:true}),page=await context.newPage(),foreign=await context.newPage();
  await page.goto(origin);await foreign.goto(origin);
  await page.evaluate(()=>{
@@ -114,7 +121,7 @@ if (window.downloadMode === 'blob') {
 
 for (const owner of ['mcp', 'managed']) {
   test(`${owner} browser selects downloads before the first page script and retains uploads`, {
-    skip: !process.env.LOGINOM_DOCK_TEST_BROWSER && 'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',
+    skip: !browserPath && 'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',
     timeout: 90000,
   }, async t => {
     const directory = await mkdtemp(join(tmpdir(), 'dock-browser-downloads-'));
@@ -128,14 +135,15 @@ for (const owner of ['mcp', 'managed']) {
     const handles = {};
     try {
       const headless = process.env.LOGINOM_DOCK_TEST_HEADED !== '1';
+      const executable = await productBrowserExecutable(browserPath, directory);
       const session = await createSession({stateDir: directory, mode:'executor-replay', agent:'codex', adapterRevision:'test', loginomUrl:url}, {
-        headless, managed:{directory:join(directory,'session'), browserPath:process.env.LOGINOM_DOCK_TEST_BROWSER, browserRoot:dirname(process.env.LOGINOM_DOCK_TEST_BROWSER)},
+        headless, managed:{directory:join(directory,'session'), browserPath:executable, browserRoot:dirname(browserPath)},
       });
       const config = JSON.parse(await readFile(session.browserConfig, 'utf8'));
       assert.equal(config.browser.launchOptions.downloadsPath,join(session.directory,'d'));
       await writeFile(join(session.metadata.artifacts, 'input.csv'), 'value\n42\n');
       if (owner === 'managed') {
-        const authenticated = await loginBrowser({browserPath:process.env.LOGINOM_DOCK_TEST_BROWSER, profile:join(directory,'authenticated'),
+        const authenticated = await loginBrowser({browserPath:executable, profile:join(directory,'authenticated'),
           candidate:{url, username:'user', password:''}, headless, keepOpen:true,
           downloadsPath:config.browser.launchOptions.downloadsPath});
         handles.context = authenticated.context;
@@ -288,7 +296,7 @@ for (const owner of ['mcp', 'managed']) {
 }
 
 test('owned upload dismisses only the observed Loginom toast debugger confirm through pinned MCP', {
- skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,timeout:30000,
+ skip:!browserPath,timeout:30000,
 },async t=>{
  const {guardUploadDebugDialog}=await import('../lib/artifact-discovery.mjs');
  const directory=await mkdtemp(join(tmpdir(),'upload-dialog-'));
@@ -297,7 +305,8 @@ test('owned upload dismisses only the observed Loginom toast debugger confirm th
  const url=`http://127.0.0.1:${http.address().port}/app/`,origin=new URL(url).origin;
  const client=new Client({name:'upload-dialog',version:'1'});let context,server;
  try{
-  context=(await loginBrowser({browserPath:process.env.LOGINOM_DOCK_TEST_BROWSER,profile:join(directory,'browser'),candidate:{url,username:'user',password:''},headless:true,keepOpen:true})).context;
+  const executable=await productBrowserExecutable(browserPath,directory);
+  context=(await loginBrowser({browserPath:executable,profile:join(directory,'browser'),candidate:{url,username:'user',password:''},headless:true,keepOpen:true})).context;
   server=await createConnection({snapshot:{mode:'none'}},async()=>context);
   const [local,remote]=InMemoryTransport.createLinkedPair();await server.connect(remote);await client.connect(local);
   const task={operation_id:'upload-test',expected_origin:origin,expected_build:'7.4.2'};

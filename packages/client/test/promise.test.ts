@@ -49,7 +49,6 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.file)).toEqual(["read", "list", "find", "write", "watch", "unwatch"])
   expect(Object.keys(client.mcp)).toEqual(["list", "resource", "add", "remove", "connect", "disconnect", "client"])
   expect(Object.keys(client.config)).toEqual(["get", "shells", "update"])
-  expect(Object.keys(client.rpc)).toEqual(["call"])
   expect(Object.keys(client.vcs)).toEqual(["init", "get", "base", "status", "branch", "diff"])
   expect(Object.keys(client.pty)).toEqual(["list", "create", "get", "update", "remove", "connect"])
   expect(Object.keys(client.pty.connect)).toEqual(["token"])
@@ -65,13 +64,15 @@ test("exposes every standard HTTP API group", () => {
     "schedule",
     "artifacts",
     "job",
+    "project",
     "rpc",
     "migration",
     "usage",
     "config",
   ])
   expect(Object.keys(client.experimental.job)).toEqual(["list"])
-  expect(Object.keys(client.experimental.rpc)).toEqual(["callSession"])
+  expect(Object.keys(client.experimental.rpc)).toEqual(["session"])
+  expect(Object.keys(client.experimental.rpc.session)).toEqual(["call"])
   expect(Object.keys(client.experimental.session)).toEqual([
     "stats",
     "import",
@@ -174,6 +175,7 @@ test("nests a method under client.experimental exactly when its route is experim
   ])
   expect(Object.keys(client.shell)).toEqual(["list", "create", "get", "output", "remove"])
   expect(Object.keys(client.project)).toEqual(["list", "update"])
+  expect(Object.keys(client.experimental.project)).toEqual(["list", "register", "forget"])
   expect(Object.keys(client.worktree)).toEqual(["list", "create", "remove", "refresh"])
 })
 

@@ -22,6 +22,7 @@ import {
   type ParentProps,
 } from "solid-js"
 import { createStore } from "solid-js/store"
+import { useOpenNavigationProject } from "@/runtime/plugin/navigation"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { containsDirectory, getFilename } from "@opencode/util/path"
 import { useServer } from "@/runtime/server/current"
@@ -115,6 +116,7 @@ export function SessionLocation(props: {
   const layout = useLayout()
   const settingsSurface = useSettingsSurface()
   const navigate = useNavigate()
+  const openProjectPage = useOpenNavigationProject()
   const collapse = useContext(SessionHeaderCollapse)
   const [store, setStore] = createStore({ open: false })
 
@@ -186,7 +188,7 @@ export function SessionLocation(props: {
   const openProject = () => {
     const project = props.project
 
-    if (!project) return
+    if (!project || openProjectPage(server.key, project.worktree)) return
     server.ctx.projects.touch(project.worktree)
     layout.home.setSelection({ server: server.key, directory: project.worktree })
     navigate("/")

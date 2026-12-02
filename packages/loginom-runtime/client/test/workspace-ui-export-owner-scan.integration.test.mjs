@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {makeWorkspaceUiCode} from '../lib/workspace-ui.mjs';
 import {EXPORT_FIELDS} from '../lib/text-export-parameters.mjs';
 
@@ -15,7 +16,7 @@ const binding={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix,tab_tid:'
 // after focus each native geometry/style/hit-test read is charged a fixed
 // page-clock cost, as in storageScrollCostFixture.
 async function fixture(t,{fault}={}) {
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
  t.after(()=>browser.close());
  const page=await browser.newPage({viewport:{width:1280,height:800}});
  await page.route('http://owner.test/**',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><body style="margin:0"></body>'}));

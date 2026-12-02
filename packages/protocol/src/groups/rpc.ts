@@ -1,4 +1,3 @@
-import { Session } from "@opencode/schema/session"
 import { optional } from "@opencode/schema/schema"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
@@ -29,21 +28,3 @@ export const RpcGroup = HttpApiGroup.make("server.rpc")
       ),
   )
   .annotateMerge(OpenApi.annotations({ title: "rpc", description: "Plugin RPC routes." }))
-
-export const SessionRpcEndpoint = HttpApiEndpoint.post(
-  "experimental.rpc.callSession",
-  "/api/experimental/rpc/session/:sessionID/:rpcID/:method",
-  {
-    params: { sessionID: Session.ID, rpcID: Schema.String, method: Schema.String },
-    payload: RpcInput,
-    success: RpcOutput,
-    error: [RpcError, RpcInternalError],
-  },
-).annotateMerge(
-  OpenApi.annotations({
-    identifier: "experimental.rpc.callSession",
-    summary: "Call a plugin RPC in a session's instance",
-    description:
-      "Experimental: may change without compatibility guarantees. Dispatch a method in the server-resolved instance that owns the session.",
-  }),
-)

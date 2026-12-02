@@ -85,7 +85,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       ({ client, serverID, sessionID, messageID, reads }, signal) => {
         const read = Effect.tryPromise({
           try: async (requestSignal) => {
-            const { output } = await client.experimental.rpc.callSession(
+            const { output } = await client.experimental.rpc.session.call(
               {
                 rpcID: "loginom.exports",
                 method: "turn",

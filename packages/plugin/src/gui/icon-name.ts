@@ -154,6 +154,7 @@ export type IconName =
   | "square-arrow-top-right"
   | "status"
   | "status-active"
+  | "status-dot"
   | "stop"
   | "task"
   | "terminal"
