@@ -2327,6 +2327,7 @@ test("inactive tabs load attention and inbox, but read the transcript only on se
     page.waitForResponse((response) => new URL(response.url()).pathname === `/api/session/${fixture.targetID}/inbox`),
   ])
 
+  await page.clock.install()
   await page.goto(sessionHref(fixture.sourceID))
   await expectSessionTitle(page, fixture.expected.sourceTitle)
   await expect(page.locator(`[data-timeline-part-id="msg_${fixture.sourceID}_assistant:text:0"]`)).toContainText(
@@ -2337,7 +2338,13 @@ test("inactive tabs load attention and inbox, but read the transcript only on se
   expect(reads.filter((path) => path === `/api/session/${fixture.targetID}/form`)).toEqual([])
 
   const child = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(fixture.childID)}"])`)
-  await child.getByRole("button", { name: "Close tab", exact: true }).click()
+  const closeChild = child.getByRole("button", { name: "Close tab", exact: true })
+  await holdClock(page)
+  await closeChild.hover()
+  // A full dwell over the close button must leave the child's transcript unread.
+  await page.clock.runFor(150)
+  await page.clock.resume()
+  await closeChild.click()
   await expect(child).toHaveCount(0)
   await expectPath(page, sessionHref(fixture.sourceID))
 
@@ -2860,8 +2867,7 @@ test("with the side panel open, ⌘W closes its tabs from anywhere, ⌥⌘W the 
   await expectPath(page, sessionHref(beta.id))
 })
 
-// Stops the clock `page.clock.install()` set up, so the ⌘W guard's rest after the panel empties only moves when the
-// test moves it, however slow the runner.
+// Pause the installed clock after the UI is ready so the runner's timing cannot affect the gesture under test.
 const holdClock = (page: Page) => page.evaluate(() => Date.now()).then((now) => page.clock.pauseAt(now + 1_000))
 
 // Closes Alpha's side tabs with ⌘W until the side panel empties and collapses, as an overshooting hand would.
