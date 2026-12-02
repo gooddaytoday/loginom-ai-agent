@@ -24,6 +24,7 @@ export function createTurnPresentation(
   base: ReturnType<typeof createTimelineProjection>,
   disclosure: TurnDisclosure,
   detail: Accessor<TimelineDetail>,
+  sessionKey: Accessor<string>,
 ) {
   const host = usePluginHost()
 
@@ -45,6 +46,7 @@ export function createTurnPresentation(
     const indexes = new Map(transcript.map((message, index) => [message.id, index] as const))
     const legacy = SessionTurn.legacy(transcript)
     const phases = base.turnPhaseByID()
+    const key = sessionKey()
 
     for (const [id, messages] of base.assistantMessagesByParent()) {
       if (base.messageByID().get(id)?.type !== "user") continue
@@ -55,10 +57,11 @@ export function createTurnPresentation(
       let input: TurnPresentationInput
 
       if (phase === "working" || phase === "thinking" || phase === "retrying") {
-        input = { phase: "working", messages, todos: sessionTodos(messages) }
+        input = { phase: "working", sessionKey: key, messages, todos: sessionTodos(messages) }
       } else if (phase === "idle" && last?.time.completed !== undefined) {
         input = {
           phase: "completed",
+          sessionKey: key,
           messages,
           durationMs: SessionTurn.duration(transcript, last, { legacy, index: indexes.get(last.id) }),
         }

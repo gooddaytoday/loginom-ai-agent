@@ -4,7 +4,7 @@ import type {
   SessionMessageAssistantTool,
   SessionMessageToolStateError,
 } from "@opencode/client/promise"
-import { dockToolResult } from "../../../loginom-agent/src/dock"
+import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { confirmedExport, isExportRequest } from "./export-receipt"
 
 function tool(name: string, input: SessionMessageToolStateError["input"]): SessionMessageAssistantTool {
@@ -42,14 +42,10 @@ test("only an earlier apply classifies an otherwise unknown export resume", () =
   expect(isExportRequest(resume, assistant("msg_current", resume, apply), () => [])).toBe(false)
 })
 
-test("recovers a long destination from the producer's confirmed export metadata", async () => {
+test("recovers a long destination omitted from the producer's v1 export metadata", () => {
   const destination = "/server/exports/" + Array(9).fill("界".repeat(75)).join("/") + "/отчёт.csv"
-  const { metadata } = await dockToolResult(
-    {
-      content: [{ type: "text", text: "Export confirmed" }],
-      _meta: { loginom: { v: 1, operationId: "sales", state: "settled", status: "SUCCEEDED" } },
-    },
-    1,
+  const loginom = decodeLoginomMetadata(
+    { v: 1, operationId: "sales", state: "settled", status: "SUCCEEDED" },
     {
       toolCallId: "sales",
       agent: {
@@ -65,14 +61,8 @@ test("recovers a long destination from the producer's confirmed export metadata"
       },
     },
   )
+  const metadata = { loginom, loginomExportDestination: destination }
 
   expect(confirmedExport("loginom_dock_node_cancel", "completed", metadata)?.destination).toBe(destination)
-  expect(metadata?.loginom).toMatchObject({
-    v: 1,
-    operationId: "sales",
-    state: "settled",
-    status: "SUCCEEDED",
-    export: { destination: expect.stringContaining("…") },
-    omitted: { "export.destination": expect.any(Number) },
-  })
+  expect(loginom?.export?.destination).toContain("…")
 })

@@ -249,7 +249,7 @@ Built-ins can also register a `TurnPresentation` with `ctx.add(TurnPresentation,
 receives the turn's assistant messages, plus its todos while working or its duration once completed. Returning
 `undefined` leaves the turn's presentation in place. A completed summary lets the reader disclose the activity;
 the answer and rows that carry results stay in view. A built-in can mark result rows with `visibleToolIDs`. A summary can also supply a `footer` component after the answer.
-The footer receives the owning server, session and user message IDs, and the loaded assistant messages.
+The description receives the owning session key. The footer receives the server, session and user message IDs, and the loaded assistant messages.
 Use `createLatest` for a footer that reads server data so the timeline stays mounted while the request runs.
 Use `client.experimental.rpc.session.call` when the method belongs to the instance that owns the session.
 The host accepts `Page` and `TurnPresentation` registrations only from built-in plugins.

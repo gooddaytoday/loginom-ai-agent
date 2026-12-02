@@ -15,7 +15,7 @@ import { projectUploadSteps } from "./upload-timeline"
 
 const modes = ["compact", "detailed"] as const
 
-type StepConfirmation = (sessionKey: string, id: string) => boolean
+export type StepConfirmation = (sessionKey: string, id: string) => boolean
 
 type OutputSelection = {
   current(turn: string): string | undefined

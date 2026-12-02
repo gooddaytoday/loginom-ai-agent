@@ -115,7 +115,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupPackageSchema(ctx)
   registerNodeContext(ctx)
   windowSetup(ctx)
-  setupTurnPresentation(ctx)
+  setupTurnPresentation(ctx, failure.confirmed)
   registerPackageWindows(ctx)
 
   const connection = createConnection(ctx)

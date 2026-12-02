@@ -267,6 +267,8 @@ export interface TurnTodo {
 
 /** A completed or active turn as seen by a timeline contribution. */
 export type TurnPresentationInput = {
+  /** The owning session key, matching `SessionRef.key`. */
+  readonly sessionKey: string
   /** Assistant messages in transcript order. */
   readonly messages: readonly SessionMessageAssistant[]
 } & (

@@ -13,7 +13,8 @@ import { createMemo, Show } from "solid-js"
 import { confirmedExport, isExportRequest } from "./export-receipt"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
-import { decodeFacts, loginomStepPhrase } from "./step-phrase"
+import { completedUpload, decodeFacts, loginomStepPhrase } from "./step-phrase"
+import type { StepConfirmation } from "./step-renderer"
 
 const decodeTurnFiles = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -42,14 +43,20 @@ function carriesExport(call: SessionMessageAssistantTool) {
 function showsResult(call: SessionMessageAssistantTool) {
   if (call.state.status !== "completed") return false
 
-  if (carriesExport(call)) return true
+  const metadata = call.state.metadata
+  const facts = Option.getOrUndefined(decodeFacts(metadata?.loginom))
 
-  const output = decodeNodeOutput(call.state.metadata?.loginom)
+  if (carriesExport(call) || completedUpload(facts)) return true
+
+  if (call.name === "loginom_dock_operation_inspect" && facts?.state === "settled" && facts.status === "SUCCEEDED")
+    return true
+
+  const output = decodeNodeOutput(metadata?.loginom)
 
   return output !== undefined && (output.ports.length > 0 || output.reads.length > 0)
 }
 
-const setup: Plugin.Setup<typeof definition> = (ctx) => {
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: StepConfirmation) {
   const exportReads = Semaphore.makeUnsafe(1)
   const backgroundReads = Semaphore.makeUnsafe(1)
 
@@ -219,7 +226,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       if (actions.length > displayed.length) displayed.push("…")
 
-      const visibleToolIDs = calls.filter(showsResult).map((call) => call.id)
+      const visibleToolIDs = calls
+        .filter((call) => showsResult(call) || confirmed(input.sessionKey, call.id))
+        .map((call) => call.id)
 
       return {
         kind: "summary",

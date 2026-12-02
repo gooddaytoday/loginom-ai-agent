@@ -188,7 +188,12 @@ function MessageTimelineView(
   const parentID = props.data.parentID
   const parentTitle = props.data.parentTitle
   const childTitle = props.data.childTitle
-  const turns = createTurnPresentation(props.data.projection, props.turnDisclosure, props.data.timelineDetail)
+  const turns = createTurnPresentation(
+    props.data.projection,
+    props.turnDisclosure,
+    props.data.timelineDetail,
+    () => props.view.key,
+  )
   const projection = turns.projection
   const sessionDirectory = createMemo(() => props.session.data.info()?.location.directory ?? sdk().directory)
 

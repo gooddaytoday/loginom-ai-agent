@@ -1110,6 +1110,10 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const longDestination = "/server/exports/" + Array(9).fill("界".repeat(75)).join("/") + "/отчёт.csv"
         expect(Buffer.byteLength(longDestination)).toBe(2064)
         const step = { outcome: "completed", retryAvailable: false, persistence: "step_unsaved", save: null }
+        const manualEdits = {
+          edits: [{ kind: "node_renamed", guid: "node-first", from: "Старый экспорт", to: "Выгрузка отчёта" }],
+          omitted: 0,
+        }
         const started = Promise.withResolvers<void>()
         const finish = Promise.withResolvers<void>()
         const busyStarted = Promise.withResolvers<void>()
@@ -1188,6 +1192,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                       outputFiles: [{ artifact_id: file.artifact_id, path: "/runtime/private.csv", name }],
                       loginomFields: {
                         step,
+                        ...(id === "first" && tool === "dock_node_resume" ? { manualEdits, verificationStale: true } : {}),
                         export: {
                           artifactId: file.artifact_id,
                           verificationId: file.verification_id,
@@ -1257,6 +1262,8 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           state: "settled",
           status: "SUCCEEDED",
           step,
+          manualEdits,
+          verificationStale: true,
           files: [{ artifactId: "artifact-first", name: "отчёт.csv", bytes: 24 }],
           export: {
             artifactId: "artifact-first",
