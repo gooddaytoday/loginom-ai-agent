@@ -24,7 +24,7 @@ import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {createStepRetry} from '../lib/step-retry.mjs';
 import {makeWorkspacePrepareCode,makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
-import {readSavedBytes,savedCopyDigest} from '../../src/saved-copy-readback.mjs';
+import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
 
 for (const platform of ['linux','macos','windows'])
 test('private Save As admits only the verified common package destination: '+platform, async () => {
@@ -48,45 +48,65 @@ const unboundSaveGraph={
 };
 const unboundSaveLink='[node 1]|Output_Data[0]|[node 2]|Input_Data[0]';
 
+function savedPackageBrowser(storage) {
+ const connection={Connected:true,UserName:'fixture',Session:{get_FileStorage:async()=>storage}};
+ const page={evaluate:(read,input)=>runInNewContext(`(${read})(input)`,{input,btoa,ReleaseObject:async()=>{},bg:{
+  TBGFileOpenMode:{fomRead:'read'},app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}},
+ }})};
+ return {pages:()=>[page]};
+}
+
 test('an independent readback opens only the exact saved package, in read mode',async()=>{
  const saved=new Uint8Array([0,255,3]);
  const target='/fixture/packages/target.lgp';
  const opened=[];
  const stream={Size:saved.length,ReadBuffer:async bytes=>bytes.set(saved)};
- const storage={
+ const browser=savedPackageBrowser({
   GetFileInfo:async path=>path===target?{Size:saved.length}:null,
   OpenFile:async (path,mode)=>{opened.push([path,mode]);return stream;},
- };
- const connection={Connected:true,UserName:'fixture',Session:{get_FileStorage:async()=>storage}};
- const page={evaluate:(read,path)=>runInNewContext(`(${read})(path)`,{path,btoa,ReleaseObject:async()=>{},bg:{
-  TBGFileOpenMode:{fomRead:'read'},app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}},
- }})};
- const browser={pages:()=>[page]};
+ });
  assert.equal(await savedCopyDigest(browser,target),createHash('sha256').update(saved).digest('hex'));
  assert.equal(await savedCopyDigest(browser,'/fixture/packages/other.lgp'),null);
  assert.deepEqual(opened,[[target,'read']]);
 });
 
-test('a Save readback through a stream without Size is unavailable: a same-size replacement is not unchanged',async()=>{
- // The stand's FileStorage stream reports no Size. The stream opened before a same-size replacement still returns the
- // old bytes, and the file's size cannot tell them apart; only a plain read may go on without the stream's size.
- const saved=Buffer.from('PK\u0003\u0004 saved package A'),replaced=Buffer.from('PK\u0003\u0004 saved package B');
+test('a Save readback confirms new bytes from streams without Size',async()=>{
  const target='/fixture/packages/target.lgp';
- const streams=[{Size:saved.length,ReadBuffer:async bytes=>bytes.set(saved)}];
- const storage={
-  GetFileInfo:async path=>path===target?{Size:replaced.length}:null,
-  OpenFile:async()=>streams.shift()??{ReadBuffer:async bytes=>bytes.set(saved)},
- };
- const connection={Connected:true,UserName:'fixture',Session:{get_FileStorage:async()=>storage}};
- const page={evaluate:(read,input)=>runInNewContext(`(${read})(input)`,{input,btoa,ReleaseObject:async()=>{},bg:{
-  TBGFileOpenMode:{fomRead:'read'},app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}},
- }})};
- const baseline=await savedCopyDigest({pages:()=>[page]},target);
+ let saved=Buffer.from('saved package A');
+ const browser=savedPackageBrowser({
+  GetFileInfo:async()=>({Size:saved.length}),
+  OpenFile:async()=>{
+   const snapshot=saved;
+   return {ReadBuffer:async bytes=>bytes.set(snapshot)};
+  },
+ });
+ const baseline=await savedCopyDigest(browser,target);
  assert.equal(baseline,createHash('sha256').update(saved).digest('hex'));
- const digest=await savedCopyDigest({pages:()=>[page]},target);
- assert.notEqual(digest,baseline);
- assert.equal(digest,null);
- assert.equal(await readSavedBytes(page,{path:target,limit:1_048_576,unsizedStream:true}),saved.toString('base64'));
+ saved=Buffer.from('saved package B');
+ assert.equal(await savedCopyDigest(browser,target),createHash('sha256').update(saved).digest('hex'));
+});
+
+test('a same-size replacement after the unsized stream opens cannot report unchanged',async()=>{
+ const target='/fixture/packages/target.lgp';
+ let saved=Buffer.from('saved package A');
+ const replacement=Buffer.from('saved package B');
+ let replaceOnRead=false;
+ const browser=savedPackageBrowser({
+  GetFileInfo:async()=>({Size:saved.length}),
+  OpenFile:async()=>{
+   const snapshot=saved;
+   return {ReadBuffer:async bytes=>{
+    if (replaceOnRead) saved=replacement;
+    replaceOnRead=false;
+    bytes.set(snapshot);
+   }};
+  },
+ });
+ const baseline=await savedCopyDigest(browser,target);
+ assert.equal(baseline,createHash('sha256').update(saved).digest('hex'));
+ replaceOnRead=true;
+ assert.equal(await savedCopyDigest(browser,target),null);
+ assert.equal(await savedCopyDigest(browser,target),createHash('sha256').update(replacement).digest('hex'));
 });
 
 test('a lost Save response still reconciles within the inspect wire budget at 200 nodes', async()=>{
