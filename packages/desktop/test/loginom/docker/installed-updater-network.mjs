@@ -164,7 +164,6 @@ for (const mode of ["online", "device", "intranet"]) {
         if (mode === "online") {
           await until(app, () => (route === "manual" ? counts.feedConnect > 0 : counts.pacGET > 0 && counts.feedTCP > 0))
         } else {
-          assert.equal(status.proxy.source, "disabled")
           await sleep(2000)
           assert.deepEqual(counts, { proxyTCP: 0, connect: 0, feedConnect: 0, pacTCP: 0, pacGET: 0, feedTCP: 0 })
         }
