@@ -991,6 +991,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             typeof result !== "object" ||
             !("recoveryPending" in result) ||
             typeof result.recoveryPending !== "boolean" ||
+            ("prepared" in result && typeof result.prepared !== "boolean") ||
             ("readCleanupPending" in result && typeof result.readCleanupPending !== "boolean") ||
             !("result" in result)
           )
@@ -1044,7 +1045,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             ? await service.packageAccess(candidate, { chat: run.chat, generation: lease.generation }).catch(() => undefined)
             : undefined
           let body = result.result
-          if (input.name === prepareTool.name && !result.recoveryPending && Schema.is(DockReply)(body) &&
+          if (input.name === prepareTool.name && "prepared" in result && result.prepared === true &&
+            !result.recoveryPending && Schema.is(DockReply)(body) &&
             loginomResultState(body) === "completed" && service.takeReadCleanupRestart(run.chat))
             body = { ...body, _meta: { ...body._meta, loginomWindowRestarted: true } }
           const manualEdits =
@@ -1078,7 +1080,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           reply({ id: data.id, result: body }, lease.generation)
         } catch (error) {
           if (error instanceof Error && error.message === "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED") {
-            service.markRuntimeStale(run.chat, "read-cleanup")
+            service.markSampleCleanupPending(lease.generation, run.chat)
             if (writes && write) await writes.finish(write, "not_applied")
             if (recovery.id) {
               await service.journal.settle(recovery.id, true)

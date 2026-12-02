@@ -246,15 +246,19 @@ async function managedFixture() {
       export let protect;
       export let saveReply;
       export let markPrepared;
+      export let editFilter;
       export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation}) {
        protect = protectOperation;
        let cleanupUnconfirmed = false;
+       let filter = 'original';
+       editFilter = () => { filter = 'draft-filter'; };
        markPrepared = () => { session.metadata.fixturePrepared = true; };
        const readPackage = createPackageStateReader(session.metadata, 'http://example.test');
        saveReply = async ({operation_id, action_key, status, path, savedFile}) => {
         const end = await protectOperation(operation_id);
         end();
-        return presentNodeReply({content:[{type:'text',text:status}]}, options => status === 'SUCCEEDED'
+        return presentNodeReply({content:[{type:'text',text:status}],
+          ...(work().trackFilter ? {structuredContent:{filter}} : {})}, options => status === 'SUCCEEDED'
           ? loginomSaveMetadata({operation_id,action_key,status,output:{package_ref:{path,active_identity:path}}}, {...options,savedFile})
           : {operationId:operation_id,state:'settled',status});
        };
@@ -308,7 +312,9 @@ async function managedFixture() {
         },
         async packageState(page, busy, inventory) {
           if (page.isClosed()) return readPackage(page, null, busy, inventory);
-          if (inventory) return page.context().inputLocked ? { open: true, modified: work().dirty === true } : null;
+          if (inventory) return page.context().inputLocked && !work().unknownInventory
+            ? { open: true, path: work().pathlessDraft ? null : '/user/Sales.lgp',
+                modified: work().dirty === true || filter === 'draft-filter' } : null;
           if (!existsSync(${JSON.stringify(snapshotHold)})) return { open: true, path: '/user/Sales.lgp' };
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await setTimeout(5);
           return { staleForSeconds: busy ? 2 : null };
@@ -368,8 +374,15 @@ async function managedFixture() {
         async callTool(input, _unused, { signal }) {
           if (input.name === 'dock_artifact_delivery_status') return input.arguments.reply;
           if (input.name === 'dock_prepare') {
+            if (input.arguments.fixtureNotReady) return {
+              content: [{type:'text',text:JSON.stringify({prepared:false, workspace:{status:'NOT_READY', reason:'WORKFLOW_LOST'}})}],
+            };
             const { markPrepared } = await import('../../../../lib/bridge.mjs');
             markPrepared();
+          }
+          if (input.arguments.fixtureEditFilter) {
+            const { editFilter } = await import('../../../../lib/bridge.mjs');
+            editFilter();
           }
           if (input.name === 'dock_action_run') {
             const { saveReply } = await import('../../../../lib/bridge.mjs');
@@ -571,6 +584,12 @@ test("a lost sample reply allows Save and the next step after reopening the wind
     const next = await LoginomHost.acquire(session)
     if (!next) throw Error("Adapter unavailable")
     await next.scope("bind", { taskMessageID: task, profile: "loginom-automation" })
+    const refused = await next.call("dock_prepare", { ...prepare, fixtureNotReady: true }, task)
+    expect(await dockToolResult(Schema.decodeUnknownSync(DockReply)(refused), next.generation)).toMatchObject({
+      content: '{"prepared":false,"workspace":{"status":"NOT_READY","reason":"WORKFLOW_LOST"}}',
+      metadata: { generation: 1 },
+    })
+    expect(refused).not.toHaveProperty("_meta.loginomWindowRestarted")
     const reopened = await next.call("dock_prepare", prepare, task).catch((error: unknown) => error)
     expect(reopened).toEqual({ content: [], _meta: { loginomWindowRestarted: true } })
     await next.tools()
@@ -584,12 +603,69 @@ test("a lost sample reply allows Save and the next step after reopening the wind
       content: "Окно Loginom перезапущено",
       metadata: { generation: 1, loginomWindowRestarted: true },
     })
+    expect(await next.call("dock_prepare", prepare, task)).not.toHaveProperty("_meta.loginomWindowRestarted")
     expect(host.journal.pending()).toEqual([])
     await next.release()
   } finally {
     await close()
   }
 }, 30_000)
+
+test.each(["late cleanup before acquire", "dirty package", "unknown package state", "pathless draft"])(
+  "sample cleanup protects the original window with %s",
+  async (scenario) => {
+    const { node, directory, work, lateSampleCleanup } = await managedFixture()
+    const { host, close } = await managedHost(directory, node, true)
+    const session = Session.ID.make("ses_sample_draft")
+    const task = SessionV1.MessageID.make("msg_sample_draft")
+    const path = "/user/Sales.lgp"
+    const prepare = { intent: "open_package", package_path: path }
+    const save = { action_key: "package.save_checkpoint", operation_id: "save-draft-filter", status: "SUCCEEDED", path }
+    const scope = { taskMessageID: task, profile: "loginom-automation" } satisfies HostTaskScope.Info
+    try {
+      await waitForKnowledge(host)
+      await Bun.write(work, JSON.stringify({
+        activeWork: false, unsettledWork: false, prepared: true, requirePreparation: true, trackFilter: true,
+        unknownInventory: scenario === "unknown package state", pathlessDraft: scenario === "pathless draft",
+      }))
+      const first = await LoginomHost.acquire(session)
+      if (!first) throw Error("Adapter unavailable")
+      await first.scope("bind", scope)
+      await first.call("dock_prepare", prepare, task)
+      await first.tools()
+      if (scenario === "late cleanup before acquire" || scenario === "dirty package")
+        await first.call("fixture", { fixtureEditFilter: true }, task)
+      await first.release()
+
+      expect(await LoginomHost.readNodeOutput(session, {
+        generation: 1, operationId: "sample", executionId: "execution", portGuid: "lost-reply",
+      })).toBeNull()
+      if (scenario === "late cleanup before acquire") await Bun.write(lateSampleCleanup, "")
+
+      const next = await LoginomHost.acquire(session)
+      if (!next) throw Error("Adapter unavailable")
+      await next.scope("bind", scope)
+      const prepared = await next.call("dock_prepare", prepare, task).catch((error: unknown) => error)
+      await next.tools()
+      if (scenario !== "late cleanup before acquire") {
+        expect(prepared).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+        expect(await next.call("dock_action_run", save, task).catch((error: unknown) => error))
+          .toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+        await Bun.write(lateSampleCleanup, "")
+      }
+      expect(await next.call("dock_action_run", save, task)).toMatchObject({
+        structuredContent: { filter: scenario === "late cleanup before acquire" || scenario === "dirty package" ? "draft-filter" : "original" },
+        _meta: { loginom: { evidence: [{ kind: "saved", path }] } },
+      })
+      expect(prepared).not.toHaveProperty("_meta.loginomWindowRestarted")
+      expect(host.journal.pending()).toEqual([])
+      await next.release()
+    } finally {
+      await close()
+    }
+  },
+  30_000,
+)
 
 test("actual managed entry relays work, dispatch and Dock tool progress over private IPC", async () => {
   const { node, directory, work, snapshot, snapshotHold, snapshotRelease, src, finishSample, cancelledSample, lateSampleCleanup } =
@@ -712,6 +788,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           source: "window", generation: 1, document_id: "new-document", workflow_id: "new-workflow",
         } } },
       },
+      prepared: true,
       recoveryPending: false,
       activeWork: false,
       writeVerdict: "applied",

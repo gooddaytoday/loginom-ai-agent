@@ -624,7 +624,9 @@ async function handle(message) {
       }
       return
     }
-    if (message.operation === "preparePackageQuit") {
+    if (message.operation === "preparePackageQuit" || message.operation === "prepareSampleRetirement") {
+      const sampleRetirement = message.operation === "prepareSampleRetirement"
+      const refused = sampleRetirement ? "blocked" : false
       const page = state.windowPage
       const browser = state.browser
       const ownsAllPages = () => {
@@ -633,7 +635,7 @@ async function handle(message) {
       }
       if (!page || !ownsAllPages() || state.controller || state.nodeOutput || state.packageAction
         || state.packageReleased || state.bridge.hasActiveWork() || state.bridge.hasUnsettledWork()) {
-        send({ id: message.id, result: false })
+        send({ id: message.id, result: refused })
         return
       }
       const closeNewPage = (newPage) => { if (newPage !== page) void newPage.close().catch(() => undefined) }
@@ -652,14 +654,17 @@ async function handle(message) {
       }
       const ready = lock.acquisition.then(async () => {
         await state.packageStateRead
-        if (state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup())
-          return false
-        if (lock.cancelled) return false
+        const cleanupPending = state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup()
+        if (lock.cancelled) return refused
+        if (sampleRetirement && !cleanupPending) return "released"
+        if (!sampleRetirement && cleanupPending) return refused
         const snapshot = await state.bridge.packageState(page, false, true)
-        return !lock.cancelled && ownsAllPages() && (page.isClosed() || lock.inputLocked === true)
-          && (snapshot?.open === false || snapshot?.modified === false)
+        const clean = snapshot?.open === false || snapshot?.modified === false
+          && (!sampleRetirement || snapshot.open === true && typeof snapshot.path === "string" && snapshot.path.length > 0)
+        if (lock.cancelled || !ownsAllPages() || (!page.isClosed() && lock.inputLocked !== true) || !clean) return refused
+        return sampleRetirement ? "ready" : true
       })
-      send({ id: message.id, result: await ready.catch(() => false) })
+      send({ id: message.id, result: await ready.catch(() => refused) })
       return
     }
     if (message.operation === "releasePackageQuit") {
@@ -912,6 +917,7 @@ async function handle(message) {
             ...(schemaRef ? { loginomFields: { ...result._meta?.loginomFields, package_schema: schemaRef } } : {}),
           } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
+          ...(name === "dock_prepare" ? { prepared: state.session.metadata.workspaceReady === true } : {}),
           recoveryPending,
           ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           activeWork: state.bridge.hasActiveWork(),

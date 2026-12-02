@@ -739,6 +739,10 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
         process.send({id:m.id,result:true});
         return;
       }
+      if (m.operation === 'prepareSampleRetirement') {
+        process.send({id:m.id,result:sampleCleanupPending?'ready':'released'});
+        return;
+      }
       if (m.operation === 'write-outcome.prepare') {
         const path='/user/package.lgp';
         const reply=()=>process.send({id:m.id,result:m.input.name==='dock_prepare'?{effect:'read'}:{effect:'node',operation:'node.add',paths:[path],
