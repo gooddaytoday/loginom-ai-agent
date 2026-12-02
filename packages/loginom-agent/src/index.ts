@@ -42,6 +42,7 @@ import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
 import { discardDocumentation, prepareDocumentation } from "./documentation-run"
+import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
@@ -82,6 +83,7 @@ import { repeatedReadFailed, stepFacts } from "./step-attempts"
 
 export { Dashboard }
 export { checkNodeDraftDelivery } from "./node-draft-delivery"
+export { removeExportReceipts } from "./export-receipts"
 export { registerWindowRpc } from "./browser-window"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
@@ -187,6 +189,7 @@ export default (
     registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
     skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
   },
+  copiedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
 ) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
@@ -233,7 +236,13 @@ export default (
     // So `experimental.tools.prepare` reads again at the first step, after a step without tool calls (where a queued
     // prompt is delivered), after a skill call and while a steer waits. A steer revokes the grant once admitted: its
     // prompt and each inbox change drop the read, so the next check sees it.
-    type DeliveredTurn = { task: SessionMessage.ID | ""; profile: Profile; steering: boolean; skillDraft: boolean }
+    type DeliveredTurn = {
+      task: SessionMessage.ID | ""
+      profile: Profile
+      steering: boolean
+      inherited: boolean
+      skillDraft: boolean
+    }
     const turns = new Map<string, Promise<DeliveredTurn>>()
     const turn = (sessionID: string) => {
       const cached = turns.get(sessionID)
@@ -243,6 +252,7 @@ export default (
         profile: await deliveredProfile(sessionID, active),
         steering: active.steering,
         skillDraft: !active.inherited && active.user?.metadata?.[skillDraftMarker] === true,
+        inherited: active.inherited,
       }))
       turns.set(sessionID, read)
       // A failed read is not kept, so the next check reads again.
@@ -356,6 +366,16 @@ export default (
       const lease = await current?.lease
       if (lease) await ServiceHost.release(lease).catch(() => undefined)
       await current?.endTurn()
+    }
+
+    const receipts = profileExportReceipts()
+    const ancestorReceipt = async (parent: string, file: Parameters<typeof receipts.original>[1]) => {
+      let ancestor: string | undefined = parent
+      while (ancestor && await ownsSession(ancestor).catch(() => false)) {
+        const original = receipts.original(ancestor, file)
+        if (original) return original
+        ancestor = (await ctx.session.get({ sessionID: ancestor }).catch(() => undefined))?.fork?.sessionID
+      }
     }
 
     // Browser recovery (G4), 0.4 `turnLifecycle.endTurn`: when the session would go idle while an attempt still holds the
@@ -579,6 +599,7 @@ export default (
       ready: () => ServiceHost.connected(),
       failure: (sessionID) => refused.get(sessionID),
       task,
+      recordExport: receipts.record,
       wrap: repeats.wrap,
     })
 
@@ -603,23 +624,25 @@ export default (
     })().catch(() => undefined)
     void (async () => {
       const types = [
-        "session.deleted",
         "session.execution.started",
         "session.execution.succeeded",
         "session.execution.failed",
         "session.execution.interrupted",
+        "session.deleted",
       ] as const
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
+        if (event.type === "session.execution.started") {
+          void hold(event.data.sessionID)
+          continue
+        }
         if (event.type === "session.deleted") {
           const prefix = conversationPrefix(event.data.sessionID)
           const packageActions = [localPackageUploadPermission.action, serverPackageCopyPermission.action]
           for (const action of packageActions) packageGrants.get(action)?.delete(event.data.sessionID)
           await Promise.allSettled([...Object.keys(kinds), ...packageActions].map((scope) => ctx.storage.remove(prefix + scope)))
-        } else if (event.type === "session.execution.started") void hold(event.data.sessionID)
-        else {
-          repeats.reset(event.data.sessionID)
-          await drop(event.data.sessionID)
         }
+        repeats.reset(event.data.sessionID)
+        await drop(event.data.sessionID)
       }
     })().catch(() => undefined)
     // An inbox change can admit, move or end a steer, or deliver the next prompt, and an execution starts or ends a task:
@@ -660,6 +683,7 @@ export default (
       if (tasks.get(event.sessionID) !== current.task) {
         tasks.set(event.sessionID, current.task)
         repeats.reset(event.sessionID)
+        if (current.task && !current.inherited) receipts.start(event.sessionID, current.task)
       }
       void hold(event.sessionID)
       // The Host may finish starting after Dock skips this tool snapshot.
@@ -813,10 +837,54 @@ export default (
       }
       repeats.reset(event.sessionID)
     })
-    await ctx.session.hook("fork", (event) => binding.fork(event.sessionID))
+    await ctx.session.hook("fork", async ({ sessionID }) => {
+      await binding.fork(sessionID)
+      const parent = (await ctx.session.get({ sessionID })).fork?.sessionID
+      if (!parent) return
+      // Older steps need their omitted destinations from the journal, including in compacted history.
+      for await (const messages of copiedAssistants(sessionID)) {
+        const full = []
+        for (const { file, omitted } of copiedExports(messages)) {
+          if (!omitted) continue
+          const original = await ancestorReceipt(parent, file)
+          if (original) full.push(original)
+        }
+        receipts.inherit(sessionID, full)
+      }
+    })
 
     await ctx.rpc.register(appVerifiedRpc, {
-      summary: appVerifiedHandler(ctx.session, ctx.location),
+      summary: appVerifiedHandler(ctx.session, ownsSession),
+    })
+    await ctx.rpc.register(exportReceiptsRpc, {
+      turn: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("not_found", "Turn not found")
+        const stored = receipts.turn(input)
+        const messages = await ctx.session.turnMessages({
+          sessionID: input.sessionID,
+          promptID: input.messageID,
+        }).catch(() => undefined)
+        if (stored) return exportSummary(messages, stored.files)
+        if (!messages) return call.error("not_found", "Turn not found")
+        const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
+        const parent = session?.fork?.sessionID
+        if (parent) {
+          const copy = await copiedExportTurn(messages, input.messageID, async (file) => {
+            const own = receipts.original(input.sessionID, file)
+            if (own) return own
+            // A fork made with an older journal can adopt its full receipt on the first successful read.
+            const original = await ancestorReceipt(parent, file)
+            if (original) receipts.inherit(input.sessionID, [original])
+            return original
+          })
+          if (copy) return copy
+        } else {
+          const summary = exportSummary(messages, [])
+          if (summary.incomplete) return summary
+        }
+        return call.error("not_found", "Turn not found")
+      },
     })
     await registerPackageSchema(ctx, files, ownsSession)
     const copies = new Map<string, ReturnType<typeof prepareDocumentation>>()
@@ -1004,7 +1072,7 @@ export default (
           }
         }))
       },
-      prepareQuit: (value) => ServiceHost.preparePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
+      prepareQuit: ({ attempt, uncheckedSessions }) => ServiceHost.preparePackageQuit(attempt, uncheckedSessions),
       releaseQuit: (value) => ServiceHost.releasePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
       save: async (value, call) => {
         const input = Schema.decodeUnknownSync(savePackageInput)(value)

@@ -116,9 +116,7 @@ type Message = {
   )[]
 }
 
-type Location = { directory: string; workspaceID?: string }
 type SummarySessions = {
-  get(input: { sessionID: string }): Promise<{ id: string; location: Location }>
   turnMessages(input: typeof request.Type): Promise<readonly Message[]>
 }
 
@@ -132,16 +130,10 @@ const saveKey = (
   start: Pick<NonNullable<LoginomMetadata["receiptWindow"]>, "runtimeId" | "documentId" | "startSequence">,
 ) => JSON.stringify([operationId, start.runtimeId, start.documentId, start.startSequence])
 
-export function appVerifiedHandler(sessions: SummarySessions, location: Location) {
+export function appVerifiedHandler(sessions: SummarySessions, ownsSession: (sessionID: string) => Promise<boolean>) {
   return async (value: unknown) => {
     const { sessionID, promptID } = decodeRequest(value)
-    const session = await sessions.get({ sessionID })
-    if (
-      session.id !== sessionID ||
-      session.location.directory !== location.directory ||
-      session.location.workspaceID !== location.workspaceID
-    )
-      return unavailable()
+    if (!(await ownsSession(sessionID).catch(() => false))) return unavailable()
     return appVerifiedSummary(await sessions.turnMessages({ sessionID, promptID }), promptID)
   }
 }

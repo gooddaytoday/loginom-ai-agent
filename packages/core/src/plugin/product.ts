@@ -14,10 +14,12 @@ import createLoginomAgent, {
   ownSkillsProfile,
   profileInstructions,
   registerWindowRpc,
+  removeExportReceipts,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
@@ -42,6 +44,8 @@ import { storageNamespace } from "./storage.js"
 export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
   return productUsesSessionRpcLocation(rpcID, method)
 }
+
+export const removeSessionExportReceipts = (sessionID: Session.ID) => Effect.sync(() => removeExportReceipts(sessionID))
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
 
@@ -109,13 +113,29 @@ export const plugins: readonly InternalPlugin[] = [
             : loaded.entries
           return ManagedPolicy.match(ManagedPolicy.statements(entries), "skill.use", id)?.effect
         }
+        async function* copiedAssistants(sessionID: Session.ID) {
+          const limit = 64
+          let after: SessionMessage.ID | undefined
+          while (true) {
+            const messages = await Effect.runPromise(sessions.messagesWithRefs({
+              sessionID,
+              type: "assistant",
+              order: "asc",
+              limit,
+              cursor: after ? { id: after, direction: "next" } : undefined,
+            }))
+            yield messages
+            after = messages.at(-1)?.id
+            if (messages.length < limit || !after) return
+          }
+        }
         const product = createLoginomAgent(readSession, {
           terminalDisabled: policy.terminalDisabled,
           readMessage: (input) => Effect.runPromise(sessions.message(input)),
           bindOwnSkills: policy.ownSkills,
           registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),
           skillPolicy,
-        })
+        }, copiedAssistants)
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const credential = yield* Credential.Service
         const models = yield* ModelsDev.Service

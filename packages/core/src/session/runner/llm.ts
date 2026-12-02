@@ -272,6 +272,7 @@ const layer = Layer.effect(
           initial: loaded.initial,
           messages: loaded.messages,
           includeMetadataOnly: true,
+          includeTurnScopedSkills: true,
         })
         const prepared = yield* context.request
           .primary({

@@ -172,6 +172,13 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await expect(page.getByText(`Проба навыка «${catalogSkill.name}»`, { exact: true })).toHaveCount(0)
     })
 
+    await test.step("Задать обычный вопрос в том же разговоре после пробы", async () => {
+      await gate.editor.fill(catalogSkill.followUp)
+      await gate.submit.click()
+      await expect(page.getByText(catalogSkill.followUpReply, { exact: true })).toBeVisible()
+      await gateScreenshot(page, info, "07-skill-trial-follow-up")
+    })
+
     await test.step("Сверить доступность навыка в новых разговорах после включения и выключения", async () => {
       await openCatalog(page, "Каталог")
       const enable = skillCard().getByRole("button", { name: "Enable" })

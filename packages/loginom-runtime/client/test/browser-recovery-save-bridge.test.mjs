@@ -10,6 +10,6 @@ test('the managed bridge preserves Save recovery and protects its diagnostics', 
   const result = await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--test',
     fileURLToPath(new URL('./support/browser-recovery-save-bridge.mjs', import.meta.url))], { env, timeout: 60000 })
     .catch(error => error);
-  assert.match(result.stdout, /pass 23\b/, result.stdout + result.stderr);
+  assert.match(result.stdout, /pass 26\b/, result.stdout + result.stderr);
   assert.match(result.stdout, /fail 0/);
 });
