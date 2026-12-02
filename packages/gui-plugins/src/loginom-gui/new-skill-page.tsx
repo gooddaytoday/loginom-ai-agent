@@ -1,18 +1,28 @@
+import type { ConversationSkillDraft } from "@loginom-ai-agent/loginom-agent/conversation-skill"
 import { skillDescriptionLimit, skillNameLimit, SkillSaveIntent } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { usePlugin } from "@opencode/plugin/gui"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { Schema } from "effect"
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
-import { canSave, readSkillSelection, skillForm, transitionSkill, type FormEvent } from "./catalog-machine"
+import {
+  canSave,
+  conversationSkillForm,
+  readSkillSelection,
+  skillForm,
+  transitionSkill,
+  type FormEvent,
+  type SkillForm,
+} from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
+import { ConversationSkillReview } from "./conversation-skill-review"
 import type definition from "./index"
 
 const sameSave = Schema.toEquivalence(SkillSaveIntent)
 
 const field = "w-full rounded-md border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-3 py-2 text-sm"
 
-export default function NewSkillPage() {
+export default function NewSkillPage(props: { fromConversation?: ConversationSkillDraft }) {
   const ctx = usePlugin<typeof definition>()
   const { t, ui } = ctx
   const profile = useCatalogProfile()
@@ -25,7 +35,10 @@ export default function NewSkillPage() {
   let submitted: typeof SkillSaveIntent.Type | undefined
   let revision = 0
 
-  const [form, setForm] = createSignal(skillForm())
+  const [form, setForm] = createSignal(props.fromConversation ? conversationSkillForm(props.fromConversation) : skillForm())
+
+  const sources = (): readonly SkillForm["source"][] =>
+    props.fromConversation ? ["conversation", "scratch", "file"] : ["scratch", "file"]
 
   const draft = createMemo(() => {
     const current = form()
@@ -57,6 +70,18 @@ export default function NewSkillPage() {
 
   function dispatch(event: FormEvent) {
     setForm((current) => transitionSkill(current, event))
+  }
+
+  function chooseSource(source: SkillForm["source"]) {
+    if (form().source === source) return
+
+    reading?.abort()
+
+    if (source !== "conversation") return dispatch({ type: "source", source })
+
+    const draft = props.fromConversation
+
+    if (draft) dispatch({ type: "conversation", draft })
   }
 
   function goBack() {
@@ -148,20 +173,16 @@ export default function NewSkillPage() {
           <p class="text-sm text-v2-text-text-muted">{t("catalog.own.intro")}</p>
         </header>
         <div role="group" aria-label={t("catalog.own.source")} class="flex flex-wrap gap-2">
-          <For each={["scratch", "file"] as const}>
+          <For each={sources()}>
             {(source) => (
               <button
                 type="button"
                 class="rounded-md border border-v2-border-border-muted px-3 py-2 text-sm aria-pressed:bg-v2-background-bg-layer-02 aria-pressed:font-semibold"
                 aria-pressed={form().source === source}
                 disabled={locked()}
-                onClick={() => {
-                  if (form().source === source) return
-                  reading?.abort()
-                  dispatch({ type: "source", source })
-                }}
+                onClick={() => chooseSource(source)}
               >
-                {t(`catalog.own.${source}`)}
+                {t(source === "conversation" ? "conversationSkill.source" : `catalog.own.${source}`)}
               </button>
             )}
           </For>
@@ -208,7 +229,7 @@ export default function NewSkillPage() {
                 </Show>
               </Show>
             </Show>
-            <Show when={draft() && (form().source === "scratch" || !blocked())}>
+            <Show when={draft() && (form().source !== "file" || !blocked())}>
               <form
                 class="flex flex-col gap-4 text-sm"
                 onSubmit={(event) => {
@@ -218,6 +239,9 @@ export default function NewSkillPage() {
               >
                 <Show when={form().source === "file"}>
                   <p class="rounded-md bg-v2-background-bg-layer-02 p-3">{t("catalog.own.importNotice")}</p>
+                </Show>
+                <Show when={form().source === "conversation"}>
+                  <p class="rounded-md bg-v2-background-bg-layer-02 p-3">{t("conversationSkill.reviewNotice")}</p>
                 </Show>
                 <label class="flex flex-col gap-1 font-medium">
                   {t("catalog.own.name")}
@@ -256,6 +280,15 @@ export default function NewSkillPage() {
                     }
                   />
                 </label>
+                <Show when={form().source === "conversation" && draft()}>
+                  {(value) => (
+                    <ConversationSkillReview
+                      draft={value()}
+                      disabled={saving()}
+                      remove={(detail) => dispatch({ type: "remove-detail", detail })}
+                    />
+                  )}
+                </Show>
                 <Show when={draft()?.files.length}>
                   <h2 class="font-medium">{t("catalog.own.files")}</h2>
                   <ul class="flex flex-col gap-1">

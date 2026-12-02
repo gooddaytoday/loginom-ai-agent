@@ -26,7 +26,7 @@ import { savedCheckFixture } from "../../../loginom-host/test/package-check.fixt
 import { checkModel, checkPackageName, cleanPackageName } from "./loginom-check-model"
 import { gateGraph } from "./loginom-gate-graph"
 import { gateRuntime } from "./loginom-gate-runtime"
-import { catalogSkill, gatePrompts, gateScenarios, modelCalls, packagePath, salesFile, uploadPath } from "./loginom-gate-scenarios"
+import { catalogSkill, gatePrompts, gateScenarios, gateSkill, modelCalls, packagePath, salesFile, uploadPath } from "./loginom-gate-scenarios"
 import { serveRoutes } from "./routes"
 
 const toolFailure = Schema.decodeUnknownSync(
@@ -36,7 +36,7 @@ const toolFailure = Schema.decodeUnknownSync(
 )
 
 const [scenario, root, appOrigin, modelRef, gatePolicy] = Bun.argv.slice(2)
-assert(scenario === "7" || scenario === "8" || scenario === "9" || scenario === "10" || scenario === "check")
+assert(scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "9" || scenario === "10" || scenario === "check")
 assert(root && appOrigin && modelRef === "test/gate")
 const browserOrigin = new URL(appOrigin).origin
 assert.equal(browserOrigin, appOrigin)
@@ -167,7 +167,9 @@ const config = {
 }
 const system = path.join(root, "policy")
 const configOptions = { project: false, claude: false, content: JSON.stringify(config), system }
-const directory = path.join(root, "workspace")
+const directory = gatePolicy === "dashboard"
+  ? path.join(Global.Path.data, "dashboards", "gate", "work")
+  : path.join(root, "workspace")
 await Promise.all([directory, system].map((dir) => fs.mkdir(dir, { recursive: true })))
 const localCheck = path.join(directory, checkPackageName)
 const cleanCheck = path.join(directory, cleanPackageName)
@@ -421,6 +423,21 @@ await Effect.runPromise(
         }
         const calls = modelCalls(turn, uploadedPath)
         const step = calls[answer.filter((message) => message.role === "assistant").length]
+        if (turn.skillDraft) {
+          const history = request.messages.slice(0, user)
+          assert(
+            history.some((message) => message.role === "assistant"
+              && message.content.some((part) => part.type === "text" && part.text.includes(gateSkill.answer))),
+            "The draft request must receive the earlier answer from the same conversation",
+          )
+          assert.deepEqual(request.tools.map((tool) => tool.name), ["own_skill_draft"])
+          const retry = history.some((message) => message.role === "user"
+            && message.content.some((part) => part.type === "text" && part.text.includes(turn.prompt)))
+          if (!retry) return TestLLM.text("Черновик пока не получился.", crypto.randomUUID())
+          if (!step)
+            assert(answer.some((message) => message.role === "tool"
+              && message.content.some((part) => part.name === "own_skill_draft" && part.result.type === "text")))
+        }
         if (step) {
           assert(
             request.tools.some((tool) => tool.name === step.tool),
