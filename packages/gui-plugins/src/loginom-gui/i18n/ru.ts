@@ -718,7 +718,6 @@ export default {
     "Понимаю: Loginom это не проверял, а агент будет следовать указаниям навыка. Результат проверю сам",
   "catalog.close": "Закрыть",
   "catalog.create": "Создать своё",
-  "catalog.createUnavailable": "Пока недоступно",
   "catalog.included": "В поставке",
   "catalog.noResults": "Ничего не нашлось",
   "catalog.empty": "В этом разделе пока ничего нет",
