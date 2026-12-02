@@ -159,7 +159,7 @@ export default function Documentation(props: {
   return (
     <section class="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col text-text-base">
       <div class="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-8">
-      <h1 class="text-20-medium break-words text-text-strong">{action?.name ?? ctx.t("docs.title")}</h1>
+        <h1 class="text-20-medium break-words text-text-strong">{action?.name ?? ctx.t("docs.title")}</h1>
         <p class="mt-2 text-text-weak">{ctx.t(preset ? "catalog.action.wizard" : "docs.intro")}</p>
         <ol class="mt-6 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label={ctx.t("docs.steps")}>
           <For each={steps}>
