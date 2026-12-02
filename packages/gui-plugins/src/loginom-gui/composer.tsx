@@ -14,6 +14,7 @@ import { getDirectory, getFilename } from "@opencode/util/path"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
+import OwnPackageActions from "./own-package-actions"
 import { watchPackageSelection } from "./package-selection"
 
 const packageFile = {
@@ -29,6 +30,7 @@ export function registerComposer(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
   packages: {
     actions: Accessor<readonly PackageAction[]>
+    ownActions: Accessor<readonly PackageAction[]>
     refresh: Accessor<number>
     choose(select: (selection: PackageSelection) => void, showPage: () => void): void
     selected: Accessor<PackageSelection | undefined>
@@ -168,9 +170,16 @@ export function registerComposer(
               </Button>
             )}
           </For>
-          <Button type="button" variant="ghost-muted" size="small" onClick={() => catalog(props.input)}>
-            {ctx.t("composerMore")}
-          </Button>
+          <Show
+            when={packages.ownActions().length > 0}
+            fallback={
+              <Button type="button" variant="ghost-muted" size="small" onClick={() => catalog(props.input)}>
+                {ctx.t("composerMore")}
+              </Button>
+            }
+          >
+            <OwnPackageActions actions={packages.ownActions()} run={props.run} catalog={() => catalog(props.input)} />
+          </Show>
           <Show when={props.source === "loginom"}>
             <div class="flex w-full flex-wrap items-center gap-1">
               <span class="text-xs text-v2-text-text-muted">{ctx.t("composerLocalPackageRequired")}</span>

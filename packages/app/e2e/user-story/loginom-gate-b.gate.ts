@@ -20,6 +20,11 @@ async function openCatalog(page: Page, title: string) {
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible()
 }
 
+async function startNewSkill(page: Page) {
+  await page.getByRole("button", { name: "Создать своё", exact: true }).click()
+  await page.getByRole("button", { name: /^Навык / }).click()
+}
+
 async function startOrdinaryConversation(page: Page) {
   const tabs = page.locator('[data-slot="mobile-tabs-trigger"]')
 
@@ -81,7 +86,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
     const button = (name: string) => page.getByRole("button", { name, exact: true })
 
     await test.step("Создать черновик с нуля и найти его по автору", async () => {
-      await button("Создать своё").click()
+      await startNewSkill(page)
       await expect(page.getByRole("heading", { name: "New skill", exact: true })).toBeVisible()
       await page.getByLabel("Name", { exact: true }).fill(catalogSkill.name)
       await page.getByLabel("When the agent should use it", { exact: true }).fill(catalogSkill.description)
@@ -165,7 +170,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
 
     await test.step("Импортировать SKILL.md и папку со справкой", async () => {
       await openCatalog(page, "Каталог")
-      await button("Создать своё").click()
+      await startNewSkill(page)
       await button("From a file").click()
       const input = page.getByLabel("Choose SKILL.md", { exact: true })
       await input.setInputFiles({
@@ -185,7 +190,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await button("Save draft").click()
       await expect(skillCard("Проверка входа").getByText("Not verified by Loginom", { exact: true })).toBeVisible()
 
-      await button("Создать своё").click()
+      await startNewSkill(page)
       await button("From a file").click()
       const folder = info.outputPath("skill-folder")
       await mkdir(path.join(folder, "references"), { recursive: true })
@@ -219,14 +224,14 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
     })
     await test.step("Запустить действия прямо из формы", async () => {
       await openCatalog(page, "Каталог")
-      await button("Создать своё").click()
+      await startNewSkill(page)
       await page.getByLabel("Name", { exact: true }).fill("Enable from the form")
       await page.getByLabel("When the agent should use it", { exact: true }).fill("During validation")
       await page.getByLabel("What to do", { exact: true }).fill("Check the field names.")
       await button("Enable").click()
       await expect(skillCard("Enable from the form").getByText("Enabled", { exact: true })).toBeVisible()
 
-      await button("Создать своё").click()
+      await startNewSkill(page)
       await page.getByLabel("Name", { exact: true }).fill("Try from the form")
       await page.getByLabel("When the agent should use it", { exact: true }).fill("During validation")
       await page.getByLabel("What to do", { exact: true }).fill("Check the field types.")
@@ -242,7 +247,7 @@ test("7 · В-76 hides a saved scratch skill and disables its actions", async ({
 
   await withLoginomGate({ page, baseURL, scenario: "7", info, denyOwnSkills: true }, async (gate) => {
     await openCatalog(page, "Каталог")
-    await page.getByRole("button", { name: "Создать своё", exact: true }).click()
+    await startNewSkill(page)
     await page.getByLabel("Name", { exact: true }).fill(catalogSkill.name)
     await page.getByLabel("When the agent should use it", { exact: true }).fill(catalogSkill.description)
     await page.getByLabel("What to do", { exact: true }).fill(catalogSkill.instructions)
@@ -284,7 +289,7 @@ test("7 · a lost save response can be retried with edits and enable", async ({ 
 
   await withLoginomGate({ page, baseURL, scenario: "7", info }, async () => {
     await openCatalog(page, "Каталог")
-    await page.getByRole("button", { name: "Создать своё", exact: true }).click()
+    await startNewSkill(page)
     await page.getByLabel("Name", { exact: true }).fill("Skill with a lost response")
     const description = page.getByLabel("When the agent should use it", { exact: true })
     await description.fill("Before validating the data.")
@@ -329,7 +334,7 @@ test("7 · a lost save response can be retried with edits and enable", async ({ 
     await expect(card).toHaveCount(1)
     await expect(card.getByText("Draft", { exact: true })).toBeVisible()
 
-    await page.getByRole("button", { name: "Создать своё", exact: true }).click()
+    await startNewSkill(page)
     await page.getByLabel("Name", { exact: true }).fill("Edited after a lost response")
     await description.fill("Before checking column names.")
     await page.getByLabel("What to do", { exact: true }).fill("Check the field names.")
