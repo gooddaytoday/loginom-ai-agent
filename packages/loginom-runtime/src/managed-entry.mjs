@@ -385,7 +385,8 @@ async function handle(message) {
           try {
             const projection = project({ outputFiles, knownSecrets })
             if (projection) {
-              const { outputConfiguration, ...receipt } = projection
+              // Keep the full export receipt private until the Dock journals it.
+              const { export: file, outputConfiguration, ...receipt } = projection
               const nativeError = receipt.error?.source === "loginom" ? receipt.error : undefined
               result = withLoginomMetadata(reply, {
                 receipt: nativeError ? { ...receipt, error: undefined } : receipt,
@@ -398,9 +399,9 @@ async function handle(message) {
               const own = base?.v === 1 && base.operationId === receipt.operationId
               const error = nativeError && own && base.state === "settled" ? nativeError : undefined
               const configuration = own ? outputConfiguration : undefined
-              if (error || busy || configuration)
+              if (file || error || busy || configuration)
                 result = { ...result, _meta: { ...result._meta, loginomFields: {
-                  ...result._meta?.loginomFields, ...(error && { error }), ...(busy && { busy }),
+                  ...result._meta?.loginomFields, ...(file && { export: file }), ...(error && { error }), ...(busy && { busy }),
                   ...(configuration && { outputConfiguration: configuration }),
                 } } }
             }

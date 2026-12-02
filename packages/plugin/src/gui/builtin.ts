@@ -258,6 +258,15 @@ export interface ToolRenderer {
 export const ToolRenderer = Registry.define<ToolRenderer>("tool.renderer")
 
 /**
+ * Registers a source key which the timeline reports when a model request used it. Only built-ins
+ * can register keys. Omit the registration to keep that source out of the work summary.
+ *
+ * @example
+ * ctx.add(TimelineInstructionSource, "api/team-instructions")
+ */
+export const TimelineInstructionSource = Registry.define<string>("timeline.instruction-source")
+
+/**
  * Presentation and send check for a built-in plugin's structured composer notes, matched by the note's origin.
  * @example
  * ```ts

@@ -131,7 +131,23 @@
     {
       "id": "CAT-19",
       "title": "Initial profile instruction entries",
+      "note": "LAB-2839: record only initial instruction-entry source keys when their payloads reach the prepared primary system prompt and the model produces output. Match payloads after context hooks independently of their framing and discount occurrences already present outside the entry. A declarative built-in registry supplies source keys to the timeline. The native Worked row groups the instruction notice and work steps of a finished turn.",
       "paths": [
+        "packages/core/src/session/runner/llm.ts", "packages/core/src/session/runner/step.ts",
+        "packages/core/src/session/runner/publish-llm-event.ts", "packages/core/src/session/message-updater.ts",
+        "packages/client/src/solid/data.ts", "packages/core/src/session/instruction-entry.ts",
+        "packages/app/src/session/timeline/controller.tsx", "packages/session-ui/src/timeline-next/row.tsx",
+        "packages/app/src/session/timeline/message-timeline.tsx", "packages/app/src/session/timeline/virtualizer.tsx",
+        "packages/app/src/session/timeline/worked-steps.ts", "packages/app/src/runtime/plugin/host.tsx",
+        "packages/app/component-tests/timeline-virtualizer.fixture.tsx",
+        "packages/plugin/src/gui/builtin.ts", "packages/gui-plugins/README.md",
+        "packages/session-ui/src/timeline/session-timeline-row.tsx", "packages/session-ui/src/timeline-next/projection.ts",
+        "packages/session-ui/src/timeline/projection.ts", "packages/session-ui/src/timeline/timeline-row.ts",
+        "packages/session-ui/src/timeline-next/projection.test.ts",
+        "packages/session-ui/src/timeline/worked.ts", "packages/session-ui/src/timeline/worked-row.tsx",
+        "packages/ui/src/i18n/en.ts", "packages/ui/src/i18n/ru.ts",
+        "packages/app/e2e/gate/scenarios-1-2-4.gate.ts", "packages/app/e2e/utils/gate-scenarios.ts",
+        "packages/app/e2e/utils/gate.ts",
         "packages/core/src/session.ts", "packages/core/src/session/projector.ts", "packages/schema/src/session-event.ts",
         "packages/core/src/plugin/product.ts", "packages/core/src/plugin/host.ts", "packages/core/src/plugin/storage.ts",
         "packages/protocol/openapi.json", "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",
@@ -182,7 +198,7 @@
         "packages/sdk/test/embedded.test.ts", "packages/core/src/schedule/check.ts",
         "packages/core/src/tool/plugin/shell.ts", "packages/core/src/tool.ts", "packages/core/src/formatter.ts",
         "packages/core/src/session/execution/restart.ts", "packages/core/test/session-execution.test.ts",
-        "packages/core/test/subagent-idle-e2e.test.ts", "packages/core/src/plugin/product.ts",
+        "packages/core/test/subagent-idle-e2e.test.ts", "packages/core/src/plugin/product.ts", "packages/core/src/session.ts",
         "packages/core/src/session/history.ts", "packages/protocol/openapi.json",
         "packages/core/src/session/message-updater.ts", "packages/schema/src/session-event.ts",
         "packages/schema/src/session-message.ts", "packages/client/src/effect/api/api.ts",
@@ -192,14 +208,16 @@
       ],
       "notes": {
         "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries.",
+        "packages/server/test/loginom-package-state.test.ts": "LAB-2856: validate and forward the approved conversation scope on prepareQuit.",
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
         "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change.",
-        "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location. C3.11: give the built-in Loginom plugin an exact stored message lookup for authorized output receipts, independent of the model context window.",
+        "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location. C3.11: give the built-in Loginom plugin an exact stored message lookup for authorized output receipts, independent of the model context window. LAB-2694: pass paginated stored assistant history to the built-in plugin for its fork journal, including steps before compaction, and expose its profile journal cleanup to Session.",
+        "packages/core/src/session.ts": "LAB-2694: purge profile export receipts before publishing Session.Deleted so cleanup failures leave the session available for retry, even after a move to a cold Location.",
         "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin.",
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",
         "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",
-        "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: verifies terminal native error attribution separately from Host failures. LAB-2594: verifies interruption after competing rejections and repeated receiptless timeouts. LAB-2708: checks read targets using defaults from earlier responses, parallel calls in both orders, and late receipts including Execute.",
+        "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: verifies terminal native error attribution separately from Host failures. LAB-2594: verifies interruption after competing rejections and repeated receiptless timeouts. LAB-2708: checks read targets using defaults from earlier responses, parallel calls in both orders, and late receipts including Execute. LAB-2694 verifies receipt retention across forks and moves, preservation across current and legacy journals when HTTP DELETE is refused, and cleanup on retry before the destination plugin activates.",
         "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }
     },
@@ -359,8 +377,14 @@
         "packages/desktop/src/main/loginom/quit-dialog.ts",
         "packages/desktop/src/main/windows/index.ts",
         "packages/desktop/test/system-proxy.fixture.ts",
+        "packages/desktop/test/loginom/desktop-window.mjs",
         "packages/app/src/runtime/i18n/desktop-native.ts"
-      ]
+      ],
+      "notes": {
+        "packages/desktop/src/main/loginom/quit-packages.ts": "LAB-2856: retry inventory while the Location RPC registers. After approval of incomplete inventory, keep the final quit barrier for every Runtime outside the unreadable conversations.",
+        "packages/app/src/runtime/i18n/desktop-native.ts": "LAB-2856: add the quit-without-checking label, with Russian copy in CAT-25.",
+        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs."
+      }
     },
     {
       "id": "CAT-09",

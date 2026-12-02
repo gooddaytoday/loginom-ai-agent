@@ -267,27 +267,23 @@ test("a successful wait settles only its operation; another failed node keeps bo
 })
 
 test("summary RPC reads only the exact session in its Location", async () => {
-  const location = { directory: "/project", workspaceID: "one" }
   const input = { sessionID: "ses_session", promptID: "msg_old_prompt" }
-  const run = (session: { id: string; location: typeof location }) =>
+  let reads = 0
+  const run = (owned: boolean) =>
     appVerifiedHandler(
       {
-        get: async () => session,
         turnMessages: async ({ sessionID, promptID }) => {
+          reads++
           expect(String(sessionID)).toBe(input.sessionID)
           expect(String(promptID)).toBe(input.promptID)
           return [user(input.promptID), step("save", "save-op", saved)]
         },
       },
-      location,
+      async (sessionID) => owned && sessionID === input.sessionID,
     )(input)
-  expect((await run({ id: input.sessionID, location })).facts.map(({ evidence }) => evidence)).toEqual([saved])
-  for (const foreign of [
-    { id: "another", location },
-    { id: input.sessionID, location: { ...location, workspaceID: "two" } },
-    { id: input.sessionID, location: { ...location, directory: "/another" } },
-  ])
-    expect(await run(foreign)).toEqual({ facts: [], notVerified: [unconfirmed("promptUnavailable")] })
+  expect((await run(true)).facts.map(({ evidence }) => evidence)).toEqual([saved])
+  expect(await run(false)).toEqual({ facts: [], notVerified: [unconfirmed("promptUnavailable")] })
+  expect(reads).toBe(1)
 })
 
 test("a late Save receipt resolves the original and does not count an ambiguous replay as another attempt", () => {
