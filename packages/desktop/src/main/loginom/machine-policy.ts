@@ -1,15 +1,7 @@
 import { isIP } from "node:net"
-import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { app, session } from "electron"
 
-let policy: Promise<MachinePolicy.Result> | undefined
-
-export function startupPolicy() {
-  return (policy ??= MachinePolicy.read())
-}
-
 export function disableExternalStartup() {
-  app.commandLine.appendSwitch("no-proxy-server")
   app.commandLine.appendSwitch("disable-background-networking")
   // The default Chromium session can resolve its spellcheck download before its request handlers are installed.
   app.commandLine.appendSwitch(

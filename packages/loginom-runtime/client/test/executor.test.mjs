@@ -24,7 +24,7 @@ import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {createStepRetry} from '../lib/step-retry.mjs';
 import {makeWorkspacePrepareCode,makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
-import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
+import {readSavedBytes,savedCopyDigest} from '../../src/saved-copy-readback.mjs';
 
 for (const platform of ['linux','macos','windows'])
 test('private Save As admits only the verified common package destination: '+platform, async () => {
@@ -65,6 +65,28 @@ test('an independent readback opens only the exact saved package, in read mode',
  assert.equal(await savedCopyDigest(browser,target),createHash('sha256').update(saved).digest('hex'));
  assert.equal(await savedCopyDigest(browser,'/fixture/packages/other.lgp'),null);
  assert.deepEqual(opened,[[target,'read']]);
+});
+
+test('a Save readback through a stream without Size is unavailable: a same-size replacement is not unchanged',async()=>{
+ // The stand's FileStorage stream reports no Size. The stream opened before a same-size replacement still returns the
+ // old bytes, and the file's size cannot tell them apart; only a plain read may go on without the stream's size.
+ const saved=Buffer.from('PK\u0003\u0004 saved package A'),replaced=Buffer.from('PK\u0003\u0004 saved package B');
+ const target='/fixture/packages/target.lgp';
+ const streams=[{Size:saved.length,ReadBuffer:async bytes=>bytes.set(saved)}];
+ const storage={
+  GetFileInfo:async path=>path===target?{Size:replaced.length}:null,
+  OpenFile:async()=>streams.shift()??{ReadBuffer:async bytes=>bytes.set(saved)},
+ };
+ const connection={Connected:true,UserName:'fixture',Session:{get_FileStorage:async()=>storage}};
+ const page={evaluate:(read,input)=>runInNewContext(`(${read})(input)`,{input,btoa,ReleaseObject:async()=>{},bg:{
+  TBGFileOpenMode:{fomRead:'read'},app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}},
+ }})};
+ const baseline=await savedCopyDigest({pages:()=>[page]},target);
+ assert.equal(baseline,createHash('sha256').update(saved).digest('hex'));
+ const digest=await savedCopyDigest({pages:()=>[page]},target);
+ assert.notEqual(digest,baseline);
+ assert.equal(digest,null);
+ assert.equal(await readSavedBytes(page,{path:target,limit:1_048_576,unsizedStream:true}),saved.toString('base64'));
 });
 
 test('a lost Save response still reconciles within the inspect wire budget at 200 nodes', async()=>{

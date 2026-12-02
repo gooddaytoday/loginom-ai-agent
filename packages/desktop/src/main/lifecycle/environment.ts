@@ -1,10 +1,10 @@
+import type { Mode } from "@loginom-ai-agent/product/network-mode"
 import http from "node:http"
 import { getCACertificates, setDefaultCACertificates } from "node:tls"
-import { Product } from "@loginom-ai-agent/product"
 import { app } from "electron"
 import { Effect, Path } from "effect"
+import { APP_SCHEME } from "../constants"
 import { DesktopPaths } from "../paths"
-import { getUserShell, loadShellEnv } from "../service/shell-env"
 import { registerRendererProtocol, setDockIcon, setProtocolReporter } from "../windows"
 import { scoped } from "../native/logging"
 import { applySpellcheck, spellcheckMenuItems } from "../native/spellcheck"
@@ -37,32 +37,17 @@ export const installContextMenu = Effect.gen(function* () {
   })
 })
 
-export const prepareApplicationEnvironment = (network: boolean) => Effect.gen(function* () {
+export const prepareApplicationEnvironment = Effect.fnUntraced(function* (network: Mode) {
   yield* loadSystemCertificates
-
-  if (network) yield* loadProxyEnvironment
+  yield* loadProxyEnvironment(network)
 })
 
-export const preferApplicationEnvironment = (loadShell: boolean) => Effect.gen(function* () {
-  const shell = !loadShell || process.platform === "win32" ? null : getUserShell()
-  const shellEnv = shell ? yield* loadShellEnv(shell) : null
-  yield* Effect.sync(() => {
-    if (loadShell && !shellEnv?.XDG_STATE_HOME) delete process.env.XDG_STATE_HOME
-    Object.assign(process.env, {
-      ...shellEnv,
-      LOGINOM_AI_AGENT_EXPERIMENTAL_ICON_DISCOVERY: "true",
-      LOGINOM_AI_AGENT_EXPERIMENTAL_FILEWATCHER: "true",
-      LOGINOM_AI_AGENT_CLIENT: "desktop",
-    })
-  })
-})
-
-export const prepareDesktop = (network: boolean) => Effect.gen(function* () {
+export const prepareDesktop = Effect.fnUntraced(function* (restricted: boolean) {
   const path = yield* Path.Path
   const paths = yield* DesktopPaths.resolve
 
   if (app.isPackaged || process.env.LOGINOM_AI_AGENT_DESKTOP_DISABLE_PROTOCOL_REGISTRATION !== "1")
-    app.setAsDefaultProtocolClient(Product.scheme)
+    app.setAsDefaultProtocolClient(APP_SCHEME)
   const runFork = Effect.runForkWith(yield* Effect.context())
   setProtocolReporter((level, message, data) =>
     runFork(scoped("protocol", level === "error" ? Effect.logError(message, data) : Effect.logWarning(message, data))),
@@ -70,12 +55,15 @@ export const prepareDesktop = (network: boolean) => Effect.gen(function* () {
   registerRendererProtocol(paths.rendererRoot)
   setDockIcon(path, paths)
 
-  if (network) applySpellcheck()
+  if (!restricted) applySpellcheck()
 })
 
-export const loadProxyEnvironment = Effect.gen(function* () {
+const loadProxyEnvironment = Effect.fnUntraced(function* (network: Mode) {
   yield* Effect.try(() => {
     ensureLoopbackNoProxy()
+
+    if (network !== "online") return
+
     // SAFETY: Electron 41.2 ships a Node with http.setGlobalProxyFromEnv, which the current @types/node lacks.
     const proxyAwareHttp = http as typeof http & { setGlobalProxyFromEnv(): void }
     proxyAwareHttp.setGlobalProxyFromEnv()

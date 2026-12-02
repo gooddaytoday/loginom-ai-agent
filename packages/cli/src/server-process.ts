@@ -92,7 +92,17 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         const registered = yield* Service.incumbent(serviceOptions)
         if (registered) return registered
 
-        vacantLegacyRegistration = yield* ServiceRegistration.prepareStartup(serviceOptions.file)
+        const vacancy = yield* ServiceRegistration.prepareStartup(serviceOptions.file).pipe(Effect.result)
+        if (vacancy._tag === "Success") {
+          vacantLegacyRegistration = vacancy.success
+          return
+        }
+        // The incumbent may have published its registration just after the first probe.
+        if (vacancy.failure instanceof ServiceRegistration.Occupied) {
+          const incumbent = yield* Service.incumbent(serviceOptions)
+          if (incumbent) return incumbent
+        }
+        return yield* Effect.fail(vacancy.failure)
       })
       if ((yield* findIncumbent()) !== undefined) return
       // Loginom AI Agent (B2.7c): one server writes a CLI profile (`.writer`); a second one opens neither its database nor

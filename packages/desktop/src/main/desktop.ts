@@ -1,3 +1,4 @@
+import type { Mode } from "@loginom-ai-agent/product/network-mode"
 import { NodeFileSystem, NodePath } from "@effect/platform-node"
 import { app } from "electron"
 import { Cause, Effect, Exit, Layer, Runtime } from "effect"
@@ -12,9 +13,6 @@ import { writeCrash } from "./native/log-files"
 import { BackgroundService } from "./service/background-service"
 import { DesktopCli } from "./service/desktop-cli"
 import { marks } from "./lifecycle/marks"
-
-// Everything above has been loaded and evaluated by now; the layers start below.
-marks.bundle = Date.now()
 
 const runIpc = Effect.fn("Desktop.runIpc")(function* () {
   const lifecycle = yield* ApplicationLifecycle.Service
@@ -59,14 +57,18 @@ const runMain = Runtime.makeRunMain(({ fiber, teardown }) => {
   })
 })
 
-runIpc().pipe(
-  Effect.provide(Ipc.layer),
-  Effect.provide(BackgroundService.layer),
-  Effect.provide(DesktopCredentials.layer),
-  Effect.provide(DesktopCli.layer),
-  Effect.provide(DesktopInitialization.layer),
-  Effect.provide(ApplicationLifecycle.layer),
-  Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer)),
-  Effect.scoped,
-  runMain,
-)
+export function startDesktop(network: Mode, restricted: boolean) {
+  marks.bundle = Date.now()
+
+  runIpc().pipe(
+    Effect.provide(Ipc.layer),
+    Effect.provide(BackgroundService.layer),
+    Effect.provide(DesktopCredentials.layer),
+    Effect.provide(DesktopCli.layer),
+    Effect.provide(DesktopInitialization.layer(network, restricted)),
+    Effect.provide(ApplicationLifecycle.layer),
+    Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer)),
+    Effect.scoped,
+    runMain,
+  )
+}

@@ -45,3 +45,38 @@ test("a status reply from the previous server cannot confirm the save", () => {
 
   expect(transition(switched, { type: "loaded", attempt: check.attempt, status }).state).toBe(switched)
 })
+
+const unlocked = { ...status, network: { mode: "online", preference: "online", locked: false } } satisfies Status
+
+function modeReady(status: Status) {
+  const loading = transition(initial, { type: "target", available: true }).state
+
+  return transition(loading, { type: "loaded", attempt: loading.attempt, status }).state
+}
+
+test("a lost mode reply is reconciled with the service while the port draft stays intact", () => {
+  const ready = transition(modeReady(unlocked), { type: "edit", draft: "28290" }).state
+  const started = transition(ready, { type: "save-mode", mode: "device" })
+  const observed = { ...unlocked, network: { ...unlocked.network, preference: "device" } } satisfies Status
+
+  expect(started.command).toMatchObject({ type: "save-mode", mode: "device" })
+  expect(transition(started.state, { type: "save" }).command).toBeUndefined()
+  const check = transition(started.state, { type: "mode-saved", attempt: started.state.attempt })
+  expect(check.command).toMatchObject({ type: "status" })
+  expect(
+    transition(check.state, { type: "loaded", attempt: check.state.attempt, status: observed }).state,
+  ).toMatchObject({
+    type: "ready",
+    draft: "28290",
+    status: observed,
+  })
+})
+
+test("a locked mode issues no write and a late save can't change the new target", () => {
+  const locked = modeReady({ ...unlocked, network: { mode: "device", locked: true } })
+  expect(transition(locked, { type: "save-mode", mode: "online" }).command).toBeUndefined()
+
+  const started = transition(modeReady(unlocked), { type: "save-mode", mode: "intranet" }).state
+  const switched = transition(started, { type: "target", available: true }).state
+  expect(transition(switched, { type: "mode-saved", attempt: started.attempt, result: "saved" }).state).toBe(switched)
+})

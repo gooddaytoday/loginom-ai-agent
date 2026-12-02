@@ -36,7 +36,7 @@ import type definition from "./index"
 import setupPackageSchema from "./package-schema/renderer"
 import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
-import { watchPackageSelection } from "./package-selection"
+import { watchPackageSelection, watchPackageVariables } from "./package-selection"
 import PermissionPrompt from "./permission-dock"
 import { permissionDescription } from "./permission-model"
 import { LoginomRepeatDock } from "./repeat-dock"
@@ -122,7 +122,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   closeConversation(ctx)
   registerNodeContext(ctx)
   windowSetup(ctx)
-  registerPackageWindows(ctx, () => protection.active() !== undefined)
+  registerPackageWindows(ctx, () => protection.active() !== undefined, packageSchema.openNode)
 
   const connection = createConnection(ctx)
   registerDiagnostics(ctx)
@@ -392,6 +392,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => {
       const guard = watchPackageSelection(ctx, selected, () => setSelected(undefined), connectionCheck)
+      const variables = watchPackageVariables(ctx, guard)
 
       return (
         <Suspense>
@@ -400,6 +401,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             actions={actions()}
             choose={() => open({ select: setSelected })}
             upload={upload}
+            variables={variables}
             run={async (action, selection) => {
               if ((await guard.verify(selection)) && selected() === selection) run(action, selection)
             }}

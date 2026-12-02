@@ -2,7 +2,7 @@
 import { marks } from "./lifecycle/marks"
 import { app } from "electron"
 import { acquireApplicationLock, configureApplication } from "./lifecycle/configure"
-import { disableExternalStartup, restrictRendererNetwork, startupPolicy } from "./loginom/machine-policy"
+import { disableExternalStartup, restrictRendererNetwork } from "./loginom/machine-policy"
 import { LoginomResources } from "./loginom/resources"
 import { join } from "node:path"
 import { markCrashSession, monitorMainCrashes } from "./native/crash-logging"
@@ -37,9 +37,13 @@ else if (acquireApplicationLock()) {
   // Windows can end the session before the window is handed to the lifecycle layer.
   app.on("browser-window-created", (_event, window) => window.once("session-end", endSession))
   registerRendererScheme()
-  const restricted = (await startupPolicy()).kind === "invalid"
+  const { startupNetwork } = await import("./lifecycle/startup-network")
+  const { network, restricted } = await startupNetwork()
 
+  // Chromium consumes its proxy switches before ready and can fetch a PAC during the first window's startup.
+  if (network !== "online") app.commandLine.appendSwitch("no-proxy-server")
   if (restricted) disableExternalStartup()
+
   // Window first, then the bundle: starting the import before ready delays ready itself, because the
   // module graph evaluates on the same thread Chromium needs to finish initialising.
   void app.whenReady().then(async () => {
@@ -60,6 +64,7 @@ else if (acquireApplicationLock()) {
     // Closing the first window before now quit the app; loading the layers would only start work it interrupts.
     if (earlyWindowClosed()) return
 
-    return import("./desktop")
+    const { startDesktop } = await import("./desktop")
+    startDesktop(network, restricted)
   })
 }

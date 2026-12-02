@@ -1,4 +1,5 @@
 import { desktopServiceProxy, MODEL_PROXY_URLS, probeProxyUrl } from "@loginom-ai-agent/loginom-host/system-proxy"
+import type { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { Product } from "@loginom-ai-agent/product"
 import { SystemProxy, type SystemProxySetting } from "@opencode/gui-plugins/loginom-gui/contract"
 import { withWslProxy } from "@opencode/gui-plugins/main"
@@ -22,8 +23,8 @@ export function desktopProxyPreference(state: StateStore) {
 export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* (
   appState: () => State,
   preference: ReturnType<typeof desktopProxyPreference>,
+  network: NetworkMode.Mode,
   resolve = resolveProxy,
-  allowed = true,
 ) {
   const shutdown = yield* Shutdown.Service
   const stopped = () => new Error("Background service proxy setup stopped")
@@ -37,11 +38,13 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
     if (current) return current
     const controller = new AbortController()
 
-    const disabled = () => desktopServiceProxy({ enabled: false, environment: process.env })
-
-    const pending = Promise.try(() => allowed ? resolve(preference.value, controller.signal) : disabled())
+    const pending = Promise.try(() =>
+      network === "online"
+        ? resolve(preference.value, controller.signal)
+        : desktopServiceProxy({ enabled: false, environment: process.env, signal: controller.signal }),
+    )
       .catch(async (): Promise<Detection> => {
-        const fallback = await disabled()
+        const fallback = await desktopServiceProxy({ enabled: false, environment: process.env })
 
         return { ...fallback, state: "failed", notices: ["internal"] }
       })
@@ -79,7 +82,7 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
   if (!isQuitting(appState())) start()
 
   const setting = (): SystemProxySetting => {
-    const enabled = allowed && preference.value
+    const enabled = preference.value
 
     if (!enabled || !result) return { enabled, status: "none" }
 
@@ -95,7 +98,7 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
   return {
     setting,
     set(enabled: boolean) {
-      if (allowed) preference.set(enabled)
+      preference.set(enabled)
       changed()
     },
     subscribe(notify: () => void) {
