@@ -245,7 +245,7 @@ async function dispatch(message: unknown) {
             : Schema.is(StoredPackage)(input) && (async (signal: AbortSignal) => {
                 if (method === "packages.schema") return host.storedPackageSchema(input, signal)
                 if (method === "packages.variables") return host.storedPackageVariables(input, signal)
-                return (await host.storedPackageBytes(input, signal))?.toString("base64") ?? null
+                return (await host.downloadStoredPackage(input, signal))?.toString("base64") ?? null
               })
       if (!run) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const controller = new AbortController()
