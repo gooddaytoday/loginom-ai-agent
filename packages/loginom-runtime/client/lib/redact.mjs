@@ -848,6 +848,27 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       const result = Object.create(null);
       for (const [key, raw] of Object.entries(value)) {
         if (forbiddenKey.test(key)) continue;
+        // The journal and cold report use this fixed diagnostic key.
+        if (key === 'preparation_error') {
+          if (typeof raw?.stage !== 'string' || typeof raw.message !== 'string') continue;
+          const code = scalar(raw.code);
+          if (typeof code !== 'string' && typeof code !== 'number') continue;
+          const codeText = String(code);
+          // Keep the numeric form only for small status codes and errno values.
+          const unsafeNumber = typeof code === 'number' && (!Number.isSafeInteger(code) || Math.abs(code) >= 100_000
+            || JSON.isRawJSON(raw.code) && raw.code.rawJSON !== codeText);
+          let maskedCode = marker;
+          if (!unsafeNumber) {
+            maskedCode = credentialOperation.test(codeText) && !exceptionIdentifier.test(codeText)
+              ? omittedCredentialOperation : nativeText(codeText);
+          }
+          result[key] = {
+            stage: clean(raw.stage, seen, depth + 1, options),
+            code: maskedCode === codeText ? code : maskedCode,
+            message: nativeText(raw.message).split('\nCall log:', 1)[0].trimEnd(),
+          };
+          continue;
+        }
         // Parsed JSON keys are user data. Short matches hide the full key.
         const maskedKey = options.parsedJson && hasShortKnown(key) ? marker : replaceKnown(key);
         let outputKey = maskedKey;
@@ -863,19 +884,6 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
           result[outputKey] = count === null || (Number.isSafeInteger(count) && count >= 0) ? item : marker;
         }
         else if (secretField(key) || (logQueries && oauthField(value, key))) result[outputKey] = marker;
-        // Preparation diagnostics carry an exception identifier in the code field.
-        else if (key === 'preparation_error') {
-          if (typeof item?.stage !== 'string' || typeof item.message !== 'string'
-              || !['string', 'number'].includes(typeof scalar(item.code))) continue;
-          const code = JSON.isRawJSON(item.code) ? item.code.rawJSON : String(item.code);
-          const maskedCode = credentialOperation.test(code) && !exceptionIdentifier.test(code)
-            ? omittedCredentialOperation : nativeText(code);
-          result[outputKey] = {
-            stage: clean(item.stage, seen, depth + 1, options),
-            code: maskedCode === code ? item.code : maskedCode,
-            message: nativeText(item.message).split('\nCall log:', 1)[0].trimEnd(),
-          };
-        }
         // A native failure and its native copy keep the nativeText form, so the
         // journal returns an already sanitized failure unchanged.
         else if ((options.sanitizeNativeErrors ?? sanitizeNativeErrors) && typeof item === 'string' && (key === 'error_details' || key === 'message'

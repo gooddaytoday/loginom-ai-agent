@@ -525,10 +525,18 @@ test('server-path continuation opens once with the original ID after a confirmed
 
 for(const [scenario,secret,code,expectedCode] of [
   ['ordinary code','fixture-credential-with-spaces','MENU_UNAVAILABLE','MENU_UNAVAILABLE'],
-  ['numeric credential','492817635',492817635,'[redacted]'],
+  ['bounded numeric credential','81934',81934,'[redacted]'],
+  ['exponential numeric credential',(10n**21n).toString(),1e21,'[redacted]'],
+  ['numeric credential above safe integer range',(2n**53n).toString(),2**53,'[redacted]'],
+  ['positive numeric limit','fixture-credential-with-spaces',100_000,'[redacted]'],
+  ['negative numeric limit','fixture-credential-with-spaces',-100_000,'[redacted]'],
+  ['small negative integer','fixture-credential-with-spaces',-99_999,-99_999],
+  ['fractional numeric code','fixture-credential-with-spaces',4.25,'[redacted]'],
+  ['non-finite numeric code','fixture-credential-with-spaces',Infinity,'[redacted]'],
   ['credential denial code','fixture-credential-with-spaces','ERR_INVALID_PASSWORD','ERR_INVALID_PASSWORD'],
   ['credential matching an identifier','ERR_INVALID_PASSWORD','ERR_INVALID_PASSWORD','[redacted]'],
   ['non-secret numeric code','fixture-credential-with-spaces',401,401],
+  ['credential matching the diagnostic key','error','MENU_UNAVAILABLE','MENU_UNAVAILABLE'],
   ['credential command','fixture-credential-with-spaces','password = inline fixture','[credential operation omitted]'],
 ])test('interrupted Open keeps the masked browser cause in the private execution journal: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'workspace-open-'));
@@ -561,7 +569,12 @@ for(const [scenario,secret,code,expectedCode] of [
   assert.equal(event.preparation_error.code,expectedCode);
   assert.equal(event.preparation_error.stage,'packages_menu_click');
   assert.match(event.preparation_error.message,/^Menu unavailable; \[redacted\]/);
-  for(const text of [secret,'local credential','extra browser details','inline fixture'])assert.ok(!contents.includes(text));
+  const diagnostic=JSON.stringify(event.preparation_error);
+  for(const text of [secret,'local credential','extra browser details','inline fixture'])assert.ok(!diagnostic.includes(text));
+  if(scenario==='exponential numeric credential'){
+    assert.ok(!contents.includes(secret));
+    assert.ok(!contents.includes(String(code)));
+  }
   assert.equal(fixture.events.includes('open_package'),false);
 });
 
