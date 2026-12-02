@@ -36,7 +36,21 @@ type StoredCheck = typeof StoredCheck.Type
 
 export const checkKey = (sessionID: string) => "package-check:" + sessionID
 export const decodeCheck = Schema.decodeUnknownOption(StoredCheck)
-export const improvementKey = (sessionID: string, messageID: string) => `package-improve:${sessionID}:${messageID}`
+const improvementPrefix = (sessionID: string) => `package-improve:${sessionID}:`
+export const improvementKey = (sessionID: string, messageID: string) => improvementPrefix(sessionID) + messageID
+
+export async function clearPackageCheck(
+  storage: Pick<Plugin.Context["storage"], "scan" | "remove">,
+  sessionID: string,
+) {
+  await storage.remove(checkKey(sessionID))
+  let after: string | undefined
+  do {
+    const page = await storage.scan({ prefix: improvementPrefix(sessionID), after })
+    await Promise.all(page.entries.map(({ key }) => storage.remove(key)))
+    after = page.next
+  } while (after !== undefined)
+}
 export const changedCheckedSource = (path: string) =>
   `Проверенный пакет или подключение Loginom изменились. Проверьте пакет заново. Путь: ${path}`
 

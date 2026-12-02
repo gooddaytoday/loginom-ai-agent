@@ -13,7 +13,7 @@ import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { NodeOutputReceipt } from "./node-output"
 import { PackageRecheck } from "./package-access"
 import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
-import { CheckedSourceHash } from "./package-check-rpc"
+import { CheckedCopy } from "./package-check-rpc"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
@@ -911,9 +911,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           )
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
           const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation) : undefined
-          const checkedCopySHA256 = "checkedCopySHA256" in input
-            ? Schema.decodeUnknownSync(CheckedSourceHash)(input.checkedCopySHA256)
-            : undefined
+          const checkedCopy = "checkedCopy" in input ? Schema.decodeUnknownSync(CheckedCopy)(input.checkedCopy) : undefined
           const server = writes ? service.writeServer(lease.generation) : undefined
           if (writes && server) {
             const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {
@@ -940,7 +938,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 const packagePath = editsCopy && "package_path" in callArgs ? callArgs.package_path : null
                 const copyTarget = editsCopy ? {
                   copyRetryKey: createHash("sha256").update(JSON.stringify(["prepareCopy", "intent" in callArgs ? callArgs.intent : null,
-                    packagePath, "operation_id" in callArgs ? callArgs.operation_id : null, ...(checkedCopySHA256 ? [checkedCopySHA256] : [])])).digest("hex"),
+                    packagePath, "operation_id" in callArgs ? callArgs.operation_id : null, ...(checkedCopy ? [checkedCopy.sha256] : [])])).digest("hex"),
                   ...await service.copyWriteTarget(lease.generation, run.chat, { action: "begin", originalPath: packagePath }),
                 } : undefined
                 write = await writes.begin({ ...intent, ...(invocation ?? { turn: input.userMessage, call: data.id }),
@@ -1005,7 +1003,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(stepProgress ? { stepProgress: true } : {}),
               ...(invocation ? { invocation } : {}),
               ...(write ? { writeReceipt: write.receipt } : {}),
-              ...(checkedCopySHA256 ? { checkedCopySHA256 } : {}),
+              ...(checkedCopy ? { checkedCopy } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,

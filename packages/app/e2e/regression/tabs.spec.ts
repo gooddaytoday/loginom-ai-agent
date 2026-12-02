@@ -577,11 +577,12 @@ for (const viewport of [
     await expect(graph.getByRole("button", { name: "Фильтр продаж" })).toHaveAttribute("aria-pressed", "true")
     await variables.click()
     await expect(table).toHaveCount(0)
-    await page.route(statusRoute, (route) => route.fulfill({ status: 503 }), { times: 1 })
-    const failedStatus = page.waitForResponse((response) => statusRoute.test(response.url()) && response.status() === 503)
+    const variablesRoute = /\/api\/rpc\/loginom\.package-variables\/stored(?:\?|$)/
+    await page.route(variablesRoute, (route) => route.fulfill({ status: 503 }), { times: 1 })
+    const failedRead = page.waitForResponse((response) => variablesRoute.test(response.url()) && response.status() === 503)
 
     await variables.click()
-    await failedStatus
+    await failedRead
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
     const error = page.getByRole("alert").filter({ hasText: "Не удалось прочитать переменные пакета." })
 

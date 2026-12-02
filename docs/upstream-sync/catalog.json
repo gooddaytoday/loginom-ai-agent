@@ -37,9 +37,9 @@
         "packages/app/component-tests/loginom-catalog.spec.ts": "LAB-2991: verify Improve is available and the other upcoming actions remain disabled.",
         "packages/app/component-tests/loginom-check.spec.ts": "LAB-2965: verify node links, module-level findings, the empty report and visible desktop column headings.",
         "packages/app/e2e/user-story/loginom-check.gate.ts": "LAB-2965: verify both package sources, verified findings, diagram navigation and the running and stopping wizard states.",
-        "packages/app/e2e/user-story/loginom-improve.gate.ts": "LAB-2991: exercise the Improve entry points, the check follow-up and copy permissions in Chromium. Assert queued delivery during an active check, bind each result to its admitted turn and refuse changed source bytes or connection.",
+        "packages/app/e2e/user-story/loginom-improve.gate.ts": "LAB-2991: exercise the Improve entry points, the check follow-up and copy permissions in Chromium. Assert queued delivery during an active check, bind each result to its admitted turn and refuse changed source bytes or connection, including when saving an open copy.",
         "packages/app/playwright.gate-b.config.ts": "LAB-2991: run Improve against the isolated Gate service.",
-        "packages/app/e2e/utils/loginom-gate.ts": "LAB-2965: serve the check scenario from the browser app origin and record reads. LAB-2991: hold the check reply and change the source or connection in the test fixture, then read copy outcomes and hashes.",
+        "packages/app/e2e/utils/loginom-gate.ts": "LAB-2965: serve the check scenario from the browser app origin and record reads. LAB-2991: hold the check reply, change the source or connection and reuse the open copy in the test fixture, then read copy outcomes and hashes.",
         "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-2957: verify ready and coming-soon catalog entries on desktop and narrow viewports. LAB-2965 and LAB-2991: Check and Improve are available.",
         "packages/server/test/fixture/loginom-gate-server.ts": "LAB-2965: serve temporary package files and count the check's reads and model calls. LAB-2991: validate the model's copy and checkpoint calls and expose the test package hashes.",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2957: verify the Gate B catalog entries with either value of the stage D release switch. LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step.",
@@ -791,7 +791,7 @@
         "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
-        "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID.",
+        "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID. LAB-2991: fail only the variables RPC when exercising its retry.",
         "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures.",
         "packages/app/vite.js": "C3.7b: pre-optimize the lazy local package reader's XML and ZIP dependencies so opening a package does not reload the development window.",
         "packages/server/test/loginom-package-variables.test.ts": "C3.7b HTTP coverage for schema and variables RPCs in one Location, including generation checks on stored projections.",

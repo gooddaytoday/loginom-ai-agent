@@ -136,11 +136,11 @@ export function settle(
 // no message, so the text travels in the request's metadata and `permission.evaluate` shows it when the request asks.
 const question = "loginomQuestion"
 
-export const copyQuestion = (packagePath: string, personalFolder: string) => ({
+export const copyQuestion = (packagePath: string, personalFolder?: string) => ({
   [question]: `Сделать копию «${posix.basename(packagePath)}» в «Копии агента»?`,
   input: {
     Пакет: packagePath,
-    Папка: posix.join(personalFolder, "Копии агента"),
+    Папка: personalFolder ? posix.join(personalFolder, "Копии агента") : "Копии агента",
     Копия: `${posix.basename(packagePath).slice(0, -4)} — правка агента.lgp`,
   },
 })

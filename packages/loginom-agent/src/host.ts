@@ -287,14 +287,14 @@ export const connectionSettings = {
   },
 }
 
-async function connectionView() {
-  const view = Option.getOrUndefined(decodeView(await request("connection.status", {})))
+async function connectionView(signal?: AbortSignal) {
+  const view = Option.getOrUndefined(decodeView(await request("connection.status", {}, undefined, signal)))
   if (!view) throw new Error("LOGINOM_REPLY_INVALID")
   return view
 }
 
-export async function packageCopyConnection() {
-  const view = await connectionView()
+export async function packageCopyConnection(signal?: AbortSignal) {
+  const view = await connectionView(signal)
   if (view.state !== "ready" || !view.username || !view.folder) throw Error("LOGINOM_CONNECTION_NOT_READY")
   return {
     generation: view.generation,

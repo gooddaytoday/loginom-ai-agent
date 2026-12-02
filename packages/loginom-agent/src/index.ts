@@ -47,7 +47,7 @@ import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
-import { checkKey, checkPrompt, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
+import { checkKey, checkPrompt, clearPackageCheck, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
 import { improveCheckMarker } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { packageDocs } from "./package-docs"
 import { PackageActionReply, packageStateRpc } from "./package-state-contract"
@@ -59,6 +59,7 @@ import { packageVariablesHandler } from "./package-variables"
 import { PackageVariablesSnapshot, packageVariablesRpc } from "./package-variables-contract"
 import {
   classify,
+  copyQuestion,
   conversationGrantable,
   declinedText,
   deniedKinds,
@@ -513,6 +514,13 @@ export default (
       const packageAllowed =
         settled.effect === "ask" && canGrant && packageAction && packageGrants.get(packageAction)?.has(event.sessionID)
       event.effect = packageAllowed ? "allow" : settled.effect
+      if (event.effect === "ask" && packageAction === serverPackageCopyPermission.action && event.metadata) {
+        const input = event.metadata.input
+        if (input && typeof input === "object" && "Пакет" in input && typeof input.Пакет === "string") {
+          const connection = await ServiceHost.packageCopyConnection(AbortSignal.timeout(1_000)).catch(() => undefined)
+          if (connection) Object.assign(event.metadata, copyQuestion(input.Пакет, connection.folder))
+        }
+      }
       // A deny keeps its own reason; only a question gets the request's text (В-75).
       const message = settled.message ?? (event.effect === "ask" ? questionText(event.metadata) : undefined)
       if (message) event.message = message
@@ -619,7 +627,7 @@ export default (
           continue
         }
         if (event.type === "session.deleted") {
-          await ctx.storage.remove(checkKey(event.data.sessionID)).catch(() => undefined)
+          await clearPackageCheck(ctx.storage, event.data.sessionID).catch(() => undefined)
           const prefix = conversationPrefix(event.data.sessionID)
           const packageActions = [localPackageUploadPermission.action, serverPackageCopyPermission.action]
           for (const action of packageActions) packageGrants.get(action)?.delete(event.data.sessionID)

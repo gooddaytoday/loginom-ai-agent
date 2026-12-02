@@ -261,6 +261,58 @@ for (const change of ["change-package", "change-connection"] as const) {
   })
 }
 
+test("An open copy cannot be saved from an improvement after the checked source changes", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw Error("Missing Playwright app URL")
+  test.setTimeout(120_000)
+
+  if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
+
+  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+    const sessionID = await startCheck(page)
+    const report = await openReport(page)
+
+    const submitted = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/session/${sessionID}/prompt` && response.request().method() === "POST",
+    )
+
+    await report.getByRole("button", { name: "Внести улучшения", exact: true }).click()
+    const first = await submitted
+    expect(first.status()).toBe(200)
+    const original = readAdmitted(await first.json()).data.id
+
+    await copyDock(page).getByRole("button", { name: once, exact: true }).click()
+    await finishTurn(page, original, true)
+    const before = (await gate.status()).improve
+
+    expect(before?.calls).toEqual(["begin", "checkpoint"])
+    await gate.controlCheck("change-package")
+    await gate.controlCheck("reuse-copy")
+
+    const prompt = Schema.decodeUnknownSync(Schema.Struct({
+      text: Schema.String,
+      metadata: Schema.Record(Schema.String, Schema.Json),
+    }))(first.request().postDataJSON())
+
+    const repeated = await page.request.post(first.url(), { data: { ...prompt, delivery: "queue" } })
+
+    expect(repeated.status()).toBe(200)
+    const { id } = readAdmitted(await repeated.json()).data
+    const turn = page.locator(`[data-message-id=${JSON.stringify(id)}]`)
+
+    await permission(page).filter({ hasNotText: copyQuestion }).getByRole("button", { name: once, exact: true }).click()
+    await expect(turn.getByText("Проверьте пакет заново.", { exact: true })).toBeVisible()
+    await expect(turn.getByRole("region", { name: "Изменения пакета" })).toHaveCount(0)
+    await expect(copyDock(page)).toHaveCount(0)
+
+    const after = await gate.status()
+
+    expect(after.calls).toEqual(["dock_prepare", "dock_action_run", "dock_action_run"])
+    expect(after.improve?.calls).toEqual(["begin", "checkpoint"])
+    expect(after.improve?.copy).toBe(before?.copy)
+    expect(after.improve?.original).not.toBe(before?.original)
+  })
+})
+
 for (const mode of ["conversation", "allowed"] as const) {
   test(`Improve honors the ${mode} copy permission`, async ({ page, baseURL }, info) => {
     if (!baseURL) throw Error("Missing Playwright app URL")

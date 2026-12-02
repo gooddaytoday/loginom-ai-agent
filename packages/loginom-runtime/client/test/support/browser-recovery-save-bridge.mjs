@@ -811,9 +811,12 @@ test('the bridge restores the backup in the same window after confirmed replacem
     const signal=new AbortController().signal;
     const draftOpened=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:draft,operation_id:'draft-open'}});
     assert.notEqual(draftOpened.isError,true,JSON.stringify(draftOpened));
-    const savedReview=await client.callTool({name:'dock_action_run',arguments:{
-      action_key:'package.save_checkpoint',operation_id:'review-save',parameters:{path:draft,conflict_policy:'replace'},
-    }});
+    const guard={path:original,sha256:await digest(original)};
+    const saveDraft=operation_id=>{
+      const args={action_key:'package.save_checkpoint',operation_id,parameters:{path:draft,conflict_policy:'replace'}};
+      return bridge.trackedStep('dock_action_run',args,()=>client.callTool({name:'dock_action_run',arguments:args}),signal,guard);
+    };
+    const savedReview=await saveDraft('review-save');
     assert.equal(JSON.parse(savedReview.content[0].text).status,'SUCCEEDED',JSON.stringify(savedReview));
     assert.ok(Buffer.byteLength(JSON.stringify(savedReview))<46000);
     assert.equal(savedReview._meta?.packageCopyReview,undefined);
@@ -828,6 +831,15 @@ test('the bridge restores the backup in the same window after confirmed replacem
     assert.deepEqual(Buffer.from(review.copy,'base64'),editedArchive);
 
     const confirmedReview=review;
+    const savedDigest=await digest(draft);
+    files.set(original,editedArchive);
+    const stale=await saveDraft('stale-review-save');
+    const refusal=JSON.parse(stale.content[0].text);
+    assert.equal(refusal.status,'NOT_APPLIED',JSON.stringify(stale));
+    assert.equal(refusal.error.code,'checked_source_changed');
+    assert.equal(await digest(draft),savedDigest);
+    assert.equal(review,confirmedReview);
+    files.set(original,originalArchive);
     review=undefined;
     f.lost=true;
     const interrupted=await client.callTool({name:'dock_action_run',arguments:{

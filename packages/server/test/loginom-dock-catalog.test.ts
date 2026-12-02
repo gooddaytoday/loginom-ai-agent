@@ -2220,7 +2220,11 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
         expect(pending.action).toBe("loginom_dock_prepare:copy")
         expect(pending.message).toBe("Сделать копию «Демо.lgp» в «Копии агента»?")
         expect(pending.metadata).toMatchObject({ approvalScope: "conversation" })
-        expect(pending.metadata?.input).toEqual({ Пакет: "/user/Демо.lgp", Папка: "Копии агента" })
+        expect(pending.metadata?.input).toEqual({
+          Пакет: "/user/Демо.lgp",
+          Папка: "Копии агента",
+          Копия: "Демо — правка агента.lgp",
+        })
         expect(host.requests("call")).toEqual([])
         expect(
           (yield* test.call(`/api/session/${id}/permission/${pending.id}/reply`, { decision: "once" })).status,

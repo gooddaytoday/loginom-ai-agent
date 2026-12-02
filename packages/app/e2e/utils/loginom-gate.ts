@@ -176,7 +176,7 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
 
       return readStatus(await response.json())
     },
-    async controlCheck(action: "hold" | "change-package" | "change-connection") {
+    async controlCheck(action: "hold" | "change-package" | "change-connection" | "reuse-copy") {
       await expect(await page.request.post(ready.origin + "/__gate/check/" + action)).toBeOK()
     },
     async waitForHostStep() {

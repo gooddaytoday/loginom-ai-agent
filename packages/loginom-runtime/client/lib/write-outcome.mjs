@@ -17,6 +17,10 @@ export function isReadCall({ name, arguments: args, packageArtifact }) {
       && ['open_package', 'existing_workflow'].includes(args?.intent);
 }
 
+export function needsCheckedCopy(input) {
+  return !['dock_diagnostics', 'dock_node_stop', 'dock_node_cancel'].includes(input.name) && !isReadCall(input);
+}
+
 export function writeIntent(input, workspace, { owner, uploadPath, knownOperation }) {
   const { name, arguments: args } = input;
   const prepare = name === 'dock_prepare';

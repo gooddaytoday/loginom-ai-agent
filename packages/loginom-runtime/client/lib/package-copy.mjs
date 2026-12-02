@@ -517,6 +517,16 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         return draft(copy);
       });
     },
+    verifyCheckedDraft({path, sha256}, activePath, signal) {
+      return enqueue(async () => {
+        abortBeforeDispatch(signal);
+        await checkSource(path, sha256);
+        abortBeforeDispatch(signal);
+        const {copy, pending} = await read();
+        if (pending || !activeDraft(copy) || copy.path !== activePath || copy.original !== path || copy.baseline !== sha256)
+          throw new PackageCopyError('checked_copy_required', {packagePath:path});
+      });
+    },
     async draftFor(path) {
       const {copy} = await read();
       return copy && copy.path === path && !copy.discarded ? draft(copy) : undefined;

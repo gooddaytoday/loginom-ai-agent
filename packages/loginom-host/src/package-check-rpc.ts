@@ -40,13 +40,15 @@ const CheckFinding = Schema.Struct({
 
 export const improveCheckMarker = "loginom.improveCheck"
 
-export const CheckedSourceHash = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+const sha256 = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$(?![\s\S])/))
+export const CheckedCopy = Schema.Struct({ path: StoredPackage.fields.path, sha256 })
+export type CheckedCopy = typeof CheckedCopy.Type
+
 export const CheckedSource = Schema.Struct({
-  ...StoredPackage.fields,
-  connection: CheckedSourceHash,
-  sha256: CheckedSourceHash,
+  ...CheckedCopy.fields,
+  generation: StoredPackage.fields.generation,
+  connection: sha256,
 })
-export type CheckedSource = typeof CheckedSource.Type
 
 export const CheckReport = Schema.Struct({
   name: Schema.String,

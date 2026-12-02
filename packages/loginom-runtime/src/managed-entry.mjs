@@ -1,6 +1,6 @@
 import { packageCopyJournal } from "./package-copy-source.mjs"
 import { packageCopyStorage } from './package-copy-storage.mjs'
-import { PackageCopyError } from '../client/lib/package-copy.mjs'
+import { PackageCopyError, packageCopyPath } from '../client/lib/package-copy.mjs'
 import { createRequire } from "node:module"
 import { randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
@@ -924,10 +924,10 @@ async function handle(message) {
       throw Error("LOGINOM_REQUEST_INVALID")
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
       throw Error("LOGINOM_REQUEST_INVALID")
-    const checkedCopySHA256 = message.input.checkedCopySHA256
-    if (checkedCopySHA256 !== undefined && (message.input.name !== "dock_prepare" ||
-        message.input.arguments?.copy_for_edit !== true || message.input.packageArtifact !== undefined ||
-        typeof checkedCopySHA256 !== "string" || !/^[a-f0-9]{64}$/.test(checkedCopySHA256)))
+    const checkedCopy = message.input.checkedCopy
+    if (checkedCopy !== undefined && (!checkedCopy || message.input.packageArtifact !== undefined ||
+        !packageCopyPath(checkedCopy.path) || typeof checkedCopy.sha256 !== "string" ||
+        checkedCopy.sha256.length !== 64 || !/^[a-f0-9]+$/.test(checkedCopy.sha256)))
       throw Error("LOGINOM_REQUEST_INVALID")
     const { controller, schemaRead } = reserveBrowserCall()
     state.updateWindow?.()
@@ -968,11 +968,11 @@ async function handle(message) {
               if (upload) send({ id: message.id, progress: { upload } })
             } : undefined,
           })
-        if (checkedCopySHA256 !== undefined) return state.bridge.prepareCheckedPackage(args, checkedCopySHA256, options)
+        if (checkedCopy && name === "dock_prepare") return state.bridge.prepareCheckedPackage(args, checkedCopy.sha256, options)
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
-      }, controller.signal)))
+      }, controller.signal, checkedCopy)))
       const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)
       const preparation = state.session.metadata.workspacePreparation
       const prepared = preparation?.state

@@ -15,6 +15,7 @@ import { AIError, LanguageModel, LLMClient, QuotaExceededError } from "../../../
 import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../../ai/src/testing"
 import { ServiceHost } from "../../../loginom-agent/src/host"
+import { CheckedCopy } from "../../../loginom-host/src/package-check-rpc"
 import { productSkills } from "../../../loginom-host/src/bundled-skills"
 import { resourceInventory } from "../../../loginom-runtime/src/resource-inventory.mjs"
 import { reservedSkillNames } from "../../../product/src/skills"
@@ -64,6 +65,7 @@ const checkpoint = { action_key: "package.save_checkpoint", parameters: { path: 
 const reply = (value: object) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
 const copyCalls: string[] = []
 let holdCheckReply = false
+let reuseOpenCopy = false
 let checkUsername = "test"
 
 
@@ -77,10 +79,14 @@ const host = scriptedHost({
   ...(scenario === "10" && { artifactUploadTarget: { name: salesFile, destination: uploadPath } }),
   call: async (request) => {
     if (scenario === "check") {
+      if (request.checkedCopy !== undefined) {
+        const checked = Schema.decodeUnknownSync(CheckedCopy)(request.checkedCopy)
+        assert.equal(checked.path, checkPath)
+        if (await digest(serverCheck) !== checked.sha256)
+          return { ...reply({ status: "NOT_APPLIED", error: { code: "checked_source_changed", message: "Проверьте пакет заново." } }), isError: true }
+      }
       if (request.name === "dock_prepare") {
         assert.partialDeepStrictEqual(request.args, prepareCopy)
-        if (typeof request.checkedCopySHA256 === "string" && await digest(serverCheck) !== request.checkedCopySHA256)
-          return { ...reply({ error: { code: "checked_source_changed", message: "Проверьте пакет заново." } }), isError: true }
         if (!(await Bun.file(serverCopy).exists())) {
           await fs.mkdir(path.dirname(serverCopy), { recursive: true })
           await fs.copyFile(serverCheck, serverCopy)
@@ -311,9 +317,11 @@ await Effect.runPromise(
               assert.equal(answers.filter((message) => message.role === "assistant").length, 0)
               return TestLLM.toolCall(crypto.randomUUID(), "skill", { id: automationSkill })
             }
-            return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_prepare", { ...prepareCopy, operation_id: crypto.randomUUID() })
+            return reuseOpenCopy
+              ? TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_action_run", { ...checkpoint, operation_id: crypto.randomUUID() })
+              : TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_prepare", { ...prepareCopy, operation_id: crypto.randomUUID() })
           }
-          assert.equal(copy.name, "loginom_dock_prepare")
+          assert.equal(copy.name, reuseOpenCopy ? "loginom_dock_action_run" : "loginom_dock_prepare")
           if (copy.result.type === "error") {
             const error = copy.result.value
             const text = JSON.stringify(error).includes("Проверьте пакет заново")
@@ -323,6 +331,7 @@ await Effect.runPromise(
           }
           assert.equal(copy.result.type, "text")
           assert(typeof copy.result.value === "string" && copy.result.value.includes(improvedPath))
+          if (reuseOpenCopy) return TestLLM.text("Внёс правки в рабочую копию.", crypto.randomUUID())
           if (!dock[1]) return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_action_run", { ...checkpoint, operation_id: crypto.randomUUID() })
           assert.equal(dock[1].result.type, "text")
           return TestLLM.text("Внёс правки в рабочую копию.", crypto.randomUUID())
@@ -519,6 +528,10 @@ await Effect.runPromise(
             }
             if (url.pathname === "/__gate/check/change-package") {
               await Bun.write(serverCheck, await savedCheckFixture("replacement"))
+              return new Response(null, { status: 204 })
+            }
+            if (url.pathname === "/__gate/check/reuse-copy") {
+              reuseOpenCopy = true
               return new Response(null, { status: 204 })
             }
             if (url.pathname === "/__gate/check/change-connection") {

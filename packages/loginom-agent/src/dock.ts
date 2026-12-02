@@ -36,6 +36,7 @@ import { exactScanReceipt } from "./file-profile-core"
 import { ServiceHost } from "./host"
 import { changedCheckedSource, improvementKey } from "./package-check"
 import { CheckedSource } from "@loginom-ai-agent/loginom-host/package-check-rpc"
+import { needsCheckedCopy } from "../../loginom-runtime/client/lib/write-outcome.mjs"
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, ExportMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { manualEditNotice } from "./manual-edits"
@@ -267,19 +268,8 @@ export async function dockTools(input: {
     const copyPath = editCopy && typeof args.package_path === "string" ? args.package_path : undefined
     if (editCopy && (!copyPath || localPackage || args.intent !== "open_package"))
       throw Error("copy_for_edit requires open_package with a server package_path")
-    const copyTask = copyPath ? bound.get(lease)?.task ?? await input.task(call.sessionID) : undefined
-    const binding = copyTask ? await plugin.storage.get(improvementKey(call.sessionID, copyTask)) : undefined
-    const checkedSource = binding == null ? undefined : decodeCheckedSource(binding)
-    const verifyConnection = async () => {
-      const connection = await ServiceHost.packageCopyConnection()
-      if (checkedSource && (
-        checkedSource.path !== copyPath || checkedSource.generation !== lease.generation ||
-        checkedSource.generation !== connection.generation || checkedSource.connection !== connection.identity
-      )) throw Error(changedCheckedSource(checkedSource.path))
-      if (connection.generation !== lease.generation) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
-      return connection
-    }
-    const copyConnection = copyPath ? await verifyConnection() : undefined
+    // Pin the tool to its admitted turn even if the user sends another message during the permission wait.
+    const task = bound.get(lease)?.task ?? await input.task(call.sessionID)
     const packagePath = localPackage ? (args.local_package_path as string) : undefined
     const packagePermission = packagePath
       ? await (async () => {
@@ -338,7 +328,7 @@ export async function dockTools(input: {
         ...(uploadTarget
           ? { requireUserDecision: true, input: { file: uploadTarget.name, destination: uploadTarget.destination } }
           : { loginom: details }),
-        ...(copyPath && copyConnection && copyQuestion(copyPath, copyConnection.folder)),
+        ...(copyPath && copyQuestion(copyPath)),
       },
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
@@ -359,10 +349,19 @@ export async function dockTools(input: {
       typeof profileID === "string"
         ? await exactScanReceipt(profileID, join(input.profiles, call.sessionID)).catch(() => undefined)
         : undefined
-    if (checkedSource) await verifyConnection()
-    // Keep the dispatched copy tied to the turn that requested it across the permission wait.
-    const task = copyTask ?? bound.get(lease)?.task ?? await input.task(call.sessionID)
     const signal = call.signal
+    const binding = task && needsCheckedCopy({ name, arguments: args, packageArtifact: localPackage })
+      ? await plugin.storage.get(improvementKey(call.sessionID, task))
+      : undefined
+    const checkedSource = binding == null ? undefined : decodeCheckedSource(binding)
+    if (checkedSource) {
+      const connection = await ServiceHost.packageCopyConnection(signal).catch(() => undefined)
+      signal.throwIfAborted()
+      if (!connection || localPackage || (copyPath && checkedSource.path !== copyPath) ||
+        checkedSource.generation !== lease.generation || checkedSource.generation !== connection.generation ||
+        checkedSource.connection !== connection.identity
+      ) throw Error(changedCheckedSource(checkedSource.path))
+    }
     let publishing = Promise.resolve()
     let progressMetadata: Tool.Metadata = {}
     let editFields: ManualEditProgress | undefined
@@ -405,7 +404,7 @@ export async function dockTools(input: {
             .catch(() => undefined)
         },
         { turn: call.messageID, call: call.id },
-        checkedSource?.sha256,
+        checkedSource && { path: checkedSource.path, sha256: checkedSource.sha256 },
       )
       .finally(() => publishing)
       .then(decodeReply)
