@@ -651,9 +651,10 @@ export async function createBridge(config, session, { browserTransport: managedB
               const requestedPreparation = preparationRequest;
               const copyForEdit = args.copy_for_edit === true;
               const held = blocked && JSON.parse(session.metadata.workspacePreparation?.identity ?? 'null');
+              const boundCopyPreparation = preparedCopy && {...preparedCopy.request, package_path:preparedCopy.draft.path};
               let edit;
               if (blocked && copyForEdit && preparedCopy && isDeepStrictEqual(requestedPreparation, preparedCopy.request)
-                  && isDeepStrictEqual({...requestedPreparation, package_path:preparedCopy.draft.path}, held)) {
+                  && isDeepStrictEqual(boundCopyPreparation, held)) {
                 actionRuntime.assertPreparationAllowed();
                 edit = await copies.reusePrepared(preparedCopy.draft, extra.signal);
               }
@@ -760,7 +761,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                   session.metadata.workspaceReady = false;
                   throw Error('Prepared workflow is outside the owned agent copy');
                 }
-                preparedCopy = edit && path === edit.path ? {request:requestedPreparation,draft:edit} : undefined;
+                if (edit && path === edit.path) preparedCopy = {request:requestedPreparation,draft:edit};
+                else if (path !== boundCopyPreparation?.package_path || !isDeepStrictEqual(requestedPreparation, boundCopyPreparation))
+                  preparedCopy = undefined;
               }
               if (localPackageUpload && state.status === 'READY' && state.package_ref?.path === localPackageUpload.destination)
                 ownedPreparedPackages.add(localPackageUpload.destination);

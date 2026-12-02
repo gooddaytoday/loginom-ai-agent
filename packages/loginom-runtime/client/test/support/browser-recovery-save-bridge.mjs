@@ -688,7 +688,8 @@ test('the bridge restores the backup in the same window after confirmed replacem
   }finally{await client.close();await bridge.close();}
 });
 
-test('a blocked step allows only the exact preparation replay of its existing agent copy',async t=>{
+for(const refresh of ['none','before block','after block'])
+test('a blocked step allows only the exact preparation replay of its existing agent copy: '+refresh,async t=>{
   const root='/test-2/packages',original=root+'/Original.lgp',other=root+'/Other.lgp';
   const files=new Map([[original,'original'],[other,'other']]);
   f.copy={files,opened:[],active:null,opening:null};
@@ -721,6 +722,13 @@ test('a blocked step allows only the exact preparation replay of its existing ag
     assert.equal(JSON.parse(opened.content[0].text).prepared,true);
     const copy=opened._meta.loginomFields.agentCopy;
     assert.equal(copy.originalPath,original);
+    const pathRequest={intent:'open_package',package_path:copy.path,operation_id:args.operation_id};
+    const prepareByPath=async()=>{
+      const byPath=await prepare(pathRequest);
+      assert.equal(JSON.parse(byPath.content[0].text).prepared,true,JSON.stringify(byPath));
+      assert.deepEqual(byPath._meta.loginomFields.agentCopy,copy);
+    };
+    if(refresh==='before block')await prepareByPath();
     files.set(copy.path,'edited');
     const signal=AbortSignal.timeout(8000),step={operation_id:'edited-step'};
     const tracked=(name,dispatch)=>bridge.trackedStep(name,step,dispatch,signal);
@@ -728,13 +736,14 @@ test('a blocked step allows only the exact preparation replay of its existing ag
       status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:{code:'NODE_GRAPH_CONFLICT'}}}));
     assert.equal(stopped._meta.loginomFields.step.outcome,'check_required');
     await bridge.checkStepState(step.operation_id,signal);
+    if(refresh==='after block')await prepareByPath();
 
     const replay=await prepare(args);
     assert.equal(replay.isError,undefined,JSON.stringify(replay));
     assert.equal(JSON.parse(replay.content[0].text).workspace.package_ref.path,copy.path);
     assert.deepEqual(replay._meta.loginomFields.agentCopy,copy);
     const browserCalls=f.copyBlock.browserCalls;
-    for(const changed of [{...args,operation_id:'new-copy'}, {...args,package_path:other}]){
+    for(const changed of [{...args,operation_id:'new-copy'}, {...args,package_path:other}, {...pathRequest,operation_id:'new-path'}]){
       const refused=await prepare(changed);
       assert.equal(refused.isError,true);
       const result=JSON.parse(refused.content[0].text);
