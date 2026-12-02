@@ -325,12 +325,17 @@
         "packages/cli/src/shutdown-deadline.ts",
         "packages/server/test/process.test.ts", "packages/client/test/fixture/service.ts",
         "packages/client/test/fixture/service-timing.ts", "packages/client/test/promise-service.test.ts",
-        "packages/client/test/service.test.ts", "packages/cli/test/service.test.ts",
+        "packages/client/test/service.test.ts", "packages/cli/test/service.test.ts", "packages/cli/test/legacy-profile.test.ts",
         "packages/cli/test/shutdown-deadline.test.ts", "packages/cli/test/fixture/shutdown-hang.ts",
         "packages/cli/src/service-owner.ts", "packages/cli/test/service-owner.test.ts",
         "packages/desktop/src/main/service/background-service-machine.ts",
         "packages/desktop/src/main/service/background-service-machine.test.ts"
-      ]
+      ],
+      "notes": {
+        "packages/cli/src/services/service-registration.ts": "LAB-2976: distinguish a live owner's registration conflict so the contender can recognize an incumbent published during startup.",
+        "packages/cli/test/service.test.ts": "LAB-2976: publish a competing registration after the contender's missed probe and check that it leaves the incumbent running.",
+        "packages/cli/test/legacy-profile.test.ts": "LAB-2976: verify that a migrated CLI profile creates its export journal next to its Loginom connection."
+      }
     },
     {
       "id": "CAT-14",
@@ -608,7 +613,8 @@
         "packages/app/e2e/utils/settings-network.fixture.tsx", "packages/app/e2e/utils/settings-network.html"
       ],
       "notes": {
-        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host."
+        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe.",
+        "packages/cli/test/fixture/service-bind.ts": "LAB-2976: publish a fixture registration after a failed bind and a missed probe."
       }
     },
     {

@@ -37,7 +37,7 @@ export type Connection = {
 }
 
 type Started = {
-  readonly directory: string
+  readonly root: string
   readonly network?: NetworkMode.Mode
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
@@ -103,7 +103,7 @@ export async function start(input: {
   ).then((sessions) => sessions.flat())
   const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
   const current: Started = {
-    directory,
+    root,
     network: input.network,
     networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
@@ -139,6 +139,11 @@ export async function start(input: {
   )
   state.current = current
   return { recovered, close }
+}
+
+export function storageRoot() {
+  const current = state.current
+  if (current && !current.closing) return current.root
 }
 
 export async function networkMode(config: string) {
@@ -374,7 +379,7 @@ export async function acquire(session: string) {
   if (!current || current.closing || current.packageQuit) return undefined
   if (!(await current.ready) || current.closing || current.packageQuit) return undefined
   // Recorded before the Host run exists, so a process killed at any point after this leaves the record behind.
-  const file = join(current.directory, randomUUID() + ".json")
+  const file = join(current.root, "leases", randomUUID() + ".json")
   await writeFile(file + ".tmp", JSON.stringify({ session, pid: process.pid }), { mode: 0o600 })
   await rename(file + ".tmp", file)
   const lease = await LoginomHost.acquire(session).catch(async (error) => {
