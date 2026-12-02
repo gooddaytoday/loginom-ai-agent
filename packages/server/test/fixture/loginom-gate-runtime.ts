@@ -8,13 +8,15 @@ import { deliveryApiTools, dispatchNodeApi, nodeApiTools } from "../../../logino
 import { validateNodeApplyRequest } from "../../../loginom-runtime/client/lib/node-apply.mjs"
 import { describeNodeTypes } from "../../../loginom-runtime/client/lib/node-contracts.mjs"
 import { createNodeOperationRunner } from "../../../loginom-runtime/client/lib/node-operation-runner.mjs"
+import { NODE_READ_MODE, planNodeRead } from "../../../loginom-runtime/client/lib/node-read-contract.mjs"
 import { nodeResultReply } from "../../../loginom-runtime/client/lib/node-result-reply.mjs"
+import { outcomeVerification } from "../../../loginom-runtime/client/lib/outcome-verification.mjs"
 import { readSavedPackageFacts } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
 import { createCandidateNodeSupport } from "../../../loginom-runtime/client/lib/node-support.mjs"
 import { createSkillLoader, prepareTool } from "../../../loginom-runtime/client/lib/skill.mjs"
 import { createStorageBinding, requireStorageDestination } from "../../../loginom-runtime/client/lib/storage-policy.mjs"
 import { verifyTextImportSource } from "../../../loginom-runtime/client/lib/text-import-node.mjs"
-import { compactActionResult, loginomSaveMetadata } from "../../../loginom-runtime/client/lib/user-results.mjs"
+import { compactActionResult, loginomFeedMetadata, loginomSaveMetadata } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import {
   createUserWorkflowBindings,
   userActionInventory,
@@ -28,6 +30,7 @@ import selectorCatalog from "../../../loginom-runtime/executor/catalog-releases/
 import { gateGraph, output } from "./loginom-gate-graph"
 import {
   doc,
+  nodeRef,
   packagePath,
   salesCsv,
   salesFile,
@@ -42,13 +45,14 @@ const targetBuild = catalogManifest.compatibility.loginom_build
 const storage = { packages: "/gate", inputs: "/gate", exports: "/gate" }
 const actions = new Map(actionCatalog.actions.map((action) => [action.action_key, action]))
 const selectors = new Map(selectorCatalog.selectors.map((selector) => [selector.symbol, selector]))
+const nodeTools = ["dock_node_apply", "dock_node_read", "dock_node_wait"]
 const fixtureTools = [
   prepareTool,
   workspaceObserveTool,
   ...executorTools
     .filter((tool) => ["dock_action_run", "dock_action_describe", "dock_operation_inspect"].includes(tool.name))
     .map(userActionTool),
-  ...nodeApiTools.filter((tool) => ["dock_node_apply", "dock_node_wait"].includes(tool.name)).map(userNodeTool),
+  ...nodeApiTools.filter((tool) => nodeTools.includes(tool.name)).map(userNodeTool),
   ...deliveryApiTools.filter((tool) => tool.name === "dock_artifact_deliver"),
 ]
 const jsonReply = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
@@ -97,18 +101,30 @@ const saveBrowser = (action: (typeof actionCatalog.actions)[number], graph?: Ret
       assert(code.includes('"mode":"apply"'), "Expected the browser Save capability")
       calls.push(`apply:${operation}`)
       assert(!completed.has(operation), "Save may reach the browser only once")
-      const trace = graph
-        ? [{
-            event: "reopened_package_observed",
-            actual_path: packagePath,
-            path_matches: true,
-            graph_matches: true,
-            graph: {
-              nodes: graph.nodes().map(({ id, label }) => `@${id}:${encodeURIComponent(label)}`).sort(),
-              ports: [],
-              links: graph.snapshot().links,
+      const signature = graph && {
+        nodes: graph.nodes().map(({ id, label }) => `@${id}:${encodeURIComponent(label)}`).sort(),
+        ports: [],
+        links: graph.snapshot().links,
+      }
+      const trace = signature
+        ? [
+            {
+              event: "reopened_package_observed",
+              requested_path: packagePath,
+              actual_path: packagePath,
+              tab_caption: "Продажи.lgp",
+              path_matches: true,
+              graph_matches: true,
+              graph: signature,
             },
-          }]
+            {
+              event: "postcondition_verified",
+              reopened: true,
+              package_path: packagePath,
+              tab_caption: "Продажи.lgp",
+              graph: signature,
+            },
+          ]
         : []
       const outcome = {
         ...success(
@@ -124,6 +140,10 @@ const saveBrowser = (action: (typeof actionCatalog.actions)[number], graph?: Ret
         ),
         action_revision: action.revision,
         effect_possible: true,
+      }
+      if (graph) {
+        assert.equal(outcomeVerification(outcome, action).domain_effect.state, "verified")
+        graph.reopenSaved()
       }
       completed.set(operation, outcome)
       if (operation === "gate-write") throw Error("Browser transport disconnected after Save")
@@ -157,6 +177,17 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
   assert(saveAction)
   const browser = saveBrowser(saveAction, graph)
   const runtimeId = randomUUID()
+  let sequence = 0
+  const beginReceipt = () => ({ runtimeId, documentId: doc, startSequence: ++sequence })
+  let resultSource: {
+    parameters: Record<string, unknown>
+    outcome: Awaited<ReturnType<ReturnType<typeof gateGraph>["apply"]>>
+  } | undefined
+  let verificationRun: {
+    operationId: string
+    executionId: string
+    window: ReturnType<typeof beginReceipt> & { confirmedSequence: number }
+  } | undefined
   const archiveIDs = new Map(graph?.nodes().map(({ id }) => [id, randomUUID()]))
   const saveRuntime = createActionRuntime({
     pinned: { actions, selectors, pins: {}, compatibility: catalogManifest.compatibility },
@@ -189,8 +220,29 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
         const proof = verifyTextImportSource(request.parameters, uploads, undefined, undefined)
         assert.partialDeepStrictEqual(proof, { verified: true, source: { destination: uploadPath } })
       }
-      if (request.operation_id === "gate-result-relinked") assert(graphConflictChecked)
-      if (graph) return graph.apply(request)
+      if (request.mode === NODE_READ_MODE) {
+        assert(graph && typeof request.operation_id === "string")
+        assert.partialDeepStrictEqual(request, {
+          target: { ref: nodeRef("result") },
+          finish: "execute",
+          read: { ports: [0] },
+        })
+        const sampleRows = (request.read as { sample_rows: number }).sample_rows
+        const start = beginReceipt()
+        const outcome = graph.readReopenedResult(request.operation_id, sampleRows)
+        verificationRun = {
+          operationId: request.operation_id,
+          executionId: outcome.output.execution.execution_id,
+          window: { ...start, confirmedSequence: ++sequence },
+        }
+        return outcome
+      }
+      if (graph) {
+        if (request.operation_id === "gate-result-relinked") assert(graphConflictChecked)
+        const outcome = await graph.apply(request)
+        if (request.operation_id === "gate-result-relinked") resultSource = { parameters: request, outcome }
+        return outcome
+      }
       assert.equal(request.operation_id, "gate-repeat")
       return output(request.operation_id, "filter", 8)
     },
@@ -198,6 +250,11 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
   const nodeRuntime = {
     tools: [...nodeApiTools, ...deliveryApiTools],
     startNodeApply: jobs.start,
+    startNodeRead(args: Record<string, unknown>) {
+      assert(graph && lastSave && resultSource && args.source_operation_id === resultSource.outcome.operation_id)
+      const { request } = planNodeRead(args, resultSource)
+      return jobs.start(request)
+    },
     waitNodeApply: jobs.wait,
     async deliverArtifact(args: Record<string, unknown>) {
       assert(
@@ -241,7 +298,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
     },
   }
   return {
-    catalog: () => fixtureTools,
+    catalog: () => (graph ? fixtureTools : fixtureTools.filter(({ name }) => name !== "dock_node_read")),
     saveBrowserCalls: browser.calls,
     reachable: () => reads <= 1,
     async checkInterruptedSave() {
@@ -322,16 +379,32 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
         workflows.rememberDescriptions(delivered, args.modes)
         return jsonReply(delivered)
       }
-      if (name === "dock_node_apply" || name === "dock_node_wait" || name === "dock_artifact_deliver") {
+      if (nodeTools.includes(name) || name === "dock_artifact_deliver") {
         if (name === "dock_node_apply") {
           args = workflows.expandNode(args)
           const refusal = workflows.checkNodeDescription(args)
           if (refusal) return jsonReply(refusal)
         }
+        if (name === "dock_node_read") args = workflows.expandNodeRead(args)
         const result = await dispatchNodeApi(nodeRuntime, name, args)
         if (name === "dock_artifact_deliver") workflows.rememberDelivery(result, args)
         const options = { userProfile: true, tool: name }
         const reply = nodeResultReply(result, options)
+        if (name === "dock_node_read" || verificationRun?.operationId === result.operation_id) {
+          const finished = verificationRun?.operationId === result.operation_id ? verificationRun : undefined
+          const receipt = loginomFeedMetadata(reply, {
+            tool: name,
+            inputReceipt: undefined,
+            facts: {
+              verificationRequest: jobs.verificationRequest(result.operation_id),
+              node: { ref: nodeRef("result"), label: "Результат", type: "transform.sorting" },
+              kind: "read",
+              launchedExecutionId: finished?.executionId,
+              executionWindow: finished?.window,
+            },
+          })
+          return withLoginomMetadata(reply, { receipt })
+        }
         if (result.operation_id !== "gate-result-conflict" && result.operation_id !== "gate-result-relinked") return reply
         const receipt = { operationId: result.operation_id, state: result.state, status: result.outcome?.status }
         if (result.outcome?.error?.code !== "NODE_GRAPH_CONFLICT") return withLoginomMetadata(reply, { receipt })
@@ -360,6 +433,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
         }
       }
       let receipt
+      const saveStart = name === "dock_action_run" && graph ? beginReceipt() : undefined
       if (name === "dock_workspace_observe") {
         reads++
         receipt = success(
@@ -403,7 +477,8 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
         receipt = await inspect({ operationId: args.operation_id })
       }
       const reply = jsonReply(compactActionResult(assertActionOutcome(receipt)))
-      if (graph && name === "dock_action_run" && lastSave && receipt.status === "SUCCEEDED") {
+      if (graph && saveStart && lastSave && receipt.status === "SUCCEEDED") {
+        const confirmedSequence = ++sequence
         const nodes = graph.nodes().map(({ id, label }) => {
           const guid = archiveIDs.get(id)
           assert(guid)
@@ -414,11 +489,10 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
           file: { fileExists: true, bytes, mtime: new Date(lastSave.confirmedAt).toISOString() },
           before: { nodes },
         })
-        const start = { runtimeId, documentId: doc, startSequence: 1 }
         const verification = {
           knownSecrets: [],
-          verificationRequest: { ...start, kind: "save", original: true },
-          receiptWindow: { ...start, confirmedSequence: 2 },
+          verificationRequest: { ...saveStart, kind: "save", original: true },
+          receiptWindow: { ...saveStart, confirmedSequence },
           savedFile,
         }
         const loginom = loginomSaveMetadata(receipt, verification)

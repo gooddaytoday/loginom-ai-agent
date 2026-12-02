@@ -626,6 +626,8 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
           "dock_node_apply",
           "dock_node_wait",
           "dock_action_run",
+          "dock_node_read",
+          "dock_node_wait",
         ],
       })
       await gateScreenshot(page, info, "10-save")
@@ -647,13 +649,42 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
           ]),
         },
       })
+    })
+    await test.step("S10-9 · под ответом о сохранении видны подтверждённые факты и границы проверки", async () => {
+      const summary = await gate.rpc("loginom.appVerified/summary", { promptID: savePromptID })
+      const saveSource = expect.objectContaining({
+        operationId: "gate-save",
+        messageID: expect.any(String),
+        toolCallID: expect.any(String),
+      })
+      const runSource = expect.objectContaining({
+        operationId: "gate-verify-saved-result",
+        messageID: expect.any(String),
+        toolCallID: expect.any(String),
+        nodeGuid: "result",
+      })
+      const executionId = "gate-verify-saved-result:execution"
+      expect(summary).toMatchObject({
+        output: {
+          facts: expect.arrayContaining([
+            expect.objectContaining({ evidence: { kind: "saved", path: packagePath }, source: saveSource }),
+            expect.objectContaining({
+              evidence: { kind: "executed", executionId, scope: "activeWorkflow" },
+              source: runSource,
+              relativeToSave: { timing: "after", source: saveSource },
+            }),
+            expect.objectContaining({
+              evidence: { kind: "tableRead", executionId, port: 0, portGuid: "result-out", rowsRead: 8, rowCount: 8 },
+              source: runSource,
+            }),
+          ]),
+        },
+      })
       expect(summary).not.toMatchObject({
         output: {
           notVerified: expect.arrayContaining([expect.objectContaining({ status: "unconfirmed" })]),
         },
       })
-    })
-    await test.step("S10-9 · под ответом о сохранении видны подтверждённые факты и границы проверки", async () => {
       const card = page.getByRole("region", { name: "Verified by the app", exact: true }).filter({
         has: page.getByRole("button", { name: `Package saved to ${packagePath}`, exact: true }),
       })
@@ -664,11 +695,12 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
         "Active workflow graph read after reopening · 3 nodes",
         "Saved package file found",
         "Saved package file read · 3 nodes",
+        "Run in the working package completed · after saving",
+        "Result rows read · 8 of 8",
       ])
       const limits = card.getByText("Not verified", { exact: true })
       await expect(limits).toBeVisible()
-      await expect(card).toContainText("running the saved version (not requested)")
-      await expect(card).toContainText("reading the table (not requested)")
+      await expect(card.getByRole("button", { name: "after saving", exact: true })).toBeVisible()
       await expect.poll(async () => {
         const [answer, verification] = await Promise.all([saveAnswer.boundingBox(), card.boundingBox()])
 
@@ -676,6 +708,7 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
       }).toBe(true)
       await expect(packageStatus.getByText("saved", { exact: true })).toBeVisible()
       await card.scrollIntoViewIfNeeded()
+      await saveAnswer.evaluate((element) => element.scrollIntoView({ block: "nearest" }))
       await expect(saveAnswer).toBeInViewport({ ratio: 1 })
       await expect(card).toBeInViewport({ ratio: 1 })
       await gateScreenshot(page, info, "10-app-verified")
