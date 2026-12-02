@@ -2764,22 +2764,24 @@ test("loads a tab's transcript while the pointer rests on it, and not when it pa
     ),
     seed: { settings: { appearance: { tabLayout: "vertical" } } },
   })
+  await page.clock.install()
   await page.goto(sessionHref(a.id))
   await expectSessionTitle(page, a.title)
   const tab = (id: string) => page.locator(`[data-slot="vertical-tabs"] a[href="${sessionHref(id, SERVER)}"]`)
   const message = (id: string) => page.locator(`[data-timeline-virtual-content] [data-message-id="msg_${id}"]`)
   await expect(message(a.id)).toBeVisible()
 
-  // Raw moves keep the pass well under the dwell, which hover() actionability checks can exceed on slow runners.
-  const [passed, rest] = await Promise.all([tab(c.id).boundingBox(), tab(a.id).boundingBox()])
-
-  await page.mouse.move(passed!.x + passed!.width / 2, passed!.y + passed!.height / 2)
-  await page.mouse.move(rest!.x + rest!.width / 2, rest!.y + rest!.height / 2)
+  // Pause the browser clock so delays between Playwright actions cannot turn a pass into a dwell.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000))
+  await tab(c.id).hover()
+  await page.clock.runFor(50)
   await tab(b.id).hover()
+  await page.clock.runFor(100)
   await expect.poll(() => requested.includes(b.id)).toBe(true)
-  // A dwell started by the pass would have fired before the one on the rested tab.
+  // An uncancelled dwell on C would have expired before the one on B.
   expect(requested).not.toContain(c.id)
 
+  await page.clock.resume()
   await tab(b.id).click()
   await expect(message(b.id)).toBeVisible()
   expect(requested.filter((id) => id === b.id)).toHaveLength(1)
