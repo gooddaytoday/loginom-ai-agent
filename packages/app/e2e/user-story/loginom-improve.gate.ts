@@ -196,8 +196,11 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
     await expect(question.getByText("Папка", { exact: true })).toBeVisible()
     await expect(question.getByText(copyFolder, { exact: true })).toBeVisible()
     await expect(question.getByText(copyName, { exact: true })).toBeVisible()
+    const allow = question.getByRole("button", { name: once, exact: true })
+
+    await allow.click({ trial: true })
     await screenshot(page, info, "04-question")
-    await question.getByRole("button", { name: once, exact: true }).click()
+    await allow.click()
     await finishTurn(page, improvement.id, true)
     await screenshot(page, info, "05-changes")
 

@@ -236,7 +236,10 @@ export default function PermissionPrompt(props: PermissionDockInput) {
                   {(name) => (
                     <>
                       <dt class="font-medium">{ctx.t("permissionCopyName")}</dt>
-                      <dd class="break-words">{name()}</dd>
+                      <dd class="min-w-0 break-words">
+                        <span>{name()}</span>
+                        <small class="block text-text-weak">{ctx.t("permissionCopyNameNumber")}</small>
+                      </dd>
                     </>
                   )}
                 </Show>
