@@ -53,6 +53,10 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
         "Документировать",
         "Создать дашборд",
         "Проверить",
+        "Улучшить",
+        "Regression Studio",
+        "Scenario Tournament",
+        "Migration Bridge",
       ])
       await expect(page.getByRole("button", { name: "Создать своё", exact: true })).toBeEnabled()
       await gateScreenshot(page, info, "07-catalog")

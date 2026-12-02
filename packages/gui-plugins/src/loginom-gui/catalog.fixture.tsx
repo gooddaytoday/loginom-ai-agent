@@ -1,7 +1,7 @@
 import { Slot, type Plugin } from "@opencode/plugin/gui"
 import type { Entry } from "@opencode/plugin/gui/host"
 import { createSignal } from "solid-js"
-import { CatalogDetail } from "./catalog-page"
+import CatalogPage, { CatalogDetail } from "./catalog-page"
 import definition from "./index"
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
@@ -49,4 +49,14 @@ export const communitySkillPlugin: Entry = {
   ...definition,
   id: "community-skill-test",
   windowEntry: () => Promise.resolve({ default: setup }),
+}
+
+export const catalogPagePlugin: Entry = {
+  ...definition,
+  id: "catalog-page-test",
+  windowEntry: async () => ({
+    default: (ctx: Parameters<Plugin.Setup<typeof definition>>[0]) => {
+      ctx.add(Slot, { at: "window.bottom", render: () => <CatalogPage /> })
+    },
+  }),
 }

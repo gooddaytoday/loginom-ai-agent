@@ -336,11 +336,14 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   const remove = page.getByRole("button", { name: `Убрать пакет ${packageFixture.name}` })
   await expect(remove).toBeVisible()
   await expect(page.getByRole("button", { name: "Схема пакета", exact: true })).toBeVisible()
-  // Installed package actions come from the PackagePicker registry, before the built-in check and catalog entries.
-  // Other built-ins may register more actions, such as Document from the documentation wizard.
-  await expect(actions.getByRole("button")).toContainText(["Example package action", "Проверить", "Улучшить", "Сравнить", "Ещё"])
+  await expect(actions.getByRole("button")).toContainText([
+    "Example package action",
+    "Проверить · Скоро",
+    "Улучшить · Скоро",
+    "Сравнить · Скоро",
+    "Ещё",
+  ])
   await expect(actions.getByRole("button").last()).toHaveText("Ещё")
-  await expect(actions.getByRole("button", { name: "Улучшить" })).toHaveAttribute("title", "Добавить из каталога")
   await expect(page.locator('[data-component="composer-attachments"]')).toHaveCount(0)
   const actionsBounds = await actions.boundingBox()
   const editorBounds = await view.editor.boundingBox()
@@ -357,7 +360,7 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await expect(page.getByText(/^Package action 1: .*Продажи\.LGP$/)).toBeVisible()
   await expect(view.editor).toHaveText("Inspect package")
 
-  await actions.getByRole("button", { name: "Улучшить" }).click()
+  await actions.getByRole("button", { name: "Ещё", exact: true }).click()
   await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
   await page.goBack()
   await expect(remove).toBeVisible()
@@ -366,58 +369,57 @@ test("Loginom composer offers the package menu and shows an .lgp above the edito
   await expect(view.editor).toHaveText("Inspect package")
 })
 
-test("Loginom Check prepares and sends the built-in skill with the package", async ({ page }) => {
-  const prompts: Parameters<NonNullable<MockServerConfig["onPrompt"]>>[0]["body"][] = []
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`Loginom composer keeps planned actions idle and opens documentation at ${viewport.width}px`, async ({ page }, info) => {
+    await page.setViewportSize(viewport)
+    const rpc: string[] = []
+    const prompts: string[] = []
 
-  const view = await openDraft(page, {
-    name: "LoginomPackageAction",
-    provider: loginomModel,
-    seed: { storage: { "opencode.e2e.loginom-composer": "1" } },
-    skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
-    onFileWrite: () => {},
-    onPrompt: ({ body }) => void prompts.push(body),
+    const view = await openDraft(page, {
+      name: "LoginomPackageAction",
+      provider: loginomModel,
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+      skills: [{ id: "package-linter", name: "package-linter", path: "skill://package-linter/SKILL.md", content: "fixture" }],
+      onFileWrite: () => {},
+      onRpc: ({ rpcID, method }) => {
+        rpc.push(`${rpcID}/${method}`)
+      },
+      onPrompt: ({ sessionID }) => {
+        prompts.push(sessionID)
+      },
+    })
+
+    await page.locator('input[type="file"]').setInputFiles(packageFixture)
+    const actions = page.getByRole("group", { name: "Что сделать с пакетом", exact: true })
+    const document = actions.getByRole("button", { name: "Документировать", exact: true })
+    await expect(document).toBeEnabled()
+    await view.editor.fill("Мои заметки")
+    const draftURL = page.url()
+    rpc.length = 0
+
+    for (const name of ["Проверить · Скоро", "Улучшить · Скоро", "Сравнить · Скоро"]) {
+      const button = actions.getByRole("button", { name, exact: true })
+      await expect(button).toBeDisabled()
+      await button.evaluate((element: HTMLButtonElement) => element.click())
+    }
+
+    await expect(view.editor).toHaveText("Мои заметки")
+    await expect(page).toHaveURL(draftURL)
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    expect(rpc).toEqual([])
+    expect(prompts).toEqual([])
+    await page.screenshot({ path: info.outputPath(`actions-composer-${viewport.width}.png`), animations: "disabled" })
+
+    await document.click()
+    await expect(page.getByRole("heading", { name: "Документировать пакет", exact: true })).toBeVisible()
+    await expect(page.getByRole("textbox", { name: "Локальный пакет (.lgp)" })).toHaveValue(/Продажи\.LGP$/)
+    await expect(page.getByRole("group", { name: "Формат документа" })).toBeVisible()
+    expect(prompts).toEqual([])
   })
-
-  await page.locator('input[type="file"]').setInputFiles(packageFixture)
-  await view.editor.fill("Keep my notes")
-  await page.getByRole("button", { name: "Check", exact: true }).click()
-  await expect(view.editor).toContainText("Keep my notes")
-  await expect(view.editor).toContainText(`@package-linter Check the Loginom package ${packageFixture.name}`)
-  await expect(page.getByRole("button", { name: `Remove package ${packageFixture.name}` })).toBeVisible()
-  expect(prompts).toHaveLength(0)
-
-  await view.editor.press("Enter")
-  await expect.poll(() => prompts).toMatchObject([
-    {
-      skills: [{ id: "package-linter" }],
-      text: expect.stringContaining("Attached file: `"),
-      metadata: { attachments: [{ name: packageFixture.name, mime: "application/vnd.loginom.package" }] },
-    },
-  ])
-})
-
-test("Loginom disables a package action when its skill is missing", async ({ page }) => {
-  const view = await openDraft(page, {
-    name: "LoginomUnavailablePackageSkill",
-    provider: loginomModel,
-    seed: { storage: { "opencode.e2e.loginom-composer": "1" } },
-    skills: [{ id: "package-docs", name: "package-docs", path: "skill://package-docs/SKILL.md", content: "fixture" }],
-    onFileWrite: () => {},
-  })
-
-  await page.locator('input[type="file"]').setInputFiles(packageFixture)
-  await view.editor.fill("Keep my notes")
-
-  const check = page.getByRole("button", { name: "Check", exact: true })
-  const hint = "The package-linter skill is not available in this workspace."
-  await expect(check).toBeDisabled()
-  await expect(check).toHaveAccessibleDescription(hint)
-  const trigger = page.locator('[data-component="tooltip-v2-trigger"]').filter({ has: check })
-  await trigger.hover()
-  await expect(page.getByRole("tooltip")).toHaveText(hint)
-  await trigger.press("Enter")
-  await expect(view.editor).toHaveText("Keep my notes")
-})
+}
 
 test("without Loginom the composer keeps the native menu and .lgp attachment", async ({ page }) => {
   await openDraft(page, {
