@@ -8,7 +8,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } fr
 import { catalogStartup, readCatalog, combineCatalogs, connectRemote, selectToolGroups } from './catalog.mjs';
 import { makeClipboardCode, runClipboardTransfer, createSerialGate, clipboardTool } from './clipboard.mjs';
 import { createSkillLoader, prepareTool } from './skill.mjs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { lstat, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {createHash,randomUUID} from 'node:crypto';
@@ -32,7 +32,7 @@ import { createRecoveryContext } from './recovery-context.mjs';
 import { outcomeVerification } from './outcome-verification.mjs';
 import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
 import { createHostArtifactAdmission, codexInputIdentity } from './host-artifacts.mjs';
-import { compactActionResult, compactNodeRequestFailure, userResultSchema, compactKnowledgeBundle, loginomFeedMetadata, loginomSaveMetadata, withSavedPackageGraph } from './user-results.mjs';
+import { compactActionResult, compactNodeRequestFailure, userResultSchema, compactKnowledgeBundle, loginomFeedMetadata, loginomSaveMetadata, createSaveTextMask, withSavedPackageGraph } from './user-results.mjs';
 import { recordLocalDiagnostics } from './local-diagnostics.mjs';
 import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInventory, userActionKeys } from './user-workflow.mjs';
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
@@ -172,7 +172,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let packageSaveFloor=0;
   let openedPackage=null;
   const knownSecrets = [config.apiKey, ...browserSecrets];
-  const maskSavedGraph = createRedactor(knownSecrets,{includeShortKnownValues:true}).text;
+  const maskSavedGraph = createSaveTextMask(knownSecrets);
   let savedFileRead;
   const savedFileReleased = async () => {
     if (!savedFileRead) return true;
@@ -486,6 +486,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       rebound:id=>actionRuntime.stepReboundScope(id),
       checkContinuation:(id,signal,graph)=>actionRuntime.checkStepContinuation(id,signal,graph),
       markEditedDraft:actionRuntime.markEditedDraft,isEditedDraft:actionRuntime.isEditedDraft,
+      manualGraphEditObserved:actionRuntime.manualGraphEditObserved,
       settleEditedDraft:actionRuntime.settleEditedDraft,
       inspectReleasedDraft:async(id,signal)=>deliverAction(await actionRuntime.inspect({operationId:id,signal,observeOnly:true})),
       settleUnapplied:(id,graph,signal)=>actionRuntime.settleUnappliedStep(id,graph,{signal,deadline:Date.now()+6000}),
@@ -1586,24 +1587,74 @@ export async function createBridge(config, session, { browserTransport: managedB
       hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
       cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
       hasReadCleanupPending: () => !!savedFileRead,
-      hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline, inputLocked = false}={}) {
+      hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline, closeOuterBrowser, inputLocked = false}={}) {
       shutdownStarted = true;
       closing ??= (async () => {
         const normalCleanup = config.closeSavedPackageOnShutdown === true;
-        // Use one cutoff for the shutdown journal waits. The delivery retry
-        // can spend at most its shorter 8 s allowance on its own audit.
         const closeBudget=normalCleanup||config.acceptanceCleanupPackage?45000:15000;
         const closeDeadline=performance.now()+Math.min(closeBudget,Number.isSafeInteger(deadline)?deadline-Date.now():Infinity);
-        let auditDeadline=closeDeadline;
-        const writeCloseAudit=async event=>{
+        // Keep time to write the final verdict when the journal misses its cutoff.
+        let auditDeadline=closeDeadline-100;
+        // Leave time to revoke an unconfirmed public write before close replies.
+        const publicationDeadline=closeDeadline-25;
+        const writeBeforeDeadline=async (write, expiresAt)=>{
           const deadlineError=Error('CLEANUP_AUDIT_DEADLINE');
-          const remaining=auditDeadline-performance.now();
+          const remaining=expiresAt-performance.now();
           if(remaining<=0)throw deadlineError;
           let timer;
           try {
-            await Promise.race([recordExecution(event),new Promise((_,reject)=>{timer=setTimeout(()=>reject(deadlineError),remaining);})]);
-            if(performance.now()>=auditDeadline)throw deadlineError;
+            const result=await Promise.race([write(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(deadlineError),remaining);})]);
+            if(performance.now()>=expiresAt)throw deadlineError;
+            return result;
           } finally {clearTimeout(timer);}
+        };
+        const writeCloseAudit=event=>{
+          // A stalled append must not outlive the cutoff and hold the process exit.
+          const controller=new AbortController();
+          return writeBeforeDeadline(()=>recordExecution(event,{signal:controller.signal}),auditDeadline)
+            .finally(()=>controller.abort());
+        };
+        const prepareTerminalAudit=async event=>{
+          const controller=new AbortController();
+          const staged=Promise.withResolvers(), decision=Promise.withResolvers();
+          let publication,renameAcknowledged=false,prepared=false;
+          const publish=(commit,confirm,project)=>{
+            let renamed;
+            publication=writeBeforeDeadline(()=>renamed=commit().then(()=>{
+              renameAcknowledged=performance.now()<closeDeadline;
+            }),auditDeadline).catch(async error=>{
+              if(!renamed)throw error;
+              // Keep the original acknowledgement eligible while the filesystem checks run.
+              const committed=await Promise.any([renamed.then(()=>true),confirm()]).catch(()=>false);
+              if(!committed)throw error;
+            });
+            staged.resolve(publication);
+            // Keep the journal queue held while Bridge publishes the receipt and journal.
+            return publication.then(async()=>{
+              const finalize=await decision.promise;
+              if(finalize)await project(finalize);
+            });
+          };
+          let writing;
+          try {
+            await writeBeforeDeadline(()=>{
+              writing=recordExecution(event,{terminal:true,signal:controller.signal,publish});
+              return Promise.race([staged.promise,writing]);
+            },auditDeadline).catch(async error=>{
+              if(!publication)throw error;
+              try { await writeBeforeDeadline(()=>publication,closeDeadline); }
+              catch(error) {
+                // The acknowledgement can arrive before the deadline even if
+                // forwarding it through the journal queue crosses the cutoff.
+                if(!renameAcknowledged)throw error;
+              }
+            });
+            prepared=true;
+            return {writing,finalize:decision.resolve};
+          } finally {
+            if(!prepared)decision.resolve(null);
+            controller.abort();
+          }
         };
         let lifecycleCleanupFailed=false;
         let artifactVerificationExpired=false;
@@ -1621,6 +1672,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         for(const cleanup of [()=>actionRuntime?.closeNodeOperations?.(),()=>actionRuntime?.cleanupServerCache(),()=>recovery.close()]){
           try{await cleanup();}catch{lifecycleCleanupFailed=true;}
         }
+        let timelineAudit, bindingAudit;
         if(config.storageDirectories&&actionRuntime&&!artifactVerificationExpired&&!auditError){
           // Diagnostics are read without the connection guard, including after
           // a disconnect. They never certify package or transport cleanup.
@@ -1641,9 +1693,10 @@ export async function createBridge(config, session, { browserTransport: managedB
               }`,
             }},undefined,{timeout:1000});
             const timeline=parseCapabilityResult(response,{redactor}).output.timeline;
-            if(timeline)await writeCloseAudit({phase:'native_connection_timeline',timeline});
+            if(timeline)timelineAudit={phase:'native_connection_timeline',timeline};
           }catch{ /* Diagnostic availability cannot change shutdown. */ }
         }
+        const writeTimelineAudit=()=>timelineAudit&&writeCloseAudit(timelineAudit).catch(()=>{});
         // MCP cancellation settles the caller before the admitted browser task.
         // Read its final receipt only after that task has left the shared gate.
         if (normalCleanup && session.metadata.workspaceReady !== true
@@ -1703,6 +1756,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         const packagePath = config.acceptanceCleanupPackage ?? (normalCleanup ? lastSavedPackage?.path ?? openedPackage ?? (failedOpen ? preparationRequest.package_path : null) : quitSaved?.path ?? (userProfile && savedPackages.size === 1 ? savedPackages.keys().next().value : null));
         const saveOperationId = normalCleanup ? lastSavedPackage?.operation_id : quitSaved?.operation_id ?? savedPackages.get(packagePath);
         let cleanup = userCloseReceipt ?? (await readDeferredClose(deferredClose?.page, false))?.receipt;
+        let persistCleanup;
         if (auditError || !cleanup && (packagePath || normalCleanup)) {
           if (auditError) cleanup = {status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED'};
           else if (lifecycleCleanupFailed) cleanup = {status:'BLOCKED', reason:'CLEANUP_OR_OPERATION_UNCONFIRMED'};
@@ -1752,7 +1806,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   const accepted = bound?.status === 'READY' && bound.effect_possible === false && bound.created_draft === false
                     && bound.document_id === prepared.state.document_id && bound.loginom_account === prepared.state.loginom_account
                     && bound.package_ref?.path === packagePath && bound.package_ref.persisted === true;
-                  await writeCloseAudit({phase:'reopened_package_cleanup_binding', package_path:packagePath, accepted, state:bound});
+                  bindingAudit={phase:'reopened_package_cleanup_binding', package_path:packagePath, accepted, state:bound};
                   if (!accepted) return {status:'BLOCKED', reason:'REOPENED_PACKAGE_UNBOUND'};
                   tabTid = bound.workflow_ref.tab_tid;
                 }
@@ -1777,20 +1831,99 @@ export async function createBridge(config, session, { browserTransport: managedB
           // The browser can report native cleanup, but only the host records its audit verdict.
           delete cleanup.audit_error;
           if(auditError)cleanup.audit_error=auditError;
-          const saveCleanup=()=>writeFile(join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json'), JSON.stringify(cleanup,null,2)+'\n', {mode:0o600});
-          let receiptSaved=false;
-          try {
-            await saveCleanup();
-            receiptSaved=true;
-            // Expired verification or terminal audit can still occupy the queue.
-            if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE')
-              await writeCloseAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
-          } catch (error) {
-            if (config.acceptanceCleanupPackage) throw error;
-            auditError??={code:error.message==='CLEANUP_AUDIT_DEADLINE'?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED'};
-            cleanup = {...cleanup, status:'BLOCKED', reason:'CLEANUP_EVIDENCE_UNCONFIRMED',audit_error:auditError};
-            if(receiptSaved)await saveCleanup().catch(()=>{});
-          }
+          persistCleanup=async()=>{
+            const receiptPath=join(session.directory,normalCleanup?'saved-package-cleanup.json':'package-cleanup.json');
+            const discardDraft=path=>{if(path)void rm(path,{force:true}).catch(()=>{});};
+            const stageReceipt=async expiresAt=>{
+              await writeBeforeDeadline(async()=>{
+                const destination=await lstat(receiptPath).catch(error=>{if(error.code!=='ENOENT')throw error;});
+                if(destination&&!destination.isFile())throw Error('Cleanup receipt destination is not a regular file');
+              },expiresAt);
+              const draft=receiptPath+'.'+randomUUID()+'.tmp';
+              let writing;
+              try {
+                await writeBeforeDeadline(()=>writing=writeFile(draft,JSON.stringify(cleanup,null,2)+'\n',{mode:0o600,flag:'wx',flush:true}),expiresAt);
+                return draft;
+              } catch(error) {
+                // A write that times out can finish later, but it only owns the draft.
+                if(writing)void writing.catch(()=>{}).then(()=>discardDraft(draft));
+                throw error;
+              }
+            };
+            const failAudit=error=>{
+              if (config.acceptanceCleanupPackage) throw error;
+              auditError??={code:error.message==='CLEANUP_AUDIT_DEADLINE'?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED'};
+              cleanup={...cleanup,status:'BLOCKED',reason:'CLEANUP_EVIDENCE_UNCONFIRMED',audit_error:auditError};
+            };
+            const publishReceipt=async (destination,expiresAt)=>{
+              const draft=await stageReceipt(expiresAt);
+              try {await writeBeforeDeadline(()=>rename(draft,destination),expiresAt);}
+              finally {discardDraft(draft);}
+            };
+            const receiptCandidate=receiptPath+'.'+randomUUID()+'.ready';
+            const moves=[];
+            const projectFile=async (source,destination,{observe,restore=()=>unlink(destination),release=()=>{}}={})=>{
+              let writing;
+              try {
+                await writeBeforeDeadline(()=>{
+                  writing=rename(source,destination);
+                  moves.push({source,writing,observe,restore,release});
+                  return writing;
+                },publicationDeadline);
+              } finally {
+                if(!writing){discardDraft(source);release();}
+              }
+            };
+            const retract=async ({source,writing,observe,restore,release})=>{
+              // Acknowledgement or inode identity can prove the move even if
+              // unlink is stalled. ENOENT also proves the source was consumed.
+              const witnesses=[writing.then(()=>true),unlink(source).then(()=>false,error=>{
+                if(error.code==='ENOENT')return true;
+                throw error;
+              })];
+              if(observe)witnesses.push(observe());
+              if(await Promise.any(witnesses))await restore();
+              release();
+            };
+            let prepared;
+            const writeFailureReceipt=()=>publishReceipt(receiptPath,closeDeadline);
+            try {
+              await writeTimelineAudit();
+              // Expired verification or terminal audit can still occupy the queue.
+              if(!artifactVerificationExpired&&auditError?.code!=='ARTIFACT_DELIVERY_AUDIT_DEADLINE'){
+                if(bindingAudit)await writeCloseAudit(bindingAudit);
+                await publishReceipt(receiptCandidate,auditDeadline);
+                prepared=await prepareTerminalAudit({event:normalCleanup?'managed_saved_package_cleanup':config.acceptanceCleanupPackage?'isolated_package_cleanup':'saved_package_cleanup', cleanup});
+              }
+              if(prepared){
+                // A failed receipt must leave the published journal untouched.
+                await projectFile(receiptCandidate,receiptPath);
+                prepared.finalize(projectFile);
+                await writeBeforeDeadline(()=>prepared.writing,publicationDeadline);
+                for(const move of moves)move.release();
+                return;
+              }
+            } catch (error) {
+              prepared?.finalize(null);
+              const [receiptMove,journalMove]=moves;
+              if(!receiptMove)discardDraft(receiptCandidate);
+              const receiptRetracted=receiptMove&&retract(receiptMove);
+              const journalRetracted=journalMove&&retract(journalMove);
+              const repaired=Promise.allSettled([
+                config.acceptanceCleanupPackage?receiptRetracted:Promise.resolve(receiptRetracted).then(writeFailureReceipt),
+                journalRetracted,
+              ]);
+              try { failAudit(error); }
+              finally {
+                // Even if repair is unavailable, the original error is final.
+                await writeBeforeDeadline(()=>repaired,closeDeadline).catch(()=>{});
+              }
+              return;
+            }
+            try { await writeFailureReceipt(); }
+            catch (error) { failAudit(error); }
+          };
+          if (!normalCleanup) await persistCleanup();
           if (config.acceptanceCleanupPackage && !['SUCCEEDED','SKIPPED_UNPREPARED'].includes(cleanup.status)) return {
             browser_transport_closed:false, browser_process_terminated:false, clipboard_leases_retained:heldLeases.size,
             package_cleanup:cleanup,
@@ -1805,6 +1938,12 @@ export async function createBridge(config, session, { browserTransport: managedB
             await lease.release(); heldLeases.delete(lease);
           }));
         }
+        if (normalCleanup) {
+          // Timeline and binding evidence must not delay native or window cleanup.
+          if (browserTransportClosed && heldLeases.size === 0) await closeOuterBrowser?.();
+          // The user's close receipt at quit skips cleanup persistence, not the timeline.
+          await (persistCleanup ?? writeTimelineAudit)();
+        } else if (!persistCleanup) await writeTimelineAudit();
         // A failed transport close does not prove that an unconfirmed paste has
         // stopped. Retain leases while this process lives; process exit still
         // releases kernel locks and is not cross-process recovery evidence.

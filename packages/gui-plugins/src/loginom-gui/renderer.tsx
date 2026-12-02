@@ -43,7 +43,8 @@ import { profileService } from "./profile-service"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
 import { registerStepFailure } from "./step-failure/register"
-import setupSteps from "./step-renderer"
+import { createStepProtection } from "./step-busy"
+import { registerSteps } from "./step-renderer"
 import setupTurnPresentation from "./turn-presentation"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
@@ -110,11 +111,13 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
   const failure = registerStepFailure(ctx)
-  setupSteps(ctx, setupPackageSchema(ctx), failure.confirmed)
+  const protection = createStepProtection(() => ctx.sessions.current())
+  const packageSchema = setupPackageSchema(ctx)
+  registerSteps(ctx, protection, failure.confirmed, packageSchema)
   registerNodeContext(ctx)
   windowSetup(ctx)
   setupTurnPresentation(ctx, failure.confirmed)
-  registerPackageWindows(ctx)
+  registerPackageWindows(ctx, () => protection.active() !== undefined)
 
   const connection = createConnection(ctx)
 

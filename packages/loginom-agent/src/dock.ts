@@ -243,7 +243,7 @@ export async function dockTools(input: {
   async function execute(name: string, args: Record<string, unknown>, call: ToolContext): Promise<Tool.Result> {
     const key = `loginom_${name}`
     const lease = await input.lease(call.sessionID)
-    if (!lease) throw Error(hostErrorText("LOGINOM_HOST_NOT_READY"))
+    if (!lease) throw dockHostFailure("LOGINOM_HOST_NOT_READY")
     const directory = plugin.location.directory
     const localPackage = name === "dock_prepare" && Object.hasOwn(args, "local_package_path")
     if (localPackage) {
@@ -376,12 +376,7 @@ export async function dockTools(input: {
       .finally(() => publishing)
       .then(decodeReply)
       .catch((error) => {
-        const message = hostErrorText(error)
-        const { details } = hostFailure(error)
-        if (details && "operationId" in details && details.operationId) throw new Tool.Error({
-          message, metadata: { generation: lease.generation, isError: true, loginom: decodeLoginomMetadata(uncertainStep(details.operationId)) },
-        })
-        throw Error(message)
+        throw dockHostFailure(error, lease.generation)
       })
     const fields: Readonly<Record<string, unknown>> = Option.getOrUndefined(decodeHostFields(result._meta?.loginomFields)) ?? {}
     const { export: candidate, ...host } = fields
@@ -392,13 +387,16 @@ export async function dockTools(input: {
     const schemaRef = name === "dock_prepare" ? decodeSchemaRef(host) : undefined
     if (schemaRef?._tag === "Some" && forwarded.intent !== "existing_workflow") {
       // A new package supersedes the previous local file. Storage failure does not invalidate the prepared window.
-      await rememberSavedPackage(plugin.storage, call.sessionID, packageSource).catch(() => undefined)
+      await rememberSavedPackage(plugin.storage, call.sessionID, packageSource, schemaRef.value.package_schema)
+        .catch(() => undefined)
     }
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       host,
-      ...(file && (recorded === "duplicate" ? { duplicateArtifactId: file.artifactId } : { agent: { export: file } })),
-      missingExport: recorded === undefined ? file?.artifactId : undefined,
+      ...(file && (recorded === "duplicate" || recorded === "unavailable"
+        ? { duplicateArtifactId: file.artifactId }
+        : { agent: { export: file } })),
+      missingExport: recorded === undefined || recorded === "unavailable" ? file?.artifactId : undefined,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
     })
   }
@@ -429,6 +427,20 @@ type DockMetadataInput = LoginomMetadataInput & {
 
 export function prepareOperationId(callId: string) {
   return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
+}
+
+export function dockHostFailure(cause: unknown, generation?: Lease["generation"]) {
+  const message = hostErrorText(cause)
+  const { error: code, details } = hostFailure(cause)
+  const metadata = { ...(generation === undefined ? {} : { generation }), isError: true }
+
+  if (details && "operationId" in details && details.operationId) {
+    const loginom = decodeLoginomMetadata(uncertainStep(details.operationId))
+
+    return new Tool.Error({ message, metadata: { ...metadata, loginom } })
+  }
+
+  return new Tool.Error({ message, metadata: { ...metadata, loginomHostError: code } })
 }
 
 export async function dockToolResult(
