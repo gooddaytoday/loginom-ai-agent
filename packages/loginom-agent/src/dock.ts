@@ -391,8 +391,10 @@ export async function dockTools(input: {
     return dockToolResult(result, lease.generation, {
       toolCallId: call.id,
       host,
-      ...(file && (recorded === "duplicate" ? { duplicateArtifactId: file.artifactId } : { agent: { export: file } })),
-      missingExport: recorded === undefined ? file?.artifactId : undefined,
+      ...(file && (recorded === "duplicate" || recorded === "unavailable"
+        ? { duplicateArtifactId: file.artifactId }
+        : { agent: { export: file } })),
+      missingExport: recorded === undefined || recorded === "unavailable" ? file?.artifactId : undefined,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
     })
   }
