@@ -213,7 +213,7 @@ export default (
 
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
-    const catalog = await bundled(resources)
+    const { catalog, packageDocsReferences } = await bundled(resources)
     const ownSkills = await options.bindOwnSkills(ctx, (id) => {
       if (options.skillPolicy(id, false) === "deny") return false
       if (!id.startsWith("file.")) return true
@@ -221,7 +221,7 @@ export default (
     })
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
-      apply(editor, catalog, hub)
+      apply(editor, catalog, hub, packageDocsReferences)
     })
     // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
     // the prompt, so reading on each step or tool call grows with the square of a long task's calls. The prompt and its

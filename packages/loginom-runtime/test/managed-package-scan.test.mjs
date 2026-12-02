@@ -9,7 +9,7 @@ import { basename, join } from "node:path"
 import test from "node:test"
 import { pathToFileURL } from "node:url"
 
-async function loginomFixture(evidence, logoutFails) {
+async function loginomFixture(evidence, logout) {
   const { runInNewContext } = require("node:vm")
   const assert = require("node:assert/strict")
   const { appendFile } = require("node:fs/promises")
@@ -51,6 +51,8 @@ async function loginomFixture(evidence, logoutFails) {
       forEach: (items, consume) => items.forEach(consume),
     },
   })
+  // In the "hidden" mode Log out stays mounted but invisible, so Playwright never finds a clickable match.
+  const shown = (selector) => loggedIn && !(logout === "hidden" && selector.includes("btnLogOut"))
   const page = {
     goto: (destination) => { url = destination },
     url: () => url,
@@ -60,19 +62,21 @@ async function loginomFixture(evidence, logoutFails) {
       return { dispose: async () => {} }
     },
     locator: (selector) => ({
+      selector,
       first: () => ({ waitFor: async () => assert.equal(loggedIn, true) }),
       filter: ({ visible, has, hasNot }) => {
-        if (visible === true) return { selector }
+        if (visible === true) return page.locator(selector)
         assert.equal(selector, "html")
         assert.match(has.selector, /edtUsername/)
         assert.match(hasNot.selector, /btnAvatar/)
         return { waitFor: async () => assert.equal(loggedIn, false) }
       },
-      isVisible: async () => loggedIn,
+      isVisible: async () => shown(selector),
       click: async () => {
         assert.equal(loggedIn, true)
+        if (!shown(selector)) throw Error("Fixture element is not visible")
         if (selector.includes("btnLogOut")) {
-          if (logoutFails) throw Error("Fixture refused logout")
+          if (logout === "refused") throw Error("Fixture refused logout")
           loggedIn = false
           await appendFile(evidence, "logout\n")
         } else assert.match(selector, /btnAvatar/)
@@ -86,9 +90,11 @@ async function loginomFixture(evidence, logoutFails) {
   }
 }
 
-for (const logoutFails of [false, true]) test(
-  logoutFails ? "managed scan refuses a close ACK when guarded logout fails"
-    : "managed scan serves read-only storage over IPC and confirms logout before close",
+for (const logout of ["confirmed", "refused", "hidden"]) test({
+  confirmed: "managed scan serves read-only storage over IPC and confirms logout before close",
+  refused: "managed scan refuses a close ACK when guarded logout fails",
+  hidden: "managed scan refuses a close ACK when Log out is not visible",
+}[logout],
   { timeout: 20_000 }, async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "managed-package-scan-"))
   let child, exited
@@ -101,7 +107,7 @@ for (const logoutFails of [false, true]) test(
   const evidence = join(directory, "browser-events")
   const fixture = pathToFileURL(join(directory, "playwright-fixture.cjs"))
   await writeFile(fixture, `exports.chromium = {
-    launchPersistentContext: () => (${loginomFixture})(${JSON.stringify(evidence)}, ${logoutFails})
+    launchPersistentContext: () => (${loginomFixture})(${JSON.stringify(evidence)}, ${JSON.stringify(logout)})
   };`)
   await copyFile(process.execPath, join(directory, node), constants.COPYFILE_FICLONE)
   await writeFile(join(directory, browser), "")
@@ -152,9 +158,9 @@ for (const logoutFails of [false, true]) test(
     id: "packageRead", error: "LOGINOM_PACKAGE_FOLDER_INVALID",
   })
   assert.deepEqual(await request("list"), { id: "list", error: "LOGINOM_REQUEST_INVALID" })
-  assert.deepEqual(await request("close"), logoutFails
+  assert.deepEqual(await request("close"), logout !== "confirmed"
     ? { id: "close", error: "LOGINOM_RUNTIME_CLEANUP_FAILED" }
     : { id: "close", result: { closed: true } })
-  assert.equal(await readFile(evidence, "utf8"), logoutFails ? "browser closed\n" : "logout\nbrowser closed\n")
-  assert.deepEqual(await exited, [logoutFails ? 1 : 0, null])
+  assert.equal(await readFile(evidence, "utf8"), logout !== "confirmed" ? "browser closed\n" : "logout\nbrowser closed\n")
+  assert.deepEqual(await exited, [logout !== "confirmed" ? 1 : 0, null])
 })

@@ -208,11 +208,15 @@ export function packageScanStorage(page, { origin, username, signal }) {
 const maxSearchFolders = 40
 const maxSearchMs = 60_000
 
-export async function readStoredPackage(page, { path, origin, username, signal, deadline }) {
+export async function readStoredPackage(page, { path, origin, username, signal, deadline, unsizedStream = false }) {
   const timeout = Math.min(60_000, deadline - Date.now())
   if (!isPackageFolder(path) || !/\.lgp$/i.test(path) || timeout <= 0) throw Error(unavailable)
   const { readSavedBytes } = await import("./saved-copy-readback.mjs")
-  return bounded(() => readSavedBytes(page, { path, origin, username, limit: maxPackageBytes }), timeout, signal)
+  return bounded(
+    () => readSavedBytes(page, { path, origin, username, limit: maxPackageBytes, unsizedStream }),
+    timeout,
+    signal,
+  )
 }
 
 export async function uploadPackage(page, { origin, username, signal, upload, temporary, deadline = Infinity }) {
