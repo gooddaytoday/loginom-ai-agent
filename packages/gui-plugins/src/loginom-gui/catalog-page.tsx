@@ -146,26 +146,69 @@ export default function CatalogPage() {
     if (next !== tab()) setFilters(catalogFilters(next))
   }
 
-  async function change(skill: SkillCard, action: SkillAction, accept: boolean) {
+  async function perform(skill: SkillCard, run: (server: ReturnType<typeof profile.server>) => Promise<void>) {
     if (operation().type === "pending") return
     const server = profile.server()
     setOperation({ type: "pending", id: skill.id })
 
     try {
-      const updated = await profile.request(server, ({ rpc, options }) =>
-        rpc.use({ id: skill.id, action, accept }, options),
-      )
-
-      if (profile.signal.aborted) return
-      await profile.refresh()
-
-      if (profile.signal.aborted) return
-      setOperation({ type: "idle" })
-
-      if (action === "try") profile.trySkill(server, updated)
+      await run(server)
+      if (!profile.signal.aborted) setOperation({ type: "idle" })
     } catch {
       if (!profile.signal.aborted) setOperation({ type: "failed", id: skill.id })
     }
+  }
+
+  function change(skill: SkillCard, action: SkillAction, accept: boolean) {
+    return perform(skill, async (server) => {
+      const updated = await profile.request(server, ({ rpc, options }) =>
+        rpc.use({ id: skill.id, action, accept }, options),
+      )
+      if (profile.signal.aborted) return
+      await profile.refresh()
+      if (action === "try") profile.trySkill(server, updated)
+    })
+  }
+
+  function remove(skill: SkillCard) {
+    ctx.dialogs.open((dialog) => (
+      <ui.Dialog
+        title={t("catalog.own.removeTitle", { name: skill.name })}
+        description={t("catalog.own.removeDescription")}
+        footer={
+          <>
+            <ui.Button onClick={dialog.close}>{t("catalog.own.cancel")}</ui.Button>
+            <ui.Button
+              variant="danger"
+              onClick={() => {
+                dialog.close()
+                void perform(skill, async (server) => {
+                  await profile.request(server, ({ rpc, options }) => rpc.remove({ id: skill.id }, options))
+                  if (!profile.signal.aborted) await profile.refresh()
+                })
+              }}
+            >
+              {t("catalog.own.remove")}
+            </ui.Button>
+          </>
+        }
+      />
+    ))
+  }
+
+  function saveFile(skill: SkillCard) {
+    return perform(skill, async (server) => {
+      const { content } = await profile.request(server, ({ rpc, options }) => rpc.export({ id: skill.id }, options))
+      if (profile.signal.aborted || server !== profile.server()) return
+      const blob = new Blob([Uint8Array.fromBase64(content)], { type: "application/zip" })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement("a")
+      const name = skill.name.replace(/[\\/:*?"<>|]/g, " ").trim()
+      link.href = url
+      link.download = `${name || "skill"}.loginom-skill`
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    })
   }
 
   function useSkill(skill: SkillCard, action: SkillAction) {
@@ -364,6 +407,22 @@ export default function CatalogPage() {
                     >
                       {t(skill.status === "enabled" ? "catalog.own.disable" : "catalog.own.enable")}
                     </ui.Button>
+                    <Show when={tab() === "mine"}>
+                      <ui.Button
+                        disabled={operation().type === "pending"}
+                        onClick={() => router.openPage("edit-skill", new URLSearchParams({ edit: skill.id }))}
+                      >
+                        {t("catalog.own.edit")}
+                      </ui.Button>
+                      <Show when={profile.inventory()?.exportAvailable}>
+                        <ui.Button disabled={operation().type === "pending"} onClick={() => void saveFile(skill)}>
+                          {t("catalog.own.export")}
+                        </ui.Button>
+                      </Show>
+                      <ui.Button disabled={operation().type === "pending"} onClick={() => remove(skill)}>
+                        {t("catalog.own.remove")}
+                      </ui.Button>
+                    </Show>
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
                     <ui.Button disabled>{t("catalog.own.publish")}</ui.Button>

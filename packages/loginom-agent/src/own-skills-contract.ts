@@ -6,6 +6,8 @@ export const skillImportLimit = 1024 * 1024
 export const skillFileCount = 64
 export const skillNameLimit = 80
 export const skillDescriptionLimit = 200
+export const skillMarkdownLimit = 39_000
+export const skillArchiveLimit = skillImportLimit + 256 * 1024
 
 const identifier = Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/u))
 const origin = Schema.Literals(["scratch", "file"])
@@ -30,10 +32,16 @@ const summary = {
   accepted: Schema.Boolean,
 }
 const card = Schema.Struct({ ...summary, blocked: Schema.Boolean })
+const version = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))
+const snapshot = Schema.Struct({ ...card.fields, draft, version })
+const action = Schema.Literals(["enable", "disable", "try"])
+const skillUse = Schema.Struct({ action, accept: Schema.Boolean })
+const target = { id: summary.id, version }
 export const StoredSkills = Schema.Array(Schema.Struct({ ...draft.fields, ...summary, lastSave }))
 export const SkillDraft = draft
 export type SkillDraft = typeof draft.Type
 export type SkillCard = typeof card.Type
+export type SkillSnapshot = typeof snapshot.Type
 export const InspectSkill = Schema.Struct({ markdown: text, files: draft.fields.files })
 
 export function isSkillReference(path: string) {
@@ -48,6 +56,9 @@ export function isSkillReference(path: string) {
 const standard = Schema.toStandardSchemaV1
 const refused = { blocked: standard(Schema.Undefined) }
 const invalid = standard(Schema.Undefined)
+const missing = standard(Schema.Undefined)
+const stale = standard(Schema.Undefined)
+const consent = standard(Schema.Undefined)
 
 export const OwnSkillsRpc = Rpc.define({
   id: "loginom.own-skills",
@@ -59,10 +70,20 @@ export const OwnSkillsRpc = Rpc.define({
           skills: Schema.Array(card),
           importAvailable: Schema.Boolean,
           scratchAvailable: Schema.Boolean,
+          exportAvailable: Schema.optionalKey(Schema.Boolean),
         }),
       ),
     },
     inspect: { input: standard(InspectSkill), output: standard(draft), errors: { ...refused, invalid } },
+    inspectArchive: {
+      input: standard(
+        Schema.Struct({
+          content: Schema.String.check(Schema.isMaxLength(Math.ceil(skillArchiveLimit / 3) * 4)),
+        }),
+      ),
+      output: standard(draft),
+      errors: { ...refused, invalid },
+    },
     create: {
       input: standard(
         Schema.Struct({
@@ -72,18 +93,42 @@ export const OwnSkillsRpc = Rpc.define({
         }),
       ),
       output: standard(card),
-      errors: { ...refused, invalid, consent: standard(Schema.Undefined), stale: standard(Schema.Undefined) },
+      errors: { ...refused, invalid, consent, stale },
+    },
+    read: {
+      input: standard(Schema.Struct({ id: summary.id })),
+      output: standard(snapshot),
+      errors: { missing },
+    },
+    update: {
+      input: standard(
+        Schema.Struct({
+          ...target,
+          ...fields,
+          use: Schema.optionalKey(skillUse),
+        }),
+      ),
+      output: standard(card),
+      errors: { ...refused, invalid, missing, stale, consent },
+    },
+    remove: {
+      input: standard(Schema.Struct({ id: summary.id })),
+      output: standard(Schema.Struct({})),
+    },
+    export: {
+      input: standard(Schema.Struct({ id: summary.id })),
+      output: standard(Schema.Struct({ content: Schema.String, version })),
+      errors: { ...refused, invalid, missing },
     },
     use: {
       input: standard(
         Schema.Struct({
           id: Schema.String,
-          action: Schema.Literals(["enable", "disable", "try"]),
-          accept: Schema.Boolean,
+          ...skillUse.fields,
         }),
       ),
       output: standard(card),
-      errors: { ...refused, missing: standard(Schema.Undefined), consent: standard(Schema.Undefined) },
+      errors: { ...refused, missing, consent },
     },
   },
   events: {},

@@ -420,17 +420,22 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     ),
   })
 
-  ctx.add(Page, {
-    id: "new-skill",
-    get title() {
-      return ctx.t("catalog.own.new")
-    },
-    render: () => (
-      <Suspense>
-        <NewSkill />
-      </Suspense>
-    ),
-  })
+  for (const [id, title] of [
+    ["new-skill", "catalog.own.new"],
+    ["edit-skill", "catalog.own.editPage"],
+  ] as const) {
+    ctx.add(Page, {
+      id,
+      get title() {
+        return ctx.t(title)
+      },
+      render: () => (
+        <Suspense>
+          <NewSkill />
+        </Suspense>
+      ),
+    })
+  }
 
   ctx.add(PermissionDock, {
     id: "loginom",

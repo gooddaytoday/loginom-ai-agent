@@ -1,21 +1,76 @@
-import { skillDescriptionLimit, skillNameLimit, SkillSaveIntent } from "@loginom-ai-agent/loginom-agent/own-skills"
+import {
+  skillArchiveLimit,
+  skillDescriptionLimit,
+  skillNameLimit,
+  SkillSaveIntent,
+  type SkillSnapshot,
+} from "@loginom-ai-agent/loginom-agent/own-skills"
 import { usePlugin } from "@opencode/plugin/gui"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { Schema } from "effect"
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
-import { canSave, readSkillSelection, skillForm, transitionSkill, type FormEvent } from "./catalog-machine"
+import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
+import {
+  canSave,
+  readSkillSelection,
+  skillForm,
+  transitionSkill,
+  type FormEvent,
+  type SkillAction,
+} from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
 import type definition from "./index"
 
 const sameSave = Schema.toEquivalence(SkillSaveIntent)
+const versionConflict = Schema.is(Schema.Struct({ type: Schema.Literals(["missing", "stale"]) }))
 
 const field = "w-full rounded-md border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-3 py-2 text-sm"
 
 export default function NewSkillPage() {
   const ctx = usePlugin<typeof definition>()
-  const { t, ui } = ctx
+  const router = builtinContext(ctx).router
   const profile = useCatalogProfile()
+  const id = () => new URLSearchParams(router.path().split("?")[1]).get("edit")
+
+  function goBack() {
+    router.openPage("catalog", new URLSearchParams({ tab: "mine" }))
+  }
+
+  const [entry] = createResource(
+    () => {
+      const current = id()
+      const server = profile.server()
+      if (current && server) return { id: current, server }
+    },
+    ({ server, id }) => profile.request(server, ({ rpc, options }) => rpc.read({ id }, options)).catch(() => undefined),
+  )
+
+  return (
+    <Show when={id()} fallback={<SkillFormPage profile={profile} goBack={goBack} />}>
+      <Show
+        when={!entry.loading && entry()}
+        keyed
+        fallback={
+          <div class="mx-auto flex w-full max-w-6xl flex-col items-start gap-4 px-4 py-6 sm:px-8 sm:py-8">
+            <ctx.ui.Button onClick={goBack}>{ctx.t("catalog.tab.mine")}</ctx.ui.Button>
+            <p role="status">{ctx.t(entry.loading ? "catalog.own.reading" : "catalog.own.unavailable")}</p>
+          </div>
+        }
+      >
+        {(initial) => <SkillFormPage profile={profile} goBack={goBack} initial={initial} />}
+      </Show>
+    </Show>
+  )
+}
+
+function SkillFormPage(props: {
+  profile: ReturnType<typeof useCatalogProfile>
+  goBack: () => void
+  initial?: SkillSnapshot
+}) {
+  const ctx = usePlugin<typeof definition>()
+  const { t, ui } = ctx
+  const { profile, initial, goBack } = props
   // getRandomValues is available on the plain HTTP origins used for LAN connections.
 
   const request = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
@@ -25,7 +80,7 @@ export default function NewSkillPage() {
   let submitted: typeof SkillSaveIntent.Type | undefined
   let revision = 0
 
-  const [form, setForm] = createSignal(skillForm())
+  const [form, setForm] = createSignal(skillForm(initial?.origin, initial?.draft, initial?.accepted))
 
   const draft = createMemo(() => {
     const current = form()
@@ -51,16 +106,12 @@ export default function NewSkillPage() {
     return current.source === "file" && current.phase === "reading"
   }
 
-  const blocked = () => profile.inventory()?.importAvailable === false
+  const blocked = () => initial?.blocked ?? profile.inventory()?.importAvailable === false
   let reading: AbortController | undefined
   onCleanup(() => reading?.abort())
 
   function dispatch(event: FormEvent) {
     setForm((current) => transitionSkill(current, event))
-  }
-
-  function goBack() {
-    builtinContext(ctx).router.openPage("catalog", new URLSearchParams({ tab: "mine" }))
   }
 
   async function read(files: FileList | null, directory: boolean) {
@@ -71,14 +122,24 @@ export default function NewSkillPage() {
     dispatch({ type: "read" })
 
     try {
+      const server = profile.server()
+      const file = files[0]
+      if (!directory && file && /\.(?:zip|loginom-skill)$/iu.test(file.name)) {
+        if (file.size > skillArchiveLimit) throw new Error("Skill archive exceeds the size limit")
+        const content = new Uint8Array(await file.arrayBuffer()).toBase64()
+        const draft = await profile.request(
+          server,
+          ({ rpc, options }) => rpc.inspectArchive({ content }, options),
+          task.signal,
+        )
+        if (!task.signal.aborted) dispatch({ type: "read-done", draft, skipped: [] })
+        return
+      }
+
       const { skipped, ...input } = await readSkillSelection(Array.from(files), directory)
       task.signal.throwIfAborted()
 
-      const draft = await profile.request(
-        profile.server(),
-        ({ rpc, options }) => rpc.inspect(input, options),
-        task.signal,
-      )
+      const draft = await profile.request(server, ({ rpc, options }) => rpc.inspect(input, options), task.signal)
 
       if (!task.signal.aborted) dispatch({ type: "read-done", draft, skipped })
     } catch {
@@ -92,33 +153,48 @@ export default function NewSkillPage() {
     return "accepted" in current && current.accepted
   }
 
-  const canUse = () =>
+  const mayTry = () =>
     canSave(form()) &&
-    (form().source === "file" ? !blocked() && accepted() : profile.inventory()?.scratchAvailable === true)
+    (initial
+      ? !initial.blocked
+      : form().source === "file"
+        ? !blocked()
+        : profile.inventory()?.scratchAvailable === true) &&
+    (form().source !== "file" || accepted())
 
-  async function save(action?: "enable" | "try") {
+  async function save(action?: SkillAction) {
     const current = form()
 
-    if (!("draft" in current) || !canSave(current) || (action && !canUse())) return
+    if (!("draft" in current) || !canSave(current) || (action && action !== "disable" && !mayTry())) return
     dispatch({ type: "save" })
     const server = profile.server()
 
     try {
-      const intent = {
-        origin: current.source,
-        draft: current.draft,
-      }
+      const updated = await profile.request(server, ({ rpc, options }) => {
+        if (initial) {
+          const { name, description, instructions } = current.draft
+          return rpc.update(
+            {
+              id: initial.id,
+              version: initial.version,
+              name,
+              description,
+              instructions,
+              ...(action ? { use: { action, accept: accepted() } } : {}),
+            },
+            options,
+          )
+        }
 
-      const saveIntent = action ? { ...intent, use: { action, accept: accepted() } } : intent
+        const intent = { origin: current.source, draft: current.draft }
+        const saveIntent = action && action !== "disable" ? { ...intent, use: { action, accept: accepted() } } : intent
 
-      if (!submitted || !sameSave(submitted, saveIntent)) {
-        revision += 1
-        submitted = saveIntent
-      }
-
-      const input = { request, revision, ...saveIntent }
-
-      const updated = await profile.request(server, ({ rpc, options }) => rpc.create(input, options))
+        if (!submitted || !sameSave(submitted, saveIntent)) {
+          revision += 1
+          submitted = saveIntent
+        }
+        return rpc.create({ request, revision, ...saveIntent }, options)
+      })
 
       if (profile.signal.aborted) return
 
@@ -130,8 +206,8 @@ export default function NewSkillPage() {
       }
 
       goBack()
-    } catch {
-      if (!profile.signal.aborted) dispatch({ type: "save-failed" })
+    } catch (error) {
+      if (!profile.signal.aborted) dispatch({ type: "save-failed", stale: !!initial && versionConflict(error) })
     }
   }
 
@@ -144,32 +220,34 @@ export default function NewSkillPage() {
           </ui.Button>
         </div>
         <header class="flex flex-col gap-1">
-          <h1 class="text-20-medium">{t("catalog.own.new")}</h1>
+          <h1 class="text-20-medium">{initial?.name ?? t("catalog.own.new")}</h1>
           <p class="text-sm text-v2-text-text-muted">{t("catalog.own.intro")}</p>
         </header>
-        <div role="group" aria-label={t("catalog.own.source")} class="flex flex-wrap gap-2">
-          <For each={["scratch", "file"] as const}>
-            {(source) => (
-              <button
-                type="button"
-                class="rounded-md border border-v2-border-border-muted px-3 py-2 text-sm aria-pressed:bg-v2-background-bg-layer-02 aria-pressed:font-semibold"
-                aria-pressed={form().source === source}
-                disabled={locked()}
-                onClick={() => {
-                  if (form().source === source) return
-                  reading?.abort()
-                  dispatch({ type: "source", source })
-                }}
-              >
-                {t(`catalog.own.${source}`)}
-              </button>
-            )}
-          </For>
-        </div>
+        <Show when={!initial}>
+          <div role="group" aria-label={t("catalog.own.source")} class="flex flex-wrap gap-2">
+            <For each={["scratch", "file"] as const}>
+              {(source) => (
+                <button
+                  type="button"
+                  class="rounded-md border border-v2-border-border-muted px-3 py-2 text-sm aria-pressed:bg-v2-background-bg-layer-02 aria-pressed:font-semibold"
+                  aria-pressed={form().source === source}
+                  disabled={locked()}
+                  onClick={() => {
+                    if (form().source === source) return
+                    reading?.abort()
+                    dispatch({ type: "source", source })
+                  }}
+                >
+                  {t(`catalog.own.${source}`)}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
 
         <div class="grid items-start gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <div class="flex min-w-0 flex-col gap-4 rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-01 p-4 sm:p-5">
-            <Show when={form().source === "file"}>
+            <Show when={!initial && form().source === "file"}>
               <Show when={!blocked()} fallback={<p role="status">{t("catalog.own.importBlocked")}</p>}>
                 <p class="text-sm text-v2-text-text-muted">{t("catalog.own.onlyText")}</p>
                 <div class="flex flex-col gap-3 text-sm">
@@ -178,7 +256,7 @@ export default function NewSkillPage() {
                     <input
                       class={field}
                       type="file"
-                      accept=".md"
+                      accept=".md,.zip,.loginom-skill"
                       disabled={locked() || !profile.inventory()}
                       onChange={(event) => {
                         void read(event.currentTarget.files, false)
@@ -208,7 +286,7 @@ export default function NewSkillPage() {
                 </Show>
               </Show>
             </Show>
-            <Show when={draft() && (form().source === "scratch" || !blocked())}>
+            <Show when={draft() && (initial || form().source === "scratch" || !blocked())}>
               <form
                 class="flex flex-col gap-4 text-sm"
                 onSubmit={(event) => {
@@ -217,7 +295,10 @@ export default function NewSkillPage() {
                 }}
               >
                 <Show when={form().source === "file"}>
-                  <p class="rounded-md bg-v2-background-bg-layer-02 p-3">{t("catalog.own.importNotice")}</p>
+                  <p class="rounded-md bg-v2-background-bg-layer-02 p-3">
+                    {t("catalog.own.importNotice")}
+                    <Show when={initial}> {t("catalog.own.keepsOrigin")}</Show>
+                  </p>
                 </Show>
                 <label class="flex flex-col gap-1 font-medium">
                   {t("catalog.own.name")}
@@ -283,7 +364,10 @@ export default function NewSkillPage() {
                 <Show when={form().issue === "save"}>
                   <p role="alert">{t("catalog.own.saveFailed")}</p>
                 </Show>
-                <Show when={form().source === "file"}>
+                <Show when={form().issue === "stale"}>
+                  <p role="alert">{t("catalog.own.stale")}</p>
+                </Show>
+                <Show when={form().source === "file" && !initial?.accepted && !blocked()}>
                   <Checkbox
                     checked={accepted()}
                     disabled={locked()}
@@ -294,13 +378,17 @@ export default function NewSkillPage() {
                 </Show>
                 <div class="flex flex-wrap gap-2">
                   <ui.Button variant="contrast" type="submit" disabled={!canSave(form()) || !profile.inventory()}>
-                    {t(saving() ? "catalog.own.saving" : "catalog.own.save")}
+                    {t(saving() ? "catalog.own.saving" : initial ? "catalog.own.saveChanges" : "catalog.own.save")}
                   </ui.Button>
-                  <ui.Button type="button" disabled={!canUse()} onClick={() => void save("try")}>
+                  <ui.Button type="button" disabled={!mayTry()} onClick={() => void save("try")}>
                     {t("catalog.own.try")}
                   </ui.Button>
-                  <ui.Button type="button" disabled={!canUse()} onClick={() => void save("enable")}>
-                    {t("catalog.own.enable")}
+                  <ui.Button
+                    type="button"
+                    disabled={initial?.status === "enabled" ? !canSave(form()) : !mayTry()}
+                    onClick={() => void save(initial?.status === "enabled" ? "disable" : "enable")}
+                  >
+                    {t(initial?.status === "enabled" ? "catalog.own.disable" : "catalog.own.enable")}
                   </ui.Button>
                 </div>
               </form>
@@ -315,11 +403,20 @@ export default function NewSkillPage() {
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h2 class="text-16-medium">{t("catalog.own.preview")}</h2>
               <span class="rounded-md bg-v2-background-bg-layer-02 px-2 py-1 text-xs">
-                {t("catalog.own.status.draft")}
+                {t(
+                  initial?.blocked ? "catalog.own.status.blocked" : `catalog.own.status.${initial?.status ?? "draft"}`,
+                )}
               </span>
             </div>
             <p class="font-medium">{draft()?.name || t("catalog.own.name")}</p>
             <p class="text-v2-text-text-muted">{draft()?.description || t("catalog.own.description")}</p>
+            <Show when={initial}>
+              {(skill) => (
+                <p class="text-xs text-v2-text-text-muted" title={skill().version}>
+                  {t("catalog.own.version", { version: skill().version.slice(0, 12) })}
+                </p>
+              )}
+            </Show>
             <dl class="flex flex-col gap-2">
               <div>
                 <dt class="font-medium">{t("catalog.can")}</dt>

@@ -20,9 +20,9 @@ type Fields = Pick<SkillDraft, "name" | "description" | "instructions">
 type Selection = { draft: SkillDraft; skipped: readonly string[]; accepted: boolean }
 
 export type SkillForm =
-  | { source: "scratch"; draft: SkillDraft; saving: boolean; saved?: true; issue?: "save" }
+  | { source: "scratch"; draft: SkillDraft; saving: boolean; saved?: true; issue?: "save" | "stale" }
   | { source: "file"; phase: "choose" | "reading"; issue?: "file" }
-  | ({ source: "file"; phase: "edit"; saving: boolean; saved?: true; issue?: "save" } & Selection)
+  | ({ source: "file"; phase: "edit"; saving: boolean; saved?: true; issue?: "save" | "stale" } & Selection)
 
 export type FormEvent =
   | { type: "source"; source: Source }
@@ -32,13 +32,14 @@ export type FormEvent =
   | { type: "accept"; value: boolean }
   | { type: "edit"; field: keyof Fields; value: string }
   | { type: "save" }
-  | { type: "save-failed" }
+  | { type: "save-failed"; stale?: boolean }
   | { type: "saved" }
 
-export function skillForm(source: Source = "scratch"): SkillForm {
-  return source === "scratch"
-    ? { source, draft: { name: "", description: "", instructions: "", files: [] }, saving: false }
-    : { source, phase: "choose" }
+export function skillForm(source: Source = "scratch", draft?: SkillDraft, accepted = false): SkillForm {
+  if (source === "scratch")
+    return { source, draft: draft ?? { name: "", description: "", instructions: "", files: [] }, saving: false }
+  if (draft) return { source, phase: "edit", draft, skipped: [], accepted, saving: false }
+  return { source, phase: "choose" }
 }
 
 export function canSave(form: SkillForm) {
@@ -54,7 +55,7 @@ export function transitionSkill(form: SkillForm, event: FormEvent): SkillForm {
   if ("saving" in form && form.saving) {
     if (event.type === "saved") return { ...form, saving: false, saved: true }
 
-    if (event.type === "save-failed") return { ...form, saving: false, issue: "save" }
+    if (event.type === "save-failed") return { ...form, saving: false, issue: event.stale ? "stale" : "save" }
 
     return form
   }
