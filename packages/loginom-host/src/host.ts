@@ -787,6 +787,15 @@ export async function createLoginomHost(options: {
       await retainPackageDiagnostics().catch(() => undefined)
     }
   }
+  async function storedPackageBytes(input: StoredPackage, signal?: AbortSignal) {
+    if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+    const ready = await enqueuePackageStorage(input, signal)
+    const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
+    if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
+    const bytes = Buffer.from(encoded, "base64")
+    if (!bytes.length || bytes.length > maxPackageBytes || bytes.toString("base64") !== encoded) return null
+    return bytes
+  }
   const recoveries = new Map<string, NonNullable<ReturnType<typeof service.acquire>>>()
   const browserDispatches = new Set<string>()
   const timedOutStepChecks = new WeakSet<Runtime>()
@@ -919,22 +928,26 @@ export async function createLoginomHost(options: {
     acquire(...args: Parameters<typeof service.acquire>) {
       if (!packageQuit) return service.acquire(...args)
     },
-    async preparePackageQuit(attempt: string) {
+    async preparePackageQuit(attempt: string, uncheckedSessions: readonly string[] = []) {
       if (packageQuit || closingPackages) return false
       const expiry = globalThis.setTimeout(() => { void releasePackageQuit(attempt) }, 120_000)
       expiry.unref()
       const lock: PackageQuit = { attempt, children: new Set(), expiry, cancelled: false }
       packageQuit = lock
       const leases = service.updateWorkState()
-      const tracked = [...generations.values()].flatMap((entry) => [...entry.children.values()])
-      if (!leases.activeWork && !leases.unsettledWork && !lost.size && !stale.size && !packageOperations.size && !dashboardOperations.size) {
+      const unchecked = new Set(uncheckedSessions.map(chatKey))
+      const unavailable = () => [...lost, ...stale].some((chat) => !unchecked.has(chat))
+      const tracked = [...generations.values()].flatMap((entry) =>
+        [...entry.children].flatMap(([chat, child]) => unchecked.has(chat) ? [] : [child]),
+      )
+      if (!leases.activeWork && !leases.unsettledWork && !unavailable() && !packageOperations.size && !dashboardOperations.size) {
         const ready = tracked.map((child) => readyRuntimes.get(child))
         if (ready.every((child) => child !== undefined)) {
           for (const child of ready) {
             lock.children.add(child)
           }
           const results = await Promise.all(ready.map((child) => child.request("preparePackageQuit", attempt, 6000).catch(() => false)))
-          if (packageQuit === lock && !lock.cancelled && !lost.size && !stale.size && results.every((result) => result === true))
+          if (packageQuit === lock && !lock.cancelled && !unavailable() && results.every((result) => result === true))
             return true
         }
       }
@@ -992,14 +1005,10 @@ export async function createLoginomHost(options: {
         throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
       return uploaded
     },
+    storedPackageBytes,
     async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
-      if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
-      const ready = await enqueuePackageStorage(input, signal)
-      const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
-      if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
-      const bytes = Buffer.from(encoded, "base64")
-      if (!bytes.length || bytes.length > maxPackageBytes || bytes.toString("base64") !== encoded) return null
-      return savedPackageSchema(basename(input.path), bytes)
+      const bytes = await storedPackageBytes(input, signal)
+      return bytes ? savedPackageSchema(basename(input.path), bytes) : null
     },
     async readDashboard(input: DashboardRead, signal?: AbortSignal): Promise<PublicationSource | null> {
       if (!Schema.is(DashboardRead)(input)) throw new Error("DASHBOARD_INPUT_INVALID")

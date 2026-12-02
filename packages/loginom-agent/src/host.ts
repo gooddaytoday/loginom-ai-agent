@@ -217,7 +217,7 @@ export function packageAction(input: { sessionID: string; path: string | null; d
   return request("package.action", input)
 }
 
-export async function preparePackageQuit(attempt: string) {
+export async function preparePackageQuit(attempt: string, uncheckedSessions?: readonly string[]) {
   const current = state.current
   if (!current) return true
   if (current.packageQuit || current.closing) return false
@@ -229,7 +229,8 @@ export async function preparePackageQuit(attempt: string) {
     return true
   }
   try {
-    return await request("package.quit.prepare", attempt, 8000).catch(() => false) === true
+    const input = uncheckedSessions?.length ? { attempt, uncheckedSessions } : attempt
+    return await request("package.quit.prepare", input, 8000).catch(() => false) === true
   } finally {
     if (current.packageQuit === attempt) current.packageQuit = undefined
   }
@@ -299,18 +300,22 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   return request("packages.upload", input, 145_000, signal)
 }
 
-export async function storedPackageSchema(input: StoredPackage, signal: AbortSignal) {
+async function readStoredPackage(method: "packages.schema" | "packages.download", input: StoredPackage, signal: AbortSignal) {
   signal.throwIfAborted()
   const view = await connectionView()
   if (view.generation !== input.generation) return null
   if (view.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
-  const snapshot = await request("packages.schema", input, 145_000, signal)
+  const snapshot = await request(method, input, 145_000, signal)
   signal.throwIfAborted()
   const after = await connectionView()
   if (after.generation !== input.generation) return null
   if (after.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
   return snapshot
 }
+
+export const storedPackageSchema = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.schema", input, signal)
+
+export const downloadPackage = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.download", input, signal)
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {
   const current = state.current

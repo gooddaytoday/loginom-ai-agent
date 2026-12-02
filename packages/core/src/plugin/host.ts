@@ -452,6 +452,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
       hook: (name, callback) => hooks.register("permission", name, callback),
       list: (input) => permission.forSession(input.sessionID),
       get: sessionPermission,
+      ask: permission.ask,
       reply: (input, resolveNotice) =>
         sessionPermission(input).pipe(
           Effect.andThen(() =>

@@ -24,6 +24,8 @@ type Reply = PermissionApi["reply"]
 
 export type PermissionDomain = Pick<PermissionApi, "list" | "get"> & {
   readonly hook: Hooks<PermissionHooks>
+  /** Evaluates the rules and returns the decision. On "ask", the returned ID identifies the pending request to reply to. */
+  readonly ask: (input: typeof AssertInput.Encoded) => Promise<{ id: string; effect: Permission.Effect }>
   readonly reply: (
     input: Parameters<Reply>[0],
     options?: Parameters<Reply>[1] & {

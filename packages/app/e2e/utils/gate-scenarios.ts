@@ -10,6 +10,11 @@ export const gateLoginom = {
 }
 export const salesPackage = { path: "/first-user/Продажи.lgp", name: "Продажи", operationID: "gate-read-sales" }
 
+export const existingConversation = {
+  first: { prompt: "Разговор до сохранения правил", answer: "Разговор начат." },
+  followUp: { prompt: "Продолжи уже открытый разговор", answer: "Разговор продолжен." },
+}
+
 export const gateScenarios = {
   first: {
     prompt: "Что такое пакет Loginom?",
@@ -24,6 +29,8 @@ export const gateScenarios = {
     prompt: `Открой пакет ${salesPackage.path} для проверки сценария продаж.`,
     answer: "Пакет «Продажи» открыт.",
     steps: [
+      { text: existingConversation.first.answer },
+      { text: existingConversation.followUp.answer },
       { tools: [{ name: "skill", input: { id: "loginom-automation" } }] },
       {
         tools: [
