@@ -23,6 +23,7 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
   appState: () => State,
   preference: ReturnType<typeof desktopProxyPreference>,
   resolve = resolveProxy,
+  allowed = true,
 ) {
   const shutdown = yield* Shutdown.Service
   const stopped = () => new Error("Background service proxy setup stopped")
@@ -36,9 +37,11 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
     if (current) return current
     const controller = new AbortController()
 
-    const pending = Promise.try(() => resolve(preference.value, controller.signal))
+    const disabled = () => desktopServiceProxy({ enabled: false, environment: process.env })
+
+    const pending = Promise.try(() => allowed ? resolve(preference.value, controller.signal) : disabled())
       .catch(async (): Promise<Detection> => {
-        const fallback = await desktopServiceProxy({ enabled: false, environment: process.env })
+        const fallback = await disabled()
 
         return { ...fallback, state: "failed", notices: ["internal"] }
       })
@@ -76,7 +79,7 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
   if (!isQuitting(appState())) start()
 
   const setting = (): SystemProxySetting => {
-    const enabled = preference.value
+    const enabled = allowed && preference.value
 
     if (!enabled || !result) return { enabled, status: "none" }
 
@@ -92,7 +95,7 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
   return {
     setting,
     set(enabled: boolean) {
-      preference.set(enabled)
+      if (allowed) preference.set(enabled)
       changed()
     },
     subscribe(notify: () => void) {

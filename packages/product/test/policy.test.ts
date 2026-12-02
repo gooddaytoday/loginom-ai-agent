@@ -16,7 +16,6 @@ test("the machine policy keeps the existing platform paths", () => {
 test.each([
   "null",
   "[]",
-  "{",
   '{"network":"closed"}',
   '{"unknown":true}',
   '{"updates":false}',
@@ -24,8 +23,12 @@ test.each([
   '{"feedUrl":"http://updates.example.test"}',
   '{"feedUrl":"https://user:pass@updates.example.test"}',
   '{"feedUrl":"https://updates.example.test?token=sample"}',
-])("a malformed or unsupported policy has a safe diagnostic (%s)", (input) => {
-  expect(MachinePolicy.parse(input, file)).toEqual({ kind: "invalid", reason: "format", file })
+])("an unsupported policy has a safe diagnostic (%s)", (input) => {
+  expect(MachinePolicy.parse(input, file)).toEqual({ kind: "invalid", reason: "unsupported", file })
+})
+
+test("broken JSON has a safe diagnostic", () => {
+  expect(MachinePolicy.parse('{"network":', file)).toEqual({ kind: "invalid", reason: "format", file })
 })
 
 test("network and update locks belong to the fields the administrator set", () => {

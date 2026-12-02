@@ -116,6 +116,9 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       const networkConfig = process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config
       const policy = yield* Effect.promise((signal) => MachinePolicy.read(signal))
       const network = yield* Effect.promise(() => NetworkMode.read(networkConfig, policy))
+
+      if (policy.kind === "invalid") Object.assign(process.env, { NO_PROXY: "*", no_proxy: "*" })
+
       const settings = yield* networkSettings({
         config: networkConfig,
         mode: network,
@@ -123,7 +126,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         editable: options.mode === "service" && options.port === undefined,
         hostname,
         maximum: ServiceConfig.maximumPort(platform),
-        proxy: serviceProxyStatus(process.env, config.env),
+        proxy: policy.kind === "invalid" ? { source: "disabled", hosts: [] } : serviceProxyStatus(process.env, config.env),
       })
       if (network !== "online") process.env.LOGINOM_AI_AGENT_DISABLE_FREE_MODELS = "1"
       // Loginom AI Agent (B2.3): the product's Loginom Host lives as long as this server. It recovers the leases a stopped

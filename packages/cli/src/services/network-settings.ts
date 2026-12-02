@@ -28,6 +28,7 @@ export const networkSettings = Effect.fnUntraced(function* (input: {
       mode,
       locked,
       ...(!locked && { preference: yield* Effect.promise(() => NetworkMode.read(config, policy)) }),
+      ...(policy.kind === "valid" && { policyFile: policy.file }),
       ...(policy.kind === "invalid" && { policyError: { file: policy.file, reason: policy.reason } }),
       ...(MachinePolicy.updateManaged(admin) && {
         updates: {

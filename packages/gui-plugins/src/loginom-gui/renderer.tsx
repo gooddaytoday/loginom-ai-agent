@@ -50,6 +50,7 @@ import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
 import { registerSystemProxy } from "./system-proxy"
 import windowSetup from "./window-renderer"
+import { registerDiagnostics } from "./diagnostics"
 import { createConnection } from "./connection"
 
 const decodeLink = Schema.decodeUnknownOption(DashboardLink)
@@ -124,6 +125,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   registerPackageWindows(ctx, () => protection.active() !== undefined)
 
   const connection = createConnection(ctx)
+  registerDiagnostics(ctx)
 
   const Documentation = lazy(() => import("./documentation"))
   const [chatAction, setChatAction] = createSignal<ChatAction>()

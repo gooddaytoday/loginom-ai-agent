@@ -16,22 +16,6 @@ type FixtureInput = { id?: string; name?: string; target?: string; prompt?: stri
 /** A main-side method: SSH `start` answers with the state revision, the others with nothing. */
 type FixtureMethod = (input: FixtureInput) => number | void
 
-const settingsGui = `
-const { Plugin, SettingsPage } = require("@opencode/plugin/gui")
-exports.default = Plugin.define({
-  setup(ctx) {
-    ctx.add(SettingsPage, {
-      id: "fixture-diagnostics", group: "application", order: 40, title: "Диагностика",
-      render() {
-        const heading = document.createElement("h2")
-        heading.textContent = "Диагностика"
-        return heading
-      },
-    })
-  },
-})
-`
-
 // A desktop window. `wsl` is the Ubuntu server's endpoint (default `server`); updating Loginom AI Agent CLI restarts it on `restart`
 // (default `wsl`). `ssh` adds a saved SSH server `box`, ready on that endpoint with password `ssh-1`; each connect
 // brings up a new remote server with the next password (`ssh-2`, ...). `storage=async` stores in localStorage behind
@@ -299,12 +283,7 @@ export function mount(input: {
       capture: async () => undefined,
       runMenubarItem: () => undefined,
       configure: () => undefined,
-      pluginGuis: async () => ({
-        plugins: input.groupedSettings
-          ? [{ id: "fixture-settings", revision: "1", code: settingsGui, options: {} }]
-          : [],
-        reserved: [],
-      }),
+      pluginGuis: async () => ({ plugins: [], reserved: [] }),
       manager: {
         list: async () => [],
         enable: async () => undefined,

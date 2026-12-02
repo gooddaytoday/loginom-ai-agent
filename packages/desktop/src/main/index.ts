@@ -2,6 +2,7 @@
 import { marks } from "./lifecycle/marks"
 import { app } from "electron"
 import { acquireApplicationLock, configureApplication } from "./lifecycle/configure"
+import { disableExternalStartup, restrictRendererNetwork, startupPolicy } from "./loginom/machine-policy"
 import { LoginomResources } from "./loginom/resources"
 import { join } from "node:path"
 import { markCrashSession, monitorMainCrashes } from "./native/crash-logging"
@@ -36,10 +37,16 @@ else if (acquireApplicationLock()) {
   // Windows can end the session before the window is handed to the lifecycle layer.
   app.on("browser-window-created", (_event, window) => window.once("session-end", endSession))
   registerRendererScheme()
+  const restricted = (await startupPolicy()).kind === "invalid"
+
+  if (restricted) disableExternalStartup()
   // Window first, then the bundle: starting the import before ready delays ready itself, because the
   // module graph evaluates on the same thread Chromium needs to finish initialising.
   void app.whenReady().then(async () => {
     marks.ready = Date.now()
+
+    if (restricted) await restrictRendererNetwork()
+
     registerStorageSnapshotHandler()
     createEarlyWindow()
     marks.window = Date.now()

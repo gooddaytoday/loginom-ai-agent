@@ -23,10 +23,11 @@ const Network = Schema.Struct({
   mode: Mode,
   preference: Schema.optionalKey(Mode),
   locked: Schema.Boolean,
+  policyFile: Schema.optionalKey(Schema.String),
   policyError: Schema.optionalKey(
     Schema.Struct({
       file: Schema.String,
-      reason: Schema.Literals(["permissions", "read", "format"]),
+      reason: Schema.Literals(["permissions", "read", "format", "unsupported"]),
     }),
   ),
   updates: Schema.optionalKey(

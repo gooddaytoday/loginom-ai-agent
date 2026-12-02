@@ -37,16 +37,17 @@ export const installContextMenu = Effect.gen(function* () {
   })
 })
 
-export const prepareApplicationEnvironment = Effect.gen(function* () {
+export const prepareApplicationEnvironment = (network: boolean) => Effect.gen(function* () {
   yield* loadSystemCertificates
-  yield* loadProxyEnvironment
+
+  if (network) yield* loadProxyEnvironment
 })
 
-export const preferApplicationEnvironment = Effect.gen(function* () {
-  const shell = process.platform === "win32" ? null : getUserShell()
+export const preferApplicationEnvironment = (loadShell: boolean) => Effect.gen(function* () {
+  const shell = !loadShell || process.platform === "win32" ? null : getUserShell()
   const shellEnv = shell ? yield* loadShellEnv(shell) : null
   yield* Effect.sync(() => {
-    if (!shellEnv?.XDG_STATE_HOME) delete process.env.XDG_STATE_HOME
+    if (loadShell && !shellEnv?.XDG_STATE_HOME) delete process.env.XDG_STATE_HOME
     Object.assign(process.env, {
       ...shellEnv,
       LOGINOM_AI_AGENT_EXPERIMENTAL_ICON_DISCOVERY: "true",
@@ -56,7 +57,7 @@ export const preferApplicationEnvironment = Effect.gen(function* () {
   })
 })
 
-export const prepareDesktop = Effect.gen(function* () {
+export const prepareDesktop = (network: boolean) => Effect.gen(function* () {
   const path = yield* Path.Path
   const paths = yield* DesktopPaths.resolve
 
@@ -68,7 +69,8 @@ export const prepareDesktop = Effect.gen(function* () {
   )
   registerRendererProtocol(paths.rendererRoot)
   setDockIcon(path, paths)
-  applySpellcheck()
+
+  if (network) applySpellcheck()
 })
 
 export const loadProxyEnvironment = Effect.gen(function* () {

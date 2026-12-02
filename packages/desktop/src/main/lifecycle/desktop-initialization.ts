@@ -2,13 +2,13 @@ export * as DesktopInitialization from "./desktop-initialization"
 
 import { app } from "electron"
 import { Context, Effect, Layer } from "effect"
+import { startupPolicy } from "../loginom/machine-policy"
 import { desktopProxyPreference, startSystemProxy } from "../loginom/system-proxy"
 import { DesktopLogging } from "../native/logging"
 import { DesktopStorage } from "../storage"
 import { ApplicationLifecycle } from "./index"
 import { marks } from "./marks"
 import {
-  loadProxyEnvironment,
   preferApplicationEnvironment,
   prepareApplicationEnvironment,
   prepareDesktop,
@@ -27,15 +27,16 @@ export const layer = Layer.effect(
     const logging = yield* DesktopLogging.Service
     const storage = yield* DesktopStorage.Service
     const lifecycle = yield* ApplicationLifecycle.Service
-    yield* preferApplicationEnvironment
+    const restricted = (yield* Effect.promise(startupPolicy)).kind === "invalid"
+    yield* preferApplicationEnvironment(!restricted)
     // System certificates, the proxy and the net log serve later network work; the first window and
     // its IPC port do not wait for them.
     yield* Effect.forkScoped(
-      prepareApplicationEnvironment.pipe(Effect.andThen(loadProxyEnvironment), Effect.andThen(logging.startNetwork)),
+      prepareApplicationEnvironment(!restricted).pipe(Effect.andThen(logging.startNetwork)),
     )
     yield* Effect.promise(() => app.whenReady())
-    const systemProxy = yield* startSystemProxy(lifecycle.state, desktopProxyPreference(storage.state))
-    yield* prepareDesktop
+    const systemProxy = yield* startSystemProxy(lifecycle.state, desktopProxyPreference(storage.state), undefined, !restricted)
+    yield* prepareDesktop(!restricted)
     marks.init = Date.now()
 
     return Service.of({
