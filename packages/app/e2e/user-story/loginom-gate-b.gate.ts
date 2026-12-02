@@ -2,8 +2,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Schema } from "effect"
-import { catalogSkill, gatePrompts, gateRestart, salesCsv, salesFile } from "../../../server/test/fixture/loginom-gate-scenarios"
+import { catalogSkill, gatePrompts, gateRestart, packagePath, salesCsv, salesFile, uploadPath } from "../../../server/test/fixture/loginom-gate-scenarios"
 import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
+import { recordNotifications } from "../utils/notifications"
 
 const savedSkill = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -123,12 +124,12 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
 
       await expect(enable).toBeEnabled()
       const release = Promise.withResolvers<void>()
-      let waiting = false
+      const requested = Promise.withResolvers<void>()
 
       await page.route(
         (url) => url.pathname === "/api/rpc/loginom.own-skills/list",
         async (route) => {
-          waiting = true
+          requested.resolve()
           await release.promise
           await route.continue()
         },
@@ -137,7 +138,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
 
       try {
         await enable.click()
-        await expect.poll(() => waiting).toBe(true)
+        await requested.promise
         await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
         await expect(skillCard().getByText("Draft", { exact: true })).toBeVisible()
       } finally {
@@ -367,15 +368,17 @@ test("7 · a lost save response can be retried with edits and enable", async ({ 
 
 test("8 · Сбои", async ({ page, baseURL }, info) => {
   if (!baseURL) throw new Error("Missing Playwright app URL")
+  const recorded = await recordNotifications(page)
   await withLoginomGate({ page, baseURL, scenario: "8", info }, async (gate) => {
+    const retry = page.getByRole("button", { name: "Повторить шаг", exact: true })
+    const initialCalls = ["dock_prepare", "dock_workspace_observe"]
     await test.step("Поставить поправку в очередь, пока Loginom читает пакет", async () => {
       await gate.editor.fill(gatePrompts.read)
       await gate.submit.click()
-      await expect
-        .poll(gate.status)
-        .toMatchObject({ waitingRead: true, calls: ["dock_prepare", "dock_workspace_observe"] })
+      await gate.waitForHostStep()
+      expect((await gate.status()).calls).toEqual(initialCalls)
       await gate.editor.fill(gatePrompts.queue)
-      await gate.editor.press("Alt+Enter")
+      await page.getByRole("button", { name: "В очередь: после хода", exact: true }).click()
       const queued = page.locator('[data-component="session-queue-row"]')
       const correction = queued.getByRole("button", { name: gatePrompts.queue, exact: true })
       await expect(correction).toBeInViewport({ ratio: 1 })
@@ -383,7 +386,7 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       await gateScreenshot(page, info, "08-queued-during-read")
     })
     await test.step("Дождаться успешного чтения и отправки поправки из очереди", async () => {
-      await gate.releaseRead()
+      await gate.releaseHostStep()
       await expect(page.getByText("В пакете Продажи.lgp найден узел «Фильтр».", { exact: true })).toBeVisible()
       await expect(page.getByText("Путь пакета — /gate/Продажи.lgp.", { exact: true })).toBeVisible()
       await expect(page.locator('[data-component="session-queue-row"]')).toHaveCount(0)
@@ -400,6 +403,13 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
         calls: ["dock_prepare", "dock_workspace_observe", "dock_action_run"],
         saveBrowserCalls: ["prepare:gate-write", "apply:gate-write"],
       })
+      await expect(page.getByRole("heading", { name: "Нужно проверить состояние", exact: true })).toBeVisible()
+      await expect(page.getByText("Loginom отвечает.", { exact: true })).toBeVisible()
+      await expect(retry).toBeDisabled()
+      await page.getByRole("button", { name: "Проверить состояние", exact: true }).click()
+      await expect(page.getByRole("heading", { name: "Шаг применён", exact: true })).toBeVisible()
+      expect((await gate.status()).saveBrowserCalls).toEqual(["prepare:gate-write", "apply:gate-write", "receipt:gate-write"])
+      await gateScreenshot(page, info, "08-write-checked")
       await gate.editor.fill(gatePrompts.check)
       await gate.submit.click()
       await expect(page.getByText("Проверка подтвердила сохранение пакета Продажи.lgp.", { exact: true })).toBeVisible()
@@ -433,14 +443,37 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       await expect(repeats).toHaveCount(1)
       expect((await gate.status()).calls).toEqual(stoppedCalls)
     })
-    await test.step.skip(
-      "LAB-2216, LAB-2234, LAB-2225 · таймеры долгого шага, подсказка задержки и «После хода»",
-      async () => {},
+    await test.step(
+      "LAB-2228 · модель повторяет чтение один раз, приложение останавливает ход после второго отказа",
+      async () => {
+        await gate.editor.fill(gatePrompts.outage)
+        await gate.submitTurn()
+
+        const trace = [
+          "dock_prepare",
+          "dock_workspace_observe",
+          "dock_action_run",
+          "dock_operation_inspect",
+          "dock_action_describe",
+          "dock_node_apply",
+          "dock_node_apply",
+          "dock_workspace_observe",
+          "dock_workspace_observe",
+        ]
+
+        await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toBeVisible()
+        await expect(page.getByText("Loginom не завершил чтение после двух попыток.", { exact: true })).toBeVisible()
+        await expect(retry).toBeDisabled()
+        expect(await gate.status()).toMatchObject({ calls: trace, outageModelRequests: 3 })
+        await gateScreenshot(page, info, "08-read-retry-exhausted")
+      },
     )
-    await test.step.skip(
-      "LAB-2199, LAB-2228 · кнопки проверки, блокировка повтора записи и повтор чтения",
-      async () => {},
-    )
+    await test.step("LAB-2196 · пакет, занятый другой сессией Loginom, помечен как доступный только для чтения", async () => {
+      const packageStatus = page.getByRole("status", { name: "Рабочий пакет" })
+      await expect(packageStatus.getByText("Продажи.lgp", { exact: true })).toBeVisible()
+      await expect(packageStatus.getByText("только чтение", { exact: true })).toBeVisible()
+      await gateScreenshot(page, info, "08-package-access")
+    })
     await test.step("Б4 · UI «Ход прерван» и «Продолжить» после перезапуска", async () => {
       const heading = page.getByRole("heading", { name: "Ход прерван", exact: true })
       await expect(heading).toHaveCount(0)
@@ -481,36 +514,19 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
         continuationChecks: 2,
         continuations: 1,
         calls: recovered.calls,
+        saveBrowserCalls: [...recovered.saveBrowserCalls, `receipt:${gateRestart.pending}`],
       })
       await reply.scrollIntoViewIfNeeded()
       await gateScreenshot(page, info, "08-turn-continued")
     })
-    await test.step.skip(
-      "LAB-2216, LAB-2228 · один автоповтор чтения, затем остановка после второго отказа",
-      async () => {
-        await gate.editor.fill(gatePrompts.outage)
-        await gate.submit.click()
-
-        const trace = [
-          "dock_prepare",
-          "dock_workspace_observe",
-          "dock_action_run",
-          "dock_operation_inspect",
-          "dock_action_describe",
-          "dock_node_apply",
-          "dock_node_apply",
-          "dock_workspace_observe",
-          "dock_workspace_observe",
-        ]
-
-        await expect.poll(async () => (await gate.status()).calls).toEqual(trace)
-        await expect(page.getByText("Шаг не выполнен", { exact: true })).toBeVisible()
-        await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toBeDisabled()
-        expect((await gate.status()).calls).toEqual(trace)
-      },
-    )
-    await test.step.skip("LAB-2196 · пакет в другом разговоре, Studio или осиротевшей сессии", async () => {})
-    await test.step.skip("LAB-2165, LAB-2200 · лимит модели и уведомления", async () => {})
+    await test.step("Лимит модели останавливает ход, приложение отправляет системное уведомление", async () => {
+      await expect.poll(() => recorded.notifications).toContainEqual({ title: "Ход закончен", body: "Шлюз C · 8" })
+      await gate.editor.fill(gatePrompts.limit)
+      await gate.submitTurn()
+      await expect(page.getByText("Ход остановлен: дневной лимит исчерпан", { exact: true })).toBeVisible()
+      await expect.poll(() => recorded.notifications).toContainEqual({ title: "Ошибка разговора", body: "Шлюз C · 8" })
+      await gateScreenshot(page, info, "08-model-limit")
+    })
   })
 })
 
@@ -536,7 +552,7 @@ test("9 · Закрытый контур", async ({ page, baseURL }, info) => {
       await expect(picker).toBeHidden()
 
       await gate.editor.fill(gatePrompts.closed)
-      await gate.submit.click()
+      await gate.submitTurn()
       await expect(page.getByText("Отвечаю моделью организации.", { exact: true })).toBeVisible()
     })
     await test.step.skip(
@@ -546,7 +562,7 @@ test("9 · Закрытый контур", async ({ page, baseURL }, info) => {
     await test.step("Открыть каталог из приложения", async () => {
       await openCatalog(page, "Catalog")
     })
-    await test.step.skip("В-51 · импортировать файл «Контроль полноты загрузок» из каталога", async () => {})
+    await test.step.skip("Этап E, В-51 · импортировать файл «Контроль полноты загрузок» из каталога", async () => {})
     await test.step.skip(
       "Этап E, В-51 · скачать дополнение с сайта Hub и передать файл в закрытый контур",
       async () => {},
@@ -557,7 +573,9 @@ test("9 · Закрытый контур", async ({ page, baseURL }, info) => {
 test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, info) => {
   if (!baseURL) throw new Error("Missing Playwright app URL")
   await withLoginomGate({ page, baseURL, scenario: "10", info }, async (gate) => {
-    await test.step("Приложить sales-demo.csv и импортировать 12 строк", async () => {
+    const packageStatus = page.getByRole("status", { name: "Working package" })
+    const retry = page.getByRole("button", { name: "Retry step", exact: true })
+    await test.step("Приложить sales-demo.csv и разрешить разовую доставку в Loginom", async () => {
       await page.locator('input[type="file"]').setInputFiles({
         name: salesFile,
         mimeType: "text/csv",
@@ -568,20 +586,48 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
       ).toBeVisible()
       await gate.editor.fill(gatePrompts.import)
       await gate.submit.click()
+      const permission = page.locator('[data-component="dock-prompt"][data-kind="permission"]')
+      await expect(permission.getByText(`Upload to Loginom «${salesFile}»?`, { exact: true })).toBeVisible()
+      await expect(permission.getByText(uploadPath, { exact: true })).toBeInViewport({ ratio: 1 })
+      await expect(permission.getByRole("button", { name: /Allow always|Allow in this conversation/ })).toHaveCount(0)
+      expect((await gate.status()).calls).toEqual(["dock_prepare"])
+      await gateScreenshot(page, info, "10-upload-permission")
+      await permission.getByRole("button", { name: "Allow once", exact: true }).click()
+    })
+    await test.step("LAB-2188 · пока шаг защищён, строка пакета предупреждает о работе в окне", async () => {
+      await gate.waitForHostStep()
+      await expect(packageStatus.getByText("The agent is working in the window", { exact: true })).toBeVisible()
+      await gateScreenshot(page, info, "10-protected-step")
+      await gate.releaseHostStep()
+      await expect(packageStatus.getByText("The agent is working in the window", { exact: true })).toHaveCount(0)
+    })
+    await test.step("Связать «Импорт» и «Результат» и проверить 12 строк", async () => {
       await expect(
         page.getByText("Узел «Импорт» подключён к узлу «Результат». В узле «Результат» 12 строк.", { exact: true }),
       ).toBeVisible()
       expect(await gate.status()).toMatchObject({ graph: { links: ["import→result"], resultRows: 12 } })
       await gateScreenshot(page, info, "10-import-12-rows")
     })
-    await test.step.skip(
-      "LAB-2185, LAB-2188, LAB-2234 · показать окно рядом с чатом и предупреждение о правках во время шага",
-      async () => {},
-    )
-    await test.step.skip("LAB-2189, LAB-2226 · ручная правка графа, конфликт и повтор с текущей схемой", async () => {})
-    await test.step("Вставить фильтр перед «Результат» и проверить 8 строк у «Результат»", async () => {
+    await test.step("LAB-2189 · ручное переименование останавливает переподключение до записи", async () => {
       await gate.editor.fill(gatePrompts.filter)
       await gate.submit.click()
+      await expect(page.getByText("Схема изменилась во время шага. Подключение узла «Результат» не менялось.", { exact: true })).toBeVisible()
+      await expect(page.getByRole("heading", { name: "Check the package state", exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Loginom step Учёл ваши правки в Loginom", exact: true })).toBeVisible()
+      await expect(page.getByText("Loginom is responding.", { exact: true })).toBeVisible()
+      await expect(retry).toBeDisabled()
+      expect((await gate.status()).graph).toEqual({
+        links: ["import→result", "import→filter"], resultRows: 12, importLabel: "Импорт вручную",
+      })
+      await gateScreenshot(page, info, "10-graph-conflict")
+      await page.getByRole("button", { name: "Check state", exact: true }).click()
+      await expect(page.getByText("The check found that the step was not applied.", { exact: true })).toBeVisible()
+      await expect(retry).toBeEnabled()
+      await gateScreenshot(page, info, "10-graph-retry")
+    })
+    await test.step("Перечитать схему, повторить только конфликтный шаг и проверить 8 строк", async () => {
+      await retry.click()
+      await expect(page.getByText("You retried the step", { exact: true })).toBeVisible()
       await expect(
         page.getByText(
           "Связь «Импорт → Результат» заменена на «Импорт → Фильтр → Результат». В узле «Результат» 8 строк за 2026 год.",
@@ -594,13 +640,15 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
         graph: {
           links: ["import→filter", "filter→result"],
           resultRows: 8,
+          importLabel: "Импорт вручную",
         },
       })
       await gateScreenshot(page, info, "10-filter-8-rows")
     })
-    await test.step("Попросить сохранить и увидеть путь из квитанции", async () => {
+
+    const savePromptID = await test.step("Попросить сохранить и увидеть путь из квитанции", async () => {
       await gate.editor.fill(gatePrompts.save)
-      await gate.submit.click()
+      const promptID = await gate.submitTurn()
       await expect(page.getByText("Пакет сохранён в Loginom по пути /gate/Продажи.lgp.", { exact: true })).toBeVisible()
       expect(await gate.status()).toMatchObject({
         calls: [
@@ -617,18 +665,47 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
           "dock_node_wait",
           "dock_node_apply",
           "dock_node_wait",
+          "dock_workspace_observe",
+          "dock_node_apply",
+          "dock_node_wait",
           "dock_action_run",
         ],
       })
       await gateScreenshot(page, info, "10-save")
+
+      return promptID
     })
-    await test.step.skip(
-      "LAB-2190, LAB-2226, LAB-2224 · перечитать сохранённый пакет, показать переименование и «Проверено приложением»",
-      async () => {},
-    )
-    await test.step.skip(
-      "LAB-2229, LAB-2222 · строка пакета, список окон и диалог закрытия с несохранёнными изменениями",
-      async () => {},
-    )
+
+    await test.step("LAB-2190 · подтверждение перечитывания сохранённого файла относится к этому Save", async () => {
+      const summary = await gate.rpc("loginom.appVerified/summary", { promptID: savePromptID })
+
+      expect(summary).toMatchObject({
+        output: {
+          facts: expect.arrayContaining([
+            expect.objectContaining({ evidence: { kind: "saved", path: packagePath } }),
+            expect.objectContaining({
+              evidence: expect.objectContaining({ kind: "savedFileRead", nodeCount: 3, workflowGuidMatch: true }),
+              source: expect.objectContaining({ operationId: "gate-save" }),
+            }),
+          ]),
+        },
+      })
+      expect(summary).not.toMatchObject({
+        output: {
+          notVerified: expect.arrayContaining([expect.objectContaining({ status: "unconfirmed" })]),
+        },
+      })
+    })
+    await test.step.skip("LAB-2224 · блок «Проверено приложением» ожидает слияния #1516", async () => {})
+    await test.step("LAB-2229 · показать сохранённый пакет в строке пакета и в списке окон", async () => {
+      await expect(packageStatus.getByText("Продажи.lgp", { exact: true })).toBeVisible()
+      await expect(packageStatus.getByText("saved", { exact: true })).toBeVisible()
+      await page.getByRole("button", { name: "Loginom", exact: true }).click()
+      const menu = page.getByRole("menu")
+      await expect(menu.getByText("Open Loginom windows", { exact: true })).toBeVisible()
+      const item = menu.getByRole("menuitem", { name: /Шлюз C · 10/ })
+      await expect(item.getByText("Продажи.lgp · window open · saved", { exact: true })).toBeVisible()
+      await gateScreenshot(page, info, "10-window-list")
+    })
   })
 })

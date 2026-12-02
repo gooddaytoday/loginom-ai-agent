@@ -11,7 +11,7 @@ import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
-import { LanguageModel, LLMClient } from "../../../ai/src/effect"
+import { AIError, LanguageModel, LLMClient, QuotaExceededError } from "../../../ai/src/effect"
 import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../../ai/src/testing"
 import { ServiceHost } from "../../../loginom-agent/src/host"
@@ -21,7 +21,7 @@ import { reservedSkillNames } from "../../../product/src/skills"
 import { scriptedHost } from "./loginom-dock-host"
 import { gateGraph } from "./loginom-gate-graph"
 import { gateRuntime } from "./loginom-gate-runtime"
-import { catalogSkill, gateRestart, gateScenarios, modelCalls, packagePath, salesFile } from "./loginom-gate-scenarios"
+import { catalogSkill, gatePrompts, gateRestart, gateScenarios, modelCalls, packagePath, salesFile, uploadPath } from "./loginom-gate-scenarios"
 import { serveRoutes } from "./routes"
 
 const toolFailure = Schema.decodeUnknownSync(
@@ -44,20 +44,24 @@ const graph = scenario === "10" ? gateGraph() : undefined
 const resources = path.join(root, "resources")
 const runtime = gateRuntime(resources, graph)
 const expectedCalls = turns.flatMap((turn) => turn.calls)
-const activeRead = Promise.withResolvers<void>()
-let waitingRead = false
+const stepStarted = Promise.withResolvers<void>()
+const stepReleased = Promise.withResolvers<void>()
+let protectedOperation: string | undefined
+let sessionID: string
 let waitingWrite = false
 let continuationChecks = 0
 let continuations = 0
-let sessionID: string | undefined
+const openedAt = Date.now()
 let received = 0
+let outageModelRequests = 0
 const host = scriptedHost({
   catalog: runtime.catalog,
   admit: runtime.admit,
-  checkBeforeContinue: (target) => {
-    assert(scenario === "8" && target === sessionID && waitingWrite)
-    return { ready: ++continuationChecks > 1 }
-  },
+  busy: () =>
+    protectedOperation
+      ? { version: 1, windowId: "bf00d662-05ae-4a05-acf4-4c67f36eef33", operationId: protectedOperation, active: true }
+      : null,
+  ...(scenario === "10" && { artifactUploadTarget: { name: salesFile, destination: uploadPath } }),
   call: async (request) => {
     const expected = expectedCalls[received]
     try {
@@ -66,9 +70,13 @@ const host = scriptedHost({
       assert.deepEqual(request.args, expected.input)
       received++
       if (expected.hold) {
-        waitingRead = true
-        await activeRead.promise
-        waitingRead = false
+        if (expected.hold === "protected") {
+          assert(typeof expected.input.operation_id === "string")
+          protectedOperation = expected.input.operation_id
+        }
+        stepStarted.resolve()
+        await stepReleased.promise
+        protectedOperation = undefined
       }
       assert(typeof request.name === "string" && request.args && typeof request.args === "object")
       const result = await runtime.call(request.name, request.args as Record<string, unknown>)
@@ -76,14 +84,8 @@ const host = scriptedHost({
         waitingWrite = true
         return await new Promise<never>(() => {})
       }
-      if (expected.input.operation_id === gateRestart.completed) {
-        return {
-          ...result,
-          _meta: { loginom: {
-            v: 1, operationId: gateRestart.completed, state: "settled", status: "SUCCEEDED", kind: "save",
-            evidence: [{ kind: "saved", path: packagePath }],
-          } },
-        }
+      if (scenario === "10" && (request.name === "dock_prepare" || request.name === "dock_action_run")) {
+        host.windowsChanged()
       }
       return result
     } catch (error) {
@@ -166,7 +168,49 @@ await Effect.runPromise(
   Effect.scoped(
     Effect.gen(function* () {
       yield* Effect.acquireRelease(
-        Effect.promise(() => ServiceHost.start({ data: path.join(root, "data"), connect: host.connect })),
+        Effect.promise(() =>
+          ServiceHost.start({
+            data: path.join(root, "data"),
+            connect: async () => ({
+              ...(await host.connect()),
+              async request(method, input) {
+                if (method === "connection.probe") return { reachable: runtime.reachable() }
+                if (method === "package.state") return runtime.packageState()
+                if (method === "windows.list") {
+                  const current = runtime.packageState()
+                  if (scenario !== "10" || !current.open) return []
+                  return [{
+                    sessionID,
+                    generation: host.state.generation,
+                    openedAt,
+                    state: protectedOperation ? "busy" : "open",
+                    package: { path: current.path, name: current.path && path.basename(current.path) },
+                  }]
+                }
+                if (method === "package.recheck") {
+                  assert.partialDeepStrictEqual(input, { packagePath })
+                  return { kind: scenario === "8" ? "other_loginom_session" : "writable", packagePath }
+                }
+                if (method === "loginom.write-outcome.checkBeforeContinue") {
+                  assert(scenario === "8" && waitingWrite)
+                  assert.deepEqual(input, { sessionID })
+                  if (++continuationChecks === 1) return { ready: false }
+                  const result = await runtime.checkInterruptedSave(gateRestart.pending)
+                  return { ready: result.status === "applied" }
+                }
+                if (method === "loginom.write-outcome.check") {
+                  if (scenario === "10") {
+                    assert.partialDeepStrictEqual(input, { sessionID, operationId: "gate-result-conflict" })
+                    return runtime.checkGraphConflict()
+                  }
+                  assert.partialDeepStrictEqual(input, { sessionID, operationId: "gate-write" })
+                  return runtime.checkInterruptedSave()
+                }
+                throw Error(`Unexpected Gate Host request: ${method}`)
+              },
+            }),
+          }),
+        ),
         () => Effect.promise(() => ServiceHost.close()),
       )
       const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
@@ -190,6 +234,11 @@ await Effect.runPromise(
         }
         const turn = turns.find((item) => prompt?.includes(item.prompt))
         if (!turn && request.tools.length === 0) return TestLLM.text(title, "title")
+        if (scenario === "8" && prompt?.includes(gatePrompts.limit)) {
+          return TestLLM.failAfter(
+            new AIError({ reason: new QuotaExceededError({ message: "Daily limit reached", body: "FreeUsageLimitError" }) }),
+          )
+        }
         if (scenario === "7") {
           const guidance = request.system.map((part) => part.text).join("\n")
           const conversation = request.messages
@@ -248,6 +297,18 @@ await Effect.runPromise(
         }
         assert(turn, `Unexpected model input for scenario ${scenario}: ${prompt}`)
         const answer = request.messages.slice(user + 1)
+        const results = answer.flatMap((message) =>
+          message.role === "tool" ? message.content.filter((part) => part.name.startsWith("loginom_dock_")) : [],
+        )
+        if (turn.stopAfterReadRetry) {
+          outageModelRequests++
+          if (results.length) {
+            assert.equal(results.length, 1, "The second failure must end the turn before another model request")
+            const previous = results[0]?.result
+            assert.equal(previous?.type, "error")
+            assert(toolFailure(previous.value).error.message.includes("LOGINOM_UNAVAILABLE"))
+          }
+        }
         const uploadedPath = /Attached file: `([^`]+)`/.exec(prompt ?? "")?.[1]
         if (turn.admitUpload) {
           assert(uploadedPath && path.basename(uploadedPath) === salesFile)
@@ -263,15 +324,7 @@ await Effect.runPromise(
           )
           return TestLLM.toolCall(crypto.randomUUID(), step.tool, step.input)
         }
-        const results = answer.flatMap((message) =>
-          message.role === "tool" ? message.content.filter((part) => part.name.startsWith("loginom_dock_")) : [],
-        )
-        if (turn.automaticReadRetry) {
-          // The model never sends a second read. The browser test checks how many times the real app reached the Host.
-          assert.equal(results.length, 1)
-          assert.equal(results[0]?.result.type, "error")
-          return TestLLM.text(turn.reply, crypto.randomUUID())
-        }
+        assert(!turn.stopAfterReadRetry, "The second failed read must end the turn without another model response")
         assert(!turn.repeatStop, "Stopping the repeat must end the turn without another model response")
         assert.equal(results.length, turn.calls.length)
         for (const [index, call] of turn.calls.entries()) {
@@ -279,11 +332,15 @@ await Effect.runPromise(
           const part = results[index]
           assert(part?.name === name, `Missing result for ${name}`)
           const result = part.result
-          const failed = call.expected.status === "FAILED" || call.expected.status === "AMBIGUOUS"
+          const failed = ["FAILED", "AMBIGUOUS", "NOT_APPLIED"].some((status) => status === call.expected.status)
           assert.equal(result.type, failed ? "error" : "text", JSON.stringify(result))
           const receipt = result.type === "error" ? toolFailure(result.value).error.message : result.value
           assert(typeof receipt === "string", JSON.stringify(result))
-          assert.partialDeepStrictEqual(JSON.parse(receipt.split("\n\n")[0]), call.expected)
+          const parts = receipt.split("\n\n")
+          if (call.input.operation_id === "gate-result-conflict" && call.name === "dock_node_wait") {
+            assert.equal(parts.shift(), "Учёл ваши правки в Loginom: переименовали «Импорт» → «Импорт вручную».")
+          }
+          assert.partialDeepStrictEqual(JSON.parse(parts[0]), call.expected)
         }
         return TestLLM.text(turn.reply, crypto.randomUUID())
       })
@@ -338,7 +395,10 @@ await Effect.runPromise(
       sessionID = session.id
       yield* sessions.setPermissions({
         sessionID: session.id,
-        permissions: [{ action: "*", resource: "*", effect: "allow" }],
+        permissions: [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "loginom_dock_artifact_deliver", resource: uploadPath, effect: "ask" },
+        ],
       })
 
       const server = Bun.serve({
@@ -349,16 +409,20 @@ await Effect.runPromise(
           const url = new URL(request.url)
           if (url.pathname === "/__gate" && request.method === "GET")
             return Response.json({
-              waitingRead,
               waitingWrite,
               continuationChecks,
               continuations,
               saveBrowserCalls: runtime.saveBrowserCalls,
+              outageModelRequests,
               calls: host.requests("call").map((call) => call.name),
               graph: graph?.snapshot(),
             })
+          if (url.pathname === "/__gate/step" && request.method === "GET") {
+            await stepStarted.promise
+            return new Response(null, { status: 204 })
+          }
           if (url.pathname === "/__gate/release" && request.method === "POST") {
-            activeRead.resolve()
+            stepReleased.resolve()
             return new Response(null, { status: 204 })
           }
           if (scenario === "8" && url.pathname === "/__gate/restart" && request.method === "POST") {
@@ -386,7 +450,7 @@ await Effect.runPromise(
       })
       yield* Effect.addFinalizer(() => Effect.promise(() => server.stop(true)))
       process.stdout.write(
-        `GATE_READY ${JSON.stringify({ origin: server.url.origin, session: session.id, title, modelName })}\n`,
+        `GATE_READY ${JSON.stringify({ origin: server.url.origin, session: session.id, directory, title, modelName })}\n`,
       )
       yield* Effect.never
     }),
