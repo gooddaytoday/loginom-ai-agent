@@ -218,7 +218,7 @@ export async function packageState(sessionID: string, signal: AbortSignal) {
 }
 
 export function packageCopyStatus(input: typeof CopyStatusRequest.Type, signal: AbortSignal) {
-  return request("package-copy.status", input, 5_000, signal)
+  return request("package-copy.status", input, input.generation === undefined ? 5_000 : 35_000, signal)
     .then(Schema.decodeUnknownSync(CopyStatus))
     .catch(() => ({ kind: "unavailable" } as const))
 }

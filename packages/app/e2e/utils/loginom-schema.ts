@@ -1,6 +1,8 @@
 import type { Page } from "@playwright/test"
 import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import { pageMessagesFrom, T0 } from "./app"
+import { loginomProductPlugin } from "./loginom-settings"
+import type { MockServerConfig } from "./mock-server"
 import { openSession } from "./workspace"
 
 const id = (number: number) => `fca4ee21-7521-4b4b-b99f-${number.toString().padStart(12, "0")}`
@@ -176,6 +178,7 @@ export type NodeLinksFixture = {
   copyFromOtherPackage?: boolean
   legacyStepNode?: boolean
   newTimeline?: boolean
+  onRpc?: MockServerConfig["onRpc"]
 }
 
 export async function openLoginomNodeConversation(page: Page, options: NodeLinksFixture) {
@@ -247,7 +250,9 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
     sessions: [{ id: sessionID, title: "Продажи" }],
     seed: { locale: "ru", settings: { newTimeline: options.newTimeline ?? true } },
     pageMessages: pageMessagesFrom({ [sessionID]: messages }),
-    onRpc: ({ rpcID, method, body }) => {
+    ...(options.onRpc && { plugins: [loginomProductPlugin] }),
+    async onRpc(request) {
+      const { rpcID, method, body } = request
       const current = JSON.stringify(body) === JSON.stringify({ input: { sessionID } })
 
       if (rpcID === "loginom.package" && method === "schema") {
@@ -297,6 +302,8 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
           },
         }
       }
+
+      return options.onRpc?.(request)
     },
   })
 

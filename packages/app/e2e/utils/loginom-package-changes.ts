@@ -210,7 +210,7 @@ export async function setupPackageChanges(
         outcome: "interrupted", interruption: { reason: "user" },
       },
     ] : undefined,
-    onRpc(request) {
+    async onRpc(request) {
       const { rpcID, method, body } = request
       if (rpcID !== "loginom.package-copy") return options.onRpc?.(request)
       const input = Option.getOrUndefined(decodeRequest(body))?.input
@@ -218,7 +218,7 @@ export async function setupPackageChanges(
       if (method === "status") {
         statusReads++
 
-        return { output: state.outcome }
+        return (await options.onRpc?.(request)) ?? { output: state.outcome }
       }
 
       calls.push({ method, input })
@@ -339,6 +339,7 @@ export async function setupPackageChanges(
     version,
     backup,
     copy,
+    original,
     revision,
     savedFingerprint,
     savedRecordID,

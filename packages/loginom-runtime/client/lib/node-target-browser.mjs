@@ -16,7 +16,7 @@ export async function readGraph(page, task) {
     .filter(r=>r.state==='completed'&&r.outcome?.status==='SUCCEEDED'&&r.outcome.action_key==='ui.act'&&r.outcome.cleanup_complete===true)
     .map(r=>({context:r.outcome.output?.prepared_node_context,trace:r.outcome.trace}));
   return page.evaluate(({ request, types, origin, build, read_bindings=false, window_blocker_selector,
-    track_link_guids=false, finishes, step_rebaseline=false, read_only=false, include_native_links=false, capture_input_for, snapshot_details=false, reopened }) => {
+    track_link_guids=false, finishes, step_rebaseline=false, read_only=false, include_native_links=false, capture_input_for, snapshot_details=false, reopened, release_node }) => {
     const fail = message => { throw new Error(message); };
     const preparation = globalThis.__loginomDockPreparationV1;
     if (location.origin !== origin || globalThis.bg?.app?.Version !== build || preparation?.document !== document
@@ -29,8 +29,10 @@ export async function readGraph(page, task) {
     const blocked = selector => [...document.querySelectorAll(selector)].some(visible);
     // An embedded wizard has its own breadcrumbs in the original tab.
     if (window_blocker_selector && blocked(window_blocker_selector)) fail('Graph is blocked by a native window');
-    const crumbs = [...document.querySelectorAll('[data-tid^=' + JSON.stringify(request.workflow_ref.prefix + ';cnrNaviMode;b.s_') + ']')].map(e => ({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
-    if (crumbs.length!==request.workflow_ref.navigation_path.length || crumbs.some((c,i)=>c.tid!==request.workflow_ref.navigation_path[i].tid||c.label!==request.workflow_ref.navigation_path[i].label)) fail('Workflow navigation changed');
+    const crumbs = [...document.querySelectorAll('[data-tid^=' + JSON.stringify(request.workflow_ref.prefix + ';cnrNaviMode;b.s_') + ']')];
+    const path=request.workflow_ref.navigation_path;
+    if(path.some((c,i)=>c.tid!==crumbs[i]?.getAttribute('data-tid')||c.label!==crumbs[i]?.textContent.trim())
+      ||crumbs.length!==path.length&&(!release_node||crumbs.length!==path.length+1))fail('Workflow navigation changed');
     if (blocked('[role="dialog"],.bg-mask-message,.x-mask-msg')) fail('Graph is blocked');
     const app = bg.app, card = app.Application.FInstance.FMainForm.Items.Workspace.getActiveTab();
     let ancestor = card.Controller.Node?.data?.node, packageNode = null, workflowNode = null;
@@ -58,6 +60,19 @@ export async function readGraph(page, task) {
     if (record.nodeTargetWorkflowNode && record.nodeTargetWorkflowNode !== workflowNode) fail('Prepared workflow object changed');
     const collection = diagram.FNodes?.FCollection;
     if (!Array.isArray(collection) || collection.length > 200) fail('Graph node bound exceeded');
+    if(crumbs.length!==path.length){
+      // Release may inspect the original canvas with its own node still
+      // selected. Bind the extra breadcrumb to the native active tree node.
+      const crumb=crumbs.at(-1),component=globalThis.Ext?.getCmp?.(crumb.id);
+      const selected=card.Controller.Node?.data?.node;
+      const matches=collection.filter(node=>node.FGuid===release_node.node_id);
+      if(!path.length||release_node.document_id!==preparation.id||release_node.workflow_id!==record.workflowId
+        ||!workflowNode||workflowNode!==record.nodeTargetWorkflowNode
+        ||!app.ModelNodeTreeNode||!(selected instanceof app.ModelNodeTreeNode)||selected.ParentNode!==workflowNode
+        ||selected.FGuid!==release_node.node_id||matches.length!==1||!matches[0].data||matches[0].data!==selected.FModelNode
+        ||component?.el?.dom!==crumb||component?._node?.data?.node!==selected
+        ||!crumb.getAttribute('data-tid')?.startsWith(path.at(-1).tid+'>'))fail('Workflow navigation changed');
+    }
     const nodeTypes=Object.values(types);
     if(read_only&&snapshot_details){
       const nativeLinks=diagram.FLinks?.FCollection;
@@ -171,7 +186,7 @@ export async function readGraph(page, task) {
         // current renderer hit just as for an ordinary alternate SVG.
         const renamedBetweenSteps=step_rebaseline&&previous&&previous.nodeTid!==tid
           &&/^(?:(?:Input|Output)_(?:Data(?:Tree)?|Var)-\d+|Input_ControlVar)$/.test(previous.tid.slice(previous.nodeTid.length+1));
-        // Binning, regression, CrossTable and factor analysis replace captions after configuration,
+        // Binning, regression, CrossTable, factor analysis and Replacement can change captions after configuration,
         // leaving an alternate SVG without data-tid. Rebind only the same
         // native data port with its exact previous suffix; other types retain
         // the previous caption restriction and exact cached-TID lookup.
@@ -181,7 +196,8 @@ export async function readGraph(page, task) {
         const renamedFactorAnalysis=type==='research.factor_analysis' && previous && previous.nodeTid!==tid && p.FSubType===1;
         // A bound Excel filename renames the node to its %Variable% caption.
         const renamedExcel=type==='imports.excel' && previous && previous.nodeTid!==tid && p.FSubType===1;
-        const renamedDataPort=renamedBinning || renamedRegression || renamedCrossTable || renamedFactorAnalysis || renamedExcel;
+        const renamedReplacement=type==='transform.replace_columns' && previous && previous.nodeTid!==tid && p.FSubType===1;
+        const renamedDataPort=renamedBinning || renamedRegression || renamedCrossTable || renamedFactorAnalysis || renamedExcel || renamedReplacement;
         // Its variables input is re-rendered under the same caption change.
         const renamedExcelVariable=type==='imports.excel' && previous && previous.nodeTid!==tid && p.FType===0 && p.FSubType===3;
         const renamedVariablePort=previous&&previous.nodeTid!==tid&&p.FType===1&&p.FSubType===3
@@ -1055,12 +1071,12 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
     ...(requireNoNativeWindow?{window_blocker_selector:nativeWindowBlockers,track_link_guids:true}:{}),...extra});
   const readCode = t => `async page => (${readGraph.toString()})(page,${JSON.stringify(t)})`;
   const call = (code,deadline) => execute(code,{timeout:Math.max(1,deadline-Date.now())});
-  const observeGraph=async(value,deadline,{readBindings=false}={})=>{
+  const observeGraph=async(value,deadline,{readBindings=false,releaseNode}={})=>{
       request=value;
       const renderDeadline=Math.min(deadline,Date.now()+15000);
       let maskRefresh=0;
       for(;;){
-        try{return await call(readCode(task({read_bindings:readBindings})),deadline);}
+        try{return await call(readCode(task({read_bindings:readBindings,release_node:releaseNode})),deadline);}
         catch(error){
           const message=String(error.message);
           if(['Visible port identity is not rendered','Node identity is not rendered'].some(value=>message.includes(value))&&Date.now()<renderDeadline){

@@ -23,14 +23,16 @@
         "packages/app/e2e/regression/loginom-catalog.spec.ts",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts",
         "packages/server/test/fixture/loginom-gate-server.ts",
+        "packages/server/test/fixture/loginom-gate-graph.ts",
         "packages/server/test/fixture/loginom-gate-runtime.ts",
         "packages/server/test/fixture/loginom-gate-scenarios.ts"
       ],
       "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes.",
       "notes": {
-        "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step.",
-        "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed.",
-        "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button."
+        "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step. LAB-3012: verify the Save, post-reopen run, and table receipts below the reply at desktop and narrow widths.",
+        "packages/server/test/fixture/loginom-gate-graph.ts": "LAB-3012: execute the reopened teaching graph against the uploaded CSV and deliver a fresh result sample.",
+        "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed. LAB-3012: project the verified Save As and post-reopen node receipts in scenario 10.",
+        "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button. LAB-3012: request Save As and a fresh run and table read of the reopened result in scenario 10."
       }
     },
     {
@@ -258,7 +260,7 @@
         "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts"
       ],
       "notes": {
-        "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries.",
+        "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries. LAB-2838: count the product plugin's own_skill_draft tool among the Location tools.",
         "packages/server/test/loginom-window.test.ts": "LAB-2988: exercise loginom.window.openPackage through the plugin RPC route, including invalid paths, generation validation, a session-limit reply, and an unavailable Host.",
         "packages/server/test/loginom-package-state.test.ts": "LAB-2856: validate and forward the approved conversation scope on prepareQuit.",
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
@@ -425,7 +427,7 @@
         "packages/app/e2e/utils/loginom-windows.ts": "C3.7b: simulate first save and schema replacement for the active package window alongside the confirmed copy path fixtures.",
         "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching. C3.23: scope display edits to each message and tool call. LAB-2708: preserve the session key used by recovery alongside upload projection. LAB-2226: bind failure notices to the renderer's plugin context.",
         "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message. LAB-2620: align compaction, animation, and Save fixtures with the current protocol, DOM, and JSON types. LAB-2622 waits for the subagent indicator animations to pause before taking their midpoint.",
-        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2594: verifies recovery for independent reads, equivalent output selections, competing rejections and timeouts without receipts. LAB-2708: verifies late Execute evidence in the timeline and the attention mark on the Desktop project conversation. LAB-2226: verifies manual edits, schema navigation, and Save rename notices. LAB-2942: stream read retry results in one browser test and seed nonmatching receipts in independent browser tests. LAB-2988: verify viewer revision, connection binding, loading and the session-limit message.",
+        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2594: verifies recovery for independent reads, equivalent output selections, competing rejections and timeouts without receipts. LAB-2708: verifies late Execute evidence in the timeline and the attention mark on the Desktop project conversation. LAB-2226: verifies manual edits, schema navigation, and Save rename notices. LAB-2942: stream read retry results in one browser test and seed nonmatching receipts in independent browser tests. LAB-2988: verify viewer revision, connection binding of the card and the loaded conversation diagram, manual Save review, loading and the session-limit message.",
         "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test. LAB-2685 opens the rename fixture directly, waits for the rename response, and uses the shared app-ready assertion after reload. C3.7b: show unread variables before first save, use the conversation Location, close with the package, and select root and nested nodes without rereading the schema at both viewport sizes.",
         "packages/app/src/session/timeline/virtualizer.tsx": "LAB-2653: restore the boundaries and direction when reconciliation retargets either end of a live selection range, and keep selected rows between retained endpoints mounted.",
         "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2592 keeps the configuration read for model-stop controls outside the render path so mounting a timeline preserves composer focus after PR #1465. LAB-2708 keeps the step recovery block and the permission footer in the merged timeline.",
@@ -778,7 +780,7 @@
       ],
       "notes": {
         "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID.",
-        "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures.",
+        "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures. LAB-2988: allow the conversation schema fixture to switch Loginom connections.",
         "packages/app/vite.js": "C3.7b: pre-optimize the lazy local package reader's XML and ZIP dependencies so opening a package does not reload the development window.",
         "packages/server/test/loginom-package-variables.test.ts": "C3.7b HTTP coverage for schema and variables RPCs in one Location, including generation checks on stored projections.",
         "packages/app/e2e/stability/adverse.spec.ts": "LAB-2653: exercise an individually collapsible shell across virtualization with an explicit detail setting.",
@@ -800,7 +802,7 @@
         "packages/app/e2e/tsconfig.json": "LAB-2656: check Playwright configs and load the app and Vite declarations for browser code reached by e2e fixtures. Vite also supplies the inline asset declaration previously kept in e2e/assets.d.ts.",
         "packages/app/e2e/utils/loginom-windows.ts": "LAB-2592 provides idle responses for scenarios that opt into the built-in header RPCs from PR #1533.",
         "packages/app/e2e/utils/timeline.ts": "LAB-2697: emit the typed execution interruption in the stop-continuation fixture.",
-        "packages/app/e2e/utils/loginom-package-changes.ts": "LAB-2697: return distinct publication receipts across isolated tabs and represent a running continuation and its stop, with assistant errors or idle markers. LAB-2988: inject connection and diagram RPC responses for the package viewer.",
+        "packages/app/e2e/utils/loginom-package-changes.ts": "LAB-2697: return distinct publication receipts across isolated tabs and represent a running continuation and its stop, with assistant errors or idle markers. LAB-2988: inject connection and diagram RPC responses for the package viewer and saved review responses for the card.",
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2697: exercise publication-bound mutations, recovery from two tabs, and hide the previous card’s actions during a continuation and restore them after a stop in both timelines.",
         "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing.",
         "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",
@@ -867,7 +869,14 @@
         "packages/schema/src/project.ts", "packages/protocol/src/groups/project.ts", "packages/protocol/src/groups/experimental.ts",
         "packages/server/src/handlers/persistent-pty.ts", "packages/server/src/handlers/session.ts",
         "packages/client/src/solid/data.ts", "packages/**"
-      ]
+      ],
+      "notes": {
+        "packages/core/src/database/database.ts": "LAB-3028, upstream #64532: omit the synchronous passive WAL checkpoint when opening SQLite.",
+        "packages/core/src/database/sqlite.workerd.ts": "LAB-3028, upstream #64532: update the comment to match the tuning pragmas attempted at startup.",
+        "packages/core/test/database.test.ts": "LAB-3028: verify startup reads committed WAL data without backfilling the main file and keep the Loginom database names in the permission tests.",
+        "packages/client/src/shared-events.ts": "LAB-3028, upstream #65441: check subscriber cancellation before buffered events or source completion.",
+        "packages/client/test/shared-events.test.ts": "LAB-3028, upstream #65441: cover cancellation after EOF and source error, including delivery to an uncancelled subscriber."
+      }
     }
   ]
 }

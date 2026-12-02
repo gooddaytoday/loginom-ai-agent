@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto"
 import { posix } from "node:path"
+import { replacementFingerprint } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { PackagePath } from "./package-access"
 import { CopyRevision } from "./package-copy"
 import { PackageReview, PackageRun, type PackageReviewSchemas } from "./package-review"
@@ -16,6 +18,36 @@ const maxSchemaBytes = 64 * 1024
 const jsonBytes = (value: PackageReviewSchemas | HistoryNode) => Buffer.byteLength(JSON.stringify(value), "utf8")
 
 const archive = Schema.NonEmptyString.check(Schema.isMaxLength(Math.ceil((2 * 1024 * 1024) / 3) * 4))
+const draftReview = Schema.Struct({ copy: Schema.Struct({
+  original: PackagePath, path: PackagePath, baseline: CopyRevision, reviewID: CopyRevision, review: CopyRevision,
+}) })
+
+export async function refreshPackageReview(
+  copyPath: string,
+  revision: string,
+  journal: unknown,
+  read: (path: string) => Promise<Buffer | null>,
+) {
+  const unavailable = { kind: "unavailable" as const }
+  const entry = Option.getOrUndefined(Schema.decodeUnknownOption(draftReview)(journal))?.copy
+  if (!entry || entry.path !== copyPath || entry.review !== revision) return unavailable
+
+  const copy = await read(copyPath)
+  if (!copy) return unavailable
+
+  const originalPath = entry.original
+  const copyHash = createHash("sha256").update(copy).digest("hex")
+  const current = replacementFingerprint({ originalPath, copyPath, originalHash: entry.baseline, copyHash, reviewID: entry.reviewID })
+  if (current === revision) return
+
+  const original = await read(originalPath)
+  if (!original || createHash("sha256").update(original).digest("hex") !== entry.baseline) return unavailable
+
+  const value = await projectPackageReview({
+    originalPath, copyPath, revision: current, original: original.toString("base64"), copy: copy.toString("base64"),
+  }, true)
+  return value ? { kind: "changed" as const, value } : unavailable
+}
 const review = Schema.decodeUnknownOption(
   Schema.Struct({
     originalPath: PackagePath,
@@ -27,7 +59,7 @@ const review = Schema.decodeUnknownOption(
   }),
 )
 
-export async function projectPackageReview(value: unknown) {
+export async function projectPackageReview(value: unknown, includeEmpty = false) {
   const data = Option.getOrUndefined(review(value))
 
   if (!data) return
@@ -94,7 +126,7 @@ export async function projectPackageReview(value: unknown) {
     }
   }
 
-  if (!edits.length) return
+  if (!edits.length && !includeEmpty) return
   const affected = new Set(
     edits.flatMap((edit) =>
       "link" in edit ? [edit.link.source, edit.link.target] : ["node" in edit ? edit.node.guid : edit.guid],

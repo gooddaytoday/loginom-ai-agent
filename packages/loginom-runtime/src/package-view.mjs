@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { assertCatalogTarget, BUNDLED_CATALOG_RELEASES, pinActionCatalog } from "../client/lib/action-catalog.mjs"
 import { prepareSavedWorkspace } from "../client/lib/workspace.mjs"
+import { packageCopyPath } from "../client/lib/package-copy.mjs"
 import { loginomAddress, logoutLoginom } from "./connection-check.mjs"
 import { packageCopyStorage } from "./package-copy-storage.mjs"
 
@@ -56,6 +57,7 @@ export function packageView(page, { connection, path, chat, deadline, manifestUr
     page.evaluate(input => globalThis.loginomPackageViewState?.(input), { text, guarded, enabled, closing })
   let ready = false
   let pendingClose
+  let pendingRead
   let closed
   const closeFromWindow = async () => {
     if (!closed) requestClose()
@@ -84,11 +86,17 @@ export function packageView(page, { connection, path, chat, deadline, manifestUr
       ready = true
       await update("Пакет открыт в Loginom", true, true)
     },
+    readReview(file) {
+      if (!ready || closed || pendingClose || pendingRead || !packageCopyPath(file)) return null
+      return pendingRead = storage.read(file, 2 * 1024 * 1024).then(value => value?.data ?? null)
+        .finally(() => { pendingRead = undefined })
+    },
     close(deadline = Date.now() + 38_000) {
       if (closed) return Promise.resolve(closed)
       return pendingClose ??= (async () => {
         // Loginom must release the file while the authenticated session can still inspect storage.
         await update("Закрываем пакет и выходим из Loginom…", ready, ready, true).catch(() => undefined)
+        await pendingRead?.catch(() => undefined)
         await storage.close(path, false)
         const locked = await storage.busy(path)
         await update("Выходим из Loginom…", false, ready, true).catch(() => undefined)

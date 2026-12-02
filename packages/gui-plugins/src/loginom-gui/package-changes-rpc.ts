@@ -1,11 +1,12 @@
 import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
 import { Schema } from "effect"
 import {
+  CopyCardRequest,
   CopyEmpty,
   CopyReplacement,
   CopyRestore,
   CopyRestoreTarget,
-  CopyRevision,
+  CopyReviewSelection,
   CopySaveCheck,
   CopyStatus,
   CopyStatusRequest,
@@ -16,7 +17,7 @@ import {
 
 const target = { sessionID: Schema.NonEmptyString }
 
-const reviewed = { ...target, revision: CopyRevision }
+const reviewed = { ...target, ...CopyReviewSelection }
 
 const json = (schema: Schema.Constraint) =>
   Schema.toJsonSchemaDocument(schema, { referencePolicy: () => undefined }).schema
@@ -25,7 +26,7 @@ export const packageCopy = {
   id: "loginom.package-copy",
   methods: {
     status: { input: json(CopyStatusRequest), output: json(CopyStatus) },
-    "check-save": { input: json(CopyStatusRequest), output: json(CopySaveCheck) },
+    "check-save": { input: json(CopyCardRequest), output: json(CopySaveCheck) },
     "save-version": { input: json(Schema.Struct(reviewed)), output: json(ReviewedCopyVersion) },
     open: { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyRestore) },
     "undo-save": { input: json(Schema.Struct({ ...target, ...CopyUndoTarget })), output: json(CopyEmpty) },

@@ -44,18 +44,22 @@ function workflowKey(node: StepNode) {
 function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], connected: PackageViewConnection) {
   ctx.add(Style, styles)
   const { router, timeline } = builtinContext(ctx)
-  const visits = new Map<string, { request: SessionRequest | StoredRequest; preview?: SchemaPreview }>()
+  const visits = new Map<string, {
+    request: SessionRequest | StoredRequest
+    client?: ServerRef["client"]
+    preview?: SchemaPreview
+  }>()
 
   const openVisit = (request: SessionRequest | StoredRequest, preview?: SchemaPreview) => {
     const visit = uuid()
-    visits.set(visit, { request, preview })
+    visits.set(visit, { request, client: ctx.servers.get(request.serverID)?.client, preview })
     const oldest = visits.keys().next()
 
     if (visits.size > 32 && !oldest.done) visits.delete(oldest.value)
     router.openPage(pageID, new URLSearchParams({ visit }))
   }
   const open = (session: MountedSession, target: SessionTarget = {}, preview?: SchemaPreview) =>
-    openVisit({ ...sessionRequest(session), ...target }, preview)
+    openVisit({ ...sessionRequest(session), ...target, generation: connected(session.server.id)?.generation }, preview)
 
   const pending = new Map<string, Promise<LoadResult>>()
 
@@ -309,7 +313,9 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], connected: P
         const request = current.request
         const generation = connected(request.serverID)?.generation
         const server = ctx.servers.get(request.serverID)
-        if ("path" in request) return { path: request.path, server, generation: generation === request.generation ? generation : undefined }
+
+        if (generation === undefined || generation !== request.generation || server?.client !== visit()?.client) return
+        if ("path" in request) return { path: request.path, server, generation }
         const copy = verifiedCopy()
         if (copy && copy !== "workspaceUnavailable") return { path: copy.path, server, generation }
       })

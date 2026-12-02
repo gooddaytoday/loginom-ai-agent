@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect"
 import { PackagePath } from "./package-access"
-import { CopyRevision } from "./package-copy"
+export const CopyRevision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
 const node = Schema.Struct({ guid: Schema.NonEmptyString, label: Schema.String })

@@ -142,6 +142,16 @@ export const dict = {
 }
 
 export default {
+  "conversationSkill.create": "Save as skill",
+  "conversationSkill.source": "From conversation",
+  "conversationSkill.request": "Prepare a skill from this conversation.",
+  "conversationSkill.waiting": "Preparing a skill draft…",
+  "conversationSkill.ready": "Skill draft prepared",
+  "conversationSkill.review": "Review draft",
+  "conversationSkill.failed": "Could not prepare a skill draft. Try again.",
+  "conversationSkill.reviewNotice": "Review the draft before saving. It may contain details from the conversation or your files.",
+  "conversationSkill.sensitive": "Possible personal information or details from your files",
+  "conversationSkill.remove": "Remove",
   "close.title": "Close conversation?",
   "close.message": "Package “{{package}}” in “{{conversation}}” has unsaved changes.",
   "close.untitledPackage": "Untitled package",
@@ -933,6 +943,8 @@ export default {
   "changes.links": "connections changed",
   "changes.sameRows": "Execution check: the copy returned {{rows}} rows, the same as the original.",
   "changes.differentRows": "Execution check: the copy returned {{after}} rows; the original returned {{before}}.",
+  "changes.verificationStale": "The copy was saved after the agent’s check. The settings and links have been compared again. The earlier execution check is out of date.",
+  "changes.reviewUnavailable": "The saved copy could not be checked. The comparison below is from the agent’s earlier review.",
   "changes.save": "Save as new version",
   "changes.schema": "View diagram",
   "changes.replace": "Replace original…",

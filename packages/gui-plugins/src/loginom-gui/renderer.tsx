@@ -1,3 +1,4 @@
+import type { ConversationSkillDraft } from "@loginom-ai-agent/loginom-agent/conversation-skill"
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
 import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
@@ -15,6 +16,7 @@ import {
   type ProviderSetupProps,
   type ShellNavigationInput,
 } from "@opencode/plugin/gui/builtin"
+import { uuid } from "@opencode/util/uuid"
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
@@ -29,6 +31,7 @@ import {
   type PackageSelection,
   type RemotePackageSelection,
 } from "./contract"
+import { registerConversationSkill } from "./conversation-skill"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
@@ -286,6 +289,14 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const Catalog = lazy(() => import("./catalog-page"))
   const NewSkill = lazy(() => import("./new-skill-page"))
+  const [conversationDraft, setConversationDraft] = createSignal<{ id: string; draft: ConversationSkillDraft }>()
+
+  registerConversationSkill(ctx, (draft) => {
+    const id = uuid()
+    setConversationDraft({ id, draft })
+    builtinContext(ctx).router.openPage("new-skill", new URLSearchParams({ draft: id }))
+  })
+
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
   const history = ctx.stores.recent
@@ -426,11 +437,22 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     get title() {
       return ctx.t("catalog.own.new")
     },
-    render: () => (
-      <Suspense>
-        <NewSkill />
-      </Suspense>
-    ),
+    render() {
+      const currentDraft = () => {
+        const draft = conversationDraft()
+        const id = new URLSearchParams(ctx.router.path().split("?")[1]).get("draft")
+
+        return draft?.id === id ? draft.draft : undefined
+      }
+
+      return (
+        <Suspense>
+          <Show when={currentDraft()} keyed fallback={<NewSkill />}>
+            {(draft) => <NewSkill fromConversation={draft} />}
+          </Show>
+        </Suspense>
+      )
+    },
   })
 
   ctx.add(PermissionDock, {

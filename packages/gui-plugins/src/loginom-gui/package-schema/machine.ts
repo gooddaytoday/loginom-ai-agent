@@ -6,7 +6,7 @@ export type SessionTarget =
   | { targetGuid: string; finding?: never; node?: never }
   | { finding?: never; node?: never; targetGuid?: never }
 
-export type SessionRequest = { sessionID: string; serverID: string; directory: string } & SessionTarget
+export type SessionRequest = { sessionID: string; serverID: string; directory: string; generation?: number } & SessionTarget
 
 export type StoredRequest = { serverID: string; path: string; generation: number; returnSessionID?: string }
 

@@ -1,8 +1,9 @@
 import { SessionID } from "@opencode/schema/session-id"
 import { Schema } from "effect"
-import { PackagePath } from "./package-access"
+import { PackagePath, PackageViewRequest } from "./package-access"
+import { CopyRevision, PackageReview } from "./package-review"
 
-export const CopyRevision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+export { CopyRevision } from "./package-review"
 const CopyRecordID = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
 export const CopyUndoTarget = { path: PackagePath, recordID: CopyRecordID }
 export const CopyRestoreTarget = { backupPath: PackagePath, recordID: CopyRecordID }
@@ -14,19 +15,22 @@ export const ReplacementSelection = {
 export const ReviewedReplacementSelection = { ...ReplacementSelection, fingerprint: CopyRevision }
 export const RestoreSelection = { ...CopyRestoreTarget, recordID: Schema.optionalKey(CopyRecordID) }
 export const CopyCard = Schema.Struct({ copyPath: PackagePath, revision: CopyRevision })
-export const CopyStatusRequest = Schema.Struct({ sessionID: SessionID, ...CopyCard.fields })
+export const CopyCardRequest = Schema.Struct({ sessionID: SessionID, ...CopyCard.fields })
+export const CopyStatusRequest = Schema.Struct({
+  ...CopyCardRequest.fields, generation: Schema.optionalKey(PackageViewRequest.fields.generation),
+})
 
 // Generate one UUID per save request and reuse it for every retry of that request.
 export const CopyOperationId = Schema.String.check(Schema.isUUID())
 const byOperation = { operationId: CopyOperationId }
-const byReview = { revision: CopyRevision }
+export const CopyReviewSelection = { revision: CopyRevision, fingerprint: Schema.optionalKey(CopyRevision) }
 export const CopySaveRequest = Schema.Union([
   Schema.Struct({ sessionID: SessionID, ...byOperation }),
-  Schema.Struct({ sessionID: SessionID, ...byReview }),
+  Schema.Struct({ sessionID: SessionID, ...CopyReviewSelection }),
 ])
 export const CopyRequest = Schema.Union([
   Schema.Struct({ action: Schema.Literal("save-version"), ...byOperation }),
-  Schema.Struct({ action: Schema.Literals(["save-version", "discard"]), ...byReview }),
+  Schema.Struct({ action: Schema.Literals(["save-version", "discard"]), ...CopyReviewSelection }),
   Schema.Struct({ action: Schema.Literal("check-save"), ...CopyCard.fields }),
   Schema.Struct({ action: Schema.Literal("open"), path: PackagePath }),
   Schema.Struct({ action: Schema.Literal("undo-save"), ...CopyUndoTarget }),
@@ -46,10 +50,19 @@ export const CopyBusy = Schema.Union([
 ])
 
 export const CopyExists = Schema.Struct({ path: PackagePath })
+export const CopyRollbackPath = Schema.Struct({
+  path: Schema.String.check(
+    Schema.isMaxLength(1100),
+    Schema.isPattern(/^\/(?:[^/\\\x00-\x1f]+\/)*\.agent-copy-[a-f0-9-]{36}\.part$/),
+    Schema.makeFilter((path: string) => !path.split("/").some((part) => part === "." || part === "..")),
+  ),
+})
+export const CopyRollbackBlocked = Schema.Struct({ code: Schema.Literal("rollback_path_occupied"), data: CopyRollbackPath })
 export const CopyEmpty = Schema.Struct({})
 const CopyFailures = Schema.Union([
   Schema.Struct({ code: Schema.Literal("package_busy"), data: CopyBusy }),
   Schema.Struct({ code: Schema.Literal("path_exists"), data: CopyExists }),
+  CopyRollbackBlocked,
   Schema.Struct({ code: Schema.Literals(["access_denied", "copy_missing", "copy_changed", "not_applied", "package_too_large", "state_check_required"]), data: CopyEmpty }),
 ])
 export const CopyReply = Schema.Union([
@@ -67,8 +80,13 @@ export const CopyReplacement = Schema.Struct({ path: PackagePath, ...CopyRestore
 export const CopyRestore = Schema.Struct({ path: PackagePath })
 const SavedVersion = Schema.Struct({ kind: Schema.Literal("saved"), ...ReviewedCopyVersion.fields })
 export const CopySaveCheck = Schema.Union([Schema.Struct({ kind: Schema.Literal("draft") }), SavedVersion])
+const SavedCopyReview = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("changed"), value: PackageReview }),
+  Schema.Struct({ kind: Schema.Literal("unavailable") }),
+])
 export const CopyStatus = Schema.Union([
-  Schema.Struct({ kind: Schema.Literals(["draft", "discarded", "stale", "unavailable"]) }),
+  Schema.Struct({ kind: Schema.Literal("draft"), review: Schema.optionalKey(SavedCopyReview) }),
+  Schema.Struct({ kind: Schema.Literals(["discarded", "stale", "unavailable"]) }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literals(["discard", "save-version"]) }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("undo-save"), ...CopyUndoTarget }),
   Schema.Struct({ kind: Schema.Literal("pending"), action: Schema.Literal("replace-original"), ...ReviewedReplacementSelection }),

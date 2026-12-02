@@ -14,6 +14,7 @@
     "./package-state-contract": "./src/package-state-contract.ts",
     "./package-view-contract": "./src/package-view-contract.ts",
     "./loginom-metadata": "./src/loginom-metadata.ts",
+    "./conversation-skill": "./src/conversation-skill.ts",
     "./work-contract": "./src/work-contract.ts",
     "./package-list": "./src/package-list-contract.ts",
     "./package-variables": "./src/package-variables-contract.ts",

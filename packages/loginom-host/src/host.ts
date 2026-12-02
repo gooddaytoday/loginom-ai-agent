@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
 import { PackageObservation, PackagePath, type PackageAccess, type PackageRecheck } from "./package-access"
-import { CopyStatus, type CopyRequest, type CopyStatusRequest } from "./package-copy"
+import { CopyRollbackBlocked, CopyStatus, type CopyRequest, type CopyStatusRequest } from "./package-copy"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
 import { WindowSnapshot } from "./windows"
@@ -1268,18 +1268,70 @@ export async function createLoginomHost(options: {
       const { generation } = await service.api.status()
       const current = generations.get(generation)
 
-      if (!current) return { kind: "unavailable" }
+      if (!current || (input.generation !== undefined && generation !== input.generation)) return { kind: "unavailable" }
       const chat = createHash("sha256").update(input.sessionID).digest("hex")
       const file = packageCopyJournal(runtimeStateDir, current.connection, chat)
-      const status = await readPackageCopyStatus(file, input)
+      const readStatus = () => readPackageCopyStatus(file, input).then(Schema.decodeUnknownSync(CopyStatus))
+      let status = await readStatus()
+
+      if (input.generation !== undefined && status.kind === "draft") {
+        const home = `/${current.connection.username}/`
+        const canonical = (path: string) => path.startsWith("/user/") ? home + path.slice(6) : path
+        const viewPath = canonical(input.copyPath)
+        const signal = AbortSignal.timeout(30_000)
+        const read = async (path: string) => {
+          const view = current.packageViews.get(viewPath)
+          if (view?.ready && !view.closing) {
+            const result = await view.ready.request("readPackageViewReview", canonical(path), 8000)
+            if (typeof result === "string" && result.length <= Math.ceil((2 * 1024 * 1024) / 3) * 4) {
+              const bytes = Buffer.from(result, "base64")
+              if (bytes.length && bytes.toString("base64") === result) return bytes
+            }
+            if (current.packageViews.get(viewPath) === view) return null
+          }
+          const alias = path.startsWith(home) ? "/user/" + path.slice(home.length) : path
+          return storedPackageBytes({ path: alias, generation }, signal)
+        }
+        const review = await import("./package-review-project").then(async ({ refreshPackageReview }) =>
+          refreshPackageReview(input.copyPath, input.revision, await readPackageCopyJournal(file), read),
+        ).catch(() => ({ kind: "unavailable" as const }))
+
+        status = await readStatus()
+        if (status.kind === "draft" && review) status = { ...status, review }
+      }
 
       if ((await service.api.status()).generation !== generation) return { kind: "unavailable" }
-      return Schema.decodeUnknownSync(CopyStatus)(status)
+      return status
     },
     writeServer(generation: number) {
       const current = generations.get(generation)
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
       return writeServer(current.connection.url)
+    },
+    async rollbackPackageCopy(generation: number, chat: string, runtime: Runtime) {
+      if (!writes) return
+      const current = generations.get(generation)
+      if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
+      const scope = packageCopyScope(current.connection)
+      const server = writeServer(current.connection.url)
+      for (const entry of writes.pending(chat)) {
+        const action = entry.operation === "dock_prepare" ? "begin"
+          : entry.operation === "packageCopy.save-version" ? "save-version" : undefined
+        if (!action || !entry.copyRetryKey || entry.copyScope !== scope || entry.server !== server ||
+            !writes.reserveCheck(entry)) continue
+        try {
+          const result = await runtime.request("packageCopy.rollback", {
+            id: entry.id, action, retryKey: entry.copyRetryKey, operationId: entry.receipt.operationID,
+          }, 75_000).catch(() => undefined)
+          if (result === "rolled_back") await writes.finish(entry, "not_applied")
+          else if (result !== "not_applicable") {
+            if (Schema.is(Schema.Struct({ failure: CopyRollbackBlocked }))(result)) return result.failure
+            return { code: "state_check_required" as const, data: {} }
+          }
+        } finally {
+          writes.release(entry)
+        }
+      }
     },
     async copyWriteTarget(
       generation: number,

@@ -22,6 +22,8 @@ import {
   rpcFailure,
 } from "./package-changes-rpc"
 
+type SavedReview = Extract<ReturnType<typeof decodeStatus>, { kind: "draft" }>["review"]
+
 async function latestReview(client: MountedSession["server"]["client"], sessionID: string, signal: AbortSignal) {
   let cursor: string | undefined
   let interrupted: boolean | undefined
@@ -124,9 +126,16 @@ export function PackageChangesCard(props: {
       if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
     }
   })
-  const rows = createMemo(() => nodeRows(card(), ctx.t))
-  const counts = createMemo(() => card().summary ?? nodeCounts(rows()))
-  const comparison = createMemo(() => comparisonRows(card().comparison))
+  const [savedReview, setSavedReview] = createSignal<SavedReview>()
+  const display = () => {
+    const review = savedReview()
+    const { v, sessionID, turnID } = card()
+
+    return review?.kind === "changed" ? { ...review.value, v, sessionID, turnID } : card()
+  }
+  const rows = createMemo(() => nodeRows(display(), ctx.t))
+  const counts = createMemo(() => display().summary ?? nodeCounts(rows()))
+  const comparison = createMemo(() => savedReview() ? undefined : comparisonRows(card().comparison))
   const outcome = () => state().outcome
   const viewPath = () => {
     const value = outcome()
@@ -154,6 +163,36 @@ export function PackageChangesCard(props: {
 
   const ready = () => state().kind === "ready"
 
+  let reviewRead: Promise<SavedReview> | undefined
+  function refreshReview(owner: NonNullable<ReturnType<typeof connected>>) {
+    if (reviewRead) return reviewRead
+
+    const { copyPath, revision } = card()
+    const current = props.session
+    return reviewRead = owner.client.rpc(packageCopy).status({ sessionID: current.id, copyPath, revision, generation: owner.generation }, {
+      signal: controller.signal, location: { directory: current.directory },
+    }).then((reply): SavedReview => {
+      const status = decodeStatus(reply)
+      return status.kind === "draft" ? status.review : { kind: "unavailable" }
+    }).catch((): SavedReview => ({ kind: "unavailable" })).then((review) => {
+      if (!controller.signal.aborted && sameConnection(owner) && card().revision === revision) setSavedReview(review)
+      return review
+    }).finally(() => { reviewRead = undefined })
+  }
+
+  createKeyed(() => outcome().kind === "draft" && connected(), (owner) => {
+    const refresh = () => {
+      if (!document.hidden) void refreshReview(owner)
+    }
+    refresh()
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", refresh)
+    onCleanup(() => {
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", refresh)
+    })
+  })
+
   const disabled = (action?: Action) =>
     !session() || editing() || !ready() || failure() === "stale" ||
     (failure() === "unconfirmed" && !canRecover(outcome(), action))
@@ -170,6 +209,17 @@ export function PackageChangesCard(props: {
     let replacement: Replacement | undefined
 
     try {
+      const owner = connected()
+      const previous = display().revision
+      const refreshed = owner && working.outcome.kind === "draft" ? await refreshReview(owner) : undefined
+      const fingerprint = refreshed?.kind === "changed" ? refreshed.value.revision : undefined
+
+      if ((!owner && previewOwner() && working.outcome.kind === "draft") ||
+          (owner && (!sameConnection(owner) || refreshed?.kind === "unavailable" || previous !== display().revision))) {
+        send({ kind: "cancel" })
+        return
+      }
+
       if (
         action === "replace" && working.outcome.kind !== "pendingReplace" &&
         !(await ctx.dialogs.confirm({
@@ -221,7 +271,7 @@ export function PackageChangesCard(props: {
       const result = await (async (): Promise<Outcome> => {
         switch (action) {
           case "save":
-            return { kind: "saved", ...decodeSaved(await rpc["save-version"]({ sessionID, revision }, options)) }
+            return { kind: "saved", ...decodeSaved(await rpc["save-version"]({ sessionID, revision, ...(fingerprint && { fingerprint }) }, options)) }
           case "checkSave":
             return decodeSaveCheck(await rpc["check-save"]({ sessionID, revision, copyPath: card().copyPath }, options))
           case "undo":
@@ -236,7 +286,7 @@ export function PackageChangesCard(props: {
 
             if (from.kind === "pendingReplace") replacement = from.selection
 
-            if (from.kind === "draft") replacement = { sourcePath: card().copyPath, fingerprint: revision }
+            if (from.kind === "draft") replacement = { sourcePath: card().copyPath, fingerprint: fingerprint ?? revision }
 
             if (from.kind === "saved" && from.fingerprint)
               replacement = { sourcePath: from.path, fingerprint: from.fingerprint, recordID: from.recordID }
@@ -263,7 +313,7 @@ export function PackageChangesCard(props: {
               ),
             }
           case "discard":
-            decodeEmpty(await rpc.discard({ sessionID, revision }, options))
+            decodeEmpty(await rpc.discard({ sessionID, revision, ...(fingerprint && { fingerprint }) }, options))
 
             return { kind: "discarded" }
         }
@@ -342,6 +392,11 @@ export function PackageChangesCard(props: {
         {status()}
       </p>
       <Show when={outcome().kind !== "discarded"}>
+        <Show when={savedReview()}>
+          {(review) => <p role="status" class="text-text-weak">{ctx.t(
+            review().kind === "changed" ? "changes.verificationStale" : "changes.reviewUnavailable",
+          )}</p>}
+        </Show>
         <Show when={comparison()}>
           {(values) => (
             <p class="text-text-weak">
