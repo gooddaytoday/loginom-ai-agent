@@ -41,6 +41,7 @@ test('known secret case variants are masked in returned cells and on disk',async
    ['https://example.test/?key=old-key&view=qz7.known+VALUE&token=old-token',
     'https://example.test/?key=%5Bredacted%5D&view=[redacted]&token=%5Bredacted%5D'],
    ['https://Mixed.test/Uppercase?token=old-token','[URL omitted: invalid]'],
+   ['https://Mixed.test:443/Uppercase?token=old-token','[URL omitted: invalid]'],
   ];
   const output={ports:[{port:0,sample:cases.map(([value])=>[{type:'string',value}])}]};
   const result=nodeOutputForJournal(output,createRedactor(knownSecrets));
