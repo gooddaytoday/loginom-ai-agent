@@ -68,8 +68,13 @@ async function finishTurn(page: Page, promptID: string, allowSave: boolean) {
   }
 
   const turn = page.locator(`[data-message-id=${JSON.stringify(promptID)}]`)
+  const answer = turn.getByText(success, { exact: true })
+  const latest = page.getByRole("button", { name: "Перейти к последнему", exact: true })
 
-  await expect(turn.getByText(success, { exact: true })).toBeVisible()
+  await expect(answer.or(latest).first()).toBeVisible()
+
+  if (!(await answer.isVisible())) await latest.click()
+  await expect(answer).toBeVisible()
   const card = turn.getByRole("region", { name: "Изменения пакета" })
   await expect(card).toContainText("/user/Копии агента/Продажи — правка агента.lgp")
   await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
