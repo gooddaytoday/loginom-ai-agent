@@ -18,7 +18,6 @@ const workspaceToolNames = [
   "dock_node_wait",
   "dock_operation_inspect",
   "dock_operation_recover",
-  "dock_storage_copy",
   "dock_storage_download_cancel",
   "dock_storage_download_cleanup",
   "dock_storage_download_start",

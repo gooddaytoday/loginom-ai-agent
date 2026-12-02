@@ -4,8 +4,8 @@ description: >-
   Создаёт, изменяет и выполняет сценарии Loginom в браузере: строит граф,
   настраивает узлы, обрабатывает данные и проверяет результаты. Использовать для
   запросов «построй сценарий», «измени пакет»,
-  «выполни анализ в Loginom», «загрузи файл в Loginom», «скопируй файл в хранилище Loginom». Документацию по локальному .lgp создаёт
-  package-docs; обычные справочные вопросы используют Help без этого skill.
+  «выполни анализ в Loginom», «загрузи файл в Loginom», «скопируй файл в хранилище Loginom».
+  Документацию по локальному .lgp создаёт package-docs; обычные справочные вопросы используют Help без этого skill.
   Первое сообщение чата о сценарии или пакете Loginom начинай с активации
   этого skill; в следующих сообщениях этого чата она сохраняется.
 compatibility: Loginom AI Agent Linux Desktop и standalone CLI; Loginom 7.4.2, управляемый runtime user-v1 и справка Loginom Dock.
@@ -57,13 +57,9 @@ compatibility: Loginom AI Agent Linux Desktop и standalone CLI; Loginom 7.4.2, 
 
 ## Копирование файла в той же папке
 
-После `loginom_dock_prepare` используй `loginom_dock_storage_copy` с устойчивым
-`operation_id` и точным абсолютным серверным путём `path` в личной папке. Если
-точный путь неизвестен, прочитай список файлов в указанной папке через `loginom_dock_storage_list`.
-Копия `sales.csv` получает имя `sales — копия.csv`. При занятом имени сообщи об этом.
-При `SUCCEEDED` сообщи путь из `output.destination`. При неопределённом исходе
-проверь исходный `operation_id` через `loginom_dock_operation_inspect` и оставь
-копирование остановленным до подтверждения. Заверши просьбу о копировании на этом шаге.
+После `loginom_dock_prepare` вызови `loginom_dock_storage_copy` с точным серверным `path`
+и `operation_id`. При `SUCCEEDED` сообщи `output.destination`. При неопределённом исходе
+проверь тот же ID через `loginom_dock_operation_inspect`.
 
 ## Пошаговая сборка
 
