@@ -1,17 +1,20 @@
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
+import { savedGatePackage } from "../../../loginom-host/test/gate-saved-package.fixture"
 import { assertActionOutcome, validateActionParameters } from "../../../loginom-runtime/client/lib/action-catalog.mjs"
 import { createActionRuntime, executorTools } from "../../../loginom-runtime/client/lib/executor.mjs"
+import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import { deliveryApiTools, dispatchNodeApi, nodeApiTools } from "../../../loginom-runtime/client/lib/node-api.mjs"
 import { validateNodeApplyRequest } from "../../../loginom-runtime/client/lib/node-apply.mjs"
 import { describeNodeTypes } from "../../../loginom-runtime/client/lib/node-contracts.mjs"
 import { createNodeOperationRunner } from "../../../loginom-runtime/client/lib/node-operation-runner.mjs"
 import { nodeResultReply } from "../../../loginom-runtime/client/lib/node-result-reply.mjs"
+import { readSavedPackageFacts } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
 import { createCandidateNodeSupport } from "../../../loginom-runtime/client/lib/node-support.mjs"
 import { createSkillLoader, prepareTool } from "../../../loginom-runtime/client/lib/skill.mjs"
 import { createStorageBinding, requireStorageDestination } from "../../../loginom-runtime/client/lib/storage-policy.mjs"
 import { verifyTextImportSource } from "../../../loginom-runtime/client/lib/text-import-node.mjs"
-import { compactActionResult } from "../../../loginom-runtime/client/lib/user-results.mjs"
+import { compactActionResult, loginomSaveMetadata } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import {
   createUserWorkflowBindings,
   userActionInventory,
@@ -130,7 +133,11 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
   let prepared = false
   let admitted = false
   let reads = 0
+  let currentPath: string | null = null
+  let lastSave: { path: string; confirmedAt: number } | null = null
   const browser = saveBrowser()
+  const runtimeId = randomUUID()
+  const archiveIDs = new Map(graph?.nodes().map(({ id }) => [id, randomUUID()]))
   const saveRuntime = createActionRuntime({
     pinned: { actions, selectors, pins: {}, compatibility: catalogManifest.compatibility },
     execute: browser.execute,
@@ -151,6 +158,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
   assert("inspect" in saveRuntime && typeof saveRuntime.inspect === "function")
   const { run, inspect } = saveRuntime
   const uploads: { operation_id: string; artifact: typeof admission; outcome: ReturnType<typeof success> }[] = []
+  let graphConflictChecked = false
   const jobs = createNodeOperationRunner({
     validate: (request: Record<string, unknown>, { fresh }: { fresh: boolean }) =>
       validateNodeApplyRequest(request, nodeApplyHandlers, { fresh }).handler.revision,
@@ -161,6 +169,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
         const proof = verifyTextImportSource(request.parameters, uploads, undefined, undefined)
         assert.partialDeepStrictEqual(proof, { verified: true, source: { destination: uploadPath } })
       }
+      if (request.operation_id === "gate-result-relinked") assert(graphConflictChecked)
       if (graph) return graph.apply(request)
       assert.equal(request.operation_id, "gate-repeat")
       return output(request.operation_id, "filter", 8)
@@ -214,6 +223,33 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
   return {
     catalog: () => fixtureTools,
     saveBrowserCalls: browser.calls,
+    reachable: () => reads <= 1,
+    async checkInterruptedSave() {
+      const receipt = await inspect({ operationId: "gate-write" })
+      assert.equal(receipt.output.state, "resolved")
+      assert.equal(receipt.output.effect_state, "verified")
+      return { operationId: "gate-write", status: "applied" }
+    },
+    checkGraphConflict() {
+      const { outcome } = jobs.status("gate-result-conflict")
+      assert.equal(outcome?.status, "NOT_APPLIED")
+      assert.equal(outcome.effect_possible, false)
+      assert.equal(outcome.cleanup_complete, true)
+      graphConflictChecked = true
+      return {
+        operationId: "gate-result-conflict",
+        status: "not_applied",
+        step: { outcome: "not_applied", reason: "graph_conflict", retryAvailable: true, persistence: "step_unsaved", save: null },
+      }
+    },
+    packageState: () => ({
+      open: prepared,
+      path: currentPath,
+      modified: prepared && currentPath === null,
+      modifiedDetectedAt: null,
+      lastSave,
+      staleForSeconds: null,
+    }),
     admit(files: { name: string; data?: string }[]) {
       assert.deepEqual(files, [{ name: salesFile, data: Buffer.from(salesCsv).toString("base64") }])
       admitted = true
@@ -248,6 +284,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
           undefined,
         )
         workflows.remember(workspace)
+        currentPath = draft ? null : packagePath
         prepared = true
         return jsonReply({
           prepared,
@@ -274,7 +311,33 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
         const result = await dispatchNodeApi(nodeRuntime, name, args)
         if (name === "dock_artifact_deliver") workflows.rememberDelivery(result, args)
         const options = { userProfile: true, tool: name }
-        return nodeResultReply(result, options)
+        const reply = nodeResultReply(result, options)
+        if (result.operation_id !== "gate-result-conflict" && result.operation_id !== "gate-result-relinked") return reply
+        const receipt = { operationId: result.operation_id, state: result.state, status: result.outcome?.status }
+        if (result.outcome?.error?.code !== "NODE_GRAPH_CONFLICT") return withLoginomMetadata(reply, { receipt })
+        assert(graph)
+        const { importLabel } = graph.snapshot()
+        return {
+          ...reply,
+          _meta: {
+            loginom: { v: 1, ...receipt },
+            loginomFields: {
+              operationId: result.operation_id,
+              state: "settled",
+              step: {
+                outcome: "check_required",
+                reason: "graph_conflict",
+                retryAvailable: false,
+                persistence: "step_unsaved",
+                save: null,
+              },
+              manualEdits: {
+                edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: importLabel }],
+                omitted: 0,
+              },
+            },
+          },
+        }
       }
       let receipt
       if (name === "dock_workspace_observe") {
@@ -289,7 +352,7 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
             workflow_ref: workflowRef,
             package_identity: { path: packagePath, name: "Продажи.lgp" },
             graph_identity: { status: "observed", document_id: doc },
-            nodes: [
+            nodes: graph?.nodes().map(({ id, label }) => ({ node_id: id, label_text: label })) ?? [
               {
                 node_id: "filter",
                 node_ref: { kind: "node", node_label: "Фильтр", workflow_ref: workflowRef },
@@ -311,11 +374,49 @@ export function gateRuntime(resources: string, graph?: ReturnType<typeof gateGra
       } else if (name === "dock_action_run") {
         assert(typeof args.operation_id === "string" && args.action_key === checkpoint.action_key)
         receipt = await run(args.action_key, args.parameters, { operationId: args.operation_id })
+        if (receipt.status === "SUCCEEDED") {
+          currentPath = packagePath
+          lastSave = { path: packagePath, confirmedAt: Date.now() }
+        }
       } else {
         assert(name === "dock_operation_inspect" && typeof args.operation_id === "string")
         receipt = await inspect({ operationId: args.operation_id })
       }
-      return jsonReply(compactActionResult(assertActionOutcome(receipt)))
+      const reply = jsonReply(compactActionResult(assertActionOutcome(receipt)))
+      if (graph && name === "dock_action_run" && lastSave && receipt.status === "SUCCEEDED") {
+        const nodes = graph.nodes().map(({ id, label }) => {
+          const guid = archiveIDs.get(id)
+          assert(guid)
+          return { id: guid, label }
+        })
+        const bytes = await savedGatePackage(nodes)
+        const savedFile = await readSavedPackageFacts({
+          file: { fileExists: true, bytes, mtime: new Date(lastSave.confirmedAt).toISOString() },
+          before: { nodes },
+        })
+        const start = { runtimeId, documentId: doc, startSequence: 1 }
+        const verification = {
+          knownSecrets: [],
+          verificationRequest: { ...start, kind: "save", original: true },
+          receiptWindow: { ...start, confirmedSequence: 2 },
+          savedFile,
+        }
+        const loginom = loginomSaveMetadata(receipt, verification)
+        return { ...reply, _meta: { loginom } }
+      }
+      return {
+        ...reply,
+        _meta: {
+          loginom: {
+            v: 1,
+            operationId: receipt.operation_id,
+            state: "settled",
+            status: receipt.status,
+            ...(name === "dock_workspace_observe" && { kind: "read" }),
+            ...(name === "dock_action_run" && { kind: "save" }),
+          },
+        },
+      }
     },
   }
 }
