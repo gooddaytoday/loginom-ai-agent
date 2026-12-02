@@ -3,19 +3,20 @@ import { constants } from 'node:fs';
 import { join } from 'node:path';
 import { createRedactor } from './redact.mjs';
 
-const journalRedaction = {sanitizeNativeErrors: true};
-const redactJournalEvent=(redactor,event)=>redactor.redact(event,{preserveJsonText:true,omitWorkspaceUiText:true});
+const redactJournalEvent=(redactor,event)=>redactor.redact(event,{
+  preserveJsonText:true,omitWorkspaceUiText:true,sanitizeNativeErrors:true,
+});
 
 // Match the journal representation while retaining the original live refs.
 export function journalCopy(event){
-  const cleaned=redactJournalEvent(createRedactor([],journalRedaction),event);
+  const cleaned=redactJournalEvent(createRedactor(),event);
   if(cleaned?.type==='redaction_failure')throw Error('Node target evidence could not be redacted');
   return cleaned;
 }
 
 // The caller awaits this record before applying a mutation. This is independent
 // of native transcript capture, which may arrive after the browser response.
-export function createExecutionJournal({ directory, metadata, knownSecrets = [], redactor = createRedactor(knownSecrets,journalRedaction) }) {
+export function createExecutionJournal({ directory, metadata, knownSecrets = [], redactor = createRedactor(knownSecrets) }) {
   const path = join(directory, 'execution-events.jsonl');
   let pending = Promise.resolve();
   return async record => {

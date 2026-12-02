@@ -323,6 +323,32 @@ for(const [label,message,expected,secrets] of [...nativeDriverAddressCases,...na
  assert.equal(released.result.error.native.message,expected);
 });
 
+for(const [label,message,expected,hidden] of [
+ ['multiword directory',String.raw`Open C:\Program Files (x86)\Private\sales.csv failed`,
+  String.raw`Open [путь скрыт]\sales.csv failed`,['Program Files','Private']],
+ ['filename followed by a relative path','Open /srv/private/sales.csv access/denied',
+  'Open [путь скрыт]/sales.csv access/denied',['/srv/private']],
+ ['encoded known value','Open file:///srv/private/fixture%2bkey',
+  'Open [путь скрыт]/[redacted]',['/srv/private','fixture%2bkey']],
+ ['encoded URL tail','https%3A%2F%2Ffixture.test%2Fprivate@example.test',
+  'https%3A%2F%2Ffixture.test',['private@example.test']],
+])test('a confirmed native failure stays masked in v1 and JSONL: '+label,async context=>{
+ const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
+ context.after(()=>rm(directory,{recursive:true,force:true}));
+ const redactor=createRedactor(['fixture+key'],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
+ const fixture=replay(undefined,'execute_graph_node',{preProcess:true,settleReportedErrorToast:true,redactor,record,message});
+ const result=await applyToast(fixture,record);
+ assert.equal(result.status,'FAILED');
+ assert.equal(result.cleanup_complete,true);
+ assert.deepEqual(waitReply(result)._meta.loginom.error,
+  {code:'NODE_EXECUTION_FAILED',source:'loginom',attribution:'after_launch',message:expected});
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ for(const fragment of hidden)assert.ok(!journal.includes(fragment),fragment);
+ const released=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_operation_released');
+ assert.equal(released.result.error.message,'Loginom сообщил после запуска: '+expected);
+ assert.equal(released.result.error.native.message,expected);
+});
+
 const jsonValue='qz7private';
 const jsonToastCases=['masterKey','api_key','password','secretkey',...nativeJsonKeyRegressionNames].map(key=>
  ['JSON key '+key,'{'+JSON.stringify(key)+':'+JSON.stringify(jsonValue)+' ,"status":403}',[jsonValue],{[key]:'[redacted]',status:403}]);
@@ -359,7 +385,7 @@ test('an owned failed child yields a redacted native error and exact node identi
  const reply=waitReply(result),native=reply._meta?.loginom?.error;
  assert.equal(reply._meta.loginom.v,1);
  assert.equal(native?.attribution,'verified_node');assert.deepEqual(native.node,fixture.node);
- assert.match(native.message,/^Сбой:.*\[путь скрыт\].*\[URL скрыт\]/);
+ assert.equal(native.message,'Сбой: [redacted]; "[путь скрыт]/session.json"; "[путь скрыт]\\cache"; https://example.test token= [redacted]');
  assert.doesNotMatch(JSON.stringify(reply),/fixture-known-value|Profile One|Fixture's Profile|fixture-url-value|path-value|query-value|bare-value/);
 });
 

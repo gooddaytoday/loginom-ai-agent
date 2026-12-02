@@ -192,6 +192,58 @@ if (process.argv[2] === '--snapshot') {
     }
   });
 
+  test('an unquoted path keeps multiword directories private and stops after a complete filename',()=>{
+    const redact = createRedactor();
+    for (const [directory, suffix] of [
+      [String.raw`C:\Program Files (x86)\Private`, String.raw`\sales.csv failed`],
+      ['/srv/Program Files (x86)/private', '/sales.csv failed'],
+      ['/srv/private', '/sales.csv access/denied'],
+    ]) {
+      const prefix = 'Open ';
+      const message = prefix + directory + suffix;
+      assert.deepEqual(ranges(redact,message),[[prefix.length,prefix.length + directory.length]]);
+      assert.equal(redact.nativeText(message),prefix+'[путь скрыт]'+suffix);
+    }
+  });
+
+  test('checking for another directory component stays bounded on a long diagnostic separator',()=>{
+    const redact = createRedactor();
+    const message = 'Open /srv/cache' + ' '.repeat(100 * 1024) + '/sales.csv failed';
+    const start = performance.now();
+    assert.equal(redact.nativeText(message),'Open [путь скрыт]/cache');
+    assert.ok(performance.now()-start < 1_000);
+  });
+
+  test('a connection UID following a masked URL survives another native pass',()=>{
+    const {nativeText} = createRedactor();
+    const expected = 'Server=postgres://fixture.example.test;UID=reader';
+    assert.equal(nativeText('Server=postgres://reader:fixture@fixture.example.test;Password=two words;UID=reader'),expected);
+    assert.equal(nativeText(expected),expected);
+  });
+
+  test('mixed hex case in a percent-encoded known value cannot expose a filename',()=>{
+    const redact = createRedactor(['fixture+é']);
+    const prefix = 'Open file:///srv/private';
+    for (const name of ['fixture%2B%C3%A9','fixture%2b%c3%a9','fixture%2b%C3%a9']) {
+      const message = prefix + '/' + name;
+      assert.deepEqual(ranges(redact,message),[[5,prefix.length],[prefix.length+1,message.length]]);
+      assert.equal(redact.nativeText(message),'Open [путь скрыт]/[redacted]');
+    }
+    assert.equal(redact.nativeText(prefix + '/Fixture%2b%c3%a9'),'Open [путь скрыт]/Fixture%2b%c3%a9');
+    assert.equal(createRedactor(['a+']).nativeText(prefix + '/a%2b'),'[сообщение скрыто]');
+  });
+
+  test('an encoded URL tail cannot supply the host, while encoded raw userinfo can precede it',()=>{
+    const redact = createRedactor();
+    for (const delimiter of ['%2F','%3f','%23']) {
+      const authority = 'https%3A%2F%2Ffixture.test';
+      const message = authority+delimiter+'private@example.test';
+      assert.deepEqual(ranges(redact,message),[[authority.length,message.length]]);
+      assert.equal(redact.nativeText(message),authority);
+    }
+    assert.equal(redact.nativeText('https://reader:fixture%2Fkey@example.test/private'),'https://example.test');
+  });
+
   test('filename and host visibility never displaces a known secret or a base credential mask',()=>{
     const secret = 'fixture-secret';
     const redact = createRedactor([secret]);

@@ -57,12 +57,17 @@ const additionalNativeSpan = new RegExp([
 const nextPathRoot = new RegExp(pathRoot, 'giu');
 const pathSeparator = /[\\/]/;
 const pathStop = /[\s,;:|()[\]{}<>"`«»‹›“”']/g;
-const pathContinuation = /[ \t,;"'’»”]*[^\s,;:|()[\]{}<>"'`«»‹›“”=/\\]+[\\/]/y;
+const pathContinuation = /[ \t,;"'’»”]*(?![ \t,;"'’»”])[^\r\n,;:|[\]{}<>"'`«»‹›“”=/\\]+(?<=\S)[\\/]/y;
+const fileExtension = /\.[\p{L}\p{N}_-]+$/u;
 const fileUriDrive = /(?:\\?\/)*[a-z]:[\\/]/iy;
 const urlHostLabel = String.raw`(?:[\p{L}\p{N}_-]|\[redacted\])+`;
 const urlAuthority = new RegExp(
   String.raw`^(?<userInfo>[^/?#\\@]*@)?(?:\[[a-f\d:.]*:[a-f\d:.]+\]|\[::\]|${urlHostLabel}(?:\.${urlHostLabel})*\.?)` +
-  String.raw`(?::\d+)?(?=$|[\s\\/?#"'\];,)|}>»’”]|%2f|%3f|%23)`, 'iu');
+  String.raw`(?::\d+)?(?=$|[\s\\/?#"'\];,)|}>»’”])`, 'iu');
+const encodedUrlDelimiter = /%(?:2f|3f|23)/gi;
+const driverAddressBefore = new RegExp(
+  String.raw`(?<=(?<![\p{L}\p{N}_-])${connectionAddress}[^\S\r\n]*=[^\S\r\n]*)`, 'iyu');
+const driverUid = /^;UID=(?:[\p{L}\p{N}_.-]|\[redacted\])+$/iu;
 const fileContext = /(?<![\p{L}\p{N}_])(?:files?|файл(?:[аеуы]|ами?|ах|ов|ом)?|не удалось открыть)[^\S\r\n]+["'`«‘“„]?$/iu;
 const fileNameTail = /[\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,7}(?=$|[\s"',;)\]»’”“]|[.:](?:\s|$))/iyu;
 const driverKey = /(?:password|passwd|pwd)$|^(?:pass|пароль)$/i;
@@ -193,21 +198,25 @@ function nativeScanBounds(raw) {
     return close < 0 ? bound : close;
   }
 
-  function pathEdit(start, rootEnd, boundEnd) {
+  function pathEdit(start, rootEnd, boundEnd = raw.length) {
     fileUriDrive.lastIndex = rootEnd;
     if (/^file:/i.test(raw.slice(start,start + 5)) && fileUriDrive.test(raw)) rootEnd = fileUriDrive.lastIndex;
-    let end = pathEnd(start, rootEnd, boundEnd);
-    if (!closers[raw[start - 1]]) {
-      // A delimiter inside a directory can be followed by another component.
-      pathStop.lastIndex = rootEnd;
+    const quoted = Boolean(closers[raw[start - 1]]);
+    let end = quoted ? pathEnd(start, rootEnd, boundEnd) : Math.min(endOfLine(start), boundEnd);
+    if (!quoted) {
+      // Continue across spaces in a directory until a complete filename or a diagnostic separator.
+      let componentStart = rootEnd;
+      pathStop.lastIndex = componentStart;
       let stop;
       while ((stop = pathStop.exec(raw)) && stop.index < end) {
         pathContinuation.lastIndex = stop.index;
-        if (!pathContinuation.test(raw) || pathContinuation.lastIndex > end) {
+        if (fileExtension.test(raw.slice(componentStart, stop.index))
+            || !pathContinuation.test(raw) || pathContinuation.lastIndex > end) {
           end = stop.index;
           break;
         }
-        pathStop.lastIndex = pathContinuation.lastIndex;
+        componentStart = pathContinuation.lastIndex;
+        pathStop.lastIndex = componentStart;
       }
     }
     const value = raw.slice(start, end);
@@ -299,10 +308,15 @@ function nextBaseUrl(raw) {
 }
 
 function nativeUrlEdits(raw, start, authorityStart, end) {
-  const match = urlAuthority.exec(raw.slice(authorityStart, end));
+  // Encoded separators delimit a wholly escaped URL, but can be data in raw userinfo.
+  const authorityBound = /^%3a%2f%2f$/i.test(raw.slice(authorityStart - 9, authorityStart))
+    ? firstMatch(raw, authorityStart, end, encodedUrlDelimiter) : end;
+  const match = urlAuthority.exec(raw.slice(authorityStart, authorityBound));
   if (!match) return [{start,end,replacement:'[URL скрыт]'}];
   const userInfoEnd = authorityStart + (match.groups.userInfo?.length ?? 0);
   const hostEnd = authorityStart + match[0].length;
+  driverAddressBefore.lastIndex = start;
+  if (driverUid.test(raw.slice(hostEnd, end)) && driverAddressBefore.test(raw)) end = hostEnd;
   return [
     ...userInfoEnd > authorityStart ? [{start:authorityStart,end:userInfoEnd,replacement:''}] : [],
     ...hostEnd < end ? [{start:hostEnd,end,replacement:''}] : [],
@@ -708,21 +722,36 @@ function omitWorkspaceUiField(record,key,value) {
   return value;
 }
 
+function encodedKnownPattern(secret) {
+  if (!secret.isWellFormed()) return undefined;
+  const encoded = encodeURIComponent(secret);
+  if (encoded === secret) return undefined;
+  // Hex digits in escapes are case-insensitive. The rest of the value is exact.
+  const pattern = encoded.split(/(%[\dA-F]{2})/).map((part,index) => index % 2
+    ? part.replace(/[A-F]/g, hex => '[' + hex + hex.toLowerCase() + ']') : RegExp.escape(part)).join('');
+  return new RegExp(pattern, 'g');
+}
+
 export function createRedactor(knownValues = [], {logQueries = false, sanitizeNativeErrors = false, includeShortKnownValues = false} = {}) {
   const minKnownLength = includeShortKnownValues ? 1 : 4;
   const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= minKnownLength));
-  const shortKnown = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4)
-    .flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1),
-      ...(secret.isWellFormed() ? [encodeURIComponent(secret)] : [])]);
-  const hasShortKnown = raw => shortKnown.some(secret => raw.includes(secret));
+  const shortValues = knownValues.filter(value => typeof value === 'string' && value.length > 0 && value.length < 4);
+  const shortKnown = shortValues.flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1),
+    ...(secret.isWellFormed() ? [encodeURIComponent(secret)] : [])]);
+  const shortEncoded = shortValues.map(encodedKnownPattern).filter(Boolean);
+  const hasShortKnown = raw => shortKnown.some(secret => raw.includes(secret))
+    || shortEncoded.some(pattern => raw.search(pattern) >= 0);
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
   // Exact known values go first, before any pattern can split one of them.
   function replaceKnown(raw, replacement = marker) {
     let value = raw;
+    const replace = match => replacement === knownMark ? knownMark.repeat(match.length) : replacement;
     for (const secret of [...known].sort((a, b) => b.length - a.length)) {
-      for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])) {
-        value = value.replaceAll(variant, replacement === knownMark ? knownMark.repeat(variant.length) : replacement);
+      for (const variant of new Set([secret, JSON.stringify(secret).slice(1, -1)])) {
+        value = value.replaceAll(variant, replace);
       }
+      const pattern = value.includes('%') && encodedKnownPattern(secret);
+      if (pattern) value = value.replace(pattern, replace);
     }
     return value;
   }
@@ -837,7 +866,7 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
         else if (secretField(key) || (logQueries && oauthField(value, key))) result[outputKey] = marker;
         // A native failure and its native copy keep the nativeText form, so the
         // journal returns an already sanitized failure unchanged.
-        else if (sanitizeNativeErrors && typeof item === 'string' && (key === 'error_details' || key === 'message'
+        else if ((options.sanitizeNativeErrors ?? sanitizeNativeErrors) && typeof item === 'string' && (key === 'error_details' || key === 'message'
             && (value.kind === 'error' || value.code === 'NODE_EXECUTION_FAILED' || /^(?:loginom|native)_/.test(value.source))))
           result[outputKey] = nativeText(item);
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
