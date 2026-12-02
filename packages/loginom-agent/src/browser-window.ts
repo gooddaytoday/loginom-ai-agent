@@ -28,7 +28,7 @@ const windowRpc = Rpc.define({
   events: {},
 })
 
-async function showWindow(target: WindowChat): Promise<typeof WindowStatus.Type> {
+export async function showWindow(target: WindowChat): Promise<typeof WindowStatus.Type> {
   const result = await ServiceHost.windowRequest("window.show", target)
   if (process.platform === "win32" && Schema.is(BrowserPID)(result)) {
     const owned = await import("./foreground-windows")

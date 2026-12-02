@@ -1,10 +1,6 @@
-import { Product } from "@loginom-ai-agent/product"
+export const protocolUrls = (argv: readonly string[], scheme: string) =>
+  argv.filter((arg) => arg.startsWith(`${scheme}://`))
 
-// Fork (catalog CAT-09): Desktop registers and reads only the product scheme, as 0.4 did; `opencode://` belongs to
-// OpenCode Desktop.
-export const protocolUrls = (argv: readonly string[]) => argv.filter((arg) => arg.startsWith(`${Product.scheme}://`))
-
-// Loginom AI Agent (B4.15): the links the app started with. On Linux a link that launches the app is on its command line,
-// as 0.4 read it (`v0.4.0:packages/desktop/src/main/index.ts`); macOS sends it as `open-url`.
-export const startupUrls = (argv: readonly string[], platform: NodeJS.Platform) =>
-  platform === "linux" ? protocolUrls(argv) : []
+// macOS delivers links through open-url. Linux and Windows receive them on the command line.
+export const startupUrls = (argv: readonly string[], platform: NodeJS.Platform, scheme: string) =>
+  platform === "linux" || platform === "win32" ? protocolUrls(argv, scheme) : []

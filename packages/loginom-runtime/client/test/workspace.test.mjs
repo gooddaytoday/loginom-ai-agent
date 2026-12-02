@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import { runInNewContext, createContext, runInContext } from 'node:vm';
 import { makeWorkspacePrepareCode, makeWorkspaceBootstrapCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace } from '../lib/workspace.mjs';
 import { createPackageStateReader } from '../lib/package-state.mjs';
@@ -8,6 +11,8 @@ import {NODE_TYPES} from '../lib/node-contracts.mjs';
 import {prepareTool} from '../lib/skill.mjs';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
 import { createSerialGate } from '../lib/clipboard.mjs';
+import {createExecutionJournal} from '../lib/execution-journal.mjs';
+import {createRedactor} from '../lib/redact.mjs';
 import { loginomAddress, loginPage } from '../../src/connection-check.mjs';
 
 const build = '7.5.0-alpha+build.49202';
@@ -516,6 +521,75 @@ test('server-path continuation opens once with the original ID after a confirmed
   await prepareWorkspaceSession(continuation);
   assert.equal(fixture.events.filter(event=>event==='open_package').length,1);
   assert.equal(fixture.events.includes('create_draft'),false);
+});
+
+for(const [scenario,secret,code,expectedCode] of [
+  ['ordinary code','fixture-credential-with-spaces','MENU_UNAVAILABLE','MENU_UNAVAILABLE'],
+  ['bounded numeric credential','81934',81934,'[redacted]'],
+  ['exponential numeric credential',(10n**21n).toString(),1e21,'[redacted]'],
+  ['credential with hexadecimal spelling','0x191','NATIVE_401','NATIVE_[redacted]'],
+  ['credential with zero-padded spelling','0007',7,'[redacted]'],
+  ['numeric credential above safe integer range',(2n**53n).toString(),2**53,'[redacted]'],
+  ['positive numeric limit','fixture-credential-with-spaces',100_000,'[redacted]'],
+  ['negative numeric limit','fixture-credential-with-spaces',-100_000,'[redacted]'],
+  ['small negative integer','fixture-credential-with-spaces',-99_999,-99_999],
+  ['fractional numeric code','fixture-credential-with-spaces',4.25,'[redacted]'],
+  ['non-finite numeric code','fixture-credential-with-spaces',Infinity,'[redacted]'],
+  ['negative infinity code','fixture-credential-with-spaces',-Infinity,'[redacted]'],
+  ['NaN code','fixture-credential-with-spaces',NaN,'[redacted]'],
+  ['null code','fixture-credential-with-spaces',null,'[redacted]'],
+  ['non-numeric code','fixture-credential-with-spaces',false,'[redacted]'],
+  ['credential denial code','fixture-credential-with-spaces','ERR_INVALID_PASSWORD','ERR_INVALID_PASSWORD'],
+  ['credential matching an identifier','ERR_INVALID_PASSWORD','ERR_INVALID_PASSWORD','[redacted]'],
+  ['non-secret numeric code','fixture-credential-with-spaces',401,401],
+  ['credential matching the diagnostic key','error','MENU_UNAVAILABLE','MENU_UNAVAILABLE'],
+  ['credential command','fixture-credential-with-spaces','password = inline fixture','[credential operation omitted]'],
+])test('interrupted Open keeps the masked browser cause in the private execution journal: '+scenario,async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'workspace-open-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const canonical=String(Number(secret));
+  const alias=canonical!=='NaN' && canonical!==secret ? canonical : null;
+  const fixture=pageFixture({authenticated:true});
+  const locator=fixture.page.locator;
+  fixture.page.locator=selector=>{
+    const control=locator(selector);
+    if(selector.includes('btnPackagesMenu'))control.click=async()=>{
+      const number=alias ? ` as ${alias};` : '';
+      throw Object.assign(Error(`Menu unavailable; ${secret};${number} PWD="local credential";\nCall log:\n  extra browser details`),
+        {code});
+    };
+    return control;
+  };
+  const metadata={skillRevision:'skill',sessionId:'open-test'};
+  const request={operation_id:'failed-open',intent:'open_package',package_path:'/user/saved.lgp',workflow_ref:null};
+  const redactor=createRedactor([secret]);
+  const state=await prepareWorkspaceSession({metadata,request,redactor,assertAllowed(){},assertTarget(){},save:async()=>{},
+    record:createExecutionJournal({directory,metadata,redactor}),
+    async prepare(){
+      const raw=await execute(fixture,{intent:'open_package',operationId:request.operation_id,packagePath:request.package_path,captureFailure:true});
+      if(alias)raw.preparation_error.stage+=' '+alias;
+      return parseWorkspacePreparation({content:[{type:'text',text:'### Result\n'+JSON.stringify(raw)}]});
+    }});
+  assert.equal(state.reason,'PREPARATION_INTERRUPTED');
+  assert.equal(state.effect_possible,false);
+  assert.equal(state.phase,'workspace_entry_ready');
+  assert.equal(state.preparation_error,undefined);
+  assert.equal(metadata.workspacePreparation.state.preparation_error,undefined);
+  const contents=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  const event=JSON.parse(contents);
+  assert.equal(event.event,'workspace_prepared');
+  assert.equal(event.state.reason,'PREPARATION_INTERRUPTED');
+  assert.equal(event.preparation_error.code,expectedCode);
+  assert.equal(event.preparation_error.stage,alias?'packages_menu_click [redacted]':'packages_menu_click');
+  assert.match(event.preparation_error.message,/^Menu unavailable; \[redacted\]/);
+  if(alias)assert.match(event.preparation_error.message,/as \[redacted\]/);
+  const diagnostic=JSON.stringify(event.preparation_error);
+  for(const text of [secret,'local credential','extra browser details','inline fixture'])assert.ok(!diagnostic.includes(text));
+  if(scenario==='exponential numeric credential'){
+    assert.ok(!contents.includes(secret));
+    assert.ok(!contents.includes(String(code)));
+  }
+  assert.equal(fixture.events.includes('open_package'),false);
 });
 
 test('reserved opening continuation refuses a changed original foreign graph before another gesture',async()=>{

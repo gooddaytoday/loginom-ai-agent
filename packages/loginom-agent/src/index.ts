@@ -52,8 +52,9 @@ import { PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
-import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import { registerPackageSchema } from "./package-schema"
+import { packageVariablesHandler } from "./package-variables"
+import { PackageVariablesSnapshot, packageVariablesRpc } from "./package-variables-contract"
 import {
   classify,
   conversationGrantable,
@@ -210,7 +211,7 @@ export default (
 
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
-    const catalog = await bundled(resources)
+    const { catalog, packageDocsReferences } = await bundled(resources)
     const ownSkills = await options.bindOwnSkills(ctx, (id) => {
       if (options.skillPolicy(id, false) === "deny") return false
       if (!id.startsWith("file.")) return true
@@ -218,7 +219,7 @@ export default (
     }, !options.terminalDisabled)
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
-      apply(editor, catalog, hub)
+      apply(editor, catalog, hub, packageDocsReferences)
     })
     // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
     // the prompt, so reading on each step or tool call grows with the square of a long task's calls. The prompt and its
@@ -937,6 +938,14 @@ export default (
           (await ownsSession(sessionID).catch(() => false)) ? ctx.location.directory : undefined,
         canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
       }),
+      async stored(input, call) {
+        try {
+          const snapshot = await ServiceHost.storedPackageVariables(input, call.signal)
+          if (Schema.is(PackageVariablesSnapshot)(snapshot)) return { snapshot }
+        } catch {}
+        call.signal.throwIfAborted()
+        return call.error("unreadable_package", "The saved package could not be read in Loginom", {})
+      },
     })
     await ctx.rpc.register(UploadRpc, {
       async upload(input, call) {
