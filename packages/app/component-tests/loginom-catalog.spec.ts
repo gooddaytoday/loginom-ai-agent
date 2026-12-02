@@ -61,14 +61,13 @@ for (const width of [1440, 390]) {
     await summary.fill("Summarizes sources")
     await instructions.fill("List the input files.")
     await pdf.uncheck()
-    await expect(save).toBeDisabled()
-    await markdown.check()
+    await expect(save).toBeEnabled()
     await save.click()
 
     await expect(page.getByRole("heading", { name: "Department report", level: 1 })).toBeVisible()
     await expect(summary).toHaveValue("Summarizes sources")
     await expect(instructions).toHaveValue("List the input files.")
-    await expect(markdown).toBeChecked()
+    await expect(markdown).not.toBeChecked()
     await expect(pdf).not.toBeChecked()
   })
 }

@@ -99,7 +99,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await expect(skillCard().getByRole("button", { name: "Submit for review" })).toBeDisabled()
       await expect(skillCard().getByText("Coming soon")).toBeVisible()
       await page.getByRole("group", { name: "Разделы каталога" }).getByRole("button", { name: "Каталог" }).click()
-      await page.getByRole("group", { name: "Кто подготовил" }).getByRole("button", { name: "Yours" }).click()
+      await page.getByRole("group", { name: "Кто подготовил" }).getByRole("button", { name: "Мои" }).click()
       await expect(page.getByRole("article").getByRole("heading")).toHaveText([catalogSkill.name])
     })
 

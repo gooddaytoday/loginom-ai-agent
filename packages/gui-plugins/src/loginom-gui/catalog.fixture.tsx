@@ -1,3 +1,4 @@
+import type { OwnAction, OwnActionChange } from "@loginom-ai-agent/loginom-agent/own-actions"
 import { Slot, type Plugin } from "@opencode/plugin/gui"
 import type { Entry } from "@opencode/plugin/gui/host"
 import { createSignal, Show } from "solid-js"
@@ -56,13 +57,22 @@ const setupOwnAction: Plugin.Setup<typeof definition> = (ctx) => {
   ctx.add(Slot, {
     at: "window.bottom",
     render() {
+      const [action, setAction] = createSignal<OwnAction>()
+
+      const save = async (change: OwnActionChange) => {
+        if (change.type !== "create") return false
+        setAction(change.action)
+
+        return true
+      }
+
       return (
         <Show
-          when={ctx.stores.ownActions.value.actions[0]?.id}
+          when={action()}
           keyed
-          fallback={<OwnActionPage close={() => {}} run={() => {}} />}
+          fallback={<OwnActionPage close={() => {}} run={() => {}} save={save} />}
         >
-          {(id) => <OwnActionPage id={id} close={() => {}} run={() => {}} />}
+          {(entry) => <OwnActionPage id={entry.id} action={entry} close={() => {}} run={() => {}} save={save} />}
         </Show>
       )
     },

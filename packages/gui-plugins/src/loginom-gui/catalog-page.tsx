@@ -1,3 +1,4 @@
+import type { OwnAction } from "@loginom-ai-agent/loginom-agent/own-actions"
 import type { SkillCard } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { usePlugin } from "@opencode/plugin/gui"
@@ -8,7 +9,7 @@ import type definition from "./index"
 import { bundledItems, kinds, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
 import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
-import type { OwnAction } from "./own-actions"
+import type { ownActionProfile } from "./own-action-profile"
 
 const chip =
   "rounded-md border border-v2-border-border-muted px-2.5 py-1.5 text-sm hover:bg-v2-background-bg-layer-02 aria-pressed:bg-v2-background-bg-layer-02 aria-pressed:font-semibold"
@@ -84,12 +85,14 @@ export function CatalogDetail(props: {
   )
 }
 
-export default function CatalogPage(props: { runOwnAction: (action: OwnAction) => void }) {
+export default function CatalogPage(props: {
+  ownActions: ReturnType<typeof ownActionProfile>
+  runOwnAction: (action: OwnAction) => void
+}) {
   const ctx = usePlugin<typeof definition>()
   const { t, ui } = ctx
   const router = builtinContext(ctx).router
   const profile = useCatalogProfile()
-  const ownActions = ctx.stores.ownActions
   const mine = new URLSearchParams(router.path().split("?")[1]).get("tab") === "mine"
   const [filters, setFilters] = createSignal(catalogFilters(mine ? "mine" : "catalog"))
   const [operation, setOperation] = createSignal<CatalogOperation>({ type: "idle" })
@@ -146,33 +149,22 @@ export default function CatalogPage(props: { runOwnAction: (action: OwnAction) =
     if (tab() !== "mine" || (tier() && tier() !== "own") || (kind() && kind() !== "action")) return []
     const search = query().trim().toLocaleLowerCase()
 
-    return ownActions.value.actions.filter((action) =>
+    return props.ownActions.actions().filter((action) =>
       [action.name, action.summary].some((value) => value.toLocaleLowerCase().includes(search)),
     )
   })
 
-  function remove(action: OwnAction) {
-    ctx.dialogs.open((dialog) => (
-      <ui.Dialog
-        title={t("catalog.action.confirmDelete", { name: action.name })}
-        footer={
-          <>
-            <ui.Button onClick={dialog.close}>{t("packages.cancel")}</ui.Button>
-            <ui.Button
-              variant="contrast"
-              onClick={() => {
-                ownActions.update((draft) => {
-                  draft.actions = draft.actions.filter((entry) => entry.id !== action.id)
-                })
-                dialog.close()
-              }}
-            >
-              {t("catalog.action.delete")}
-            </ui.Button>
-          </>
-        }
-      />
-    ))
+  async function remove(action: OwnAction) {
+    const confirmed = await ctx.dialogs.confirm({
+      title: t("catalog.action.confirmDelete", { name: action.name }),
+      confirm: t("catalog.action.delete"),
+      danger: true,
+    })
+
+    if (!confirmed || ctx.signal.aborted) return
+    const removed = await props.ownActions.change({ type: "delete", id: action.id })
+
+    if (!removed && !ctx.signal.aborted) ctx.toast.show({ variant: "error", title: t("catalog.action.deleteFailed") })
   }
 
   const reset = () => setFilters(catalogFilters(tab()))
@@ -262,7 +254,11 @@ export default function CatalogPage(props: { runOwnAction: (action: OwnAction) =
             </h1>
             <p class="text-sm text-v2-text-text-muted">{t("catalog.description")}</p>
           </div>
-          <ui.Button icon="plus" onClick={() => router.openPage("create-own")}>
+          <ui.Button
+            icon="plus"
+            disabled={props.ownActions.loading()}
+            onClick={() => router.openPage(props.ownActions.enabled() ? "create-own" : "new-skill")}
+          >
             {t("catalog.create")}
           </ui.Button>
         </header>
@@ -375,7 +371,7 @@ export default function CatalogPage(props: { runOwnAction: (action: OwnAction) =
                     <ui.Button onClick={() => router.openPage("own-action", new URLSearchParams({ id: action.id }))}>
                       {t("catalog.action.edit")}
                     </ui.Button>
-                    <ui.Button onClick={() => remove(action)}>{t("catalog.action.delete")}</ui.Button>
+                    <ui.Button onClick={() => void remove(action)}>{t("catalog.action.delete")}</ui.Button>
                   </div>
                 </article>
               )}

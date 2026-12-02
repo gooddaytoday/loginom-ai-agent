@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test"
 import { readFile } from "node:fs/promises"
 import path from "node:path"
-import { draftHref } from "../utils/app"
+import { draftHref, seed } from "../utils/app"
 import { gateScreenshot, withGate } from "../utils/gate"
 import { gateLoginom, gateMessageContents, gateModelID, wizardDocumentation } from "../utils/gate-scenarios"
 
@@ -75,6 +75,7 @@ test("Своё действие использует сохранённые па
     await format("Word").check()
     await instructions.fill(prompt)
     await button("Сохранить").click()
+    await expect(page).toHaveURL(catalogURL)
     await page.reload()
     await expect(card(name)).toHaveCount(0)
     await expect(card(editedName).getByText(summary, { exact: true })).toBeVisible()
@@ -164,4 +165,143 @@ test("Своё действие использует сохранённые па
     await expect(page.getByRole("button", { name: /^Документировать/ })).toBeVisible()
     await expect(button("Ещё")).toHaveCount(0)
   })
+})
+
+test("две вкладки сохраняют изменения в общем каталоге", async ({ page, baseURL }, info) => {
+  const second = await page.context().newPage()
+  const viewport = info.project.name === "desktop" ? { width: 1440, height: 900 } : { width: 390, height: 844 }
+  await Promise.all([page.setViewportSize(viewport), second.setViewportSize(viewport)])
+  await seed(page, {
+    storage: {
+      "opencode.global.dat:plugin.loginom-gui.ownActions": {
+        actions: [
+          {
+            id: "8a65ecff-d5c0-4cd7-8460-f8643533a321",
+            name: "Действие из предыдущей сборки",
+            summary: "Прежнее описание",
+            formats: ["docx"],
+            instructions: "Перечисли модули.",
+          },
+        ],
+      },
+    },
+  })
+
+  await withGate(page, baseURL, "first", async ({ url }) => {
+    const catalog = new URL("/page/loginom-gui/catalog?tab=mine", url).href
+    const title = (tab: typeof page) => tab.getByRole("textbox", { name: "Название", exact: true })
+
+    const card = (tab: typeof page, name: string) =>
+      tab.getByRole("article").filter({ has: tab.getByRole("heading", { name, exact: true }) })
+
+    const newAction = async (tab: typeof page, name: string) => {
+      await tab.goto(catalog)
+      await tab.getByRole("button", { name: "Создать своё", exact: true }).click()
+      await tab.getByRole("button", { name: /^Своё действие/ }).click()
+      await title(tab).fill(name)
+    }
+
+    await newAction(page, "Действие А")
+    await page.getByRole("checkbox", { name: "PDF", exact: true }).uncheck()
+    await newAction(second, "Действие Б")
+    await page.getByRole("button", { name: "Сохранить действие", exact: true }).click()
+    await expect(card(page, "Действие А")).toBeVisible()
+    await second.getByRole("button", { name: "Сохранить действие", exact: true }).click()
+    await expect(card(second, "Действие Б")).toBeVisible()
+    await second.reload()
+    await expect(card(second, "Действие А")).toBeVisible()
+    await expect(card(second, "Действие Б")).toBeVisible()
+    const migrated = card(second, "Действие из предыдущей сборки")
+    await expect(migrated.getByText("Прежнее описание", { exact: true })).toBeVisible()
+    await gateScreenshot(second, info, "own-actions-two-tabs")
+
+    await card(second, "Действие А").getByRole("button", { name: "Запустить" }).click()
+    await expect(second.getByRole("heading", { name: "Действие А", exact: true })).toBeVisible()
+    await expect(second.getByRole("checkbox", { name: "PDF", exact: true })).toBeChecked()
+    await expect(second.getByRole("checkbox", { name: "Word", exact: true })).not.toBeChecked()
+    await second.goBack()
+
+    const author = second.getByRole("group", { name: "Кто подготовил", exact: true })
+    await expect(author.getByRole("button", { name: "Мои", exact: true })).toBeVisible()
+
+    await page.reload()
+    await card(page, "Действие А").getByRole("button", { name: "Изменить" }).click()
+    await expect(page.getByRole("checkbox", { name: "PDF", exact: true })).not.toBeChecked()
+    await title(page).fill("Действие А · новая версия")
+    await card(second, "Действие Б").getByRole("button", { name: "Удалить" }).click()
+    await second.getByRole("dialog", { name: "Удалить «Действие Б»?" }).getByRole("button", { name: "Удалить" }).click()
+    await expect(card(second, "Действие Б")).toHaveCount(0)
+    await page.getByRole("button", { name: "Сохранить", exact: true }).click()
+    await expect(card(page, "Действие А · новая версия")).toBeVisible()
+    await page.reload()
+    await expect(card(page, "Действие А · новая версия")).toBeVisible()
+    await expect(card(page, "Действие Б")).toHaveCount(0)
+
+    await second.reload()
+    await migrated.getByRole("button", { name: "Удалить" }).click()
+    await second
+      .getByRole("dialog", { name: "Удалить «Действие из предыдущей сборки»?" })
+      .getByRole("button", { name: "Удалить" })
+      .click()
+    await expect(migrated).toHaveCount(0)
+    await page.reload()
+    await expect(card(page, "Действие А · новая версия")).toBeVisible()
+    await expect(card(page, "Действие из предыдущей сборки")).toHaveCount(0)
+
+    await second.reload()
+    await card(page, "Действие А · новая версия").getByRole("button", { name: "Изменить" }).click()
+    await card(second, "Действие А · новая версия").getByRole("button", { name: "Изменить" }).click()
+    await title(second).fill("Последняя версия")
+    await second.getByRole("button", { name: "Сохранить", exact: true }).click()
+    await expect(card(second, "Последняя версия")).toBeVisible()
+
+    await title(page).fill("Устаревшая версия")
+    await page.getByRole("button", { name: "Сохранить", exact: true }).click()
+    await expect(page.getByRole("alert")).toContainText("Не удалось сохранить действие")
+    await page.goto(catalog)
+    await expect(card(page, "Последняя версия")).toBeVisible()
+    await expect(card(page, "Устаревшая версия")).toHaveCount(0)
+  })
+})
+
+test("выключенный флаг оставляет прежний вход в создание навыка", async ({ page, baseURL }, info) => {
+  if (info.project.name === "desktop") await page.setViewportSize({ width: 1440, height: 900 })
+  const previous = process.env.LOGINOM_AI_AGENT_FLAGS
+  process.env.LOGINOM_AI_AGENT_FLAGS = "-loginom_own_actions"
+
+  try {
+    await withGate(page, baseURL, "first", async ({ url }) => {
+      const inventory = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/api/rpc/loginom.own-actions/list" && response.ok(),
+      )
+
+      await page.goto(new URL("/page/loginom-gui/catalog", url).href)
+      const listed = await inventory
+      expect(await listed.json()).toEqual({ output: { enabled: false, actions: [] } })
+
+      const endpoint = new URL(listed.url())
+      endpoint.pathname = "/api/rpc/loginom.own-actions/change"
+      const authorization = await listed.request().headerValue("authorization")
+
+      const refused = await page.request.post(endpoint.href, {
+        headers: authorization ? { authorization } : undefined,
+        data: { input: { type: "delete", id: "8a65ecff-d5c0-4cd7-8460-f8643533a321" } },
+      })
+
+      expect(refused.ok()).toBe(false)
+      expect(await refused.json()).toMatchObject({ type: "disabled" })
+      await page.getByRole("button", { name: "Создать своё", exact: true }).click()
+      await expect(page).toHaveURL(/\/page\/loginom-gui\/new-skill$/)
+      await expect(page.getByRole("heading", { name: "New skill", exact: true })).toBeVisible()
+      await gateScreenshot(page, info, "own-actions-flag-off")
+
+      for (const route of ["create-own", "own-action"]) {
+        await page.goto(new URL(`/page/loginom-gui/${route}`, url).href)
+        await expect(page.getByRole("heading", { name: "Страница расширения недоступна", exact: true })).toBeVisible()
+      }
+    })
+  } finally {
+    if (previous === undefined) delete process.env.LOGINOM_AI_AGENT_FLAGS
+    else process.env.LOGINOM_AI_AGENT_FLAGS = previous
+  }
 })

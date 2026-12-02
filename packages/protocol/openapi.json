@@ -17333,6 +17333,9 @@
               "mcp_events": {
                 "type": "boolean"
               },
+              "loginom_own_actions": {
+                "type": "boolean"
+              },
               "part_rows": {
                 "type": "boolean"
               },

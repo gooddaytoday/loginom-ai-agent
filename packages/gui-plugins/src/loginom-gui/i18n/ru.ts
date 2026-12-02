@@ -819,6 +819,9 @@ export default {
   "catalog.action.preview": "Название действия",
   "catalog.action.save": "Сохранить действие",
   "catalog.action.saveChanges": "Сохранить",
+  "catalog.action.formatFallback": "Если форматы не выбраны, мастер использует PDF.",
+  "catalog.action.saveFailed": "Не удалось сохранить действие. Если его изменили в другом окне, откройте его заново.",
+  "catalog.action.deleteFailed": "Не удалось удалить действие. Попробуйте ещё раз.",
   "catalog.action.edit": "Изменить",
   "catalog.action.delete": "Удалить",
   "catalog.action.confirmDelete": "Удалить «{{name}}»?",
@@ -832,6 +835,7 @@ export default {
   "catalog.tier.loginom": "Loginom",
   "catalog.tier.verified": "Проверено Loginom",
   "catalog.tier.community": "Сообщество",
+  "catalog.tier.own": "Мои",
   "catalog.trust.loginom": "Подготовлено и поддерживается Loginom.",
   "catalog.trust.verified":
     "Автор — участник сообщества, Loginom проверил содержимое. Своих прав элемент не добавляет.",

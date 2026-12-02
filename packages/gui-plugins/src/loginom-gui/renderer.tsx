@@ -1,3 +1,4 @@
+import type { OwnAction } from "@loginom-ai-agent/loginom-agent/own-actions"
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
 import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
@@ -33,7 +34,7 @@ import { transitionDashboard, type DashboardState, type DashboardStore } from ".
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import type definition from "./index"
-import type { OwnAction } from "./own-actions"
+import { ownActionProfile } from "./own-action-profile"
 import setupPackageSchema from "./package-schema/renderer"
 import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
@@ -125,12 +126,15 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   registerPackageWindows(ctx, () => protection.active() !== undefined, packageSchema.openNode)
 
   const connection = createConnection(ctx)
+  const actionProfile = ownActionProfile(ctx)
 
   const Documentation = lazy(() => import("./documentation"))
   const [chatAction, setChatAction] = createSignal<ChatAction>()
   const [documentation, setDocumentation] = createSignal<{ source?: PackageInput; preset?: OwnAction }>({})
 
   function openDocumentation(source?: PackageInput, preset?: OwnAction) {
+    if (preset && !actionProfile.enabled()) return
+
     setDocumentation({ source, preset })
     builtinContext(ctx).router.openPage("document-package")
   }
@@ -301,7 +305,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [actions, setActions] = createSignal<readonly PackageAction[]>([])
 
   const ownActions = createMemo(() =>
-    ctx.stores.ownActions.value.actions.map((preset): PackageAction => ({
+    actionProfile.actions().map((preset): PackageAction => ({
       id: preset.id,
       title: preset.name,
       get description() {
@@ -437,46 +441,50 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     render: () => (
       <Suspense>
-        <Catalog runOwnAction={(action) => openDocumentation(undefined, action)} />
+        <Catalog ownActions={actionProfile} runOwnAction={(action) => openDocumentation(undefined, action)} />
       </Suspense>
     ),
   })
 
-  ctx.add(Page, {
-    id: "create-own",
-    get title() {
-      return ctx.t("catalog.create")
-    },
-    render: () => (
-      <Suspense>
-        <CreateOwn />
-      </Suspense>
-    ),
-  })
-
-  ctx.add(Page, {
-    id: "own-action",
-    get title() {
-      return ctx.t("catalog.action.own")
-    },
-    render: () => {
-      const router = builtinContext(ctx).router
-      const routeID = () => new URLSearchParams(router.path().split("?")[1]).get("id") ?? ""
-
-      return (
+  createKeyed(actionProfile.enabled, () => {
+    ctx.add(Page, {
+      id: "create-own",
+      get title() {
+        return ctx.t("catalog.create")
+      },
+      render: () => (
         <Suspense>
-          <Show when={{ id: routeID() }} keyed>
-            {(entry) => (
-              <OwnActionEditor
-                id={entry.id || undefined}
-                close={() => router.openPage("catalog", new URLSearchParams({ tab: "mine" }))}
-                run={(action) => openDocumentation(undefined, action)}
-              />
-            )}
-          </Show>
+          <CreateOwn />
         </Suspense>
-      )
-    },
+      ),
+    })
+
+    ctx.add(Page, {
+      id: "own-action",
+      get title() {
+        return ctx.t("catalog.action.own")
+      },
+      render: () => {
+        const router = builtinContext(ctx).router
+        const routeID = () => new URLSearchParams(router.path().split("?")[1]).get("id") ?? ""
+
+        return (
+          <Suspense>
+            <Show when={{ id: routeID() }} keyed>
+              {(entry) => (
+                <OwnActionEditor
+                  id={entry.id || undefined}
+                  action={actionProfile.actions().find((action) => action.id === entry.id)}
+                  close={() => router.openPage("catalog", new URLSearchParams({ tab: "mine" }))}
+                  save={actionProfile.change}
+                  run={(action) => openDocumentation(undefined, action)}
+                />
+              )}
+            </Show>
+          </Suspense>
+        )
+      },
+    })
   })
 
   ctx.add(Page, {

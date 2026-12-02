@@ -28,6 +28,7 @@
       ],
       "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes.",
       "notes": {
+        "packages/core/src/plugin/product.ts": "LAB-2978: register the profile-owned documentation presets behind the standard release flag and serialize their writes across Locations.",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step. LAB-2978: open the existing skill form through the Create your own chooser.",
         "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed.",
         "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button."
@@ -140,6 +141,8 @@
         "packages/plugin/src/promise/adapter.ts", "packages/plugin/README.md"
       ],
       "notes": {
+        "packages/protocol/openapi.json": "LAB-2978: expose the standard loginom_own_actions flag in the generated configuration schema.",
+        "packages/client/src/promise/generated/types.ts": "LAB-2978: regenerate the configuration type with loginom_own_actions.",
         "packages/core/test/fixture/policy.ts": "LAB-2842: complete the permission domain in the policy test fixture. LAB-2840: supply the provider transform to the standalone policy fixture.",
         "packages/core/test/plugin/host.ts": "LAB-2842: complete the permission domain in the plugin host test fixture.",
         "packages/core/test/plugin/plan.test.ts": "LAB-2842: complete the permission domain in the plan test fixture.",
@@ -539,7 +542,7 @@
         "packages/app/e2e/utils/page-plugin-builtins.ts",
         "packages/gui-plugins/src/loginom-gui/**"
       ],
-      "note": "LAB-2978: store documentation presets in the Loginom GUI plugin. The catalog and package cards launch the existing documentation wizard with the saved formats and description under the same run permissions."
+      "note": "LAB-2978: read documentation presets from the profile service and import presets created by older GUI builds. The catalog and package cards launch the existing documentation wizard under the same run permissions."
     },
     {
       "id": "CAT-21",
@@ -761,7 +764,7 @@
       ],
       "notes": {
         "packages/app/component-tests/loginom-catalog.spec.ts": "LAB-2978: exercise the documentation preset form and verify that editing restores the saved settings.",
-        "packages/app/e2e/gate/own-action.gate.ts": "LAB-2978: exercise a documentation preset from the catalog and package card with the loopback model and verify the reports and source bytes.",
+        "packages/app/e2e/gate/own-action.gate.ts": "LAB-2978: exercise a documentation preset from the catalog and package card using a loopback model. Verify the reports and source bytes, preservation across windows, migration, PDF fallback and the disabled flag.",
         "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID.",
         "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures.",
         "packages/app/vite.js": "C3.7b: pre-optimize the lazy local package reader's XML and ZIP dependencies so opening a package does not reload the development window.",
@@ -852,7 +855,10 @@
         "packages/schema/src/project.ts", "packages/protocol/src/groups/project.ts", "packages/protocol/src/groups/experimental.ts",
         "packages/server/src/handlers/persistent-pty.ts", "packages/server/src/handlers/session.ts",
         "packages/client/src/solid/data.ts", "packages/**"
-      ]
+      ],
+      "notes": {
+        "packages/schema/src/config/flag.ts": "LAB-2978: register loginom_own_actions with the ordinary dev and release defaults."
+      }
     }
   ]
 }

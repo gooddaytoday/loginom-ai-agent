@@ -1,3 +1,4 @@
+import { instructionsLimit, type OwnAction } from "@loginom-ai-agent/loginom-agent/own-actions"
 import { documentName, type Format } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
@@ -7,7 +8,6 @@ import type { ChatAction } from "./documentation-run"
 import { documentationDriver } from "./documentation-driver"
 import { initial, view, type State } from "./documentation-machine"
 import type definition from "./index"
-import { instructionsLimit, type OwnAction } from "./own-actions"
 import { profileService } from "./profile-service"
 
 const steps = ["docs.parameters", "docs.access", "docs.execution", "docs.result"] as const
@@ -31,7 +31,7 @@ export default function Documentation(props: {
           ...initial,
           form: {
             ...initial.form,
-            formats: preset.formats,
+            formats: preset.formats.length ? preset.formats : initial.form.formats,
             content: preset.instructions ? "custom" : "detailed",
             description: preset.instructions,
           },
