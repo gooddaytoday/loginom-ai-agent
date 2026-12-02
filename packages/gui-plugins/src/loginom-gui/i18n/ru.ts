@@ -877,7 +877,7 @@ export default {
   "catalog.own.preview": "Карточка навыка",
   "catalog.own.can": "Подсказывать агенту, в том числе при работе в Loginom.",
   "catalog.own.cannot": "Запускать программы из навыка или давать агенту новые права.",
-  "catalog.own.pickFile": "Выбрать SKILL.md, ZIP или файл навыка",
+  "catalog.own.pickFile": "Выбрать SKILL.md",
   "catalog.own.pickFolder": "Выбрать папку с навыком",
   "catalog.own.onlyText": "Выберите папку с SKILL.md в корне. Можно добавить текстовые справки.",
   "catalog.own.files": "Файлы навыка",

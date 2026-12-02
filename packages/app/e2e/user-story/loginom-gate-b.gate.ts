@@ -285,7 +285,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await openCatalog(page, "Каталог")
       await button("Создать своё").click()
       await button("Из файла").click()
-      const input = page.getByLabel("Выбрать SKILL.md, ZIP или файл навыка", { exact: true })
+      const input = page.getByLabel("Выбрать SKILL.md", { exact: true })
       await input.setInputFiles({
         name: "SKILL.md",
         mimeType: "text/markdown",
