@@ -29,10 +29,12 @@
       ],
       "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes.",
       "notes": {
-        "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step. LAB-3012: verify the Save, post-reopen run, and table receipts below the reply at desktop and narrow widths.",
+        "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step. LAB-3012: verify the Save, post-reopen run, and table receipts below the reply at desktop and narrow widths. LAB-2926: verify the last completed step and require a confirmed write check before admitting a new prompt.",
+        "packages/app/e2e/utils/loginom-gate.ts": "LAB-2926: request fixture restart and reopen the same conversation.",
         "packages/server/test/fixture/loginom-gate-graph.ts": "LAB-3012: execute the reopened teaching graph against the uploaded CSV and deliver a fresh result sample.",
-        "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed. LAB-3012: project the verified Save As and post-reopen node receipts in scenario 10.",
-        "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button. LAB-3012: request Save As and a fresh run and table read of the reopened result in scenario 10."
+        "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed. LAB-3012: project the verified Save As and post-reopen node receipts in scenario 10. LAB-2926: model a lost Save reply and inspect the retained receipt during continuation.",
+        "packages/server/test/fixture/loginom-gate-server.ts": "LAB-2926: run the production restart sweep with an unsettled write and require the application-side check before the loopback model can answer.",
+        "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button. LAB-3012: request Save As and a fresh run and table read of the reopened result in scenario 10. LAB-2926: save the package and interrupt the next write after dispatch."
       }
     },
     {
@@ -68,6 +70,7 @@
         "packages/session-ui/src/tools/tool-renderer.tsx"
       ],
       "notes": {
+        "packages/session-ui/src/timeline-next/projection.ts": "LAB-3029 (#64565): compute current reasoning visibility when rows are built, keeping the Loginom projection rules.",
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label."
       }
     },
@@ -89,6 +92,7 @@
       ],
       "note": "Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT.",
       "notes": {
+        ".github/workflows/loginom-e2e.yml": "LAB-3008: run both Loginom browser gates, tabs and package diagrams, and Desktop window tests on GitHub-hosted Linux for oc2-migration. The upstream browser matrix stays gated in check-test.yml.",
         "patches/app-builder-lib@26.15.7.patch": "LAB-2918: allow Windows packaging to name the update cache independently of the app package name.",
         "packages/dashboard/script/build.ts": "LAB-2918: compress the injected Studio script within the existing 17000-byte limit.",
         "patches/vite@8.2.4.patch": "LAB-2586: keep preserved JSX parseable when the dev dependency scan expands import.meta.glob.",
@@ -140,7 +144,14 @@
         "packages/server/src/handlers/integration.ts", "packages/server/test/integration-policy.test.ts",
         "packages/core/src/session/projector.ts", "packages/core/src/session/runner/to-llm-message.ts",
         "packages/core/test/fixture/policy.ts", "packages/core/test/plugin/host.ts", "packages/core/test/plugin/plan.test.ts",
-        "packages/core/test/permission.test.ts", "packages/schema/src/permission.ts", "packages/schema/src/session-event.ts",
+        "packages/core/src/file-mutation.ts", "packages/core/src/tool/plugin/edit.ts", "packages/core/src/tool/plugin/patch.ts",
+        "packages/core/test/tool-edit.test.ts", "packages/core/test/tool-patch.test.ts",
+        "packages/core/src/codemode/fetch.ts", "packages/core/src/tool/plugin/webfetch.ts",
+        "packages/core/src/tool/plugin/image-generate.ts", "packages/core/test/tool-execute.test.ts",
+        "packages/core/test/tool-webfetch.test.ts", "packages/core/test/tool-image-generate.test.ts",
+        "services/site/src/docs/content/permissions.mdx",
+        "packages/core/test/permission.test.ts", "packages/core/test/tool-registry.test.ts",
+        "packages/schema/src/permission.ts", "packages/schema/src/session-event.ts",
         "packages/schema/test/event-manifest.test.ts", "packages/protocol/src/groups/permission.ts", "packages/protocol/openapi.json",
         "packages/server/src/handlers/permission.ts", "packages/server/test/loginom-permissions.test.ts",
         "packages/server/test/loginom-package-docs.test.ts",
@@ -164,9 +175,9 @@
         "packages/core/test/config/reload.test.ts": "LAB-2840: verify that a policy-only edit updates integration recommendations.",
         "packages/server/src/handlers/integration.ts": "LAB-2840: include current recommendation eligibility in the integration response.",
         "packages/server/test/integration-policy.test.ts": "LAB-2840: compare model availability and integration recommendations through HTTP, including a well-known gateway.",
-        "packages/client/src/solid/data.ts": "LAB-2840: refresh loaded integration recommendations when the provider catalog changes.",
-        "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions.",
-        "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions.",
+        "packages/client/src/solid/data.ts": "LAB-2840: refresh loaded integration recommendations when the provider catalog changes. LAB-2926: preserve the interruption reason and last-known activity in the live transcript.",
+        "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions. LAB-3029 (#65899): recognize blanket action denies followed by narrow denies. LAB-3029 (#66000): calculate the saved scope for web approvals and match root queries with or without a slash.",
+        "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions. LAB-3029 (#65899): cover blanket denies and reachable exceptions. LAB-3029 (#66000): cover persisted web approval for a repeated slashless query, a different host and port, and configured denial.",
         "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2697: check that a copy-only conversation grant leaves a simultaneous ordinary Save question pending.",
         "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
       }
@@ -207,7 +218,11 @@
         "packages/core/src/plugin/product.ts", "packages/core/src/plugin/host.ts", "packages/core/src/plugin/storage.ts",
         "packages/protocol/openapi.json", "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",
         "packages/server/test/loginom-instructions.test.ts"
-      ]
+      ],
+      "notes": {
+        "packages/app/src/session/timeline/virtualizer.tsx": "LAB-3029 (#64565): mount each virtual row with the matching projection row and preserve selection restoration.",
+        "packages/app/component-tests/timeline-virtualizer.fixture.tsx": "LAB-3029 (#64565): exercise rows leaving or changing during reconciliation."
+      }
     },
     {
       "id": "CAT-20",
@@ -225,7 +240,7 @@
       "notes": {
         "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin. LAB-2676: Match mock JSON responses to the protocol by HTTP method and path.",
-        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types. LAB-2945: Report the requested page size to message list observers.",
+        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types. LAB-2945: Report the requested page size to message list observers. LAB-2838: answer conversation-skill availability as the server does in a dashboard chat.",
         "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission."
       }
     },
@@ -263,6 +278,8 @@
         "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts"
       ],
       "notes": {
+        "packages/app/src/runtime/server/data.test.ts": "LAB-2926: assert that a restart event populates the live transcript interruption alongside the refreshed session.",
+        "packages/core/src/tool.ts": "LAB-3029 (#65899): use the shared action-denial check in the snapshot and Code Mode while preserving Loginom tool hooks.",
         "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries. LAB-2838: count the product plugin's own_skill_draft tool among the Location tools.",
         "packages/server/test/loginom-package-state.test.ts": "LAB-2856: validate and forward the approved conversation scope on prepareQuit.",
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
@@ -783,7 +800,9 @@
         "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
-        "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID.",
+        "packages/app/component-tests/timeline-virtualizer.spec.ts": "LAB-3029 (#64565): verify rows keep their identities through removals and repeated keys.",
+        "packages/app/test-browser/timeline-projection.test.ts": "LAB-3029 (#64565): verify empty completed reasoning disappears in one publication.",
+        "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID. LAB-3008: keep the connection outage active until the variables alert appears so background polling cannot consume it.",
         "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures.",
         "packages/app/vite.js": "C3.7b: pre-optimize the lazy local package reader's XML and ZIP dependencies so opening a package does not reload the development window.",
         "packages/server/test/loginom-package-variables.test.ts": "C3.7b HTTP coverage for schema and variables RPCs in one Location, including generation checks on stored projections.",
@@ -835,7 +854,7 @@
         "packages/app/test-browser/builtin-plugins.test.ts": "C2.1: covers registration of the Loginom built-in in gui-plugins/src/main.ts and gui-plugins/src/renderer.ts. LAB-2394: these three paths stay with CAT-10.",
         "packages/gui-plugins/src/loginom-gui/documentation-run.ts": "LAB-2924: confirm documentation from completed local emit receipts with the expected output paths.",
         "packages/app/e2e/regression/menu-scrollbars.spec.ts": "LAB-2621: exercise the overflowing list through the Search action moved in PR #1461.",
-        "packages/app/e2e/regression/mobile-plugins.spec.ts": "LAB-2621: account for the read-only Loginom RPCs from PR #1533 while still checking that staging a comment sends no write.",
+        "packages/app/e2e/regression/mobile-plugins.spec.ts": "LAB-2621: account for the read-only Loginom RPCs from PR #1533 while still checking that staging a comment sends no write. LAB-2838: count the conversation-skill availability check as a background read.",
         "packages/app/e2e/regression/mobile-timeline-scroll.spec.ts": "LAB-2621: wait for the timeline to reveal its rows, hit-test below the package-state strip from PR #1533, and release a resting touch.",
         "packages/app/e2e/regression/multi-server.spec.ts": "LAB-2621: wait for the routed transcript request before advancing the resolution timeout.",
         "packages/app/e2e/utils/command-palette.ts": "LAB-2621: serve idle Loginom package, busy and window reads introduced by PR #1533.",
