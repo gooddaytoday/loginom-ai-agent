@@ -143,3 +143,60 @@ test("Check reads local and Loginom packages and opens verified findings", async
     await info.attach("package reads", { path: evidence, contentType: "application/json" })
   })
 })
+
+test("Check opens its conversation after admission and sends one interrupt per stop", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw Error("Missing Playwright app URL")
+
+  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+    const waiting = Promise.withResolvers<void>()
+    const releaseWait = Promise.withResolvers<void>()
+    const interrupt = Promise.withResolvers<void>()
+    const releaseInterrupt = Promise.withResolvers<void>()
+    let interrupts = 0
+
+    await page.route("**/api/experimental/session/*/wait", async (route) => {
+      waiting.resolve()
+      await releaseWait.promise
+
+      // The wizard cancels its pending wait when the user stops the check.
+      await route.abort().catch(() => undefined)
+    }, { times: 1 })
+    await page.route(/\/api\/session\/[^/]+\/interrupt(?:\?|$)/, async (route) => {
+      interrupts += 1
+      interrupt.resolve()
+      await releaseInterrupt.promise
+      await route.fallback()
+    })
+
+    try {
+      await openCheck(page)
+      await page.getByLabel("С компьютера", { exact: true }).setInputFiles(path.join(gate.directory, sales))
+      await consent(page)
+      await runCheck(page)
+      await waiting.promise
+      await expect(page.getByRole("button", { name: "Открыть полный разговор" })).toBeVisible()
+
+      const stop = page.getByRole("button", { name: "Остановить", exact: true })
+      await stop.evaluate((button: HTMLButtonElement) => {
+        button.click()
+        button.click()
+      })
+      await interrupt.promise
+      await expect(page.getByText("Останавливаем проверку…", { exact: true })).toBeVisible()
+      await expect(stop).toHaveCount(0)
+
+      releaseInterrupt.resolve()
+      await expect(page.getByText("Проверка остановлена.", { exact: true })).toBeVisible()
+      expect(interrupts).toBe(1)
+
+      await page.getByRole("button", { name: "Назад", exact: true }).click()
+      await consent(page)
+      await runCheck(page)
+      await expect(page.getByRole("heading", { name: "Проверка завершена", exact: true })).toBeVisible()
+      expect(interrupts).toBe(1)
+    } finally {
+      releaseWait.resolve()
+      releaseInterrupt.resolve()
+    }
+  })
+})

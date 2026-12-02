@@ -534,6 +534,7 @@ export default {
   "check.improvePrompt": "Improve the scenario “{{name}}” based on the check findings.",
   "check.failed": "Could not check the package.",
   "check.unconfirmed": "The check result could not be confirmed.",
+  "check.stopping": "Stopping the check…",
   "check.stopped": "Check stopped.",
   "docs.steps": "Wizard steps",
   "docs.parameters": "Parameters",

@@ -520,6 +520,7 @@ export default {
   "check.improvePrompt": "Внести улучшения в сценарий «{{name}}» по замечаниям проверки.",
   "check.failed": "Не удалось проверить пакет.",
   "check.unconfirmed": "Результат проверки не подтверждён.",
+  "check.stopping": "Останавливаем проверку…",
   "check.stopped": "Проверка остановлена.",
   "docs.steps": "Шаги мастера",
   "docs.parameters": "Параметры",

@@ -33,8 +33,8 @@
       ],
       "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes.",
       "notes": {
-        "packages/app/component-tests/loginom-check.spec.ts": "LAB-2965: verify node links, module-level findings and the empty report.",
-        "packages/app/e2e/user-story/loginom-check.gate.ts": "LAB-2965: verify both package sources, verified findings and diagram navigation.",
+        "packages/app/component-tests/loginom-check.spec.ts": "LAB-2965: verify node links, module-level findings, the empty report and visible desktop column headings.",
+        "packages/app/e2e/user-story/loginom-check.gate.ts": "LAB-2965: verify both package sources, verified findings, diagram navigation and the running and stopping wizard states.",
         "packages/app/e2e/utils/loginom-gate.ts": "LAB-2965: serve the check scenario from the browser app origin and record reads.",
         "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-2957: verify ready and coming-soon catalog entries on desktop and narrow viewports. LAB-2965: Check is now available.",
         "packages/server/test/fixture/loginom-gate-server.ts": "LAB-2965: serve temporary package files and count the check's reads and model calls.",
