@@ -5,7 +5,7 @@ import { Checkbox } from "@opencode/ui/checkbox"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import type definition from "./index"
-import { bundledItems, catalogItems, isReady, kinds, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
+import { bundledItems, catalogItems, isReady, kinds, stageDEntriesEnabled, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
 import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
 
@@ -99,12 +99,16 @@ export default function CatalogPage() {
   const setKind = (kind?: Kind) => setFilters({ ...filters(), kind })
   const setQuery = (query: string) => setFilters({ ...filters(), query })
 
+  const entries = stageDEntriesEnabled(ctx.app.channel)
+    ? catalogItems
+    : bundledItems.map((item) => ({ ...item, readiness: "ready" as const }))
+
   const source = createMemo(() => {
     if (tab() === "mine") return []
 
-    if (tab() === "installed") return bundledItems
+    if (tab() === "installed") return entries.filter((item) => item.installed)
 
-    return catalogItems
+    return entries
   })
 
   const items = createMemo(() => {
@@ -192,7 +196,7 @@ export default function CatalogPage() {
     ))
   }
 
-  const open = (item: (typeof catalogItems)[number]) => {
+  const open = (item: (typeof entries)[number]) => {
     if (!isReady(item)) return
 
     ctx.dialogs.open((dialog) => (
@@ -375,7 +379,7 @@ export default function CatalogPage() {
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
                     <ui.Button disabled>{t("catalog.own.publish")}</ui.Button>
-                    <span class="text-xs text-v2-text-text-muted">{t("catalog.soon")}</span>
+                    <span class="text-xs text-v2-text-text-muted">{t("catalog.own.soon")}</span>
                   </div>
                   <Show
                     when={(() => {

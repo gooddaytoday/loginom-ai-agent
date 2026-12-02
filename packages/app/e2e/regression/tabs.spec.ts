@@ -472,11 +472,8 @@ for (const viewport of [
     await (await chooser).setFiles({ name: localName, mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
     const removeLocal = page.getByRole("button", { name: `Убрать пакет ${localName}`, exact: true })
     await expect(removeLocal).toBeVisible()
-    await expect(page.getByRole("button", { name: "Проверить · Скоро", exact: true })).toHaveCount(2)
-
-    for (const check of await page.getByRole("button", { name: "Проверить · Скоро", exact: true }).all()) {
-      await expect(check).toBeDisabled()
-    }
+    await expect(page.getByRole("button", { name: "Проверить · Скоро", exact: true })).toBeDisabled()
+    await expect(page.getByRole("button", { name: "Проверить", exact: true })).toBeEnabled()
 
     await expect(cardAction).toHaveCount(2)
     await removeLocal.click()

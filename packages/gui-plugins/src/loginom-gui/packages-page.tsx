@@ -1,6 +1,6 @@
 import { usePlugin } from "@opencode/plugin/gui"
 import { For, Match, Show, Switch } from "solid-js"
-import { upcomingPackageActions } from "./catalog"
+import { stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
 import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
 import { SelectedPackageDiagram } from "./package-schema/page"
@@ -14,6 +14,7 @@ export default function Packages(props: {
 }) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
+  const stageD = stageDEntriesEnabled(ctx.app.channel)
   const local = () => props.selected?.kind === "file" ? props.selected.file : undefined
   const remote = () => props.selected?.kind === "loginom" ? props.selected : undefined
 
@@ -62,7 +63,7 @@ export default function Packages(props: {
         </Switch>
         <section class="flex flex-col gap-2" aria-label={ctx.t("packages.actions")}>
           <h2 class="text-16-medium">{ctx.t("packages.actions")}</h2>
-          <Show when={props.selected}>
+          <Show when={stageD ? props.selected : remote()}>
             <div class="grid gap-2 sm:grid-cols-2">
               <Show when={remote()}>
                 {(entry) => (
@@ -82,7 +83,7 @@ export default function Packages(props: {
                   </For>
                 )}
               </Show>
-              <For each={upcomingPackageActions}>
+              <For each={stageD ? upcomingPackageActions : []}>
                 {(action) => (
                   <button
                     type="button"
