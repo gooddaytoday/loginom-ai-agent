@@ -66,7 +66,7 @@ function trimFilter(dir: string, config: Configuration) {
 }
 
 test.each(channels)("channel identity for $channel", ({ channel, appId, name, slug }) => {
-  const config = load(channel)
+  const config = load(channel, "linux-x64")
   expect(config.appId).toBe(appId)
   // electron-builder installs Linux packages into /opt/<productName>.
   expect(config.productName).toBe(process.platform === "linux" ? slug : name)
@@ -116,16 +116,17 @@ test.each(channels)("the $channel packaging names nothing of OpenCode", ({ chann
   expect(names).toEqual([])
 })
 
-// The per-user install directory and the updater cache come from the package name, not from the config's
-// own fields. They must stay those of the published 0.4 installers: the install moves out of the shared
-// directory, and the uninstaller finds the cache.
-test.each(channels)("the $channel installer keeps the 0.4 directory and updater cache names", async ({ channel }) => {
-  const packager = new Packager({ projectDir: import.meta.dirname, config: load(channel) })
-
+test.each(channels)("Windows URI and installer cache for $channel", async ({ channel, slug }) => {
+  const config = load(channel, "windows-x64")
+  const packager = new Packager({ projectDir: import.meta.dirname, config })
   await packager.validateConfig()
-  const app = new AppInfo(packager, null)
+  const app = new AppInfo(packager, config.win ?? null)
+
+  // NSIS discovers old installations under this shared name before moving each to its app ID.
   expect(getWindowsInstallationDirName(app, false)).toBe("@loginom-ai-agentdesktop")
-  expect(app.updaterCacheDirName).toBe("@loginom-ai-agentdesktop-updater")
+  expect(config.protocols).toEqual({ name: "Loginom AI Agent", schemes: [slug] })
+  expect(app.productFilename).toBe(slug)
+  expect(app.updaterCacheDirName).toBe(channel === "prod" ? "@loginom-ai-agentdesktop-updater" : `${slug}-updater`)
 })
 
 // Installers run only on Windows (script/windows-installer.test.ts), so here the include is read as text.
@@ -160,8 +161,8 @@ test("the installer verifies the installed app, and the uninstaller removes the 
   )
   expect(macro("removeProtocolKey")).toEqual(
     expect.arrayContaining([
-      `ReadRegStr $0 HKCU "Software\\Classes\\${Product.scheme}\\shell\\open\\command" ""`,
-      `DeleteRegKey HKCU "Software\\Classes\\${Product.scheme}"`,
+      `ReadRegStr $0 HKCU "Software\\Classes\\\${PRODUCT_FILENAME}\\shell\\open\\command" ""`,
+      `DeleteRegKey HKCU "Software\\Classes\\\${PRODUCT_FILENAME}"`,
     ]),
   )
 

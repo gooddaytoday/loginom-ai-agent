@@ -77,8 +77,9 @@
       ],
       "note": "Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT.",
       "notes": {
+        "patches/app-builder-lib@26.15.7.patch": "LAB-2918: allow Windows packaging to name the update cache independently of the app package name.",
         "patches/vite@8.2.4.patch": "LAB-2586: keep preserved JSX parseable when the dev dependency scan expands import.meta.glob.",
-        "packages/desktop/electron-builder.config.ts": "LAB-2814: let AppRun select the Chromium sandbox when launching from the AppImage desktop entry.",
+        "packages/desktop/electron-builder.config.ts": "LAB-2814: let AppRun select the Chromium sandbox when launching from the AppImage desktop entry. LAB-2918: set the Windows URI and updater cache per channel, preserving the 0.4 production identity.",
         "packages/cli/script/build.ts": "LAB-2826: exclude the Windows ia32 ffi-rs optional binding from the x64 and arm64 Bun executables."
       }
     },
@@ -96,7 +97,10 @@
       "paths": [
         "packages/desktop/icons/**", "packages/desktop/resources/**", "packages/app/public/**", "docs/upstream/**", ".loginom-ai-agent/**",
         ".opencode/**", "specs/**", "sdks/**", "*.md", "packages/*/*.md", "packages/*/README*"
-      ]
+      ],
+      "notes": {
+        "packages/desktop/resources/windows/installer.nsh": "LAB-2918: remove the channel URI key only when the command points to this installation's executable."
+      }
     },
     {
       "id": "CAT-04",
@@ -427,7 +431,13 @@
       "id": "CAT-09",
       "title": "Desktop main process, preload, renderer and window tests",
       "note": "Plugin inventory is ready without waiting for the bundled CLI; setup still resolves the CLI before starting a main plugin (LAB-2276).",
-      "paths": ["packages/desktop/**"]
+      "paths": ["packages/desktop/**"],
+      "notes": {
+        "packages/desktop/src/main/constants.ts": "LAB-2918: select the URI scheme for the desktop channel and platform.",
+        "packages/desktop/src/main/lifecycle/environment.ts": "LAB-2918: register the desktop channel URI scheme.",
+        "packages/desktop/src/main/lifecycle/deep-link.ts": "LAB-2918: accept the channel URI from the command line on Windows at both cold and warm starts.",
+        "packages/desktop/src/main/lifecycle/index.ts": "LAB-2918: pass the desktop channel URI scheme through link handling."
+      }
     },
     {
       "id": "CAT-23",
