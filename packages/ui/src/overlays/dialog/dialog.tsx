@@ -28,6 +28,8 @@ export interface DialogProps extends ParentProps {
   fit?: boolean
   onCloseAutoFocus?: ComponentProps<typeof Content>["onCloseAutoFocus"]
   preventBackdropDismiss?: boolean
+  /** Keeps the top dialog open when Escape is pressed. */
+  preventEscapeDismiss?: boolean
 }
 
 export interface DialogHeaderProps extends ParentProps {
@@ -111,11 +113,13 @@ export function Dialog(props: DialogProps) {
     "children",
     "onCloseAutoFocus",
     "preventBackdropDismiss",
+    "preventEscapeDismiss",
   ])
 
   const layer = useDialogLayer()
   let focusTimer: ReturnType<typeof setTimeout> | undefined
   createEffect(() => layer?.setBackdropDismiss(!local.preventBackdropDismiss))
+  createEffect(() => layer?.setEscapeDismiss(!local.preventEscapeDismiss))
   onCleanup(() => clearTimeout(focusTimer))
 
   return (

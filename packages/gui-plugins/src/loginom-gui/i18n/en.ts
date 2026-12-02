@@ -121,6 +121,21 @@ export const dict = {
 }
 
 export default {
+  "close.title": "Close conversation?",
+  "close.message": "Package “{{package}}” in “{{conversation}}” has unsaved changes.",
+  "close.untitledPackage": "Untitled package",
+  "close.untitledConversation": "New conversation",
+  "close.save": "Save in Loginom",
+  "close.discard": "Close without saving",
+  "close.cancel": "Cancel",
+  "close.pending": "Finishing in Loginom…",
+  "close.stateFailed": "Could not check the package in Loginom.",
+  "close.failed": "Could not close the package in Loginom.",
+  "close.saveFailed": "Could not confirm that the package was saved and closed in Loginom.",
+  "close.needsDestination": "Choose a destination and save the package in the Loginom window, then try closing again.",
+  "close.keptOpen": "The conversation is still open.",
+  "close.savedNote": "You saved “{{package}}” before closing",
+  "close.discardedNote": "Closed without saving",
   "failure.title": "Step not completed",
   "failure.checkTitle": "Check the package state",
   "failure.appliedTitle": "Step applied",

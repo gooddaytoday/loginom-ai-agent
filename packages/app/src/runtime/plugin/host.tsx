@@ -24,6 +24,7 @@ import {
 import { createStore } from "solid-js/store"
 import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry } from "@opencode/plugin/gui/host"
 import {
+  BeforeSessionClose,
   BuiltinContract,
   ComposerNoteHandler,
   BuiltinProviderSetup,
@@ -842,6 +843,9 @@ function createHost(input: HostInput) {
         const registryID = registry.id
         const toolRenderer = registryID === ToolRenderer.id
         const restrictSlot = registryID === BuiltinSlot.id && !builtin
+
+        if (registryID === BeforeSessionClose.id && !builtin)
+          throw new Error("Only built-in plugins can guard session closes")
 
         if (toolRenderer && !builtin) throw new Error("Only built-in plugins can add tool renderers")
 
