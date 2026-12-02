@@ -82,7 +82,7 @@ export function connectionSettings(
       return input?.retryProfile ? status("connection.read", {}, "unavailable") : settledStatus()
     },
     async probe(_input, { signal }) {
-      if (ServiceHost.connectionSettings.startup()) return { reachable: false }
+      if (!ServiceHost.connected()) return { reachable: false }
       return Schema.decodeUnknownSync(ConnectionProbe)(await request("connection.probe", {}, 4500, signal))
     },
     async check(candidate: Candidate, context: { signal: AbortSignal }) {

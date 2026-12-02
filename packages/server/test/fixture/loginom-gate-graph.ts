@@ -60,6 +60,7 @@ export function gateGraph() {
     .slice(1)
     .map((line) => Number(line.split(";")[0]))
   const rows = new Map<string, number>()
+  const imported = graph.nodes[0]
 
   const connect = (target: string, input: unknown) => {
     const [link] = inputLink(input)
@@ -75,10 +76,12 @@ export function gateGraph() {
   }
 
   return {
+    nodes: () => graph.nodes.map((node) => ({ id: node.ref.node_id, label: node.label })),
     snapshot() {
       return {
         links: graph.links.map((edge) => `${edge.source}→${edge.target}`),
         resultRows: graph.links.some((edge) => edge.target === "result") ? resultRows() : 0,
+        importLabel: imported.label,
       }
     },
     async apply(request: Record<string, unknown>) {
@@ -98,6 +101,7 @@ export function gateGraph() {
           rows.set("filter", count)
           return output(request.operation_id, "filter", count)
         }
+        case "gate-result-conflict":
         case "gate-result-relinked": {
           const target = await prepareNodeTarget({
             request: {
@@ -130,8 +134,25 @@ export function gateGraph() {
                 return { status: "SUCCEEDED", cleanup_complete: true, effect_possible: true }
               },
             },
-            record: async (event: unknown) => event,
+            record: async (event: { phase: string }) => {
+              // A manual rename arrives after the target checkpoint, before the first graph write.
+              if (request.operation_id === "gate-result-conflict" && event.phase === "node_target_checkpoint") {
+                imported.label = "Импорт вручную"
+              }
+              return event
+            },
           })
+          if (target.status === "NOT_APPLIED") {
+            assert.equal(target.error_code, "NODE_GRAPH_CONFLICT")
+            return {
+              ...output(request.operation_id, "result", resultRows()),
+              status: target.status,
+              phase: target.phase,
+              effect_possible: target.partial_effect,
+              cleanup_complete: target.cleanup_complete,
+              error: { code: target.error_code, message: target.error },
+            }
+          }
           assert.equal(target.status, "SUCCEEDED", target.error)
           return output(request.operation_id, "result", resultRows(), target.replaced_links)
         }
