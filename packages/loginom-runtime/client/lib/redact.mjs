@@ -111,6 +111,7 @@ const fields = [
   /\b(?:[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)|api[_-]?key|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret)\b["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)/,
 ];
 const bareQuery = /[?&][\w%.-]+=[^\s<>"'`]+/;
+const httpUrlPattern = new RegExp(fields[0].source, 'gi');
 const driverFieldPattern = new RegExp([fields[0].source, textDriverAssignment].join('|'), 'gi');
 const logDriverFieldPattern = new RegExp([fields[0].source, bareQuery.source, textDriverAssignment].join('|'), 'gi');
 const fieldPattern = new RegExp(fields.map(field => field.source).join('|'), 'gi');
@@ -670,7 +671,7 @@ function* urlNormalizationEdits(raw, normalized, offset) {
   }
 }
 
-function* textFieldEdits(raw, logQueries, preserveUnredacted) {
+function* textFieldEdits(raw, logQueries, preserveUnredacted, normalizedURLs) {
   for (const match of raw.matchAll(logQueries ? logFieldPattern : fieldPattern)) {
     const part = match[0], offset = match.index;
     if (part[0] === '?' || part[0] === '&') {
@@ -700,11 +701,13 @@ function* textFieldEdits(raw, logQueries, preserveUnredacted) {
       queryMasks.every(edit=>raw.slice(edit.start,edit.end)===edit.replacement)) continue;
     const head = part.slice(0, hasQuery ? query : hash < 0 ? part.length : hash);
     const normalized = href.split('#', 1)[0];
+    if (head !== normalized) normalizedURLs?.add(normalized);
     yield* urlNormalizationEdits(head,normalized,offset);
     yield* queryMasks;
     if (hash >= 0) {
       const original = part.slice(hash);
       const replacement = hideFragment ? '#' + marker : hasQuery ? original : href.slice(normalized.length);
+      if (!hideFragment && original !== replacement) normalizedURLs?.add(normalized);
       yield replacementEdit(original,replacement,offset+hash,true);
     }
   }
@@ -817,20 +820,20 @@ function casePatterns(variants) {
   return [...new Set(variants)].filter(Boolean).map(variant=>[variant,new RegExp(RegExp.escape(variant),'giu')]);
 }
 
-function* caseMatches(raw, patterns) {
+function* caseMatches(raw, patterns, includeExact = false) {
   for (const [variant, pattern] of patterns) {
     pattern.lastIndex = 0;
     let match;
     while ((match = pattern.exec(raw))) {
-      if (match[0] !== variant) yield match;
+      if (includeExact || match[0] !== variant) yield match;
       // Start after the first scalar to visit overlapping occurrences.
       pattern.lastIndex = match.index + (raw.codePointAt(match.index) > 0xffff ? 2 : 1);
     }
   }
 }
 
-export function* caseVariantEdits(raw, variants) {
-  for (const match of caseMatches(raw,casePatterns(variants)))
+export function* caseVariantEdits(raw, variants, includeExact = false) {
+  for (const match of caseMatches(raw,casePatterns(variants),includeExact))
     yield {start:match.index,end:match.index + match[0].length,replacement:marker};
 }
 
@@ -885,6 +888,7 @@ export function trackedRedaction(value, additional = []) {
   return {
     get value() { return value; },
     apply,
+    add(edits) { pending = unionNativeIntervals(pending, edits); },
     replace(pattern, replace, preserveEdges = false) {
       if (!pending.length) {
         value = value.replaceAll(pattern, replace);
@@ -940,11 +944,11 @@ function percentDecoded(raw) {
   };
 }
 
-function* encodedCaseVariantEdits(raw, values) {
+function* encodedCaseVariantEdits(raw, values, includeExact = false) {
   if (!raw.includes('%')) return;
   const decoded = percentDecoded(raw);
   if (raw === decoded.text) return;
-  for (const edit of caseVariantEdits(decoded.text, values)) {
+  for (const edit of caseVariantEdits(decoded.text, values, includeExact)) {
     const start = decoded.sourceIndex(edit.start, false), end = decoded.sourceIndex(edit.end, true);
     if (end - start > edit.end - edit.start) yield {...edit,start,end};
   }
@@ -953,7 +957,7 @@ function* encodedCaseVariantEdits(raw, values) {
 const knownSpellings = value => [value, JSON.stringify(value).slice(1, -1)];
 
 export function createRedactor(knownValues = [], {
-  logQueries = false, sanitizeNativeErrors = false, includeShortKnownValues = false, extraMask,
+  logQueries = false, sanitizeNativeErrors = false, includeShortKnownValues = false, maskKnownNumbers = false, extraMask,
 } = {}) {
   const minKnownLength = includeShortKnownValues ? 1 : 4;
   const known = new Set(knownValues.filter(value => typeof value === 'string' && value.length >= minKnownLength));
@@ -967,12 +971,22 @@ export function createRedactor(knownValues = [], {
       (!caseVariantEdits(raw, shortKnown).next().done || !encodedCaseVariantEdits(raw, shortValues).next().done);
   const shortWhole = shortKnown.map(value => new RegExp('^' + RegExp.escape(value) + '$', 'iu'));
   const isShortWhole = value => shortKnown.includes(value) || shortWhole.some(pattern => pattern.test(value));
-  const knownCaseEdits = (raw, extra = []) => [
-    ...caseVariantEdits(raw, [...Array.from(known, knownSpellings).flat(), ...extra]),
-    ...(known.size ? encodedCaseVariantEdits(raw, known) : []),
+  const knownCaseEdits = (raw, extra = [], includeExact = false) => [
+    ...caseVariantEdits(raw, [...Array.from(known, knownSpellings).flat(), ...extra], includeExact),
+    ...(known.size ? encodedCaseVariantEdits(raw, known, includeExact) : []),
   ];
   const addedEdits = raw => [...(known.size ? knownCaseEdits(raw) : []), ...(extraMask?.edits(raw) ?? [])];
   const scalar = value => JSON.isRawJSON(value) ? JSON.parse(value.rawJSON) : value;
+  function maskNumber(value, number) {
+    if (!maskKnownNumbers || typeof number !== 'number') return value;
+    const canonical = String(number).toLowerCase();
+    const source = JSON.isRawJSON(value) ? value.rawJSON.toLowerCase() : canonical;
+    for (const secret of known) {
+      const literal = secret.toLowerCase();
+      if (canonical.includes(literal) || source.includes(literal)) return marker;
+    }
+    return value;
+  }
   // Exact known values go first, before any pattern can split one of them.
   function replaceKnown(text, replacement = marker) {
     const replace = match => replacement === knownMark ? knownMark.repeat(match.length) : replacement;
@@ -984,7 +998,7 @@ export function createRedactor(knownValues = [], {
       if (pattern) text.replace(pattern, replace);
     }
   }
-  function text(raw, preserveUnredacted = false) {
+  function text(raw, preserveUnredacted = false, insideJSON = false) {
     const cleaned = trackedRedaction(raw, addedEdits(raw));
     replaceKnown(cleaned);
     cleaned.apply(driverPasswordEdits(cleaned.value, logQueries));
@@ -995,8 +1009,20 @@ export function createRedactor(knownValues = [], {
     cleaned.replace(binaryValue, () => '[binary omitted]');
     // A case variant can itself contain a password label or URL delimiter.
     // Finish the existing scans before masking that text.
-    cleaned.apply(textFieldEdits(cleaned.value, logQueries, preserveUnredacted));
-    extraMask?.apply(cleaned);
+    const normalizedURLs = known.size ? new Set() : undefined;
+    cleaned.apply(textFieldEdits(cleaned.value, logQueries, preserveUnredacted, normalizedURLs));
+    // Disjoint URL rewrites can discard the source positions of text that
+    // survived. Match again on the canonical URL, alongside projected masks.
+    if (normalizedURLs?.size) {
+      for (const {0:url, index} of cleaned.value.matchAll(httpUrlPattern)) {
+        if (!normalizedURLs.has(url.split(/[?#]/, 1)[0])) continue;
+        const markers = [...url.matchAll(/\[redacted\]|%5Bredacted%5D/g)];
+        const edits = knownCaseEdits(url, [], true).filter(edit => !markers.some(mark =>
+          edit.start >= mark.index && edit.end <= mark.index + mark[0].length));
+        cleaned.add(edits.map(edit => ({...edit,start:index+edit.start,end:index+edit.end})));
+      }
+    }
+    extraMask?.apply(cleaned, insideJSON);
     const masked = cleaned.finish();
     // Apply the usual invalid-URL fallback if a new mask lands in an authority.
     // Results and their journal acknowledgements then use the same representation.
@@ -1051,7 +1077,7 @@ export function createRedactor(knownValues = [], {
             typeof item === 'number' ? JSON.rawJSON(context.source) : item);
           if (typeof parsed === 'string') {
             if (extraMask) {
-              const cleaned = text(parsed, options.preserveUnredacted);
+              const cleaned = text(parsed, options.preserveUnredacted, true);
               return cleaned === parsed ? value : JSON.stringify(cleaned);
             }
             return isShortWhole(parsed) || known.has(parsed) || addedEdits(parsed).some(edit=>edit.start===0 && edit.end===parsed.length)
@@ -1069,11 +1095,15 @@ export function createRedactor(knownValues = [], {
         }
         catch (error) { if (!(error instanceof SyntaxError)) throw error; }
       }
-      return text(value, options.preserveUnredacted);
+      return text(value, options.preserveUnredacted, true);
     }
-    if (value == null || typeof value === 'number' || typeof value === 'boolean') return value;
+    if (typeof value === 'number') return maskNumber(value, value);
+    if (value == null || typeof value === 'boolean') return value;
     if (typeof value !== 'object' || seen.has(value)) throw new Error('Unsupported redaction input');
-    if (JSON.isRawJSON(value) && typeof scalar(value) === 'number') return value;
+    if (JSON.isRawJSON(value)) {
+      const number = scalar(value);
+      if (typeof number === 'number') return maskNumber(value, number);
+    }
     seen.add(value);
     try {
       if (Buffer.isBuffer(value) || value instanceof Uint8Array) return '[binary omitted]';
@@ -1088,7 +1118,7 @@ export function createRedactor(knownValues = [], {
         // Parsed JSON keys are user data. Short matches hide the full key.
         const keyText = trackedRedaction(key, addedEdits(key));
         replaceKnown(keyText);
-        extraMask?.apply(keyText);
+        extraMask?.apply(keyText, true);
         const maskedKey = options.parsedJson && hasShortKnown(key) ? marker : keyText.finish();
         let outputKey = maskedKey;
         if (maskedKey !== key) {
@@ -1100,7 +1130,7 @@ export function createRedactor(knownValues = [], {
         const item=options.omitWorkspaceUiText?omitWorkspaceUiField(value,key,raw):raw;
         if (usageCounters.has(key)) {
           const count = scalar(item);
-          result[outputKey] = count === null || (Number.isSafeInteger(count) && count >= 0) ? item : marker;
+          result[outputKey] = count === null || (Number.isSafeInteger(count) && count >= 0) ? maskNumber(item, count) : marker;
         }
         else if (secretField(key) || (logQueries && oauthField(value, key))) result[outputKey] = marker;
         // A native failure and its native copy keep the nativeText form, so the

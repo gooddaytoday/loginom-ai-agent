@@ -294,11 +294,11 @@ function archiveSecretMask(values: string[], users: string[], allowed: readonly 
 
   return {
     edits,
-    apply(text: TrackedRedaction) {
+    apply(text: TrackedRedaction, insideJSON: boolean) {
       for (const variant of exact) text.replace(variant, () => "[redacted]")
       maskLogins(text, users)
       exportHome(text)
-      maskHosts(text, allowed)
+      maskHosts(text, allowed, insideJSON)
     },
   }
 }
@@ -345,7 +345,7 @@ const hostLabel = (host: string) => "host-" + sha256(host.toLowerCase()).slice(0
 // Internal server addresses: URL hosts and bare `name:port` outside the public
 // list, IPv4/IPv6 literals except loopback and intranet-only names. URL user
 // info is always removed. Scheme and port remain readable.
-export function maskHosts(input: string | TrackedRedaction, allowed: readonly string[] = PUBLIC_HOSTS) {
+export function maskHosts(input: string | TrackedRedaction, allowed: readonly string[] = PUBLIC_HOSTS, insideJSON = false) {
   const text = typeof input === "string" ? trackedRedaction(input) : input
   text.replace(
     /\b([a-z][a-z0-9+.-]*:\/\/)(?:([^\s/?#@"'<>\\`[\]]*)@)?(\[[0-9a-f:.%\w]+\]|[^\s/?#:"'<>\\`@[\]]+)/gi,
@@ -373,7 +373,9 @@ export function maskHosts(input: string | TrackedRedaction, allowed: readonly st
     if (/^(?:[a-z0-9-]+\.)+(?:local|lan|corp|internal|intranet|home\.arpa)$/i.test(host) && !host.startsWith("-"))
       return hostLabel(host) + suffix
     // Bare `name.with.dots:port`, as Desktop logs a proxy authority; not paths or user info.
-    if (port === undefined || Number(port) > 65535 || /[@/\\]/.test(source[offset - 1] ?? "")) return token
+    // A JSON string had a preceding quote in the original archive scan.
+    const preceding = source[offset - 1] ?? (insideJSON ? '"' : "")
+    if (port === undefined || Number(port) > 65535 || "@/\\".includes(preceding)) return token
     if (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(host) || host.startsWith("host-")) return token
     const tld = host.slice(host.lastIndexOf(".") + 1).toLowerCase()
     if (!/^[a-z][a-z0-9-]*$/.test(tld) || FILE_EXTENSIONS.has(tld) || publicHost(host, allowed)) return token
@@ -441,7 +443,7 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
   const allowed = [...PUBLIC_HOSTS, ...(input.publicHosts ?? [])]
   const secrets = (input.knownSecrets ?? []).filter((value) => typeof value === "string" && value.length >= 4)
   const users = (input.users ?? []).filter((value) => typeof value === "string" && value.length >= 3)
-  const redactor = createRedactor(secrets, { logQueries: true, extraMask: archiveSecretMask(secrets, users, allowed) })
+  const redactor = createRedactor(secrets, { logQueries: true, maskKnownNumbers: true, extraMask: archiveSecretMask(secrets, users, allowed) })
 
   // Runtime keys attempts by sha256(sessionID) (loginom-host/src/host-port.ts).
   const chat = input.sessionID ? sha256(input.sessionID) : undefined

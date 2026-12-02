@@ -10,9 +10,10 @@ export function createRedactor(
     logQueries?: boolean
     sanitizeNativeErrors?: boolean
     includeShortKnownValues?: boolean
+    maskKnownNumbers?: boolean
     extraMask?: {
       edits(raw: string): Iterable<TextEdit>
-      apply(text: TrackedRedaction): void
+      apply(text: TrackedRedaction, insideJSON: boolean): void
     }
   },
 ): {

@@ -599,6 +599,42 @@ test("known secret case masks compare the decoded Base64 and Base64URL secret", 
   expect(JSON.parse(archive.text("chat/session.json")).messages[0].text).toBe(masked)
 })
 
+test("known numeric secrets are masked in the ZIP and its JSON stays valid", async () => {
+  const p = profile()
+  const evidence = { amount: 70013825, larger: 1700138259, partial: 7001382, output_tokens: 70013825, scale: 1e24 }
+  const embedded = '{"amount":7.0013825e7,"partial":7001382,"id":9007199254740993}'
+  const row = { ...evidence, embedded }
+  const expected = { amount: "[redacted]", larger: "[redacted]", partial: 7001382, output_tokens: "[redacted]", scale: "[redacted]" }
+  put(join(p.logs, "run", "main.log"), "observed 70013825 and 7001382\n")
+  put(join(p.logs, "run", "native.json"), JSON.stringify(row))
+  put(join(p.logs, "run", "native.jsonl"), JSON.stringify(row).replace('"amount":70013825', '"amount":7.0013825e7') + "\n")
+  const { zip } = await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+    chat: { messages: [{ role: "user", ...row }] },
+    manifest: { measurements: evidence },
+    knownSecrets: ["70013825", "1E+24", "9007199254740993"],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  expect(archive.text("desktop/run/main.log")).toBe("observed [redacted] and 7001382\n")
+  expect(archive.manifest.measurements).toEqual(expected)
+  const chat = JSON.parse(archive.text("chat/session.json")).messages[0]
+  for (const item of [chat, JSON.parse(archive.text("desktop/run/native.json")), JSON.parse(archive.text("desktop/run/native.jsonl"))]) {
+    expect(item).toMatchObject(expected)
+    expect(JSON.parse(item.embedded)).toEqual({ amount: "[redacted]", partial: 7001382, id: "[redacted]" })
+  }
+})
+
+test("archive proxy masking keeps the original plain and JSON start-of-value behavior", async () => {
+  const p = profile()
+  put(join(p.logs, "run", "main.log"), "proxy.company.ru:3128\nproxy: proxy.company.ru:3128\n")
+  put(join(p.logs, "run", "native.json"), JSON.stringify({ proxy: "proxy.company.ru:3128" }))
+  const { zip } = await buildDiagnosticsArchive({ logs: [{ dir: p.logs, prefix: "desktop" }] })
+  const archive = await unpack(zip)
+  expect(archive.text("desktop/run/main.log")).toMatch(/^proxy\.company\.ru:3128\nproxy: host-[0-9a-f]{8}:3128\n$/)
+  expect(JSON.parse(archive.text("desktop/run/native.json")).proxy).toMatch(/^host-[0-9a-f]{8}:3128$/)
+})
+
 test("P2.2: URL user info is removed for every scheme and the host is masked", async () => {
   const bytes = await archiveBytes({
     lines: ["proxy socks5://alice:S3cretPw@proxy.company.ru:1080", "db postgres://svc:Pg-Pass-77@10.9.8.7:5432/app"],
