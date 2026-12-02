@@ -1970,6 +1970,87 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     await interact(timeout => input.press('Tab', { timeout }));
     if (await input.inputValue() !== value) throw new Error('Loginom file name editor did not commit the requested path');
   };
+  const captureSaveGraph = async () => {
+    try { saveGraph = await page.evaluate(readSaveGraph, Math.min(2000, Math.max(0, remaining() - 1000))); }
+    catch { saveGraph = null; }
+  };
+  const nativeSaveButton = () => {
+    const definition = task.normalization_selector;
+    if (definition?.strategy !== 'data_tid' || definition.match !== 'exact') throw Error('Native Save selector unavailable');
+    return tid('', definition.value);
+  };
+  const verifyOpenCheckpoint = async (before, continuationsBefore) => {
+    const prefix = await ensureReady();
+    const actualPath = normalizeStoredPath((await packageIdentity()).path);
+    const graph = await graphSnapshot(prefix);
+    const workflowMatches = same(workflow, before.workflow_ref);
+    const pathMatches = actualPath === before.path, graphMatches = same(graph, before.graph);
+    record('open_saved_package_observed', { requested_path: before.path, actual_path: actualPath,
+      workflow_ref: workflow, workflow_matches: workflowMatches, path_matches: pathMatches,
+      graph_matches: graphMatches, graph });
+    if (!workflowMatches || !pathMatches || !graphMatches)
+      return result('AMBIGUOUS', { reason: 'Saved destination, workflow or graph changed' });
+    let recovered=[];
+    try { recovered=await bindSavedContinuations(before,[],'recover'); }
+    catch { record('saved_reopen_recovery_refused'); }
+    if(recovered===null)throw Error('Saved graph changed during reopen recovery');
+    const continuationsAfter = await packageContinuations(before.workflow_ref);
+    if(continuationsBefore.length && continuationsAfter.length
+        && !same(continuationsBefore[0].workflow_ref.navigation_path,continuationsAfter[0].workflow_ref.navigation_path)) {
+      await refreshSavedNavigation(continuationsAfter[0]);
+      await ensureReady();
+      await verifyRefreshedSavedGraph(before);
+    }
+    const continuations=recovered.length?recovered:await packageContinuations(before.workflow_ref,
+      {previous:continuationsBefore,path:before.path,graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding.native_prefix});
+    record('save_continuations_observed', { continuations,...(recovered.length?{recovered_reopen:true,native_identity_verified:true}:{}) });
+    transientDialog = false; phase = 'verified';
+    record('postcondition_verified', { proof: 'awaited_save_flow_same_open_workflow', package_path: actualPath,
+      workflow_ref: workflow, graph, reopened: false, persisted_content_verified: false });
+    return result('SUCCEEDED', { package_ref: { kind: 'package', path: actualPath, active_identity: actualPath },
+      reopened: false, workflow_preserved: true, save_completed: true, persisted_content_verified: false, workflow_continuations: continuations });
+  };
+  const saveCurrentCheckpoint = async (before, workflowIds) => {
+    const binding = task.storage_binding;
+    const read = async (cleanDeadline, confirmationDeadline) => (await page.evaluate(readSavedState, {
+      sessionId:binding.session_id, documentId:binding.document_id, account:binding.loginom_account,
+      origin:binding.origin, loginomBuild, packagePath:before.path, cleanDeadline, confirmationDeadline,
+      checkpointOwner:{tabTid:before.workflow_ref.tab_tid, workflowIds},
+    })).modified;
+    await read();
+    const button = nativeSaveButton();
+    transientDialog = true;
+    if (!await button.isVisible() && !await resolve('packages.save_as', {}, {cardinality:'zeroOrOne', stable:false})) {
+      const menu = await resolve('packages.menu');
+      await interact(timeout => menu.click({timeout}));
+    }
+    const staged = await packageCheckpoint();
+    if (!same(staged, before)) throw Error('Package changed after save preflight');
+    if (await button.count() !== 1 || !await button.isVisible() || !await button.isEnabled())
+      throw Error('Native Save control unavailable for the prepared package');
+    await captureSaveGraph();
+    await read();
+    if (task.quit_package) await packageIdentity(task.quit_package);
+    await interact(timeout => button.click({timeout}), true);
+    record('save_requested', {path:before.path, mode:'current'});
+    const assertNoSaveDialog = async () => {
+      for (const selector of ['message.text', 'message.error', 'file_dialog.file_name']) {
+        if (await resolve(selector, {}, {cardinality:'zeroOrOne', stable:false}))
+          throw Error('Native Save opened an unexpected dialog');
+      }
+    };
+    await poll(async () => {
+      await assertNoSaveDialog();
+      return !await button.isVisible();
+    });
+    await waitForNoMask(60000);
+    const cleanDeadline = Math.min(deadline, Date.now()+5000);
+    if (await read(cleanDeadline, Math.min(deadline, cleanDeadline+500)) !== false)
+      throw Error('Native Save did not clear the modified state');
+    await assertNoSaveDialog();
+    record('save_flow_completed', {path:before.path, mode:'current'});
+    return verifyOpenCheckpoint(before, before.continuations);
+  };
   const runPackageSaveAs = async ({ keepOpen = false } = {}) => {
     const before = await packageCheckpoint();
     if (before.package_identity.running)
@@ -1977,6 +2058,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (task.checkpoint && !same(before, task.checkpoint)) throw new Error('Package changed after save preflight');
     if (before.package_identity.read_only && normalizeStoredPath(before.package_identity.path) === before.path)
       throw new Error('The active package is read-only. Save a copy to an explicitly different package path.');
+    const binding = task.storage_binding;
+    if (keepOpen && binding && normalizeStoredPath(before.package_identity.path) === before.path) {
+      const workflowIds = before.continuations.filter(item => item.document_id === binding.document_id)
+        .map(item => item.workflow_ref.workflow_id);
+      if (workflowIds.length) return saveCurrentCheckpoint(before, workflowIds);
+    }
     const normalizeRest = before.package_identity.rest_reference === true
       && ['packages.close','packages.open'].every(symbol => task.action.selector_symbols.includes(symbol));
     const continuationsBefore = await packageContinuations(before.workflow_ref);
@@ -2050,10 +2137,6 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (staged.package_identity.running)
       throw new Error('Cannot save the package while a process is running or its nodes are locked. No save request was sent.');
     if (!same(staged, before)) throw Error('Package changed after save preflight');
-    const captureSaveGraph = async () => {
-      try { saveGraph = await page.evaluate(readSaveGraph, Math.min(2000, Math.max(0, remaining() - 1000))); }
-      catch { saveGraph = null; }
-    };
     await captureSaveGraph();
     await submit('file_dialog.confirm');
     record('save_requested', { path: before.path });
@@ -2103,37 +2186,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (saveError) throw new Error((await saveError.innerText()).slice(0, 500));
     record('save_flow_completed', { path: before.path });
     const normalizationStarted = Date.now();
-    if (keepOpen && !normalizeRest) {
-      const prefix = await ensureReady();
-      const actualPath = normalizeStoredPath((await packageIdentity()).path);
-      const graph = await graphSnapshot(prefix);
-      const workflowMatches = same(workflow, before.workflow_ref);
-      const pathMatches = actualPath === before.path, graphMatches = same(graph, before.graph);
-      record('open_saved_package_observed', { requested_path: before.path, actual_path: actualPath,
-        workflow_ref: workflow, workflow_matches: workflowMatches, path_matches: pathMatches,
-        graph_matches: graphMatches, graph });
-      if (!workflowMatches || !pathMatches || !graphMatches)
-        return result('AMBIGUOUS', { reason: 'Saved destination, workflow or graph changed' });
-      let recovered=[];
-      try { recovered=await bindSavedContinuations(before,[],'recover'); }
-      catch { record('saved_reopen_recovery_refused'); }
-      if(recovered===null)throw Error('Saved graph changed during reopen recovery');
-      const continuationsAfter = await packageContinuations(before.workflow_ref);
-      if(continuationsBefore.length && continuationsAfter.length
-          && !same(continuationsBefore[0].workflow_ref.navigation_path,continuationsAfter[0].workflow_ref.navigation_path)) {
-        await refreshSavedNavigation(continuationsAfter[0]);
-        await ensureReady();
-        await verifyRefreshedSavedGraph(before);
-      }
-      const continuations=recovered.length?recovered:await packageContinuations(before.workflow_ref,
-        {previous:continuationsBefore,path:before.path,graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding.native_prefix});
-      record('save_continuations_observed', { continuations,...(recovered.length?{recovered_reopen:true,native_identity_verified:true}:{}) });
-      transientDialog = false; phase = 'verified';
-      record('postcondition_verified', { proof: 'awaited_save_flow_same_open_workflow', package_path: actualPath,
-        workflow_ref: workflow, graph, reopened: false, persisted_content_verified: false });
-      return result('SUCCEEDED', { package_ref: { kind: 'package', path: actualPath, active_identity: actualPath },
-        reopened: false, workflow_preserved: true, save_completed: true, persisted_content_verified: false, workflow_continuations: continuations });
-    }
+    if (keepOpen && !normalizeRest) return verifyOpenCheckpoint(before, continuationsBefore);
     transientDialog = false;
     await click('packages.menu');
     await poll(() => resolve('packages.close', {}, { cardinality: 'zeroOrOne', stable: false }));
@@ -2201,9 +2254,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       modifiedAfter = modifiedBefore;
       if (modifiedBefore) {
         await click('packages.menu');
-        const definition = task.normalization_selector;
-        if (definition?.strategy !== 'data_tid' || definition.match !== 'exact') throw Error('Native normalization Save selector unavailable');
-        const button = tid('', definition.value);
+        const button = nativeSaveButton();
         if (await button.count() !== 1 || !await button.isVisible() || !await button.isEnabled()
           || normalizeStoredPath((await packageIdentity()).path) !== before.path) throw Error('REST normalization Save owner changed');
         additionalSave = true;
