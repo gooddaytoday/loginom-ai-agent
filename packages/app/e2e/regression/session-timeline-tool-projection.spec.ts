@@ -382,7 +382,6 @@ for (const count of [1, 2]) {
 
     const loginom = Schema.decodeUnknownSync(Schema.MutableJson)(
       decodeLoginomMetadata(undefined, undefined, {
-        v: 1,
         operationId,
         state: "settled",
         step: {
@@ -794,7 +793,6 @@ test("Loginom: an unknown write survives unrelated success and the next user mes
 
   const receipt = Schema.decodeUnknownSync(Schema.MutableJson)(
     decodeLoginomMetadata(undefined, undefined, {
-      v: 1,
       operationId,
       state: "settled",
       step: {

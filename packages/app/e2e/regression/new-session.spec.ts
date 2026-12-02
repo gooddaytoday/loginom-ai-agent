@@ -5,6 +5,7 @@ import { draftHref, expectPath, holdRoute, NO_PROVIDER, project, provider, seed,
 import { openWithDirection } from "../utils/direction"
 import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { mockOpenCodeServer } from "../utils/mock-server"
+import { expectAppVisible } from "../utils/waits"
 import {
   mockWorkspace,
   newSessionBranch,
@@ -1614,6 +1615,8 @@ async function submitPending(page: Page, mock: Awaited<ReturnType<typeof openWor
   const preparing = page.locator('[data-component="session-preparing"]')
   const message = page.locator('[data-component="user-message"]')
   const shimmer = preparing.getByRole("status").locator('[data-component="text-shimmer"]')
+  // The URL can change before the lazy session route mounts.
+  await expectAppVisible(preparing)
   await expect(preparing.getByRole("heading", { level: 1 })).toHaveText("Session")
   await expect(editor(page)).toBeEditable()
   await expect(submit(page)).toBeDisabled()
