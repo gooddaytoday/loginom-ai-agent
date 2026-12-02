@@ -3,6 +3,31 @@
   "against": "a6b15d33daf6ab7d35569f6d711fdb630b9f04e7",
   "entries": [
     {
+      "id": "CAT-35",
+      "title": "User skill authoring and explicit draft skill mentions (LAB-2837)",
+      "paths": [
+        "packages/core/src/plugin/product.ts",
+        "packages/core/src/session/recent-text.ts",
+        "packages/util/src/skill-attachment-scope.ts",
+        "packages/app/src/shell/tabs/tabs.tsx",
+        "packages/app/src/composer/state.ts",
+        "packages/app/src/composer/schema.ts",
+        "packages/app/src/composer/model.ts",
+        "packages/app/src/composer/composer.tsx",
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/runtime/i18n/ru.ts",
+        "packages/session-ui/src/message/current-message.tsx",
+        "packages/ui/src/i18n/en.ts",
+        "packages/ui/src/i18n/ru.ts",
+        "packages/app/e2e/utils/loginom-gate.ts",
+        "packages/app/e2e/regression/loginom-catalog.spec.ts",
+        "packages/app/e2e/user-story/loginom-gate-b.gate.ts",
+        "packages/server/test/fixture/loginom-gate-server.ts",
+        "packages/server/test/fixture/loginom-gate-scenarios.ts"
+      ],
+      "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes."
+    },
+    {
       "id": "CAT-28",
       "title": "Tool decision forms and timeline groups (C3 B6)",
       "paths": [
@@ -485,7 +510,7 @@
       "title": "Built-in plugin page navigation for dashboard links",
       "paths": ["packages/app/src/runtime/plugin/host-apis.tsx"],
       "notes": {
-        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits.",
+        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits. LAB-2837: preserve a built-in skill trial when a draft opens through the project picker.",
         "packages/plugin/src/gui/builtin.ts": "LAB-2220: optional search parameters on the existing built-in page navigation seam (file classified in CAT-28)."
       }
     },

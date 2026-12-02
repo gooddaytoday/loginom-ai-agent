@@ -113,6 +113,32 @@ test('operation evidence is durable, ordered and redacted independently of trans
   if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
 });
 
+test('journal masks browser cookie arrays and URL sessions while keeping its Dock ID', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-session-journal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const record = createExecutionJournal({ directory, metadata: { sessionId: 'fixture-dock-id' } });
+  const cookie = 'fixture-cookie-"quoted"';
+  const session = 'fixture-browser-session';
+  const payload = {
+    cookies: [{name:'LGSID', value:cookie}],
+    url: 'https://app.loginom.ai/app/?sessionid=' + session + '&view=tree',
+  };
+  const escaped = JSON.stringify({
+    cookies: [{name:'LGSID', value:encodeURIComponent(cookie)}],
+    url: 'https://app.loginom.ai/app/?%73id=' + encodeURIComponent(session+' "quoted"') + '&view=tree',
+  });
+  await record({phase:'node_step_completed', payload, escaped});
+  const bytes = await readFile(join(directory,'execution-events.jsonl'), 'utf8');
+  const entry = JSON.parse(bytes);
+  assert.equal(entry.session_id,'fixture-dock-id');
+  assert.equal(entry.payload.cookies,'[redacted]');
+  assert.equal(entry.payload.url,'https://app.loginom.ai/app/?sessionid=%5Bredacted%5D&view=tree');
+  assert.deepEqual(JSON.parse(entry.escaped),{
+    cookies:'[redacted]', url:'https://app.loginom.ai/app/?%73id=%5Bredacted%5D&view=tree',
+  });
+  assert.doesNotMatch(bytes,/fixture-cookie-|fixture-browser-session/);
+});
+
 test('journal fails before mutation when evidence cannot be persisted safely', async t => {
   if (process.platform === 'win32') return t.skip('POSIX symlink protection');
   const directory = await mkdtemp(join(tmpdir(), 'dock-execution-symlink-'));

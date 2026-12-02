@@ -236,7 +236,7 @@ async function handle(message) {
           || typeof input.packageBrowserProfile !== "string" || !isAbsolute(input.packageBrowserProfile)))
         throw Error("LOGINOM_START_INVALID")
       state.owner = { chat: input.chat, generation: input.generation, attempt: randomUUID() }
-      state.startupStateDir = input.stateDir
+      state.startupStateDir = input.startupLogDir ?? input.stateDir
       state.startupStarted = performance.now()
       state.uploadDirectory = `/${input.connection.username}`
       // Match the existing supervisor allowance; retries never restart it.

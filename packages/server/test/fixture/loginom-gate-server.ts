@@ -20,7 +20,7 @@ import { reservedSkillNames } from "../../../product/src/skills"
 import { scriptedHost } from "./loginom-dock-host"
 import { gateGraph } from "./loginom-gate-graph"
 import { gateRuntime } from "./loginom-gate-runtime"
-import { gateScenarios, modelCalls, salesFile } from "./loginom-gate-scenarios"
+import { catalogSkill, gateScenarios, modelCalls, salesFile } from "./loginom-gate-scenarios"
 import { serveRoutes } from "./routes"
 
 const toolFailure = Schema.decodeUnknownSync(
@@ -29,7 +29,7 @@ const toolFailure = Schema.decodeUnknownSync(
   }),
 )
 
-const [scenario, root, appOrigin, modelRef] = Bun.argv.slice(2)
+const [scenario, root, appOrigin, modelRef, gatePolicy] = Bun.argv.slice(2)
 assert(scenario === "7" || scenario === "8" || scenario === "9" || scenario === "10")
 assert(root && appOrigin && modelRef === "test/gate")
 const browserOrigin = new URL(appOrigin).origin
@@ -115,6 +115,11 @@ if (scenario === "9") {
     }),
   )
 }
+if (gatePolicy === "deny-own-skills")
+  await Bun.write(
+    path.join(system, "loginom-ai-agent.json"),
+    JSON.stringify({ policies: [{ action: "skill.use", resource: "*", effect: "deny" }] }),
+  )
 const automationSkill = "loginom-automation"
 await fs.cp(
   new URL(`../../../product/skills/${automationSkill}/`, import.meta.url),
@@ -142,6 +147,7 @@ await Effect.runPromise(
         () => Effect.promise(() => ServiceHost.close()),
       )
       const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+      let trialReference: string | undefined
       yield* llm.serve((request) => {
         assert.equal(request.model.provider + "/" + request.model.id, modelRef)
         const user = request.messages.findLastIndex((message) => message.role === "user")
@@ -150,6 +156,62 @@ await Effect.runPromise(
           .join("\n")
         const turn = turns.find((item) => prompt?.includes(item.prompt))
         if (!turn && request.tools.length === 0) return TestLLM.text(title, "title")
+        if (scenario === "7") {
+          const guidance = request.system.map((part) => part.text).join("\n")
+          const conversation = request.messages
+            .flatMap((message) => message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])))
+            .join("\n")
+          if (prompt?.includes(catalogSkill.followUp)) {
+            assert(conversation.includes(catalogSkill.tryReply))
+            const leaked = conversation.includes(catalogSkill.instructions) || guidance.includes(catalogSkill.instructions)
+            return TestLLM.text(
+              leaked ? "Получил инструкции пробы в обычном запросе." : catalogSkill.followUpReply,
+              crypto.randomUUID(),
+            )
+          }
+          if (prompt?.includes(catalogSkill.enabled)) {
+            assert(guidance.includes(catalogSkill.description))
+            assert(!conversation.includes(catalogSkill.instructions))
+            return TestLLM.text(catalogSkill.enabledReply, crypto.randomUUID())
+          }
+          if (prompt?.includes(catalogSkill.disabled)) {
+            assert(!guidance.includes(catalogSkill.description))
+            assert(!conversation.includes(catalogSkill.instructions))
+            return TestLLM.text(catalogSkill.disabledReply, crypto.randomUUID())
+          }
+          if (prompt?.includes(catalogSkill.name)) {
+            assert(!guidance.includes(catalogSkill.description))
+            assert(conversation.includes(`<skill_content name="${catalogSkill.name}">`))
+            assert(conversation.includes(catalogSkill.instructions))
+            return TestLLM.text(catalogSkill.tryReply, crypto.randomUUID())
+          }
+          if (prompt?.includes(catalogSkill.imported) || prompt?.includes(catalogSkill.unrelatedRead)) {
+            const trial = prompt.includes(catalogSkill.imported)
+            if (trial) {
+              assert(conversation.includes(`<skill_content name="${catalogSkill.imported}">`))
+              assert(conversation.includes(catalogSkill.importedInstructions))
+              assert(!conversation.includes("run.sh"))
+              trialReference = /skill:\/\/file\.[a-f0-9-]+\/references\/rules\.md/u.exec(conversation)?.[0]
+            }
+            assert(trialReference)
+            const read = request.messages
+              .slice(user + 1)
+              .flatMap((message) =>
+                message.role === "tool" ? message.content.filter((part) => part.name === "read") : [],
+              )[0]
+            if (!read) {
+              assert(request.tools.some((tool) => tool.name === "read"))
+              return TestLLM.toolCall(crypto.randomUUID(), "read", { path: trialReference })
+            }
+            if (trial) {
+              assert.notEqual(read.result.type, "error")
+              assert(JSON.stringify(read.result).includes(catalogSkill.folderReference))
+              return TestLLM.text(catalogSkill.folderReply, crypto.randomUUID())
+            }
+            assert.equal(read.result.type, "error")
+            return TestLLM.text(catalogSkill.unrelatedReadReply, crypto.randomUUID())
+          }
+        }
         assert(turn, `Unexpected model input for scenario ${scenario}: ${prompt}`)
         const answer = request.messages.slice(user + 1)
         const uploadedPath = /Attached file: `([^`]+)`/.exec(prompt ?? "")?.[1]
