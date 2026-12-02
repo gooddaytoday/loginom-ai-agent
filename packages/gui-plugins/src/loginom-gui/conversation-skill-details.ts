@@ -15,12 +15,6 @@ const detailPatterns = [
 
 const fields = ["name", "description", "instructions"] as const
 
-const closingQuote = new Map([
-  ["«", "»"],
-  ['"', '"'],
-  ["`", "`"],
-])
-
 export type SkillDetail = { field: (typeof fields)[number]; start: number; end: number; text: string }
 
 export function sensitiveDetails(draft: ConversationSkillDraft): SkillDetail[] {
@@ -52,8 +46,12 @@ export function removeSkillDetail(draft: ConversationSkillDraft, detail: SkillDe
   const lineEnd = newline < 0 ? text.length : newline - Number(text[newline - 1] === "\r")
   const before = text.slice(lineStart, start)
   const after = text.slice(end, lineEnd)
-  const quote = closingQuote.get(before.slice(-1))
-  const quoted = quote !== undefined && quote === after[0]
+  const openingQuote = before.at(-1)
+  const closingQuote = after[0]
+
+  const quoted =
+    (openingQuote === "«" && closingQuote === "»") ||
+    ((openingQuote === '"' || openingQuote === "`") && openingQuote === closingQuote)
 
   const prefix = (quoted ? before.slice(0, -1) : before).replace(
     /(^|[ \t])(?:в|во|на|из|у|к|с|для|от|at|from|in|to)[ \t]+$/iu,
