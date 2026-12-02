@@ -2,7 +2,7 @@ name: Loginom e2e
 
 on:
   push:
-    branches: [oc2-migration]
+    branches: [oc2-migration, ci-gate-e2e]
   pull_request:
     branches: [oc2-migration]
     types: [opened, synchronize, reopened, ready_for_review]
