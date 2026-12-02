@@ -70,7 +70,9 @@ export async function serveLoginomConnection(options: {
   const packages = options.packages && new Map(Object.entries(options.packages))
   const directories = new Set(["/common", "/first-user", "/second-user", ...Array.from(packages?.keys() ?? [], posix.dirname)])
   const moves: { source: string; target: string; response: "sent" | "dropped" }[] = []
+  const mutations: ("copy" | "move")[] = []
   let dropNextMoveReply = false
+  let unreadable: string | undefined
   const requests: { method: string | undefined; path: string; cookie: string }[] = []
   const logins: {
     username: string
@@ -153,12 +155,14 @@ export async function serveLoginomConnection(options: {
         )
         return
       }
+      const operation = searchParams.get("operation")
+      if (request.method === "POST" && (operation === "copy" || operation === "move")) mutations.push(operation)
       const file = ownerPath(searchParams.get("path"))
+      if (file && file === unreadable && request.method !== "POST") return response.writeHead(503).end()
       const pkg = file && packages.get(file)
       if (!file || !pkg) return response.writeHead(404).end()
       if (request.method === "POST") {
         const target = ownerPath(searchParams.get("target"))
-        const operation = searchParams.get("operation")
         if (
           !target || !directories.has(posix.dirname(target)) || packages.has(target) ||
           (operation !== "copy" && operation !== "move")
@@ -169,7 +173,10 @@ export async function serveLoginomConnection(options: {
           moves.push({ source: file, target, response: dropNextMoveReply ? "dropped" : "sent" })
           if (dropNextMoveReply) {
             dropNextMoveReply = false
-            return response.destroy()
+            unreadable = target
+            response.writeHead(200, { "Content-Length": 2, Connection: "close" })
+            response.write("o", () => response.destroy())
+            return
           }
         }
         return response.writeHead(204).end()
@@ -218,8 +225,12 @@ export async function serveLoginomConnection(options: {
       logins,
       sessions,
       moves,
+      mutations,
       disconnectNextMove() {
         dropNextMoveReply = true
+      },
+      restoreFileReads() {
+        unreadable = undefined
       },
       close,
     }
@@ -326,10 +337,18 @@ const packagesScript = `
     };
     const downloadURL = (path) => "/package?" + new URLSearchParams({ path, download: "1" });
     const directory = (path, method) => fetch("/package-directory?" + new URLSearchParams({ path }), { method }).then(response => response.ok);
-    const mutate = (operation, path, target) => fetch("/package?" + new URLSearchParams({ operation, path, target }), { method: "POST" }).then(response => response.ok);
+    const mutate = async (operation, path, target) => {
+      const response = await fetch("/package?" + new URLSearchParams({ operation, path, target }), { method: "POST" });
+      await response.text();
+      return response.ok;
+    };
     const storage = {
       FileInfoList: fileInfoList,
-      FileExists: (path) => fetch(downloadURL(path), { method: "HEAD" }).then(response => response.ok),
+      async FileExists(path) {
+        const response = await fetch(downloadURL(path), { method: "HEAD" });
+        if (!response.ok && response.status !== 404) throw Error("File state unavailable");
+        return response.ok;
+      },
       DirectoryExists: (path) => directory(path, "GET"),
       CreateDirectory: (path) => directory(path, "POST"),
       CopyFile: (path, target) => mutate("copy", path, target),

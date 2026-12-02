@@ -45,6 +45,7 @@ async function launch() {
       LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "1",
       LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "1",
       LOGINOM_AI_AGENT_DESKTOP_DISABLE_PROTOCOL_REGISTRATION: "1",
+      ...(requested.includes("release-control") && { LOGINOM_AI_AGENT_CON08_TEST_BUILD: "1" }),
       LOGINOM_AI_AGENT_CONFIG_CONTENT: JSON.stringify({ ...provider.config, model: "test/test-model",
         enabled_providers: ["test"], permission: { "*": "allow" } }),
     },
@@ -87,16 +88,20 @@ async function poll(callback, expected, timeout = 120_000) {
   await expect.poll(callback, { timeout, intervals: [300, 600, 1000] }).toEqual(expected)
 }
 
-async function oracleCall(name, args) {
+async function within(promise, message, timeout = 120_000) {
   let timer
   try {
     return await Promise.race([
-      provider.request("call", { name, arguments: args }),
-      new Promise((_, reject) => { timer = setTimeout(() => reject(Error(`No oracle reply for ${name}`)), 120_000) }),
+      promise,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(Error(message)), timeout) }),
     ])
   } finally {
     clearTimeout(timer)
   }
+}
+
+function oracleCall(name, args) {
+  return within(provider.request("call", { name, arguments: args }), `No oracle reply for ${name}`)
 }
 
 async function screenshot(label) {
@@ -129,10 +134,26 @@ async function initialize() {
 }
 
 async function restart() {
-  await application.close()
+  await closeApplication()
   await launch()
   await settings()
   await poll(async () => (await connection()).state, "ready")
+}
+
+async function closeApplication() {
+  if (!application) return
+  const instance = application
+  instance.on("window", (dialog) => {
+    void dialog.locator('button[value="quitUnchecked"]').click({ timeout: 15_000 }).catch(() => {})
+  })
+  try {
+    await within(instance.close(), "Desktop did not quit after the installed confirmation")
+  } catch (error) {
+    instance.process().kill("SIGKILL")
+    throw error
+  } finally {
+    application = undefined
+  }
 }
 
 async function call(path, body) {
@@ -164,6 +185,8 @@ async function con03() {
   await setCandidate("first-user")
   await button("Check", "Проверить").click()
   await expect(form.getByText(/Checked, not yet saved|Проверено, ещё не сохранено/i)).toBeVisible({ timeout: 120_000 })
+  assert.equal((await active()).generation, 1)
+  console.log("CON-03 evidence: three distinct errors, generation=1, original settings revalidated")
 
   async function checkError(message, label) {
     await button("Check", "Проверить").click()
@@ -201,6 +224,7 @@ async function con08(name) {
   const state = failed.state
   assert.equal((await call("/api/info")).pid, backend.pid)
   assert.equal((await registration()).id, backend.id)
+  await expect(button("Got it", "Понятно")).toBeVisible()
   await screenshot(`con08-${name}`)
   await restart()
   assert.equal((await active()).generation, 1)
@@ -209,21 +233,17 @@ async function con08(name) {
   await poll(async () => (await connection()).generation, name === "before-activate" ? 3 : 2)
   assert.equal((await active()).username, "second-user")
   assert.equal(state, name === "lost-runtime" ? "recoverable-error" : "ready")
+  console.log(`CON-08 ${name} evidence: before=1, after restart=1, retry=${(await active()).generation}, old state=${state}, same backend before restart`)
 }
 
 async function con07() {
   const { data: session } = await call("/api/session", { title: "CON-07 · interrupted copy", agent: "build", model,
     location: { directory: workspace } })
-  await page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
-  await page.evaluate((route) => {
-    localStorage.setItem(`opencode.desktop.window.${window.electron.windowID}.last-active-url`, route)
-  }, `/server/local/session/${session.id}`)
-  await page.reload()
+  const prompt = `Open ${packagePath} as a copy for editing. Do not retry.`
+  await showConversation()
   const skill = oracleCall("skill", { id: "loginom-automation" })
   void skill.catch(() => {})
-  await call(`/api/session/${session.id}/prompt`, {
-    text: `Open ${packagePath} as a copy for editing. Do not retry.`,
-  })
+  await call(`/api/session/${session.id}/prompt`, { text: prompt })
   await skill
   fixture.disconnectNextMove()
   const result = await oracleCall("dock_prepare", {
@@ -232,13 +252,13 @@ async function con07() {
   provider.finish()
   assert.equal(fixture.moves.length, 1, JSON.stringify(result))
   assert.equal(fixture.moves[0].response, "dropped")
-  const mutations = () => fixture.requests.filter(({ method, path }) => method === "POST" && path === "/package").length
-  assert.equal(mutations(), 2)
-  await screenshot("con07-history")
+  assert.deepEqual(fixture.mutations, ["copy", "move"])
   const receipts = async () => Promise.all((await readdir(join(root, "write-outcomes")))
     .filter((name) => name.endsWith(".json")).map((name) => readFile(join(root, "write-outcomes", name), "utf8").then(JSON.parse)))
   const receipt = (await receipts()).find((value) => value.receipt.operationID === operationId)
   assert.equal(receipt?.status, "unknown")
+  await showResult()
+  await screenshot("con07-history")
   await settings()
   await setCandidate("second-user")
   await button("Save", "Сохранить").click()
@@ -249,8 +269,25 @@ async function con07() {
   const { data: history } = await call(`/api/session/${session.id}/message`)
   assert(history.flatMap((message) => message.parts).some((part) =>
     part.tool === "loginom_dock_prepare" && /state_check_required|unconfirmed|uncertain/i.test(JSON.stringify(part.state))))
-  assert.equal(mutations(), 2, "The copy must not be reissued on a generation change or restart")
+  assert.deepEqual(fixture.mutations, ["copy", "move"], "The copy must not be reissued on a generation change or restart")
+  await showConversation()
+  await showResult()
   await screenshot("con07-after-restart")
+  console.log("CON-07 evidence: copy=1 move=1, reply truncated, receipt=unknown before and after restart, generation=2")
+
+  async function showConversation() {
+    await page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
+    await page.evaluate((route) => {
+      localStorage.setItem(`opencode.desktop.window.${window.electron.windowID}.last-active-url`, route)
+    }, `/server/${Buffer.from("sidecar").toString("base64url")}/session/${session.id}`)
+    await page.reload()
+    await expect(page.getByRole("button", { name: /^(Home|Главная)$/ })).toBeVisible({ timeout: 90_000 })
+  }
+
+  async function showResult() {
+    await expect(page.getByText("CLI oracle completed", { exact: true }).first()).toBeVisible()
+    await page.getByRole("button", { name: /^(Detailed|Подробно)$/ }).click()
+  }
 }
 
 try {
@@ -270,6 +307,7 @@ try {
         await poll(async () => (await connection()).generation, 2)
         assert.equal(await Bun.file(join(root, "con03-help-auth")).exists(), true)
         assert.equal(await Bun.file(join(root, "con08-fault")).text(), "start")
+        console.log("Release evidence: both markers untouched, generation=2")
       } else await con08(name)
       console.log(`${name}: PASS`)
     } catch (error) {
@@ -277,8 +315,10 @@ try {
       await screenshot(`${name}-failed`).catch(() => {})
       process.exitCode = 1
     } finally {
-      await application?.close().catch(() => {})
-      application = undefined
+      await closeApplication().catch((error) => {
+        console.error(`${name}: ${error.message}`)
+        process.exitCode = 1
+      })
     }
   }
 } finally {

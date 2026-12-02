@@ -120,12 +120,16 @@ test("the Loginom fixture completes one move before dropping its reply", async (
       return new URL(`/package?${new URLSearchParams(values)}`, fixture.url)
     }
     fixture.disconnectNextMove()
-    await expect(fetch(packageURL({ path: source, operation: "move", target }), { method: "POST", headers })).rejects.toThrow()
+    await expect(fetch(packageURL({ path: source, operation: "move", target }), { method: "POST", headers })
+      .then((response) => response.text())).rejects.toThrow()
     expect((await fetch(packageURL({ path: source }), { method: "HEAD", headers })).status).toBe(404)
+    expect((await fetch(packageURL({ path: target }), { method: "HEAD", headers })).status).toBe(503)
+    fixture.restoreFileReads()
     const published = await fetch(packageURL({ path: target, download: "1" }), { headers })
     expect(published.status).toBe(200)
     expect(new Uint8Array(await published.arrayBuffer())).toEqual(new Uint8Array(await readFile(file)))
     expect(fixture.moves).toEqual([{ source, target, response: "dropped" }])
+    expect(fixture.mutations).toEqual(["move"])
   } finally {
     await fixture.close()
   }
