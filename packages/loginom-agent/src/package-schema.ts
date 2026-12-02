@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { lstat, realpath } from "node:fs/promises"
 import { basename } from "node:path"
 import { StoredPackage, StoredPackageSchemaErrors } from "@loginom-ai-agent/loginom-host/package-folder"
-import { maxPackageBytes, savedPackageSchema } from "@loginom-ai-agent/loginom-host/package-schema"
+import { maxPackageBytes, PackageWorkflow, savedPackageSchema } from "@loginom-ai-agent/loginom-host/package-schema"
 import type { Plugin } from "@opencode/plugin"
 import { Option, Schema } from "effect"
 import { fileSnapshot } from "./file-snapshot"
@@ -25,11 +25,21 @@ const rpc = {
         properties: {
           sessionID: { type: "string", minLength: 1 },
           source: { type: "string", enum: ["window", "saved"] },
+          target: {
+            type: "object",
+            properties: { document_id: { type: "string", minLength: 1 }, workflow_id: { type: "string", minLength: 1 } },
+            required: ["document_id", "workflow_id"],
+            additionalProperties: false,
+          },
         },
         required: ["sessionID"],
         additionalProperties: false,
       },
-      output,
+      errors: { invalid_session: { type: "object", additionalProperties: false } },
+      output: {
+        ...output,
+        properties: { ...output.properties, reason: { type: "string", const: "saveRequired" } },
+      },
     },
     storedSchema: {
       input: {
@@ -47,6 +57,7 @@ const rpc = {
 
 const Request = Schema.Struct({
   sessionID: Schema.NonEmptyString,
+  target: Schema.optionalKey(PackageWorkflow),
   source: Schema.optionalKey(Schema.Literals(["window", "saved"])),
 })
 const SavedRef = Schema.Struct({
@@ -91,8 +102,10 @@ export async function registerPackageSchema(
         return error("unavailable", "Could not read the saved package diagram")
       }
     },
-    async schema(value, { signal }) {
+    async schema(value, { error, signal }) {
       const input = Schema.decodeUnknownSync(Request)(value)
+      const denied = () => error("invalid_session", "The conversation is unavailable in this location", {})
+
       const owns = async () => {
         const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
         return (
@@ -100,14 +113,14 @@ export async function registerPackageSchema(
           (await ownsSession(input.sessionID).catch(() => false))
         )
       }
-      if (!(await owns())) return { snapshot: null }
+      if (!(await owns())) return denied()
       signal.throwIfAborted()
 
       const window =
-        input.source === "saved" ? null : await ServiceHost.packageSchema(input.sessionID).catch(() => null)
+        input.source === "saved" ? null : await ServiceHost.packageSchema(input.sessionID, input.target, signal).catch(() => null)
       const snapshot =
         window ??
-        (input.source === "window"
+        (input.source === "window" || input.target
           ? null
           : await (async () => {
               const stored = await ctx.storage.get(storageKey(input.sessionID))
@@ -131,7 +144,11 @@ export async function registerPackageSchema(
               return attached && savedPackageSchema(attached.name, attached.bytes)
             })().catch(() => null))
       signal.throwIfAborted()
-      return { snapshot: (await owns()) ? snapshot : null }
+      if (!(await owns())) return denied()
+
+      if (snapshot && typeof snapshot === "object" && "source" in snapshot && snapshot.source === "save_required")
+        return { snapshot: null, reason: "saveRequired" }
+      return { snapshot }
     },
   })
 }

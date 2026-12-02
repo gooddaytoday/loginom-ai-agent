@@ -989,7 +989,12 @@ export default (
         if (!(await ownsSession(sessionID).catch(() => false)))
           return call.error("invalid_session", "The conversation is unavailable in this location", {})
         call.signal.throwIfAborted()
-        return ServiceHost.packageState(sessionID, call.signal)
+        const state = await ServiceHost.packageState(sessionID, call.signal)
+        call.signal.throwIfAborted()
+
+        if (!(await ownsSession(sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        return state
       },
       active: async () => {
         const entries = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ sessionID: Schema.String, state: Schema.Unknown })))(

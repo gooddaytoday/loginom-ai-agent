@@ -17,6 +17,8 @@ function fixture() {
   const other = { PackageFileName: 'user/other.lgp', Package: {} };
   const packages = [owned, other];
   const session = {
+    async SavePackage() {},
+    async SavePackageAs() {},
     async IsPackageModified(proxy) {
       assert.equal(proxy, packages[0].Package);
       await data.onRead();
@@ -33,7 +35,7 @@ function fixture() {
     Items: { Workspace: { getActiveTab: () => ({ Controller: { Node: { data: { node: other } } } }) } },
   };
   const receipt = {
-    phase: 'verified', request: JSON.stringify({ session: 'chat' }), packageNode: owned, tab,
+    workflowId: 'workflow', phase: 'verified', request: JSON.stringify({ session: 'chat' }), packageNode: owned, tab,
     openConnection: connection, openServerSession: session,
     stepSession: { connection, nativeSession: session },
   };
@@ -54,18 +56,19 @@ function fixture() {
     evaluate: (read, input) => runInNewContext(`(${read})(input)`, { ...globals, input, setTimeout, clearTimeout }) };
   const read = createPackageStateReader(metadata, origin, { now: () => data.time });
   const snapshot = (save, busy, inventory, confirmedLogout) => read(page, save, busy, inventory, confirmedLogout);
+  const copySnapshot = (options, busy = false) => read(page, undefined, busy, false, false, options);
   const recordClose = () => {
     globals.__loginomDockCleanupV1 = { document, tab, packageNode: owned, connection, serverSession: session, closed: true };
   };
   const stepRefresh = (tabTid = 'owned', packageNode = owned) => {
     const { phase, request, stepSession } = receipt;
-    globals.__loginomDockPreparationV1.receipts.set('refresh', { phase, request, packageNode, stepSession, stepRefresh: true });
+    globals.__loginomDockPreparationV1.receipts.set('refresh', { phase, request, packageNode, stepSession, workflowId: tabTid, stepRefresh: true });
     metadata.workspacePreparation = {
       operation_id: 'refresh',
-      state: { ...metadata.workspacePreparation.state, workflow_ref: { tab_tid: tabTid } },
+      state: { ...metadata.workspacePreparation.state, workflow_ref: { tab_tid: tabTid, workflow_id: tabTid } },
     };
   };
-  return { snapshot, data, owned, other, packages, connection, page, tabs, stepRefresh, metadata, recordClose };
+  return { snapshot, copySnapshot, data, owned, other, packages, connection, page, tabs, stepRefresh, metadata, recordClose };
 }
 
 test('reads the conversation draft even when another package is active', async () => {
@@ -88,12 +91,25 @@ test('reads the conversation draft even when another package is active', async (
 
 test('quit inventory does not confuse a closed bound package with an empty Loginom window', async () => {
   const { snapshot, packages, data } = fixture();
+  assert.equal((await snapshot()).open, true);
   packages.shift();
   data.modified = true;
   assert.equal((await snapshot()).open, false);
   assert.equal(await snapshot(undefined, false, true), null);
   packages.pop();
   assert.deepEqual(await snapshot(undefined, false, true), { open: false, path: null, modified: null, targetId: null });
+});
+
+test('quit inventory requires the prepared node even after a copy read follows its proxy', async () => {
+  const { snapshot, copySnapshot, owned, packages, metadata } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  packages.pop();
+  const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+  assert.ok((await snapshot(undefined, false, true)).targetId);
+  packages[0] = { ...owned, PackageFileName: 'user/Sales-v2.lgp' };
+  assert.equal((await copySnapshot(options)).copy.path, '/user/Sales-v2.lgp');
+  assert.equal(await snapshot(undefined, false, true), null);
 });
 
 test('quit inventory is unknown while the managed Chromium has another tab', async () => {
@@ -400,4 +416,202 @@ test('an outer evaluation timeout retains confirmation only for the same prepara
   page.evaluate = evaluate;
   data.modified = false;
   assert.deepEqual(await snapshot(lastSave), { ...unknown, open: true, path: '/user/new.lgp', modified: false });
+});
+
+test('busy polling keeps the aged state but cannot copy a path that may have changed', async () => {
+  const { copySnapshot, data, owned, packages, metadata } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  const copyOptions = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+  data.modified = true;
+  assert.equal((await copySnapshot(copyOptions)).copy.path, '/user/Sales.lgp');
+
+  owned.PackageFileName = 'user/Sales-v2.lgp';
+  data.time += 2000;
+  data.modified = false;
+  const busy = await copySnapshot(copyOptions, true);
+  assert.equal(busy.modified, true);
+  assert.equal(busy.staleForSeconds, 2);
+  assert.equal(busy.copy, undefined);
+
+  const fresh = await copySnapshot(copyOptions);
+  assert.equal(fresh.copy.path, '/user/Sales-v2.lgp');
+  assert.equal(fresh.copy.lastSave, false);
+  packages.shift();
+  const closed = await copySnapshot(copyOptions);
+  assert.equal(closed.copy.path, '/user/Sales-v2.lgp');
+  assert.equal(closed.copy.lastSave, true);
+});
+
+for (const proof of ['original native node', 'observed replacement node', 'unobserved replacement node', 'missing native proxy'])
+test('copy after Save As and closure between polls: '+proof, async () => {
+  const { copySnapshot, data, owned, packages, metadata, connection } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  const options = { save: { document_id: 'doc', workflow_id: 'workflow', path: '/user/Sales.lgp', confirmedAt: 150 } };
+  assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+
+  if (proof === 'observed replacement node') {
+    packages[0] = { ...owned };
+    assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+  }
+  await connection.Session.SavePackageAs(owned.Package, 'user/Sales-v2.lgp');
+  if (proof === 'unobserved replacement node') packages[0] = { ...owned };
+  packages[0].PackageFileName = 'user/Sales-v2.lgp';
+  if (proof === 'missing native proxy') packages[0].Package = undefined;
+  packages.shift();
+
+  for (const time of [2100, 4100]) {
+    data.time = time;
+    const closed = await copySnapshot(options);
+    assert.equal(closed.open, false);
+    assert.equal(closed.copy, undefined);
+  }
+});
+
+test('Save As needs a settled call and the destination visible in an open poll', async () => {
+  const { copySnapshot, data, owned, packages, metadata, connection } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+  const completion = Promise.withResolvers();
+  const nativeSession = connection.Session;
+  nativeSession.SavePackageAs = function (proxy, filename) {
+    assert.equal(this, nativeSession);
+    assert.equal(proxy, owned.Package);
+    assert.equal(filename, 'user/Sales-v2.lgp');
+    return completion.promise;
+  };
+
+  assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+  const pending = nativeSession.SavePackageAs(owned.Package, 'user/Sales-v2.lgp');
+  assert.equal(pending, completion.promise);
+  data.time += 2000;
+  assert.equal((await copySnapshot(options)).copy, undefined);
+  completion.resolve();
+  await pending;
+  assert.equal((await copySnapshot(options)).copy, undefined);
+
+  packages[0] = { Package: owned.Package, PackageFileName: 'user/Sales-v2.lgp' };
+  const confirmed = await copySnapshot(options);
+  assert.equal(confirmed.copy.path, '/user/Sales-v2.lgp');
+  packages.shift();
+  const closed = await copySnapshot(options);
+  assert.equal(closed.open, false);
+  assert.equal(closed.copy.path, '/user/Sales-v2.lgp');
+  assert.equal(closed.copy.lastSave, true);
+});
+
+for (const pollAfterSave of [false, true]) {
+  test('a same-name Save needs a new open poll before closure: '+pollAfterSave, async () => {
+    const { copySnapshot, owned, packages, metadata, connection } = fixture();
+    metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+    owned.PackageFileName = 'user/Sales.lgp';
+    const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+    assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+    await connection.Session.SavePackage(owned.Package);
+    if (pollAfterSave) assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+    packages.shift();
+
+    const expected = pollAfterSave ? '/user/Sales.lgp' : undefined;
+    assert.equal((await copySnapshot(options)).copy?.path, expected);
+    assert.equal((await copySnapshot(options)).copy?.path, expected);
+  });
+}
+
+test('a session without a native save observer does not authorize copy after closure', async () => {
+  const { copySnapshot, owned, packages, metadata, connection } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+  Object.defineProperty(connection.Session, 'SavePackageAs', { value: connection.Session.SavePackageAs, writable: false, configurable: false });
+
+  assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+  packages.shift();
+  const closed = await copySnapshot(options);
+  assert.equal(closed.open, false);
+  assert.equal(closed.copy, undefined);
+});
+
+for (const transition of ['close', 'rename', 'reopen', 'unverified replacement', 'close during read of the new path',
+  'close after renaming during the read', 'close after renaming without native proof'])
+test('copy after a package transition during native state read: '+transition, async () => {
+  const { copySnapshot, data, owned, packages, metadata } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+  data.modified = true;
+  assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  data.onRead = () => { entered.resolve(); return release.promise; };
+  if (transition === 'close during read of the new path')
+    packages[0] = { PackageFileName: 'user/Sales-v2.lgp', Package: owned.Package };
+  const reading = copySnapshot(options);
+  await entered.promise;
+  if (transition.startsWith('close after renaming')) {
+    owned.PackageFileName = 'user/Sales-v2.lgp';
+    if (transition.endsWith('without native proof')) owned.Package = undefined;
+  }
+  if (transition.startsWith('close')) packages.shift();
+  else if (transition === 'rename') owned.PackageFileName = 'user/Sales-v2.lgp';
+  else packages[0] = { PackageFileName: 'user/Sales-v2.lgp', Package: transition === 'reopen' ? owned.Package : {} };
+  release.resolve();
+  const changed = await reading;
+  assert.equal(changed.modified, null);
+  if (!transition.startsWith('close')) packages.shift();
+
+  const closed = await copySnapshot(options);
+  if (transition === 'unverified replacement') {
+    assert.equal(changed.copy, undefined);
+    assert.equal(closed.open, null);
+    assert.equal(closed.copy, undefined);
+  } else if (transition.startsWith('close after renaming')) {
+    assert.equal(changed.open, false);
+    assert.equal(changed.copy, undefined);
+    assert.equal(closed.open, false);
+    assert.equal(closed.copy, undefined);
+  } else {
+    const path = transition === 'close' ? '/user/Sales.lgp' : '/user/Sales-v2.lgp';
+    assert.equal(changed.copy.path, path);
+    assert.equal(closed.open, false);
+    assert.equal(closed.copy.path, path);
+    assert.equal(closed.copy.lastSave, true);
+  }
+});
+
+for (const proof of ['native package proxy', 'verified preparation', 'unverified replacement'])
+test('Save As with a new native package node uses '+proof, async () => {
+  const { copySnapshot, data, owned, packages, metadata, stepRefresh } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+  data.modified = true;
+  assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+
+  const proxy = proof === 'native package proxy' ? owned.Package : {};
+  packages[0] = { PackageFileName: 'user/Sales-v2.lgp', Package: proxy };
+  data.time += 2000;
+  data.modified = false;
+  const busy = await copySnapshot(options, true);
+  assert.equal(busy.staleForSeconds, 2);
+  assert.equal(busy.copy, undefined);
+
+  if (proof === 'verified preparation') stepRefresh('workflow', packages[0]);
+  const fresh = await copySnapshot(options);
+  if (proof === 'unverified replacement') {
+    assert.equal(fresh.open, null);
+    assert.equal(fresh.copy, undefined);
+    packages.shift();
+    assert.equal((await copySnapshot(options)).copy, undefined);
+  } else {
+    assert.equal(fresh.open, true);
+    assert.equal(fresh.copy.path, '/user/Sales-v2.lgp');
+    assert.equal(fresh.copy.lastSave, false);
+    packages.shift();
+    const closed = await copySnapshot(options);
+    assert.equal(closed.open, false);
+    assert.equal(closed.copy.path, '/user/Sales-v2.lgp');
+  }
 });
