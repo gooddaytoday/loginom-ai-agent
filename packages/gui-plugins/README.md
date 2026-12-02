@@ -122,6 +122,8 @@ createKeyed(ctx.use(Changes), (changes) =>
 
 ### The routed session
 
+Built-in window plugins can register `BeforeSessionClose` to check all conversations in a close or delete request. The guard can return a callback for package changes. The host calls those callbacks after every guard approves, and aborts the request when the owner dismisses the confirmation. The `session.timeline.end` built-in slot shows content below the messages.
+
 ```mermaid
 flowchart LR
   route["route: A → B → A"] --> objects["MountedSession objects: A₁, B₁, A₂"]
@@ -230,7 +232,8 @@ error card if rendering throws and retries rendering at the next call status. An
 namespace prefixes ending in `*`. Use `matches(status, metadata, stopped)` to restrict rendering, labels and separation to
 the calls the contribution can present. When the timeline reports stops, it passes `stopped` to both `matches` and
 the rendering props. A renderer can provide `handlesFailure(metadata)` to render failures with the
-facts it understands. The host keeps the standard error card for other failures. In a turn, `props.call` carries the user
+facts it understands. For other failures, `renderBeforeError(props)` can display receipt notices above the
+standard error card. The card retains its reason and controls. In a turn, `props.call` carries the user
 message, assistant message and original tool call IDs for a disclosure or a read tied to the recorded call.
 
 On a session timeline, the renderer receives the owning `sessionKey` and the call's transcript `id`. Use both when
@@ -343,6 +346,11 @@ action.
 session context plus its `label` and `icon`; one contribution owns it. Without a contribution, the host keeps its
 static location row. Use it to attach location actions directly
 to the displayed repository or worktree instead of adding a second menu item.
+
+`TurnResultRenderer` from `@opencode/plugin/gui/builtin` adds content below the last assistant row of a settled
+turn in either timeline. The host accepts registrations from built-ins and runs each renderer in its plugin's
+contribution boundary. Renderers receive the mounted session, prompt ID, associated assistant messages, and
+`revealTool` for navigation to a tool call. Check the turn for relevant tool calls before requesting plugin data.
 
 ### Host APIs
 

@@ -7,6 +7,7 @@ import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { AsyncLocalStorage, createHook } from "node:async_hooks"
+import { once } from "node:events"
 import { verifyResources } from "./resources.mjs"
 import { validateStartInput } from "./start-input.mjs"
 import { closeManagedResources, writeCloseDiagnostics } from "./managed-resources-close.mjs"
@@ -72,6 +73,7 @@ const state = {
   updateWindow: undefined,
   session: undefined,
   browser: undefined,
+  packageStorage: undefined,
   packageAction: false,
   packageReleased: false,
   packageQuit: undefined,
@@ -86,6 +88,7 @@ const state = {
   browserServer: undefined,
   lastLoginomReplyAt: null,
   protectedOperation: undefined,
+  packageCopyReview: undefined,
   inputs: new Map(),
   owner: undefined,
   uploadDirectory: undefined,
@@ -232,17 +235,22 @@ async function handle(message) {
       state.starting = true
       const input = message.input
       const { acceptanceCleanupPackage, closeSavedPackageOnShutdown, browserRecovery, validationHttpCache, validationLogout } = validateStartInput(input)
-      state.shortLogin = validationLogout || input.packageFolder !== undefined
-      const packageReader = input.packageFolder === undefined ? undefined : await import("./package-folder.mjs")
-      if (input.packageQuery !== undefined && (!packageReader || typeof input.packageQuery !== "string" || input.packageQuery.length > 1024))
+      if (input.packageScan !== undefined && typeof input.packageScan !== "boolean") throw Error("LOGINOM_START_INVALID")
+      const packageScan = input.packageScan === true
+      const packageStorage = packageScan || input.packageFolder !== undefined
+      state.shortLogin = validationLogout || packageStorage
+      const packageReader = packageStorage ? await import("./package-folder.mjs") : undefined
+      if (input.packageQuery !== undefined && (packageScan || !packageReader || typeof input.packageQuery !== "string" || input.packageQuery.length > 1024))
         throw Error("LOGINOM_START_INVALID")
-      if (input.packageUpload !== undefined && (!packageReader || input.packageFolder !== "/user" || input.packageQuery !== undefined))
+      if (input.packageUpload !== undefined && (!packageReader || packageScan || input.packageFolder !== "/user" || input.packageQuery !== undefined))
         throw Error("LOGINOM_START_INVALID")
-      if (input.packagePath !== undefined && (!packageReader || input.packageQuery !== undefined || input.packageUpload !== undefined
-          || !packageReader.isPackageFolder(input.packagePath) || !input.packagePath.startsWith(input.packageFolder + "/")
-          || !/\.lgp$/i.test(input.packagePath))) throw Error("LOGINOM_START_INVALID")
-      if (packageReader && (!packageReader.isPackageFolder(input.packageFolder) || input.validation === true
-          || acceptanceCleanupPackage || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
+      if (input.packagePath !== undefined && (!packageReader || packageScan || input.packageQuery !== undefined
+          || input.packageUpload !== undefined || !packageReader.isPackageFolder(input.packagePath)
+          || !input.packagePath.startsWith(input.packageFolder + "/") || !/\.lgp$/i.test(input.packagePath)))
+        throw Error("LOGINOM_START_INVALID")
+      if (packageReader && ((packageScan ? input.packageFolder !== undefined : !packageReader.isPackageFolder(input.packageFolder))
+          || input.validation === true || (packageScan && input.desktopWindow) || acceptanceCleanupPackage
+          || closeSavedPackageOnShutdown || browserRecovery)) throw Error("LOGINOM_START_INVALID")
       if (input.packageBrowserProfile !== undefined && (!packageReader || process.platform !== "win32"
           || typeof input.packageBrowserProfile !== "string" || !isAbsolute(input.packageBrowserProfile)))
         throw Error("LOGINOM_START_INVALID")
@@ -323,15 +331,32 @@ async function handle(message) {
           send({ id: message.id, result: { uploaded, protocol: 1, generation: input.generation } })
           return
         }
+        let scanReady = false
         const { readResult, readMs } = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
           readAuthenticated: async (page, readDeadline) => {
+            const signal = state.startupController.signal
+            if (packageScan) {
+              signal.throwIfAborted()
+              const finished = once(signal, "abort")
+              state.packageStorage = packageReader.packageScanStorage(page, { ...owner, signal })
+              scanReady = true
+              send({ id: message.id, result: { packageScan: true, protocol: 1, generation: input.generation } })
+              await finished
+              state.packageStorage = undefined
+              return {}
+            }
             const started = performance.now()
             const readResult = await packageReader.readPackageFolders(page, {
               folder: input.packageFolder, query: input.packageQuery, ...owner,
-              signal: state.startupController.signal, deadline: readDeadline,
+              signal, deadline: readDeadline,
             })
             return { readResult, readMs: Math.round(performance.now() - started) }
-          } })
+          } }).catch(error => {
+            if (!scanReady) throw error
+            state.startupCleanupFailed = true
+            return {}
+          })
+        if (scanReady) return
         await startupPhase({ phase: "packages.read", status: "ready", duration_ms: readMs })
         send({ id: message.id, result: { ...readResult, protocol: 1, generation: input.generation } })
         return
@@ -414,6 +439,7 @@ async function handle(message) {
         browserSecrets: knownSecrets,
         nodeOutputPages: () => authenticated.context.pages(),
         protectOperation: operationId => state.protectedOperation.begin(operationId, toolInvocation.getStore()),
+        presentCopyReview: review => { state.packageCopyReview = review },
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         presentNodeReply: async (reply, project) => {
           const outputFiles = await session.artifactStore.outputFiles(reply.structuredContent)
@@ -499,6 +525,12 @@ async function handle(message) {
       return
     }
     if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
+    if (state.packageStorage) {
+      if (message.operation !== "packageList" && message.operation !== "packageRead") throw Error("LOGINOM_REQUEST_INVALID")
+      const result = await state.packageStorage[message.operation === "packageList" ? "list" : "read"](message.input)
+      send({ id: message.id, result })
+      return
+    }
     if (!state.client) throw Error("LOGINOM_NOT_READY")
     if (message.operation === "packageAccess") {
       const { observePackages } = await import("./package-access.mjs")
@@ -560,7 +592,16 @@ async function handle(message) {
     }
     if (message.operation === "packageCopy") {
       const { action, ...input } = message.input ?? {}
-      if (!["save-version", "undo-save", "replace-original", "restore-previous", "discard"].includes(action))
+      if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard", "open"].includes(action))
+        throw Error("LOGINOM_REQUEST_INVALID")
+      const revision = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
+      if ((action === "save-version" && !(revision(input.revision) || typeof input.operationId === "string")) ||
+          (["check-save", "discard"].includes(action) && !revision(input.revision)) ||
+          (action === "check-save" && typeof input.copyPath !== "string") ||
+          (action === "open" && typeof input.path !== "string") ||
+          (action === "replace-original" && (typeof input.sourcePath !== "string" ||
+            (input.fingerprint !== undefined && !revision(input.fingerprint)))) ||
+          ((action === "undo-save" || input.recordID !== undefined) && !revision(input.recordID)))
         throw Error("LOGINOM_REQUEST_INVALID")
       if (state.controller || state.nodeOutput || state.packageAction || state.packageReleased) throw Error("LOGINOM_CALL_BUSY")
       const controller = new AbortController()
@@ -910,6 +951,7 @@ async function handle(message) {
       const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
       const graphBefore = message.input.graphBefore === true ? await snapshot() : null
       controller.signal.throwIfAborted()
+      if (graphBefore) send({ id: message.id, progress: { graphBefore } })
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
       const reply = await toolInvocation.run(message.input.invocation, () => withStepProgress({
@@ -970,10 +1012,10 @@ async function handle(message) {
             } } : {}),
           } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
+          ...(state.packageCopyReview && result.isError !== true ? { packageCopyReview: state.packageCopyReview } : {}),
           recoveryPending,
           ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           activeWork: state.bridge.hasActiveWork(),
-          ...(graphBefore ? { graphBefore } : {}),
           ...(graphAfter ? { graphAfter } : {}),
           ...(writeVerdict ? { writeVerdict } : {}),
           ...(observeOnly ? { writeOwner: state.owner.attempt } : {}),
@@ -981,6 +1023,7 @@ async function handle(message) {
       })
     } finally {
       unsubscribeBusy?.()
+      state.packageCopyReview = undefined
       state.controller = undefined
       state.updateWindow?.()
     }

@@ -30,7 +30,8 @@ import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Predicate, Schema } from "effect"
 import { next, permits, type Profile } from "./access"
-import { appVerifiedHandler, appVerifiedRpc } from "./app-verified"
+import { appVerifiedHandler } from "./app-verified"
+import { AppVerifiedRpc } from "./app-verified-contract"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
 import { Dashboard } from "./dashboard"
@@ -51,8 +52,9 @@ import { PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
-import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import { registerPackageSchema } from "./package-schema"
+import { packageVariablesHandler } from "./package-variables"
+import { PackageVariablesSnapshot, packageVariablesRpc } from "./package-variables-contract"
 import {
   classify,
   conversationGrantable,
@@ -84,6 +86,7 @@ export { Dashboard }
 export { checkNodeDraftDelivery } from "./node-draft-delivery"
 export { removeExportReceipts } from "./export-receipts"
 export { registerWindowRpc } from "./browser-window"
+export { registerPackageReferencesRpc } from "./package-references"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
 export { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
@@ -820,7 +823,7 @@ export default (
       }
     })
 
-    await ctx.rpc.register(appVerifiedRpc, {
+    await ctx.rpc.register(AppVerifiedRpc, {
       summary: appVerifiedHandler(ctx.session, ownsSession),
     })
     await ctx.rpc.register(exportReceiptsRpc, {
@@ -900,12 +903,11 @@ export default (
         return code ? { code } : {}
       },
     })
-    await registerPackageCopy(ctx, async (sessionID) =>
-      !dashboard() &&
-      await ownsSession(sessionID).catch(() => false) &&
-      !await rules({ sessionID }, "loginom_dock_action_run") &&
-      !await rules({ sessionID }, "loginom_package_copy"),
-    )
+    await registerPackageCopy(ctx, {
+      owns: async (sessionID) => !dashboard() && await ownsSession(sessionID).catch(() => false),
+      save: async (sessionID) => !await rules({ sessionID }, "loginom_dock_action_run") &&
+        !await rules({ sessionID }, "loginom_package_copy"),
+    })
     await ctx.rpc.register(LoginomWorkRpc, {
       busy: async ({ sessionID }, call) => {
         const { location } = await ctx.session.get({ sessionID })
@@ -940,6 +942,14 @@ export default (
           (await ownsSession(sessionID).catch(() => false)) ? ctx.location.directory : undefined,
         canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
       }),
+      async stored(input, call) {
+        try {
+          const snapshot = await ServiceHost.storedPackageVariables(input, call.signal)
+          if (Schema.is(PackageVariablesSnapshot)(snapshot)) return { snapshot }
+        } catch {}
+        call.signal.throwIfAborted()
+        return call.error("unreadable_package", "The saved package could not be read in Loginom", {})
+      },
     })
     await ctx.rpc.register(UploadRpc, {
       async upload(input, call) {
@@ -1004,6 +1014,20 @@ export default (
           if (error instanceof Error && error.message === "LOGINOM_HOST_NOT_READY") return { status: "not_attempted" }
           return { status: "unknown" }
         })
+      const saved = decision === "save" && result.lastSave ? { decision, path: result.lastSave.path } : undefined
+      const lastClose = close && result.status === "closed" ? saved ?? (decision === "discard" ? { decision } : undefined) : undefined
+      if (close && (result.lastSave || lastClose)) {
+        const current = await ctx.session.get({ sessionID: session.id })
+        const loginom = current.metadata?.loginom
+        await ctx.session.update({ sessionID: session.id, metadata: {
+          ...current.metadata,
+          loginom: {
+            ...(loginom && typeof loginom === "object" && !Array.isArray(loginom) ? loginom : {}),
+            ...(result.lastSave ? { lastSave: result.lastSave } : {}),
+            ...(lastClose ? { lastClose: { ...lastClose, sessionID: session.id } } : {}),
+          },
+        } })
+      }
       const loginom = decodeLoginomMetadata(result._meta?.loginom)
       return {
         status: result.status,

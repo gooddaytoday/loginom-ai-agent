@@ -7,12 +7,15 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
+    "./app-verified-contract": "./src/app-verified-contract.ts",
     "./host": "./src/host.ts",
     "./package-access": "./src/package-access.ts",
+    "./package-references": "./src/package-references-contract.ts",
     "./package-state-contract": "./src/package-state-contract.ts",
     "./loginom-metadata": "./src/loginom-metadata.ts",
     "./work-contract": "./src/work-contract.ts",
     "./package-list": "./src/package-list-contract.ts",
+    "./package-variables": "./src/package-variables-contract.ts",
     "./step-attempts": "./src/step-attempts.ts",
     "./own-skills": "./src/own-skills-contract.ts"
   },
