@@ -415,10 +415,10 @@ function loginFailure(error, candidate, phase, duration, elapsed) {
       // The shared redactor intentionally ignores very short known values;
       // replace only data strings, never serialized JSON syntax or keys before
       // the structured credential policy has run.
-      for (const secret of known.sort((a,b) => b.length - a.length))
-        for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1,-1)]))
-          text = text.replaceAll(variant, "[redacted]")
-      return redactor.text(text)
+      const variants = known.sort((a,b) => b.length - a.length)
+        .flatMap(secret => [...new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1,-1)])])
+      for (const variant of variants) text = text.replaceAll(variant, "[redacted]")
+      return redactor.maskKnownCases(redactor.text(text), variants)
     }
     const clean = value => {
       let input = String(value)
