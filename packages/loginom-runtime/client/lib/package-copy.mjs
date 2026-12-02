@@ -1,5 +1,5 @@
 import { copyRecordID, copyRevision, pendingReplacement, readPackageCopyJournal, readPackageCopyStatus, replacementCard, replacementFingerprint } from '../../src/package-copy-source.mjs';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, open, rename } from 'node:fs/promises';
 import { posix, dirname } from 'node:path';
 
@@ -17,12 +17,22 @@ const draft = copy => ({originalPath:copy.original, path:copy.path, revision:cop
 const activeDraft = copy => copy && !copy.discarded && !copy.replacement && !copy.version;
 const missing = () => new PackageCopyError('copy_missing');
 const uncertain = () => new PackageCopyError('state_check_required');
+function rollbackFailure(error) {
+  if (error instanceof PackageCopyError && error.code === 'rollback_path_occupied') throw error;
+  throw uncertain();
+}
 const notApplied = () => new PackageCopyError('not_applied');
 const abortBeforeDispatch = signal => {
   if (signal?.aborted) throw Object.assign(notApplied(), {noEffect:true});
 };
 const busy = path => new PackageCopyError('package_busy', {packagePath:path, kind:'other_loginom_session'});
 const stage = path => posix.join(posix.dirname(path), '.agent-copy-' + randomUUID() + '.part');
+const isStagedCopyWrite = action => action === 'begin' || action === 'save-version';
+function cleanupPath(part, id) {
+  if (!/^package-copy-[a-f0-9-]{36}$/.test(id)) throw uncertain();
+  // The journal's operation ID lets the next attempt find the same file after a lost reply.
+  return posix.join(posix.dirname(part), '.' + id + '.rollback.part');
+}
 const revisionOf = (copy, originalHash, copyHash) =>
   replacementFingerprint({originalPath:copy.original, copyPath:copy.path, originalHash, copyHash, reviewID:copy.reviewID});
 const sidecar = path => path.slice(0,-4) + '.~lgp';
@@ -81,7 +91,47 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
   }
   const event = (pending, phase, details) => record({phase, operation_id:pending.id,
     action:pending.action, paths:pending.paths, ...details});
-  async function reconcile(state, retry, signal) {
+  async function rollbackStagedWrite(state, {writeID, requireStage = true} = {}) {
+    const {pending, ...previous} = state;
+    const [source, target, part] = pending.paths;
+    const hash = pending.after[target];
+    if (!pending.before[source] || !hash || pending.before[target] !== null || pending.before[part] !== null
+        || pending.after[part] !== null || !packageCopyPath(target) || posix.dirname(part) !== posix.dirname(target)
+        || !/^\.agent-copy-[a-f0-9-]{36}\.part$/.test(posix.basename(part))) throw uncertain();
+
+    const tombstone = cleanupPath(part, pending.id);
+    const verifiedPart = pending.unpublishedPartHash;
+    // The capture may have committed even if MoveFile never replied.
+    const movedHash = await storage.reconcileCapturedStage(part, verifiedPart ?? hash, tombstone);
+    if (movedHash !== null && await storage.exists(part)) throw uncertain();
+    const stagedHash = movedHash ?? await storage.digest(part);
+    if (requireStage && stagedHash === null && !verifiedPart) return;
+    const targetHash = await storage.digest(target);
+    if (requireStage && stagedHash === null && targetHash === hash) return;
+    const version = pending.action === 'save-version' && pending.next.versions?.[target];
+    const marked = version?.recordID && version.hash === hash && version.sourceHash === pending.before[source];
+    const canSettle = value => value === null || (marked && (stagedHash || verifiedPart) && value !== hash);
+    if (!canSettle(targetHash)) throw uncertain();
+    if (stagedHash !== null) {
+      if (verifiedPart && stagedHash !== verifiedPart) throw uncertain();
+      if (stagedHash !== hash && !verifiedPart) {
+        if (!marked) throw uncertain();
+        // A short write within a chunk can be proved from the original draft if it is still intact.
+        if (!pending.publicationPrefixes?.includes(stagedHash) && !await storage.matchesPublicationPrefix({
+          part, partHash:stagedHash, source, sourceHash:version.sourceHash, recordID:version.recordID, hash,
+        }).catch(() => false)) throw uncertain();
+      }
+      // Retain the proof if removal succeeds but its reply or the next journal write is lost.
+      if (!verifiedPart) await persist({...state, pending:{...pending, unpublishedPartHash:stagedHash}});
+      await storage.removeStagedCopy(part, stagedHash, tombstone);
+    }
+    if (!canSettle(await storage.digest(target))) throw uncertain();
+    await event(pending, 'package_copy_not_applied', stagedHash || verifiedPart ? {reason:'staging_rolled_back'} : undefined);
+    const settled = writeID ? {...previous, lastRolledBackWrite:writeID} : previous;
+    await persist(settled);
+    return settled;
+  }
+  async function reconcile(state, retry, signal, autoRollback = true) {
     const {pending, ...previous} = state;
     if (!pending) return state;
     if (!pending.before) throw uncertain();
@@ -99,18 +149,30 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
             fingerprint !== selection.fingerprint || recordID !== selection.recordID) throw uncertain();
       }
     }
+    // Recover the captured file before any snapshot can read a competing file at the original name.
+    if (autoRollback && !signal?.aborted && isStagedCopyWrite(pending.action)) {
+      const rolledBack = await rollbackStagedWrite(state).catch(rollbackFailure);
+      if (rolledBack) return rolledBack;
+    }
+    const backupStage = pending.nativeSave && !pending.nativeSave.restore && pending.backupOnly;
+    const part = isStagedCopyWrite(pending.action) || backupStage ? pending.paths.at(-1) : undefined;
+    const paths = Object.keys(pending.before);
+    const tombstone = part && cleanupPath(part, pending.id);
+    if (tombstone) paths.push(tombstone);
     let observed;
     try {
-      observed = snapshot(...await Promise.all(Object.keys(pending.before).map(async path => [path, await storage.digest(path)])));
+      observed = snapshot(...await Promise.all(paths.map(async path => [path, await storage.digest(path)])));
     } catch { throw uncertain(); }
     const matches = expected => expected && Object.entries(expected).every(([path, hash]) => observed[path] === hash);
+    const stagingSettled = !tombstone || observed[tombstone] === null;
     // A surviving verified Save receipt binds the exact serialized target hash.
     // An unverified Save As can only be certified if both file hashes match.
     const verification = pending.nativeSave;
-    const applied = matches(pending.after) && (!verification || pending.verifiedHash
+    const applied = stagingSettled && matches(pending.after) && (!verification || pending.verifiedHash
       || observed[verification.path] !== pending.before[verification.path]);
-    const before = matches(pending.before);
-    if (!applied && (!before && !matches(pending.backupOnly) || pending.closesDraft)) {
+    const before = stagingSettled && matches(pending.before);
+    const backupOnly = stagingSettled && matches(pending.backupOnly);
+    if (!applied && (!before && !backupOnly || pending.closesDraft)) {
       if (retry?.action !== pending.action || signal?.aborted ||
           pending.review && ['discard', 'save-version'].includes(pending.action) && retry.input.revision !== pending.review ||
           pending.action === 'save-version' && pending.input?.operationId !== retry.input.operationId)
@@ -141,47 +203,19 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         }
         return reconcile(state);
       }
-      const backupStage = pending.nativeSave && !pending.nativeSave.restore && pending.backupOnly;
       if (backupStage) {
-        const part = pending.paths.at(-1);
         const hash = pending.before[pending.nativeSave.path];
-        if (!hash || pending.before[part] !== null || observed[part] !== hash
-            || !matches({...pending.before, [part]:hash})) throw uncertain();
-        await storage.removeStagedCopy(part, hash).catch(() => { throw uncertain(); });
+        if (!hash || pending.before[part] !== null || (observed[part] ?? observed[tombstone]) !== hash
+            || !matches({...pending.before, [part]:observed[part]})) throw uncertain();
+        await storage.removeStagedCopy(part, hash, tombstone).catch(() => { throw uncertain(); });
         return reconcile(state);
       }
-      if (!['begin', 'save-version'].includes(pending.action)
+      if (!isStagedCopyWrite(pending.action)
           || pending.action === 'begin' && retry.input.originalPath !== pending.next.copy.original) throw uncertain();
-      const [source, target, part] = pending.paths;
-      const hash = pending.after[target];
-      const version = pending.action === 'save-version' && pending.next.versions?.[target];
-      const marked = version?.recordID && version.hash === hash && version.sourceHash === pending.before[source];
-      const partHash = observed[part];
-      const verifiedPart = marked ? pending.unpublishedPartHash : undefined;
-      // Only a marked publication with a surviving or already verified stage can leave a different file at the target.
-      const canSettle = targetHash => targetHash === null || (marked && (partHash || verifiedPart) && targetHash !== hash);
-      if (!pending.before[source] || !hash || pending.before[target] !== null || pending.before[part] !== null
-          || !canSettle(observed[target])) throw uncertain();
-      if (partHash !== null) {
-        if (verifiedPart && partHash !== verifiedPart) throw uncertain();
-        if (partHash !== hash && !verifiedPart) {
-          if (!marked) throw uncertain();
-          // A short write within a chunk can be proved from the original draft if it is still intact.
-          if (!pending.publicationPrefixes?.includes(partHash) && !await storage.matchesPublicationPrefix({
-            part, partHash, source, sourceHash:version.sourceHash, recordID:version.recordID, hash,
-          }).catch(() => false)) throw uncertain();
-        }
-        // Keep the proof in case cleanup succeeds but its reply or the next journal write is lost.
-        if (marked && !verifiedPart) {
-          pending.unpublishedPartHash = partHash;
-          await persist(state).catch(() => { throw uncertain(); });
-        }
-        await storage.removeStagedCopy(part, partHash).catch(() => { throw uncertain(); });
-      }
-      if (!canSettle(await storage.digest(target))) throw uncertain();
+      return rollbackStagedWrite(state, {requireStage:false}).catch(rollbackFailure);
     }
     const next = applied ? pending.next : previous;
-    if (!applied && matches(pending.backupOnly)) {
+    if (!applied && backupOnly) {
       const {path, backupPath} = pending.nativeSave;
       next.preparedBackups = {...previous.preparedBackups, [path]:{path:backupPath, hash:pending.before[path]}};
     }
@@ -218,7 +252,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         await persist(state);
         throw error;
       }
-      const settled = await reconcile({...state, pending}).catch(() => { throw uncertain(); });
+      const settled = await reconcile({...state, pending}, undefined, signal, false).catch(() => { throw uncertain(); });
       if (settled === next) return;
       throw error instanceof PackageCopyError && error.code !== 'state_check_required' ? error : notApplied();
     }
@@ -290,7 +324,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
           ? {...state.versions, [copy.version]:{...state.versions[copy.version], original:copy.original}}
           : state.versions},
         input, result,
-      }, () => storage.copy(original, path, hash, part, signal), signal);
+      }, id => storage.copy(original, path, hash, part, cleanupPath(part, id), signal), signal);
       return result;
     }
     if (action === 'open') {
@@ -407,7 +441,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         before:snapshot([copy.path, sourceHash], [path, null], [part, null]), after:snapshot([path, hash], [part, null]),
         next:withResult({...state, versions:{...state.versions, [path]:{hash,sourceHash,original:copy.original,fingerprint,review:input.revision,recordID}}, copy:{...copy, version:path}}, result),
         review:input.revision, input, result, publicationPrefixes:publication.prefixHashes,
-      }, () => publication.publish(path, part, signal), signal);
+      }, id => publication.publish(path, part, cleanupPath(part, id), signal), signal);
       return result;
     }
     if (action !== 'replace-original' || input.confirmed !== true) throw new PackageCopyError('access_denied');
@@ -483,7 +517,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const after = snapshot([path, sourceHash], [sidecar(path), previous], [backupPath, restore ? sourceHash : previous]);
       if (needsBackup) after[backupPart] = null;
       await transaction(state, action, {before, after, next, backupOnly, review, replacement, nativeSave:{path, backupPath, restore}, input, result}, async id => {
-        if (needsBackup) await storage.copy(path, backupPath, previous, backupPart, signal);
+        if (needsBackup) await storage.copy(path, backupPath, previous, backupPart, cleanupPath(backupPart, id), signal);
         if (!restore) await exact(backupPath, previous);
         try { return await executeSave(id); }
         catch (error) {
@@ -495,6 +529,23 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     }
   }
   return {
+    rollback({id, action, retryKey, operationId}, signal) {
+      return enqueue(async () => {
+        abortBeforeDispatch(signal);
+        if (typeof id !== 'string' || !isStagedCopyWrite(action)) return 'not_applicable';
+        const state = await read();
+        if (state.lastRolledBackWrite === id) return 'rolled_back';
+        const {pending} = state;
+        if (pending?.action !== action) return 'not_applicable';
+        // Older begin records stored the original path but no preparation operation ID.
+        const identity = action === 'begin'
+          ? ['prepareCopy', 'open_package', pending.input.originalPath,
+            Object.hasOwn(pending.input, 'operationId') ? pending.input.operationId : operationId]
+          : ['packageCopy', {action, ...pending.input}];
+        if (createHash('sha256').update(JSON.stringify(identity)).digest('hex') !== retryKey) return 'not_applicable';
+        return await rollbackStagedWrite(state, {writeID:id}) ? 'rolled_back' : 'not_applicable';
+      });
+    },
     reusePrepared(prepared, signal) {
       return enqueue(async () => {
         abortBeforeDispatch(signal);
@@ -517,9 +568,10 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         return copy && copy.path === path ? 'blocked' : 'unowned';
       });
     },
-    guard(path) {
+    guard(path, {readOnly = false} = {}) {
       return enqueue(async () => {
-        const {copy} = await reconcile(await read());
+        const journal = await read();
+        const {copy} = readOnly ? journal : await reconcile(journal);
         if (copy && !copy.discarded && !copy.replacement && (!copy.version || path === copy.path)) return copy.path;
         return undefined;
       });

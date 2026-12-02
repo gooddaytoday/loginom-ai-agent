@@ -593,6 +593,23 @@ async function handle(message) {
       await state.placingWindow
       if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     }
+    if (message.operation === "packageCopy.rollback") {
+      if (state.controller || state.nodeOutput || state.packageAction || state.packageReleased) throw Error("LOGINOM_CALL_BUSY")
+      const { controller } = reserveBrowserCall()
+      try {
+        if (state.placingWindow) await state.placingWindow
+        controller.signal.throwIfAborted()
+        if (state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup())
+          throw Error("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
+        send({ id:message.id, result:await state.bridge.rollbackPackageCopy(message.input, controller.signal) })
+      } catch (error) {
+        if (!(error instanceof PackageCopyError) || error.code !== "rollback_path_occupied") throw error
+        send({ id:message.id, result:{ failure:{code:error.code, data:error.data} } })
+      } finally {
+        state.controller = undefined
+      }
+      return
+    }
     if (message.operation === "packageCopy") {
       const { action, ...input } = message.input ?? {}
       if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard", "open"].includes(action))
