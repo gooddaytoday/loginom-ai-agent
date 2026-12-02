@@ -385,17 +385,7 @@
     "metadata": {
       "generation": 1,
       "isError": true,
-      "loginom": {
-        "v": 1,
-        "operationId": "busy-call",
-        "state": "settled",
-        "status": "FAILED",
-        "error": {
-          "code": "LOGINOM_CALL_BUSY",
-          "message": "",
-          "source": "host"
-        }
-      }
+      "loginomHostError": "LOGINOM_CALL_BUSY"
     }
   },
   "waitingRecently": {

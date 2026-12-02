@@ -16,6 +16,7 @@ import {
   decodeProgress,
   failureReason,
   failureTitle,
+  hostFailureTitle,
   loginomStepPhrase,
   nativeFailure,
   stepDetails,
@@ -39,6 +40,8 @@ export function registerSteps(
 ) {
   const timeline = builtinContext(ctx).timeline
   const isProtectedMetadata = (metadata: ToolRendererProps["metadata"]) => protection.row()?.metadata === metadata
+  const isHostFailure = (metadata: ToolRendererProps["metadata"]) =>
+    Boolean(hostFailureTitle(ctx, metadata.loginomHostError))
 
   function isProtected(call: ToolRendererProps["call"]) {
     const row = protection.row()
@@ -97,12 +100,17 @@ export function registerSteps(
     project: projectUploadSteps,
     matches: (status, metadata, stopped) =>
       isProtectedMetadata(metadata) ||
+      (status === "error" && isHostFailure(metadata)) ||
       Option.isSome(decodeFacts(metadata.loginom)) ||
       ((stopped || status === "running" || status === "streaming") &&
         (busySnapshot(metadata.loginom) !== undefined || Option.isSome(decodeProgress(metadata.loginomStep)))),
     handlesFailure: (metadata) => {
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
-      return isProtectedMetadata(metadata) || Boolean(completedUpload(facts) || failureReason(ctx, facts))
+      return (
+        isProtectedMetadata(metadata) ||
+        isHostFailure(metadata) ||
+        Boolean(completedUpload(facts) || failureReason(ctx, facts))
+      )
     },
     render: (props) => <Step {...props} confirmed={confirmed} selection={selection} showProtection={isProtected(props.call)} />,
   })
@@ -182,7 +190,9 @@ function Step(
 
       const native = nativeFailure(facts())
 
-      return native ? ctx.t(`failure.${native.kind}`, { message: native.message }) : failureTitle(ctx, facts())
+      if (native) return ctx.t(`failure.${native.kind}`, { message: native.message })
+
+      return hostFailureTitle(ctx, props.metadata.loginomHostError) ?? failureTitle(ctx, facts())
     }
 
     if (!running())

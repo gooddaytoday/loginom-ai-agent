@@ -169,7 +169,7 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
   return copy.t("step.done")
 }
 
-function hostFailureTitle(copy: Copy, error: string) {
+export function hostFailureTitle(copy: Copy, error: unknown) {
   switch (error) {
     case "LOGINOM_CALL_BUSY":
       return copy.t("failure.host.busy")

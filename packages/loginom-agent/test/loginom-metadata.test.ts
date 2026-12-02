@@ -138,19 +138,13 @@ test("Dock keeps the native error and the original model error text", async () =
 })
 
 test("Dock attaches a safe host code when the host refuses a call before producing a receipt", () => {
-  const error = dockHostFailure(new Error("LOGINOM_CALL_BUSY"), "busy-call", 4)
+  const error = dockHostFailure(new Error("LOGINOM_CALL_BUSY"), 4)
 
   expect(error.message).toBe("LOGINOM_CALL_BUSY")
   expect(error.metadata).toEqual({
     generation: 4,
     isError: true,
-    loginom: {
-      v: 1,
-      operationId: "busy-call",
-      state: "settled",
-      status: "FAILED",
-      error: { code: "LOGINOM_CALL_BUSY", message: "", source: "host" },
-    },
+    loginomHostError: "LOGINOM_CALL_BUSY",
   })
 })
 

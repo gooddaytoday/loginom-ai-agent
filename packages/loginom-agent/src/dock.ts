@@ -32,7 +32,6 @@ import { Option, Schema } from "effect"
 import { local, type Profile } from "./access"
 import { exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
 import { exactScanReceipt } from "./file-profile-core"
-import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, ExportMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
@@ -244,7 +243,7 @@ export async function dockTools(input: {
   async function execute(name: string, args: Record<string, unknown>, call: ToolContext): Promise<Tool.Result> {
     const key = `loginom_${name}`
     const lease = await input.lease(call.sessionID)
-    if (!lease) throw dockHostFailure("LOGINOM_HOST_NOT_READY", call.id)
+    if (!lease) throw dockHostFailure("LOGINOM_HOST_NOT_READY")
     const directory = plugin.location.directory
     const localPackage = name === "dock_prepare" && Object.hasOwn(args, "local_package_path")
     if (localPackage) {
@@ -377,7 +376,7 @@ export async function dockTools(input: {
       .finally(() => publishing)
       .then(decodeReply)
       .catch((error) => {
-        throw dockHostFailure(error, call.id, lease.generation)
+        throw dockHostFailure(error, lease.generation)
       })
     const fields: Readonly<Record<string, unknown>> = Option.getOrUndefined(decodeHostFields(result._meta?.loginomFields)) ?? {}
     const { export: candidate, ...host } = fields
@@ -425,7 +424,7 @@ export function prepareOperationId(callId: string) {
   return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
 }
 
-export function dockHostFailure(cause: unknown, callId: string, generation?: Lease["generation"]) {
+export function dockHostFailure(cause: unknown, generation?: Lease["generation"]) {
   const message = hostErrorText(cause)
   const { error: code, details } = hostFailure(cause)
   const metadata = { ...(generation === undefined ? {} : { generation }), isError: true }
@@ -436,15 +435,7 @@ export function dockHostFailure(cause: unknown, callId: string, generation?: Lea
     return new Tool.Error({ message, metadata: { ...metadata, loginom } })
   }
 
-  const receipt = {
-    operationId: callId,
-    state: "settled" as const,
-    status: "FAILED",
-    error: { code, message: "", source: "host" },
-  }
-  const loginom = decodeLoginomMetadata(withLoginomMetadata({}, { receipt })._meta?.loginom)
-
-  return new Tool.Error({ message, metadata: { ...metadata, loginom } })
+  return new Tool.Error({ message, metadata: { ...metadata, loginomHostError: code } })
 }
 
 export async function dockToolResult(
