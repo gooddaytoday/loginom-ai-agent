@@ -209,7 +209,7 @@
       "notes": {
         "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin. LAB-2676: Match mock JSON responses to the protocol by HTTP method and path.",
-        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types.",
+        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types. LAB-2945: Report the requested page size to message list observers.",
         "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission."
       }
     },
@@ -755,7 +755,7 @@
         "packages/app/vite.js": "LAB-2621: serve the markdown worker's KaTeX dependency without triggering a cold dev-server reload. LAB-2622 serves the Pierre diff worker entry unbundled so its first use cannot trigger a dev reload.",
         "packages/app/e2e/regression/patch-sticky-header.spec.ts": "LAB-2622 measures sticky patch headers below the session title and package status added by PR #1533.",
         "packages/app/e2e/regression/terminal.spec.ts": "LAB-2622 verifies the terminal rename notice uses the product name from PR #1441.",
-        "packages/app/e2e/regression/timeline-history.spec.ts": "LAB-2622 supplies the idle package, work and window RPC responses introduced by PR #1533 during the paging check.",
+        "packages/app/e2e/regression/timeline-history.spec.ts": "LAB-2622 supplies the idle package, work and window RPC responses introduced by PR #1533 during the paging check. LAB-2945: Serve the independent Loginom recovery read from PR #1534 and keep the transcript paging assertions scoped to the timeline.",
         "packages/app/e2e/regression/whats-new.spec.ts": "LAB-2622 verifies B4.12 version tracking and Settings restoration with no product changelog configured.",
         "packages/session-ui/src/pierre/diffs.worker.ts": "LAB-2622 gives the diff worker its own entry URL, separate from the library's circular chunk imports.",
         "packages/session-ui/src/pierre/worker.ts": "LAB-2622 starts the diff worker through the local entry so the library registers one message handler."

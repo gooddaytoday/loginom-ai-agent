@@ -166,7 +166,7 @@ export interface MockServerConfig {
     | ((input: { mode?: string; directory: string; context?: string }) => MockResponse<"vcsDiff">["data"])
   beforeMessagesResponse?: (input: { sessionID: string; before?: string }) => Promise<void>
   beforeAgentsResponse?: () => Promise<void>
-  onMessages?: (input: { sessionID: string; before?: string; phase: "start" | "end" }) => void
+  onMessages?: (input: { sessionID: string; before?: string; limit: number; phase: "start" | "end" }) => void
   message?: (sessionID: string, messageID: string) => SessionMessageInfo | undefined
   onMessage?: (input: { sessionID: string; messageID: string }) => void
   onRevertStage?: (input: { sessionID: string; messageID: string }) => void
@@ -1587,15 +1587,17 @@ function mockHandlers(
 
           if (token && !before) return Effect.fail(new MockBadRequest({ message: "Invalid cursor" }))
 
+          const request = { sessionID: ctx.params.sessionID, before, limit: ctx.query.limit ?? 50 }
+
           return Effect.gen(function* () {
-            config.onMessages?.({ sessionID: ctx.params.sessionID, before, phase: "start" })
+            config.onMessages?.({ ...request, phase: "start" })
 
             if (config.beforeMessagesResponse) {
               yield* Effect.promise(() => config.beforeMessagesResponse!({ sessionID: ctx.params.sessionID, before }))
             }
 
-            const pageData = config.pageMessages(ctx.params.sessionID, ctx.query.limit ?? 50, before, ctx.query.type)
-            config.onMessages?.({ sessionID: ctx.params.sessionID, before, phase: "end" })
+            const pageData = config.pageMessages(request.sessionID, request.limit, before, ctx.query.type)
+            config.onMessages?.({ ...request, phase: "end" })
             const cursor = pageData.cursor ? `cursor_${++state.nextCursor}` : undefined
 
             if (cursor) state.cursors.set(cursor, pageData.cursor!)
