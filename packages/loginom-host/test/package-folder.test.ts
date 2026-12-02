@@ -9,8 +9,10 @@ import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 
-for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logout"]) test(
-  failure === "none"
+for (const failure of ["unsized", "none", "starting", "ready", "logout", "scan", "scan-logout"]) test(
+  failure === "unsized"
+    ? "only the wizard downloads stored packages from a stream without Size"
+    : failure === "none"
     ? "package listing, upload and schema share one worker slot, leaving the conversation running"
     : failure === "scan-logout"
       ? "unconfirmed logout after a cancelled scan blocks another login and fails Host shutdown"
@@ -48,9 +50,11 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
       `
       import { mkdirSync, writeFileSync, appendFileSync, readFileSync } from "node:fs";
       import { join } from "node:path";
+      import { runInNewContext } from "node:vm";
+      import { readStoredPackage } from ${JSON.stringify(new URL("../../loginom-runtime/src/package-folder.mjs", import.meta.url).href)};
       const failure = ${JSON.stringify(failure)};
       let started, folder, label, startMessage;
-      process.on("message", message => {
+      process.on("message", async message => {
         const reply = result => process.send({ id: message.id, result });
         if (message.operation === "start") {
           const { stateDir, generation, chat, packageFolder, packageScan, packageUpload, packagePath, headless } = message.input;
@@ -75,6 +79,25 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
               kind: "package", name, path: folder + "/" + name,
               sizeBytes: Buffer.from(content, "base64").length, modifiedAt: "2026-02-03T14:30:00.000Z"
             } });
+          }
+          if (packagePath === "/common/Unsized.lgp") {
+            const bytes = readFileSync(${JSON.stringify(savedFixture)});
+            const storage = {
+              GetFileInfo: () => ({ Size: bytes.length }),
+              OpenFile: () => ({ ReadBuffer: buffer => buffer.set(bytes) }),
+            };
+            const connection = { Connected: true, UserName: "fixture", Session: { get_FileStorage: () => storage } };
+            const bg = { TBGFileOpenMode: { fomRead: 0 }, app: { Application: { FInstance: { FMainForm: {
+              FMapTree: { FServerConnection: connection },
+            } } } } };
+            const page = { evaluate: (fn, input) => runInNewContext("(" + fn + ")(input)", {
+              bg, btoa, input, location: { origin: "http://example.test" }, ReleaseObject: () => {},
+            }) };
+            const packageBytes = await readStoredPackage(page, {
+              path: packagePath, origin: "http://example.test", username: "fixture",
+              deadline: Date.now() + 5000, unsizedStream: message.input.packageDownload,
+            });
+            return reply({ ...started, packageBytes });
           }
           if (packagePath === "/common/Archive.lgp")
             return reply({ ...started, packageBytes: readFileSync(${JSON.stringify(savedFixture)}, "base64") });
@@ -115,6 +138,13 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
     const host = await createLoginomHost({ root, resources, codec, environment: {}, preflightHeadless: false })
     try {
       await waitForKnowledge(host)
+      if (failure === "unsized") {
+        const unsized = { path: "/common/Unsized.lgp", generation: 1 }
+        expect(await host.storedPackageSchema(unsized)).toBeNull()
+        expect(await host.storedPackageVariables(unsized)).toBeNull()
+        expect(await host.downloadStoredPackage(unsized)).toEqual(await readFile(savedFixture))
+        return
+      }
       const conversation = await host.runtime(1, "conversation")
       const scan = failure === "scan" || failure === "scan-logout"
       const sessionID = SessionID.create()
@@ -190,6 +220,7 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
         const read = host.readPackageFolders({ folder: "/common/before", generation: 1 })
         const saved = host.uploadPackage(input)
         const schema = host.storedPackageSchema({ path: "/common/Archive.lgp", generation: 1 })
+        const variables = host.storedPackageVariables({ path: "/common/Archive.lgp", generation: 1 })
         expect(await read).toMatchObject({ listings: [{ folder: "/common/before" }] })
         expect(await saved).toEqual({
           kind: "package", name: "Copy.lgp", path: "/user/Copy.lgp", sizeBytes: 4, modifiedAt: "2026-02-03T14:30:00.000Z",
@@ -199,6 +230,9 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
           scope: "package",
           workflows: [{ nodes: expect.arrayContaining([expect.objectContaining({ label: "Filter" })]) }],
         })
+        expect(await variables).toMatchObject({ source: "saved", truncated: false, usages: [] })
+        await expect(host.storedPackageVariables({ path: "/common/Archive.lgp", generation: 2 }))
+          .rejects.toThrow("LOGINOM_GENERATION_UNAVAILABLE")
         const stop = new AbortController()
         const copying = host.uploadPackage({ ...input, name: "Pending.lgp" }, stop.signal).catch((error: unknown) => error)
         const started = async () => (await readFile(trace, "utf8")).includes("start upload Pending.lgp\n")
@@ -208,9 +242,10 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
         expect(await host.readPackageFolders({ folder: "/common/after", generation: 1 }))
           .toMatchObject({ listings: [{ folder: "/common/after" }] })
         expect(await copying).toMatchObject({ message: "picker closed" })
-        expect((await readFile(trace, "utf8")).trimEnd().split("\n").slice(-10)).toEqual([
+        expect((await readFile(trace, "utf8")).trimEnd().split("\n").slice(-12)).toEqual([
           "start /common/before", "close /common/before",
           "start upload Copy.lgp", "close upload Copy.lgp",
+          "start /common/Archive.lgp", "close /common/Archive.lgp",
           "start /common/Archive.lgp", "close /common/Archive.lgp",
           "start upload Pending.lgp", "close upload Pending.lgp",
           "start /common/after", "close /common/after",

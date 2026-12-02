@@ -1,4 +1,5 @@
 import { createSimpleContext } from "@opencode/ui/context"
+import { useBeforeSessionClose, type SessionCloseOptions } from "@/runtime/plugin/session-close"
 import {
   Accessor,
   batch,
@@ -50,7 +51,7 @@ import { showToast } from "@/shell/notifications/toast"
 import { formatServerError } from "./errors"
 import { useSettings } from "@/settings/model"
 import { timelinePreset } from "@opencode/session-ui/timeline/detail"
-import { isSessionNotFoundError, type SessionInfo } from "@opencode/client/promise"
+import { isConflictError, isSessionNotFoundError, type SessionInfo } from "@opencode/client/promise"
 import { projectForSession } from "@/shell/layout/helpers"
 import { isProjectDirectory } from "@/workspaces/paths"
 import type { Project } from "@/runtime/server/types"
@@ -216,6 +217,7 @@ function createServerController(
   const tabs = useTabs()
   const currentRoute = useCurrentRoute()
   const connKey = ServerConnection.key(conn)
+  const beforeSessionClose = useBeforeSessionClose()
   const sdk = createServerSdkContext(conn, scope)
 
   const source = createData({
@@ -421,6 +423,71 @@ function createServerController(
   }
 
   return {
+    async prepareSessionRemove(sessionID: string, options?: SessionCloseOptions) {
+      const api = sdk.api
+      const request = { signal: options?.signal ?? new AbortController().signal }
+      const beginCommit = () => !request.signal.aborted && sdk.api === api && options?.beginCommit?.() !== false
+
+      const remove = (confirmedSessionIDs?: readonly string[]) => () =>
+        data.session.remove(sessionID, async () => {
+          if (sdk.api !== api) throw new Error(language.t("session.delete.failed.title"))
+
+          if (!confirmedSessionIDs) return api.session.remove({ sessionID })
+
+          try {
+            await api.experimental.session.tree.remove({ sessionID, confirmedSessionIDs })
+          } catch (error) {
+            if (isConflictError(error)) throw new Error(language.t("session.delete.treeChanged"), { cause: error })
+            throw error
+          }
+        })
+
+      try {
+        const target = { server: connKey, sessionID }
+
+        if (!(await beforeSessionClose.requiresTree(target, request.signal))) return beginCommit() ? remove() : false
+
+        if (request.signal.aborted || sdk.api !== api) return false
+        const { sessionIDs } = await api.experimental.session.tree.get({ sessionID }, request)
+
+        if (request.signal.aborted || sdk.api !== api) return false
+
+        const prepared = await beforeSessionClose.prepare(
+          sessionIDs.map((id) => ({ server: connKey, sessionID: id })),
+          {
+            ...options,
+            async validateBeforeActions(signal) {
+              const latest = await api.experimental.session.tree.get({ sessionID }, { signal })
+              const current = new Set(latest.sessionIDs)
+
+              if (signal.aborted || sdk.api !== api) return false
+
+              if (current.size === sessionIDs.length && sessionIDs.every((id) => current.has(id))) return true
+
+              showToast({
+                variant: "error",
+                title: language.t("session.delete.failed.title"),
+                description: language.t("session.delete.treeChanged"),
+              })
+
+              return false
+            },
+            beginCommit,
+          },
+        )
+
+        return prepared ? remove(sessionIDs) : false
+      } catch (error) {
+        if (!options?.signal?.aborted && sdk.api === api)
+          showToast({
+            variant: "error",
+            title: language.t("session.delete.failed.title"),
+            description: formatServerError(error, language.t),
+          })
+
+        return false
+      }
+    },
     data,
     freeModelLimits,
     sdk,
