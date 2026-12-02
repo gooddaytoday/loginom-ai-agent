@@ -1,6 +1,7 @@
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { base64Encode } from "@opencode/util/encode"
+import { Schema } from "effect"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { SERVER, holdRoute, project, provider, session } from "../utils/app"
 import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
@@ -72,10 +73,13 @@ for (const width of [1440, 390]) {
               },
             },
           }),
-          toolPart("tool_review_save", "loginom_dock_action_run", "completed", {
-            action_key: "package.save_as",
-            parameters: { conflict_policy: "fail" },
-          }, { metadata: { loginom: receipts.save } }),
+          toolPart(
+            "tool_review_save",
+            "loginom_dock_action_run",
+            "completed",
+            { action_key: "package.save_as", parameters: { conflict_policy: "fail" } },
+            { metadata: { loginom: Schema.decodeUnknownSync(Schema.MutableJson)(receipts.save) } },
+          ),
           toolPart("tool_review_overwrite", "write", "completed", { path: "Старый.csv" }, {
             output: "Wrote file successfully: Старый.csv",
           }),
