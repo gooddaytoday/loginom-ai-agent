@@ -4086,7 +4086,11 @@ class Runner:
             for key in ('package_closed', 'logged_out')), 'CASE_PORT_READBACK_UNCONFIRMED'
         observed = saved_file_version(verified)
         if verified['status'] == 'FAIL' and observed == version:
-            raise CasePortReadbackMismatch(verified.get('error') or 'CASE_PORT_READBACK_UNCONFIRMED')
+            error = verified.get('error') or 'CASE_PORT_READBACK_UNCONFIRMED'
+            if error.partition(':')[0] == 'COLD_NODE_TYPE_MISSING':
+                # Required graph types belong to this Save even if port verification uses a later one.
+                raise AssertionError(error)
+            raise CasePortReadbackMismatch(error)
         assert not exit_code and verified['status'] in ('PASS', 'UNKNOWN'), 'CASE_PORT_READBACK_UNCONFIRMED'
         if observed is None:
             return 'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'

@@ -2313,7 +2313,7 @@ for (const wrong of [{...actual, node: other.ref}, {...actual, output_port: 0},
             self.assertEqual(on_turn['nodes'], expected['nodes'])
             self.assertEqual(on_turn['outputs'][0]['output_node_label'], 'Заказы')
 
-    def intermediate_port_run(self, later_node, *, final_matches=True, checkpoint_matches=True):
+    def intermediate_port_run(self, later_node, *, final_matches=True, checkpoint_matches=True, calculator_saved=True):
         from run_check_live import LiveChain
 
         with tempfile.TemporaryDirectory() as directory:
@@ -2331,12 +2331,15 @@ for (const wrong of [{...actual, node: other.ref}, {...actual, output_port: 0},
             first_version = dict(mtime='2026-11-28T00:00:00.000Z', size=100, hash='a' * 64)
             last_version = dict(first_version, hash='b' * 64)
             settings = dict(node_id='import', component_sha256='a' * 64, engine_sha256='b' * 64)
-            live.saved = dict(file_version=first_version, node_settings=[settings])
+            first_settings = [settings, dict(node_id='calculator')] if calculator_saved else [settings]
+            live.saved = dict(file_version=first_version, node_settings=first_settings)
             live.save_history.append(live.saved)
             live.port_readbacks.append((stage, package, login, root / 'build', first_version))
-            expected = dict(case_port_node_ids=['import'])
-            runner.write(stage / 'case-port-expected.json', expected)
-            runner.write(stage / 'case-port-final-expected.json', dict(expected, save_index=0))
+            expected = dict(nodes=[dict(type='imports.text'), dict(type='transform.calculator')])
+            targets = [dict(node_id='import', output=dict(output_node_type='imports.text', output_port=0))]
+            runner.write(stage / 'case-port-expected.json', runner.case_port_expected(package, targets, expected))
+            runner.write(stage / 'case-port-final-expected.json',
+                         runner.case_port_expected(package, targets, expected, save_index=0))
             reads = []
 
             def phase(name, command, folder, **kwargs):
@@ -2350,28 +2353,38 @@ for (const wrong of [{...actual, node: other.ref}, {...actual, output_port: 0},
                 output = command[command.index('--output') + 1]
                 output.mkdir()
                 matches = final_matches if is_final else checkpoint_matches
+                available = {'imports.text'}
+                if not is_final and calculator_saved:
+                    available.add('transform.calculator')
+                contract = runner.read(command[command.index('--expected') + 1])
+                missing = next((node['type'] for node in contract['nodes'] if node['type'] not in available), None)
+                error = None if matches else 'PORT_OUTPUT_MISMATCH'
+                if missing:
+                    error = f'COLD_NODE_TYPE_MISSING:{missing}'
                 runner.write(output / 'result.json', dict(path=package, file_version=saved['file_version'],
-                    cleanup=dict(package_closed=True, logged_out=True), status='PASS' if matches else 'FAIL',
-                    error=None if matches else 'PORT_OUTPUT_MISMATCH',
-                    correspondence=[dict(node=dict(node_id='import'))] if matches else []))
-                return 0 if matches else 1
+                    cleanup=dict(package_closed=True, logged_out=True), status='FAIL' if error else 'PASS',
+                    error=error, correspondence=[] if error else [dict(node=dict(node_id='import'))]))
+                return 1 if error else 0
 
             with patch.object(instance, 'phase', side_effect=phase):
-                instance.checkpoint_live_port_readback(live)
-                self.assertEqual(reads, ['case-port-readback'])
-                if later_node is not None:
-                    mid_version = dict(first_version, hash='c' * 64)
-                    live.save_history.append(dict(file_version=mid_version, node_settings=[dict(settings, **later_node)]))
-                # The final snapshot alone would miss a change that was reverted.
-                live.saved = dict(file_version=last_version, node_settings=[settings])
-                live.save_history.append(live.saved)
-                selected_matches = final_matches if later_node is None else checkpoint_matches
-                if selected_matches:
+                try:
+                    instance.checkpoint_live_port_readback(live)
+                    if later_node is not None:
+                        mid_version = dict(first_version, hash='c' * 64)
+                        live.save_history.append(dict(file_version=mid_version, node_settings=[dict(settings, **later_node)]))
+                    # The final snapshot alone would miss a change that was reverted.
+                    live.saved = dict(file_version=last_version, node_settings=[settings])
+                    live.save_history.append(live.saved)
                     instance.complete_live_port_readbacks(live)
-                else:
-                    with self.assertRaisesRegex(AssertionError, 'PORT_OUTPUT_MISMATCH'):
-                        instance.complete_live_port_readbacks(live)
+                except AssertionError as error:
+                    self.assertEqual((turn['status'], turn['failure_class']), ('FAIL', str(error).split(':')[0]))
             return turn, reads
+
+    def test_intermediate_port_fails_when_a_required_node_is_missing_from_its_save(self):
+        turn, reads = self.intermediate_port_run(None, calculator_saved=False)
+        self.assertEqual((turn['status'], turn['csv'], turn.get('failure_class'), turn.get('readback_reason')),
+                         ('FAIL', 'FAIL', 'COLD_NODE_TYPE_MISSING', None))
+        self.assertEqual(reads, ['case-port-readback'])
 
     def test_intermediate_port_passes_with_final_saved_package_match(self):
         for checkpoint_matches in (True, False):
