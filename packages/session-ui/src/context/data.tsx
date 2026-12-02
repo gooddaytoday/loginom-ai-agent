@@ -67,6 +67,7 @@ export type PeekMediaUrlFn = (uri: string, mime: string) => string | undefined
 export type ToolRenderContribution = {
   readonly title: string
   handlesFailure?(metadata: NonNullable<ToolProps["metadata"]>): boolean
+  renderBeforeError?(props: ToolProps, fallback: () => JSX.Element): JSX.Element
   render(props: ToolProps, fallback: () => JSX.Element): JSX.Element
 }
 

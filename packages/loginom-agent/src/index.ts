@@ -30,7 +30,8 @@ import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Predicate, Schema } from "effect"
 import { next, permits, type Profile } from "./access"
-import { appVerifiedHandler, appVerifiedRpc } from "./app-verified"
+import { appVerifiedHandler } from "./app-verified"
+import { AppVerifiedRpc } from "./app-verified-contract"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
 import { Dashboard } from "./dashboard"
@@ -817,7 +818,7 @@ export default (
       }
     })
 
-    await ctx.rpc.register(appVerifiedRpc, {
+    await ctx.rpc.register(AppVerifiedRpc, {
       summary: appVerifiedHandler(ctx.session, ownsSession),
     })
     await ctx.rpc.register(exportReceiptsRpc, {
@@ -897,12 +898,11 @@ export default (
         return code ? { code } : {}
       },
     })
-    await registerPackageCopy(ctx, async (sessionID) =>
-      !dashboard() &&
-      await ownsSession(sessionID).catch(() => false) &&
-      !await rules({ sessionID }, "loginom_dock_action_run") &&
-      !await rules({ sessionID }, "loginom_package_copy"),
-    )
+    await registerPackageCopy(ctx, {
+      owns: async (sessionID) => !dashboard() && await ownsSession(sessionID).catch(() => false),
+      save: async (sessionID) => !await rules({ sessionID }, "loginom_dock_action_run") &&
+        !await rules({ sessionID }, "loginom_package_copy"),
+    })
     await ctx.rpc.register(LoginomWorkRpc, {
       busy: async ({ sessionID }, call) => {
         const { location } = await ctx.session.get({ sessionID })

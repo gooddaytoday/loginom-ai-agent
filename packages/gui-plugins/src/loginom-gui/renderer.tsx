@@ -18,6 +18,7 @@ import {
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
+import setupAppVerified from "./app-verified"
 import { registerComposer } from "./composer"
 import {
   DashboardLink,
@@ -42,6 +43,7 @@ import { registerPackageWindows } from "./package-windows"
 import { profileService } from "./profile-service"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
+import setupPackageChanges from "./package-changes-renderer"
 import { registerStepFailure } from "./step-failure/register"
 import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
@@ -107,12 +109,14 @@ function Navigation(props: {
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  setupAppVerified(ctx)
   ctx.add(TimelineInstructionSource, "api/loginom-profile")
 
   const failure = registerStepFailure(ctx)
   const protection = createStepProtection(() => ctx.sessions.current())
   const packageSchema = setupPackageSchema(ctx)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
+  setupPackageChanges(ctx)
   registerNodeContext(ctx)
   windowSetup(ctx)
   registerPackageWindows(ctx, () => protection.active() !== undefined)
