@@ -17,6 +17,10 @@ const fields = {
   instructions: text,
 }
 const draft = Schema.Struct({ ...fields, files: Schema.Array(file).check(Schema.isMaxLength(skillFileCount)) })
+const revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+const use = Schema.optionalKey(Schema.Struct({ action: Schema.Literals(["enable", "try"]), accept: Schema.Boolean }))
+export const SkillSaveIntent = Schema.Struct({ origin, draft, use })
+const lastSave = Schema.optionalKey(Schema.Struct({ revision, use }))
 const summary = {
   id: Schema.String.check(Schema.isPattern(/^(?:my|file)\.[a-f0-9]{32}$/u)),
   name: fields.name,
@@ -26,7 +30,7 @@ const summary = {
   accepted: Schema.Boolean,
 }
 const card = Schema.Struct({ ...summary, blocked: Schema.Boolean })
-export const StoredSkills = Schema.Array(Schema.Struct({ ...draft.fields, ...summary }))
+export const StoredSkills = Schema.Array(Schema.Struct({ ...draft.fields, ...summary, lastSave }))
 export const SkillDraft = draft
 export type SkillDraft = typeof draft.Type
 export type SkillCard = typeof card.Type
@@ -63,15 +67,12 @@ export const OwnSkillsRpc = Rpc.define({
       input: standard(
         Schema.Struct({
           request: identifier,
-          origin,
-          draft,
-          use: Schema.optionalKey(
-            Schema.Struct({ action: Schema.Literals(["enable", "try"]), accept: Schema.Boolean }),
-          ),
+          revision: Schema.optionalKey(revision),
+          ...SkillSaveIntent.fields,
         }),
       ),
       output: standard(card),
-      errors: { ...refused, invalid, consent: standard(Schema.Undefined) },
+      errors: { ...refused, invalid, consent: standard(Schema.Undefined), stale: standard(Schema.Undefined) },
     },
     use: {
       input: standard(

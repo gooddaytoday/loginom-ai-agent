@@ -1,8 +1,9 @@
 import type { ConversationSkillDraft } from "@loginom-ai-agent/loginom-agent/conversation-skill"
-import { skillDescriptionLimit, skillNameLimit } from "@loginom-ai-agent/loginom-agent/own-skills"
+import { skillDescriptionLimit, skillNameLimit, SkillSaveIntent } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { usePlugin } from "@opencode/plugin/gui"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
+import { Schema } from "effect"
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import {
   canSave,
@@ -17,6 +18,8 @@ import { useCatalogProfile } from "./catalog-profile"
 import { ConversationSkillReview } from "./conversation-skill-review"
 import type definition from "./index"
 
+const sameSave = Schema.toEquivalence(SkillSaveIntent)
+
 const field = "w-full rounded-md border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-3 py-2 text-sm"
 
 export default function NewSkillPage(props: { fromConversation?: ConversationSkillDraft }) {
@@ -28,6 +31,9 @@ export default function NewSkillPage(props: { fromConversation?: ConversationSki
   const request = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("")
+
+  let submitted: typeof SkillSaveIntent.Type | undefined
+  let revision = 0
 
   const [form, setForm] = createSignal(props.fromConversation ? conversationSkillForm(props.fromConversation) : skillForm())
 
@@ -123,11 +129,21 @@ export default function NewSkillPage(props: { fromConversation?: ConversationSki
     const server = profile.server()
 
     try {
-      const input = { request, origin: current.source, draft: current.draft }
+      const intent = {
+        origin: current.source,
+        draft: current.draft,
+      }
 
-      const updated = await profile.request(server, ({ rpc, options }) =>
-        rpc.create(action ? { ...input, use: { action, accept: accepted() } } : input, options),
-      )
+      const saveIntent = action ? { ...intent, use: { action, accept: accepted() } } : intent
+
+      if (!submitted || !sameSave(submitted, saveIntent)) {
+        revision += 1
+        submitted = saveIntent
+      }
+
+      const input = { request, revision, ...saveIntent }
+
+      const updated = await profile.request(server, ({ rpc, options }) => rpc.create(input, options))
 
       if (profile.signal.aborted) return
 

@@ -13,8 +13,10 @@
         "packages/app/src/composer/model.ts",
         "packages/app/src/composer/composer.tsx",
         "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/runtime/i18n/ru.ts",
         "packages/session-ui/src/message/current-message.tsx",
         "packages/ui/src/i18n/en.ts",
+        "packages/ui/src/i18n/ru.ts",
         "packages/app/e2e/utils/loginom-gate.ts",
         "packages/app/e2e/regression/loginom-catalog.spec.ts",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts",
@@ -451,7 +453,7 @@
         "packages/app/e2e/utils/direction.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation.",
+        "packages/app/e2e/regression/new-session.spec.ts": "LAB-2675: mock an idle Loginom package header during the worktree layout handoff. LAB-2767: opt into the connection chip and verify that it stays in the composer through worktree creation. LAB-2835: wait for the lazy session route to render before checking the pending worktree screen.",
         "packages/app/src/session/preparing-composer.tsx": "LAB-2767: use the composer slot during worktree creation so moving the connection chip out of the header cannot shift the conversation."
       }
     },

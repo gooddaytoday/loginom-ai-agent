@@ -269,6 +269,7 @@ export const dict = {
   "ui.fileSearch.nextMatch": "Следующее совпадение",
   "ui.fileSearch.close": "Закрыть поиск",
   "ui.tool.task": "Задача",
+  "ui.sessionTimeline.notice.appliedSkill": "Применил навык «{{name}}»",
   "ui.tool.skill": "Навык",
   "ui.basicTool.called": "Вызван `{{tool}}`",
   "ui.toolErrorCard.failed": "Ошибка",
