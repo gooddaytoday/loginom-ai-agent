@@ -1,9 +1,10 @@
+import { HubCatalogRpc, type CatalogResult } from "@loginom-ai-agent/loginom-agent/hub-catalog"
 import { OwnSkillsRpc, type SkillCard } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { usePlugin } from "@opencode/plugin/gui"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { retry } from "@opencode/util/retry"
 import { Schema } from "effect"
-import { createResource, onCleanup } from "solid-js"
+import { createMemo, createResource, onCleanup } from "solid-js"
 import type definition from "./index"
 import { profileDirectory, profileService } from "./profile-service"
 
@@ -24,21 +25,41 @@ export function useCatalogProfile() {
     return listed.length === 1 && listed[0] ? ctx.servers.get(listed[0]) : undefined
   }
 
-  const [inventory, actions] = createResource(
-    () => {
-      const current = server()
+  const source = createMemo(() => {
+    const current = server()
 
-      return current && { server: current, client: current.client }
-    },
+    return current && { server: current, client: current.client }
+  })
+
+  const [hub, hubActions] = createResource(source, async (current) => {
+    const result = await call(current.server, (options) => current.client.rpc(HubCatalogRpc).list({}, options))
+      .catch(() => ({ status: "unavailable" } satisfies CatalogResult))
+
+    return { current, result }
+  })
+
+  const [inventory, actions] = createResource(
+    source,
     (current) => request(current.server, ({ rpc, options }) => rpc.list({}, options)).catch(() => undefined),
   )
 
-  async function request<A>(
+  function request<A>(
     current: ReturnType<typeof server>,
     run: (input: {
       rpc: ReturnType<typeof ownSkillClient>
       options: { location: { directory: string }; signal: AbortSignal }
     }) => Promise<A>,
+    cancellation = lifetime.signal,
+  ) {
+    return call(current, (options, service) => run({ rpc: ownSkillClient(service), options }), cancellation)
+  }
+
+  async function call<A>(
+    current: ReturnType<typeof server>,
+    run: (
+      options: { location: { directory: string }; signal: AbortSignal },
+      service: NonNullable<ReturnType<typeof server>>,
+    ) => Promise<A>,
     cancellation = lifetime.signal,
   ) {
     const signal = AbortSignal.any([lifetime.signal, cancellation, AbortSignal.timeout(12_000)])
@@ -47,7 +68,7 @@ export function useCatalogProfile() {
     if (!current || !directory || current !== server()) throw new Error("Skill profile is unavailable")
     signal.throwIfAborted()
 
-    return retry(() => run({ rpc: ownSkillClient(current), options: { location: { directory }, signal } }), {
+    return retry(() => run({ location: { directory }, signal }, current), {
       attempts: 10,
       delay: 100,
       maxDelay: 1000,
@@ -70,6 +91,9 @@ export function useCatalogProfile() {
 
   return {
     inventory: currentInventory,
+    hub: () => hub.state === "ready" && hub.latest?.current === source() ? hub.latest?.result : undefined,
+    hubLoading: () => hub.loading,
+    refreshHub: hubActions.refetch,
     loading: () => inventory.loading,
     refresh: actions.refetch,
     request,

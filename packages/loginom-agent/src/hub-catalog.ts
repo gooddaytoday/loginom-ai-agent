@@ -1,0 +1,193 @@
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { join } from "node:path"
+import {
+  Card,
+  itemPath,
+  itemRoles,
+  latestCards,
+  readItem,
+  Revocations,
+  rolePaths,
+  type ItemRole,
+} from "@loginom-ai-agent/loginom-hub-schema"
+import { treeDigest } from "@loginom-ai-agent/loginom-hub-schema/digest"
+import { Flock } from "@opencode/util/flock"
+import { Metadata, MetadataKind } from "@tufjs/models"
+import { Schema } from "effect"
+import { BaseFetcher, Updater } from "tuf-js"
+import { DownloadHTTPError } from "tuf-js/dist/error"
+import type { CatalogResult, HubCard } from "./hub-catalog-contract"
+import { readOptional, stageCatalogTrust } from "./hub-catalog-trust"
+
+const delegated = [...itemRoles, "revocations"] as const
+const metadataFiles = ["root", "timestamp", "snapshot", "targets", ...delegated].map((role) => `${role}.json`)
+const decodeCard = Schema.decodeUnknownSync(Card)
+const decodeRevocations = Schema.decodeUnknownSync(Revocations, { onExcessProperty: "error" })
+const sha256 = /^[a-f0-9]{64}$/u
+const byteLimit = 5 * 1024 * 1024
+
+class CatalogFetcher extends BaseFetcher {
+  unavailable = false
+  checkpoint?: () => Promise<void>
+
+  constructor(private signal: AbortSignal) {
+    super()
+  }
+
+  async fetch(url: string) {
+    // Commit the roles tuf-js has already accepted before it starts a later download.
+    await this.checkpoint?.()
+    const response = await fetch(url, { signal: this.signal, redirect: "error" }).catch((error: Error) => {
+      this.unavailable = true
+      throw error
+    })
+    if (!response.ok || !response.body) {
+      const noNewRoot = /\/\d+\.root\.json$/u.test(url) && (response.status === 403 || response.status === 404)
+      if (!noNewRoot) this.unavailable = true
+      throw new DownloadHTTPError("Hub file unavailable", response.status)
+    }
+    const body = response.body.getReader()
+    return new ReadableStream<Uint8Array<ArrayBuffer>>({
+      pull: async (stream) => {
+        const chunk = await body.read().catch((error: Error) => {
+          this.unavailable = true
+          body.releaseLock()
+          throw error
+        })
+        if (chunk.done) {
+          body.releaseLock()
+          stream.close()
+        } else {
+          stream.enqueue(chunk.value)
+        }
+      },
+      cancel: (reason) => body.cancel(reason).finally(() => body.releaseLock()),
+    })
+  }
+
+  override downloadBytes(url: string, maxLength: number) {
+    return super.downloadBytes(url, Math.min(maxLength, byteLimit))
+  }
+}
+
+export async function readOnlineCatalog(input: {
+  baseURL: URL
+  trustedRoot: string | undefined
+  profile: string
+  online: boolean
+  signal: AbortSignal
+}): Promise<CatalogResult> {
+  if (!input.online) return { status: "disabled" }
+  if (!input.trustedRoot) return { status: "unconfigured" }
+
+  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(8_000)])
+  const fetcher = new CatalogFetcher(signal)
+  try {
+    const anchor = await readOptional(input.trustedRoot)
+    if (anchor === undefined) return { status: "unconfigured" }
+    await mkdir(input.profile, { mode: 0o700, recursive: true })
+    return await Flock.withLock(
+      "online-catalog",
+      async () => {
+        const abandoned = (await readdir(input.profile, { withFileTypes: true })).filter(
+          (entry) => entry.isDirectory() && /^refresh-[a-zA-Z0-9]{6}$/u.test(entry.name),
+        )
+        await Promise.all(
+          abandoned.map((entry) => rm(join(input.profile, entry.name), { recursive: true, force: true })),
+        )
+        const dir = await mkdtemp(join(input.profile, "refresh-"))
+        try {
+          const checkpoint = await stageCatalogTrust({
+            anchor,
+            dir,
+            cache: join(input.profile, "online.json"),
+            metadataFiles,
+          })
+          fetcher.checkpoint = checkpoint
+          try {
+            const cards = await verifyCatalog(dir, input.baseURL, fetcher)
+            signal.throwIfAborted()
+            return { status: "ready", cards } satisfies CatalogResult
+          } finally {
+            // Keep any accepted roles even if validation of the rest of the catalog failed or the caller left.
+            await checkpoint()
+          }
+        } finally {
+          await rm(dir, { recursive: true, force: true })
+        }
+      },
+      { dir: input.profile, signal },
+    )
+  } catch {
+    return { status: fetcher.unavailable || signal.aborted ? "unavailable" : "invalid" }
+  }
+}
+
+async function verifyCatalog(dir: string, baseURL: URL, fetcher: CatalogFetcher) {
+  const update = new Updater({
+    metadataDir: dir,
+    metadataBaseUrl: new URL("metadata/", baseURL).href,
+    targetBaseUrl: new URL("targets/", baseURL).href,
+    fetcher,
+  })
+  await update.refresh()
+
+  // tuf-js enumerates targets only by lookup. These files are read after the Updater authenticates and persists them.
+  const targets = async (role: string) => {
+    const data = await readFile(join(dir, `${role}.json`), "utf8")
+    return Metadata.fromJSON(MetadataKind.Targets, JSON.parse(data)).signed
+  }
+  const top = await targets("targets")
+  const roles = top.delegations?.roles
+  if (!roles || Object.keys(roles).length !== delegated.length || Object.keys(top.targets).length)
+    throw new Error("Unexpected Hub delegation")
+  const keys = delegated.flatMap((role) => {
+    const entry = roles[role]
+    if (!entry?.terminating || entry.paths?.length !== 1 || entry.paths[0] !== rolePaths[role])
+      throw new Error("Unexpected Hub role paths")
+    return entry.keyIDs.map((id) => {
+      const key = top.delegations?.keys[id]
+      if (!key || key.keyType !== "ed25519") throw new Error("Invalid Hub role key")
+      return key.keyVal.public.toLowerCase()
+    })
+  })
+  if (new Set(keys).size !== keys.length) throw new Error("Shared key across Hub roles")
+
+  const cards: HubCard[] = []
+  const sources = new Map<string, ItemRole>()
+  for (const tier of itemRoles) {
+    // The impossible item ID forces lookup through this exact terminating role without adding a catalog index.
+    await update.getTargetInfo(`${tier}/_/0.0.0.zip`)
+    const role = await targets(tier)
+    if (role.delegations) throw new Error("Unexpected nested Hub delegation")
+    for (const target of Object.values(role.targets)) {
+      const item = readItem(tier, target.custom)
+      if (
+        target.path !== itemPath(tier, item) ||
+        !sha256.test(target.hashes.sha256 ?? "") ||
+        item.tree !== treeDigest(item.files) ||
+        (sources.has(item.id) && sources.get(item.id) !== tier)
+      )
+        throw new Error("Invalid Hub item target")
+      sources.set(item.id, tier)
+      cards.push(decodeCard({ ...item, tier, size: target.length }))
+    }
+  }
+
+  const revoked = await update.getTargetInfo("revoked.json")
+  const revocations = await targets("revocations")
+  if (
+    !revoked ||
+    revocations.delegations ||
+    Object.keys(revocations.targets).length !== 1 ||
+    revoked.length > byteLimit ||
+    !sha256.test(revoked.hashes.sha256 ?? "")
+  )
+    throw new Error("Invalid Hub revocation target")
+  const path = await update.downloadTarget(revoked, join(dir, "revoked.json"))
+  const entries = decodeRevocations(JSON.parse(await readFile(path, "utf8")))
+  const hidden = new Set(
+    entries.flatMap(({ tier, id, versions }) => versions.map((version) => itemPath(tier, { id, version }))),
+  )
+  return latestCards(cards.filter((card) => !hidden.has(itemPath(card.tier, card))))
+}

@@ -803,7 +803,6 @@ export default {
   "network.unavailable": "Настройки сети недоступны.",
   "network.retry": "Повторить",
   "catalog.title": "Каталог",
-  "catalog.description": "Навыки и инструменты в поставке Loginom AI Agent.",
   "catalog.sections": "Разделы каталога",
   "catalog.tab.catalog": "Каталог",
   "catalog.tab.installed": "Установленные",

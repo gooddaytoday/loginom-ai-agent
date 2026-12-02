@@ -1,8 +1,9 @@
+import { Product } from "@loginom-ai-agent/product"
 import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
-import { basename, extname, join, resolve } from "node:path"
+import { basename, extname, isAbsolute, join, resolve } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
@@ -45,6 +46,7 @@ import { documentationCopies } from "./documentation-copies"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
+import { HubCatalogRpc } from "./hub-catalog-contract"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
@@ -1182,6 +1184,19 @@ export default (
           (await ownsSession(row.sessionID).catch(() => false)) ? row : undefined,
         ))
         return visible.filter((row) => row !== undefined)
+      },
+    })
+    await ctx.rpc.register(HubCatalogRpc, {
+      list: async (_, { signal }) => {
+        const { readOnlineCatalog } = await import("./hub-catalog")
+        const network = await ServiceHost.networkMode(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? Global.Path.config)
+        return readOnlineCatalog({
+          baseURL: new URL(Product.hub.url),
+          trustedRoot: resources && isAbsolute(resources) ? join(resources, "hub", "root.json") : undefined,
+          profile: join(Global.Path.data, "hub"),
+          online: !options.terminalDisabled && network === "online",
+          signal,
+        })
       },
     })
     await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
