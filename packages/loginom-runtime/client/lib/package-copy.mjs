@@ -293,6 +293,13 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       }, () => storage.copy(original, path, hash, part, signal), signal);
       return result;
     }
+    if (action === 'open') {
+      const path = input.path;
+      if (!copy || !(path === copy.original || (!copy.discarded && path === copy.path)
+        || (Object.hasOwn(state.versions,path) && !state.versions[path].undone))) throw missing();
+      await exact(path);
+      return {path};
+    }
     if (action === 'review') {
       if (copy?.path !== input.path || copy.discarded || copy.replacement || !copy.baseline) return null;
       const limit = 2 * 1024 * 1024;

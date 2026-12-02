@@ -27,6 +27,7 @@ export type Event =
   | { type: "close" }
   | { type: "module"; workflow: Workflow }
   | { type: "select"; index: number }
+  | { type: "focus"; guid: string }
   | { type: "enter"; workflow: Workflow }
   | { type: "leave" }
 
@@ -59,6 +60,14 @@ export function locateNode(snapshot: Snapshot, nodeGuid: string) {
   }
 
   return findNodes(snapshot.workflows, match).next().value
+}
+
+export function locateSavedNode(snapshot: Snapshot, value: string) {
+  if (snapshot.source !== "saved") return
+  const target = guid(value) ?? value
+  const [match, duplicate] = findNodes(snapshot.workflows, (node) => node.guid === target)
+
+  if (!duplicate) return match
 }
 
 export function transition(state: State, event: Event): State {
@@ -138,6 +147,13 @@ export function transition(state: State, event: Event): State {
       return state.status === "ready" ? { ...state, path: [event.workflow], selected: undefined } : state
     case "select":
       return state.status === "ready" ? { ...state, selected: event.index } : state
+    case "focus": {
+      if (state.status !== "ready") return state
+      const match = locateSavedNode(state.snapshot, event.guid)
+
+      return match ? { ...state, ...match } : state
+    }
+
     case "enter":
       return state.status === "ready" ? { ...state, path: [...state.path, event.workflow], selected: undefined } : state
     case "leave": {
