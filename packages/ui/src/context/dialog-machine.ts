@@ -13,6 +13,7 @@ export type DialogOpenEntry<F = unknown> = {
   readonly id: string
   readonly exitMs: number
   readonly backdropDismiss: boolean
+  readonly escapeDismiss: boolean
   readonly focus: F | undefined
   readonly replaced: readonly number[]
 }
@@ -50,13 +51,16 @@ export type DialogStackEvent<F = unknown, R = unknown> =
    * a callback closing again) closes nothing below it.
    */
   | { readonly type: "close"; readonly id?: string; readonly layer?: number }
-  /** Escape, or a dismissal that applies only while `id` is the top open dialog. */
+  /** Escape pressed while a dialog is open. */
+  | { readonly type: "escape" }
+  /** A dismissal that applies only while `id` is the top open dialog. */
   | { readonly type: "dismiss"; readonly id?: string }
   /** A click on one layer's backdrop. */
   | { readonly type: "backdrop.click"; readonly attempt: number }
   /** Kobalte asking one layer to close, as its close button does. */
   | { readonly type: "layer.dismiss"; readonly attempt: number }
   | { readonly type: "layer.backdrop-dismiss"; readonly attempt: number; readonly enabled: boolean }
+  | { readonly type: "layer.escape-dismiss"; readonly attempt: number; readonly enabled: boolean }
   | { readonly type: "layer.exit-duration"; readonly attempt: number; readonly exitMs: number }
   | { readonly type: "exit.completed"; readonly attempt: number }
   | { readonly type: "disposed" }
@@ -111,6 +115,12 @@ export function transitionDialogStack<F, R>(
     )
   }
 
+  if (event.type === "layer.escape-dismiss") {
+    return update(state, event.attempt, (entry) =>
+      entry.escapeDismiss === event.enabled ? entry : { ...entry, escapeDismiss: event.enabled },
+    )
+  }
+
   if (event.type === "layer.exit-duration") {
     const exitMs = Math.max(0, event.exitMs)
 
@@ -161,7 +171,8 @@ function open<F, R>(
   if (event.aborted) return { state, effects: [{ type: "discard", request: event.request, notify: true }] }
 
   // A deferred open must not mount after the provider is gone.
-  if (state.status === "disposed") return { state, effects: [{ type: "discard", request: event.request, notify: false }] }
+  if (state.status === "disposed")
+    return { state, effects: [{ type: "discard", request: event.request, notify: false }] }
   const attempt = state.issued + 1
   const replace = event.mode === "show"
   const first = state.entries[0]
@@ -172,6 +183,7 @@ function open<F, R>(
     id: event.id,
     exitMs: DIALOG_EXIT_MS,
     backdropDismiss: true,
+    escapeDismiss: true,
     // A replacement returns focus to where the dialogs it replaces would have, not to their now-removed content.
     focus: replace && first ? first.focus : event.focus,
     // A dialog that had already started closing was not replaced: a late close from inside it still closes nothing.
@@ -194,7 +206,11 @@ function closeTarget<F>(
   state: Extract<DialogStackState<F>, { status: "active" }>,
   event: Extract<
     DialogStackEvent<F>,
-    { type: "close" } | { type: "dismiss" } | { type: "backdrop.click" } | { type: "layer.dismiss" }
+    | { type: "close" }
+    | { type: "dismiss" }
+    | { type: "escape" }
+    | { type: "backdrop.click" }
+    | { type: "layer.dismiss" }
   >,
 ) {
   const top = selectTopDialog(state)
@@ -215,6 +231,8 @@ function closeTarget<F>(
 
     return target?.status === "open" ? target : undefined
   }
+
+  if (event.type === "escape") return top?.escapeDismiss ? top : undefined
 
   if (event.type === "dismiss") return event.id === undefined || top?.id === event.id ? top : undefined
 

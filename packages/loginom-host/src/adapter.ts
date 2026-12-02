@@ -11,7 +11,7 @@ import type { DashboardStorageOperation } from "../../loginom-runtime/src/dashbo
 import { Option, Schema } from "effect"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { BusySnapshot, decodeBusy, decodeStepProgress, decodeVerifiedUpload, type DockProgress } from "./step-progress"
+import { BusySnapshot, decodeBusy, decodeManualEditProgress, decodeStepProgress, decodeVerifiedUpload, type DockProgress } from "./step-progress"
 import { NodeOutputSample, type NodeOutputReceipt } from "./node-output"
 
 const state: { connection?: ReturnType<typeof transport> } = {}
@@ -205,6 +205,9 @@ export async function acquire(session: string) {
                   busy,
                 })
                 if (_meta?.loginom) progress({ loginom: _meta.loginom })
+              } else if (value && typeof value === "object" && "loginomFields" in value) {
+                const fields = decodeManualEditProgress(value.loginomFields)
+                if (fields._tag === "Some") progress({ loginomFields: fields.value })
               } else {
                 const update = decodeStepProgress(value)
                 if (update) progress({ loginomStep: update })

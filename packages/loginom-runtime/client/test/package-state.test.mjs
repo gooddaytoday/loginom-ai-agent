@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { createPackageStateReader } from '../lib/package-state.mjs';
 
-function fixture() {
+function fixture(runtimeId) {
   const origin = 'https://loginom.test';
   const data = { time: 100, modified: false, onRead: () => {}, login: false, avatar: true, blocker: false };
   const visible = { getBoundingClientRect: () => ({ width: 10, height: 10 }) };
@@ -54,7 +54,7 @@ function fixture() {
   const tabs = [];
   const page = { url: () => origin, isClosed: () => false, context: () => ({ pages: () => [page, ...tabs] }),
     evaluate: (read, input) => runInNewContext(`(${read})(input)`, { ...globals, input, setTimeout, clearTimeout }) };
-  const read = createPackageStateReader(metadata, origin, { now: () => data.time });
+  const read = createPackageStateReader(metadata, origin, { now: () => data.time, runtimeId });
   const snapshot = (save, busy, inventory, confirmedLogout) => read(page, save, busy, inventory, confirmedLogout);
   const copySnapshot = (options, busy = false) => read(page, undefined, busy, false, false, options);
   const recordClose = () => {
@@ -74,12 +74,12 @@ function fixture() {
 test('reads the conversation draft even when another package is active', async () => {
   const { snapshot, data } = fixture();
   assert.deepEqual(await snapshot(), {
-    open: true, path: null, modified: false, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+    open: true, path: null, modified: false, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null,
   });
   data.time = 200;
   data.modified = true;
   assert.deepEqual(await snapshot(), {
-    open: true, path: null, modified: true, modifiedDetectedAt: 200, lastSave: null, staleForSeconds: null,
+    open: true, path: null, modified: true, modifiedDetectedAt: 200, lastSave: null, staleForSeconds: null, targetId: null,
   });
   data.time = 300;
   assert.equal((await snapshot()).modifiedDetectedAt, 200);
@@ -101,14 +101,19 @@ test('quit inventory does not confuse a closed bound package with an empty Login
 });
 
 test('quit inventory requires the prepared node even after a copy read follows its proxy', async () => {
-  const { snapshot, copySnapshot, owned, packages, metadata } = fixture();
+  const { snapshot, copySnapshot, owned, packages, metadata } = fixture('runtime');
   metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
   owned.PackageFileName = 'user/Sales.lgp';
+  assert.equal((await snapshot()).targetId, null);
   packages.pop();
   const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
-  assert.ok((await snapshot(undefined, false, true)).targetId);
+  const { targetId } = await snapshot(undefined, false, true);
+  assert.ok(targetId);
+  assert.equal((await snapshot()).targetId, targetId);
   packages[0] = { ...owned, PackageFileName: 'user/Sales-v2.lgp' };
-  assert.equal((await copySnapshot(options)).copy.path, '/user/Sales-v2.lgp');
+  const replacement = await copySnapshot(options);
+  assert.equal(replacement.copy.path, '/user/Sales-v2.lgp');
+  assert.equal(replacement.targetId, null);
   assert.equal(await snapshot(undefined, false, true), null);
 });
 
@@ -168,7 +173,7 @@ test('quit inventory confirms a closed window only when its context has no pages
     open: false, path: null, modified: null, targetId: null,
   });
   assert.deepEqual(await snapshot(lastSave), {
-    open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null,
+    open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null, targetId: null,
   });
 });
 
@@ -186,7 +191,7 @@ test('a confirmed Save separates edits even when polling misses the clean state'
   data.time = 3000;
   data.modified = true;
   assert.deepEqual(await snapshot(lastSave), {
-    open: true, path: lastSave.path, modified: true, modifiedDetectedAt: 3000, lastSave, staleForSeconds: null,
+    open: true, path: lastSave.path, modified: true, modifiedDetectedAt: 3000, lastSave, staleForSeconds: null, targetId: null,
   });
   data.time = 4000;
   assert.equal((await snapshot(lastSave)).modifiedDetectedAt, 3000);
@@ -197,15 +202,15 @@ test('reports confirmed Save independently of current dirty state and package cl
   owned.PackageFileName = 'user\\result.lgp';
   const lastSave = { path: '/user/result.lgp', confirmedAt: 90 };
   assert.deepEqual(await snapshot(lastSave), {
-    open: true, path: '/user/result.lgp', modified: false, modifiedDetectedAt: null, lastSave, staleForSeconds: null,
+    open: true, path: '/user/result.lgp', modified: false, modifiedDetectedAt: null, lastSave, staleForSeconds: null, targetId: null,
   });
   data.modified = true;
   assert.deepEqual(await snapshot(lastSave), {
-    open: true, path: '/user/result.lgp', modified: true, modifiedDetectedAt: 100, lastSave, staleForSeconds: null,
+    open: true, path: '/user/result.lgp', modified: true, modifiedDetectedAt: 100, lastSave, staleForSeconds: null, targetId: null,
   });
   packages.shift();
   assert.deepEqual(await snapshot(lastSave), {
-    open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null,
+    open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null, targetId: null,
   });
 });
 
@@ -213,12 +218,12 @@ test('keeps open state when dirty status is unavailable and rejects a changed na
   const { snapshot, data, connection } = fixture();
   data.modified = 'false';
   assert.deepEqual(await snapshot(), {
-    open: true, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+    open: true, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null,
   });
   data.modified = false;
   data.onRead = () => { connection.Session = {}; };
   const unknown = {
-    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null,
   };
   assert.deepEqual(await snapshot(), unknown);
   assert.deepEqual(await snapshot(undefined, true), unknown);
@@ -262,7 +267,7 @@ test('a busy snapshot is unknown until the current preparation has been observed
   const confirmed = await snapshot();
   const lastSave = { path: confirmed.path, confirmedAt: 150 };
   const unknown = {
-    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null,
+    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null, targetId: null,
   };
   const evaluate = page.evaluate;
   page.evaluate = () => assert.fail('busy snapshot must not read the page');
@@ -313,7 +318,7 @@ test('does not attach an old dirty confirmation to a different pathless draft', 
   stepRefresh('another-workflow', packages[0]);
   data.modified = undefined;
   assert.deepEqual(await snapshot(), {
-    open: true, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+    open: true, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null,
   });
 });
 
@@ -361,7 +366,7 @@ test('times out a stalled evaluation and does not poll again until it settles', 
     return blocked.promise;
   };
   const unknown = {
-    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null,
+    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null,
   };
   const pending = snapshot();
   t.mock.timers.tick(4000);
@@ -406,7 +411,7 @@ test('an outer evaluation timeout retains confirmation only for the same prepara
   stepRefresh('another-workflow', packages[0]);
   t.mock.timers.tick(4000);
   const unknown = {
-    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null,
+    open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave, staleForSeconds: null, targetId: null,
   };
   assert.deepEqual(await replaced, unknown);
   assert.deepEqual(await snapshot(lastSave), unknown);
