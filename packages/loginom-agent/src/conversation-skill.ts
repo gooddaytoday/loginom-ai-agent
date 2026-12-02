@@ -1,8 +1,20 @@
+import { Rpc } from "@opencode/plugin/rpc"
 import { Option, Schema } from "effect"
 import { SkillDraft } from "./own-skills-contract"
 
 export const skillDraftTool = "own_skill_draft"
 export const skillDraftMarker = "loginomOwnSkillDraft"
+
+export const ConversationSkillRpc = Rpc.define({
+  id: "loginom.conversation-skill",
+  methods: {
+    available: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({})),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ available: Schema.Boolean })),
+    },
+  },
+  events: {},
+})
 
 export const skillDraftPrompt =
   `Prepare a reusable Loginom skill from the work already discussed in this conversation. Write all fields in the user's language. Call ${skillDraftTool} to present it for review. Do not run any other tools or change files or packages.`

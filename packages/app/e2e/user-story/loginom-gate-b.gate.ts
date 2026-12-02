@@ -72,12 +72,10 @@ test("7б · Сохранить навык из разговора", async ({ pa
     await remove("Продажи.lgp").click()
     await remove("ann@example.test").click()
     await expect(instructions).toHaveValue(
-      "Задай условие и проверь оба выхода.\nОтправь отчёт и копию на joann@example.test.",
+      "Задай условие и проверь оба выхода.\nОтправь отчёт и копию на joann@example.test.\n\nПример из разговора.",
     )
     await expect(remove("joann@example.test")).toBeVisible()
     await expect(save).toBeEnabled()
-    await instructions.scrollIntoViewIfNeeded()
-    await gateScreenshot(page, info, "07b-redacted")
     await name.fill("solo@example.test")
     await remove("solo@example.test").click()
     await expect(name).toHaveValue("")
@@ -85,8 +83,23 @@ test("7б · Сохранить навык из разговора", async ({ pa
 
     const edited = "Проверка результатов фильтра"
     await name.fill(edited)
-    await instructions.fill("Проверь, что записи из обоих выходов в сумме дают исходное число записей.")
-    await gateScreenshot(page, info, "07b-skill-draft")
+    const report = String.raw`C:\Program Files\Work\report.csv`
+    await instructions.fill(
+      "Проверь итоговую сумму и отправь отчёт на ann@example.test:\n" +
+      `Сверь число строк в ${report}, затем сравни колонки.`,
+    )
+    await remove("ann@example.test").click()
+    await expect(instructions).toHaveValue(
+      "Проверь итоговую сумму и отправь отчёт:\n" +
+      `Сверь число строк в ${report}, затем сравни колонки.`,
+    )
+    await remove(report).click()
+    await expect(instructions).toHaveValue(
+      "Проверь итоговую сумму и отправь отчёт:\nСверь число строк, затем сравни колонки.",
+    )
+    await expect(save).toBeEnabled()
+    await instructions.scrollIntoViewIfNeeded()
+    await gateScreenshot(page, info, "07b-redacted")
     await save.click()
 
     await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
@@ -98,6 +111,20 @@ test("7б · Сохранить навык из разговора", async ({ pa
     await expect(saved).toBeVisible()
     expect((await gate.status()).calls).toEqual([])
     await gateScreenshot(page, info, "07b-own-catalog")
+  })
+})
+
+test("7б · В разговоре дашборда нет действия сохранения навыка", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw new Error("Missing Playwright app URL")
+  await withLoginomGate({ page, baseURL, scenario: "7b", info, dashboard: true }, async (gate) => {
+    await gate.editor.fill(gatePrompts.skillContext)
+    await gate.submit.click()
+    await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    await expect(gate.submit).toBeDisabled()
+    await page.reload()
+    await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Save as skill", exact: true })).toHaveCount(0)
+    await gateScreenshot(page, info, "07b-dashboard")
   })
 })
 

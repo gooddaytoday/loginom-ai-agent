@@ -33,12 +33,13 @@ test("removes the selected detail and preserves other instructions and detected 
   if (!example) throw new Error("Missing file in the example")
 
   const withoutExample = removeSkillDetail(draft, example)
-  expect(withoutExample.instructions).toBe(draft.instructions.replace("Пример: в «Продажи за месяц.lgp».\n", ""))
+  expect(withoutExample.instructions).toBe(draft.instructions.replace("Пример: в «Продажи за месяц.lgp».", "Пример."))
   const clean = removeSkillDetail(withoutExample, findDetail(withoutExample, "Продажи за месяц.lgp"))
 
   expect(clean).toEqual({
     ...draft,
     instructions: "Проверь результат и сравни числа.\n" +
+      "Пример.\n" +
       "Контакт: analyst@example.test, Иванова А. В.\n" +
       "Путь: «C:\\Учебные данные\\Вход.csv».\n" +
       "пароль: условный",
@@ -73,4 +74,34 @@ test("keeps the neighboring UNC path and CRLF when removing a quoted drive path"
 
   expect(clean.instructions).toBe(`Проверь, затем «${unc}».\r\nСравни колонки.`)
   expect(sensitiveDetails(clean).map((item) => item.text)).toEqual([unc])
+})
+
+test("keeps the instruction ending in a colon and the next line", () => {
+  const draft = {
+    name: "Проверка суммы",
+    description: "Используй при проверке отчёта",
+    instructions: "Проверь итоговую сумму и отправь отчёт на ann@example.test:\nСверь число строк.",
+  }
+
+  const clean = removeSkillDetail(draft, findDetail(draft, "ann@example.test"))
+
+  expect(clean.instructions).toBe("Проверь итоговую сумму и отправь отчёт:\nСверь число строк.")
+})
+
+test.each([
+  String.raw`C:\Program Files\Work\report.csv`,
+  String.raw`\\host\shared folder\Work\monthly report.csv`,
+  String.raw`C:\Program Files\Work`,
+  String.raw`C:\Program Files (x86)\Work\monthly report (backup).csv`,
+])("removes %s as a single unquoted Windows path", (path) => {
+  const draft = {
+    name: "Проверка отчёта",
+    description: "Используй при проверке файлов",
+    instructions: `Проверь отчёт в ${path}, затем сравни колонки.`,
+  }
+
+  expect(sensitiveDetails(draft).map((item) => item.text)).toEqual([path])
+  const clean = removeSkillDetail(draft, findDetail(draft, path))
+
+  expect(clean.instructions).toBe("Проверь отчёт, затем сравни колонки.")
 })

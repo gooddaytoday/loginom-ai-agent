@@ -1,4 +1,5 @@
 import {
+  ConversationSkillRpc,
   readSkillDraft,
   skillDraftMarker,
   skillDraftPrompt,
@@ -8,7 +9,7 @@ import {
 import { createKeyed, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot, ToolRenderer } from "@opencode/plugin/gui/builtin"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { createSignal, onCleanup, Show } from "solid-js"
+import { createResource, createSignal, onCleanup, Show } from "solid-js"
 import type definition from "./index"
 import { conversationSkillOutcome, transitionConversationSkill, type ConversationSkillRequest } from "./machine"
 
@@ -68,7 +69,18 @@ function FromConversation(props: {
   const messages = () => props.session.server.data.session.message.list(props.session.id)
   const hasAnswer = () => messages().some((message) => message.type === "assistant" && !!message.time.completed)
   const isChild = () => !!props.session.server.data.session.get(props.session.id)?.parentID
-  const usable = () => !props.busy && props.session.server.connected && request().kind !== "waiting"
+
+  const [available] = createResource(
+    () => hasAnswer() && !isChild() && props.session.server.connected && props.session,
+    ({ server, directory }) =>
+      server.client.rpc(ConversationSkillRpc).available({}, {
+        location: { directory },
+        signal: AbortSignal.any([lifetime.signal, ctx.signal, AbortSignal.timeout(15_000)]),
+      }).then((result) => result.available, () => false),
+  )
+
+  const canDraft = () => available() === true && !available.loading
+  const usable = () => canDraft() && !props.busy && props.session.server.connected && request().kind !== "waiting"
 
   createKeyed(
     () => {
@@ -118,7 +130,7 @@ function FromConversation(props: {
   }
 
   return (
-    <Show when={hasAnswer() && !isChild()}>
+    <Show when={hasAnswer() && !isChild() && canDraft()}>
       <div class="my-2 flex flex-wrap items-center gap-2">
         <ctx.ui.Button disabled={!usable()} onClick={() => void generate()}>
           {ctx.t("conversationSkill.create")}

@@ -102,7 +102,9 @@ const config = {
 }
 const system = path.join(root, "policy")
 const configOptions = { project: false, claude: false, content: JSON.stringify(config), system }
-const directory = path.join(root, "workspace")
+const directory = gatePolicy === "dashboard"
+  ? path.join(Global.Path.data, "dashboards", "gate", "work")
+  : path.join(root, "workspace")
 await Promise.all([directory, system].map((dir) => fs.mkdir(dir, { recursive: true })))
 if (scenario === "9") {
   await Bun.write(

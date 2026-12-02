@@ -34,7 +34,7 @@ import { next, permits, type Profile } from "./access"
 import { appVerifiedHandler, appVerifiedRpc } from "./app-verified"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
-import { skillDraftMarker, skillDraftSchema, skillDraftTool } from "./conversation-skill"
+import { ConversationSkillRpc, skillDraftMarker, skillDraftSchema, skillDraftTool } from "./conversation-skill"
 import { Dashboard } from "./dashboard"
 import { DashboardTarget } from "./dashboard-target"
 import { Definition as Packages } from "./package-list-contract"
@@ -208,6 +208,7 @@ export default (
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
     // `baseProfile`): no skill, attachment or wizard grant changes it, and a subsession or a fork lives here too.
     const dashboard = Dashboard.latch(ctx.location.directory)
+    const skillDraftAvailable = () => !dashboard()
     // A dashboard chat runs only on its own draft (B2.9d): an old chat of a folder that was deleted or prepared again,
     // or one moved in from elsewhere, is refused before its prompt is admitted, before the model and before any tool.
     const binding = Dashboard.binding(ctx, dashboard)
@@ -815,6 +816,8 @@ export default (
     // A task holds a grant only when the user attached a bundled product skill or the wizard issued it.
     await ctx.session.hook("prompt", async (event) => {
       await bound(event.sessionID)
+      if (event.metadata?.[skillDraftMarker] === true && !skillDraftAvailable())
+        throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session cannot prepare a skill draft")
       // An attached agent asks for a subagent, which a dashboard session does not run (0.4 refused its subtask).
       if (event.prompt.agents?.length && dashboard())
         throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session does not run subagents")
@@ -1177,6 +1180,9 @@ export default (
       },
     })
     await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
+    await ctx.rpc.register(ConversationSkillRpc, {
+      available: async () => ({ available: skillDraftAvailable() }),
+    })
     const unsubscribeSkills = ownSkills.watch(() => ctx.skill.reload())
     await ctx.skill.reload()
     const unsubscribeWindows = ServiceHost.windows.onChanged(() => {

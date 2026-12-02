@@ -4,7 +4,9 @@ const detailPatterns = [
   /(?:пароль|password|token|ключ)[ \t]*[:=][ \t]*(?:«[^»\n]+»|"[^"\n]+"|`[^`\n]+`|[^\s,;»"`]+)/giu,
   /(?:[\w.+-]+@[\w-]+(?:\.[\w-]+)+)/gu,
   /(?<=[«"`])(?:[a-z]:[\\/]|\\\\|~?\/)[^»"`\n]+(?=[»"`])/giu,
-  /(?:[a-z]:[\\/]|\\\\|~?\/)(?:[\p{L}\p{N}_.~-]+[\\/])*[\p{L}\p{N}_.~-]+/giu,
+  // An unquoted space belongs to the path when another separator follows, or the filename ends in an extension.
+  /(?:[a-z]:[\\/]|\\\\)(?:[\p{L}\p{N}_.~()-]+(?: +[\p{L}\p{N}_.~()-]+)*[\\/])*(?:[\p{L}\p{N}_.~()-]+(?: +[\p{L}\p{N}_.~()-]+)*?\.[\p{L}\p{N}]+(?![\p{L}\p{N}_~\\/-])|[\p{L}\p{N}_.~-]+)/giu,
+  /~?\/(?:[\p{L}\p{N}_.~-]+\/)*[\p{L}\p{N}_.~-]+/giu,
   /(?<=[«"`])[^»"`\n]+\.(?:lgp|csv|tsv|xlsx?|txt|json|pdf|docx?)(?=[»"`])/giu,
   /[\p{L}\p{N}_.-]+\.(?:lgp|csv|tsv|xlsx?|txt|json|pdf|docx?)\b/giu,
   /[А-ЯЁ][а-яё-]+ (?:[А-ЯЁ]\.[ \t]?[А-ЯЁ]\.|[А-ЯЁ]\.)/gu,
@@ -62,10 +64,10 @@ export function removeSkillDetail(draft: ConversationSkillDraft, detail: SkillDe
   const left = prefix.trimEnd()
   const right = suffix.trimStart()
   const gap = left && right && !/^[.,;:!?)]/u.test(right) && (left !== prefix || right !== suffix) ? " " : ""
-  const line = left ? left + gap + right : prefix + right
+  const line = right === "." && left.endsWith(":") ? left.slice(0, -1) + right : (left || prefix) + gap + right
   const preceding = text.slice(0, lineStart)
 
-  if (!/[\p{L}\p{N}]/u.test(line) || /^[^:]+:[. ]*$/u.test(line))
+  if (!/[\p{L}\p{N}]/u.test(line))
     return {
       ...draft,
       [field]: newline < 0 ? preceding.replace(/(?:\r?\n[ \t]*)+$/u, "") : preceding + text.slice(newline + 1),
