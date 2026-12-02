@@ -152,6 +152,9 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
 
     await test.step("Сверить доступность навыка в новых разговорах после включения и выключения", async () => {
       await openCatalog(page, "Каталог")
+      const enable = skillCard().getByRole("button", { name: "Enable" })
+
+      await expect(enable).toBeEnabled()
       const release = Promise.withResolvers<void>()
       let waiting = false
 
@@ -166,7 +169,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       )
 
       try {
-        await skillCard().getByRole("button", { name: "Enable" }).click()
+        await enable.click()
         await expect.poll(() => waiting).toBe(true)
         await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
         await expect(skillCard().getByText("Draft", { exact: true })).toBeVisible()
