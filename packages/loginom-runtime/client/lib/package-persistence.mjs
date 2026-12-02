@@ -36,9 +36,19 @@ export function readSavedPackageState(o) {
       &&receipt.packageNode===pack&&pack.Package&&receipt.openConnection===connection
       &&receipt.openServerSession===connection.Session,'Reopened saved package identity changed');
    }
+   let checkpointOwner;
+   if(o.checkpointWorkflow){
+    const tab=card?.tab?.el?.dom, connection=m.FServerConnection;
+    checkpointOwner=[...prep.receipts.values()].find(r=>r.phase==='verified'&&r.workflowId===o.checkpointWorkflow.workflow_id
+      &&r.packageNode===pack&&r.tab===tab&&r.nodeTargetWorkflowNode===card?.Controller?.Node?.data?.node
+      &&r.stepSession?.connection===connection&&r.stepSession.nativeSession===connection.Session
+      &&JSON.parse(r.request).session===o.sessionId);
+    need(f.FReconnecting!==true&&checkpointOwner&&tab?.isConnected&&tab.classList.contains('x-tab-active')
+      &&tab.getAttribute('data-tid')===o.checkpointWorkflow.tab_tid,'Prepared checkpoint owner changed');
+   }
    const matches=Array.from({length:m.PackageNodes.Count},(_,i)=>m.PackageNodes.Items(i)).filter(p=>p===pack);
    need(matches.length===1&&pack.HasRunningNodes()===false,'Saved package inventory or execution changed');
-   return {prep,card,pack,proxy:pack.Package,connection:m.FServerConnection,session:m.FServerConnection.Session,count:m.PackageNodes.Count};
+   return {prep,card,pack,proxy:pack.Package,connection:m.FServerConnection,session:m.FServerConnection.Session,count:m.PackageNodes.Count,checkpointOwner};
   };
   const before=snapshot();
   if(o.restNormalization){
