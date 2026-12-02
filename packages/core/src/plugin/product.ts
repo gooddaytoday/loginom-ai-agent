@@ -95,7 +95,10 @@ export const plugins: readonly InternalPlugin[] = [
               Effect.orElseSucceed(() => undefined),
             ),
           )
-        const product = createLoginomAgent(readSession, policy.terminalDisabled)
+        const product = createLoginomAgent(readSession, {
+          terminalDisabled: policy.terminalDisabled,
+          readMessage: (input) => Effect.runPromise(sessions.message(input)),
+        })
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const config = yield* Config.Service
         const credential = yield* Credential.Service

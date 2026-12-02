@@ -25,6 +25,7 @@ import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { launchNodeHost, NodeHostStartupError } from "./node-client"
+import type { NodeOutputReceipt } from "./node-output"
 import { decodeBusy } from "./step-progress"
 import { decodeFolderListings, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { UploadInput, validUpload } from "./package-upload"
@@ -1214,6 +1215,13 @@ export async function createLoginomHost(options: {
     uploadDirectory,
     async inputs(generation: number, chat: string, userMessage: string, files: InputFile[]) {
       return inputs.admit(`${generation}:${chat}`, userMessage, files, uploadDirectory(generation))
+    },
+    async readNodeOutput(chat: string, receipt: NodeOutputReceipt) {
+      const status = await service.api.status()
+      if (packageQuit || status.generation !== receipt.generation || lost.has(chat) || stale.has(chat)) return null
+      const child = generations.get(receipt.generation)?.children.get(chat)
+      if (!child) return null
+      return (await child).request("nodeOutput", receipt, 21_000)
     },
     packageState: (sessionID: string) => conversationPackageState(sessionID),
     async packageInventory(sessionIDs: readonly string[]) {

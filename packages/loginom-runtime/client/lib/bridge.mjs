@@ -10,6 +10,7 @@ import { makeClipboardCode, runClipboardTransfer, createSerialGate, clipboardToo
 import { createSkillLoader, prepareTool } from './skill.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {createHash,randomUUID} from 'node:crypto';
 import {savedPackagePath} from './write-outcome.mjs';
 import { openArchive } from './archive.mjs';
@@ -103,7 +104,7 @@ export function browserProcessEnvironment(browserRoot, { platform = process.plat
   return inherited;
 }
 
-export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, packageCopy, presentNodeReply, protectOperation, browserSecrets = [] } = {}) {
+export async function createBridge(config, session, { browserTransport: managedBrowserTransport, startup: startupOptions, reauthenticateReload, packageCopy, presentNodeReply, protectOperation, browserSecrets = [], nodeOutputPages } = {}) {
   if (config.closeSavedPackageOnShutdown !== undefined && typeof config.closeSavedPackageOnShutdown !== 'boolean'
       || config.closeSavedPackageOnShutdown === true && config.acceptanceCleanupPackage)
     throw Error('Invalid private saved-package cleanup policy');
@@ -223,6 +224,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let pinnedActions = null;
   let recoveryContext = null;
   const redactor=createRedactor(knownSecrets,{sanitizeNativeErrors:true});
+  const nodeOutputRedactor=nodeOutputPages&&createRedactor(knownSecrets);
   const recordExecution = createExecutionJournal({ directory: session.directory,
     metadata: session.metadata, redactor });
   const startup = catalogStartup(startupOptions);
@@ -339,7 +341,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         },
         getNodeContractPins: () => ({...pinned.pins, skillRevision:session.metadata.skillRevision, loginomProfile:session.metadata.targetIdentity ?? pinned.compatibility}),
         artifactStore:session.artifactStore, allowCandidate: replay, onRecord:recordExecution, redactor,
-        browserRecovery: config.browserRecovery === true && userProfile,
+        browserRecovery: config.browserRecovery === true && userProfile,nodeOutputRedactor,nodeOutputPages,
         ...(userProfile&&managedBrowserTransport&&config.loginomUrl?{retainedWorkspace:{
           origin:new URL(config.loginomUrl).origin,pathname:new URL(config.loginomUrl).pathname,
           sessionId:session.metadata.sessionId,expectedBuild:pinned.compatibility?.loginom_build}}:{}),
@@ -347,9 +349,11 @@ export async function createBridge(config, session, { browserTransport: managedB
         ...(userProfile && config.storageDirectories && reauthenticateReload ? {
           reopenNodePackage: input => reopenNodePackage({...input,saveWorkspace:()=>session.save(catalog)}),
         } : {}),
-        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, ...options } = {}) => {
+        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, onStorageIdentityRefusal, ...options } = {}) => {
+        const binding=session.metadata.storageBinding;
+        if(config.storageDirectories&&!binding&&onStorageIdentityRefusal)return onStorageIdentityRefusal;
         const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
-          code: config.storageDirectories ? withStorageIdentity(code, session.metadata.storageBinding, options.storageSession, onPendingReconnect) : code,
+          code: config.storageDirectories ? withStorageIdentity(code, binding, options.storageSession, onPendingReconnect, onStorageIdentityRefusal) : code,
         } }, undefined, options);
         try{return parseCapabilityResult(response,{redactor});}
         catch(error){
@@ -1072,11 +1076,12 @@ export async function createBridge(config, session, { browserTransport: managedB
             if(ownedConfirmation)admission.confirmed??=receiptSequence.next();
             // Reconciliation confirms the original admission, not a new Save.
             // An older receipt can never supersede a later confirmed mutation.
-            if(ownedConfirmation
+            const newlyConfirmed=ownedConfirmation
               &&admission.document_id===session.metadata.workspacePreparation?.state?.document_id
               &&admission.sequence>packageSaveFloor
               &&(!lastConfirmedSave||admission.sequence>lastConfirmedSave.sequence)
-              &&(!admission.quit || confirmedSave.cleanup_complete === true && confirmedSave.output.package_ref.active_identity === admission.path)) {
+              &&(!admission.quit || confirmedSave.cleanup_complete === true && confirmedSave.output.package_ref.active_identity === admission.path);
+            if(newlyConfirmed) {
               savedPackages.set(admission.path,confirmedSave.operation_id);
               lastSavedPackage={path:admission.path,operation_id:confirmedSave.operation_id,
                 document_id:admission.document_id,workflow_id:admission.workflow_id,sequence:admission.sequence,confirmedAt:Date.now()};
@@ -1091,24 +1096,29 @@ export async function createBridge(config, session, { browserTransport: managedB
             let workspaceBindingAdvice = null;
             const saveContinuations = savedOutcome.output?.workflow_continuations
               ?? savedOutcome.trace?.find(e => e.event === 'save_continuations_observed' && e.native_identity_verified === true)?.continuations ?? [];
-            if (savedOutcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key)
+            if (newlyConfirmed
                 && savedOutcome.trace?.some(e => e.event === 'save_continuations_observed' && e.native_identity_verified === true
                   && (savedOutcome.output?.reopened === true && e.reopened === true || e.recovered_reopen === true))) {
               const beforeBinding = Object.fromEntries(['workspacePreparation','workspaceReady','targetIdentity','workflowRef']
                 .map(key => [key,session.metadata[key]]));
               const previous = beforeBinding.workspacePreparation?.state;
+              const continuation = saveContinuations.find(c => c.document_id === previous?.document_id
+                && c.workflow_ref.workflow_id === previous?.workflow_ref.workflow_id);
               const bindingRequest = {intent:'open_package',package_path:savedOutcome.output.package_ref.path,operation_id:'rest-save-bind-'+randomUUID()};
               try {
+                if(!continuation)throw Error('Current workflow missing from the verified Save receipt');
+                const workflowRef = {document_id:continuation.document_id,...continuation.workflow_ref};
                 normalizedWorkspace = await prepareWorkspaceSession({metadata:session.metadata,request:bindingRequest,signal:extra.signal,
                   assertAllowed:() => actionRuntime.assertPreparationAllowed(),
                   prepare:async () => {
                     const code = makeWorkspacePrepareCode({loginomUrl:config.loginomUrl,compatibility:pinnedActions.compatibility,
                       sessionId:session.metadata.sessionId,operationId:bindingRequest.operation_id,intent:'open_package',
-                      packagePath:bindingRequest.package_path,bindOpenOnly:true,timeoutMs:5000});
-                    const state = parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:6000}));
+                      packagePath:bindingRequest.package_path,bindOpenOnly:true,timeoutMs:5000,
+                      saveOperationId:savedOutcome.operation_id,workflowRef});
+                    const state = parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:6000,signal:extra.signal}));
                     if(state.status!=='READY'||state.effect_possible!==false||state.document_id!==previous.document_id
                       ||state.loginom_account!==previous.loginom_account||state.package_ref?.path!==bindingRequest.package_path
-                      ||state.workflow_ref.workflow_id!==previous.workflow_ref.workflow_id)
+                      ||!isDeepStrictEqual(state.workflow_ref,continuation.workflow_ref))
                       throw Error('Save succeeded, but its reopened workspace could not be bound');
                     return state;
                   },assertTarget:target=>assertCatalogTarget(pinnedActions,target),record:recordExecution,save:()=>session.save(catalog)});
@@ -1119,15 +1129,13 @@ export async function createBridge(config, session, { browserTransport: managedB
                 Object.assign(session.metadata,beforeBinding);
                 try { await session.save(catalog); } catch {}
                 normalizedWorkspace = null;
-                const continuation = saveContinuations.find(c => c.document_id === previous?.document_id
-                  && c.workflow_ref.workflow_id === previous?.workflow_ref.workflow_id);
                 workspaceBindingAdvice = {kind:'dock_saved_package_workspace',state:'unbound',package_ref:savedOutcome.output.package_ref,
                   instruction:'Save succeeded. Do not repeat Save. Use dock_prepare existing_workflow to bind the saved workflow before continuing.',
                   next_step:{tool:'dock_prepare',arguments:{intent:'existing_workflow',operation_id:'rest-save-prepare-'+randomUUID(),
                     workflow_ref:{document_id:previous?.document_id,...(continuation?.workflow_ref??previous?.workflow_ref)}}}};
               }
             }
-            if (userProfile && savedOutcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key))
+            if (userProfile && newlyConfirmed)
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);
             // A package-copy Save reads the complete receipt; the model receives the compact reply.
             const reply = copyAction ? actionReply(outcome, { userProfile })
@@ -1293,8 +1301,10 @@ export async function createBridge(config, session, { browserTransport: managedB
     };
     const presentDeliveredNode = (reply, tool) => {
       if(!presentNodeReply||!userProfile||!isNodeApiTool(tool)||reply.structuredContent?.result_version!=='user-v1')return reply;
-      const facts=actionRuntime?.nodeFeedFacts(reply.structuredContent.operation_id);
-      return presentNodeReply(reply,options=>loginomFeedMetadata(reply,{...options,tool,facts}));
+      const operationId=reply.structuredContent.operation_id;
+      const facts=actionRuntime?.nodeFeedFacts(operationId);
+      const inputReceipt=port=>actionRuntime?.nodeOutputInput(operationId,port);
+      return presentNodeReply(reply,options=>loginomFeedMetadata(reply,{...options,tool,facts,inputReceipt}));
     };
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       let saveProjection;
@@ -1308,6 +1318,12 @@ export async function createBridge(config, session, { browserTransport: managedB
       || recovery.unsettled() || clipboardUncertain || heldLeases.size;
     const ownedPackage = page => packageTarget(session.metadata, page, config.loginomUrl && new URL(config.loginomUrl).origin);
     return { server, catalog,
+      readNodeOutput(receipt,signal) {
+        if(shutdownStarted||!nodeOutputRedactor||!userProfile||packageBusy())return null;
+        return actionRuntime?.readNodeOutput(receipt,signal)??null;
+      },
+      hasUnconfirmedNodeOutputCleanup: () => actionRuntime?.hasUnconfirmedNodeOutputCleanup() === true,
+      recheckNodeOutputCleanup: () => actionRuntime?.recheckNodeOutputCleanup() ?? true,
       async packageState(page, busy, inventory = false) {
         const save = lastSavedPackage?.sequence > packageSaveFloor ? lastSavedPackage : null;
         const state = await readPackageState(page, lastConfirmedSave, busy, inventory, false, { save, openedPackage });

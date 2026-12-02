@@ -15,6 +15,7 @@ export const LOGINOM_METADATA_FIELD_MAX_BYTES = Object.freeze({
   packageAccess: 4 * 1024,
   packageVariables: 8 * 1024,
   agentCopy: 8 * 1024,
+  outputConfiguration: LOGINOM_METADATA_MAX_BYTES,
   package_schema: 1024,
   error: 4 * 1024,
 });
@@ -123,6 +124,8 @@ const summaryLists = ['files', 'ports'];
 const receiptKeys = new Set(['v','operationId','state','attempt','status','phase','node','executionId','executionStatus',
   'effectPossible','cleanupComplete','limitations','nextStep','ports','files','omitted','dropped']);
 
+const unprojectedRows = {kind:'unavailable', reason:'projection_limit'};
+
 function fit(metadata) {
   if (withinBlock(metadata)) return metadata;
   if (Array.isArray(metadata.ports)) {
@@ -133,10 +136,24 @@ function fit(metadata) {
       const sample = Array.isArray(preview.sample) ? preview.sample : [];
       metadata = shorten(sample, length => {
         const next = ports.slice();
-        next[index] = length ? {...port, preview: {...preview, sample: sample.slice(0, length), sampleComplete: false}} : port;
+        const details = port.details;
+        const limited = details && {
+          ...details,
+          ...(details.delivered?.kind === 'preview' && {delivered:unprojectedRows}),
+          ...(!length && !details.columns && {columnsLimitation:'projection_limit'}),
+        };
+        next[index] = {...port, ...(limited && {details:limited}),
+          ...(length && {preview:{...preview, sample:sample.slice(0, length), sampleComplete:false}})};
         return noteOmitted({...metadata, ports: next}, 'previewRows', sample.length - length);
       }, withinBlock);
       ports[index] = metadata.ports[index];
+      if (withinBlock(metadata)) return metadata;
+    }
+    for (let index = ports.length - 1; index >= 0; index--) {
+      const port = ports[index];
+      if (port?.details?.delivered?.kind !== 'rows') continue;
+      ports[index] = {...port, details:{...port.details, delivered:unprojectedRows}};
+      metadata = {...metadata, ports:ports.slice()};
       if (withinBlock(metadata)) return metadata;
     }
   }

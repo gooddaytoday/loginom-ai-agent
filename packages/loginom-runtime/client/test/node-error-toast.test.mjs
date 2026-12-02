@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,win32} from 'node:path';
 import {createNodeProcedure} from '../lib/node-procedure.mjs';
@@ -10,6 +10,8 @@ import {nodeResultReply} from '../lib/node-result-reply.mjs';
 import {loginomFeedMetadata} from '../lib/user-results.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
+import {nativeDriverAddressCases,nativeFieldBoundaryCases,nativeIntervalRegressionCases,nativeJsonAuthFirstCase,nativeJsonKeyRegressionNames,nativeProtectedTailCases,
+ nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
 
 // l667lin-diag:661–737: successful native Train, then a toast outside
 // the toolbar root for every sample. DOM template: manual train-toast.json.
@@ -280,6 +282,69 @@ test('apply runtime releases a recorded JavaScript failure with a persistently v
  assert.deepEqual(f.actions.map(a=>a.ref),['ui-launch','ui-close']);
  assert.deepEqual(waitReply(result)._meta.loginom.error,
   {code:'NODE_EXECUTION_FAILED',source:'loginom',attribution:'after_launch',message:defaultMessage});
+});
+
+test('a post-launch failure remains confirmed when the prefixed journal message cuts before its mask',async context=>{
+ const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
+ context.after(()=>rm(directory,{recursive:true,force:true}));
+ const redactor=createRedactor([],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
+ const prefix='Loginom сообщил после запуска: ';
+ const stem='x'.repeat(1000-prefix.length-' token= '.length)+' token=';
+ const message=stem+' "qz7left qz7right" при чтении';
+ const fixture=replay(undefined,'execute_graph_node',{preProcess:true,settleReportedErrorToast:true,redactor,record,message});
+ const result=await applyToast(fixture,record);
+ assert.equal(result.status,'FAILED');
+ assert.equal(result.error.code,'NODE_EXECUTION_FAILED');
+ const expected=stem+' [redacted] при чтении';
+ assert.deepEqual(waitReply(result)._meta.loginom.error,
+  {code:'NODE_EXECUTION_FAILED',source:'loginom',attribution:'after_launch',message:expected});
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ assert.doesNotMatch(journal,/qz7left|qz7right/);
+ const observed=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_execution_error_toast_observed');
+ assert.equal(observed.failure.message,prefix+stem);
+ assert.equal(observed.failure.native.message,expected);
+});
+
+for(const [label,message,expected,secrets] of [...nativeDriverAddressCases,...nativeRedactionRegressionCases])test('driver diagnostic preserves native failure and masks sensitive values: '+label,async context=>{
+ const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
+ context.after(()=>rm(directory,{recursive:true,force:true}));
+ const redactor=createRedactor([],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
+ const fixture=replay(undefined,'execute_graph_node',{preProcess:true,settleReportedErrorToast:true,redactor,record,message});
+ const result=await applyToast(fixture,record);
+ assert.equal(result.status,'FAILED');
+ assert.equal(result.error.code,'NODE_EXECUTION_FAILED');
+ assert.equal(result.cleanup_complete,true);
+ const metadata=waitReply(result)._meta.loginom.error;
+ assert.equal(metadata.attribution,'after_launch');
+ assert.equal(metadata.message,expected);
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ for(const secret of secrets??message.match(/qz7\w+/g)) assert.ok(!journal.includes(secret),secret);
+ const released=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_operation_released');
+ assert.equal(released.result.error.native.message,expected);
+});
+
+const jsonValue='qz7private';
+const jsonToastCases=['masterKey','api_key','password','secretkey',...nativeJsonKeyRegressionNames].map(key=>
+ ['JSON key '+key,'{'+JSON.stringify(key)+':'+JSON.stringify(jsonValue)+' ,"status":403}',[jsonValue],{[key]:'[redacted]',status:403}]);
+const intervalToastCases=[...nativeIntervalRegressionCases,nativeJsonAuthFirstCase].map(([label,message,secrets,keep])=>[label,message,secrets,undefined,keep]);
+for(const [label,message,secrets,expectedJson,keep] of [...jsonToastCases,...nativeFieldBoundaryCases,...nativeProtectedTailCases,...intervalToastCases])test('a post-launch field survives the release journal: '+label,async context=>{
+ const directory=await mkdtemp(join(tmpdir(),'loginom-toast-'));
+ context.after(()=>rm(directory,{recursive:true,force:true}));
+ const redactor=createRedactor([],{sanitizeNativeErrors:true}),record=createExecutionJournal({directory,metadata:{},redactor});
+ const fixture=replay(undefined,'execute_graph_node',{preProcess:true,settleReportedErrorToast:true,redactor,record,message});
+ const result=await applyToast(fixture,record);
+ assert.equal(result.status,'FAILED');
+ assert.equal(result.error.code,'NODE_EXECUTION_FAILED');
+ assert.equal(result.cleanup_complete,true);
+ const metadata=waitReply(result)._meta.loginom.error;
+ assert.equal(metadata.attribution,'after_launch');
+ const journal=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+ const released=journal.trimEnd().split('\n').map(line=>JSON.parse(line)).find(entry=>entry.phase==='node_operation_released');
+ for(const secret of secrets) assert.deepEqual({v1:metadata.message.includes(secret),jsonl:journal.includes(secret)},{v1:false,jsonl:false});
+ if(keep) assert.ok(metadata.message.includes(keep));
+ if(expectedJson) assert.deepEqual(JSON.parse(metadata.message),expectedJson);
+ assert.equal(released.result.error.message,'Loginom сообщил после запуска: '+metadata.message);
+ assert.equal(released.result.error.native.message,metadata.message);
 });
 
 test('an owned failed child yields a redacted native error and exact node identity even if cleanup is unconfirmed',async context=>{

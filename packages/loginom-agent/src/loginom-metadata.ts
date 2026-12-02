@@ -76,6 +76,34 @@ const cell = Schema.Struct({
   cell_type: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
   non_finite: Schema.optional(Schema.String),
 })
+const column = Schema.Struct({
+  index: count,
+  name: Schema.String,
+  label: Schema.optional(Schema.String),
+  type: Schema.String,
+  data_kind: Schema.optional(Schema.String),
+})
+const outputDetails = Schema.Struct({
+  delivered: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("preview") }),
+    Schema.Struct({ kind: Schema.Literal("rows"), rows: Schema.Array(Schema.Array(Schema.Json)) }),
+    Schema.Struct({
+      kind: Schema.Literal("unavailable"),
+      reason: Schema.Literals(["projection_limit", "rows_redacted"]),
+    }),
+  ]),
+  sampleLimitation: Schema.optional(Schema.Literal("more_rows_not_delivered")),
+  columns: Schema.optional(Schema.Array(column)),
+  columnsLimitation: Schema.optional(Schema.Literal("projection_limit")),
+  nullColumns: Schema.optional(Schema.Array(count)),
+  input: Schema.optional(
+    Schema.Struct({
+      operationId: Schema.NonEmptyString,
+      executionId: Schema.NonEmptyString,
+      portGuid: Schema.NonEmptyString,
+    }),
+  ),
+})
 
 export const LoginomEvidence = Schema.Union([
   Schema.Struct({
@@ -178,6 +206,13 @@ const extensionFields = {
   packageAccess: PackageAccess,
   packageVariables: LoginomPackageVariables,
   agentCopy,
+  outputConfiguration: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("confirmed"), readback: Schema.Json }),
+    Schema.Struct({
+      kind: Schema.Literal("unavailable"),
+      reason: Schema.Literals(["configuration_not_confirmed", "projection_limit"]),
+    }),
+  ]),
   package_schema: PackageSchemaRef,
 }
 const fields = {
@@ -200,19 +235,12 @@ const fields = {
       columnCount: count,
       preview: Schema.optional(
         Schema.Struct({
-          schema: Schema.Array(
-            Schema.Struct({
-              index: count,
-              name: Schema.String,
-              label: Schema.optional(Schema.String),
-              type: Schema.String,
-              data_kind: Schema.optional(Schema.String),
-            }),
-          ),
+          schema: Schema.Array(column),
           sample: Schema.Array(Schema.Array(cell)).check(Schema.isMaxLength(10)),
           sampleComplete: Schema.Boolean,
         }),
       ),
+      details: Schema.optional(outputDetails),
     }),
   ),
   error: Schema.Struct({

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {readQualityModa} from '../lib/quality-moda.mjs';
+import {setTimeout as delay} from 'node:timers/promises';
+import {readQualityModa,readQualityPortOutput} from '../lib/quality-moda.mjs';
 import {decodeVariantFrame} from '../lib/variant-native-decode.mjs';
 import {nativeCellSchema} from '../lib/variant-native-schema.mjs';
 import {QUALITY_SUMMARY} from '../lib/quality-output.mjs';
@@ -38,6 +39,12 @@ test('Quality native capability refuses other nodes, ports, schemas and bounds b
   await assert.rejects(f.run());assert.equal(f.stats().requests,0);
  }
 });
+test('a refused Quality sample preflight never starts the native port read',async()=>{
+ const refusal={verified:false,cleanup_complete:true,reason:'storage_identity'};
+ const result=await readQualityPortOutput(async()=>refusal,{document_id:'doc',node:{node_id:'quality'}},{port:4},
+  {origin:'https://loginom.invalid',cancelId:1},async()=>assert.fail('native port read was dispatched'));
+ assert.deepEqual(result,refusal);
+});
 test('Quality retains native Boolean Moda and releases every frame',async()=>{
  const validate=new AjvJsonSchemaValidator().getValidator(nativeCellSchema);
  for(const value of [false,true]){
@@ -61,4 +68,37 @@ test('a changed owner after a response never publishes native values and release
  const f=fixture();let checks=0;f.args.stable=()=>{if(++checks===3)throw Error('owner changed');};
  await assert.rejects(f.run(),/owner/);assert.equal(f.stats().requests,1);assert.equal(f.stats().released,2);
  assert.equal(f.context.__loginomDockCollapseNativeV1.last.published,false);
+});
+test('cancelling Quality Moda drains the acquired frames before a subsequent read',async()=>{
+ const {args,context,run,stats}=fixture();let checks=0;
+ args.stable=()=>{if(++checks===3)throw Object.assign(Error('sample cancelled'),{code:'NODE_OUTPUT_SAMPLE_CANCELLED'});};
+ await assert.rejects(run(),{code:'NODE_OUTPUT_SAMPLE_CANCELLED',qualityNativeUncertain:false});
+ assert.deepEqual([stats().requests,stats().released],[1,2]);
+ args.bindingId='next-quality-read';
+ context.__loginomDockCollapseRuntimeV1.binding_id=args.bindingId;
+ args.stable=()=>{};
+ assert.equal((await run()).length,2);
+ assert.deepEqual([stats().requests,stats().released],[3,6]);
+});
+
+test('a late native Moda response still releases both frames for a timed-out sample',async()=>{
+ const {args,run,stats}=fixture();
+ const session=args.source.$S,dispatch=session.DispatchMessageAsync;
+ const nativeReply=Promise.withResolvers();
+ session.DispatchMessageAsync=(...input)=>({continueWith:callback=>
+  dispatch(...input).continueWith(response=>{nativeReply.promise.then(()=>callback(response));})});
+ args.drainPending=true;
+ args.deadline=Date.now()+100;
+ args.stable=()=>{
+  if(Date.now()>=args.deadline)throw Object.assign(Error('sample deadline'),{code:'NODE_OUTPUT_SAMPLE_DEADLINE'});
+ };
+ let finished=false;
+ const read=run().finally(()=>{finished=true;});
+ const rejected=assert.rejects(read,{code:'NODE_OUTPUT_SAMPLE_DEADLINE',qualityNativeUncertain:false});
+ await delay(120);
+ assert.equal(finished,false);
+ assert.deepEqual([stats().requests,stats().released],[1,0]);
+ nativeReply.resolve();
+ await rejected;
+ assert.deepEqual([stats().requests,stats().released],[1,2]);
 });
