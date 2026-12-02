@@ -58,16 +58,16 @@ async function attachedPackage(path: string) {
   return file && { content: (await readFile(file)).toString("base64"), encoding: "base64" }
 }
 
-async function attachPackage(page: Page, name: string) {
+async function attachPackages(page: Page, ...names: string[]) {
+  const files = await packageFiles(names)
   await page
     .locator('[data-action="composer-attach"], [data-action="composer-attach-file"]')
     .filter({ visible: true })
     .click()
   const chooser = page.waitForEvent("filechooser")
   await page.getByRole("menuitem", { name: /Файл с компьютера/ }).click()
-  const file = attachedPackages.get(name)!
-  await (await chooser).setFiles({ name, mimeType: "application/octet-stream", buffer: await readFile(file) })
-  await expect(page.getByRole("button", { name: `Убрать пакет ${name}` })).toBeVisible()
+  await (await chooser).setFiles(files)
+  await Promise.all(names.map((name) => expect(page.getByRole("button", { name: `Убрать пакет ${name}` })).toBeVisible()))
 }
 
 // The innermost element that holds the package's remove button is its card row.
@@ -86,20 +86,20 @@ test("a late read of an attached package never replaces the diagram opened after
     onFileWrite: () => {},
     fileContent: attachedPackage,
   })
-  await attachPackage(page, "reference.lgp")
-  await attachPackage(page, "demo.lgp")
-  const held = await holdRoute(page, (url) => url.pathname.endsWith("/api/fs/read/reference.lgp"))
+  await attachPackages(page, "reference.lgp", "demo.lgp")
+  const referenceRead = await holdRoute(page, /\/api\/fs\/read\/reference\.lgp(?:\?|$)/)
+  const demoRead = await holdRoute(page, /\/api\/fs\/read\/demo\.lgp(?:\?|$)/)
 
   await packageDiagram(page, "reference.lgp").click()
-  await held.arrived
+  const reference = await referenceRead.arrived
   await packageDiagram(page, "demo.lgp").click()
-  const demo = page.getByRole("heading", { name: "demo.lgp", exact: true })
+  await demoRead.arrived
+  // The new read must cancel the old one before navigation can cancel it.
+  await expect.poll(() => reference.failure()?.errorText).toBe("net::ERR_ABORTED")
 
-  await expect(demo).toBeVisible()
-  held.release()
-  // A late read that still applied would switch the page within a few tasks of its response.
-  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 1000)))
-  await expect(demo).toBeVisible()
+  demoRead.release()
+  await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()
+  referenceRead.release()
   await expect(page.getByRole("heading", { name: "reference.lgp", exact: true })).toHaveCount(0)
   await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Калькулятор" })).toBeVisible()
 })
@@ -112,7 +112,7 @@ test("leaving a conversation cancels an attached package read even when the conv
     onFileWrite: () => {},
     fileContent: attachedPackage,
   })
-  await attachPackage(page, "reference.lgp")
+  await attachPackages(page, "reference.lgp")
   const held = await holdRoute(page, /\/api\/fs\/read\/reference\.lgp(?:\?|$)/)
 
   await packageDiagram(page, "reference.lgp").click()
@@ -169,7 +169,7 @@ test("a package attached to a new draft on another server opens its diagram from
   })
   await page.goto(draftHref("draft_remote_package"))
   await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
-  await attachPackage(page, "cohort.lgp")
+  await attachPackages(page, "cohort.lgp")
   await packageDiagram(page, "cohort.lgp").click()
   await expect(page.getByRole("heading", { name: "cohort.lgp", exact: true })).toBeVisible()
   await page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Полностью наблюдаемые периоды" }).click()
@@ -178,6 +178,18 @@ test("a package attached to a new draft on another server opens its diagram from
   )
   expect(reads).toEqual(["remote:cohort.lgp"])
 })
+
+function packageFiles(names: string[]) {
+  return Promise.all(
+    names.map(async (name) => {
+      const file = attachedPackages.get(name)
+
+      if (!file) throw new Error(`Unknown package fixture: ${name}`)
+
+      return { name, mimeType: "application/octet-stream", buffer: await readFile(file) }
+    }),
+  )
+}
 
 for (const viewport of [
   { width: 1440, height: 900 },

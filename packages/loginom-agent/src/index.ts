@@ -84,6 +84,7 @@ export { Dashboard }
 export { checkNodeDraftDelivery } from "./node-draft-delivery"
 export { removeExportReceipts } from "./export-receipts"
 export { registerWindowRpc } from "./browser-window"
+export { registerPackageReferencesRpc } from "./package-references"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
 export { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
