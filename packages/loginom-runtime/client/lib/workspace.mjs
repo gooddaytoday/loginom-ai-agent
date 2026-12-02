@@ -906,9 +906,8 @@ async function prepareWorkspace(page, options) {
   }
 }
 
-export function redactPreparationError({stage, code, message}, redactor = createRedactor()) {
-  return {stage, code:typeof code === 'number' ? code : redactor.nativeText(code),
-    message:redactor.nativeText(message).split('\nCall log:', 1)[0].trimEnd()};
+export function redactPreparationError(error, redactor = createRedactor()) {
+  return redactor.redact({preparation_error:error}).preparation_error;
 }
 
 // Explicit preparation is the only place that changes the graph scope. A lost

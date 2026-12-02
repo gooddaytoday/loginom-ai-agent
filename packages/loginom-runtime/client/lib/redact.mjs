@@ -1,6 +1,9 @@
 const sensitiveKey = /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|password|passwd|token|cookies?|authorization|private[_-]?key)(?:$|[_-])/i;
 const forbiddenKey = /^(?:reasoning|reasoning_content|reasoning_details|codex_reasoning_items|system_prompt|systemPrompt|developer_prompt|browser_profile|binary|base64)$/i;
 const marker = '[redacted]';
+const credentialOperation = /password|passwd|cookie|authorization|private.?key/i;
+const omittedCredentialOperation = '[credential operation omitted]';
+const exceptionIdentifier = /^[A-Z][A-Z0-9_]{1,100}$/;
 const providerToken = /\b(?:sk-(?:or-v1-|proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,})\b|AIza[A-Za-z0-9_-]{35}/g;
 const authToken = /\b(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]+/gi;
 const headerValue = /\b(?:Cookie|Set-Cookie|Authorization)\s*:\s*[^\r\n]+/gi;
@@ -860,13 +863,26 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
           result[outputKey] = count === null || (Number.isSafeInteger(count) && count >= 0) ? item : marker;
         }
         else if (secretField(key) || (logQueries && oauthField(value, key))) result[outputKey] = marker;
+        // Preparation diagnostics carry an exception identifier in the code field.
+        else if (key === 'preparation_error') {
+          if (typeof item?.stage !== 'string' || typeof item.message !== 'string'
+              || !['string', 'number'].includes(typeof scalar(item.code))) continue;
+          const code = JSON.isRawJSON(item.code) ? item.code.rawJSON : String(item.code);
+          const maskedCode = credentialOperation.test(code) && !exceptionIdentifier.test(code)
+            ? omittedCredentialOperation : nativeText(code);
+          result[outputKey] = {
+            stage: clean(item.stage, seen, depth + 1, options),
+            code: maskedCode === code ? item.code : maskedCode,
+            message: nativeText(item.message).split('\nCall log:', 1)[0].trimEnd(),
+          };
+        }
         // A native failure and its native copy keep the nativeText form, so the
         // journal returns an already sanitized failure unchanged.
         else if ((options.sanitizeNativeErrors ?? sanitizeNativeErrors) && typeof item === 'string' && (key === 'error_details' || key === 'message'
             && (value.kind === 'error' || value.code === 'NODE_EXECUTION_FAILED' || /^(?:loginom|native)_/.test(value.source))))
           result[outputKey] = nativeText(item);
         else if (['code', 'command', 'cmd'].includes(key) && typeof item === 'string'
-            && /password|passwd|cookie|authorization|private.?key/i.test(item)) result[outputKey] = '[credential operation omitted]';
+            && credentialOperation.test(item)) result[outputKey] = omittedCredentialOperation;
         else result[outputKey] = clean(item, seen, depth + 1, options);
       }
       return result;

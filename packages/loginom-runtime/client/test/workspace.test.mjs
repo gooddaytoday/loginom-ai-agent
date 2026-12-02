@@ -523,17 +523,23 @@ test('server-path continuation opens once with the original ID after a confirmed
   assert.equal(fixture.events.includes('create_draft'),false);
 });
 
-test('interrupted Open keeps the masked browser cause in the private execution journal',async t=>{
+for(const [scenario,secret,code,expectedCode] of [
+  ['ordinary code','fixture-credential-with-spaces','MENU_UNAVAILABLE','MENU_UNAVAILABLE'],
+  ['numeric credential','492817635',492817635,'[redacted]'],
+  ['credential denial code','fixture-credential-with-spaces','ERR_INVALID_PASSWORD','ERR_INVALID_PASSWORD'],
+  ['credential matching an identifier','ERR_INVALID_PASSWORD','ERR_INVALID_PASSWORD','[redacted]'],
+  ['non-secret numeric code','fixture-credential-with-spaces',401,401],
+  ['credential command','fixture-credential-with-spaces','password = inline fixture','[credential operation omitted]'],
+])test('interrupted Open keeps the masked browser cause in the private execution journal: '+scenario,async t=>{
   const directory=await mkdtemp(join(tmpdir(),'workspace-open-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
   const fixture=pageFixture({authenticated:true});
-  const secret='fixture-credential-with-spaces';
   const locator=fixture.page.locator;
   fixture.page.locator=selector=>{
     const control=locator(selector);
     if(selector.includes('btnPackagesMenu'))control.click=async()=>{
       throw Object.assign(Error(`Menu unavailable; ${secret}; PWD="local credential";\nCall log:\n  extra browser details`),
-        {code:'MENU_UNAVAILABLE'});
+        {code});
     };
     return control;
   };
@@ -552,10 +558,10 @@ test('interrupted Open keeps the masked browser cause in the private execution j
   const event=JSON.parse(contents);
   assert.equal(event.event,'workspace_prepared');
   assert.equal(event.state.reason,'PREPARATION_INTERRUPTED');
-  assert.equal(event.preparation_error.code,'MENU_UNAVAILABLE');
+  assert.equal(event.preparation_error.code,expectedCode);
   assert.equal(event.preparation_error.stage,'packages_menu_click');
   assert.match(event.preparation_error.message,/^Menu unavailable; \[redacted\]/);
-  for(const text of [secret,'local credential','extra browser details'])assert.ok(!contents.includes(text));
+  for(const text of [secret,'local credential','extra browser details','inline fixture'])assert.ok(!contents.includes(text));
   assert.equal(fixture.events.includes('open_package'),false);
 });
 
