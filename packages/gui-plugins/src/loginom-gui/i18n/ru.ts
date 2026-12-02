@@ -147,6 +147,17 @@ export const dict = {
 } satisfies Record<keyof typeof en | `${"output.rows" | "output.columns"}.${"few" | "many"}`, string>
 
 export default {
+  "conversationSkill.create": "Сохранить как навык",
+  "conversationSkill.source": "Из разговора",
+  "conversationSkill.request": "Подготовь навык по этому разговору.",
+  "conversationSkill.waiting": "Готовлю черновик навыка…",
+  "conversationSkill.ready": "Черновик навыка готов",
+  "conversationSkill.review": "Проверить черновик",
+  "conversationSkill.failed": "Не удалось подготовить черновик навыка. Попробуйте ещё раз.",
+  "conversationSkill.reviewNotice":
+    "Прочитайте черновик перед сохранением. В него могли попасть сведения из разговора или данные из ваших файлов.",
+  "conversationSkill.sensitive": "Похоже на личные данные или данные из ваших файлов",
+  "conversationSkill.remove": "Убрать",
   "close.title": "Закрыть разговор?",
   "close.message": "Пакет «{{package}}» в разговоре «{{conversation}}» не сохранён.",
   "close.untitledPackage": "Новый пакет",

@@ -54,19 +54,19 @@ test("7б · Сохранить навык из разговора", async ({ pa
     await gate.editor.fill(gatePrompts.skillContext)
     await gate.submit.click()
     await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
-    const create = page.getByRole("button", { name: "Save as skill", exact: true })
+    const create = page.getByRole("button", { name: "Сохранить как навык", exact: true })
     await create.click()
-    await expect(page.getByText("Could not prepare a skill draft. Try again.", { exact: true })).toBeVisible()
+    await expect(page.getByText("Не удалось подготовить черновик навыка. Попробуйте ещё раз.", { exact: true })).toBeVisible()
     await create.click()
 
-    await expect(page.getByRole("heading", { name: "New skill", exact: true })).toBeVisible()
-    await expect(page.getByRole("button", { name: "From conversation", exact: true })).toHaveAttribute(
+    await expect(page.getByRole("heading", { name: "Новый навык", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Из разговора", exact: true })).toHaveAttribute(
       "aria-pressed",
       "true",
     )
-    const name = page.getByRole("textbox", { name: "Name", exact: true })
-    const description = page.getByRole("textbox", { name: "When the agent should use it", exact: true })
-    const instructions = page.getByRole("textbox", { name: "What to do", exact: true })
+    const name = page.getByRole("textbox", { name: "Название", exact: true })
+    const description = page.getByRole("textbox", { name: "Когда агент его применяет", exact: true })
+    const instructions = page.getByRole("textbox", { name: "Что делать", exact: true })
     await expect(name).toHaveValue(gateSkill.draft.name)
     await expect(description).toHaveValue(gateSkill.draft.description)
     await expect(instructions).toHaveValue(gateSkill.draft.instructions)
@@ -75,9 +75,9 @@ test("7б · Сохранить навык из разговора", async ({ pa
       page
         .getByRole("listitem")
         .filter({ has: page.getByText(value, { exact: true }) })
-        .getByRole("button", { name: "Remove", exact: true })
+        .getByRole("button", { name: "Убрать", exact: true })
 
-    const save = page.getByRole("button", { name: "Save draft", exact: true })
+    const save = page.getByRole("button", { name: "Сохранить черновик", exact: true })
     await remove("Продажи.lgp").click()
     await remove("ann@example.test").click()
     await expect(instructions).toHaveValue(
@@ -130,8 +130,8 @@ test("7б · Сохранить навык из разговора", async ({ pa
 
     await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
     const saved = page.getByRole("article").filter({ has: page.getByRole("heading", { name: edited, exact: true }) })
-    await expect(saved.getByText("From conversation", { exact: true })).toBeVisible()
-    await expect(saved.getByText("Draft", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Из разговора", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Черновик", { exact: true })).toBeVisible()
     await expect(page.getByRole("heading", { name: gateSkill.draft.name, exact: true })).toHaveCount(0)
     await page.reload()
     await expect(saved).toBeVisible()
@@ -149,7 +149,7 @@ test("7б · В разговоре дашборда нет действия со
     await expect(gate.submit).toBeDisabled()
     await page.reload()
     await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Save as skill", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Сохранить как навык", exact: true })).toHaveCount(0)
     await gateScreenshot(page, info, "07b-dashboard")
   })
 })
@@ -210,6 +210,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       ).toHaveAttribute("aria-pressed", "true")
       await expect(skillCard().getByRole("button", { name: "Отправить на проверку" })).toBeDisabled()
       await expect(skillCard().getByText("Скоро")).toBeVisible()
+      await gateScreenshot(page, info, "07-saved-draft")
       await page.getByRole("group", { name: "Разделы каталога" }).getByRole("button", { name: "Каталог" }).click()
       await page.getByRole("group", { name: "Кто подготовил" }).getByRole("button", { name: "Свои" }).click()
       await expect(page.getByRole("article").getByRole("heading")).toHaveText([catalogSkill.name])
