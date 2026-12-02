@@ -108,11 +108,17 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
 
         if (facts.kind === "save") {
           const path = confirmedSavedPackagePath(facts)
+          const action = state.input.action_key
           const parameters = Option.getOrUndefined(decodeSaveParameters(state.input.parameters))
 
           journal.push(path ? loginomStepPhrase(copy, receipt) : copy.t("verified.saveCompleted"))
 
-          if (path && state.input.action_key === "package.save_as" && parameters && parameters.conflict_policy !== "replace")
+          if (
+            path &&
+            (action === "package.save_as" || action === "package.save_checkpoint") &&
+            parameters &&
+            parameters.conflict_policy !== "replace"
+          )
             addFile(path)
 
           continue

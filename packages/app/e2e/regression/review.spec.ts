@@ -239,6 +239,54 @@ for (const width of [1440, 900, 390]) {
 
       await expect(review).toBeHidden()
     })
+
+    test("shows the package created by a REST checkpoint", async ({ page }) => {
+      const path = "/user/data/packages/continued.lgp"
+      await openSession(page, {
+        name: "ReviewCheckpoint",
+        sessions: [{ id: "ses_review_checkpoint", title: "Сохранение пакета с REST-ссылкой" }],
+        seed: { locale: "ru" },
+        onRpc: (request) => {
+          if (request.rpcID === "loginom.appVerified" && request.method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+
+          return idleLoginomHeaderRpc(request)
+        },
+        pageMessages: () => ({
+          items: [
+            userMessage([userText("Сохрани пакет с REST-ссылкой")]),
+            assistantMessage([
+              toolPart(
+                "tool_review_checkpoint",
+                "loginom_dock_action_run",
+                "completed",
+                { action_key: "package.save_checkpoint", parameters: { path, conflict_policy: "fail" } },
+                { metadata: { loginom: Schema.decodeUnknownSync(Schema.MutableJson)(receipts.restCheckpoint) } },
+              ),
+            ]),
+          ],
+        }),
+      })
+
+      const panel = "Файлы и шаги"
+
+      if (mobile) {
+        await page.getByRole("tab", { name: "Ещё…", exact: true }).click()
+        await page.getByRole("dialog", { name: "Дополнительные опции" }).getByRole("button", { name: panel }).click()
+      } else {
+        await page.getByRole("button", { name: panel, exact: true }).click()
+      }
+
+      const review = page.getByRole("region", { name: panel, exact: true })
+      await review.getByRole("button", { name: "Журнал", exact: true }).click()
+      await expect(review.getByRole("list", { name: "Журнал" }).getByRole("listitem")).toHaveText([
+        "Сохранил «continued.lgp» в /user/data/packages",
+      ])
+      await review.getByRole("button", { name: "Файлы", exact: true }).click()
+      const created = review.getByRole("list", { name: "Создано" }).getByRole("listitem")
+      await expect(created).toHaveText(["continued.lgp"])
+      await expect(created).toHaveAttribute("title", path)
+    })
   })
 }
 
