@@ -219,8 +219,9 @@ export function hasExportSecret(text: string) {
     return unquoted !== "" && unquoted !== "[redacted]" && !/^%5bredacted%5d$/i.test(unquoted)
   }
   const hasAssignment = (source: string) => {
+    // An unquoted "cookies:" label can introduce a count. Require an array or object after it.
     const fields =
-      /\b(?:api[_-]?key|authorization|password|passwd|(?:set-)?cookies?|access[_-]?token|refresh[_-]?token)\b(?:\\*["'])?\s*[:=]\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&#]+)/gi
+      /\b(?!cookies\s*:(?!\s*[\[{]))(?:api[_-]?key|authorization|password|passwd|(?:set-)?cookies?|access[_-]?token|refresh[_-]?token)\b(?:\\*["'])?\s*[:=]\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&#]+)/gi
     for (const [, value] of source.matchAll(fields)) if (isUnmasked(value)) return true
     // Session metadata in a journal identifies Dock. Only URL parameters carry browser credentials here.
     for (const [, key, value] of source.matchAll(/[?&#]([^?&#=\s"'\\]+)=([^?&#\s"'\\]+)/g)) {
@@ -235,6 +236,11 @@ export function hasExportSecret(text: string) {
     hasAssignment(text.replace(/%([\da-f]{2})/gi, (_match, byte: string) => String.fromCharCode(parseInt(byte, 16))))
 }
 
+const posixHome = /(?:\/Users\/|\/home\/)[^/\s"'\\]+/g
+// Match URL paths first so route segments cannot be mistaken for filesystem paths.
+const urlPath = /(?<![A-Za-z\d+.-])([A-Za-z][A-Za-z\d+.-]*):\/\/[^\s"'\\?#<>`]*/
+const urlOrPosixHome = new RegExp(urlPath.source + "|" + posixHome.source, "g")
+
 export function exportHome(input: string | TrackedRedaction, home = homedir()) {
   const text = typeof input === "string" ? trackedRedaction(input) : input
   // Tool output can embed a Windows path inside a second JSON string.
@@ -245,7 +251,10 @@ export function exportHome(input: string | TrackedRedaction, home = homedir()) {
     for (const variant of new Set(forms)) text.replace(new RegExp(escapeRegExp(variant), "giu"), () => "~")
   }
   text.replace(/[A-Za-z]:(?:\\+|\/)Users(?:\\+|\/)[^\\/"'\r\n]+/gi, () => "~")
-  text.replace(/(?:\/Users\/|\/home\/)[^/\\"'\r\n]+/gi, () => "~")
+  text.replace(urlOrPosixHome, (match: string, scheme: string | undefined) => {
+    if (!scheme) return "~"
+    return scheme.toLowerCase() === "file" ? match.replace(posixHome, "~") : match
+  })
   return text.value
 }
 
