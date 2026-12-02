@@ -248,7 +248,7 @@ built-in plugins.
 Built-ins can also register `TurnPresentation` with `ctx.add(TurnPresentation, { describe })`. The callback
 receives the assistant messages for a turn and either its current todos or elapsed duration. It can return a
 localized plan or summary for both timelines. The window host accepts registrations only from built-in plugins.
-Include the IDs of named tool parts whose rows can be folded. Omit IDs for rows that still present useful data,
+Include the IDs of all foldable tool parts, independently of the summary label. Omit IDs for rows that still present useful data,
 such as confirmed node output. The timeline owns disclosure, detail presets and navigation to hidden activity.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.

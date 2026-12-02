@@ -33,7 +33,8 @@ function setup(
         }
       }
 
-      const actions = new Map<string, { messageID: string; partID: string } | undefined>()
+      const actions = new Set<string>()
+      const summarizedParts: { messageID: string; partID: string }[] = []
 
       for (const message of input.messages) {
         for (const part of message.content) {
@@ -47,7 +48,8 @@ function setup(
           const receipt = decodeFacts(metadata?.loginom)
           const phrase = loginomSummaryPhrase(ctx, receipt)
 
-          if (!phrase || actions.has(phrase)) continue
+          if (!phrase) continue
+          actions.add(phrase)
 
           const output = decodeNodeOutput(metadata?.loginom)
 
@@ -60,7 +62,7 @@ function setup(
             observedManualEdits(facts) ||
             confirmed(input.sessionKey, part.id)
 
-          actions.set(phrase, staysVisible ? undefined : { messageID: message.id, partID: part.id })
+          if (!staysVisible) summarizedParts.push({ messageID: message.id, partID: part.id })
         }
       }
 
@@ -77,15 +79,14 @@ function setup(
               seconds: number.format(seconds % 60),
             })
 
-      const displayed = [...actions].slice(0, 4)
-      const phrases = displayed.map(([phrase]) => phrase)
+      const phrases = [...actions].slice(0, 4)
 
-      if (actions.size > displayed.length) phrases.push("…")
+      if (actions.size > phrases.length) phrases.push("…")
 
       return {
         kind: "summary",
         label: ctx.t("turn.worked", { duration, actions: phrases.join(", ") }),
-        summarizedParts: displayed.flatMap(([, part]) => (part ? [part] : [])),
+        summarizedParts,
       }
     },
   })

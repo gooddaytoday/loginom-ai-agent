@@ -506,6 +506,51 @@ for (const [width, newTimeline] of [
     })
   }
 
+  test(`Loginom folds every ordinary step in a long completed turn at ${width}px`, async ({ page }, testInfo) => {
+    const labels = ["Альфа", "Бета", "Гамма", "Дельта", "Омега", "Альфа"]
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 850 },
+      settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+      messages: [
+        userMessage(),
+        assistantMessage(
+          labels.map((label, index) =>
+            toolPart(`prt_loginom_long_read_${index}`, "loginom_dock_node_read", "completed", {}, {
+              metadata: {
+                loginom: {
+                  ...loginomReceipts.regions,
+                  operationId: `read-${index}`,
+                  node: { ...loginomReceipts.regions.node, guid: `node-${label}`, label },
+                },
+              },
+            }),
+          ),
+          { created: 1700000036000 },
+        ),
+      ],
+    })
+
+    const summary = page.getByRole("button", { name: /^Работал 37 с · / })
+    const steps = page.getByText(/^Прочитал результат узла «/)
+
+    await expect(summary).toHaveText(
+      "Работал 37 с · прочитал результат узла «Альфа», прочитал результат узла «Бета», прочитал результат узла «Гамма», прочитал результат узла «Дельта», …",
+    )
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(steps).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-long-summary-${width}.png`), animations: "disabled" })
+
+    await summary.click()
+    await expect(summary).toHaveAttribute("aria-expanded", "true")
+    await expect(steps).toHaveText(labels.map((label) => `Прочитал результат узла «${label}»`))
+    await page.screenshot({ path: testInfo.outputPath(`loginom-long-expanded-${width}.png`), animations: "disabled" })
+
+    await summary.click()
+    await expect(steps).toHaveCount(0)
+  })
+
   test(`Loginom completed turn at ${width}px`, async ({ page }, testInfo) => {
     const viewport = { width, height: 850 }
 

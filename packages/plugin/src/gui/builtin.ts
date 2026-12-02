@@ -308,7 +308,7 @@ export type TurnPresentationValue =
       readonly kind: "summary"
       /** The localized summary shown on the button. */
       readonly label: string
-      /** Tool parts accounted for by the displayed summary, eligible to fold into it. */
+      /** Tool parts eligible to fold into the summary, including actions omitted from its label. */
       readonly summarizedParts: readonly {
         /** Assistant message that contains the tool part. */
         readonly messageID: string
