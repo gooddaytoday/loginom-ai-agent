@@ -73,7 +73,7 @@ async function finishTurn(page: Page, promptID: string, allowSave: boolean) {
 
   await expect(answer.or(latest).first()).toBeVisible()
 
-  if (!(await answer.isVisible())) await latest.click()
+  if (!(await answer.isVisible())) await latest.press("Enter")
   await expect(answer).toBeVisible()
   const card = turn.getByRole("region", { name: "Изменения пакета" })
   await expect(card).toContainText("/user/Копии агента/Продажи — правка агента.lgp")
