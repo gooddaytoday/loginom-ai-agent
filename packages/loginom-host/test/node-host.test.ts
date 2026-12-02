@@ -208,6 +208,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const launch = () => launchNodeHost({ node: fixture.node, entry, root, resources, headless: true, desktopWriteOutcomes: true })
   let host = await launch()
   const check = (sessionID = "chat", operationId?: string) => host.request("loginom.write-outcome.check", { sessionID, operationId })
+  const checkBeforeContinue = (sessionID = "chat") => host.request("loginom.write-outcome.checkBeforeContinue", { sessionID })
   const call = (run: string, name: string, args: object = {}, timeout?: number) => host.request("call", { run, name, args,
     userMessage: "msg_original", invocation: { turn: "msg_current", call: "tool-call" } }, timeout)
   const write = (operationID: string, run = "one", timeout?: number) => call(run, "dock_action_run", { action_key: "package.save_checkpoint", operation_id: operationID }, timeout)
@@ -327,6 +328,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await check()).toMatchObject({ writeID, status: "applied", step: { outcome: "completed" } })
     await expect(write("committed")).rejects.toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "committed" } })
     await expect(write("blocked-first")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect(await checkBeforeContinue()).toEqual({ ready: true })
     expect(await check("chat", "committed")).toMatchObject({ status: "applied", writeID: expect.any(String), operationId: "committed",
       step: { outcome: "completed", retryAvailable: false, persistence: "saved_through", save: { path: target } } })
     await expect(write("rejected")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
@@ -354,6 +356,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(foreign).toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN" })
     expect(foreign).not.toHaveProperty("details.operationId")
     expect(await check("another-chat")).toEqual({ status: "unknown" })
+    expect(await checkBeforeContinue("another-chat")).toEqual({ ready: true })
     await prepare("other", "third-chat", "/fixture/packages/different.lgp")
     expect(await write("unrelated", "other")).toMatchObject({ saved: true })
     await expect(write("undelivered", "other", 2_000)).rejects.toThrow("LOGINOM_HOST_TIMEOUT")
@@ -377,6 +380,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await host.close()
     host = await launch()
     await host.request("connection.ready", {})
+    expect(await checkBeforeContinue()).toEqual({ ready: false })
     expect(await check()).toMatchObject({ status: "unknown", writeID: expect.any(String), readback: "changed" })
     expect(await check("chat", "committed")).toMatchObject({ status: "applied", step: { outcome: "completed", save: { path: target } } })
     expect(await check("third-chat", "undelivered")).toMatchObject({ status: "applied", step: { outcome: "completed", persistence: "saved_through" } })

@@ -30,7 +30,9 @@ const readReady = Schema.decodeUnknownSync(
 const readStatus = Schema.decodeUnknownSync(
   Schema.Struct({
     waitingRead: Schema.Boolean,
-    interruptedRequests: Schema.Number,
+    waitingWrite: Schema.Boolean,
+    continuationChecks: Schema.Number,
+    continuations: Schema.Number,
     saveBrowserCalls: Schema.Array(Schema.String),
     calls: Schema.Array(Schema.String),
     graph: Schema.optional(Schema.Struct({ links: Schema.Array(Schema.String), resultRows: Schema.Number })),

@@ -11,7 +11,7 @@ import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
-import { LanguageModel, LLMClient, LLMEvent } from "../../../ai/src/effect"
+import { LanguageModel, LLMClient } from "../../../ai/src/effect"
 import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../../ai/src/testing"
 import { ServiceHost } from "../../../loginom-agent/src/host"
@@ -21,7 +21,7 @@ import { reservedSkillNames } from "../../../product/src/skills"
 import { scriptedHost } from "./loginom-dock-host"
 import { gateGraph } from "./loginom-gate-graph"
 import { gateRuntime } from "./loginom-gate-runtime"
-import { catalogSkill, gateRestart, gateScenarios, modelCalls, salesFile } from "./loginom-gate-scenarios"
+import { catalogSkill, gateRestart, gateScenarios, modelCalls, packagePath, salesFile } from "./loginom-gate-scenarios"
 import { serveRoutes } from "./routes"
 
 const toolFailure = Schema.decodeUnknownSync(
@@ -46,11 +46,18 @@ const runtime = gateRuntime(resources, graph)
 const expectedCalls = turns.flatMap((turn) => turn.calls)
 const activeRead = Promise.withResolvers<void>()
 let waitingRead = false
-let interruptedRequests = 0
+let waitingWrite = false
+let continuationChecks = 0
+let continuations = 0
+let sessionID: string | undefined
 let received = 0
 const host = scriptedHost({
   catalog: runtime.catalog,
   admit: runtime.admit,
+  checkBeforeContinue: (target) => {
+    assert(scenario === "8" && target === sessionID && waitingWrite)
+    return { ready: ++continuationChecks > 1 }
+  },
   call: async (request) => {
     const expected = expectedCalls[received]
     try {
@@ -64,7 +71,21 @@ const host = scriptedHost({
         waitingRead = false
       }
       assert(typeof request.name === "string" && request.args && typeof request.args === "object")
-      return await runtime.call(request.name, request.args as Record<string, unknown>)
+      const result = await runtime.call(request.name, request.args as Record<string, unknown>)
+      if (expected.input.operation_id === gateRestart.pending) {
+        waitingWrite = true
+        return await new Promise<never>(() => {})
+      }
+      if (expected.input.operation_id === gateRestart.completed) {
+        return {
+          ...result,
+          _meta: { loginom: {
+            v: 1, operationId: gateRestart.completed, state: "settled", status: "SUCCEEDED", kind: "save",
+            evidence: [{ kind: "saved", path: packagePath }],
+          } },
+        }
+      }
+      return result
     } catch (error) {
       console.error("Unexpected scripted Loginom request", error)
       throw error
@@ -156,21 +177,16 @@ await Effect.runPromise(
         const prompt = request.messages[user]?.content
           .flatMap((item) => (item.type === "text" ? [item.text] : []))
           .join("\n")
-        if (scenario === "8" && request.tools.length) {
-          if (prompt === gateRestart.prompt) {
-            interruptedRequests++
-            const id = crypto.randomUUID()
-            return TestLLM.hangAfter(LLMEvent.textStart({ id }), LLMEvent.textDelta({ id, text: gateRestart.partial }))
-          }
-          if (prompt?.startsWith(gateRestart.resume)) {
-            assert(prompt.includes("Сначала проверь текущее состояние в Loginom"))
-            assert(
-              request.messages.slice(0, user).some((message) =>
-                message.role === "user" &&
-                message.content.some((part) => part.type === "text" && part.text.includes(gateRestart.prompt)),
-              ),
-            )
-          }
+        if (scenario === "8" && prompt?.startsWith(gateRestart.resume) && request.tools.length) {
+          continuations++
+          assert.equal(continuationChecks, 2)
+          assert(
+            request.messages.slice(0, user).some((message) =>
+              message.role === "user" &&
+              message.content.some((part) => part.type === "text" && part.text.includes(gateRestart.prompt)),
+            ),
+          )
+          return TestLLM.text(gateRestart.reply, crypto.randomUUID())
         }
         const turn = turns.find((item) => prompt?.includes(item.prompt))
         if (!turn && request.tools.length === 0) return TestLLM.text(title, "title")
@@ -319,6 +335,7 @@ await Effect.runPromise(
         model: model.ref,
         location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
       })
+      sessionID = session.id
       yield* sessions.setPermissions({
         sessionID: session.id,
         permissions: [{ action: "*", resource: "*", effect: "allow" }],
@@ -333,7 +350,9 @@ await Effect.runPromise(
           if (url.pathname === "/__gate" && request.method === "GET")
             return Response.json({
               waitingRead,
-              interruptedRequests,
+              waitingWrite,
+              continuationChecks,
+              continuations,
               saveBrowserCalls: runtime.saveBrowserCalls,
               calls: host.requests("call").map((call) => call.name),
               graph: graph?.snapshot(),

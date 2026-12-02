@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { HostTaskScope } from "../../../loginom-host/src/task-scope"
+import { transport } from "../../../loginom-host/src/transport"
 
 // A scripted Loginom Host behind the private port of `loginom-host/src/node-client.ts`, for `ServiceHost.start({ connect })`.
 // It answers the requests the product plugin sends (`acquire`, `scope`, `tools`, `call`, `admit`, `release`, and the
@@ -18,6 +19,7 @@ export function scriptedHost(
     call?: (request: Record<string, unknown>, progress: (value: unknown) => void) => unknown
     admit?: (files: { name: string }[]) => unknown
     interrupt?: () => void
+    checkBeforeContinue?: (sessionID: string) => { ready: boolean }
     artifactUploadTarget?: { name: string; destination: string }
     acquire?: () => string | undefined
     tools?: () => string | undefined
@@ -44,6 +46,9 @@ export function scriptedHost(
       if (refused) return fail(refused)
       runs.set(input.run, { session: String(input.session), prepared: options.prepared ?? false })
       return reply({ generation: state.generation })
+    }
+    if (request.method === "loginom.write-outcome.checkBeforeContinue" && options.checkBeforeContinue) {
+      return reply(options.checkBeforeContinue(String(input.sessionID)))
     }
     const run = runs.get(input.run)
     if (!run) return fail("LOGINOM_RUN_INVALID")
@@ -129,14 +134,23 @@ export function scriptedHost(
   }
 
   const port = {
-    postMessage: (value: unknown) => queueMicrotask(() => handle(value as Request & { id: string })),
+    postMessage(value: unknown) {
+      if (value && typeof value === "object" && "cancel" in value) return
+      queueMicrotask(() => handle(value as Request & { id: string }))
+    },
     on: (event: "message", listener: (event: { data: unknown }) => void) => {
       if (event === "message") listeners.push(listener)
     },
     start: () => {},
   }
+  const client = options.checkBeforeContinue ? transport(port) : undefined
   return {
-    connect: async () => ({ port, close: async () => {} }),
+    connect: async () => ({
+      port,
+      close: async () => client?.close(),
+      request: client && ((method: string, input: unknown, timeout?: number, signal?: AbortSignal) =>
+        client.request(method, input, timeout, undefined, undefined, signal)),
+    }),
     state,
     log,
     // The requests of one kind, in order.

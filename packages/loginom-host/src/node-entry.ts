@@ -13,7 +13,7 @@ import { ReadFolder, StoredPackage } from "./package-folder"
 import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
 import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
-import { StepOperationId } from "./step-state"
+import { ResumeWriteCheck, StepOperationId } from "./step-state"
 import { PackageRecheck } from "./package-access"
 import { PackageQuitAttempt, PreparePackageQuit } from "./package-quit"
 
@@ -254,6 +254,26 @@ async function dispatch(message: unknown) {
     }
     if (message.method === "loginom.write-outcome.check") {
       reply({ id: message.id, result: await checkWriteOutcome(state.host, Schema.decodeUnknownSync(WriteOutcomeInput)(input)) })
+      return
+    }
+    if (message.method === "loginom.write-outcome.checkBeforeContinue") {
+      const { sessionID } = Schema.decodeUnknownSync(ResumeWriteCheck)(input)
+      const host = state.host
+      const journal = host.writes
+      const chat = createHash("sha256").update(sessionID).digest("hex")
+      if (!journal) return reply({ id: message.id, result: { ready: false } })
+      const controller = new AbortController()
+      cancellable.set(message.id, controller)
+      try {
+        for (const entry of journal.unsettled(chat)) {
+          controller.signal.throwIfAborted()
+          await checkWriteOutcome(host, { sessionID, writeID: entry.id })
+        }
+        controller.signal.throwIfAborted()
+        reply({ id: message.id, result: { ready: journal.unsettled(chat).length === 0 } })
+      } finally {
+        cancellable.delete(message.id)
+      }
       return
     }
     if (!message.method.startsWith("connection.")) {

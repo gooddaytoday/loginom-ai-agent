@@ -31,10 +31,11 @@ export const gatePrompts = {
 }
 
 export const gateRestart = {
-  prompt: "Начни сверку пакета Продажи.lgp.",
-  partial: "Сверяю состояние пакета Продажи.lgp.",
+  prompt: "Сохрани пакет Продажи.lgp и запиши следующее изменение.",
+  completed: "gate-restart-saved",
+  pending: "gate-restart-write",
   resume: "Продолжи прерванный ход.",
-  reply: "Проверил состояние пакета Продажи.lgp. Сверка завершена.",
+  reply: "Продолжение сверки пакета Продажи.lgp завершено.",
 }
 
 export const catalogSkill = {
@@ -232,20 +233,13 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
       reply: "",
     },
     {
-      prompt: gateRestart.resume,
+      prompt: gateRestart.prompt,
       automation: true,
       calls: [
-        {
-          name: "dock_workspace_observe",
-          input: { scope: "all" },
-          expected: {
-            status: "SUCCEEDED",
-            action_key: "workspace.observe",
-            output: { package_identity: { path: packagePath } },
-          },
-        },
+        checkpoint(gateRestart.completed, "fail", { status: "SUCCEEDED", output: saved }),
+        checkpoint(gateRestart.pending, "replace", { status: "SUCCEEDED", output: saved }),
       ],
-      reply: gateRestart.reply,
+      reply: "",
     },
     {
       prompt: gatePrompts.outage,

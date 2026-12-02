@@ -446,21 +446,29 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       await expect(heading).toHaveCount(0)
       await gate.editor.fill(gateRestart.prompt)
       await gate.submit.click()
-      await expect(page.getByText(gateRestart.partial, { exact: true })).toBeVisible()
+      await expect.poll(gate.status).toMatchObject({ waitingWrite: true })
 
       const sessionURL = page.url()
       await gate.restart()
       await expect(page).toHaveURL(sessionURL)
-      await expect(page.getByText(gateRestart.partial, { exact: true })).toBeVisible()
       const notice = page.getByRole("status").filter({ has: heading })
       await expect(notice.getByText("Причина — перезапуск.", { exact: false })).toBeVisible()
       await expect(notice.getByText(/^Последняя активность — /)).toBeVisible()
+      await expect(
+        notice.getByText("Последний завершённый шаг — сохранил «Продажи.lgp» в /gate", { exact: true }),
+      ).toBeVisible()
       const recovered = await gate.status()
-      expect(recovered.interruptedRequests).toBe(1)
+      expect(recovered).toMatchObject({ continuationChecks: 0, continuations: 0 })
       const resume = page.getByRole("button", { name: "Продолжить", exact: true })
       await expect(resume).toBeEnabled()
       await resume.scrollIntoViewIfNeeded()
       await gateScreenshot(page, info, "08-turn-interrupted")
+
+      await resume.click()
+      await expect(notice.getByText("Не удалось подтвердить исход записи в Loginom.", { exact: true })).toBeVisible()
+      await expect(page.getByText("Продолжить прерванный ход", { exact: true })).toHaveCount(0)
+      expect(await gate.status()).toMatchObject({ continuationChecks: 1, continuations: 0, calls: recovered.calls })
+      await gateScreenshot(page, info, "08-turn-check-needed")
 
       await resume.click()
       await expect(page.getByText("Продолжить прерванный ход", { exact: true })).toHaveCount(1)
@@ -470,8 +478,9 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       await expect(heading).toHaveCount(0)
       await expect(resume).toHaveCount(0)
       expect(await gate.status()).toMatchObject({
-        interruptedRequests: 1,
-        calls: [...recovered.calls, "dock_workspace_observe"],
+        continuationChecks: 2,
+        continuations: 1,
+        calls: recovered.calls,
       })
       await reply.scrollIntoViewIfNeeded()
       await gateScreenshot(page, info, "08-turn-continued")

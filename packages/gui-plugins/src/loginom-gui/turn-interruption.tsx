@@ -1,10 +1,27 @@
-import type { Plugin } from "@opencode/plugin/gui"
+import { attemptsIn, succeeded } from "@loginom-ai-agent/loginom-agent/step-attempts"
+import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
+import { createLatest, type Plugin } from "@opencode/plugin/gui"
 import { BuiltinSlot } from "@opencode/plugin/gui/builtin"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
-import { createMemo, createSignal, onCleanup, Show } from "solid-js"
+import { createMemo, onCleanup, Show } from "solid-js"
+import { createStore, produce } from "solid-js/store"
 import type definition from "./index"
+import { WriteOutcomeRpc } from "./step-failure/contracts"
+import { messagePages } from "./step-failure/retry-origin"
+import { decodeFacts, loginomStepPhrase } from "./step-phrase"
+import { interruptionView, transition, type Event, type State } from "./turn-interruption-machine"
+
+function completedStep(messages: readonly SessionMessageInfo[]) {
+  const completed = attemptsIn<SessionMessageAssistantTool>(messages)
+    .attempts.filter((attempt) => succeeded(attempt.result))
+    .map(({ result }) => result)
+    .sort((left, right) => (left.time.completed ?? left.time.created) - (right.time.completed ?? right.time.created))
+    .at(-1)
+
+  if (completed?.state.status === "completed") return decodeFacts(completed.state.metadata?.loginom)
+}
 
 export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   ctx.add(BuiltinSlot, {
@@ -13,7 +30,9 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
       const interruption = createMemo(() => {
         const { id, server } = input.session
 
-        const tail = server.data.session.message.list(id).findLast((message) => {
+        const messages = server.data.session.message.list(id)
+
+        const index = messages.findLastIndex((message) => {
           if (message.type === "user" || message.type === "synthetic")
             return !server.data.session.input.has(id, message.id)
 
@@ -25,22 +44,93 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
           )
         })
 
-        if (tail?.type === "idle" && tail.interruption?.reason === "restart") return tail
+        const marker = messages[index]
+
+        if (marker?.type === "idle" && marker.interruption?.reason === "restart") return { marker, index }
       })
 
       const interruptionKey = () => {
         const turn = interruption()
 
-        if (turn) return `${input.session.key}\n${turn.id}`
+        if (turn) return `${input.session.key}\n${turn.marker.id}`
+      }
+
+      const recent = createMemo(() => {
+        const turn = interruption()
+
+        if (!turn) return
+
+        const { id, server } = input.session
+        const messages = server.data.session.message.list(id)
+        const start = messages.findLastIndex((message, index) => index < turn.index && message.type === "idle")
+
+        return { receipt: completedStep(messages.slice(start + 1, turn.index)), bounded: start >= 0 }
+      })
+
+      const needsHistory = () => {
+        const { id, server } = input.session
+        const loaded = recent()
+
+        if (
+          loaded &&
+          !loaded.bounded &&
+          !loaded.receipt &&
+          input.active &&
+          server.connected &&
+          server.data.session.message.more(id)
+        )
+          return interruptionKey()
+      }
+
+      const historical = createLatest(needsHistory, async (key, lifetime) => {
+        const { id, server } = input.session
+        const markerID = interruption()?.marker.id
+        const signal = AbortSignal.any([lifetime, AbortSignal.timeout(12_000)])
+        let insideTurn = false
+
+        for await (const page of messagePages(server.client, id, signal, { limit: 100 })) {
+          const start = insideTurn ? 0 : page.findIndex((message) => message.id === markerID) + 1
+
+          if (!insideTurn && start === 0) continue
+          insideTurn = true
+          const end = page.findIndex((message, index) => index >= start && message.type === "idle")
+          const receipt = completedStep(page.slice(start, end === -1 ? undefined : end).reverse())
+
+          if (receipt || end >= 0) return { key, receipt }
+        }
+      })
+
+      const lastStep = () => {
+        const older = historical.latest
+        const receipt = recent()?.receipt ?? (older?.key === interruptionKey() ? older?.receipt : undefined)
+
+        if (receipt) return loginomStepPhrase(ctx, receipt, { lowercase: true })
       }
 
       return (
         <Show when={interruptionKey()} keyed>
           {(_) => {
-            const [status, setStatus] = createSignal<"ready" | "sending" | "sent">("ready")
-            const requestID = SessionMessage.ID.create()
+            const [flow, setFlow] = createStore<{ state: State }>({ state: { kind: "ready" } })
+            const view = createMemo(() => interruptionView(flow.state))
+
+            const dispatch = (event: Event) => {
+              const next = transition(flow.state, event)
+
+              if (next !== flow.state)
+                setFlow(
+                  produce((draft) => {
+                    draft.state = next
+                  }),
+                )
+
+              return next
+            }
+
             const lifetime = new AbortController()
-            onCleanup(() => lifetime.abort())
+            onCleanup(() => {
+              dispatch({ type: "disposed" })
+              lifetime.abort()
+            })
 
             const canContinue = () => {
               const session = input.session.server.data.session.get(input.session.id)
@@ -48,19 +138,45 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
               return !!session && !session.parentID
             }
 
-            const ready = () => input.active && !input.busy && input.session.server.connected && status() === "ready"
+            const available = () => input.active && !input.busy && input.session.server.connected && canContinue()
 
             const resume = async () => {
-              if (!ready() || !canContinue()) return
+              if (!available() || !view().enabled) return
 
-              setStatus("sending")
+              const attempt = crypto.randomUUID()
+              const started = dispatch({ type: "start", attempt, requestID: SessionMessage.ID.create() })
+
+              if (started.kind !== "checking") return
+
               const { id, server } = input.session
+              const client = server.client
 
-              const accepted = await server.client.session
+              const checked = await client
+                .rpc(WriteOutcomeRpc)
+                .checkBeforeContinue(
+                  { sessionID: id },
+                  {
+                    signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(42_000)]),
+                    location: input.session.location,
+                  },
+                )
+                .catch(() => undefined)
+
+              const current = available() && server.client === client
+
+              const next = dispatch({
+                type: "checked",
+                attempt,
+                result: !current ? "cancelled" : checked?.ready === true ? "ready" : "blocked",
+              })
+
+              if (next.kind !== "sending" || next.attempt !== attempt) return
+
+              const accepted = await client.session
                 .prompt(
                   {
                     sessionID: id,
-                    id: requestID,
+                    id: next.requestID,
                     text: ctx.t("interruption.prompt"),
                     metadata: { displayText: ctx.t("interruption.promptLabel"), comments: [], attachments: [] },
                   },
@@ -71,10 +187,7 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
                   () => false,
                 )
 
-              if (lifetime.signal.aborted) return
-              setStatus(accepted ? "sent" : "ready")
-
-              if (!accepted) ctx.toast.show({ title: ctx.t("interruption.sendFailed"), variant: "error" })
+              dispatch({ type: "sent", attempt, ok: accepted })
             }
 
             return (
@@ -85,7 +198,7 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
                     {ctx.t("interruption.title")}
                   </h2>
                   <p>{ctx.t("interruption.restart")}</p>
-                  <Show when={interruption()?.interruption?.lastKnown}>
+                  <Show when={interruption()?.marker.interruption?.lastKnown}>
                     {(lastKnown) => (
                       <p>
                         {ctx.t("interruption.lastActivity", {
@@ -97,11 +210,22 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
                       </p>
                     )}
                   </Show>
+                  <Show when={lastStep()}>{(step) => <p>{ctx.t("interruption.lastStep", { step: step() })}</p>}</Show>
+                  <Show when={view().error}>
+                    {(error) => (
+                      <p>{ctx.t(error() === "check" ? "interruption.checkFailed" : "interruption.sendFailed")}</p>
+                    )}
+                  </Show>
                 </div>
                 <Show when={canContinue()}>
                   <div>
-                    <Button type="button" variant="submit" disabled={!ready()} onClick={() => void resume()}>
-                      {ctx.t("interruption.continue")}
+                    <Button
+                      type="button"
+                      variant="submit"
+                      disabled={!available() || !view().enabled}
+                      onClick={() => void resume()}
+                    >
+                      {ctx.t(view().checking ? "interruption.checking" : "interruption.continue")}
                     </Button>
                   </div>
                 </Show>

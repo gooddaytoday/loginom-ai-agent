@@ -142,6 +142,8 @@ export async function writeOutcomes(
       return entry
     },
     pending: (chat: string) => [...entries.values()].filter((entry) => entry.chat === chat && entry.status === "unknown"),
+    unsettled: (chat: string) => [...entries.values()].filter((entry) =>
+      entry.chat === chat && (active.has(entry.id) || entry.status === "unknown")),
     hasPending: (server: string) => [...entries.values()].some((entry) => entry.server === server && (active.has(entry.id) || entry.status === "unknown")),
     find(chat: string, writeID?: string, operationId?: string) {
       if (writeID !== undefined) {
