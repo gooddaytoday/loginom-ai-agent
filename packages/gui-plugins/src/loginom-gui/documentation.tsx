@@ -1,5 +1,6 @@
 import { documentName, type Format } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
+import { getFilename } from "@opencode/util/path"
 import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
 import { PackagePicker, type PackageInput } from "./contract"
 import { formats, type ChatAction } from "./documentation-run"
@@ -37,6 +38,12 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
     const current = source()
 
     if (current.kind === "local") return current
+  }
+
+  const reportNames = () => {
+    const filename = remote()?.name ?? getFilename(local()?.path.trim())
+
+    return formats.filter((format) => wizard().form.formats.includes(format)).map((format) => documentName(filename, format))
   }
 
   createKeyed(() => props.source, (input) => dispatch({ type: "source", source: input }))
@@ -253,6 +260,9 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
                 <div class="rounded-md border border-border-weak-base p-3">
                   <h2 class="font-semibold">{ctx.t("docs.can")}</h2>
                   <p>{ctx.t("docs.canBody")}</p>
+                  <ul class="mt-2 list-disc break-words ps-4">
+                    <For each={reportNames()}>{(name) => <li>{name}</li>}</For>
+                  </ul>
                 </div>
                 <div class="rounded-md border border-border-weak-base p-3">
                   <h2 class="font-semibold">{ctx.t("docs.cannot")}</h2>

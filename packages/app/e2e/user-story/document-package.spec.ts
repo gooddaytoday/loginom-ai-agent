@@ -94,7 +94,7 @@ async function loginomAccess(page: Page, capturePicker?: () => Promise<Buffer>) 
   await page.getByRole("combobox", { name: "Модель" }).selectOption("test/test-model")
 }
 
-for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
   test(`downloads the selected Loginom package for Word at width ${viewport.width}`, async ({ page }, info) => {
     await page.setViewportSize(viewport)
     const fixture = await open(page, "loginom")
@@ -102,6 +102,8 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await loginomAccess(page, () => screenshot("picker"))
     const start = page.getByRole("button", { name: "Разрешить и запустить" })
     await expect(start).toBeInViewport()
+    const report = "Качество данных — описание.docx"
+    await expect(page.getByRole("listitem").filter({ hasText: / — описание\./ })).toHaveText([report])
     expect(fixture.requests).toEqual([])
     await screenshot("access")
     await start.click()
@@ -124,9 +126,13 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     expect(fixture.requests).toEqual(["download", "start"])
     await expect(page.getByRole("heading", { name: "Готово", exact: true })).toBeVisible()
     await expect(page.getByText(wordOutput, { exact: false })).toBeVisible()
+    await screenshot("result")
     await page.getByRole("button", { name: "Обсудить в чате" }).click()
     await expect(page.getByText(`Разрешено один раз скачать «${loginomFilename}» из Loginom`)).toBeVisible()
     await expect(page.getByText(`Приложение скачало «${loginomFilename}» из Loginom`)).toBeVisible()
+    const attachments = page.locator('[data-component="composer-attachments"]')
+    await expect(attachments.getByText(report, { exact: true })).toBeVisible()
+    await expect(attachments.locator('[data-component="attachment-card"]')).toHaveCount(1)
     await screenshot("timeline")
   })
 }
@@ -222,20 +228,6 @@ test("the wizard can retry cleanup when preparation and cleanup replies were los
   await expect(page.getByRole("checkbox", { name: "Word" })).toBeChecked()
 })
 
-test("stopping while Loginom is downloading keeps the unused run discarded", async ({ page }) => {
-  const fixture = await open(page, "loginom")
-  await loginomAccess(page)
-  await page.getByRole("button", { name: "Разрешить и запустить" }).click()
-  await fixture.downloading
-  await page.getByRole("button", { name: "Остановить", exact: true }).click()
-  fixture.failDownload("offline")
-
-  await expect(page.getByRole("heading", { name: "Запуск остановлен" })).toBeVisible()
-  await fixture.removed
-  expect(await fixture.copyFinished).toMatchObject({ input: { keep: false } })
-  expect(fixture.requests).toEqual(["download"])
-})
-
 async function access(page: Page) {
   await expect(page.getByRole("button", { name: "Далее" })).toBeDisabled()
   await page.getByLabel("Локальный пакет (.lgp)").fill(`/fixture/${filename}`)
@@ -249,6 +241,22 @@ for (const viewport of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ]) {
+  test(`stopping a Loginom download at width ${viewport.width} discards the unused run`, async ({ page }, info) => {
+    await page.setViewportSize(viewport)
+    const fixture = await open(page, "loginom")
+    await loginomAccess(page)
+    await page.getByRole("button", { name: "Разрешить и запустить" }).click()
+    await fixture.downloading
+    await page.getByRole("button", { name: "Остановить", exact: true }).click()
+    fixture.failDownload("offline")
+
+    await expect(page.getByRole("heading", { name: "Запуск остановлен" })).toBeVisible()
+    await fixture.removed
+    expect(await fixture.copyFinished).toMatchObject({ input: { keep: false } })
+    expect(fixture.requests).toEqual(["download"])
+    await page.screenshot({ path: info.outputPath(`cancelled-${viewport.width}.png`) })
+  })
+
   test(`documents a package for a colleague at width ${viewport.width}`, async ({ page }, info) => {
     await page.setViewportSize(viewport)
     const fixture = await open(page, "ready")
@@ -259,7 +267,20 @@ for (const viewport of [
     await page.getByRole("radio", { name: "Своё" }).check()
     await expect(page.getByRole("button", { name: "Далее" })).toBeDisabled()
     await page.getByLabel("Какая документация нужна").fill("Укажите, какие данные нужны на входе.")
+    await page.getByRole("checkbox", { name: "Word" }).check()
+    await page.getByRole("checkbox", { name: "Markdown" }).check()
+    await page.screenshot({ path: info.outputPath(`formats-${viewport.width}.png`) })
     await page.getByRole("button", { name: "Далее" }).click()
+    await expect(page.getByRole("listitem").filter({ hasText: / — описание\./ })).toHaveText([
+      "Учебный — описание.pdf",
+      "Учебный — описание.docx",
+      "Учебный — описание.md",
+    ])
+    await page.getByRole("button", { name: "Назад" }).click()
+    await page.getByRole("checkbox", { name: "Word" }).uncheck()
+    await page.getByRole("checkbox", { name: "Markdown" }).uncheck()
+    await page.getByRole("button", { name: "Далее" }).click()
+    await expect(page.getByRole("listitem").filter({ hasText: / — описание\./ })).toHaveText(["Учебный — описание.pdf"])
     await expect(page.getByText(/ваше описание/)).toBeVisible()
     await expect(page.getByRole("heading", { name: "Агент сможет", exact: true })).toBeVisible()
     await expect(page.getByRole("heading", { name: "Агент не сможет", exact: true })).toBeVisible()
