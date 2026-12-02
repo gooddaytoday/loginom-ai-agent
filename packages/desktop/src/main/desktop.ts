@@ -1,4 +1,4 @@
-import type { Mode } from "@loginom-ai-agent/product/network-mode"
+import type { Snapshot } from "@loginom-ai-agent/product/network-mode"
 import { NodeFileSystem, NodePath } from "@effect/platform-node"
 import { app } from "electron"
 import { Cause, Effect, Exit, Layer, Runtime } from "effect"
@@ -57,7 +57,7 @@ const runMain = Runtime.makeRunMain(({ fiber, teardown }) => {
   })
 })
 
-export function startDesktop(network: Mode) {
+export function startDesktop(network: Snapshot) {
   marks.bundle = Date.now()
 
   runIpc().pipe(

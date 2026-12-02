@@ -1,6 +1,6 @@
 import { NodePath } from "@effect/platform-node"
 import { Effect } from "effect"
-import { serviceNetworkMode } from "../service/service-identity"
+import { serviceNetworkSnapshot } from "../service/service-identity"
 import { getUserShell, loadShellEnv } from "../service/shell-env"
 
 const preferApplicationEnvironment = Effect.gen(function* () {
@@ -20,7 +20,7 @@ const preferApplicationEnvironment = Effect.gen(function* () {
 export function startupNetwork() {
   return Effect.runPromise(
     preferApplicationEnvironment.pipe(
-      Effect.andThen(Effect.promise(serviceNetworkMode)),
+      Effect.andThen(Effect.promise(serviceNetworkSnapshot)),
       Effect.provide(NodePath.layer),
     ),
   )

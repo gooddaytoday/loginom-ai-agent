@@ -40,7 +40,7 @@ else if (acquireApplicationLock()) {
   const network = await startupNetwork()
 
   // Chromium consumes its proxy switches before ready and can fetch a PAC during the first window's startup.
-  if (network !== "online") app.commandLine.appendSwitch("no-proxy-server")
+  if (network.mode !== "online") app.commandLine.appendSwitch("no-proxy-server")
 
   // Window first, then the bundle: starting the import before ready delays ready itself, because the
   // module graph evaluates on the same thread Chromium needs to finish initialising.
