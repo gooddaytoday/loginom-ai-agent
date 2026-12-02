@@ -1,4 +1,4 @@
-const sensitiveKey = /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|password|passwd|token|cookie|authorization|private[_-]?key)(?:$|[_-])/i;
+const sensitiveKey = /(?:^|[_-])(?:api[_-]?key|access[_-]?key|secret|password|passwd|token|cookies?|authorization|private[_-]?key)(?:$|[_-])/i;
 const forbiddenKey = /^(?:reasoning|reasoning_content|reasoning_details|codex_reasoning_items|system_prompt|systemPrompt|developer_prompt|browser_profile|binary|base64)$/i;
 const marker = '[redacted]';
 const providerToken = /\b(?:sk-(?:or-v1-|proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,})\b|AIza[A-Za-z0-9_-]{35}/g;
@@ -81,7 +81,7 @@ const lineEnd = (raw, from) => firstMatch(raw, from, raw.length, /[\r\n]/g);
 
 const oauthField = (value, key) => /^(?:access|refresh)$/i.test(key) &&
   (value.type === 'oauth' || ('access' in value && 'refresh' in value));
-const secretParam = key => secretField(key) || /^(?:pwd|key|sig|signature|auth|credential)$/i.test(key);
+const secretParam = key => secretField(key) || /^(?:pwd|key|sig|signature|auth|credential|session(?:[_-]?id)?|sid)$/i.test(key);
 
 function redactQuery(text) {
   const hash = text.indexOf('#');
