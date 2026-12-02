@@ -30,6 +30,25 @@ export const gatePrompts = {
   save: "Сохрани учебный пакет продаж в Loginom.",
 }
 
+export const catalogSkill = {
+  name: "Проверка условий фильтрации",
+  description: "Когда проверяешь условия в компоненте Фильтр строк",
+  instructions: "Проверь, как условия обрабатывают значения NULL.",
+  tryReply: "Получил инструкции навыка в новом разговоре.",
+  followUp: "Почему небо голубое?",
+  followUpReply: "Получил обычный вопрос и историю разговора без инструкций пробы.",
+  enabled: "Проверь, предлагается ли навык проверки условий фильтрации.",
+  disabled: "Проверь, скрыт ли выключенный навык.",
+  enabledReply: "Навык доступен в новом разговоре.",
+  disabledReply: "Навык не предлагается в новом разговоре.",
+  imported: "Порядок проверки сценария",
+  importedInstructions: "Сверь правила из references/rules.md.",
+  folderReference: "Для каждого узла сверь имена полей.",
+  folderReply: "Прочитал приложенную справку навыка.",
+  unrelatedRead: "Проверь, закрыта ли ссылка за пределами пробы.",
+  unrelatedReadReply: "Черновик недоступен для чтения в другом разговоре.",
+}
+
 export const packagePath = "/gate/Продажи.lgp"
 export const uploadPath = `/gate/${salesFile}`
 export const uploadGrant = "gate-upload-grant"

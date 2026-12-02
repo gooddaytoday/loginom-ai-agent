@@ -74,6 +74,10 @@ import {
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
+import { OwnSkillsRpc } from "./own-skills-contract"
+import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
+
+export { ownSkillsProfile }
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
 
 export { Dashboard }
@@ -177,7 +181,13 @@ type PackageConversation = {
 
 export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
-  options: { terminalDisabled: boolean; readMessage: ReadNodeOutputMessage },
+  options: {
+    terminalDisabled: boolean
+    readMessage: ReadNodeOutputMessage
+    bindOwnSkills: ReturnType<typeof ownSkillsProfile>
+    registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
+    skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
+  },
   copiedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
 ) => Plugin.define({
   id: pluginID,
@@ -210,7 +220,15 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const catalog = await bundled(resources)
-    await ctx.skill.transform((editor) => apply(editor, catalog, hub))
+    const ownSkills = await options.bindOwnSkills(ctx, (id) => {
+      if (options.skillPolicy(id, false) === "deny") return false
+      if (!id.startsWith("file.")) return true
+      return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
+    })
+    await options.registerSkills((editor) => {
+      ownSkills.apply(editor)
+      apply(editor, catalog, hub)
+    })
     // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
     // the prompt, so reading on each step or tool call grows with the square of a long task's calls. The prompt and its
     // completed calls change only at a step boundary, and after a step that called a tool only a steer is delivered there.
@@ -442,6 +460,17 @@ export default (
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
+      const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
+      if (event.action === "skill" && event.effect !== "deny" && event.source?.type === "tool" &&
+        event.resources.some((id) => !ownSkills.canInvoke(id))) {
+        // Only a reference read may use a draft from this turn's explicit user attachment.
+        const active = tool === "read" ? await ctx.session.experimental.activePrompt({ sessionID: event.sessionID }) : undefined
+        const attachments = active && !active.inherited && !active.steering ? active.user?.skills : undefined
+        if (event.resources.some((id) => !ownSkills.canInvoke(id, attachments?.some((skill) => skill.id === id)))) {
+          event.effect = "deny"
+          return
+        }
+      }
       if (options.terminalDisabled && event.action === "shell" && event.effect !== "deny") {
         event.effect = "deny"
         event.message = terminalClosedText
@@ -468,7 +497,6 @@ export default (
         if ("message" in word) event.message = word.message
         return
       }
-      const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       const entry = classify(event.action, event.resources)
       const packageAction = conversationPackageAction(event)
       const grantScope = packageAction ?? (packagePermissionAction(event) ? undefined : entry?.kind)
@@ -1114,6 +1142,9 @@ export default (
         return visible.filter((row) => row !== undefined)
       },
     })
+    await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
+    const unsubscribeSkills = ownSkills.watch(() => ctx.skill.reload())
+    await ctx.skill.reload()
     const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
       void windows.events.emit("changed", {}).catch(() => undefined)
     })
@@ -1123,6 +1154,7 @@ export default (
     return async () => {
       unsubscribeApplication()
       unsubscribeWindows()
+      unsubscribeSkills()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()

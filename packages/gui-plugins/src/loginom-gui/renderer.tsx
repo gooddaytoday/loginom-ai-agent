@@ -277,6 +277,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
 
   const Catalog = lazy(() => import("./catalog-page"))
+  const NewSkill = lazy(() => import("./new-skill-page"))
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
   const history = ctx.stores.recent
@@ -406,6 +407,18 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     render: () => (
       <Suspense>
         <Catalog />
+      </Suspense>
+    ),
+  })
+
+  ctx.add(Page, {
+    id: "new-skill",
+    get title() {
+      return ctx.t("catalog.own.new")
+    },
+    render: () => (
+      <Suspense>
+        <NewSkill />
       </Suspense>
     ),
   })
