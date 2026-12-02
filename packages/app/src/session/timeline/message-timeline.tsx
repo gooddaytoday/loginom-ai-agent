@@ -4,7 +4,7 @@ import { ModelRetry, ModelStop, readModelContinuation, stopReason } from "./mode
 import { MODEL_STOP_ACTION_TIMEOUT_MS } from "./model-stop-machine"
 import { sameModel } from "../free-limit-reset"
 import { modelConnectionRestricted, useSessionConfig } from "../config"
-import { createEffect, createMemo, createSignal, onCleanup, Show, type Accessor, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, For, Show, type Accessor, type JSX } from "solid-js"
 import { Predicate, Schema } from "effect"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { abort } from "@opencode/util/abort"
@@ -239,6 +239,8 @@ function MessageTimelineView(
     keepsDisclosure: props.next,
     projection,
     revealActivity: projection.revealActivity,
+    working: () => sessionStatus().type !== "idle",
+    keepToolVisible: turns.keepToolVisible,
     showHeader,
     extraHeaderHeight,
     follow: props.follow,
@@ -497,6 +499,18 @@ function MessageTimelineView(
     padding: turnPadding,
     anchor: props.anchor,
     revealPart: virtualized.revealPart,
+    work: {
+      grouped: (turnID: string) => virtualized.workedSteps(turnID) !== undefined,
+      render: (turnID: string, onSizeChange?: () => void): JSX.Element => (
+        <For each={virtualized.workedSteps(turnID)}>
+          {(step) => (
+            <li>
+              <rowRenderer.Row row={() => step} onSizeChange={onSizeChange} />
+            </li>
+          )}
+        </For>
+      ),
+    },
   }
 
   const rowRenderer = props.next

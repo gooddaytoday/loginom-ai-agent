@@ -34,6 +34,7 @@ import {
   PermissionDock,
   QuestionRenderer,
   ShellNavigation,
+  TimelineInstructionSource,
   ToolRenderer,
   TurnPresentation,
   type BuiltinCatalog,
@@ -843,6 +844,9 @@ function createHost(input: HostInput) {
         const restrictSlot = registryID === BuiltinSlot.id && !builtin
 
         if (toolRenderer && !builtin) throw new Error("Only built-in plugins can add tool renderers")
+
+        if (registryID === TimelineInstructionSource.id && !builtin)
+          throw new Error("Only built-in plugins can add timeline instruction sources")
 
         if (registryID === ComposerAddItem.id && !builtin)
           throw new Error("Only built-in plugins can add composer menu items")

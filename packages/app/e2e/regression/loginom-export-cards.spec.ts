@@ -131,6 +131,27 @@ test("shows the renamed node on the export card and names the file after the ans
   await page.screenshot({ path: testInfo.outputPath("loginom-exports-1280.png"), animations: "disabled" })
 })
 
+test("keeps the export card visible under a collapsed profile-instructions summary", async ({ page }) => {
+  const reply = assistantMessage([confirmed("prt_instructed_export"), answer()])
+  reply.metadata = { ...reply.metadata, instructionSources: ["api/loginom-profile"] }
+
+  await setupExportTimeline(page, {
+    locale: "ru",
+    messages: [userMessage([userText("Выгрузи CSV.")]), reply],
+  })
+
+  const summary = page.getByRole("button", { name: /^Работал .*учёл ваши инструкции$/ })
+  const card = page.getByRole("group", { name: report.name })
+  await expect(page.getByRole("button", { name: /^Работал / })).toHaveCount(1)
+  await expect(summary).toHaveAttribute("aria-expanded", "false")
+  await expect(card).toBeVisible()
+  await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
+
+  await summary.click()
+  await expect(page.getByText("Учёл ваши инструкции", { exact: true })).toBeVisible()
+  await expect(card).toBeVisible()
+})
+
 test("allows another folder opening after the Desktop timeout", async ({ page }) => {
   const first = Promise.withResolvers<void>()
   let openings = 0

@@ -1,3 +1,4 @@
+import { Predicate } from "effect"
 import { createMemo, For, type Accessor } from "solid-js"
 import { Dynamic } from "solid-js/web"
 import { timelinePreset, type TimelineDetail } from "@opencode/session-ui/timeline/detail"
@@ -85,7 +86,18 @@ export function createTurnPresentation(
     return views
   })
 
+  const instructionTurns = createMemo(() => new Set(
+    base.rows().flatMap((row) => Predicate.isTagged(row, "Worked") && row.instructions ? [row.userMessageID] : []),
+  ))
+
+  const keepToolVisible = (id: string, toolID: string) => {
+    const value = descriptions().get(id)
+
+    return value?.kind === "summary" && value.visibleToolIDs?.includes(toolID) === true
+  }
+
   return {
+    keepToolVisible,
     messages: (id: string) => base.assistantMessagesByParent().get(id) ?? [],
     description: (id: string) => descriptions().get(id),
     open,
@@ -95,18 +107,14 @@ export function createTurnPresentation(
       presentation: (id) => {
         const value = descriptions().get(id)
 
-        return value?.label ? value.kind : undefined
+        return value?.label && (value.kind !== "summary" || !instructionTurns().has(id)) ? value.kind : undefined
       },
       footer: (id) => {
         const value = descriptions().get(id)
 
         return value?.kind === "summary" && !!value.footer
       },
-      keepToolVisible: (id, toolID) => {
-        const value = descriptions().get(id)
-
-        return value?.kind === "summary" && value.visibleToolIDs?.includes(toolID) === true
-      },
+      keepToolVisible,
       open,
       setOpen: disclosure.setOpen,
     }),

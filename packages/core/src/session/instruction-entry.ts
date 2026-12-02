@@ -1,5 +1,6 @@
 export * as InstructionEntry from "./instruction-entry.js"
 
+import type { SystemPart } from "@opencode/ai/effect"
 import { and, asc, eq, isNotNull, isNull, ne, or } from "drizzle-orm"
 import { Context, Effect, Layer, Schema } from "effect"
 import { InstructionEntry } from "@opencode/schema/instruction-entry"
@@ -91,14 +92,49 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/In
 
 const renderValue = (value: Schema.Json) => (typeof value === "string" ? value : JSON.stringify(value, null, 2))
 
-const renderBlock = (key: Key, value: Schema.Json) =>
-  [`<context key="${key}">`, renderValue(value), "</context>"].join("\n")
+const sourcePrefix = "api/"
+const blockStart = (key: string) => `<context key="${key}">\n`
+const blockEnd = "\n</context>"
+const renderBlock = (key: Key, value: Schema.Json) => blockStart(key) + renderValue(value) + blockEnd
+
+/** Verify the entry payload in the prepared system, after context hooks can reformat or drop it. */
+export function sourcesInSystem(input: {
+  initial: readonly Instructions.Rendered[]
+  before: readonly SystemPart[]
+  system: readonly SystemPart[]
+}) {
+  return input.initial.flatMap(({ key, text }) => {
+    if (!key.startsWith(sourcePrefix)) return []
+    if (input.system.some((part) => part.text.includes(text))) return [key]
+
+    const start = blockStart(key.slice(sourcePrefix.length))
+    if (!text.startsWith(start) || !text.endsWith(blockEnd)) return []
+
+    const body = text.slice(start.length, -blockEnd.length).trim()
+    if (!body) return []
+
+    const payload = new RegExp(String.raw`(?<![\p{L}\p{N}_])${RegExp.escape(body)}(?![\p{L}\p{N}_])`, "gu")
+    const count = (value: string) => value.match(payload)?.length ?? 0
+    const original = input.before.find((part) => part.metadata !== undefined && part.text.includes(text))
+    if (!original) return []
+
+    // A hook can reuse the instruction part, split it, or rebuild it without its metadata.
+    const retained = input.system.filter((part) => part.metadata === original.metadata)
+    if (retained.reduce((total, part) => total + count(part.text), 0) > count(original.text.replace(text, "")))
+      return [key]
+
+    // After metadata is lost, only attribute a payload that was absent outside its original block.
+    const ambiguous = input.before.some((part) => count(part.text.replace(text, "")) > 0)
+
+    return !ambiguous && input.system.some((part) => count(part.text) > 0) ? [key] : []
+  })
+}
 
 // Rendering stays mechanism-neutral: the model sees session context, not how
 // it was attached. Only chronological updates and removals carry narration.
 const source = (entry: Info & { readonly removed: boolean }) =>
   Instructions.make<Schema.Json>({
-    key: Instructions.Key.make(`api/${entry.key}`),
+    key: Instructions.Key.make(`${sourcePrefix}${entry.key}`),
     codec: Schema.toCodecJson(Schema.Json),
     read: Effect.succeed(entry.removed ? Instructions.removed : entry.value),
     render: {

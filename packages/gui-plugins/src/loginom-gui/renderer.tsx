@@ -8,6 +8,7 @@ import {
   PermissionDock,
   QuestionRenderer,
   ShellNavigation,
+  TimelineInstructionSource,
   subscribeBuiltinDeepLinks,
   type NavigationActivity,
   type NavigationSession,
@@ -110,6 +111,8 @@ function packageInput(selection: PackageSelection): PackageInput {
 }
 
 const setup: Plugin.Setup<typeof definition> = (ctx) => {
+  ctx.add(TimelineInstructionSource, "api/loginom-profile")
+
   const failure = registerStepFailure(ctx)
   setupSteps(ctx, failure.confirmed)
   setupPackageSchema(ctx)
