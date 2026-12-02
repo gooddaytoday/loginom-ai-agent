@@ -27421,3 +27421,4 @@ Windows и стенд не запускались, модель не вызыв�
 ## Перенос исправлений OpenCode перед выпуском (LAB-3028)
 
 - [OpenCode #64532](https://github.com/anomalyco/opencode/pull/64532), `c1db8f25db`. Открытие SQLite больше не запускает синхронный пассивный checkpoint WAL. Правка источников применена напрямую. Отдельная регрессия в `packages/core/test/database.test.ts` проверяет чтение подтверждённых данных из WAL без роста основного файла и сохраняет локальные проверки прав доступа. CAT-12.
+- [OpenCode #65441](https://github.com/anomalyco/opencode/pull/65441), `b8e5454947`. Отмена подписки проверяется перед выдачей накопленных событий, в том числе после EOF или ошибки источника. Правка и обе регрессии из PR применены напрямую к `packages/client/src/shared-events.ts` и `packages/client/test/shared-events.test.ts`. CAT-12.
