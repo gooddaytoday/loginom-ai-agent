@@ -386,7 +386,7 @@ export async function dockTools(input: {
     const fields: Readonly<Record<string, unknown>> = Option.getOrUndefined(decodeHostFields(result._meta?.loginomFields)) ?? {}
     const { export: candidate, ...host } = fields
     const file = !result.isError && task ? Option.getOrUndefined(decodeExport(candidate)) : undefined
-    const recorded = file ? input.recordExport(call.sessionID, task, exportRecord(file)) : undefined
+    const recorded = file ? await input.recordExport(call.sessionID, task, exportRecord(file)) : undefined
     const schemaRef = name === "dock_prepare" ? decodeSchemaRef(host) : undefined
     if (schemaRef?._tag === "Some" && forwarded.intent !== "existing_workflow") {
       // A new package supersedes the previous local file. Storage failure does not invalidate the prepared window.

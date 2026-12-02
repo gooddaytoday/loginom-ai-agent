@@ -178,7 +178,7 @@ type PackageConversation = {
 export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
   options: { terminalDisabled: boolean; readMessage: ReadNodeOutputMessage },
-  copiedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
+  storedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
 ) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
@@ -342,7 +342,14 @@ export default (
       await current?.endTurn()
     }
 
-    const receipts = profileExportReceipts()
+    const receipts = profileExportReceipts(async (sessionID, artifactID) => {
+      for await (const messages of storedAssistants(sessionID)) {
+        for (const { file } of copiedExports(messages)) {
+          if (file.artifact_id === artifactID) return true
+        }
+      }
+      return false
+    })
     const ancestorReceipt = async (parent: string, file: Parameters<typeof receipts.original>[1]) => {
       let ancestor: string | undefined = parent
       while (ancestor && await ownsSession(ancestor).catch(() => false)) {
@@ -788,7 +795,7 @@ export default (
       const parent = (await ctx.session.get({ sessionID })).fork?.sessionID
       if (!parent) return
       // Older steps need their omitted destinations from the journal, including in compacted history.
-      for await (const messages of copiedAssistants(sessionID)) {
+      for await (const messages of storedAssistants(sessionID)) {
         const full = []
         for (const { file, omitted } of copiedExports(messages)) {
           if (!omitted) continue
@@ -806,13 +813,13 @@ export default (
       turn: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))
           return call.error("not_found", "Turn not found")
-        const stored = receipts.turn(input)
         const messages = await ctx.session.turnMessages({
           sessionID: input.sessionID,
           promptID: input.messageID,
         }).catch(() => undefined)
+        if (!messages?.length) return call.error("not_found", "Turn not found")
+        const stored = receipts.turn(input)
         if (stored) return exportSummary(messages, stored.files)
-        if (!messages) return call.error("not_found", "Turn not found")
         const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
         const parent = session?.fork?.sessionID
         if (parent) {
@@ -827,7 +834,7 @@ export default (
           if (copy) return copy
         } else {
           const summary = exportSummary(messages, [])
-          if (summary.incomplete) return summary
+          if (summary.files.length || summary.incomplete) return summary
         }
         return call.error("not_found", "Turn not found")
       },
