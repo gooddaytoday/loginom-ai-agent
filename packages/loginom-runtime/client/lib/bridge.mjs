@@ -1593,10 +1593,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         const normalCleanup = config.closeSavedPackageOnShutdown === true;
         const closeBudget=normalCleanup||config.acceptanceCleanupPackage?45000:15000;
         const closeDeadline=performance.now()+Math.min(closeBudget,Number.isSafeInteger(deadline)?deadline-Date.now():Infinity);
-        // Keep time to write the final verdict when the journal misses its cutoff.
-        let auditDeadline=closeDeadline-100;
-        // Leave time to revoke an unconfirmed public write before close replies.
-        const publicationDeadline=closeDeadline-25;
+        // Reserve time to retract either move and start the failure-receipt writer.
+        const publicationDeadline=closeDeadline-350;
+        let auditDeadline=publicationDeadline-75;
         const writeBeforeDeadline=async (write, expiresAt)=>{
           const deadlineError=Error('CLEANUP_AUDIT_DEADLINE');
           const remaining=expiresAt-performance.now();
@@ -1621,7 +1620,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           const publish=(commit,confirm,project)=>{
             let renamed;
             publication=writeBeforeDeadline(()=>renamed=commit().then(()=>{
-              renameAcknowledged=performance.now()<closeDeadline;
+              renameAcknowledged=performance.now()<publicationDeadline;
             }),auditDeadline).catch(async error=>{
               if(!renamed)throw error;
               // Keep the original acknowledgement eligible while the filesystem checks run.
@@ -1642,10 +1641,10 @@ export async function createBridge(config, session, { browserTransport: managedB
               return Promise.race([staged.promise,writing]);
             },auditDeadline).catch(async error=>{
               if(!publication)throw error;
-              try { await writeBeforeDeadline(()=>publication,closeDeadline); }
+              try { await writeBeforeDeadline(()=>publication,publicationDeadline); }
               catch(error) {
-                // The acknowledgement can arrive before the deadline even if
-                // forwarding it through the journal queue crosses the cutoff.
+                // Forwarding the acknowledgement through the journal queue
+                // can cross the cutoff after the rename has been confirmed.
                 if(!renameAcknowledged)throw error;
               }
             });

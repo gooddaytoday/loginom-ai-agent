@@ -13,6 +13,7 @@ export async function writeCloseDiagnostics(directory, filename, rows, deadline)
       `import { appendFile } from "node:fs/promises";
       const ownerGone = () => process.kill(process.pid, "SIGKILL");
       process.once("disconnect", ownerGone);
+      if (!process.connected) ownerGone();
       try { await appendFile(process.argv[1], process.argv[2], { mode: 0o600 }); }
       finally {
         process.removeListener("disconnect", ownerGone);

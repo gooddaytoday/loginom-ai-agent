@@ -6,6 +6,7 @@ import { mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { createExecutionJournal, journalCopy } from '../lib/execution-journal.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 
@@ -179,22 +180,40 @@ async function fifoOpenPending(pid) {
   const task = `/proc/${pid}/task`;
   const threads = await readdir(task);
   const waitPoints = await Promise.all(threads.map(tid => readFile(join(task, tid, 'wchan'), 'utf8').catch(error => {
-    if (error.code !== 'ENOENT') throw error;
+    if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error;
   })));
   return waitPoints.includes('wait_for_partner');
 }
 
-test('a stalled journal writer exits after its runtime is killed', { skip: process.platform !== 'linux' }, async t => {
+for (const duringStartup of [false, true]) test(
+  `a journal writer exits after its runtime is killed ${duringStartup ? 'during writer startup' : 'during a stalled append'}`,
+  { skip: process.platform !== 'linux' }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'dock-execution-orphan-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  assert.equal(spawnSync('mkfifo', [join(directory, 'execution-events.jsonl')]).status, 0);
+  const journal = join(directory, 'execution-events.jsonl');
+  assert.equal(spawnSync('mkfifo', [journal]).status, 0);
+  const marker = join(directory, 'startup-listening');
+  const env = { ...process.env };
+  if (duringStartup) {
+    const preload = join(directory, 'wait-for-disconnect.mjs');
+    await writeFile(preload, `
+      import { once } from 'node:events';
+      import { writeFileSync } from 'node:fs';
+      if (process.argv.includes(${JSON.stringify(journal)})) {
+        const disconnected = once(process, 'disconnect');
+        writeFileSync(${JSON.stringify(marker)}, '');
+        await disconnected;
+      }
+    `);
+    env.NODE_OPTIONS = '--import=' + pathToFileURL(preload).href;
+  }
   const runtime = spawn(process.execPath, ['--input-type=module', '-e', `
     const { createExecutionJournal } = await import(${JSON.stringify(new URL('../lib/execution-journal.mjs', import.meta.url).href)});
     const record = createExecutionJournal({ directory: ${JSON.stringify(directory)}, metadata: {} });
     const keepAlive = setInterval(() => {}, 1000);
     await record({ phase: 'native_connection_timeline' }, { signal: new AbortController().signal });
     clearInterval(keepAlive);
-  `], { stdio: ['ignore', 'ignore', 'inherit'] });
+  `], { stdio: ['ignore', 'ignore', 'inherit'], env });
   const exited = once(runtime, 'exit');
   let writerPid;
   try {
@@ -204,13 +223,17 @@ test('a stalled journal writer exits after its runtime is killed', { skip: proce
       writerPid = Number(children.trim().split(/\s+/)[0]);
       if (!writerPid) await delay(10, undefined, { signal: startup });
     }
-    while (!await fifoOpenPending(writerPid)) await delay(10, undefined, { signal: startup });
+    const ready = duringStartup ? () => stat(marker).then(() => true, error => {
+      if (error.code !== 'ENOENT') throw error;
+      return false;
+    }) : () => fifoOpenPending(writerPid);
+    while (!await ready()) await delay(10, undefined, { signal: startup });
     runtime.kill('SIGKILL');
     assert.deepEqual(await exited, [null, 'SIGKILL']);
     const deadline = AbortSignal.timeout(5000);
     while (true) {
       const status = await readFile(`/proc/${writerPid}/status`, 'utf8').catch(error => {
-        if (error.code !== 'ENOENT') throw error;
+        if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error;
       });
       if (!status || /^State:\s+Z/m.test(status)) {
         writerPid = undefined;

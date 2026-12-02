@@ -158,7 +158,7 @@ const auditWriter=await import('../../lib/audit-file-writer.mjs');
 mock.module(new URL('../../lib/audit-file-writer.mjs',import.meta.url).href,{exports:{...auditWriter,writeAuditFile:options=>{
   const {operation,paths,data}=options;
   if(operation==='stage-receipt'){
-    const fault=current?.writeCleanupReceipt?.(paths[1],data);
+    const fault=current?.writeCleanupReceipt?.(paths[1],data,options);
     if(fault)return fault;
   }
   const fault=operation==='stage-journal'&&current?.beforeStageJournal?.(paths[0],data);
@@ -1335,11 +1335,11 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
         assert.deepEqual(f.events.filter(event=>['package-cleanup','browser-close','outer-browser-close'].includes(event)),
           ['package-cleanup','browser-close','outer-browser-close']);
         if(ackFailed||failed)release.resolve();
-        else t.mock.timers.tick(900);
+        else t.mock.timers.tick(600);
         if(bothStalled){
           await Promise.race([Promise.all([metadataStarted.promise,unlinkStarted.promise]),
             closing.then(()=>assert.fail('Close skipped publication checks'))]);
-          if(lateAck)t.mock.timers.tick(101);
+          if(lateAck)t.mock.timers.tick(401);
           else{
             t.mock.timers.tick(40);
             release.resolve();
@@ -1348,7 +1348,7 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
         }
         if(lateCommit){
           await Promise.race([revokeReached.promise,closing.then(()=>assert.fail('Close skipped draft revocation'))]);
-          t.mock.timers.tick(101);
+          t.mock.timers.tick(401);
         }
         const result=await closing;
         const cleanup=result.package_cleanup;
@@ -1428,7 +1428,7 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
         await Promise.race([reached.promise,closing.then(()=>assert.fail('Close skipped the affected write'))]);
         assert.deepEqual(f.events.filter(event=>['package-cleanup','browser-close','outer-browser-close'].includes(event)),
           ['package-cleanup','browser-close','outer-browser-close']);
-        if(stalled)t.mock.timers.tick(980);
+        if(stalled)t.mock.timers.tick(675);
         const ipc=await closing;
         const journal=await readFile(journalPath,'utf8');
         const receipt=await readFile(receiptPath,'utf8').then(JSON.parse,error=>{if(error.code!=='ENOENT')throw error;});
@@ -1460,6 +1460,11 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
         if(!stalled)throw Object.assign(Error('Terminal journal staging failed'),{code:'EIO'});
         lateStage=release.promise;
         return lateStage;
+      };
+      if(stalled)f.writeCleanupReceipt=(_file,data,options)=>{
+        if(JSON.parse(data).audit_error?.code!=='CLEANUP_AUDIT_DEADLINE')return;
+        // Reserve time for starting the separate writer even under load.
+        return new Promise(resolve=>setTimeout(resolve,150)).then(()=>auditWriter.writeAuditFile(options));
       };
       const started=performance.now();
       const closing=bridge.close({deadline:Date.now()+1000});

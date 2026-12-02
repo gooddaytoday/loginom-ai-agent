@@ -89,6 +89,7 @@ if (import.meta.main) {
   // Normal Node exit can join a libuv worker stalled in the filesystem.
   const ownerGone = () => process.kill(process.pid, 'SIGKILL');
   process.once('disconnect', ownerGone);
+  if (!process.connected) ownerGone();
   try {
     const [operation, ...paths] = process.argv.slice(2);
     let result;
