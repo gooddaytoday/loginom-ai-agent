@@ -955,7 +955,11 @@ export function createRedactor(knownValues = [], {
     // A case variant can itself contain a password label or URL delimiter.
     // Finish the existing scans before masking that text.
     cleaned.apply(textFieldEdits(cleaned.value, logQueries, preserveUnredacted));
-    return cleaned.finish();
+    const masked = cleaned.finish();
+    // Apply the usual invalid-URL fallback if a new mask lands in an authority.
+    // Results and their journal acknowledgements then use the same representation.
+    return masked !== cleaned.value && /https?:\/\/[^\s/?#]*\[redacted\]/i.test(masked)
+      ? renderEdits(masked, textFieldEdits(masked, logQueries, preserveUnredacted)) : masked;
   }
   function nativeIntervals(raw) {
     if(hasShortKnown(raw))

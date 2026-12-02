@@ -40,15 +40,16 @@ test('known secret case variants are masked in returned cells and on disk',async
    ['PASSWORD=unrelated-driver-value;UID=reader','[redacted]= [redacted];UID=reader'],
    ['https://example.test/?key=old-key&view=qz7.known+VALUE&token=old-token',
     'https://example.test/?key=%5Bredacted%5D&view=[redacted]&token=%5Bredacted%5D'],
-   ['https://Mixed.test/Uppercase?token=old-token','https://[redacted].test/Uppercase?token=%5Bredacted%5D'],
+   ['https://Mixed.test/Uppercase?token=old-token','[URL omitted: invalid]'],
   ];
   const output={ports:[{port:0,sample:cases.map(([value])=>[{type:'string',value}])}]};
   const result=nodeOutputForJournal(output,createRedactor(knownSecrets));
   const record=createExecutionJournal({directory,metadata:{sessionId:'test'},knownSecrets});
-  await record({phase:'node_phase_completed',output});
+  await record({phase:'node_phase_completed',output,returned:result});
   const journal=JSON.parse(await readFile(join(directory,'execution-events.jsonl'),'utf8'));
   const expected=cases.map(([,masked])=>masked);
-  assert.deepEqual([result,journal.output].map(item=>item.ports[0].sample.map(([cell])=>cell.value)),[expected,expected]);
+  assert.deepEqual([result,journal.output,journal.returned].map(item=>item.ports[0].sample.map(([cell])=>cell.value)),
+   [expected,expected,expected]);
  }finally{await rm(directory,{recursive:true,force:true});}
 });
 
