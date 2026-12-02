@@ -190,6 +190,7 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
         const read = host.readPackageFolders({ folder: "/common/before", generation: 1 })
         const saved = host.uploadPackage(input)
         const schema = host.storedPackageSchema({ path: "/common/Archive.lgp", generation: 1 })
+        const variables = host.storedPackageVariables({ path: "/common/Archive.lgp", generation: 1 })
         expect(await read).toMatchObject({ listings: [{ folder: "/common/before" }] })
         expect(await saved).toEqual({
           kind: "package", name: "Copy.lgp", path: "/user/Copy.lgp", sizeBytes: 4, modifiedAt: "2026-02-03T14:30:00.000Z",
@@ -199,6 +200,9 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
           scope: "package",
           workflows: [{ nodes: expect.arrayContaining([expect.objectContaining({ label: "Filter" })]) }],
         })
+        expect(await variables).toMatchObject({ source: "saved", truncated: false, usages: [] })
+        await expect(host.storedPackageVariables({ path: "/common/Archive.lgp", generation: 2 }))
+          .rejects.toThrow("LOGINOM_GENERATION_UNAVAILABLE")
         const stop = new AbortController()
         const copying = host.uploadPackage({ ...input, name: "Pending.lgp" }, stop.signal).catch((error: unknown) => error)
         const started = async () => (await readFile(trace, "utf8")).includes("start upload Pending.lgp\n")
@@ -208,9 +212,10 @@ for (const failure of ["none", "starting", "ready", "logout", "scan", "scan-logo
         expect(await host.readPackageFolders({ folder: "/common/after", generation: 1 }))
           .toMatchObject({ listings: [{ folder: "/common/after" }] })
         expect(await copying).toMatchObject({ message: "picker closed" })
-        expect((await readFile(trace, "utf8")).trimEnd().split("\n").slice(-10)).toEqual([
+        expect((await readFile(trace, "utf8")).trimEnd().split("\n").slice(-12)).toEqual([
           "start /common/before", "close /common/before",
           "start upload Copy.lgp", "close upload Copy.lgp",
+          "start /common/Archive.lgp", "close /common/Archive.lgp",
           "start /common/Archive.lgp", "close /common/Archive.lgp",
           "start upload Pending.lgp", "close upload Pending.lgp",
           "start /common/after", "close /common/after",

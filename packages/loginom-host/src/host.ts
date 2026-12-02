@@ -869,7 +869,7 @@ export async function createLoginomHost(options: {
     return owner && child ? { owner, child } : undefined
   }
   const chatKey = (sessionID: string) => createHash("sha256").update(sessionID).digest("hex")
-  const emptyPackageState = { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
+  const emptyPackageState = { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null, targetId: null }
   type PackageQuit = {
     attempt: string
     children: Set<Runtime>
@@ -1103,6 +1103,12 @@ export async function createLoginomHost(options: {
       const bytes = await storedPackageBytes(input, signal)
       return bytes ? savedPackageSchema(basename(input.path), bytes) : null
     },
+    async storedPackageVariables(input: StoredPackage, signal?: AbortSignal) {
+      const bytes = await storedPackageBytes(input, signal)
+      if (!bytes) return null
+      const { extractPackageVariables } = await import("./package-docs/extract-bytes")
+      return extractPackageVariables(bytes)
+    },
     async readDashboard(input: DashboardRead, signal?: AbortSignal): Promise<PublicationSource | null> {
       if (!Schema.is(DashboardRead)(input)) throw new Error("DASHBOARD_INPUT_INVALID")
       const result = await dashboardOperation("dashboardRead", input, signal)
@@ -1217,7 +1223,9 @@ export async function createLoginomHost(options: {
       return writeServer(current.connection.url)
     },
     async copyWriteTarget(
-      generation: number, chat: string, request: CopyRequest | { action: "begin"; originalPath: unknown },
+      generation: number,
+      chat: string,
+      request: Exclude<CopyRequest, { action: "open" }> | { action: "begin"; originalPath: unknown },
     ) {
       const current = generations.get(generation)
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
@@ -1358,8 +1366,7 @@ export async function createLoginomHost(options: {
       const target = packageChild(generation, chat)
       const refused = { status: input.decision === "save" ? "not_attempted" : "blocked" }
       if (packageQuit) return refused
-      if (!target) return input.close && (await conversationPackageState(input.sessionID)) === emptyPackageState
-        ? { status: "closed" } : refused
+      if (!target) return refused
       if (lost.has(chat) || stale.has(chat)) return refused
       const child = readyRuntimes.get(target.child)
       if (!child) return refused

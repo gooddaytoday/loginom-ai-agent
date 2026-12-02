@@ -1,3 +1,4 @@
+import type { PackageVariablesSnapshot } from "@loginom-ai-agent/loginom-agent/package-variables"
 import {
   readSkillDraft,
   skillDraftMarker,
@@ -17,6 +18,41 @@ import {
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
 import type { Package } from "./package-model"
+
+export type VariablesSnapshot = Omit<PackageVariablesSnapshot, "source"> & { source: "saved" | "window" }
+
+export type VariablesState<Entry extends object = object> =
+  | { kind: "closed" }
+  | { kind: "loading"; entry: Entry; attempt: AbortController }
+  | { kind: "ready"; entry: Entry; snapshot: VariablesSnapshot }
+  | { kind: "unavailable"; entry: Entry }
+
+export const initialVariables = { kind: "closed" } as const
+
+type VariablesEvent<Entry extends object> =
+  | { type: "open"; entry: Entry; attempt: AbortController }
+  | { type: "close" }
+  | { type: "settled"; attempt: AbortController; snapshot: VariablesSnapshot | null }
+
+export function transitionVariables<Entry extends object>(
+  state: VariablesState<Entry>,
+  event: VariablesEvent<Entry>,
+): VariablesState<Entry> {
+  switch (event.type) {
+    case "open":
+      return state.kind === "closed" || (state.kind === "unavailable" && state.entry === event.entry)
+        ? { kind: "loading", entry: event.entry, attempt: event.attempt }
+        : state
+    case "close":
+      return initialVariables
+    case "settled":
+      if (state.kind !== "loading" || state.attempt !== event.attempt) return state
+
+      return event.snapshot
+        ? { kind: "ready", entry: state.entry, snapshot: event.snapshot }
+        : { kind: "unavailable", entry: state.entry }
+  }
+}
 
 const conversationPageSize = 6
 

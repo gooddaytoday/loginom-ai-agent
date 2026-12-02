@@ -3983,6 +3983,17 @@ export type ExperimentalSessionExportInput = { readonly sessionID: string; reado
 
 export type ExperimentalSessionExportOutput = { data: SessionTransferData }["data"]
 
+export type ExperimentalSessionTreeGetInput = { readonly sessionID: string }
+
+export type ExperimentalSessionTreeGetOutput = { sessionIDs: Array<SessionID> }
+
+export type ExperimentalSessionTreeRemoveInput = {
+  readonly sessionID: string
+  readonly confirmedSessionIDs: ReadonlyArray<string>
+}
+
+export type ExperimentalSessionTreeRemoveOutput = void
+
 export type ExperimentalSessionSkillInput = {
   readonly sessionID: string
   readonly id: string
