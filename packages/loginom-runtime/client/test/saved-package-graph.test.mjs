@@ -6,7 +6,7 @@ import {verifyColdPackageFile} from '../../../../scripts/node-acceptance/cold-re
 import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromium} from 'playwright';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
-import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, parseSavedPackageBytes, parseSavedPackageRead, readSavedPackageFacts, readSaveGraph, savedGraphMessage} from '../lib/saved-package-graph.mjs';
+import {compareSavedPackageGraph, makeSavedPackageGraphCode, makeSavedPackageReleaseCode, parseSavedPackageBytes, parseSavedPackageRead, readSavedPackageFacts, readSaveGraph, savedGraphMessage, savedNodeSettings} from '../lib/saved-package-graph.mjs';
 
 const join = '4527f5b0-c77f-4fcc-91be-fccae0406581';
 const sortingNode = '4abeb776-ab7c-48ba-ba43-0858d760c9e1';
@@ -180,6 +180,20 @@ test('the same package node count can have a different workflow GUID inventory',
   assert.equal(changed.evidence.nodeCount,2);
   assert.equal(changed.evidence.workflowGuidMatch,false);
   assert.notEqual(changed.evidence.file.hash,evidence.file.hash);
+});
+
+test('the saved settings hashes follow the node GUID across unrelated graph changes', async () => {
+  const settings = async options => {
+    const {graphs} = await readSavedPackageFacts({file:parseSavedPackageRead(await fixture(options))});
+    return savedNodeSettings(graphs);
+  };
+  const [original] = await settings();
+  assert.equal(original.node_id, sortingNode);
+  assert.match(original.engine_sha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(await settings({label:'Новый заголовок', extra:true, linked:false}), [original]);
+  const [changed] = await settings({fixedOrder:false});
+  assert.equal(changed.node_id, original.node_id);
+  assert.notEqual(changed.component_sha256, original.component_sha256);
 });
 
 const noStream = ['missing','listing failed','access unknown'];

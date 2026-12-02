@@ -2266,6 +2266,91 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                     self.assertNotIn('failure_class', instance.current)
 
 
+    def intermediate_port_run(self, later_node, *, final_matches=True, checkpoint_matches=True):
+        from run_check_live import LiveChain
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / 'first'
+            stage.mkdir()
+            package = '/worker/fixture.lgp'
+            login = dict(url='https://example.invalid', username='worker', password='synthetic')
+            instance = runner.Runner.__new__(runner.Runner)
+            turn = dict(case='first', status='PASS', csv=runner.PENDING_PORT_READBACK)
+            instance.current = dict(turns=[turn, dict(case='last', status='PASS')])
+            live = LiveChain(root, root, root, 'worker', package, 'test/fake', '', None, None)
+            live.child = object()
+            live.close = lambda: setattr(live, 'child', None)
+            first_version = dict(mtime='2026-11-28T00:00:00.000Z', size=100, hash='a' * 64)
+            last_version = dict(first_version, hash='b' * 64)
+            settings = dict(node_id='import', component_sha256='a' * 64, engine_sha256='b' * 64)
+            live.saved = dict(file_version=first_version, node_settings=[settings])
+            live.save_history.append(live.saved)
+            live.port_readbacks.append((stage, package, login, root / 'build', first_version))
+            expected = dict(case_port_node_ids=['import'])
+            runner.write(stage / 'case-port-expected.json', expected)
+            runner.write(stage / 'case-port-final-expected.json', dict(expected, save_index=0))
+            reads = []
+
+            def phase(name, command, folder, **kwargs):
+                self.assertIsNone(live.child)
+                if name.endswith('-sample-oracle'):
+                    return 0
+                saved = runner.read(command[command.index('--saved') + 1])
+                is_final = name == 'case-port-final-readback'
+                self.assertEqual(saved, dict(path=package, file_version=last_version if is_final else first_version))
+                reads.append(name)
+                output = command[command.index('--output') + 1]
+                output.mkdir()
+                matches = final_matches if is_final else checkpoint_matches
+                runner.write(output / 'result.json', dict(path=package, file_version=saved['file_version'],
+                    cleanup=dict(package_closed=True, logged_out=True), status='PASS' if matches else 'FAIL',
+                    error=None if matches else 'PORT_OUTPUT_MISMATCH',
+                    correspondence=[dict(node=dict(node_id='import'))] if matches else []))
+                return 0 if matches else 1
+
+            with patch.object(instance, 'phase', side_effect=phase):
+                instance.checkpoint_live_port_readback(live)
+                self.assertEqual(reads, ['case-port-readback'])
+                if later_node is not None:
+                    mid_version = dict(first_version, hash='c' * 64)
+                    live.save_history.append(dict(file_version=mid_version, node_settings=[dict(settings, **later_node)]))
+                # The final snapshot alone would miss a change that was reverted.
+                live.saved = dict(file_version=last_version, node_settings=[settings])
+                live.save_history.append(live.saved)
+                selected_matches = final_matches if later_node is None else checkpoint_matches
+                if selected_matches:
+                    instance.complete_live_port_readbacks(live)
+                else:
+                    with self.assertRaisesRegex(AssertionError, 'PORT_OUTPUT_MISMATCH'):
+                        instance.complete_live_port_readbacks(live)
+            return turn, reads
+
+    def test_intermediate_port_passes_with_final_saved_package_match(self):
+        for checkpoint_matches in (True, False):
+            with self.subTest(checkpoint_matches=checkpoint_matches):
+                turn, reads = self.intermediate_port_run(None, checkpoint_matches=checkpoint_matches)
+                self.assertEqual(reads, ['case-port-readback', 'case-port-final-readback'])
+                self.assertEqual(turn['status'], 'PASS')
+                self.assertEqual(turn['readback_reason'], 'FINAL_SAVED_PACKAGE_PORT_MATCH')
+
+    def test_intermediate_port_uses_its_turn_read_when_guid_or_settings_change(self):
+        for change in (dict(node_id='replacement'), dict(component_sha256='c' * 64),
+                       dict(engine_sha256='d' * 64), dict(engine_sha256=None)):
+            with self.subTest(change=change):
+                turn, reads = self.intermediate_port_run(change)
+                self.assertEqual(reads, ['case-port-readback'])
+                self.assertEqual((turn['status'], turn['csv']), ('PASS', '— (native outputs PASS)'))
+                self.assertNotIn('readback_reason', turn)
+
+    def test_intermediate_port_mismatch_is_a_failure_in_the_selected_read(self):
+        for change, cp_ok, final_ok, read_count in ((None, True, False, 2), (dict(node_id='replacement'), False, True, 1)):
+            with self.subTest(change=change):
+                turn, reads = self.intermediate_port_run(change, final_matches=final_ok, checkpoint_matches=cp_ok)
+                self.assertEqual(len(reads), read_count)
+                self.assertEqual((turn['status'], turn['csv'], turn['failure_class']), ('FAIL', 'FAIL', 'PORT_OUTPUT_MISMATCH'))
+                self.assertNotIn('readback_reason', turn)
+
     def test_private_case_attaches_every_data_format_with_configured_model(self):
         with tempfile.TemporaryDirectory() as directory:
             commands = []

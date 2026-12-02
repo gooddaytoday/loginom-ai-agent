@@ -54,6 +54,18 @@ test('complete mismatches and missing reads refuse without a cold fallback', () 
   assert.throws(() => checkCasePorts(expected, [{...partial, port: 1}]), /CASE_PORT_OUTPUT_MISSING/);
 });
 
+test('final-file checks select both complete and partial intermediate ports in oracle order', () => {
+  const secondPort = {...output, output_port: 1};
+  const both = {...expected, outputs: [output, secondPort]};
+  const candidates = [observed([1, 2]), {...observed([1], false), port: 1}];
+  const saved = readback(observed([1, 2]).data);
+  saved.outputs.push({node: {node_id: 'selected-node'}, output: {ports: [{...observed([1, 2]).data, port: 1}]}});
+  assert.deepEqual(checkCasePorts(both, candidates, saved, true), [
+    {node_id: 'selected-node', output, partial: false},
+    {node_id: 'selected-node', output: secondPort, partial: true},
+  ]);
+});
+
 test('a correct saved table cannot hide a different last partial read on an ordered port', () => {
   const saved = observed([1, 2]);
   assert.doesNotThrow(() => checkCasePorts(expected, [observed([1], false)], readback(saved.data)));
