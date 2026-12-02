@@ -632,18 +632,15 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
       return promptID
     })
 
-    await test.step("LAB-2190 · подтверждение перечитывания сохранённого файла относится к этому Save", async () => {
+    await test.step("LAB-2190 · наличие файла подтверждено для этого Save без повторного открытия", async () => {
       const summary = await gate.rpc("loginom.appVerified/summary", { promptID: savePromptID })
 
       expect(summary).toMatchObject({
         output: {
-          facts: expect.arrayContaining([
-            expect.objectContaining({ evidence: { kind: "saved", path: packagePath } }),
-            expect.objectContaining({
-              evidence: expect.objectContaining({ kind: "savedFileRead", nodeCount: 3, workflowGuidMatch: true }),
-              source: expect.objectContaining({ operationId: "gate-save" }),
-            }),
-          ]),
+          facts: [
+            { evidence: { kind: "saved", path: packagePath }, source: { operationId: "gate-save" } },
+            { evidence: { kind: "savedFilePresence", fileExists: true }, source: { operationId: "gate-save" } },
+          ],
         },
       })
       expect(summary).not.toMatchObject({
@@ -652,10 +649,22 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
         },
       })
     })
-    await test.step.skip("LAB-2224 · блок «Проверено приложением» ожидает слияния #1516", async () => {})
+    await test.step("LAB-2224 · в блоке «Проверено приложением» указаны сохранение и наличие файла", async () => {
+      const card = page.getByRole("region", { name: "Verified by the app", exact: true }).filter({
+        has: page.getByRole("button", { name: "Package save completed", exact: true }),
+      })
+      await expect(card.getByRole("list").getByRole("button")).toHaveText([
+        "Package save completed",
+        "Saved package file found",
+      ])
+      await expect(card).toContainText("reading the graph after reopening (not requested)")
+      await expect(packageStatus.getByText("saved", { exact: true })).toBeVisible()
+      await card.scrollIntoViewIfNeeded()
+      await expect(card).toBeInViewport({ ratio: 1 })
+      await gateScreenshot(page, info, "10-app-verified")
+    })
     await test.step("LAB-2229 · показать сохранённый пакет в строке пакета и в списке окон", async () => {
       await expect(packageStatus.getByText("Продажи.lgp", { exact: true })).toBeVisible()
-      await expect(packageStatus.getByText("saved", { exact: true })).toBeVisible()
       await page.getByRole("button", { name: "Loginom", exact: true }).click()
       const menu = page.getByRole("menu")
       await expect(menu.getByText("Open Loginom windows", { exact: true })).toBeVisible()
