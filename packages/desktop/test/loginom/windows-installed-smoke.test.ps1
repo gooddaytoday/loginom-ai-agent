@@ -6,7 +6,7 @@ $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'windows-installed-smoke.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 # Load the actual check functions, never the installer, registry or process operations.
-foreach ($name in @('Check', 'Convert-LogRecord', 'Read-LogRecords', 'Test-LogEvent', 'Test-StartupLog', 'Test-CrashLog', 'Test-ErrorLogLine', 'Stop-Requests', 'Test-RetiredEndpoint', 'Test-InstalledUriScheme', 'Test-PortExcluded', 'Get-ProcessRole')) {
+foreach ($name in @('Check', 'Convert-LogRecord', 'Read-LogRecords', 'Test-LogEvent', 'Test-StartupLog', 'Test-CrashLog', 'Test-ErrorLogLine', 'Get-LogFiles', 'Check-Logs', 'Stop-Requests', 'Test-RetiredEndpoint', 'Test-InstalledUriScheme', 'Test-PortExcluded', 'Get-ProcessRole')) {
     $fn = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $fn) { throw "Missing smoke function: $name" }
     Invoke-Expression $fn.Extent.Text
@@ -107,6 +107,33 @@ try {
     Set-Content -LiteralPath (Join-Path $service.FullName 'service-42-current.log') -Value @($stop, $stop.Replace('"reason":"service stop"', '"signal":"SIGTERM"')) -Encoding UTF8
     Assert ((Stop-Requests $root 42) -eq 1) 'Expected precisely one shutdown started by a service stop request'
     Write-Output 'PASS service stop request: exact reason and process'
+
+    $logs = Join-Path $root 'profile/logs'
+    $prior = New-Item -ItemType Directory -Path (Join-Path $logs '0.4') -Force
+    $legacy = "[2026-11-23 20:00:00.000] [info]  (crash) crash reporter started { path: 'C:\lab\profile\Crashpad' }"
+    $priorCrash = Join-Path $prior.FullName 'crash.log'
+    [IO.File]::WriteAllText($priorCrash, $legacy)
+    [IO.File]::WriteAllText((Join-Path $prior.FullName 'renderer.log'), '[error] earlier renderer error')
+    $existingLogs = @(Get-LogFiles $logs | ForEach-Object FullName)
+
+    $healthyRun = New-Item -ItemType Directory -Path (Join-Path $logs 'current')
+    [IO.File]::WriteAllText((Join-Path $healthyRun.FullName 'crash.log'), $startup)
+    [IO.File]::WriteAllText((Join-Path $healthyRun.FullName 'main.log'), $start)
+    $checks = [Collections.Generic.List[object]]::new()
+    Check-Logs $logs $existingLogs
+    Assert (($checks | Where-Object id -eq 'no-crash-events').status -eq 'PASS') 'Legacy crash log failed a healthy run'
+    Assert (($checks | Where-Object id -eq 'no-error-lines').status -eq 'PASS') 'Legacy renderer log failed a healthy run'
+    Assert ([IO.File]::ReadAllText($priorCrash) -ceq $legacy) 'Legacy crash log changed'
+
+    $earlyRun = New-Item -ItemType Directory -Path (Join-Path $logs 'before-main')
+    $earlyCrash = Join-Path $earlyRun.FullName 'crash.log'
+    [IO.File]::WriteAllText($earlyCrash, $crash)
+    $checks.Clear()
+    Check-Logs $logs $existingLogs
+    $crashCheck = $checks | Where-Object id -eq 'no-crash-events'
+    Assert ($crashCheck.status -eq 'FAIL' -and $crashCheck.detail.EndsWith($earlyCrash)) 'Early crash without main.log was missed'
+    Assert (($checks | Where-Object id -eq 'no-error-lines').status -eq 'FAIL') 'An error from the current smoke was missed'
+    Write-Output 'PASS connection profile logs: legacy files preserved, early crash and current errors reported'
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }
 Write-Host 'PASS: Windows installed smoke regression checks'
 exit 0
