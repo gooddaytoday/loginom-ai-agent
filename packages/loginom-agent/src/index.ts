@@ -19,7 +19,7 @@ import {
   TerminalPolicyRpc,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { ResumeWriteCheck, ResumeWriteResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
@@ -123,6 +123,10 @@ const writeOutcome = {
     check: {
       input: Schema.toStandardSchemaV1(WriteOutcomeInput),
       output: Schema.toStandardSchemaV1(WriteOutcomeResult),
+    },
+    checkBeforeContinue: {
+      input: Schema.toStandardSchemaV1(ResumeWriteCheck),
+      output: Schema.toStandardSchemaV1(ResumeWriteResult),
     },
   },
   events: {},
@@ -1001,7 +1005,13 @@ export default (
         await bound(input.sessionID)
         await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
-        return ServiceHost.checkWriteOutcome(input)
+        return ServiceHost.checkWriteOutcome(input, call.signal)
+      },
+      checkBeforeContinue: async (input, call) => {
+        await bound(input.sessionID)
+        await ctx.session.get({ sessionID: input.sessionID })
+        call.signal.throwIfAborted()
+        return ServiceHost.checkBeforeContinue(input, call.signal)
       },
     })
     await ctx.rpc.register(nodeOutputRpc, {
