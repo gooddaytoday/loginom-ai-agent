@@ -97,15 +97,19 @@ export async function loginomConnectionFixture(
       )
       return
     }
-    if ((request.method === "GET" || request.method === "HEAD") && path === "/package" && options.packages) {
+    const download = searchParams.get("download") === "1"
+    if (
+      path === "/package" &&
+      options.packages &&
+      (request.method === "GET" || (request.method === "HEAD" && download))
+    ) {
       const owner = logins.find((login) => login.cookie === cookie)?.username
       if (!owner) return response.writeHead(404).end()
       const requested = searchParams.get("path") ?? ""
-      const download = searchParams.get("download") === "1"
       const file = download ? requested.replace(/^\/user\//, `/${owner}/`) : requested
       const pkg = Object.hasOwn(options.packages, file) ? options.packages[file] : undefined
       if (!file.startsWith(`/${owner}/`) || !pkg) return response.writeHead(404).end()
-      if (request.method === "HEAD" && download) {
+      if (request.method === "HEAD") {
         void stat(pkg.file).then(
           ({ size }) => response.writeHead(200, { "Content-Length": size }).end(),
           () => response.writeHead(500).end(),

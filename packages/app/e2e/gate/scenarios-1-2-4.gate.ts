@@ -215,17 +215,24 @@ test("Сценарий 2. Описать пакет для коллеги", asyn
       await start.click()
       const { data: session }: { data: { id: string; location: { directory: string } } } = await (await created).json()
       expect((await downloaded).status()).toBe(200)
-      await expect(page.getByRole("heading", { name: "Что проверило приложение", exact: true })).toBeVisible({
-        timeout: 90_000,
+      const result = page.getByRole("status").filter({
+        has: page.getByRole("heading", { name: "Что проверило приложение", exact: true }),
       })
+      await expect(result).toBeVisible({ timeout: 90_000 })
+      await expect(result.getByRole("heading", { level: 2 })).toHaveText("Готово")
+      const files = [wizardDocumentation.pdf, wizardDocumentation.word]
+      const fileList = result.getByRole("list")
+      await expect(fileList.getByRole("listitem")).toHaveCount(files.length)
+      for (const filename of files) await expect(fileList.getByText(filename, { exact: false })).toBeVisible()
       await gateScreenshot(page, info, "2-loginom-wizard-result")
-      // The result can lack confirmation for completed generator calls executed locally by the app.
-      await page.getByRole("button", { name: /^(Обсудить в чате|Открыть полный разговор)$/ }).click()
+      await page.getByRole("button", { name: "Обсудить в чате", exact: true }).click()
       await expect(page).toHaveURL(new URL(sessionHref(session.id, url), url).href)
       await expect(page.getByText(`Разрешено один раз скачать «${packageName}» из Loginom`, { exact: true })).toBeVisible()
       const notice = page.getByText(`Приложение скачало «${packageName}» из Loginom`, { exact: true })
       await expect(notice).toBeVisible()
       await expect(page.getByText(wizardDocumentation.answer, { exact: true })).toBeVisible()
+      const attachments = page.locator('[data-component="composer-attachments"]')
+      for (const filename of files) await expect(attachments.getByText(filename, { exact: true })).toBeVisible()
       await readReports(
         path.join(session.location.directory, wizardDocumentation.pdf),
         path.join(session.location.directory, wizardDocumentation.word),
