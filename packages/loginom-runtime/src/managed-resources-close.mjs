@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises"
 import { join } from "node:path"
 
 export async function writeCloseDiagnostics(directory, filename, rows, deadline) {
-  const remaining = Math.min(100, Number.isSafeInteger(deadline) ? deadline - Date.now() : Infinity)
+  const remaining = Math.min(1000, Number.isSafeInteger(deadline) ? deadline - Date.now() : Infinity)
   if (!directory || !rows.length || remaining <= 0) return
   // An outstanding filesystem request can keep even an exiting Node process
   // alive. Both close journals use a disposable writer for diagnostic I/O.

@@ -103,7 +103,7 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
     assert.equal(fifo.status, 0, fifo.stderr)
   }
   const reply = once(child, "message", { signal: AbortSignal.timeout(terminalLog ? 1000 : stalledStage ? 2500 : 5000) })
-  const exited = once(child, "exit", { signal: AbortSignal.timeout(terminalLog ? 1000 : 4500) })
+  const exited = once(child, "exit", { signal: AbortSignal.timeout(terminalLog ? 2500 : 4500) })
   void exited.catch(() => undefined)
   const started = performance.now()
   child.send({ id: "close", operation: "close", ...(auditError || resourceFifo ? { input: { deadline: Date.now() + (terminalLog || resourceFifo ? 1000 : 2000) } } : {}) })
