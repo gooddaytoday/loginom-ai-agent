@@ -27,6 +27,7 @@ import {
   createDraftComposerState,
   createMemoryComposerState,
   type ComposerState,
+  type Prompt,
   type PromptModel,
 } from "@/composer/state"
 import { appendPrompt, promptLength } from "@/composer/prompt-parts"
@@ -539,7 +540,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       /** Opens a draft tab; pass `draftID` to know it before the draft opens. */
       async newDraft(
         draft: Omit<DraftTab, "type" | "draftID"> & { draftID?: string },
-        prompt?: string,
+        prompt?: string | Prompt,
         model?: PromptModel,
       ) {
         const draftID = draft.draftID ?? uuid()

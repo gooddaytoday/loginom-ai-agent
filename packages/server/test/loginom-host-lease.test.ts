@@ -263,11 +263,15 @@ const boot = (options: { sent?: unknown[]; handshake?: Promise<void> } = {}) =>
       prompt,
       wizard,
       pluginsLoaded: pluginsLoaded(context, dir),
-      busy: (sessionID: Session.ID) =>
+      busy: (sessionID: Session.ID, routeFromSession = false) =>
         Effect.promise(async () => {
           const response = await handler(new Request(
             `http://opencode.local/api/rpc/loginom.work/busy?location[directory]=${encodeURIComponent(dir)}`,
-            { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ input: { sessionID } }) },
+            {
+              method: "POST",
+              headers: { "content-type": "application/json", ...(routeFromSession && { "x-opencode-session": sessionID }) },
+              body: JSON.stringify({ input: { sessionID } }),
+            },
           ))
           return { status: response.status, body: await response.json() }
         }),
@@ -291,8 +295,12 @@ describe("loginom.product Host lease (G3, spike S2)", () => {
       const sessionID = yield* fixture.create("idle chat")
       yield* fixture.pluginsLoaded
       expect(yield* fixture.busy(sessionID)).toEqual({ status: 200, body: { output: { busy: null } } })
+      expect(yield* fixture.busy(sessionID, true)).toEqual({ status: 200, body: { output: { busy: null } } })
       expect(yield* fixture.leased).toEqual([])
-      expect(sent).toEqual([expect.objectContaining({ method: "busy", input: { session: sessionID } })])
+      expect(sent).toEqual([
+        expect.objectContaining({ method: "busy", input: { session: sessionID } }),
+        expect.objectContaining({ method: "busy", input: { session: sessionID } }),
+      ])
     }),
     timeout,
   )

@@ -18,6 +18,8 @@ import {build,linkPage} from './executor-fixture.mjs';
 // bridge owns the save-state reread, the lease and the recovery receipt.
 const target={profile_id:'test',loginom_build:'7.4.2',platform:'macos',browser:'chromium'};
 const path='/test-2/packages/result.lgp';
+const reopenedWorkflow={tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-2',prefix:'MF;TF-2',
+  workflow_id:'own-workflow',navigation_path:[{tid:'MF;TF-2',label:'Workflow'}]};
 const f={stateReads:0,modified:false,saveCalls:0,reopened:false,cleanupCalls:0,cleanups:[]};
 let reopenSavedPackage;
 class ExternalClient {
@@ -27,6 +29,7 @@ class ExternalClient {
   async listTools(){return {tools:[{name:this.browser?'browser_run_code_unsafe':'read',inputSchema:{type:'object'}}]};}
   async callTool(request){
     if(!this.browser)return {content:[{type:'text',text:f.catalog.files.get(request.arguments.uris[0])}]};
+    if(f.copyBlock)f.copyBlock.browserCalls++;
     const code=request.arguments.code;
     let value;
     if(code.includes('"recoveryAccount":"test-2"')){
@@ -43,7 +46,7 @@ class ExternalClient {
       const {operationId}=JSON.parse(code.slice(code.lastIndexOf('(page, {')+7,-1));
       value={status:'READY',authenticated:true,target_verified:true,target,loginom_account:'test-2',
         document_id:'own-doc',operation_id:operationId,created_draft:false,effect_possible:false,
-        workflow_ref:{tab_tid:f.boundTab??'saved-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},
+        workflow_ref:f.boundWorkflow??reopenedWorkflow,
         package_ref:{path,persisted:true,read_only:false}};
     }
     else if(code.includes('async function prepareWorkspace')){
@@ -58,6 +61,9 @@ class ExternalClient {
         workflow_ref:{tab_tid:'own-tab',prefix:'own',workflow_id:'own-workflow',navigation_path:[]},
         package_ref:{path:packagePath,persisted:packagePath!==null,...(f.copy&&{read_only:false})}};
     } else if(code.includes('async function observeGeometry'))value={version:1,source:'prepare_same_browser_page',observed:{document_id:'own-doc'}};
+    else if(f.copyBlock&&code.includes("action_key:'workspace.step'"))
+      value={status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',phase:'observed',
+        effect_possible:false,output:{status:'NOT_READY',reason:'RETAINED_DRAFT_CHANGED'},error:null,trace:[]};
     else if(f.recoveryPage) {
       if(code.includes('"mode":"reconcile"'))throw Error('Saved graph reread is unavailable');
       value=await f.recoveryPage.execute(code);
@@ -101,6 +107,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   reopenSavedPackage=options.reopenNodePackage;
   return {
     tools:[...executor.executorTools,...nodeApiTools],describe:()=>({actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){},hasUnsettledWork:()=>false,hasActiveWork:()=>false,async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
+    stepCheckBusy:()=>false,stepReceipt:()=>undefined,stepContinuationWindow:()=>undefined,
     requestFailure:error=>({status:'FAILED',action_key:'request.validate',action_revision:'1',phase:'request_rejected',
       operation_id:null,effect_possible:false,request_rejected:true,output:{},
       error:{code:'REQUEST_REJECTED',message:error.message},trace:[]}),
@@ -135,7 +142,7 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
       ];
       if(f.verifiedReopen)f.saved.trace.push({event:'save_continuations_observed',reopened:true,native_identity_verified:true,
         continuations:[{document_id:'own-doc',previous_workflow_ref:{tab_tid:'own-tab',workflow_id:'own-workflow'},
-          workflow_ref:{tab_tid:'saved-tab',workflow_id:'own-workflow'}}]});
+          workflow_ref:reopenedWorkflow}]});
       if(!f.lost) f.afterSave?.(parameters,quitPackage);
       return f.lost?{...f.saved,status:'AMBIGUOUS',effect_possible:true,output:{}}:f.saved;
     },
@@ -498,7 +505,8 @@ test('Save and close gives the bound draft a new destination and closes it after
 for (const reopen of ['verified','unverified','different tab','replaced again','dirty']) {
   test('closing Save with a '+reopen+' same-path reopen',async t=>{
     Object.assign(f,{stateReads:1,modified:false,lost:false,reopened:true,verifiedReopen:reopen!=='unverified',
-      boundTab:reopen==='different tab'?'foreign-tab':undefined,cleanups:[]});
+      boundWorkflow:reopen==='different tab'?{...reopenedWorkflow,tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-3',
+        prefix:'MF;TF-3',navigation_path:[{tid:'MF;TF-3',label:'Workflow'}]}:undefined,cleanups:[]});
     const directory=await mkdtemp(join(tmpdir(),'conversation-reopen-'));
     const resources=await createBundledSkillFixture(t);f.catalog=await createActionCatalogFixture(target);
     const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
@@ -523,9 +531,9 @@ for (const reopen of ['verified','unverified','different tab','replaced again','
       const verified=reopen==='verified';
       assert.equal(result.status,verified?'closed':'blocked',JSON.stringify(result));
       assert.deepEqual(f.cleanups.map(({packageIdentity,tabTid})=>({packageIdentity,tabTid})),
-        verified?[{packageIdentity:2,tabTid:'saved-tab'}]:[]);
+        verified?[{packageIdentity:2,tabTid:reopenedWorkflow.tab_tid}]:[]);
     }finally{
-      delete f.afterSave;f.cleanups=[];delete f.verifiedReopen;delete f.boundTab;delete f.onSavedState;f.reopened=false;
+      delete f.afterSave;f.cleanups=[];delete f.verifiedReopen;delete f.boundWorkflow;delete f.onSavedState;f.reopened=false;
       await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});
     }
   });
@@ -816,5 +824,76 @@ test('the bridge restores the backup in the same window after confirmed replacem
     assert.equal(changed.path,shared);
     assert.equal(files.get(changed.backupPath),'shared original');
     assert.equal(files.get(shared),'shared edited');
+  }finally{await client.close();await bridge.close();}
+});
+
+for(const refresh of ['none','before block','after block'])
+test('a blocked step allows only the exact preparation replay of its existing agent copy: '+refresh,async t=>{
+  const root='/test-2/packages',original=root+'/Original.lgp',other=root+'/Other.lgp';
+  const files=new Map([[original,'original'],[other,'other']]);
+  f.copy={files,opened:[],active:null,opening:null};
+  f.copyBlock={browserCalls:0};
+  const directory=await mkdtemp(join(tmpdir(),'blocked-copy-prepare-'));
+  t.after(async()=>{delete f.copy;delete f.copyBlock;await rm(directory,{recursive:true,force:true});});
+  const resources=await createBundledSkillFixture(t);
+  f.catalog=await createActionCatalogFixture(target);
+  const session={directory,metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const storage={
+    digest:async candidate=>files.get(candidate)??null,
+    ensureDirectory:async()=>{},
+    names:async directory=>[...files.keys()].filter(candidate=>candidate.startsWith(directory+'/'))
+      .map(candidate=>candidate.slice(directory.length+1)),
+    copy:async(source,destination)=>{files.set(destination,files.get(source));},
+  };
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:f.catalog.manifestUri,
+    actionManifestSha256:f.catalog.manifestSha256,mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',
+    endpoint:'https://dock.invalid/mcp',stateDir:directory,loginomUrl:'http://loginom.invalid/app',
+    storageDirectories:{inputs:'/test-2/inputs',packages:root,exports:'/test-2/exports'}},session,{
+    browserTransport:new ExternalTransport(),packageCopy:{file:join(directory,'package-copy.json'),root,storage},
+  });
+  const client=new AgentClient({name:'blocked-copy-prepare',version:'1'});
+  try{
+    const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+    const args={intent:'open_package',package_path:original,operation_id:'prepare-copy',copy_for_edit:true};
+    const prepare=arguments_=>client.callTool({name:'dock_prepare',arguments:arguments_});
+    const opened=await prepare(args);
+    assert.equal(JSON.parse(opened.content[0].text).prepared,true);
+    const copy=opened._meta.loginomFields.agentCopy;
+    assert.equal(copy.originalPath,original);
+    const pathRequest={intent:'open_package',package_path:copy.path,operation_id:args.operation_id};
+    const prepareByPath=async()=>{
+      const byPath=await prepare(pathRequest);
+      assert.equal(JSON.parse(byPath.content[0].text).prepared,true,JSON.stringify(byPath));
+      assert.deepEqual(byPath._meta.loginomFields.agentCopy,copy);
+    };
+    if(refresh==='before block')await prepareByPath();
+    files.set(copy.path,'edited');
+    const signal=AbortSignal.timeout(8000),step={operation_id:'edited-step'};
+    const tracked=(name,dispatch)=>bridge.trackedStep(name,step,dispatch,signal);
+    const stopped=await tracked('dock_node_apply',async()=>({content:[],structuredContent:{...step,
+      status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,error:{code:'NODE_GRAPH_CONFLICT'}}}));
+    assert.equal(stopped._meta.loginomFields.step.outcome,'check_required');
+    await bridge.checkStepState(step.operation_id,signal);
+    if(refresh==='after block')await prepareByPath();
+
+    const replay=await prepare(args);
+    assert.equal(replay.isError,undefined,JSON.stringify(replay));
+    assert.equal(JSON.parse(replay.content[0].text).workspace.package_ref.path,copy.path);
+    assert.deepEqual(replay._meta.loginomFields.agentCopy,copy);
+    const browserCalls=f.copyBlock.browserCalls;
+    for(const changed of [{...args,operation_id:'new-copy'}, {...args,package_path:other}, {...pathRequest,operation_id:'new-path'}]){
+      const refused=await prepare(changed);
+      assert.equal(refused.isError,true);
+      const result=JSON.parse(refused.content[0].text);
+      assert.equal(result.status,'NOT_APPLIED');
+      assert.equal(result.code,'RETAINED_DRAFT_CHANGED');
+      assert.deepEqual(result.next_step.arguments,step);
+    }
+    assert.equal(f.copyBlock.browserCalls,browserCalls);
+    assert.deepEqual([...files],[[original,'original'],[other,'other'],[copy.path,'edited']]);
+    const resume=await tracked('dock_node_resume',()=>assert.fail('preparation released the edited step'));
+    assert.equal(resume.isError,true);
+    assert.match(resume.content[0].text,/Keep the manual changes/);
   }finally{await client.close();await bridge.close();}
 });

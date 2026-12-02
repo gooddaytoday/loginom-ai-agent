@@ -35,6 +35,7 @@ import {
   PermissionDock,
   QuestionRenderer,
   ShellNavigation,
+  TimelineInstructionSource,
   ToolRenderer,
   type BuiltinCatalog,
   type BuiltinContext,
@@ -847,6 +848,9 @@ function createHost(input: HostInput) {
 
         if (toolRenderer && !builtin) throw new Error("Only built-in plugins can add tool renderers")
 
+        if (registryID === TimelineInstructionSource.id && !builtin)
+          throw new Error("Only built-in plugins can add timeline instruction sources")
+
         if (registryID === ComposerAddItem.id && !builtin)
           throw new Error("Only built-in plugins can add composer menu items")
 
@@ -878,7 +882,15 @@ function createHost(input: HostInput) {
           claimed = undefined
         }
 
+        const disallowedSlot = (value: T | undefined) =>
+          restrictSlot &&
+          Predicate.hasProperty(value, "at") &&
+          (value.at === "session.timeline.end" || value.at === "session.sidebar.status")
+
         const validate = (value: T | undefined) => {
+          if (disallowedSlot(value))
+            throw new Error("Only built-in plugins can add timeline and conversation status slots")
+
           if (
             restrictSlot &&
             Predicate.hasProperty(value, "at") &&
@@ -940,7 +952,15 @@ function createHost(input: HostInput) {
         const initial = validate(reactive ? untrack(() => read?.()) : item)
 
         const value =
-          (toolRenderer || restrictSlot) && read ? runWithOwner(owner, () => createMemo(() => validate(read()))) : read
+          (toolRenderer || restrictSlot) && read
+            ? runWithOwner(owner, () =>
+                createMemo(() => {
+                  const current = read()
+
+                  return disallowedSlot(current) ? undefined : validate(current)
+                }),
+              )
+            : read
 
         const key = `${plugin}/${++sequence.value}`
 

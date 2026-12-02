@@ -856,7 +856,7 @@ export const layer = Layer.effect(
       budget: number,
       webSocket?: "session",
     ) => {
-      const base = transcript(context, messages, true)
+      const base = transcript(context, messages, { includeMetadataOnly: true })
       return requests.compaction({
         session: context.session,
         agent: context.agent.id,
@@ -1001,7 +1001,7 @@ const previousCompaction = (messages: ReadonlyArray<SessionMessage.Info>) => {
 const transcript = (
   context: SessionContext.Loaded,
   messages: ReadonlyArray<SessionMessage.Info>,
-  includeMetadataOnly = false,
+  options?: { readonly includeMetadataOnly?: boolean; readonly includeTurnScopedSkills?: boolean },
 ) =>
   SessionModelRequest.baseTranscript({
     agent: context.agent.info,
@@ -1009,7 +1009,7 @@ const transcript = (
     tools: context.tools,
     initial: context.initial,
     messages,
-    includeMetadataOnly,
+    ...options,
   })
 
 /**
@@ -1137,7 +1137,7 @@ export const estimateContext = (context: SessionContext.Loaded) => total(estimat
 export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
   const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
   const anchor = context.messages[anchorIndex]
-  const base = transcript(context, context.messages.slice(Math.max(0, anchorIndex)))
+  const base = transcript(context, context.messages.slice(Math.max(0, anchorIndex)), { includeTurnScopedSkills: true })
   // TODO: Pass compaction history the runner has already shaped. This and `recentUserMessages` repeat the
   // runner's unsupported-media and image-budget passes; here the image budget only sees images since the anchor,
   // so image-heavy sessions can estimate high.

@@ -1,4 +1,5 @@
 import { expect } from "bun:test"
+import { randomUUID } from "node:crypto"
 import { OpenCode } from "@opencode/client/promise"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -68,6 +69,7 @@ it.live("serves package state only for a conversation in the requested Location"
                 const { open, path, modified } = snapshot
                 return [{ sessionID: activeSession, state: { open, path, modified, targetId: "original" } }]
               }
+              if (method === "package.quit.prepare" || method === "package.quit.release") return true
               if (method === "package.action") {
                 if (!input || typeof input !== "object") return { status: "blocked" }
                 if ("decision" in input && input.decision === "save" && "sessionID" in input && input.sessionID === activeSession) {
@@ -123,7 +125,7 @@ it.live("serves package state only for a conversation in the requested Location"
       return { status: response.status, body: await response.json() }
     })
     const directoryQuery = new URLSearchParams({ "location[directory]": project })
-    const request = (method: "active" | "snapshot" | "save" | "close", input: unknown) =>
+    const request = (method: "active" | "snapshot" | "save" | "close" | "prepareQuit" | "releaseQuit", input: unknown) =>
       call(`/api/rpc/loginom.package-state/${method}?${directoryQuery}`, input)
     expect(yield* request("snapshot", { sessionID: own.id })).toEqual({ status: 200, body: { output: snapshot } })
     for (const id of [foreign.id, workspaceSession.id, "ses_missing"])
@@ -247,6 +249,13 @@ it.live("serves package state only for a conversation in the requested Location"
       body: { output: { status: "closed" } },
     })
 
+    const attempt = randomUUID()
+    const partial = { attempt, uncheckedSessions: [foreign.id] }
+    expect(yield* request("prepareQuit", { ...partial, uncheckedSessions: [1] }))
+      .toMatchObject({ status: 400, body: { type: "rpc.invalid_input" } })
+    expect(yield* request("prepareQuit", partial)).toEqual({ status: 200, body: { output: true } })
+    expect(yield* request("releaseQuit", { attempt })).toEqual({ status: 200, body: { output: true } })
+
     expect(calls.splice(0)).toEqual([
       { method: "package.state", input: { sessionID: own.id } },
       { method: "package.action", input: { ...save, decision: "save", close: false, targetId: "original" } },
@@ -262,6 +271,8 @@ it.live("serves package state only for a conversation in the requested Location"
       { method: "package.action", input: { ...discard, close: true } },
       { method: "package.action", input: { ...target, decision: "save", close: true } },
       { method: "package.action", input: { sessionID: own.id, path: null, decision: "clean", close: true, targetId: undefined } },
+      { method: "package.quit.prepare", input: partial },
+      { method: "package.quit.release", input: attempt },
     ])
 
     response = snapshot

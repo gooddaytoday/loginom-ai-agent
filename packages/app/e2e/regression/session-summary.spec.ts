@@ -128,6 +128,7 @@ test("the project menu loads changes on demand and opens review", async ({ page 
     "Local repository",
     "main",
     /1 Changed file.*\+7.*-3/,
+    "Conversation diagram",
     "",
     "C:/OpenCode/ProjectChanges",
     "",

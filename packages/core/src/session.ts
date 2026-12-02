@@ -362,8 +362,12 @@ const layer = Layer.effect(
                 yield* execution.awaitIdle(sessionID)
                 yield* jobs.cancelSession(sessionID)
                 yield* transport.close(sessionID)
-                yield* environments.clear(sessionID)
-                yield* bus.publish(SessionEvent.Deleted, { sessionID })
+                // Keep the session available for a retry if its profile journal cannot be cleared.
+                yield* PluginProduct.removeSessionExportReceipts(sessionID).pipe(
+                  Effect.andThen(environments.clear(sessionID)),
+                  Effect.andThen(bus.publish(SessionEvent.Deleted, { sessionID })),
+                  Effect.uninterruptible,
+                )
                 yield* bus.remove(sessionID)
               }),
             { discard: true },

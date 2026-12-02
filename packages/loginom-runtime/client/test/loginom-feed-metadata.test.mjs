@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import {win32} from 'node:path';
 import test from 'node:test';
+import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 import {nodeResultReply} from '../lib/node-result-reply.mjs';
-import {loginomFeedMetadata,loginomSaveMetadata,withSavedPackageGraph} from '../lib/user-results.mjs';
+import {loginomFeedMetadata,loginomSaveMetadata,createSaveTextMask,withSavedPackageGraph} from '../lib/user-results.mjs';
+import {savedGraphMessage} from '../lib/saved-package-graph.mjs';
 import {withLoginomMetadata} from '../lib/loginom-feed-metadata.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 import {nativeErrorKnownValue, nativeErrorPlainTexts, nativeErrorRedactionCases, nativeErrorRedactionClasses,
   nativeErrorRedactionFailures} from './support/native-error-redaction-cases.mjs';
 import {buildNodeReadRequest} from '../lib/node-read-contract.mjs';
-import {createNodeOperationRunner} from '../lib/node-operation-runner.mjs';
 
 const node = {document_id:'document', workflow_id:'workflow', node_id:'node-guid'};
 const facts = {kind:'execute', node:{ref:node, label:'Фильтр', type:'transform.filter_data'}};
@@ -96,9 +97,10 @@ test('feed describes the admitted variable snapshot before the node produces any
   const tool = 'dock_node_read';
   const reply = nodeResultReply(runner.start(read), {userProfile:true, tool});
   const result = withLoginomMetadata(reply, {receipt:loginomFeedMetadata(reply, {tool,
-    facts:{verificationRequest:runner.verificationRequest(operationId)}})});
+    facts:{verificationRequest:runner.verificationRequest(operationId),readSelection:runner.readSelection(operationId)}})});
   assert.equal(result._meta.loginom.operationId, operationId);
   assert.deepEqual(result._meta.loginom.verificationRequest, {kind:'node', execute:false, tableRead:false});
+  assert.deepEqual(result._meta.loginom.readSelection, {ports:[], variablePorts:[4]});
   assert.equal(result._meta.loginom.evidence, undefined);
   await runner.close();
 });
@@ -260,6 +262,71 @@ test('exports use only verified runtime files, never local paths or server desti
   const metadata = loginomFeedMetadata(reply, {tool, outputFiles:[{artifact_id:'file-1', name:'report.csv', path:'local/path'}]});
   assert.equal(metadata.kind, 'export');
   assert.deepEqual(metadata.files, [{artifactId:'file-1', name:'report.csv', bytes:42}]);
+  assert.equal(metadata.export, undefined);
+});
+
+test('only the verified artifact of this completed execution yields a redacted export receipt', () => {
+  const tool = 'dock_node_wait';
+  const artifact = {artifact_id:'file-1', bytes:0, sha256:'a'.repeat(64), execution_id:'exec',
+    verification_id:'operation:export-download', destination:'/exports/credential-example.csv',
+    freshness_basis:'native_absence_check_and_completed_execution'};
+  const native = receipt({artifacts:[artifact]});
+  native.outcome.output.output.status = 'complete';
+  const project = (value, options = {}) => loginomFeedMetadata(nodeResultReply(value, {userProfile:true, tool}), {
+    tool, outputFiles:[{artifact_id:'file-1', name:'credential-example.csv', path:'local/path'}],
+    knownSecrets:['credential-example'], ...options,
+  });
+  assert.deepEqual(project(native).export, {
+    artifactId:'file-1', verificationId:'operation:export-download', bytes:0, sha256:'a'.repeat(64),
+    destination:'/exports/[redacted].csv', name:'[redacted].csv',
+    node:{documentId:'document', workflowId:'workflow', nodeId:'node-guid'},
+  });
+  assert.equal(project(native, {outputFiles:[]}).export, undefined);
+  assert.equal(project(native, {tool:'dock_node_read'}).export, undefined);
+  native.outcome.output.execution.execution_id = 'different';
+  assert.equal(project(native).export, undefined);
+  native.outcome.output.execution.execution_id = 'exec';
+  native.outcome.cleanup_complete = false;
+  assert.equal(project(native).export, undefined);
+});
+
+test('all node calls delivering a settled export return the same receipt without rerunning the job', async t => {
+  const artifact = {artifact_id:'exported', bytes:4, sha256:'a'.repeat(64), execution_id:'exec',
+    verification_id:'operation:export-download', destination:'/exports/report.csv',
+    freshness_basis:'native_absence_check_and_completed_execution'};
+  const {outcome} = receipt({artifacts:[artifact]});
+  outcome.output.output.status = 'complete';
+  let executions = 0;
+  const runner = createNodeOperationRunner({validate:() => 1, progress:() => null, run:() => {
+    executions++;
+    return outcome;
+  }});
+  const request = {operation_id:'operation'};
+  runner.start(request);
+  const settled = await runner.wait(request.operation_id);
+  const outputFiles = [{artifact_id:'exported', name:'report.csv'}];
+  const expected = {
+    artifactId:'exported', verificationId:'operation:export-download', bytes:4, sha256:artifact.sha256,
+    name:'report.csv', destination:'/exports/report.csv',
+    node:{documentId:'document', workflowId:'workflow', nodeId:'node-guid'},
+  };
+  for (const [tool, result] of [
+    ['dock_node_apply', settled],
+    ['dock_node_wait', settled],
+    ['dock_node_status', runner.status(request.operation_id)],
+    ['dock_node_resume', runner.start(request, {resume:true})],
+    ['dock_node_stop', runner.stop(request.operation_id)],
+    ['dock_node_cancel', runner.cancel(request.operation_id)],
+  ]) {
+    await t.test(tool, () => {
+      assert.deepEqual(result, settled);
+      const reply = nodeResultReply(result, {userProfile:true, tool});
+      const metadata = loginomFeedMetadata(reply, {tool, outputFiles});
+      assert.deepEqual(metadata.files, [{artifactId:'exported', name:'report.csv', bytes:4}]);
+      assert.deepEqual(metadata.export, expected);
+    });
+  }
+  assert.equal(executions, 1);
 });
 
 test('node errors retain native attribution and mask credentials without changing model text', () => {
@@ -290,7 +357,7 @@ for (const [message, expected] of [
   ["Driver: PWD='fixture single'';masked tail';UID=reader", 'Driver: [redacted];UID=reader'],
   ['Driver: Password="fixture double"";masked tail\\\nNext line', 'Driver: Password= [redacted]'],
   [`Файлы «${win32.join('C:\\', 'Users', 'Example Name', 'input.csv')}» и “${win32.join('D:\\', 'Users', 'Second Name', 'output.csv')}” недоступны`,
-    'Файлы «[путь скрыт]» и “[путь скрыт]” недоступны'],
+    'Файлы «[путь скрыт]\\input.csv» и “[путь скрыт]\\output.csv” недоступны'],
 ]) test(`v1 metadata sanitizes native diagnostics: ${expected}`, () => {
   const tool = 'dock_node_wait';
   const failure = {code:'NODE_EXECUTION_FAILED', message, native:{source:'native_group_error_details', message}};
@@ -331,6 +398,34 @@ test('v1 keeps ordinary native diagnostics, captions and bare file names unchang
   assert.deepEqual(nativeErrorPlainTexts.map(message => verifiedNativeError(message).error.message), nativeErrorPlainTexts);
 });
 
+for (const [label, message, expected] of [
+  ['quote-heavy field', 'token=«qz7left ' + '«x» '.repeat(17_070) + 'qz7right» — отказ', 'token= [redacted] — отказ'],
+  ['unfinished key blocks', '-----BEGIN PRIVATE KEY-----\n'.repeat(3_658), '-----BEGIN PRIVATE KEY-----'],
+  ['near-miss JWT segments', 'eyJa-'.repeat(20_480), 'eyJa-'],
+  ['near-miss user info', 'user:!'.repeat(17_067), 'user:!'],
+]) test(`native diagnostics scan 100 KiB of ${label} within one second`, () => {
+  const redact = createRedactor().nativeText;
+  assert.ok(Buffer.byteLength(message) >= 100 * 1024);
+  const start = performance.now();
+  const masked = redact(message);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1_000, `100 KiB took ${elapsed.toFixed(1)} ms`);
+  assert.ok(masked.startsWith(expected));
+  if (label === 'quote-heavy field') assert.equal(masked, expected);
+  assert.equal(redact(masked), masked);
+});
+
+test('native diagnostics preserve the baseline mask across repeated address fields', () => {
+  const redact = createRedactor().nativeText;
+  const message = 'Server=https://fixture.example.test;'.repeat(32_000);
+  const start = performance.now();
+  const masked = redact(message);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1_000, `Repeated address fields took ${elapsed.toFixed(1)} ms`);
+  assert.equal(masked, 'Server=https://fixture.example.test');
+  assert.equal(redact(masked), masked);
+});
+
 test('projection masks credential columns and recognizable tokens but preserves nulls', () => {
   const tool = 'dock_node_wait';
   const sensitive = {...port([[cell('abc')], [{type:'string', is_null:true, value:null}]]), schema:[{...column, name:'Password'}]};
@@ -343,8 +438,8 @@ test('projection masks credential columns and recognizable tokens but preserves 
 test('projection masks explicit secret names and keeps analytics keys visible', () => {
   const tool = 'dock_node_wait';
   const secretNames = ['db_pwd', 'dbPass', 'Ключ доступа', 'credential', 'api_key', 'apikey', 'apiKey',
-    'secret', 'access_token', 'password', 'Пароль'];
-  const visibleNames = ['compass', 'Ключ клиента', 'Ключ заказа', 'tokenizer', 'Ключ'];
+    'secret', 'access_token', 'password', 'Пароль', 'API.Key', 'Ключ'];
+  const visibleNames = ['compass', 'Ключ клиента', 'Ключ заказа', 'tokenizer', 'invoiceTokenizer', 'tokenization'];
   const schema = [...secretNames, 'service_auth', ...visibleNames].map((name, index) => ({
     ...column, name, index, label: name === 'service_auth' ? 'Ключ API' : column.label,
   }));
@@ -410,6 +505,16 @@ test('the block budget also applies to results without previews', () => {
   assert.ok(Buffer.byteLength(JSON.stringify(metadata)) <= 16 * 1024);
 });
 
+test('Save receipt identifies the action without claiming a successful write after uncertainty', () => {
+  const reply={content:[{type:'text',text:'original Save receipt'}]};
+  const save={action_key:'package.save_checkpoint',operation_id:'save-id',status:'AMBIGUOUS'};
+  const verificationRequest={kind:'save',original:true,runtimeId:'runtime',documentId:'document',startSequence:1};
+  const result=withLoginomMetadata(reply,{receipt:loginomSaveMetadata(save,{verificationRequest})});
+  assert.deepEqual(result._meta.loginom,
+    {v:1,operationId:'save-id',state:'settled',status:'AMBIGUOUS',kind:'save',verificationRequest});
+  assert.deepEqual(result.content,reply.content);
+});
+
 test('the Save projector distinguishes confirmed absence from unknown presence without changing the receipt', () => {
   const reply={content:[{type:'text',text:'Save succeeded'}]};
   const path='/account/result.lgp', operationId='save-id';
@@ -438,10 +543,16 @@ test('one Save receipt keeps both graph evidence kinds and masks only recognized
   const savedFile={fileExists:true,evidence:savedFileRead};
   const knownSecrets=['x','credential-example'];
   const receipt=loginomSaveMetadata(save,{savedFile,receiptWindow,knownSecrets});
+  const mask=createSaveTextMask(knownSecrets);
+  const graph={status:'compared',package_path:packagePath,save_operation_id:operationId,unchecked_sorting:[],
+    saved_labels:[],changes:[{kind:'node_renamed',node_id:'node-199',before:'Source',saved:packagePath}]};
+  const maskedPath='/account/[redacted]/[redacted].lgp';
+  assert.equal(withSavedPackageGraph(reply,save,graph,mask)._meta.loginomFields.savedPackageGraph.packagePath,maskedPath);
+  assert.ok(savedGraphMessage(graph,mask).includes(maskedPath));
   const metadata=withLoginomMetadata(reply,{receipt})._meta.loginom;
   assert.equal(metadata.v,1);
   assert.deepEqual(metadata.receiptWindow,receiptWindow);
-  assert.deepEqual(metadata.evidence,[{kind:'saved',path:'/account/x/[redacted].lgp'},
+  assert.deepEqual(metadata.evidence,[{kind:'saved',path:maskedPath},
     {kind:'reopenedGraphRead',nodeCount:1,scope:'activeWorkflow'},{kind:'savedFilePresence',fileExists:true},savedFileRead]);
   assert.equal(loginomSaveMetadata({...save,output:{package_ref:{path:packagePath,active_identity:'/other.lgp'}}},
     {savedFile,receiptWindow}),undefined);

@@ -33,7 +33,8 @@ export function historyResult(run: Run, history: History) {
   const directory = run.directory.replaceAll("\\", "/")
 
   for (const { executed, state } of generator) {
-    if (executed === false || state.status !== "completed" || state.input.operation !== "emit") continue
+    // OpenCode sets executed to true for provider-hosted tools. The local generator supplies the write receipt.
+    if (executed === true || state.status !== "completed" || state.input.operation !== "emit") continue
 
     const format = run.formats.find(
       (format) => format === state.input.format || (format === "pdf" && state.input.format === undefined),

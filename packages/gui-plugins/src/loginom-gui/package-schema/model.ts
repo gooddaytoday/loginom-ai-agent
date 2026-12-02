@@ -1,8 +1,7 @@
 import { createSignal, onCleanup, untrack } from "solid-js"
-import type { Snapshot } from "./contract"
-import { transition, type Event, type Request, type State } from "./machine"
+import { transition, type Event, type LoadResult, type Request, type State } from "./machine"
 
-export function createSchemaModel(read: (request: Request, signal: AbortSignal) => Promise<Snapshot | null>) {
+export function createSchemaModel(read: (request: Request, signal: AbortSignal) => Promise<LoadResult>) {
   const [state, setState] = createSignal<State>({ status: "closed" })
   const dispatch = (event: Event) => setState((current) => transition(current, event))
   let controller: AbortController | undefined
@@ -20,7 +19,7 @@ export function createSchemaModel(read: (request: Request, signal: AbortSignal) 
     controller = attempt
     dispatch({ type: "open", request })
     void Promise.try(() => read(request, attempt.signal)).then(
-      (snapshot) => dispatch({ type: "loaded", request, snapshot }),
+      (result) => dispatch({ type: "loaded", request, ...result }),
       () => dispatch({ type: "failed", request }),
     )
   }

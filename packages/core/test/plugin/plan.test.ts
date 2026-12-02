@@ -85,6 +85,7 @@ const run = Effect.fnUntraced(function* (events: ReadonlyArray<SessionEvent.Agen
         hook: () => Effect.succeed({ dispose: Effect.void }),
         list: () => Effect.die("unused permission.list"),
         get: () => Effect.die("unused permission.get"),
+        ask: () => Effect.die("unused permission.ask"),
         reply: () => Effect.die("unused permission.reply"),
         assert: () => Effect.die("unused permission.assert"),
       },
