@@ -83,7 +83,7 @@ async function fixture(t) {
     const body = extra === undefined ? '(callback)(argument)' : '(callback)(argument, extra)';
     return runInNewContext(body.replace('(callback)', '(' + callback.toString() + ')'), {
       argument, extra, location:browser, btoa, atob,
-      ReleaseObject: () => {},
+      ReleaseObject: value => value.release?.(),
       bg:{
         app:{Version:'7.4.2', Application:{FInstance:{FMainForm:form}}},
         TBGFileInfoAttributes:{fiaNormalFilesOnly:1},
@@ -1116,21 +1116,87 @@ test('the next edit action rolls back a staged version and preserves published f
   assert.equal(await storage.digest(version.path), versionHash);
 });
 
-test('a later action retries unconfirmed staging cleanup after a failed deletion', async t => {
+test('only a writing action retries unconfirmed staging cleanup after a failed deletion', async t => {
   const {files, native, runtime, status, copy, part, revision} = await interruptedUpload(t, 2);
   const reopened = runtime();
   const deleteFile = native.DeleteFile;
-  native.DeleteFile = () => false;
+  const staged = files.bytes(part);
+  let tombstone;
+  native.DeleteFile = path => {
+    tombstone = path;
+    return false;
+  };
   await assert.rejects(reopened.guard(copy), {code:'state_check_required'});
-  assert.equal(files.has(part), true);
+  assert.notEqual(tombstone, part);
+  assert.equal(files.has(part), false);
+  assert.deepEqual(files.bytes(tombstone), staged);
   assert.deepEqual(await status(revision), {kind:'pending', action:'save-version'});
   assert.equal(files.has(firstVersion), false);
 
   native.DeleteFile = deleteFile;
+  assert.equal(await reopened.guard(copy, {readOnly:true}), copy);
+  assert.deepEqual(files.bytes(tombstone), staged);
+  assert.deepEqual(await status(revision), {kind:'pending', action:'save-version'});
+
   assert.equal(await reopened.editAccess(copy), 'draft');
   assert.equal(files.has(part), false);
+  assert.equal(files.has(tombstone), false);
   assert.deepEqual(await status(revision), {kind:'draft'});
   assert.equal((await reopened.execute('save-version', {revision})).path, firstVersion);
+});
+
+test('rollback preserves a replacement written just after the staged hash was read', async t => {
+  const {files, native, runtime, status, copy, part, revision} = await interruptedUpload(t, 2);
+  const foreign = Buffer.from('foreign bytes written before cleanup');
+  const open = native.OpenFile;
+  let reads = 0;
+  native.OpenFile = path => {
+    const stream = open(path);
+    if (path === part) stream.release = () => {
+      if (++reads === 2) files.set(part, foreign);
+    };
+    return stream;
+  };
+  await assert.rejects(runtime().guard(copy), {code:'state_check_required'});
+  assert.equal(reads, 2);
+  assert.deepEqual(files.bytes(part), foreign);
+  assert.deepEqual(await status(revision), {kind:'pending', action:'save-version'});
+  assert.equal(files.has(firstVersion), false);
+});
+
+test('rollback preserves a new file at the original staging name after the move', async t => {
+  const {files, native, runtime, status, copy, part, revision} = await interruptedUpload(t, 2);
+  const foreign = Buffer.from('foreign bytes written during cleanup');
+  const remove = native.DeleteFile;
+  native.DeleteFile = path => {
+    files.set(part, foreign);
+    return remove(path);
+  };
+  await assert.rejects(runtime().guard(copy), {code:'state_check_required'});
+  assert.deepEqual(files.bytes(part), foreign);
+  assert.deepEqual(await status(revision), {kind:'pending', action:'save-version'});
+});
+
+test('rollback resumes after the move to the cleanup name succeeded without a reply', async t => {
+  const {files, native, runtime, status, copy, part, revision} = await interruptedUpload(t, 2);
+  const staged = files.bytes(part);
+  const moveFile = native.MoveFile;
+  let tombstone;
+  native.MoveFile = (from, to, overwrite) => {
+    assert.equal(from, part);
+    assert.equal(moveFile(from, to, overwrite), true);
+    tombstone = to;
+    throw Error('connection lost after capturing the staging file');
+  };
+  await assert.rejects(runtime().guard(copy), {code:'state_check_required'});
+  assert.equal(files.has(part), false);
+  assert.deepEqual(files.bytes(tombstone), staged);
+  assert.deepEqual(await status(revision), {kind:'pending', action:'save-version'});
+
+  native.MoveFile = moveFile;
+  assert.equal(await runtime().editAccess(copy), 'draft');
+  assert.equal(files.has(tombstone), false);
+  assert.deepEqual(await status(revision), {kind:'draft'});
 });
 
 test('the host can read back the same confirmed rollback after losing the reply', async t => {
@@ -1241,8 +1307,10 @@ for (const lostCleanupReply of [false, true]) {
 
     if (lostCleanupReply) {
       const remove = native.DeleteFile;
+      const staged = files.bytes(part);
       native.DeleteFile = path => {
-        assert.equal(path, part);
+        assert.notEqual(path, part);
+        assert.deepEqual(files.bytes(path), staged);
         assert.equal(remove(path), true);
         throw Error('connection lost after removing the staging file');
       };

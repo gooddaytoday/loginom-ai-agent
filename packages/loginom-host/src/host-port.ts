@@ -912,8 +912,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
           await service.assertBrowserDispatchIdle(runtime)
-          if (!await service.rollbackPackageCopy(lease.generation, run.chat, runtime))
-            throw new Error("LOGINOM_COPY_ROLLBACK_UNCONFIRMED")
           if (
             preparation?.waited &&
             (state.closed || run.released || preparation.signal.aborted || Date.now() >= preparation.deadline)
@@ -930,6 +928,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&
                 entry.receipt.owner === intent.owner && entry.receipt.operationID === intent.operationId)) throw uncertainCall()
             } else if (intent.effect !== "read") {
+              if (!await service.rollbackPackageCopy(lease.generation, run.chat, runtime))
+                throw new Error("LOGINOM_COPY_ROLLBACK_UNCONFIRMED")
               // Resume stays under the same durable record. Runtime checks the
               // original receipt before it can perform more work.
               const original = input.name === "dock_node_resume" && stepId === intent.receipt.operationID

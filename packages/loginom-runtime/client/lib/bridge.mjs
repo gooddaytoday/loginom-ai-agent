@@ -13,7 +13,7 @@ import { lstat, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import {createHash,randomUUID} from 'node:crypto';
-import {savedPackagePath} from './write-outcome.mjs';
+import {isReadCall, savedPackagePath} from './write-outcome.mjs';
 import { openArchive } from './archive.mjs';
 import { diagnoseConnection } from './diagnostics.mjs';
 import { browserDownloadEnvironment } from './browser-launch.mjs';
@@ -678,6 +678,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               const blocked = stepRetry?.blockedOperation();
               const requestedPreparation = preparationRequest;
               const copyForEdit = args.copy_for_edit === true;
+              const readOnly = isReadCall({name:'dock_prepare', arguments:args, packageArtifact:privatePackage});
               const held = blocked && JSON.parse(session.metadata.workspacePreparation?.identity ?? 'null');
               const boundCopyPreparation = preparedCopy && {...preparedCopy.request, package_path:preparedCopy.draft.path};
               let edit;
@@ -710,7 +711,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                   preparationRequest = {...preparationRequest, package_path:edit.path};
                 } else {
                   const path = preparationRequest.package_path ?? session.metadata.workspacePreparation?.state?.package_ref?.path;
-                  const draft = await copies.guard(path);
+                  const draft = await copies.guard(path, {readOnly});
                   if (draft && (preparationRequest.intent === 'new_draft' || path !== draft))
                     throw Error('Prepare the existing agent copy for this conversation');
                 }
@@ -793,7 +794,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                 ownedUnsavedDraft.state=structuredClone(state);
               if (copies && !copyAction && state.status === 'READY') {
                 const path = state.package_ref?.path;
-                const draft = await copies.guard(path);
+                const draft = await copies.guard(path, {readOnly});
                 if (draft && path !== draft) {
                   session.metadata.workspaceReady = false;
                   throw Error('Prepared workflow is outside the owned agent copy');
