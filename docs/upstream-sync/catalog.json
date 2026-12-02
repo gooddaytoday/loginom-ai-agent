@@ -68,6 +68,7 @@
         "packages/session-ui/src/tools/tool-renderer.tsx"
       ],
       "notes": {
+        "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-2985: register the Loginom Files and steps panel for active conversations.",
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label."
       }
     },
@@ -75,7 +76,7 @@
       "id": "CAT-01",
       "title": "Manifests and lockfile",
       "paths": ["bun.lock", "**/package.json"],
-      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks."
+      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks. LAB-2985: export the shared todo reader from session-ui."
     },
     {
       "id": "CAT-02",
@@ -540,7 +541,16 @@
         "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
         "packages/app/e2e/utils/page-plugin-builtins.ts",
         "packages/gui-plugins/src/loginom-gui/**"
-      ]
+      ],
+      "notes": {
+        "packages/gui-plugins/src/loginom-gui/files-and-steps.tsx": "LAB-2985: render the plan, files, and journal in the desktop side panel and mobile drawer.",
+        "packages/gui-plugins/src/loginom-gui/turn-review.ts": "LAB-2985: project the current answer's files and steps from delivered messages and receipts.",
+        "packages/gui-plugins/src/loginom-gui/i18n/en.ts": "LAB-2985: add the Files and steps panel copy.",
+        "packages/gui-plugins/src/loginom-gui/i18n/ru.ts": "LAB-2985: add the Russian Files and steps panel copy.",
+        "packages/gui-plugins/src/loginom-gui/documentation-run.ts": "LAB-2985: share the parser for completed local document output receipts.",
+        "packages/gui-plugins/src/loginom-gui/step-phrase.ts": "LAB-2985: share the saved package path from the completed receipt with the panel.",
+        "packages/gui-plugins/src/loginom-gui/step-renderer.tsx": "LAB-2985: read host error codes as strings at the step renderer boundary."
+      }
     },
     {
       "id": "CAT-21",
@@ -646,6 +656,7 @@
         "packages/session-ui/src/timeline/session-timeline-row.tsx"
       ],
       "notes": {
+        "packages/app/src/session/composer/region.tsx": "LAB-2985: use the same todo reader as the Files and steps panel.",
         "packages/session-ui/src/message/message-content.tsx": "LAB-2985: show the localized fork explanation in the menu so it is available on touch screens and to screen readers.",
         "packages/session-ui/src/timeline-next/row.tsx": "Г1: expose controls on standalone tool rows during an active turn.",
         "packages/session-ui/src/timeline/session-timeline-row.tsx": "Г1: expose controls on standalone tool rows during an active turn."
@@ -759,14 +770,17 @@
       "title": "Web app, UI kit, session UI and Loginom localization",
       "paths": [
         "packages/app/**", "packages/ui/**", "packages/session-ui/**",
-        "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**",
-        "packages/gui-plugins/src/context/i18n/ru.ts"
+        "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
         "packages/app/src/settings/appearance/appearance.tsx": "LAB-2985: remove the upstream theme documentation link.",
         "packages/app/src/settings/providers/extensions.tsx": "LAB-2985: remove the upstream skill documentation link.",
         "packages/app/src/settings/workspaces/project-extensions.tsx": "LAB-2985: remove the upstream skill documentation link in project settings.",
-        "packages/gui-plugins/src/context/i18n/ru.ts": "LAB-2985: label the conversation panel Files and steps across desktop and mobile in Russian (В-125).",
+        "packages/app/src/session/composer/todos.ts": "LAB-2985: move the todo reader to session-ui for the composer and the Files and steps panel.",
+        "packages/app/src/session/composer/todo-pill.tsx": "LAB-2985: import the shared todo reader and types.",
+        "packages/app/src/session/composer/todo-pill.stories.tsx": "LAB-2985: exercise the shared todo reader in the composer story.",
+        "packages/app/src/session/story-model.tsx": "LAB-2985: use the shared todo types in session stories.",
+        "packages/session-ui/src/todos.ts": "LAB-2985: decode the recorded plan for the composer and the Files and steps panel.",
         "packages/session-ui/component-tests/session-message-projection.spec.ts": "LAB-2985: verify the fork explanation is visible and accessible.",
         "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID.",
         "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures.",
@@ -795,7 +809,7 @@
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2697: exercise publication-bound mutations, recovery from two tabs, and hide the previous card’s actions during a continuation and restore them after a stop in both timelines.",
         "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing. LAB-2985: remove the unused skill documentation link styles.",
         "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",
-        "packages/app/e2e/regression/review.spec.ts": "LAB-2620: align the completed compaction fixture with the current protocol. LAB-2985: check the Russian conversation panel and fork hint at 1440 and 390 pixels.",
+        "packages/app/e2e/regression/review.spec.ts": "LAB-2620: align the completed compaction fixture with the current protocol. LAB-2985: navigate the Russian Files and steps panel and verify visible plan items, confirmed files, and journal entries at 1440 and 390 pixels.",
         "packages/app/e2e/regression/session-panel-scrollbar.spec.ts": "LAB-2620: remove an unused chat panel locator.",
         "packages/app/e2e/regression/settings.spec.ts": "C2.12 (CON-06): Loginom settings drain, catalog readiness, and applied/failed RPC events. C2.6: own-server ordering after reconnect and short-key warning. LAB-2308: automatic startup across plugin registration, Host handshake, one dropped status request, and catalog readiness. C5 (CON-08): Retry unavailable status RPCs, refresh on the restored connection's ready event, and acknowledge the failure notice from the form. LAB-2521: retry after unlocking Secret Service and enter a replacement password if the key is missing. LAB-2620: type the activity fixture and handle an optional Web Locks name.",
         "packages/gui-plugins/src/loginom-gui/machine.ts": "LAB-2521: keep connection settings editable when a Secret Service key is lost, distinguish a keyring failure from a Loginom service outage, and reread the profile only on explicit Retry.",

@@ -1,9 +1,12 @@
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { base64Encode } from "@opencode/util/encode"
+import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { SERVER, holdRoute, project, provider, session } from "../utils/app"
+import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { browseFiles, openFileLauncher, openReviewLauncher, reviewTabs } from "../utils/side-panel"
 import { mockOpenCodeServer } from "../utils/mock-server"
+import { assistantMessage, toolPart, userMessage, userText } from "../utils/timeline"
 import { fileDiff, fileNode, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 import { readFile } from "node:fs/promises"
@@ -15,35 +18,127 @@ for (const width of [1440, 390]) {
     const mobile = width === 390
     test.use({ viewport: { width, height: mobile ? 844 : 900 }, hasTouch: mobile, isMobile: mobile })
 
-    test("offers files and steps and explains forking", async ({ page }) => {
-      const prompt = "Проверь этот сценарий"
-      const created = Date.UTC(2026, 10, 28, 12)
+    test("shows the turn's plan, attached and created files, and completed steps", async ({ page }) => {
+      const history = [
+        userMessage([userText("Подготовь прошлый отчёт")], { id: "msg_0900_review", created: 1699999998000 }),
+        assistantMessage([
+          toolPart("tool_review_previous", "write", "completed", { path: "Прошлый.csv" }, {
+            output: "Created file successfully: Прошлый.csv",
+          }),
+        ], { id: "msg_0901_review", parentID: "msg_0900_review", created: 1699999999000 }),
+        userMessage([userText("Подготовь отчёт"), {
+          id: "prt_review_file",
+          type: "file",
+          filename: "Продажи.csv",
+          mime: "text/csv",
+          url: "data:text/csv;base64,Y2l0eSxhbW91bnQK",
+        }]),
+        assistantMessage([
+          toolPart("tool_review_plan", "todowrite", "completed", {
+            todos: [
+              { content: "Проверить продажи", status: "completed" },
+              { content: "Подготовить отчёт", status: "pending" },
+            ],
+          }),
+          toolPart("tool_review_run", "loginom_dock_step_submit", "completed", {}, {
+            metadata: {
+              loginom: {
+                v: 1, operationId: "review", state: "settled", status: "SUCCEEDED", kind: "execute",
+                node: { guid: "sales", label: "Продажи", type: "transformations.filter" },
+              },
+            },
+          }),
+          toolPart("tool_review_write", "write", "completed", { path: "Отчёт.csv" }, {
+            output: "Created file successfully: Отчёт.csv",
+          }),
+          toolPart("tool_review_export", "loginom_dock_step_submit", "completed", {}, {
+            metadata: {
+              loginom: {
+                v: 1,
+                operationId: "review-export",
+                state: "settled",
+                status: "SUCCEEDED",
+                kind: "export",
+                files: [{ artifactId: "verified", name: "Выгрузка.csv", bytes: 42 }],
+                export: {
+                  artifactId: "verified",
+                  verificationId: "verification",
+                  name: "Выгрузка.csv",
+                  destination: "/outputs/Выгрузка.csv",
+                  bytes: 42,
+                  sha256: "a".repeat(64),
+                  node: { documentId: "document", workflowId: "workflow", nodeId: "node" },
+                },
+              },
+            },
+          }),
+          toolPart("tool_review_save", "loginom_dock_action_run", "completed", {
+            action_key: "package.save_as",
+            parameters: { conflict_policy: "fail" },
+          }, { metadata: { loginom: receipts.save } }),
+          toolPart("tool_review_overwrite", "write", "completed", { path: "Старый.csv" }, {
+            output: "Wrote file successfully: Старый.csv",
+          }),
+          toolPart("tool_review_failed", "write", "error", { path: "Не создан.csv" }),
+        ]),
+      ]
+
       await openSession(page, {
         name: "ReviewCopy",
         sessions: [{ id: "ses_review_copy", title: "Проверка сценария" }],
         seed: { locale: "ru" },
-        pageMessages: () => ({ items: [{ id: "msg_stage_c", type: "user", text: prompt, time: { created } }] }),
+        pageMessages: () => ({ items: history }),
+        onRpc: (request) => {
+          if (request.rpcID === "loginom.appVerified" && request.method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+
+          return idleLoginomHeaderRpc(request)
+        },
       })
 
-      const message = page.locator('[data-component="user-message"]').filter({ hasText: prompt })
-      if (!mobile) await message.getByText(prompt, { exact: true }).hover()
-      await message.getByRole("button", { name: "Другие действия", exact: true }).click()
-      const fork = page.getByRole("menuitem", { name: "Ответвить", exact: true })
-      const description = "Новый разговор с историей до этого места"
-      await expect(fork).toHaveAccessibleDescription(description)
-      await expect(fork.getByText(description, { exact: true })).toBeVisible()
-      await page.keyboard.press("Escape")
-      await expect(fork).toBeHidden()
-
       const panel = "Файлы и шаги"
+      const more = page.getByRole("tab", { name: "Ещё…", exact: true })
+      const toggle = page.getByRole("button", { name: panel, exact: true })
+
       if (mobile) {
-        await page.getByRole("tab", { name: "Ещё…", exact: true }).click()
+        await more.click()
         await page.getByRole("dialog", { name: "Дополнительные опции" }).getByRole("button", { name: panel }).click()
+        await expect(page.getByRole("dialog", { name: panel, exact: true })).toBeVisible()
       } else {
-        await page.getByRole("button", { name: panel, exact: true }).click()
+        await toggle.click()
         await expect(page.getByRole("tab", { name: panel, exact: true })).toHaveAttribute("aria-selected", "true")
       }
-      await expect(page.getByRole("button", { name: "Экспортировать сессию", exact: true })).toBeVisible()
+
+      const review = page.getByRole("region", { name: panel, exact: true })
+      await expect(review.getByRole("listitem")).toHaveText([
+        /Проверить продажи.*Выполнено/,
+        /Подготовить отчёт.*Ожидает выполнения/,
+      ])
+      await review.getByRole("button", { name: "Файлы", exact: true }).click()
+      await expect(review.getByRole("list", { name: "Приложено" }).getByRole("listitem")).toHaveText(["Продажи.csv"])
+      await expect(review.getByRole("list", { name: "Создано" }).getByRole("listitem")).toHaveText([
+        "Отчёт.csv",
+        "Выгрузка.csv",
+        "ABC-анализ.lgp",
+      ])
+      await review.getByRole("button", { name: "Журнал", exact: true }).click()
+      await expect(review.getByRole("listitem")).toHaveText([
+        "Выполнил узел «Продажи»",
+        "Создал файл «Отчёт.csv»",
+        "Выгрузил «Выгрузка.csv»",
+        "Сохранил «ABC-анализ.lgp» в /user",
+        "Изменил файл «Старый.csv»",
+      ])
+      await expect(review.getByRole("button", { name: "Экспортировать сессию" })).toHaveCount(0)
+
+      if (mobile) {
+        await page.keyboard.press("Escape")
+        await expect(more).toBeFocused()
+      } else {
+        await toggle.click()
+      }
+
+      await expect(review).toBeHidden()
     })
   })
 }

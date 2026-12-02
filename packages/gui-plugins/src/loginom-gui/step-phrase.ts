@@ -69,7 +69,7 @@ export const decodeTableRead = Function.flow(decodeEvidence, (evidence) =>
   Option.filter(evidence, (fact) => fact.kind === "tableRead"),
 )
 
-function savedPath(facts?: Facts) {
+export function savedPackagePath(facts?: Facts) {
   for (const item of facts?.evidence ?? []) {
     const fact = Option.getOrUndefined(decodeEvidence(item))
 
@@ -164,13 +164,15 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
   switch (kind) {
     case "upload": {
       const upload = completedUpload(facts)
+
       if (upload) return uploadPhrase(copy, upload)
       break
     }
+
     case "import":
       return copy.t("step.import")
     case "save": {
-      const path = savedPath(facts)
+      const path = savedPackagePath(facts)
 
       if (!path) return copy.t("step.save.unnamed")
 
@@ -203,7 +205,7 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
   return copy.t("step.done")
 }
 
-export function hostFailureTitle(copy: Copy, error: unknown) {
+export function hostFailureTitle(copy: Copy, error?: string) {
   switch (error) {
     case "LOGINOM_CALL_BUSY":
       return copy.t("failure.host.busy")
@@ -276,7 +278,7 @@ export function failureTitle(copy: Copy, facts?: Facts) {
 export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>, graphEditsShown = false) {
   if (!facts) return []
 
-  const path = savedPath(facts)
+  const path = savedPackagePath(facts)
   const omittedEdits = graphEditsShown ? undefined : facts.manualEdits?.omitted
 
   const evidence = (facts.evidence ?? []).flatMap((item) => {

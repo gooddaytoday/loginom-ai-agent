@@ -48,6 +48,7 @@ for (const width of [1440, 390]) {
     await page.goto("/settings")
 
     const settings = page.getByTestId("settings-screen")
+
     if (width === 390) {
       await settings.getByRole("button", { name: "Общие", exact: true }).click()
       await page.getByRole("menuitemradio", { name: "Внешний вид", exact: true }).click()

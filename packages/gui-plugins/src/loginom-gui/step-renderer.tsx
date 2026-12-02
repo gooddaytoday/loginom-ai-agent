@@ -2,7 +2,7 @@ import { Menu } from "@opencode/ui/menu"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Spinner } from "@opencode/ui/spinner"
-import { Option } from "effect"
+import { Option, Predicate } from "effect"
 import { createMemo, createResource, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
@@ -41,6 +41,12 @@ type OutputSelection = {
   toggle(turn: string, port: string): void
 }
 
+function hostErrorCode(metadata: ToolRendererProps["metadata"]) {
+  const code = metadata.loginomHostError
+
+  if (Predicate.isString(code)) return code
+}
+
 export function registerSteps(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
   protection: ReturnType<typeof createStepProtection>,
@@ -49,8 +55,9 @@ export function registerSteps(
 ) {
   const timeline = builtinContext(ctx).timeline
   const isProtectedMetadata = (metadata: ToolRendererProps["metadata"]) => protection.row()?.metadata === metadata
+
   const isHostFailure = (metadata: ToolRendererProps["metadata"]) =>
-    Boolean(hostFailureTitle(ctx, metadata.loginomHostError))
+    Boolean(hostFailureTitle(ctx, hostErrorCode(metadata)))
 
   function isProtected(call: ToolRendererProps["call"]) {
     const row = protection.row()
@@ -116,6 +123,7 @@ export function registerSteps(
         (busySnapshot(metadata.loginom) !== undefined || Option.isSome(decodeProgress(metadata.loginomStep)))),
     handlesFailure: (metadata) => {
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+
       return (
         isProtectedMetadata(metadata) ||
         isHostFailure(metadata) ||
@@ -328,7 +336,7 @@ function Step(
 
       if (failure) return ctx.t(`failure.${failure.kind}`, { message: failure.message })
 
-      return hostFailureTitle(ctx, props.metadata.loginomHostError) ?? failureTitle(ctx, facts())
+      return hostFailureTitle(ctx, hostErrorCode(props.metadata)) ?? failureTitle(ctx, facts())
     }
 
     if (!running())
