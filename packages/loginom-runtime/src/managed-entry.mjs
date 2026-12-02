@@ -979,7 +979,8 @@ async function handle(message) {
       const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)
       if (writeReceipt?.saveProof && writeReceipt.owner === state.owner.attempt) {
         const { recordSavedWriteProof } = await import("./saved-copy-readback.mjs")
-        await recordSavedWriteProof(state.session.directory, writeReceipt, result).catch(() => undefined)
+        await recordSavedWriteProof(state.session.directory, writeReceipt, result,
+          state.bridge.verifiedSavedCopyDigest(writeReceipt.operationID)).catch(() => undefined)
       }
       const preparation = state.session.metadata.workspacePreparation
       const prepared = preparation?.state

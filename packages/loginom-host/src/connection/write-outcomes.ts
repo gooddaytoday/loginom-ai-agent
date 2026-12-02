@@ -56,8 +56,8 @@ const Record = Schema.Struct({
 })
 export type WriteRecord = typeof Record.Type
 const retentionMs = 24 * 60 * 60 * 1000
-// Earlier receipts could hash an unbound copy.
-const readProof = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ version: Schema.Literal(1), digest, step: Step })))
+// Earlier receipts did not verify every module.
+const readProof = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ version: Schema.Literal(2), digest, step: Step })))
 
 export async function readSavedWriteProof(directory: string, entry: WriteRecord) {
   if (entry.effect !== "save" || !entry.receipt.fresh || !entry.baseline.packagePath ||

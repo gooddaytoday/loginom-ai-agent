@@ -12,8 +12,8 @@ export async function savedCopyDigest(context, path, { limit = 1_048_576, ...bin
 }
 
 // A confirmed Save may outlive its IPC reply. A file hash can settle it only
-// when the first read also matches the graph bound to the exact Save admission.
-export async function recordSavedWriteProof(directory, receipt, reply) {
+// when the first read also matches every module of the exact Save admission.
+export async function recordSavedWriteProof(directory, receipt, reply, verifiedDigest) {
   const proof = receipt?.saveProof;
   const operationId = receipt?.operationID;
   const fields = reply?._meta?.loginomFields;
@@ -31,11 +31,12 @@ export async function recordSavedWriteProof(directory, receipt, reply) {
     && Array.isArray(graph.changes) && graph.changes.length === 0 && !fields.omitted?.['savedPackageGraph.changes']
     && Array.isArray(graph.uncheckedSorting) && graph.uncheckedSorting.length === 0
     && !fields.omitted?.['savedPackageGraph.uncheckedSorting'];
-  const digest = matched && /^[a-f0-9]{64}$/.test(readback.file?.hash ?? '') ? readback.file.hash : undefined;
+  const digest = matched && /^[a-f0-9]{64}$/.test(verifiedDigest ?? '') && verifiedDigest === readback.file?.hash
+    ? verifiedDigest : undefined;
   const destination = join(directory, 'saved-write-' + proof.id + '.json');
   const temporary = destination + '.' + randomUUID() + '.tmp';
   try {
-    await writeFile(temporary, JSON.stringify({ version: 1, step: fields.step, ...(digest && { digest }) }),
+    await writeFile(temporary, JSON.stringify({ version: 2, step: fields.step, ...(digest && { digest }) }),
       { flag: 'wx', mode: 0o600, flush: true });
     await rename(temporary, destination);
   } finally {

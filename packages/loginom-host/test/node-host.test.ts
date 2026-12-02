@@ -108,23 +108,43 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const replacedPath = "/fixture/packages/replaced.lgp"
   const foreignPath = "/fixture/packages/foreign.lgp"
   const editedPath = "/fixture/packages/edited.lgp"
+  const extraModulePath = "/fixture/packages/extra-module.lgp"
+  const changedModulePath = "/fixture/packages/changed-module.lgp"
+  const missingModulePath = "/fixture/packages/missing-module.lgp"
   const savedCopies = {
     [restartPath]: join(directory, "restart.lgp"),
     [replacedPath]: join(directory, "replaced.lgp"),
     [foreignPath]: join(directory, "foreign.lgp"),
     [editedPath]: join(directory, "edited.lgp"),
+    [extraModulePath]: join(directory, "extra-module.lgp"),
+    [changedModulePath]: join(directory, "changed-module.lgp"),
+    [missingModulePath]: join(directory, "missing-module.lgp"),
   }
   const nodeId = "4527f5b0-c77f-4fcc-91be-fccae0406581"
-  async function packageBytes(id: string, label: string) {
+  const moduleId = "a2530f22-0895-4207-a641-785244840db9"
+  const otherModuleId = "648350e0-c455-4453-a033-b7c1d1029bf1"
+  const otherNodeId = "e8b8da89-fef0-442f-a5e4-7a8a0896b4d7"
+  async function packageBytes(id: string, label: string, otherLabel?: string) {
     const archive = new ZipWriter(new Uint8ArrayWriter())
-    await archive.add("Unit_0/Unit.xml", new TextReader(
-      `<Unit><WorkFlow><Nodes><Item Guid="${id}" DisplayName="${label}"/></Nodes></WorkFlow></Unit>`,
-    ), { useWebWorkers: false })
+    const add = (path: string, xml: string) => archive.add(path, new TextReader(xml), { useWebWorkers: false })
+    const modules = [{ id: moduleId, node: id, label }]
+    if (otherLabel) modules.push({ id: otherModuleId, node: otherNodeId, label: otherLabel })
+    const indexed = []
+    for (const [index, unit] of modules.entries()) {
+      const path = `Unit_${index}`
+      await add(`${path}/Info.xml`, `<Info Guid="${unit.id}" Name="Unit${index + 1}"/>`)
+      await add(`${path}/Unit.xml`, `<Unit><WorkFlow><Nodes><Item Guid="${unit.node}" DisplayName="${unit.label}"/></Nodes></WorkFlow></Unit>`)
+      indexed.push(`<Item BasePath="${path}"><Info XMLFile="${path}/Info.xml"/><Unit XMLFile="${path}/Unit.xml"/></Item>`)
+    }
+    await add("PackageIndex.xml", `<PackageIndex><Units>${indexed.join("")}</Units></PackageIndex>`)
     return Buffer.from(await archive.close())
   }
   const expectedCopy = await packageBytes(nodeId, "Source")
+  const expectedMultiCopy = await packageBytes(nodeId, "Source", "Other")
   const foreignCopy = await packageBytes("39cf4420-a2c9-4455-8868-ea2605be1ae7", "Source")
   const editedCopy = await packageBytes(nodeId, "Renamed")
+  const extraModuleCopy = await packageBytes(nodeId, "Source", "Extra")
+  const changedModuleCopy = await packageBytes(nodeId, "Source", "Renamed in inactive module")
   const holdReadback = join(directory, "hold-readback")
   const readbackStarted = join(directory, "readback-started")
   const readbackClosed = join(directory, "readback-closed")
@@ -158,8 +178,16 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     const firstReadReplacements = new Map(${JSON.stringify([
       [foreignPath, foreignCopy.toString("base64")],
       [editedPath, editedCopy.toString("base64")],
+      [extraModulePath, extraModuleCopy.toString("base64")],
+      [changedModulePath, changedModuleCopy.toString("base64")],
+      [missingModulePath, expectedCopy.toString("base64")],
     ])});
-    const before = {nodes:[{id:${JSON.stringify(nodeId)}, label:'Source'}], links:[]};
+    const expectedMultiCopy = Buffer.from(${JSON.stringify(expectedMultiCopy.toString("base64"))}, 'base64');
+    const multiPackagePaths = new Set(${JSON.stringify([restartPath, changedModulePath, missingModulePath])});
+    const snapshot = (id, index, node, label) => ({id, name:'Unit'+index, label:'Unit'+index,
+      workflow:{nodes:[{id:node,label}],serviceNodes:[],links:[],serviceLinks:[]}});
+    const first = snapshot(${JSON.stringify(moduleId)}, 1, ${JSON.stringify(nodeId)}, 'Source');
+    const second = snapshot(${JSON.stringify(otherModuleId)}, 2, ${JSON.stringify(otherNodeId)}, 'Other');
     const digest = packagePath => savedCopies[packagePath]
       ? createHash('sha256').update(readFileSync(savedCopies[packagePath])).digest('hex') : undefined;
     let path, directory, validation, blockedReadback, discardRequested = false, readCleanupPending = false;
@@ -226,7 +254,9 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       const operationID=input.arguments.operation_id;
       if (input.name === 'dock_action_run' && savedCopies[path]) {
         appendFileSync(${JSON.stringify(effects)}, JSON.stringify({path,operationID})+'\\n');
-        writeFileSync(savedCopies[path], expectedCopy);
+        const multiPackage = multiPackagePaths.has(path);
+        const before = {...first.workflow, modules:multiPackage ? [first, second] : [first]};
+        writeFileSync(savedCopies[path], multiPackage ? expectedMultiCopy : expectedCopy);
         const replacement = firstReadReplacements.get(path);
         if (replacement) writeFileSync(savedCopies[path], Buffer.from(replacement, 'base64'));
         mkdirSync(directory,{recursive:true,mode:0o700});
@@ -234,7 +264,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         const save = { action_key:'package.save_checkpoint', operation_id:operationID, status:'SUCCEEDED',
           output:{package_ref:{path,active_identity:path}} };
         void readSavedPackageFacts({file:{fileExists:true,mtime:'2026-12-02T00:00:00.000Z',bytes},before})
-          .then(async ({graphs,evidence,fileExists}) => {
+          .then(async ({graphs,evidence,fileExists,packageGraphMatch}) => {
             const comparison = await compareSavedPackageGraph({bytes,graphs,before})
               .then(graph => ({status:'compared',...graph})).catch(() => ({status:'unavailable'}));
             const graph = {save_operation_id:operationID,package_path:path,...comparison};
@@ -242,7 +272,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
               loginomFields:{operationId:operationID,state:'settled',step:step(operationID,'completed')},
               loginom:loginomSaveMetadata(save,{savedFile:{fileExists,evidence}}),
             }},save,graph,value => value);
-            await recordSavedWriteProof(directory, input.writeReceipt, result);
+            await recordSavedWriteProof(directory, input.writeReceipt, result, packageGraphMatch ? evidence?.file.hash : undefined);
           }).then(() => process.send({id,error:'LOGINOM_RUNTIME_FAILED'}));
         return;
       }
@@ -496,7 +526,16 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await expect(write("restart-foreign", "restart-foreign")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     await prepare("restart-edited", "restart-edited-chat", editedPath)
     await expect(write("restart-edited", "restart-edited")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-    expect(await readFile(savedCopies[restartPath])).toEqual(expectedCopy)
+    for (const [operation, path, replacement] of [
+      ["restart-extra-module", extraModulePath, extraModuleCopy],
+      ["restart-changed-module", changedModulePath, changedModuleCopy],
+      ["restart-missing-module", missingModulePath, expectedCopy],
+    ] as const) {
+      await prepare(operation, `${operation}-chat`, path)
+      await expect(write(operation, operation)).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      expect(await readFile(savedCopies[path])).toEqual(replacement)
+    }
+    expect(await readFile(savedCopies[restartPath])).toEqual(expectedMultiCopy)
     expect(await readFile(savedCopies[foreignPath])).toEqual(foreignCopy)
     expect(await readFile(savedCopies[editedPath])).toEqual(editedCopy)
     await host.close()
@@ -512,7 +551,9 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await check("restart-replaced-chat", "restart-replaced")).toMatchObject({
       status: "unknown", readback: "changed",
     })
-    for (const operation of ["restart-foreign", "restart-edited"]) {
+    for (const operation of [
+      "restart-foreign", "restart-edited", "restart-extra-module", "restart-changed-module", "restart-missing-module",
+    ]) {
       expect(await checkBeforeContinue(`${operation}-chat`)).toEqual({ ready: false })
       expect(await check(`${operation}-chat`, operation)).toMatchObject({ status: "unknown", readback: "changed" })
     }
@@ -526,7 +567,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
       .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", ...readbackEffects,
         "unrelated-to-copy", "committed", "partial", "unrelated", "undelivered", "dead", "restart-save", "restart-replaced",
-        "restart-foreign", "restart-edited"])
+        "restart-foreign", "restart-edited", "restart-extra-module", "restart-changed-module", "restart-missing-module"])
     await writeFile(holdReadback, "")
     async function waitForReadbackMarker(file: string) {
       const deadline = AbortSignal.timeout(5_000)
