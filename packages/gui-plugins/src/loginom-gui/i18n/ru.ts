@@ -126,6 +126,21 @@ export const dict = {
 } satisfies Record<keyof typeof en | `${"output.rows" | "output.columns"}.${"few" | "many"}`, string>
 
 export default {
+  "close.title": "Закрыть разговор?",
+  "close.message": "Пакет «{{package}}» в разговоре «{{conversation}}» не сохранён.",
+  "close.untitledPackage": "Новый пакет",
+  "close.untitledConversation": "Новый разговор",
+  "close.save": "Сохранить в Loginom",
+  "close.discard": "Закрыть без сохранения",
+  "close.cancel": "Отмена",
+  "close.pending": "Завершаем работу в Loginom…",
+  "close.stateFailed": "Не удалось проверить состояние пакета в Loginom.",
+  "close.failed": "Не удалось закрыть пакет в Loginom.",
+  "close.saveFailed": "Не удалось подтвердить сохранение и закрытие пакета в Loginom.",
+  "close.needsDestination": "Выберите путь и сохраните пакет в окне Loginom, затем повторите закрытие.",
+  "close.keptOpen": "Разговор остался открыт.",
+  "close.savedNote": "Вы сохранили «{{package}}» перед закрытием",
+  "close.discardedNote": "Закрыто без сохранения",
   "failure.title": "Шаг не выполнен",
   "failure.checkTitle": "Нужно проверить состояние",
   "failure.appliedTitle": "Шаг применён",

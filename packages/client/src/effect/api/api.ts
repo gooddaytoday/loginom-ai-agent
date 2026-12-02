@@ -590,6 +590,21 @@ export type ExperimentalSessionExportOperation<E = never> = (
   input: ExperimentalSessionExportInput,
 ) => Effect.Effect<ExperimentalSessionExportOutput, E>
 
+export type ExperimentalSessionTreeGetInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionTreeGetOutput = { readonly sessionIDs: ReadonlyArray<Session.ID> }
+export type ExperimentalSessionTreeGetOperation<E = never> = (
+  input: ExperimentalSessionTreeGetInput,
+) => Effect.Effect<ExperimentalSessionTreeGetOutput, E>
+
+export type ExperimentalSessionTreeRemoveInput = {
+  readonly sessionID: Session.ID
+  readonly confirmedSessionIDs: ReadonlyArray<Session.ID>
+}
+export type ExperimentalSessionTreeRemoveOutput = void
+export type ExperimentalSessionTreeRemoveOperation<E = never> = (
+  input: ExperimentalSessionTreeRemoveInput,
+) => Effect.Effect<ExperimentalSessionTreeRemoveOutput, E>
+
 export type ExperimentalSessionSkillInput = {
   readonly sessionID: Session.ID
   readonly id: Skill.ID
@@ -1500,6 +1515,10 @@ export interface ExperimentalSessionApi<E = never> {
   readonly stats: ExperimentalSessionStatsOperation<E>
   readonly import: ExperimentalSessionImportOperation<E>
   readonly export: ExperimentalSessionExportOperation<E>
+  readonly tree: {
+    readonly get: ExperimentalSessionTreeGetOperation<E>
+    readonly remove: ExperimentalSessionTreeRemoveOperation<E>
+  }
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
   readonly instructions: {

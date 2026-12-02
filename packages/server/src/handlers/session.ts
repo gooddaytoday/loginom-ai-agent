@@ -224,6 +224,29 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "experimental.session.tree.get",
+        Effect.fn(function* (ctx) {
+          const sessionIDs = yield* session
+            .treeIDs(ctx.params.sessionID)
+            .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
+          return { sessionIDs }
+        }),
+      )
+      .handle(
+        "experimental.session.tree.remove",
+        Effect.fn(function* (ctx) {
+          const sessionID = ctx.params.sessionID
+          yield* session.removeTree({ sessionID, confirmedSessionIDs: ctx.payload.confirmedSessionIDs }).pipe(
+            Effect.catchTags({
+              "Session.NotFoundError": missingSession,
+              "Session.DeleteTreeChangedError": () =>
+                new ConflictError({ resource: sessionID, message: "The session tree changed" }),
+            }),
+          )
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
         "session.environment",
         Effect.fn(function* (ctx) {
           yield* session
