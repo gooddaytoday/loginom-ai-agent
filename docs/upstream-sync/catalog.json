@@ -444,6 +444,9 @@
       "id": "CAT-09",
       "title": "Desktop main process, preload, renderer and window tests",
       "note": "Plugin inventory is ready without waiting for the bundled CLI; setup still resolves the CLI before starting a main plugin (LAB-2276).",
+      "notes": {
+        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2984: enable the Loginom settings check and save scenario and verify the Settings entry at the foot of the Desktop sidebar at wide and narrow widths."
+      },
       "paths": ["packages/desktop/**"]
     },
     {
@@ -469,6 +472,9 @@
     {
       "id": "CAT-31",
       "title": "Conversation folders and Desktop navigation (C1.4a)",
+      "notes": {
+        "packages/app/src/shell/mobile-drawer.css": "LAB-2984: the navigation list fills the left drawer so Settings stays at the bottom."
+      },
       "paths": [
         "packages/app/src/new-session/composer-adapter.ts", "packages/app/src/new-session/session-create-outcome.ts",
         "packages/app/src/new-session/screen.tsx", "packages/app/src/new-session/view.tsx",
