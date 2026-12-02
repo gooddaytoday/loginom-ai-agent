@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+// The browser loads this module for local package previews (package-schema.ts), so it must not import Node modules.
 import {
   child, children, items, readSavedNode, readSavedWorkflow, withSavedPackage,
   type SavedNode, type SavedWorkflow, type XmlElement,
@@ -23,7 +23,8 @@ export function reviewGraph(bytes: Uint8Array) {
     const nodes = new Map<string, { guid: string; label: string; x: number; y: number; settings: string }>()
     const links = new Map<string, SavedWorkflow["links"][number]>()
 
-    function register(node: SavedNode) {
+    // Nodes register one at a time: the duplicate GUID check runs before the digest is awaited.
+    async function register(node: SavedNode) {
       const component = child(node.element, "Component")
       const engine = child(component, "Engine")
       const { guid, label } = nodeIdentity(node, engine)
@@ -33,23 +34,23 @@ export function reviewGraph(bytes: Uint8Array) {
 
       if (!guid || nodes.has(guid) || !Number.isFinite(x) || !Number.isFinite(y))
         throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
-      const settings = createHash("sha256")
-        .update(JSON.stringify(Array.from(engine?.attributes ?? [])
-          .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort()))
-        .update(children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join(""))
-        .update(JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(String).sort()))
-        .digest("hex")
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(
+        JSON.stringify(Array.from(engine?.attributes ?? [])
+          .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort()) +
+        children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join("") +
+        JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(String).sort())))
+      const settings = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
       nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings })
     }
 
-    function visit(graph: SavedWorkflow) {
+    async function visit(graph: SavedWorkflow) {
       if (!graph.root) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
 
       for (const node of graph.nodes) {
-        register(node)
-        if (node.submodel) visit(node.submodel)
+        await register(node)
+        if (node.submodel) await visit(node.submodel)
       }
-      for (const element of items(child(graph.root, "ServiceNodes"))) register(readSavedNode(element))
+      for (const element of items(child(graph.root, "ServiceNodes"))) await register(readSavedNode(element))
 
       for (const link of graph.links) {
         const key = JSON.stringify([link.source_node_guid, link.source_port_guid, link.target_node_guid, link.target_port_guid])
@@ -64,7 +65,7 @@ export function reviewGraph(bytes: Uint8Array) {
 
     if (!paths.length || paths.length > 50) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
 
-    for (const path of paths) visit(readSavedWorkflow(child(await xml(path + "/Unit.xml"), "WorkFlow"), 12))
+    for (const path of paths) await visit(readSavedWorkflow(child(await xml(path + "/Unit.xml"), "WorkFlow"), 12))
 
     if ([...links.values()].some((link) => !nodes.has(link.source_node_guid) || !nodes.has(link.target_node_guid)))
       throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
