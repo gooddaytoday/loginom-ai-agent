@@ -197,6 +197,8 @@ for (const width of [1280, 390]) {
       await expect(schema.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toContainText(
         "Продажи — v2.lgp",
       )
+      await expect(withChanges).toHaveAttribute("aria-pressed", "true")
+      await expect(changed.getByRole("button", { name: "Импорт продаж" })).toHaveAttribute("aria-pressed", "true")
     }
     await schema.getByRole("button", { name: "Вернуться к разговору" }).click()
     await expect(page).toHaveURL(sessionHref(sessionID))
@@ -209,6 +211,31 @@ for (const width of [1280, 390]) {
         { method: "undo-save", input: { sessionID, path: version, recordID: savedRecordID } },
       ])
     }
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`marks a confirmed CSV encoding change on the diagram at ${width}px`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { review: "encoding", width })
+
+    await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+    const nodes = card.getByRole("list", { name: "Изменённые узлы" })
+    await expect(nodes.getByRole("listitem")).toHaveCount(1)
+    await expect(nodes.getByText("Импорт продаж", { exact: true })).toBeVisible()
+    await expect(nodes.getByText("изменены настройки")).toBeVisible()
+    await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+
+    const changed = page.getByRole("region", { name: "Схема пакета с изменениями" })
+    const changedImporter = changed.getByRole("button", { name: "Импорт продаж" })
+    await expect(changedImporter).toHaveAccessibleDescription("Изменён")
+    await expect(changedImporter.getByText("Изменён", { exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`loginom-schema-encoding-${width}.png`), animations: "disabled" })
+
+    await page.getByRole("button", { name: "Как было" }).click()
+    const prior = page.getByRole("region", { name: "Схема пакета до изменений" })
+    const importer = prior.getByRole("button", { name: "Импорт продаж" })
+    await expect(importer).toBeVisible()
+    await expect(importer).not.toHaveAccessibleDescription("Изменён")
   })
 }
 

@@ -802,7 +802,7 @@
         "packages/app/e2e/utils/loginom-windows.ts": "LAB-2592 provides idle responses for scenarios that opt into the built-in header RPCs from PR #1533.",
         "packages/app/e2e/utils/timeline.ts": "LAB-2697: emit the typed execution interruption in the stop-continuation fixture.",
         "packages/app/e2e/utils/loginom-package-changes.ts": "LAB-2697: return distinct publication receipts across isolated tabs and represent a running continuation and its stop, with assistant errors or idle markers.",
-        "packages/app/e2e/regression/loginom-schema.spec.ts": "C3.21b: open both comparison modes from the confirmed Loginom Save fixture and verify revision ownership.",
+        "packages/app/e2e/regression/loginom-schema.spec.ts": "C3.21b: open both comparison modes from the confirmed Loginom Save fixture, verify revision ownership, mark encoding-only edits and return to the changes after saving.",
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2697: exercise publication-bound mutations, recovery from two tabs, and hide the previous card’s actions during a continuation and restore them after a stop in both timelines.",
         "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing.",
         "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",

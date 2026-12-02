@@ -8,7 +8,7 @@ import { nodeRows } from "../package-changes-data"
 import type { PackageSelection } from "../contract"
 import type { PackageCopy } from "../copy"
 import { profileDirectory } from "../profile-service"
-import { PackageSchema, type Node, type Port } from "./contract"
+import { guid, PackageSchema, type Node, type Port } from "./contract"
 import { buildDiagram, cardHeight, cardWidth, componentKey, componentName, nativePortKey, type Diagram } from "./graph"
 import { settings } from "./settings"
 import type definition from "../index"
@@ -212,7 +212,7 @@ function WorkflowView(props: {
   const rows = createMemo(() => {
     const current = changes()
 
-    return new Map(current ? nodeRows(current, props.t).map((row) => [row.guid, row]) : [])
+    return new Map(current ? nodeRows(current, props.t).map((row) => [guid(row.guid) ?? row.guid, row]) : [])
   })
   const marks = createMemo(() => {
     const pair = diff()
@@ -221,7 +221,9 @@ function WorkflowView(props: {
   })
 
   const changeMark = (node: Node) => {
-    if (showingChanges() && node.guid && !node.boundary_role) return marks()?.get(node.guid)?.kind
+    if (!showingChanges() || !node.guid || node.boundary_role) return
+
+    return marks()?.get(node.guid)?.kind ?? (rows().get(node.guid)?.kind === "changed" ? "changed" : undefined)
   }
 
   const selectedChange = () => {
@@ -602,7 +604,14 @@ function SchemaDiagram(props: DiagramProps) {
           <Show when={props.comparisonSession}>
             {(session) => (
               <Show when={ready()?.comparison?.changes} keyed>
-                {(changes) => <PackageChangesCard changes={changes} session={session()} actionsOnly />}
+                {(changes) => (
+                  <PackageChangesCard
+                    changes={changes}
+                    session={session()}
+                    actionsOnly
+                    onSaved={() => props.dispatch({ type: "mode", mode: "after" })}
+                  />
+                )}
               </Show>
             )}
           </Show>

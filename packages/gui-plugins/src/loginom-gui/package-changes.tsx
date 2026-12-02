@@ -64,6 +64,7 @@ export function PackageChangesCard(props: {
   changes: PackageChanges
   session: MountedSession
   actionsOnly?: boolean
+  onSaved?: () => void
   openSchema?: (session: MountedSession, changes: ChangesWithSchema) => void
 }) {
   const ctx = usePlugin<typeof definition>()
@@ -261,7 +262,9 @@ export function PackageChangesCard(props: {
         }
       })()
 
+      if (controller.signal.aborted) return
       send({ kind: "success", outcome: result })
+      if ((action === "save" || action === "checkSave") && result.kind === "saved") props.onSaved?.()
     } catch (error) {
       send({ kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))), replacement })
     }

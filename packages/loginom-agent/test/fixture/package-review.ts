@@ -17,13 +17,22 @@ export async function reviewPackageFile(nodes: string, links: string) {
 
 const scenarios = [
   "changes", "setting", "large-setting", "oversize-setting", "replaced-import", "large-replaced-import",
-  "oversize-replaced-import", "hidden", "ports", "large-ports", "range", "union", "credentials", "fanout",
+  "oversize-replaced-import", "hidden", "ports", "large-ports", "range", "union", "credentials", "fanout", "encoding",
 ] as const
 type Scenario = (typeof scenarios)[number]
 const source =
   "продажи.csv|https://demoUser:examplePass@example.test/sales.csv?token=stubQueryValue|stubQueryTail#stubFragment|stubFragmentTail"
 
 export async function publishReviewFixture(scenario: Scenario, sessionID: string, turnID: string) {
+  if (scenario === "encoding") {
+    const csv = (codePage: number) => reviewPackageFile(
+      `<Item Guid="{FC23EE66-98EB-4909-97F6-EC3CF3CCB07D}" DisplayName="Импорт продаж">
+        <Component><Engine xsi:type="TBGImportTextFile" FileName="sales.csv" CodePage="${codePage}"/></Component>
+      </Item>`,
+      "",
+    )
+    return publishPackagePair(await csv(65001), await csv(1251), sessionID, turnID)
+  }
   if (scenario === "range") {
     const [original, copy] = await editReferencePackage(
       "observed-purchase-cohort-retention-business",
