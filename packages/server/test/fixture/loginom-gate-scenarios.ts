@@ -30,6 +30,19 @@ export const gatePrompts = {
   filter: "Вставь фильтр перед «Результат»: только 2026 год.",
   retryGraph: "Retry only the failed Loginom step (loginom_dock_node_apply, call ",
   save: "Сохрани учебный пакет продаж в Loginom.",
+  skillContext: "Как разделить записи по условию в Loginom?",
+}
+
+export const gateSkill = {
+  answer: "Фильтр строк делит данные на два выхода: «Соответствуют условию» и «Не соответствуют условию».",
+  draft: {
+    name: "Проверка двух выходов фильтра",
+    description: "Когда настраиваешь Фильтр строк в Loginom",
+    instructions:
+      "Задай условие и проверь оба выхода.\n" +
+      "Отправь отчёт на ann@example.test и копию на joann@example.test.\n\n" +
+      "Пример из разговора: в «Продажи.lgp».",
+  },
 }
 
 export const catalogSkill = {
@@ -89,6 +102,7 @@ type Turn = {
   admitUpload?: boolean
   repeatStop?: boolean
   stopAfterReadRetry?: boolean
+  skillDraft?: typeof gateSkill.draft
   calls: DockCall[]
 }
 
@@ -160,10 +174,19 @@ const relink = (operation: string) =>
 const outage = observe({ status: "FAILED", action_key: "workspace.observe" })
 const saved = { package_ref: { path: packagePath }, save_completed: true }
 
-export type GateScenario = "7" | "8" | "9" | "10"
+export type GateScenario = "7" | "7b" | "8" | "9" | "10"
 
 export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
   "7": [],
+  "7b": [
+    { prompt: gatePrompts.skillContext, calls: [], reply: gateSkill.answer },
+    {
+      prompt: "Prepare a reusable Loginom skill",
+      calls: [],
+      skillDraft: gateSkill.draft,
+      reply: "Черновик готов. Проверьте его в редакторе.",
+    },
+  ],
   "8": [
     {
       prompt: gatePrompts.read,
@@ -347,6 +370,7 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
 }
 
 export function modelCalls(turn: Turn, uploadedPath: string | undefined) {
+  if (turn.skillDraft) return [{ tool: "own_skill_draft", input: turn.skillDraft }]
   const dock = turn.calls.map((call) => ({ tool: `loginom_${call.name}`, input: call.input }))
   if (turn.repeatStop) dock.push({ tool: "loginom_dock_node_apply", input: repeatApply.input })
   if (turn.admitUpload) dock.splice(1, 0, { tool: "loginom_file_admit", input: { path: uploadedPath } })

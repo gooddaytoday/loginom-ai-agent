@@ -2,7 +2,15 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Schema } from "effect"
-import { catalogSkill, gatePrompts, packagePath, salesCsv, salesFile, uploadPath } from "../../../server/test/fixture/loginom-gate-scenarios"
+import {
+  catalogSkill,
+  gatePrompts,
+  gateSkill,
+  packagePath,
+  salesCsv,
+  salesFile,
+  uploadPath,
+} from "../../../server/test/fixture/loginom-gate-scenarios"
 import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
 import { recordNotifications } from "../utils/notifications"
 
@@ -39,6 +47,112 @@ async function openTrial(page: Page, editor: Locator) {
 
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
 }
+
+test("7б · Сохранить навык из разговора", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw new Error("Missing Playwright app URL")
+  await withLoginomGate({ page, baseURL, scenario: "7b", info }, async (gate) => {
+    await gate.editor.fill(gatePrompts.skillContext)
+    await gate.submit.click()
+    await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    const create = page.getByRole("button", { name: "Save as skill", exact: true })
+    await create.click()
+    await expect(page.getByText("Could not prepare a skill draft. Try again.", { exact: true })).toBeVisible()
+    await create.click()
+
+    await expect(page.getByRole("heading", { name: "New skill", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "From conversation", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    const name = page.getByRole("textbox", { name: "Name", exact: true })
+    const description = page.getByRole("textbox", { name: "When the agent should use it", exact: true })
+    const instructions = page.getByRole("textbox", { name: "What to do", exact: true })
+    await expect(name).toHaveValue(gateSkill.draft.name)
+    await expect(description).toHaveValue(gateSkill.draft.description)
+    await expect(instructions).toHaveValue(gateSkill.draft.instructions)
+
+    const remove = (value: string) =>
+      page
+        .getByRole("listitem")
+        .filter({ has: page.getByText(value, { exact: true }) })
+        .getByRole("button", { name: "Remove", exact: true })
+
+    const save = page.getByRole("button", { name: "Save draft", exact: true })
+    await remove("Продажи.lgp").click()
+    await remove("ann@example.test").click()
+    await expect(instructions).toHaveValue(
+      "Задай условие и проверь оба выхода.\nОтправь отчёт и копию на joann@example.test.\n\nПример из разговора.",
+    )
+    await expect(remove("joann@example.test")).toBeVisible()
+    await expect(save).toBeEnabled()
+    await name.fill("solo@example.test")
+    await remove("solo@example.test").click()
+    await expect(name).toHaveValue("")
+    await expect(save).toBeDisabled()
+
+    const edited = "Проверка результатов фильтра"
+    await name.fill(edited)
+    const report = String.raw`C:\Program Files\Work\report.csv`
+    await instructions.fill(
+      "Проверь итоговую сумму и отправь отчёт на ann@example.test:\n" +
+      `Сверь число строк в ${report}, затем сравни колонки.`,
+    )
+    await remove("ann@example.test").click()
+    await expect(instructions).toHaveValue(
+      "Проверь итоговую сумму и отправь отчёт:\n" +
+      `Сверь число строк в ${report}, затем сравни колонки.`,
+    )
+    await remove(report).click()
+    const remaining = "Проверь итоговую сумму и отправь отчёт:\nСверь число строк, затем сравни колонки."
+    await expect(instructions).toHaveValue(remaining)
+
+    const archive = String.raw`C:\Work\archive`
+    const programFiles = String.raw`C:\Program Files`
+    await instructions.fill(`${remaining}\nОткрой ${archive} и сравни с backup.csv.\nПроверь каталог ${programFiles}.`)
+    await expect(remove("backup.csv")).toBeVisible()
+    await remove(archive).click()
+    await expect(remove("backup.csv")).toBeVisible()
+    await remove(programFiles).click()
+
+    const savedInstructions = `${remaining}\nОткрой и сравни с backup.csv.\nПроверь каталог.`
+    await expect(instructions).toHaveValue(savedInstructions)
+
+    const created = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/rpc/loginom.own-skills/create" && response.ok(),
+    )
+
+    await expect(save).toBeEnabled()
+    await instructions.scrollIntoViewIfNeeded()
+    await gateScreenshot(page, info, "07b-redacted")
+    await save.click()
+
+    expect((await created).request().postDataJSON()).toMatchObject({ input: { draft: { instructions: savedInstructions } } })
+
+    await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
+    const saved = page.getByRole("article").filter({ has: page.getByRole("heading", { name: edited, exact: true }) })
+    await expect(saved.getByText("From conversation", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Draft", { exact: true })).toBeVisible()
+    await expect(page.getByRole("heading", { name: gateSkill.draft.name, exact: true })).toHaveCount(0)
+    await page.reload()
+    await expect(saved).toBeVisible()
+    expect((await gate.status()).calls).toEqual([])
+    await gateScreenshot(page, info, "07b-own-catalog")
+  })
+})
+
+test("7б · В разговоре дашборда нет действия сохранения навыка", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw new Error("Missing Playwright app URL")
+  await withLoginomGate({ page, baseURL, scenario: "7b", info, dashboard: true }, async (gate) => {
+    await gate.editor.fill(gatePrompts.skillContext)
+    await gate.submit.click()
+    await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    await expect(gate.submit).toBeDisabled()
+    await page.reload()
+    await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Save as skill", exact: true })).toHaveCount(0)
+    await gateScreenshot(page, info, "07b-dashboard")
+  })
+})
 
 test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
   test.setTimeout(120_000)
