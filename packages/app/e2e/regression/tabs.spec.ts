@@ -284,6 +284,7 @@ for (const viewport of [
 
     const calls: Schema.Json[] = []
     let status: "ready" | "unconfigured" | "recoverable-error" | "error" = "ready"
+    let statusUnavailable = false
     let generation = 1
     let username = "analyst"
     let holdStatus: Promise<void> | undefined
@@ -329,6 +330,7 @@ for (const viewport of [
       if (method === "status") {
         await holdStatus
 
+        if (statusUnavailable) return route.fulfill({ status: 503 })
         if (status === "error")
           return route.fulfill({ status: 400, json: RpcError.make({ type: "unavailable", message: "Unavailable" }) })
 
@@ -546,7 +548,8 @@ for (const viewport of [
     await expect(graph.getByRole("button", { name: "Фильтр продаж" })).toHaveAttribute("aria-pressed", "true")
     await variables.click()
     await expect(table).toHaveCount(0)
-    await page.route(statusRoute, (route) => route.fulfill({ status: 503 }), { times: 1 })
+    // The background connection check can consume a one-shot response before the variables read.
+    statusUnavailable = true
     const failedStatus = page.waitForResponse((response) => statusRoute.test(response.url()) && response.status() === 503)
 
     await variables.click()
@@ -555,6 +558,7 @@ for (const viewport of [
     const error = page.getByRole("alert").filter({ hasText: "Не удалось прочитать переменные пакета." })
 
     await expect(error).toBeVisible()
+    statusUnavailable = false
     await page.getByRole("button", { name: "Повторить", exact: true }).click()
     await expect(table).toBeVisible()
     await expect(error).toHaveCount(0)
