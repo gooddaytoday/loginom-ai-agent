@@ -1,9 +1,9 @@
-import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { nodeCounts } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
+import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import type definition from "./index"
 import { PackageViewButton, type PackageViewConnection } from "./package-view"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
@@ -102,11 +102,9 @@ export function PackageChangesCard(props: {
     return current?.generation === owner.generation && current.username === owner.username && server.client === owner.client
   }
   let previewChecked = false
-  createEffect(() => {
+  createKeyed(() => props.connection(props.session.server.id), (connection) => {
     if (previewChecked) return
     const owner = props.session
-    const connection = props.connection(owner.server.id)
-    if (!connection) return
     previewChecked = true
     // The card may have loaded before the connection status. Bind a fresh journal read once.
     const bound = { ...connection, client: owner.server.client }
