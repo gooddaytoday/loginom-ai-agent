@@ -1015,8 +1015,9 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           const recoveryRequired = result.recoveryPending && !("activeWork" in result && result.activeWork === true)
           if (recoveryRequired && !writes) await abandon(run)
-          if (recoveryRequired || ("readCleanupPending" in result && result.readCleanupPending === true))
-            service.markRuntimeStale(run.chat)
+          const readCleanupPending = "readCleanupPending" in result && result.readCleanupPending === true
+          if (recoveryRequired || readCleanupPending)
+            service.markRuntimeStale(run.chat, readCleanupPending ? "read-cleanup" : "uncertain")
           if (!writes && result.recoveryPending === false) {
             // Only this owner and runtime can prove completion of its prior async work.
             // Keep records durable across wait timeouts; a restart recovers them.
@@ -1042,7 +1043,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const packageAccess = Schema.is(PackageRecheck)(candidate)
             ? await service.packageAccess(candidate, { chat: run.chat, generation: lease.generation }).catch(() => undefined)
             : undefined
-          const body = result.result
+          let body = result.result
+          if (input.name === prepareTool.name && !result.recoveryPending && Schema.is(DockReply)(body) &&
+            loginomResultState(body) === "completed" && service.takeReadCleanupRestart(run.chat))
+            body = { ...body, _meta: { ...body._meta, loginomWindowRestarted: true } }
           const manualEdits =
             pendingEdits && Schema.is(DockReply)(body) && loginomResultState(body) !== "failed" &&
             (Schema.is(LoginomReceiptIdentity)(body._meta?.loginom) ||
@@ -1074,6 +1078,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           reply({ id: data.id, result: body }, lease.generation)
         } catch (error) {
           if (error instanceof Error && error.message === "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED") {
+            service.markRuntimeStale(run.chat, "read-cleanup")
             if (writes && write) await writes.finish(write, "not_applied")
             if (recovery.id) {
               await service.journal.settle(recovery.id, true)

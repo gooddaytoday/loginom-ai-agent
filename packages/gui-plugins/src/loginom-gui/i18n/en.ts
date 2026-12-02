@@ -6,6 +6,7 @@ export const dict = {
   "step.label": "Loginom step",
   "step.running": "Working in Loginom…",
   "step.stopped": "Step stopped",
+  "step.windowRestarted": "Loginom window restarted",
   "step.done": "Completed a step in Loginom",
   "step.pending": "Received an interim result from Loginom",
   "step.import": "Read the table",

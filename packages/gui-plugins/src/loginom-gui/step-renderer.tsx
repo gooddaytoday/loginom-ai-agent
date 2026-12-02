@@ -73,11 +73,13 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
     separate: true,
     project: projectUploadSteps,
     matches: (status, metadata, stopped) =>
+      (status === "completed" && metadata.loginomWindowRestarted === true) ||
       Option.isSome(decodeFacts(metadata.loginom)) ||
       ((stopped || status === "running" || status === "streaming") &&
         Option.isSome(decodeProgress(metadata.loginomStep))),
     handlesFailure: (metadata) => {
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+
       return Boolean(completedUpload(facts) || failureReason(ctx, facts))
     },
     render: (props) => <Step {...props} confirmed={confirmed} selection={selection} />,
@@ -89,6 +91,7 @@ function Step(props: ToolRendererProps & { confirmed: StepConfirmation; selectio
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
   const facts = () => Option.getOrUndefined(outcome())
+  const windowRestarted = () => props.status === "completed" && props.metadata.loginomWindowRestarted === true
 
   const upload = () => completedUpload(facts())
   const uploadIsPrimary = () => facts()?.kind === "upload"
@@ -150,10 +153,14 @@ function Step(props: ToolRendererProps & { confirmed: StepConfirmation; selectio
     if (failed())
       return upload()?.issue === "open_unconfirmed" ? ctx.t("failure.packageOpenUnconfirmed") : failureTitle(ctx, facts())
 
-    if (!running())
+    if (!running()) {
+      if (windowRestarted() && !facts()) return ctx.t("step.windowRestarted")
+
       return loginomStepPhrase(ctx, outcome(), {
         pending: props.metadata.loginomPending === true,
       })
+    }
+
     const step = progress()
 
     if (!step) return ctx.t("step.running")
@@ -235,6 +242,9 @@ function Step(props: ToolRendererProps & { confirmed: StepConfirmation; selectio
       <ul id={id} hidden={!open() || details().length === 0} class="min-w-0 break-words ps-7 text-v2-text-text-faint">
         <For each={details()}>{(detail) => <li>{detail}</li>}</For>
       </ul>
+      <Show when={windowRestarted() && facts()}>
+        <p role="status" class="ps-7">{ctx.t("step.windowRestarted")}</p>
+      </Show>
       <Show when={props.sessionKey && props.id && props.confirmed(props.sessionKey, props.id)}>
         <p role="status" class="ps-7">
           {ctx.t("failure.retried")}

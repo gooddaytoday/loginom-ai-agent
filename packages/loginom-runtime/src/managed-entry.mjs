@@ -742,7 +742,8 @@ async function handle(message) {
         result: {
           activeWork: state.bridge.hasActiveWork(),
           unsettledWork: state.bridge.hasUnsettledWork(),
-          ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
+          ...(state.bridge.hasReadCleanupPending() || state.bridge.hasUnconfirmedNodeOutputCleanup()
+            ? { readCleanupPending: true } : {}),
           dispatching: state.controller !== undefined,
           busy: state.protectedOperation.snapshot() ?? null,
         },
@@ -794,15 +795,18 @@ async function handle(message) {
       if (state.controller || state.nodeOutput || state.packageAction || state.packageReleased
         || state.bridge.hasUnconfirmedNodeOutputCleanup() || state.placingWindow || state.packageStateRead
         || state.protectedOperation.snapshot()?.active || message.input?.generation !== state.owner.generation) {
-        send({ id: message.id, result: null })
+        send({ id: message.id, result: { sample: null } })
         return
       }
       const controller = new AbortController()
       const pending = Promise.resolve(state.bridge.readNodeOutput(message.input, controller.signal))
       state.nodeOutput = { controller, pending }
       try {
-        const result = await pending
-        send({ id: message.id, result: controller.signal.aborted || state.closing ? null : result })
+        const sample = await pending
+        const result = state.bridge.hasUnconfirmedNodeOutputCleanup()
+          ? { sample: null, readCleanupPending: true }
+          : { sample: controller.signal.aborted || state.closing ? null : sample }
+        send({ id: message.id, result })
       } finally {
         state.nodeOutput = undefined
       }
