@@ -1,5 +1,5 @@
 import { packageCopyJournal } from "./package-copy-source.mjs"
-import { packageCopyStorage } from './package-copy-storage.mjs'
+import { maxCopyPackageBytes, packageCopyStorage } from './package-copy-storage.mjs'
 import { PackageCopyError } from '../client/lib/package-copy.mjs'
 import { createRequire } from "node:module"
 import { randomUUID } from "node:crypto"
@@ -438,10 +438,11 @@ async function handle(message) {
           file: packageCopyJournal(input.stateDir, input.connection, input.chat),
           root: state.uploadDirectory,
           storage: packageCopyStorage(state.windowPage, {url:config.loginomUrl, account:input.connection.username}),
+          copyWriteID: () => toolInvocation.getStore()?.copyWriteID,
         },
         browserSecrets: knownSecrets,
         nodeOutputPages: () => authenticated.context.pages(),
-        protectOperation: operationId => state.protectedOperation.begin(operationId, toolInvocation.getStore()),
+        protectOperation: operationId => state.protectedOperation.begin(operationId, toolInvocation.getStore()?.invocation),
         presentCopyReview: review => { state.packageCopyReview = review },
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         presentNodeReply: async (reply, project) => {
@@ -676,8 +677,13 @@ async function handle(message) {
       try {
         await schemaRead
         controller.signal.throwIfAborted()
-        const digest = await savedCopyDigest(state.browser, message.input.packagePath,
-          { origin: state.owner.origin, username: state.owner.account, limit: maxPackageBytes })
+        const { packagePath, copy } = message.input
+        const digest = await savedCopyDigest(state.browser, packagePath, {
+          origin: state.owner.origin,
+          username: state.owner.account,
+          limit: copy === true ? maxCopyPackageBytes : maxPackageBytes,
+          ...(copy === true && { pathname: state.owner.pathname }),
+        })
         controller.signal.throwIfAborted()
         send({ id: message.id, result: digest })
       } finally {
@@ -974,7 +980,8 @@ async function handle(message) {
       if (graphBefore) send({ id: message.id, progress: { graphBefore } })
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
-      const reply = await toolInvocation.run(message.input.invocation, () => withStepProgress({
+      const copyWriteID = writeReceipt?.owner === state.owner.attempt ? writeReceipt.copyWriteID : undefined
+      const reply = await toolInvocation.run({ invocation: message.input.invocation, copyWriteID }, () => withStepProgress({
         name,
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,

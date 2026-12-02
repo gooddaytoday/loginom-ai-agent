@@ -45,13 +45,14 @@ export async function recordSavedWriteProof(directory, receipt, reply, verifiedD
 }
 
 export function readSavedBytes(page, input) {
-  return page.evaluate(async ({ path, limit, origin, username, unsizedStream }) => {
+  return page.evaluate(async ({ path, limit, origin, pathname, username, unsizedStream }) => {
     const active = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection;
     const connection = active();
     const session = connection?.Session;
     const ownsSession = () => !!session && connection?.Connected && !!connection.UserName
       && active() === connection && connection.Session === session
-      && (origin === undefined || (location.origin === origin && connection.UserName === username));
+      && (origin === undefined || (location.origin === origin && connection.UserName === username))
+      && (pathname === undefined || location.pathname === pathname);
     if (!ownsSession()) return null;
     const storage = await session.get_FileStorage();
     if (!ownsSession()) return null;

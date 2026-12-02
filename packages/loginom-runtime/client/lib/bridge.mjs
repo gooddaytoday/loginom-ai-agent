@@ -669,7 +669,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     copyStarted = true;
                     edit = await copies.execute('begin', {
                       originalPath:requestedPreparation.package_path, operationId:args.operation_id ?? null,
-                    }, extra.signal);
+                    }, extra.signal, packageCopy.copyWriteID?.());
                   }
                   copyOpened = true;
                   preparationRequest = {...preparationRequest, package_path:edit.path};

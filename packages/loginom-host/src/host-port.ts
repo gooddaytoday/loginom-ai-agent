@@ -1017,6 +1017,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(write ? { writeReceipt: {
                 ...write.receipt,
                 ...(write.effect === "save" && { saveProof: { id: write.id, path: write.baseline.packagePath } }),
+                ...(write.operation === "dock_prepare" && write.copyRetryKey && { copyWriteID: write.id }),
               } } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },

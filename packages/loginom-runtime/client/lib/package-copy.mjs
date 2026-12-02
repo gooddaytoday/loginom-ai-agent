@@ -257,7 +257,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       throw error instanceof PackageCopyError && error.code !== 'state_check_required' ? error : notApplied();
     }
   }
-  async function run(action, input = {}, signal) {
+  async function run(action, input = {}, signal, beginWriteID) {
     abortBeforeDispatch(signal);
     const journal = await read();
     if (action === 'check-save') {
@@ -315,7 +315,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const stem = posix.basename(original).slice(0,-4);
       const path = await nextPath(directory, n => stem + ' — правка агента' + (n === 1 ? '' : ' ' + n) + '.lgp', 1);
       const part = stage(path);
-      const nextCopy = {original, path, revision:newCopyID(), baseline:hash, reviewID:newCopyID()};
+      const nextCopy = {original, path, revision:newCopyID(), baseline:hash, reviewID:newCopyID(),
+        ...(beginWriteID && {beginWriteID})};
       const result = draft(nextCopy);
       await storage.ensureDirectory(directory);
       await transaction(state, action, {
@@ -576,8 +577,8 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         return undefined;
       });
     },
-    execute(action, input, signal) {
-      return enqueue(() => run(action, input, signal));
+    execute(action, input, signal, beginWriteID) {
+      return enqueue(() => run(action, input, signal, beginWriteID));
     },
   };
 }
