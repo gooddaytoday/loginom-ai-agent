@@ -657,6 +657,7 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
       const card = page.getByRole("region", { name: "Verified by the app", exact: true }).filter({
         has: page.getByRole("button", { name: `Package saved to ${packagePath}`, exact: true }),
       })
+
       await expect(card).toBeVisible()
       await expect(card.getByRole("listitem")).toHaveText([
         `Package saved to ${packagePath}`,
@@ -670,6 +671,7 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
       await expect(card).toContainText("reading the table (not requested)")
       await expect.poll(async () => {
         const [answer, verification] = await Promise.all([saveAnswer.boundingBox(), card.boundingBox()])
+
         return !!answer && !!verification && verification.y >= answer.y + answer.height
       }).toBe(true)
       await expect(packageStatus.getByText("saved", { exact: true })).toBeVisible()
