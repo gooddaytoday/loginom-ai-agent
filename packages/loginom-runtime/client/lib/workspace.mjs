@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import {readPreparedNodeContext} from './node-context.mjs';
 import {readPackageState} from './package-state.mjs';
+import {createRedactor} from './redact.mjs';
 
 export const packageReadOnlyAdvice = 'The saved package is read-only and the lock owner is unverified. Ask the user for permission to use Save As with a new name before proceeding.';
 
@@ -264,6 +265,7 @@ async function captureWorkspaceStep(page, options) {
 async function prepareWorkspace(page, options) {
   const deadline = Date.now() + options.timeoutMs;
   let phase = 'page', createdDraft = false, effectPossible = options.recoverOnly === true, target = null;
+  let stage = phase;
   const trace = [];
   let authenticated = false;
   const remaining = () => {
@@ -273,7 +275,7 @@ async function prepareWorkspace(page, options) {
   };
   const tid = value => page.locator(`[data-tid=${JSON.stringify(value)}]`);
   const wait = async (name, probe) => {
-    phase = name;
+    phase = stage = name;
     while (remaining()) {
       const value = await probe();
       remaining();
@@ -324,6 +326,7 @@ async function prepareWorkspace(page, options) {
   // Cached Loginom getters, plus a read-only existence check before Open.
   // Never execute or mutate a package through native methods here.
   const inspect = async mode => {
+    if (mode !== 'observe' && mode !== 'verify') stage = mode;
     const value = await inspectPage(mode);
     // Each verify sample reports the current restore state; a settled restore
     // leaves no stale diagnostic on a later unrelated refusal.
@@ -714,6 +717,7 @@ async function prepareWorkspace(page, options) {
     }
     if (page.url()==='about:blank') {
       if (options.recoverOnly || options.bindOpenOnly) return result('NOT_READY','DOCUMENT_LOST');
+      stage = 'navigate';
       await page.goto(options.url,{waitUntil:'domcontentloaded',timeout:remaining()});
     }
     const build=await wait('ui_build',()=>page.evaluate(()=>globalThis.bg?.app?.Version??null));
@@ -723,6 +727,7 @@ async function prepareWorkspace(page, options) {
     await wait('login_or_workspace',async()=>await avatar.isVisible() || await login.isVisible());
     if (!(await avatar.isVisible())) {
       if (!options.allowTestLogin || options.identityOnly) return result('LOGIN_REQUIRED','AUTHENTICATION_REQUIRED');
+      stage = 'login';
       await login.locator('input').fill(options.testLoginUser,{timeout:remaining()});
       await tid('LoginForm;Login;edtPassword').locator('input').fill('',{timeout:remaining()});
       await tid('LoginForm;Login;btnLogin').click({timeout:remaining()});
@@ -757,9 +762,11 @@ async function prepareWorkspace(page, options) {
       ||!options.recoverOnly&&!old.exists&&options.intent==='existing_workflow')){
       const step={...options,replayId:old.exists?options.operationId:null,prepareId:old.exists?null:options.operationId};
       if(old.step_activation)effectPossible=true;
+      stage = 'capture_workflow';
       let refreshed=await captureStep(page,{...step,reserveActivation:!old.step_activation});
       if(refreshed.status==='INACTIVE'&&!old.step_activation){
         effectPossible=true;
+        stage = 'activate_workflow';
         await tid(refreshed.tab_tid).click({timeout:remaining()});
       }
       if(refreshed.status==='INACTIVE'||old.step_activation&&refreshed.status==='UNAVAILABLE'){
@@ -789,6 +796,7 @@ async function prepareWorkspace(page, options) {
       if(!old.exists)return result('NOT_READY','RECEIPT_LOST',{authenticated:true});
       effectPossible=packageGesture;
     } else if (old.exists && old.phase!=='reserved') {
+      stage = 'activate_workflow';
       if (old.tab_tid) await tid(old.tab_tid).click({timeout:remaining()});
       effectPossible=true;
     } else {
@@ -810,13 +818,16 @@ async function prepareWorkspace(page, options) {
       }
       if (options.intent==='existing_workflow') {
         const effect=await inspect('effect');if(effect.error)return result('NOT_READY',effect.error,{authenticated:true});effectPossible=true;
+        stage = 'activate_workflow';
         await tid(options.workflowRef.tab_tid).click({timeout:remaining()});
       } else if (!(options.intent==='open_package' && before.ready && before.package_path===options.packagePath)) {
       // Home-page and menu are the two pinned E2E entry points. Do not reuse the active workflow.
+      stage = 'packages_menu_click';
       await tid('MF;cntMain;tlbMainToolbar;btnPackagesMenu').click({timeout:remaining()});
       const button=tid('MF;MainMenuForm;'+(options.intent==='new_draft'?'btnCreateUnsavedPackage':'btnOpenPackage'));
       await wait('package_menu_ready',()=>button.isVisible());
       const effect=await inspect('effect');if(effect.error)return result('NOT_READY',effect.error,{authenticated:true});effectPossible=true;packageGesture=true;
+      stage = 'package_menu_action';
       await button.click({timeout:remaining()});
       if (options.intent==='new_draft') createdDraft=true;
       else {
@@ -824,9 +835,11 @@ async function prepareWorkspace(page, options) {
         await wait('open_package_dialog',()=>field.isVisible());
         const picker=await inspect('open_dialog');
         if(picker.error)return result('NOT_READY',picker.error);
+        stage = 'package_filename_fill';
         await field.fill(options.packagePath,{timeout:remaining()});
         const submitted=await inspect('open_submit');
         if(submitted.error)return result('NOT_READY',submitted.error);
+        stage = 'package_open_click';
         await tid('OpenDialogForm;btnOpen').click({timeout:remaining()});
       }
       }
@@ -881,9 +894,21 @@ async function prepareWorkspace(page, options) {
     return result('READY',null,{authenticated:true,...verified,replayed:old.exists===true});
   } catch (error) {
     if (restorePressed) connectionRestore = restorePressed;
-    return result('NOT_READY',error.message==='DEADLINE'?'DEADLINE':'PREPARATION_INTERRUPTED',
-      {created_draft:createdDraft,verification_required:effectPossible});
+    const message = typeof error?.message === 'string' ? error.message : typeof error === 'string' ? error : '';
+    const extra = {created_draft:createdDraft,verification_required:effectPossible};
+    if (message === 'DEADLINE') return result('NOT_READY','DEADLINE',extra);
+    if (options.captureFailure) {
+      const code = error?.code;
+      extra.preparation_error = {stage, message,
+        code:typeof code === 'string' || typeof code === 'number' ? code : typeof error?.name === 'string' ? error.name : 'Error'};
+    }
+    return result('NOT_READY','PREPARATION_INTERRUPTED',extra);
   }
+}
+
+export function redactPreparationError({stage, code, message}, redactor = createRedactor()) {
+  return {stage, code:typeof code === 'number' ? code : redactor.nativeText(code),
+    message:redactor.nativeText(message).split('\nCall log:', 1)[0].trimEnd()};
 }
 
 // Explicit preparation is the only place that changes the graph scope. A lost
@@ -1073,7 +1098,7 @@ async function navigatePreparedGraph(page, options) {
   }
 }
 
-export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null, saveOperationId = null }) {
+export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null, saveOperationId = null, captureFailure = false }) {
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash
       || [...url.searchParams.keys()].some(key => /token|password|secret|auth|api.?key/i.test(key))) {
@@ -1112,7 +1137,7 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   }
   if (!compatibility?.loginom_build) throw new Error('An exact Loginom build pin is required');
   const options = { url: url.href, origin: url.origin, pathname: url.pathname,
-    sessionId, operationId, intent, packagePath, workflowRef, graphNavigation, timeoutMs, recoverOnly, refreshVerified, identityOnly, storageBinding, bindOpenOnly, recoveryAccount, saveOperationId,
+    sessionId, operationId, intent, packagePath, workflowRef, graphNavigation, timeoutMs, recoverOnly, refreshVerified, identityOnly, storageBinding, bindOpenOnly, recoveryAccount, saveOperationId, captureFailure,
     expectedBuild: compatibility?.loginom_build ?? null, profileId: compatibility?.profile_id,
     platform: ({ darwin: 'macos', linux: 'linux', win32: 'windows' })[platform] ?? platform,
     allowTestLogin: allowTestLogin === true, testLoginUser: allowTestLogin ? testLoginUser : null };
@@ -1215,7 +1240,7 @@ export function requirePreparedWorkspace(metadata) {
 
 // Called inside the same browser gate as actions. Readiness is not published to
 // another action until evidence and the session manifest have both been saved.
-export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare, assertTarget, record, save, request = null, signal }) {
+export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare, assertTarget, record, save, request = null, signal, redactor }) {
   assertAllowed();
   if (metadata.workspaceReady === true && !request) {
     throw new Error('Workspace is already prepared. Use dock_workspace_observe for the current UI and dock_action_describe to reread input_artifacts. Preparation has not changed the workspace.');
@@ -1281,7 +1306,7 @@ export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare
     }
     // Browser receipts keep the original serialized request. Send the original
     // key order on replay so those receipts can still bind the exact operation.
-    const state = await prepare({ recoverOnly: previous?.effect_possible === true, refreshVerified,
+    const {preparation_error, ...state} = await prepare({ recoverOnly: previous?.effect_possible === true, refreshVerified,
       request: request && previous ? held : request });
     if (request) metadata.workspacePreparation = { ...metadata.workspacePreparation, effect_possible: state.effect_possible, state };
     // The refused navigation's owned-draft cleanup carries to its exit (LAB-2054).
@@ -1298,7 +1323,8 @@ export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare
       metadata.targetIdentity = null;
       metadata.workflowRef = null;
     }
-    await record({ event: 'workspace_prepared', state });
+    await record({ event: 'workspace_prepared', state,
+      ...(preparation_error ? {preparation_error:redactPreparationError(preparation_error, redactor)} : {}) });
     metadata.workspaceReady = state.status === 'READY';
     await save();
     return state;

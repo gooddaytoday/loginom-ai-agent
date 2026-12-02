@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import { runInNewContext, createContext, runInContext } from 'node:vm';
 import { makeWorkspacePrepareCode, makeWorkspaceBootstrapCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace } from '../lib/workspace.mjs';
 import { createPackageStateReader } from '../lib/package-state.mjs';
@@ -8,6 +11,8 @@ import {NODE_TYPES} from '../lib/node-contracts.mjs';
 import {prepareTool} from '../lib/skill.mjs';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
 import { createSerialGate } from '../lib/clipboard.mjs';
+import {createExecutionJournal} from '../lib/execution-journal.mjs';
+import {createRedactor} from '../lib/redact.mjs';
 import { loginomAddress, loginPage } from '../../src/connection-check.mjs';
 
 const build = '7.5.0-alpha+build.49202';
@@ -516,6 +521,42 @@ test('server-path continuation opens once with the original ID after a confirmed
   await prepareWorkspaceSession(continuation);
   assert.equal(fixture.events.filter(event=>event==='open_package').length,1);
   assert.equal(fixture.events.includes('create_draft'),false);
+});
+
+test('interrupted Open keeps the masked browser cause in the private execution journal',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'workspace-open-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const fixture=pageFixture({authenticated:true});
+  const secret='fixture-credential-with-spaces';
+  const locator=fixture.page.locator;
+  fixture.page.locator=selector=>{
+    const control=locator(selector);
+    if(selector.includes('btnPackagesMenu'))control.click=async()=>{
+      throw Object.assign(Error(`Menu unavailable; ${secret}; PWD="local credential";\nCall log:\n  extra browser details`),
+        {code:'MENU_UNAVAILABLE'});
+    };
+    return control;
+  };
+  const metadata={skillRevision:'skill',sessionId:'open-test'};
+  const request={operation_id:'failed-open',intent:'open_package',package_path:'/user/saved.lgp',workflow_ref:null};
+  const redactor=createRedactor([secret]);
+  const state=await prepareWorkspaceSession({metadata,request,redactor,assertAllowed(){},assertTarget(){},save:async()=>{},
+    record:createExecutionJournal({directory,metadata,redactor}),
+    prepare:()=>execute(fixture,{intent:'open_package',operationId:request.operation_id,packagePath:request.package_path,captureFailure:true})});
+  assert.equal(state.reason,'PREPARATION_INTERRUPTED');
+  assert.equal(state.effect_possible,false);
+  assert.equal(state.phase,'workspace_entry_ready');
+  assert.equal(state.preparation_error,undefined);
+  assert.equal(metadata.workspacePreparation.state.preparation_error,undefined);
+  const contents=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  const event=JSON.parse(contents);
+  assert.equal(event.event,'workspace_prepared');
+  assert.equal(event.state.reason,'PREPARATION_INTERRUPTED');
+  assert.equal(event.preparation_error.code,'MENU_UNAVAILABLE');
+  assert.equal(event.preparation_error.stage,'packages_menu_click');
+  assert.match(event.preparation_error.message,/^Menu unavailable; \[redacted\]/);
+  for(const text of [secret,'local credential','extra browser details'])assert.ok(!contents.includes(text));
+  assert.equal(fixture.events.includes('open_package'),false);
 });
 
 test('reserved opening continuation refuses a changed original foreign graph before another gesture',async()=>{

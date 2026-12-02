@@ -708,14 +708,14 @@ export async function createBridge(config, session, { browserTransport: managedB
                 }
               }
               const state = await prepareWorkspaceSession({ metadata: session.metadata,
-              request: preparationRequest, signal: extra.signal,
+              request: preparationRequest, signal: extra.signal, redactor,
               assertAllowed() {
                 extra.signal.throwIfAborted(); actionRuntime.assertPreparationAllowed();
                 userWorkflows.resetDescriptions();
               },
               async prepare({ recoverOnly, refreshVerified, request: originalRequest }) {
                 if (!config.loginomUrl) throw new Error('Workspace preparation requires the configured Loginom URL');
-                const options = workspaceOptions(originalRequest);
+                const options = {...workspaceOptions(originalRequest),captureFailure:true};
                 if(privatePackage){
                   if(recoverOnly)throw Error('Reconcile the original package preparation using its server package_path; do not upload again');
                   extra.signal.throwIfAborted();
@@ -745,7 +745,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                 const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
                   code:privatePackage?withStorageIdentity(code,session.metadata.storageBinding):code,
                 } }, undefined, { timeout: privatePackage?remaining()+1000:125000 });
-                const state = structuredClone(redactor.redact(parseWorkspacePreparation(response, document=>{nativeStepDocument=document;})));
+                const {preparation_error, ...parsed} = parseWorkspacePreparation(response, document=>{nativeStepDocument=document;});
+                const state = structuredClone(redactor.redact(parsed));
+                if (preparation_error) state.preparation_error = preparation_error;
                 if (state.status === 'READY') {
                   if (config.storageDirectories) session.metadata.storageBinding = createStorageBinding({
                     sessionId: session.metadata.sessionId, origin: new URL(config.loginomUrl).origin,
