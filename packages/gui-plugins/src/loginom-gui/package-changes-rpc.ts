@@ -1,4 +1,5 @@
-import { Option, Schema } from "effect"
+import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
+import { Schema } from "effect"
 import {
   CopyEmpty,
   CopyReplacement,
@@ -14,7 +15,9 @@ import {
 } from "@loginom-ai-agent/loginom-host/package-copy"
 
 const target = { sessionID: Schema.NonEmptyString }
+
 const reviewed = { ...target, revision: CopyRevision }
+
 const json = (schema: Schema.Constraint) =>
   Schema.toJsonSchemaDocument(schema, { referencePolicy: () => undefined }).schema
 
@@ -24,6 +27,7 @@ export const packageCopy = {
     status: { input: json(CopyStatusRequest), output: json(CopyStatus) },
     "check-save": { input: json(CopyStatusRequest), output: json(CopySaveCheck) },
     "save-version": { input: json(Schema.Struct(reviewed)), output: json(ReviewedCopyVersion) },
+    open: { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyRestore) },
     "undo-save": { input: json(Schema.Struct({ ...target, ...CopyUndoTarget })), output: json(CopyEmpty) },
     "replace-original": {
       input: json(Schema.Struct({ ...target, ...ReviewedReplacementSelection, confirmed: Schema.Literal(true) })),
@@ -39,16 +43,22 @@ export const packageCopy = {
 }
 
 export const decodeSaved = Schema.decodeUnknownSync(ReviewedCopyVersion)
+
 export const decodeSaveCheck = Schema.decodeUnknownSync(CopySaveCheck)
+
 export const decodeStatus = Schema.decodeUnknownSync(CopyStatus)
+
 export const decodeReplaced = Schema.decodeUnknownSync(CopyReplacement)
+
 export const decodeRestored = Schema.decodeUnknownSync(CopyRestore)
+
 export const decodeEmpty = Schema.decodeUnknownSync(CopyEmpty, { onExcessProperty: "error" })
 
-const error = Schema.decodeUnknownOption(Schema.Struct({ type: Schema.String }))
+const RpcError = Schema.Struct({ type: Schema.String })
 
-export function rpcFailure(value: unknown) {
-  const failure = Option.getOrUndefined(error(value))
+export const decodeRpcError = Schema.decodeUnknownOption(RpcError)
+
+export function rpcFailure(failure: typeof RpcError.Type | undefined) {
   switch (failure?.type) {
     case "package_busy":
       return "busy"
