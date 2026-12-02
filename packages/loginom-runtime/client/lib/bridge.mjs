@@ -702,7 +702,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                   if (!edit) {
                     actionRuntime.assertPreparationAllowed();
                     copyStarted = true;
-                    edit = await copies.execute('begin', {originalPath:requestedPreparation.package_path}, extra.signal);
+                    edit = await copies.execute('begin', {
+                      originalPath:requestedPreparation.package_path, operationId:args.operation_id ?? null,
+                    }, extra.signal);
                   }
                   copyOpened = true;
                   preparationRequest = {...preparationRequest, package_path:edit.path};
@@ -1560,6 +1562,11 @@ export async function createBridge(config, session, { browserTransport: managedB
         const result = await copies.execute(action, input, signal);
         if (closing) forgetCopyPreparation();
         return result;
+      },
+      rollbackPackageCopy(input, signal) {
+        if (!copies || !actionRuntime || shutdownStarted || recovery.unsettled() || actionRuntime.hasUnsettledWork())
+          throw stateCheck();
+        return copies.rollback(input, signal);
       },
       knowsWriteOperation: id => stepRetry?.has(id) === true || actionRuntime?.knowsWriteOperation(id) === true,
       async inspectWithoutRecovery(args, options) {

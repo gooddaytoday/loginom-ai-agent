@@ -508,6 +508,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
+          if (!await service.rollbackPackageCopy(lease.generation, run.chat, runtime)) {
+            reply({ id: data.id, result: { failure: { code: "state_check_required", data: {} } } }, lease.generation)
+            return
+          }
+          if (cancelled || state.closed || run.released) {
+            reply({ id: data.id, result: notApplied }, lease.generation)
+            return
+          }
           const mutation = request.action === "check-save"
             ? { action: "save-version" as const, revision: request.revision }
             : request
@@ -904,6 +912,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           if (packageAborted()) throw new Error("LOGINOM_RUN_ABORTED")
           await service.assertBrowserDispatchIdle(runtime)
+          if (!await service.rollbackPackageCopy(lease.generation, run.chat, runtime))
+            throw new Error("LOGINOM_COPY_ROLLBACK_UNCONFIRMED")
           if (
             preparation?.waited &&
             (state.closed || run.released || preparation.signal.aborted || Date.now() >= preparation.deadline)

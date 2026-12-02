@@ -58,7 +58,7 @@ const rpc = {
   events: {},
 } as const
 
-const unknownState = "Нужно проверить состояние пакета перед повтором операции."
+const unknownState = "Не удалось подтвердить состояние пакета. Следующее действие с копией повторит проверку."
 
 export function registerPackageCopy(ctx: Plugin.Context, access: {
   owns: (sessionID: SessionID) => Promise<boolean>
