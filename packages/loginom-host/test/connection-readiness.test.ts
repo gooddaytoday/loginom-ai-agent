@@ -47,7 +47,7 @@ async function readinessFixture(help: "held" | "shipped" | "tampered", holdNext 
       const ready = child.request("list").then(() => undefined)
       readiness.push(ready)
       void ready.catch(() => {})
-      return { ready, close: () => child.close() }
+      return { ready, exited: child.exited, close: () => child.close() }
     },
   }, undefined, (...event) => outcomes.push(event))
   return { service, store, original, readiness, processes, catalog, nextCatalog, outcomes,
@@ -76,6 +76,25 @@ test("local connection startup settles before Help readiness and becomes ready o
     const lease = f.service.acquire("after-ready")
     expect(lease?.generation).toBe(1)
     lease?.release()
+  } finally {
+    await f.close()
+  }
+})
+
+test("loss of ready Help preserves the saved generation and stops new Loginom work", async () => {
+  const f = await readinessFixture("held")
+  try {
+    await f.service.settled()
+    await f.catalog.release()
+    await f.readiness[0]
+    expect(await f.service.api.status()).toMatchObject({ state: "ready", generation: 1 })
+
+    await f.processes[0].close()
+    expect(await f.service.api.status()).toMatchObject({
+      state: "recoverable-error", generation: 1, failure: "LOGINOM_RUNTIME_START_FAILED",
+    })
+    expect(f.service.acquire("after-runtime-loss")).toBeUndefined()
+    expect(await f.store.read()).toEqual(f.original)
   } finally {
     await f.close()
   }
