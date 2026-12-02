@@ -7,13 +7,13 @@ import createLoginomAgent, {
   Dashboard,
   instructionsKey,
   isModelServerID,
+  modelServerIDFamily,
   modelServerFetch,
   modelServerHandlers,
   pluginID,
   ModelServerRpc,
   ownSkillsProfile,
   profileInstructions,
-  providerPrefix,
   registerPackageReferencesRpc,
   registerWindowRpc,
   removeExportReceipts,
@@ -25,7 +25,6 @@ import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Wildcard } from "@opencode/util/wildcard"
 import { Context, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Config } from "../config.js"
 import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
@@ -56,24 +55,9 @@ const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
 const connectAction = "integration.connect"
 
 function modelServerConnectAllowed(policies: readonly ConfigPolicy.Info[], id?: string) {
-  const allowed = (id: string) => ManagedPolicy.decision(policies, connectAction, id) !== "deny"
-  if (id !== undefined) return allowed(id)
-
-  // A rule matching the non-hex suffix by wildcards covers every possible address hash.
-  const anyServer = providerPrefix + "!".repeat(64)
-  const blanket = policies.findLastIndex(
-    ({ action, resource }) => action === connectAction && !resource.includes("!") && Wildcard.match(anyServer, resource),
-  )
-  if (policies[blanket]?.effect !== "deny") return true
-
-  // With no address yet, keep setup available if a subsequent allow can apply to this namespace.
-  return policies.slice(blanket + 1).some(({ action, effect, resource }) => {
-    if (action !== connectAction || effect !== "allow") return false
-    const pattern = Wildcard.caseInsensitive() ? resource.toLowerCase() : resource
-    const literal = pattern.split(/[*?]/u, 1)[0] ?? ""
-    if (literal === pattern) return isModelServerID(literal) && allowed(literal)
-    return providerPrefix.startsWith(literal) || literal.startsWith(providerPrefix)
-  })
+  return id === undefined
+    ? ManagedPolicy.allowsSome(policies, connectAction, modelServerIDFamily)
+    : ManagedPolicy.decision(policies, connectAction, id) === "allow"
 }
 
 ModelResolver.registerTransportFetch((model) => {

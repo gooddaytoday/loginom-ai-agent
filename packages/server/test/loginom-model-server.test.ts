@@ -68,27 +68,42 @@ const fixture = (ids: readonly string[], echo?: { key: string; id: string }) =>
     ({ server }) => Effect.promise(() => server.stop(true)),
   )
 
-for (const policy of ["none", "only test", "allow one address", "deny custom servers"]) {
+for (const policy of [
+  "none",
+  "only test",
+  "allow one address",
+  "deny custom servers",
+  "overlapping deny",
+  "union of denies",
+  "partially overlapping deny",
+]) {
   it.live(`reports custom setup and discovery under policy: ${policy}`, () =>
     Effect.gen(function* () {
       const { path } = yield* tmpdirScoped("loginom-model-server-policy-")
       const model = yield* fixture(["alpha"])
-      const addressID = `loginom-model-server-${createHash("sha256").update(model.address).digest("hex")}`
+      const hash = createHash("sha256").update(model.address).digest("hex")
+      const prefix = "loginom-model-server-"
+      const addressID = prefix + hash
+      const rule = (resource: string, effect: ConfigPolicy.Info["effect"]): ConfigPolicy.Info => ({
+        action: "integration.connect",
+        resource,
+        effect,
+      })
+      const firstGroup = prefix + hash[0]
+      const hex = "0123456789abcdef"
+      const denies = (start: string) => Array.from(hex, (char) => rule(start + char + "*", "deny"))
       const policies: ConfigPolicy.Info[] =
         policy === "none"
           ? []
           : [
-              {
-                action: "integration.connect",
-                resource: policy === "deny custom servers" ? "loginom-model-server-*" : "*",
-                effect: "deny",
-              },
-              {
-                action: "integration.connect",
-                resource: policy === "allow one address" ? addressID : "test",
-                effect: "allow",
-              },
+              rule(policy === "deny custom servers" ? prefix + "*" : "*", "deny"),
+              rule(policy === "allow one address" ? addressID : "test", "allow"),
             ]
+      if (policy === "overlapping deny")
+        policies.push(rule(firstGroup + "*", "allow"), rule(firstGroup + "?*", "deny"))
+      if (policy === "union of denies") policies.splice(0, policies.length, ...denies(prefix))
+      if (policy === "partially overlapping deny")
+        policies.push(rule(firstGroup + "* *", "allow"), rule(firstGroup + hash[1] + "*", "deny"))
       const routes = yield* serveRoutes({
         database: { path: ":memory:" },
         config: { directory: path, project: false, content: JSON.stringify({ policies }) },
@@ -107,14 +122,14 @@ for (const policy of ["none", "only test", "allow one address", "deny custom ser
       const options = { location: { directory: path } }
       const allowed = policy === "none" || policy === "allow one address"
 
-      expect(yield* Effect.promise(() => rpc.catalogAvailable({}, options))).toMatchObject({
-        ok: true,
-        connectAllowed: allowed,
-      })
       expect(yield* Effect.promise(() => rpc.discover({ address: model.address }, options))).toEqual(
         allowed ? { ok: true, value: ["alpha"] } : { ok: false, issue: "modelServerDenied" },
       )
       expect(model.requests).toHaveLength(allowed ? 1 : 0)
+      expect(yield* Effect.promise(() => rpc.catalogAvailable({}, options))).toMatchObject({
+        ok: true,
+        connectAllowed: allowed || policy === "partially overlapping deny",
+      })
     }),
   )
 }

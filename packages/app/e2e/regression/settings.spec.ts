@@ -3910,6 +3910,39 @@ test("providers: a policy edit refreshes the open picker and disables its old ke
 })
 
 for (const surface of ["settings", "connect dialog"]) {
+  test(`providers: ${surface} offers custom setup after the Location plugin activates`, async ({ page }) => {
+    let active = false
+    const coldResponse = () =>
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/rpc/loginom.model-server/catalogAvailable" &&
+          response.status() === 400,
+      )
+    const { settings, push } = await open(page, {
+      integrations: [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] }],
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.model-server" && method === "catalogAvailable")
+          return active ? { output: { ok: true, value: true, connectAllowed: true } } : { unavailable: "rpc" }
+      },
+    })
+
+    const coldSettings = coldResponse()
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+    await coldSettings
+    if (surface === "connect dialog") {
+      const coldDialog = coldResponse()
+      await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
+      await coldDialog
+    }
+
+    active = true
+    await push([
+      { id: "evt_model_server_plugin_active", created: 1, type: "plugin.updated", location: { directory }, data: {} },
+    ])
+    const view = surface === "settings" ? settings : page.getByRole("dialog", { name: "Connect provider", exact: true })
+    await expect(view.getByText("Custom server (OpenAI-compatible)", { exact: true })).toBeVisible()
+  })
+
   test(`providers: ${surface} hides custom setup when policy denies it`, async ({ page }) => {
     let connectAllowed = true
     const { settings, push } = await open(page, {
