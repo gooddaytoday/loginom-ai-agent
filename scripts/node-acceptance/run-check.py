@@ -1124,7 +1124,7 @@ def scenario(name, case_root=None, *, cases=None):
                     sampling_priority=name.endswith('test-priority'),
                     export_count=6 if name.endswith('test-priority') else 2 if name.startswith('sampling') else 3)
     if name == 'bh-partition-random':
-        return dict(scenario('partition-random'), prompt=DATA / 'bughunt-2026-11/task-partition-random.md')
+        return dict(scenario('partition-random'), prompt=DATA / 'bughunt-2026-11/task-partition-random.md', model_timeout=3600)
     if name in ['sampling-random', 'sampling-stratified', 'sampling-biased', 'partition-random', 'partition-stratified', 'partition-biased']:
         slug = 'preprocessing-sampling' if name.startswith('sampling') else 'preprocessing-datapartition'
         mode = name.rsplit('-', 1)[1]
