@@ -1103,6 +1103,12 @@ export async function createLoginomHost(options: {
       const bytes = await storedPackageBytes(input, signal)
       return bytes ? savedPackageSchema(basename(input.path), bytes) : null
     },
+    async storedPackageVariables(input: StoredPackage, signal?: AbortSignal) {
+      const bytes = await storedPackageBytes(input, signal)
+      if (!bytes) return null
+      const { extractPackageVariables } = await import("./package-docs/extract-bytes")
+      return extractPackageVariables(bytes)
+    },
     async readDashboard(input: DashboardRead, signal?: AbortSignal): Promise<PublicationSource | null> {
       if (!Schema.is(DashboardRead)(input)) throw new Error("DASHBOARD_INPUT_INVALID")
       const result = await dashboardOperation("dashboardRead", input, signal)
@@ -1217,7 +1223,9 @@ export async function createLoginomHost(options: {
       return writeServer(current.connection.url)
     },
     async copyWriteTarget(
-      generation: number, chat: string, request: CopyRequest | { action: "begin"; originalPath: unknown },
+      generation: number,
+      chat: string,
+      request: Exclude<CopyRequest, { action: "open" }> | { action: "begin"; originalPath: unknown },
     ) {
       const current = generations.get(generation)
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
