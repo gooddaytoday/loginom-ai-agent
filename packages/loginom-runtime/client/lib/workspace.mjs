@@ -261,7 +261,7 @@ async function captureWorkspaceStep(page, options) {
 }
 
 // Fixed local lifecycle code. Catalogs never supply executable bootstrap code.
-async function prepareWorkspace(page, options) {
+async function prepareWorkspace(page, options, captureStep, observePackageSaves) {
   const deadline = Date.now() + options.timeoutMs;
   let phase = 'page', createdDraft = false, effectPossible = options.recoverOnly === true, target = null;
   const trace = [];
@@ -1073,7 +1073,7 @@ async function navigatePreparedGraph(page, options) {
   }
 }
 
-export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null, saveOperationId = null }) {
+function workspacePrepareOptions({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null, saveOperationId = null }) {
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash
       || [...url.searchParams.keys()].some(key => /token|password|secret|auth|api.?key/i.test(key))) {
@@ -1119,9 +1119,17 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   if (compatibility?.platform !== options.platform || compatibility?.browser !== 'chromium') {
     throw new Error('The pinned Loginom compatibility profile does not support this platform/browser');
   }
-  const implementation=graphNavigation?`(${navigatePreparedGraph.toString()})`
-    :`((captureStep, observePackageSaves) => (${prepareWorkspace.toString()}))(${captureWorkspaceStep.toString()}, ${readPackageState.toString()})`;
-  return `async (page) => ${implementation}(page, ${JSON.stringify(options)})`;
+  return options;
+}
+
+export function makeWorkspacePrepareCode(input) {
+  const options = workspacePrepareOptions(input);
+  if (options.graphNavigation) return `async (page) => (${navigatePreparedGraph.toString()})(page, ${JSON.stringify(options)})`;
+  return `async (page) => (${prepareWorkspace.toString()})(page, ${JSON.stringify(options)}, ${captureWorkspaceStep.toString()}, ${readPackageState.toString()})`;
+}
+
+export function prepareSavedWorkspace(page, input) {
+  return prepareWorkspace(page, workspacePrepareOptions({ ...input, intent: 'open_package' }), captureWorkspaceStep, readPackageState);
 }
 
 // Capture only evidence from the exact browser action receipt. Values and DOM

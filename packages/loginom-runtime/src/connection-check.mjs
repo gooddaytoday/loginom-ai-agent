@@ -442,7 +442,8 @@ function loginFailure(error, candidate, phase, duration, elapsed) {
 }
 
 export async function loginBrowser({ browserPath, profile, candidate, httpCachePath, headless = false, keepOpen = false, signal, onContextCreated, onWindowPage, downloadsPath, desktopWindow, windowBounds,
-  deadline = Date.now() + 150_000, onRetry, onPhase, validationLogout = false, readAuthenticated, reportSessionLimit = false }) {
+  deadline = Date.now() + 150_000, onRetry, onPhase, validationLogout = false, readAuthenticated, reportSessionLimit = false,
+  cleanupAbandonedLogin = false }) {
   signal?.throwIfAborted()
   const phase = onPhase ?? (async () => {})
   const dependenciesStarted = performance.now()
@@ -514,7 +515,8 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
   const closing = { promise: undefined }
   const close = () => closing.promise ??= context.close()
   let submitted = false
-  const loginDeadline = validationLogout ? deadline - loginLogoutTimeout : deadline
+  const guardedLogin = validationLogout || cleanupAbandonedLogin
+  const loginDeadline = guardedLogin ? deadline - loginLogoutTimeout : deadline
   // After submission the browser owns a possibly admitted server session.
   // Drain the login response and let the guarded logout run before closing it.
   const cancel = () => { if (!submitted) void close().catch(() => undefined) }
@@ -539,13 +541,13 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
     await phase({ phase: "login", status: "starting", attempt: attempt + 1 })
     const page = context.pages()[0] ?? (await context.newPage())
     await onWindowPage?.(page)
-    let rejected = false, result
+    let rejected = false, retained = false, result
     try {
       try {
         result = await loginPage(page, candidate, { deadline: loginDeadline, themeState, onThemeReload: record, onPhase: phase,
           sameOrigin: validationLogout || reportSessionLimit, reportSessionLimit,
-          ...(validationLogout ? { signal, onSubmit: () => { submitted = true } } : {}) })
-        if (validationLogout) submitted = true
+          ...(guardedLogin ? { signal, onSubmit: () => { submitted = true } } : {}) })
+        if (guardedLogin) submitted = true
         await phase({ phase: "login", status: "ready", attempt: attempt + 1, duration_ms: Math.round(performance.now() - loginStarted) })
       } catch (error) {
         rejected = ["LOGINOM_LOGIN_REJECTED", "LOGINOM_SESSION_LIMIT", "LOGINOM_ACCOUNT_MISMATCH"].includes(error?.message)
@@ -554,8 +556,10 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
       }
       signal?.throwIfAborted()
       if (readAuthenticated) result = await readAuthenticated(page, loginDeadline)
+      retained = keepOpen
     } finally {
-      if (validationLogout && submitted && !rejected) await logoutValidation(page, candidate, deadline, phase)
+      if (submitted && !rejected && (validationLogout || cleanupAbandonedLogin && !retained))
+        await logoutLoginom(page, candidate, deadline, { onPhase: phase, requireEmpty: cleanupAbandonedLogin })
     }
     if (!keepOpen) {
       await close()
@@ -584,8 +588,7 @@ export async function loginBrowser({ browserPath, profile, candidate, httpCacheP
   }
 }
 
-// This context belongs to a check or a folder read and has never opened a package.
-async function logoutValidation(page, candidate, deadline, onPhase) {
+export async function logoutLoginom(page, candidate, deadline, { onPhase = async () => {}, requireEmpty = false } = {}) {
   const started = performance.now()
   const at = tid => page.locator(`[data-tid="${tid}"]`)
   const logoutDeadline = Math.min(Date.now() + loginLogoutTimeout, deadline)
@@ -598,9 +601,11 @@ async function logoutValidation(page, candidate, deadline, onPhase) {
     const origin = new URL(candidate.url).origin
     if (new URL(page.url()).origin !== origin) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
     const avatar = at("MF;cntMain;tlbMainToolbar;btnAvatar")
-    const owner = await page.waitForFunction(({ origin, username }) => location.origin === origin
-      && globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName === username,
-    { origin, username: candidate.username }, { timeout: timeout() })
+    const owner = await page.waitForFunction(({ origin, username, requireEmpty }) => {
+      const map = globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree
+      return location.origin === origin && map?.FServerConnection?.UserName === username
+        && (!requireEmpty || map.PackageNodes?.Count === 0)
+    }, { origin, username: candidate.username, requireEmpty }, { timeout: timeout() })
     await owner.dispose()
     await avatar.click({ timeout: timeout() })
     await at("MF;AppMenuForm;btnLogOut").click({ timeout: timeout() })

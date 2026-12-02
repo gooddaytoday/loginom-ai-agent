@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { hostError, hostException } from "./errors"
 import { runtimeNoProxyKey } from "./system-proxy/environment"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
-import { runtimeExitTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
+import { packageViewStartupTimeout, runtimeExitTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 import { recordLocalDiagnostics } from "../../loginom-runtime/client/lib/local-diagnostics.mjs"
 import type { WindowBounds } from "./browser-window"
 import type { UploadInput } from "./package-upload"
@@ -28,6 +28,7 @@ export type Launch = {
   packageQuery?: string
   packageUpload?: UploadInput
   packagePath?: string
+  packageView?: string
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
@@ -179,11 +180,12 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
   const runtime = await superviseProcess(
     { ...input, diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
     { ...input, packageBrowserProfile, environment: undefined, protocol: 1, ...(onWindow ? { observeWindow: true } : {}) },
-    Math.max(1, Math.min(input.validation ? 210_000 : 120_000, (input.startupDeadline ?? Infinity) - Date.now())),
+    Math.max(1, Math.min(input.packageView ? packageViewStartupTimeout : input.validation ? 210_000 : 120_000,
+      (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
     // Both short sessions may have already submitted a login when cancelled.
     picker || input.validationLogout ? shortLoginShutdownTimeout - runtimeExitTimeout
-      : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage ? guardedCloseTimeout : 15_000,
+      : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage || input.packageView ? guardedCloseTimeout : 15_000,
     pickerProfiles,
     onWindow,
   )

@@ -503,18 +503,35 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
+          const mutation = request.action === "check-save"
+            ? { action: "save-version" as const, revision: request.revision }
+            : request
+          const target = await service.copyWriteTarget(lease.generation, run.chat, mutation)
+          if (mutation.action !== "save-version") {
+            for (const path of target.paths) {
+              if (cancelled || state.closed || run.released) break
+              const closed = await service.closeOwnedPackageView(lease.generation, path)
+              if (closed === "closed") continue
+              reply({ id: data.id, result: { failure: { code: "package_busy", data: {
+                packagePath: path, ...(closed === "busy" ? { kind: "other_loginom_session" }
+                  : { kind: "read_only", lockMarker: "unknown" }),
+              } } } }, lease.generation)
+              return
+            }
+          }
+          if (cancelled || state.closed || run.released) {
+            reply({ id: data.id, result: notApplied }, lease.generation)
+            return
+          }
           const runtime = await service.runtime(lease.generation, run.chat, run.sessionID)
           if (cancelled) {
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
-          const mutation = request.action === "check-save"
-            ? { action: "save-version" as const, revision: request.revision }
-            : request
           let legacyID: string | undefined
           if (writes) {
             try {
-              const { legacyRecord, ...target } = await service.copyWriteTarget(lease.generation, run.chat, mutation)
+              const { legacyRecord, ...writeTarget } = target
               // Older Host receipts omitted the ID of an older Runtime record.
               const key = JSON.stringify(["packageCopy", mutation], (field, value) =>
                 legacyRecord && field === "recordID" ? undefined : value)
@@ -522,7 +539,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               write = await writes.begin({
                 chat: run.chat, server: service.writeServer(lease.generation), generation: lease.generation,
                 turn: data.id, call: data.id, effect: "package", operation: `packageCopy.${mutation.action}`,
-                copyRetryKey, ...target,
+                copyRetryKey, ...writeTarget,
                 receipt: { owner: randomUUID(), operationID: null, fresh: false },
                 baseline: { document: null, workflow: null, packagePath: null, savedDigest: null, draft: false },
               })
