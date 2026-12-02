@@ -1,19 +1,23 @@
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import type { SessionMessageAssistant, SessionMessageInfo, ShellInfo } from "@opencode/client/promise"
+import { Schema } from "effect"
+import { appVerifiedSummary } from "../../../loginom-agent/src/app-verified"
+import { request as verificationRequest } from "../../../loginom-agent/src/app-verified-contract"
+import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
+import { nodeResultReply } from "../../../loginom-runtime/client/lib/node-result-reply.mjs"
+import { loginomFeedMetadata, loginomSaveMetadata, withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-results.mjs"
+import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { createTwoFilesPatch } from "diff"
-import { Schema } from "effect"
 import { readFile } from "node:fs/promises"
-import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
-import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
 import {
   compareSavedPackageGraph,
   readSavedPackageFacts,
   savedGraphMessage,
 } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
-import { withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
+import { savedPackageFixture } from "../utils/loginom-schema"
 import { holdRoute } from "../utils/app"
 import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
 import outputEdge from "../fixtures/loginom-node-output-edge.json" with { type: "json" }
@@ -41,6 +45,7 @@ import {
   stepStarted,
   textPart,
   toolPart,
+  userID,
   userMessage,
   userText,
 } from "../utils/timeline"
@@ -57,6 +62,590 @@ const completed = {
   content: [{ type: "text", text: "Working" }],
   time: { created: 2, completed: 3 },
 } satisfies SessionMessageAssistant
+
+test.describe("application verification", () => {
+  const path = "/user/Продажи и прибыль.lgp"
+  const readTitle = "Прочитаны строки таблицы · 12 из 80"
+  const resultTitle = "Прочитаны строки результата · 80 из 80"
+  const runTitle = "Запуск в рабочем пакете завершён"
+  const completedSave = "Сохранение пакета завершено"
+  const saveTitle = `Пакет сохранён по пути ${path}`
+  const missingFile = "Файл сохранённого пакета отсутствует по пути сохранения"
+  const foundFile = "Файл сохранённого пакета найден"
+  const readFileTitle = "Сохранённый файл пакета прочитан · узлов 4"
+  const unreadFile = "чтение файла сохранённого пакета (нет подтверждения)"
+  const graphTitle = "Граф активного сценария перечитан после открытия · узлов 4"
+  const failedRun = "запуск в рабочем пакете (нет подтверждения)"
+  const runtimeId = "11ee1723-3fb8-4d78-9175-e0ac53bf2af2"
+  const documentId = "document"
+  const decodeCall = Schema.decodeUnknownSync(Schema.Struct({ input: verificationRequest }))
+
+  const decodeMetadata = Schema.decodeUnknownSync(
+    Schema.fromJsonString(Schema.Record(Schema.String, Schema.MutableJson)),
+  )
+
+  function nodeStep(input: {
+    kind: "read" | "execute"
+    counts?: { read: number; total: number }
+    startSequence?: number
+    failed?: boolean
+    label?: string
+  }) {
+    const { kind, counts, startSequence, failed, label = "Фильтр" } = input
+    const id = failed ? "failed" : startSequence ? `execution_${startSequence}` : kind
+    const tool = kind === "read" ? "dock_node_read" : "dock_node_apply"
+    const node = { document_id: documentId, workflow_id: "workflow", node_id: "filter" }
+
+    const execution =
+      kind === "execute" && !failed
+        ? { status: "completed", execution_id: id }
+        : { status: "not_requested", execution_id: null }
+
+    const ports = counts && [
+      {
+        port: 0,
+        port_guid: "filter-output",
+        fresh: true,
+        execution_id: execution.execution_id,
+        ...(execution.execution_id && { freshness_basis: "completed_execution_port_source" }),
+        schema: [{ index: 0, name: "Value", label: "Значение", type: "string" }],
+        row_count: counts.total,
+        sample: Array.from({ length: counts.read }, (_, value) => [
+          { type: "string", value: String(value), is_null: false },
+        ]),
+        sample_complete: counts.read === counts.total,
+      },
+    ]
+
+    const reply = nodeResultReply(
+      {
+        operation_id: id,
+        attempt: 1,
+        state: "settled",
+        outcome: {
+          status: failed ? "FAILED" : "SUCCEEDED",
+          error: failed ? { code: "EXECUTION_REFUSED", message: "Нет доступа к выполнению" } : undefined,
+          action_key: "node.apply",
+          phase: "node_ready",
+          effect_possible: true,
+          cleanup_complete: true,
+          output: { node, execution, output: { ports } },
+        },
+      },
+      { userProfile: true, tool },
+    )
+
+    const receipt = loginomFeedMetadata(reply, {
+      tool,
+      inputReceipt: undefined,
+      facts: {
+        kind,
+        node: { ref: node, label, type: "transform.filter_data" },
+        launchedExecutionId: execution.execution_id,
+        executionWindow: startSequence && { runtimeId, documentId, startSequence, confirmedSequence: startSequence + 1 },
+        verificationRequest: { kind: "node", execute: kind === "execute", tableRead: Boolean(counts) },
+      },
+    })
+
+    const projected = withLoginomMetadata(reply, { receipt })
+
+    const metadata = decodeMetadata(JSON.stringify({ generation: 1, loginom: projected._meta?.loginom }))
+    const args = kind === "execute" ? { finish: "execute" } : {}
+
+    return failed
+      ? toolPart(`prt_verification_${id}`, `loginom_${tool}`, "error", args, { metadata, error: "Loginom отказал" })
+      : toolPart(`prt_verification_${id}`, `loginom_${tool}`, "completed", args, { metadata })
+  }
+
+  function saveStep(reopened: boolean, savedFile: Awaited<ReturnType<typeof readSavedPackageFacts>>) {
+    const action = reopened ? "package.save_as" : "package.save_checkpoint"
+
+    const start = { runtimeId, documentId, startSequence: 10 }
+
+    const options = {
+      knownSecrets: [],
+      verificationRequest: { kind: "save", original: true, ...start },
+      receiptWindow: { ...start, confirmedSequence: 11 },
+      savedFile,
+    }
+
+    const receipt = loginomSaveMetadata({
+      operation_id: "save",
+      status: "SUCCEEDED",
+      action_key: action,
+      output: { package_ref: { path, active_identity: path }, reopened },
+      trace: [
+        {
+          event: "reopened_package_observed",
+          actual_path: path,
+          path_matches: true,
+          graph_matches: true,
+          graph: { nodes: [{}, {}, {}, {}] },
+        },
+      ],
+    }, options)
+
+    const projected = withLoginomMetadata({}, { receipt })
+
+    return toolPart(
+      "prt_verification_save",
+      "loginom_dock_action_run",
+      "completed",
+      { action_key: action },
+      {
+        metadata: decodeMetadata(JSON.stringify({ generation: 1, loginom: projected._meta?.loginom })),
+      },
+    )
+  }
+
+  async function readSavedFileFixture() {
+    const bytes = await readFile(
+      new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
+    )
+
+    return readSavedPackageFacts({
+      file: { fileExists: true, mtime: "2026-11-27T15:00:00.000Z", bytes },
+      before: undefined,
+    })
+  }
+
+  type Scenario = {
+    name: string
+    kind: "read" | "run" | "save" | "checkpoint" | "all" | "none" | "failed" | "mixed"
+    phrases: string[]
+    unchecked?: string
+    scroll?: boolean
+    narrow?: boolean
+    screenshot?: boolean
+    compacted?: boolean
+    retry?: boolean
+    complete?: boolean
+  }
+
+  const allPhrases = [
+    `${runTitle} · до сохранения`,
+    resultTitle,
+    saveTitle,
+    graphTitle,
+    foundFile,
+    readFileTitle,
+    `${runTitle} · после сохранения`,
+  ]
+
+  const scenarios: Scenario[] = [
+    {
+      name: "read without running",
+      kind: "read",
+      phrases: [readTitle],
+      unchecked: "строки за пределами выборки · запуск в рабочем пакете (не было запроса)",
+      scroll: true,
+    },
+    {
+      name: "run without reading",
+      kind: "run",
+      phrases: [runTitle],
+      unchecked: "чтение таблицы (не было запроса)",
+    },
+    ...[1280, 390].map((width): Scenario => ({
+      name: `save with a missing file at ${width}px`,
+      kind: "save",
+      phrases: [completedSave, missingFile],
+      unchecked: unreadFile,
+      narrow: width === 390,
+      screenshot: true,
+    })),
+    ...[1280, 390].map((width): Scenario => ({
+      name: `checkpoint with a file read and no reopening at ${width}px`,
+      kind: "checkpoint",
+      phrases: [completedSave, foundFile],
+      unchecked: "чтение графа после повторного открытия (не было запроса)",
+      narrow: width === 390,
+      screenshot: true,
+    })),
+    {
+      name: "all available facts on desktop",
+      kind: "all",
+      phrases: allPhrases,
+      unchecked: "запуск сохранённой версии (не было запроса)",
+      screenshot: true,
+    },
+    {
+      name: "all available facts on narrow screens",
+      kind: "all",
+      phrases: allPhrases,
+      unchecked: "запуск сохранённой версии (не было запроса)",
+      narrow: true,
+      screenshot: true,
+    },
+    {
+      name: "a fully verified turn has no unchecked row",
+      kind: "all",
+      phrases: allPhrases,
+      complete: true,
+    },
+    {
+      name: "turn without Loginom",
+      kind: "none",
+      phrases: [],
+    },
+    {
+      name: "old turn after compaction",
+      kind: "read",
+      phrases: [readTitle],
+      compacted: true,
+    },
+    {
+      name: "a failed execution with zero facts shows its gap without a checkmark",
+      kind: "failed",
+      phrases: [],
+      unchecked: failedRun,
+      scroll: true,
+    },
+    {
+      name: "a narrow turn keeps the unconfirmed execution linked without a checkmark",
+      kind: "failed",
+      phrases: [],
+      unchecked: failedRun,
+      narrow: true,
+      scroll: true,
+    },
+    {
+      name: "a later successful execution keeps the gap from the failed attempt",
+      kind: "mixed",
+      phrases: [runTitle],
+      unchecked: failedRun,
+    },
+    {
+      name: "RPC failure can be retried independently of verification gaps",
+      kind: "run",
+      phrases: [runTitle],
+      retry: true,
+    },
+  ]
+
+  for (const scenario of scenarios) {
+    test(scenario.name, async ({ page }, testInfo) => {
+      const steps = await (async () => {
+        switch (scenario.kind) {
+          case "read":
+            return [nodeStep({ kind: "read", counts: { read: 12, total: 80 } })]
+          case "run":
+            return [nodeStep({ kind: "execute" })]
+          case "save":
+            return [saveStep(false, { fileExists: false })]
+          case "checkpoint":
+            return [saveStep(false, await readSavedFileFixture())]
+          case "all":
+            return [
+              nodeStep({ kind: "execute", counts: { read: 80, total: 80 }, startSequence: 1 }),
+              saveStep(true, await readSavedFileFixture()),
+              nodeStep({ kind: "execute", startSequence: 12 }),
+            ]
+          case "failed":
+            return [nodeStep({ kind: "execute", failed: true })]
+          case "mixed":
+            return [nodeStep({ kind: "execute", failed: true }), nodeStep({ kind: "execute" })]
+          case "none":
+            return []
+        }
+      })()
+
+      const answer = "Итог работы с таблицей готов."
+
+      const reply = scenario.scroll
+        ? [...Array.from({ length: 38 }, (_, i) => `Пояснение ${i + 1} о ходе работы.`), answer].join("\n\n")
+        : answer
+
+      const history: SessionMessageInfo[] = [
+        userMessage([userText("Проверь, что удалось сделать с таблицей.")]),
+        assistantMessage([...steps, textPart("prt_verification_answer", reply)]),
+      ]
+
+      if (scenario.compacted) {
+        history.push(
+          {
+            type: "compaction",
+            id: "msg_verification_compaction",
+            time: { created: 1700000003000 },
+            reason: "manual",
+            status: "completed",
+            summary: "Сохранён конспект разговора.",
+          },
+          userMessage([userText("Следующий вопрос.")], { id: "msg_verification_next", created: 1700000004000 }),
+        )
+      }
+
+      const width = scenario.narrow ? 390 : 1280
+      const requests: { sessionID: string; promptID: string }[] = []
+      let unavailable = scenario.retry === true
+
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 900 },
+        settings: {
+          newTimeline: scenario.narrow === true,
+          timelineDetail: scenario.scroll ? timelinePresets[0].value : timelinePresets[2].value,
+        },
+        sessionMessages: history,
+        onRpc: ({ rpcID, method, body }) => {
+          if (rpcID !== "loginom.appVerified" || method !== "summary") return
+
+          const { input } = decodeCall(body)
+          requests.push(input)
+
+          if (unavailable) return { unavailable: true }
+
+          const output = appVerifiedSummary(history, input.promptID)
+
+          return { output: scenario.complete ? { ...output, notVerified: [] } : output }
+        },
+      })
+
+      await expect(page.getByText(answer, { exact: true })).toBeVisible()
+      const card = page.getByRole("region", { name: "Проверено приложением" })
+
+      if (!steps.length) {
+        await expect(card).toHaveCount(0)
+        expect(requests).toEqual([])
+
+        return
+      }
+
+      if (scenario.retry) {
+        const failure = page.getByText("Не удалось загрузить проверку", { exact: true })
+        await expect(failure).toBeVisible()
+        await expect(page.getByText("Не проверено", { exact: true })).toHaveCount(0)
+        unavailable = false
+        await page.getByRole("button", { name: "Повторить", exact: true }).click()
+        await expect(failure).toHaveCount(0)
+      }
+
+      const unchecked = scenario.kind === "failed" ? page.getByRole("region", { name: "Не проверено" }) : card
+      const facts = card.getByRole("listitem")
+
+      if (scenario.phrases.length) await expect(facts).toHaveText(scenario.phrases)
+      else await expect(card).toHaveCount(0)
+      expect(requests.length).toBeGreaterThan(0)
+
+      for (const request of requests) expect(request).toEqual({ sessionID, promptID: userID })
+
+      if (scenario.unchecked) {
+        await expect(unchecked.getByText("Не проверено", { exact: true })).toBeVisible()
+        await expect(unchecked).toContainText(scenario.unchecked)
+      }
+
+      if (scenario.complete) await expect(card.getByText("Не проверено", { exact: true })).toHaveCount(0)
+
+      if (scenario.kind === "checkpoint") {
+        await expect(card).not.toContainText(path)
+        await expect(card).not.toContainText(unreadFile)
+      }
+
+      if (scenario.kind === "save") {
+        await expect(card).not.toContainText(path)
+        await expect(card.getByRole("button", { name: missingFile, exact: true })).toBeVisible()
+        await expect(card.getByRole("button", { name: unreadFile, exact: true })).toBeVisible()
+        await expect(card).toContainText("запуск в рабочем пакете (не было запроса)")
+      }
+
+      if (scenario.kind === "all") {
+        const node = page.locator(`[data-timeline-part-id="${renderedPartID("prt_verification_execution_1")}"]`)
+
+        await expect(node.getByText("Выполнил узел «Фильтр»", { exact: true })).toBeVisible()
+        await page.getByRole("button", { name: "Подробно", exact: true }).click()
+        const output = node.getByRole("button", { name: "80 строк · 1 столбец", exact: true })
+
+        await expect(output).toBeVisible()
+        await output.click()
+        await expect(node.getByRole("table", { name: "Строки, которые видел агент" }).getByRole("row")).toHaveCount(81)
+        await output.click()
+      }
+
+      if (scenario.screenshot && testInfo.repeatEachIndex === 0) {
+        await card.scrollIntoViewIfNeeded()
+        await expect(card).toBeInViewport({ ratio: 1 })
+        const path = testInfo.outputPath(`loginom-app-verified-${width}.png`)
+        await page.screenshot({ path, animations: "disabled" })
+        await testInfo.attach(`Проверено приложением · ${width} px`, { path, contentType: "image/png" })
+      }
+
+      if (scenario.kind === "all") {
+        await card.getByRole("button", { name: "после сохранения", exact: true }).click()
+        await expect(page.locator(`[data-timeline-part-id="${renderedPartID("prt_verification_save")}"]`)).toBeInViewport()
+      }
+
+      const step = steps[0]
+
+      if (step && scenario.scroll) {
+        const row = page.locator(`[data-timeline-part-id="${step.id}"]`)
+        await expect(row).not.toBeInViewport()
+        const button = scenario.kind === "failed" ? failedRun : readTitle
+
+        await unchecked.getByRole("button", { name: button, exact: true }).click()
+        await expect(row).toBeInViewport()
+      }
+    })
+  }
+
+
+  for (const width of [1280, 390]) {
+    test(`verification stays visible outside grouped steps at ${width}px`, async ({ page }) => {
+      const assistant = assistantMessage([saveStep(false, { fileExists: null })])
+
+      const history = [
+        userMessage(),
+        { ...assistant, metadata: { ...assistant.metadata, instructionSources: ["api/loginom-profile"] } },
+      ]
+
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 900 },
+        settings: { newTimeline: width === 390 },
+        sessionMessages: history,
+        onRpc: ({ rpcID, method, body }) => {
+          if (rpcID !== "loginom.appVerified" || method !== "summary") return
+
+          return { output: appVerifiedSummary(history, decodeCall(body).input.promptID) }
+        },
+      })
+
+      const step = page.getByText("Сохранил «Продажи и прибыль.lgp» в /user", { exact: true })
+      const card = page.getByRole("region", { name: "Проверено приложением" })
+
+      await expect(card).toBeVisible()
+      await expect(step).toHaveCount(0)
+      await card.getByRole("button", { name: completedSave, exact: true }).click()
+      await expect(step).toBeInViewport()
+      await expect(card).toHaveCount(1)
+    })
+
+    test(`verification links reveal the owning message when call IDs repeat at ${width}px`, async ({ page }, testInfo) => {
+      const callID = "call_0"
+
+      const sources = [
+        {
+          link: readTitle,
+          title: "Прочитал результат узла «Таблица выручки»",
+          step: nodeStep({ kind: "read", counts: { read: 12, total: 80 }, label: "Таблица выручки" }),
+        },
+        {
+          link: "после сохранения",
+          title: "Сохранил «Продажи и прибыль.lgp» в /user",
+          step: saveStep(false, { fileExists: null }),
+        },
+        {
+          link: failedRun,
+          title: /EXECUTION_REFUSED/,
+          step: nodeStep({ kind: "execute", failed: true }),
+        },
+      ]
+
+      const filler = Array.from({ length: 60 }, (_, i) => `Пояснение по результату ${i + 1}.`).join("\n\n")
+
+      const history = [
+        userMessage(),
+        ...sources.map(({ step }, i) =>
+          assistantMessage([{ ...step, id: callID }], {
+            id: `msg_verification_source_${i}`,
+            created: 1700000001000 + i * 2000,
+          }),
+        ),
+        assistantMessage(
+          [
+            textPart("prt_verification_filler", filler),
+            { ...nodeStep({ kind: "execute", label: "Расчёт остатков", startSequence: 12 }), id: callID },
+            textPart("prt_verification_tail", "Итог работы с таблицей готов."),
+          ],
+          { created: 1700000007000 },
+        ),
+      ]
+
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 900 },
+        settings: { newTimeline: width === 390 },
+        sessionMessages: history,
+        onRpc: ({ rpcID, method, body }) => {
+          if (rpcID !== "loginom.appVerified" || method !== "summary") return
+
+          return { output: appVerifiedSummary(history, decodeCall(body).input.promptID) }
+        },
+      })
+
+      const card = page.getByRole("region", { name: "Проверено приложением" })
+      const later = page.getByText("Выполнил узел «Расчёт остатков»", { exact: true })
+
+      for (const [index, source] of sources.entries()) {
+        if (index > 0) await page.getByRole("button", { name: "Перейти к последнему", exact: true }).click()
+
+        const step = page.getByText(source.title, { exact: true })
+        const link = card.getByRole("button", { name: source.link, exact: true })
+
+        await expect(link).toBeInViewport()
+        await expect(step).not.toBeInViewport()
+        await link.click()
+        await expect(step).toBeInViewport()
+        await expect(later).not.toBeInViewport()
+
+        if (index === 0) {
+          await page.screenshot({
+            path: testInfo.outputPath(`verification-call-source-${width}.png`),
+            animations: "disabled",
+          })
+        }
+      }
+    })
+  }
+
+  test("a verification request without a response times out and can be retried", async ({ page }) => {
+    const answer = "Итог работы с таблицей готов."
+
+    const history: SessionMessageInfo[] = [
+      userMessage(),
+      assistantMessage([nodeStep({ kind: "execute" }), textPart("prt_verification_timeout", answer)]),
+    ]
+
+    let hold: ReturnType<typeof holdRoute> | undefined
+
+    await setupTimeline(page, {
+      locale: "ru",
+      sessionMessages: history,
+      beforeMessagesResponse: async () => {
+        await (hold ??= holdRoute(page, (url) => url.pathname === "/api/rpc/loginom.appVerified/summary", { method: "POST" }))
+      },
+      onRpc: ({ rpcID, method, body }) => {
+        if (rpcID !== "loginom.appVerified" || method !== "summary") return
+
+        const { input } = decodeCall(body)
+
+        return { output: appVerifiedSummary(history, input.promptID) }
+      },
+    })
+
+    await expect(page.getByText(answer, { exact: true })).toBeVisible()
+
+    const pending = await hold
+
+    if (!pending) throw new Error("Timeline did not load the verification fixture")
+
+    try {
+      await pending.arrived
+      const failure = page.getByText("Не удалось загрузить проверку", { exact: true })
+      const retry = page.getByRole("button", { name: "Повторить", exact: true })
+      const card = page.getByRole("region", { name: "Проверено приложением" })
+
+      await expect(failure).toBeVisible({ timeout: 18_000 })
+      await expect(card).toHaveCount(0)
+
+      pending.release()
+      await retry.click()
+      await expect(card.getByRole("listitem")).toHaveText([runTitle])
+      await expect(failure).toHaveCount(0)
+    } finally {
+      pending.release()
+    }
+  })
+})
 
 test.describe("static projection", () => {
   test("renders current protocol notices in CLI order", async ({ page }) => {
@@ -3448,13 +4037,14 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
   const before = { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] }
   const { graphs } = await readSavedPackageFacts({ file: { fileExists: true, bytes }, before })
   const graph = await compareSavedPackageGraph({ bytes, graphs, before })
+
   const report = { ...graph, status: "compared", save_operation_id: operationId, package_path: packagePath }
 
   const save = {
     action_key: "package.save_checkpoint",
     operation_id: operationId,
     status: "SUCCEEDED",
-    output: { package_ref: { path: packagePath } },
+    output: { package_ref: { path: packagePath, active_identity: packagePath } },
   }
 
   const busy = { version: 1, operationId, windowId: "09a4db75-00cf-4ee0-912d-c252afbaba0f", active: false }
@@ -3470,18 +4060,27 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
     (value: string) => value,
   )
 
-  const receipt = { operationId, state: "settled", status: save.status } as const
+  const start = { runtimeId: "11ee1723-3fb8-4d78-9175-e0ac53bf2af2", documentId: "document", startSequence: 1 }
+
+  const options = {
+    knownSecrets: [],
+    verificationRequest: { kind: "save", original: true, ...start },
+    receiptWindow: { ...start, confirmedSequence: 2 },
+  }
+
+  const receipt = loginomSaveMetadata(save, options)
+
   const { _meta } = withLoginomMetadata(raw, { receipt })
 
   const loginom = decodeLoginomMetadata(_meta?.loginom, {
     toolCallId: operationId,
     host: _meta?.loginomFields,
-    agent: { kind: "save", evidence: [{ kind: "saved", path: packagePath }] },
   })
 
   expect(loginom).toMatchObject({
     v: 1,
     operationId,
+    evidence: [{ kind: "saved", path: packagePath }],
     busy,
     packageAccess,
     savedPackageGraph: {
@@ -3495,18 +4094,43 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
       ]),
     },
   })
+
+  const metadata = decodeToolMetadata({ generation: 1, loginom })
+
+  const decodeCall = Schema.decodeUnknownSync(Schema.Struct({ input: verificationRequest }))
+
+  const history: SessionMessageInfo[] = [
+    userMessage(),
+    assistantMessage([
+      toolPart(
+        "prt_save_comparison",
+        "loginom_dock_action_run",
+        "completed",
+        { action_key: save.action_key },
+        { metadata },
+      ),
+      textPart("prt_save_comparison_answer", "Пакет сохранён."),
+    ]),
+  ]
+
   await setupTimeline(page, {
     locale: "ru",
-    messages: [
-      userMessage(),
-      assistantMessage([
-        toolPart("prt_save_comparison", "loginom_dock_action_run", "completed", {}, {
-          metadata: decodeToolMetadata({ loginom }),
-        }),
-      ]),
-    ],
+    sessionMessages: history,
+    onRpc: ({ rpcID, method, body }) => {
+      if (rpcID !== "loginom.appVerified" || method !== "summary") return
+
+      const { input } = decodeCall(body)
+
+      return { output: appVerifiedSummary(history, input.promptID) }
+    },
   })
+
   await expect(page.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
+  const card = page.getByRole("region", { name: "Проверено приложением" })
+
+  await expect(card.getByRole("listitem")).toHaveText(["Сохранение пакета завершено"])
+  await expect(card).toContainText("чтение графа после повторного открытия (не было запроса)")
+  await expect(card).toContainText("запуск сохранённой версии (не было запроса)")
 })
 
 for (const width of [1280, 390]) {
@@ -4206,5 +4830,440 @@ for (const width of [1280, 390]) {
     await expect(upload).toBeVisible()
     await expect(upload).toHaveCount(1)
     await page.screenshot({ path: testInfo.outputPath(`loginom-upload-companion-${width}.png`), animations: "disabled" })
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`Loginom restores the protected step on conversation entry at ${width}px`, async ({ page }, testInfo) => {
+    const active = "prt_active_protected_step"
+    const unrelated = "prt_queued_loginom_step"
+    const savedWithoutOperationId = width === 390
+    const tool = savedWithoutOperationId ? "loginom_dock_action_run" : "loginom_dock_node_apply"
+
+    const args = savedWithoutOperationId
+      ? { action_key: "package.save_checkpoint", parameters: {} }
+      : { operation_id: receipts.busyStart.operationId }
+
+    const busy = savedWithoutOperationId
+      ? { ...receipts.busyStart, invocation: { turn: assistantID, call: active } }
+      : receipts.busyStart
+
+    await page.clock.setFixedTime(receipts.resumed.lastReplyAt)
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      onRpc({ rpcID, method }) {
+        if (rpcID === "loginom.work" && method === "busy") return { output: { busy } }
+      },
+      messages: [
+        userMessage([userText("Запусти сценарии.")]),
+        assistantMessage(
+          [
+            toolPart(active, tool, "running", args),
+            toolPart(unrelated, tool, "running", { operation_id: "another-operation" }, {
+              metadata: { loginomStep: receipts.resumed },
+            }),
+          ],
+          { completed: false },
+        ),
+      ],
+    })
+
+    const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
+    const step = page.locator(`[data-timeline-part-id="${active}"]`)
+    const otherStep = page.locator(`[data-timeline-part-id="${unrelated}"]`)
+
+    await expect(page.getByText("Агент работает в окне", { exact: true }).first()).toBeVisible()
+    await expect(step.locator(warning)).toBeVisible()
+    await expect(step.getByText("Работаю в Loginom…", { exact: true })).toBeVisible()
+    await expect(otherStep).toBeVisible()
+    await expect(otherStep.locator(warning)).toHaveCount(0)
+    await expect(warning).toHaveCount(1)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-protected-entry-${width}.png`), animations: "disabled" })
+  })
+
+  test(`Loginom restores the warning after an ambiguous Save at ${width}px`, async ({ page }, testInfo) => {
+    const callID = "prt_ambiguous_save"
+    const otherCallID = "prt_ambiguous_save_other_window"
+    const tool = "loginom_dock_action_run"
+    const args = { action_key: "package.save_checkpoint", parameters: {} }
+    const metadata = receipts.ambiguousSave
+    const receipt = metadata.loginom
+    let busy = { ...receipt.busy, invocation: { turn: assistantID, call: callID } }
+    const otherWindow = { ...receipt.busy, windowId: receipts.busyStart.windowId }
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      onRpc({ rpcID, method }) {
+        if (rpcID === "loginom.work" && method === "busy") return { output: { busy } }
+      },
+      messages: [
+        userMessage([userText("Сохрани пакет.")]),
+        assistantMessage([
+          toolPart(callID, tool, "error", args, { metadata }),
+          toolPart(otherCallID, tool, "error", args, {
+            metadata: { ...metadata, loginom: { ...receipt, busy: otherWindow } },
+          }),
+        ]),
+      ],
+    })
+
+    const standardError = { name: /^Шаг Loginom/ }
+    const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
+    const step = page.locator(`[data-timeline-part-id="${callID}"]`)
+    const otherStep = page.locator(`[data-timeline-part-id="${otherCallID}"]`)
+
+    await expect(step).toBeVisible()
+    await expect(otherStep.getByRole("button", standardError)).toBeVisible()
+    await expect(page.getByText("Агент работает в окне", { exact: true }).first()).toBeVisible()
+    await expect(step.locator(warning)).toBeVisible()
+    await expect(step.getByText("Не удалось сохранить пакет в Loginom", { exact: true })).toBeVisible()
+    await expect(otherStep.locator(warning)).toHaveCount(0)
+    await expect(warning).toHaveCount(1)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-ambiguous-save-entry-${width}.png`), animations: "disabled" })
+
+    busy = { ...busy, active: false }
+    await expect(warning).toHaveCount(0)
+    await expect(step.getByRole("button", standardError)).toBeVisible()
+  })
+
+  test(`Loginom keeps a protected operation visible after pending at ${width}px`, async ({ page }, testInfo) => {
+    const now = receipts.waitingRecently.lastReplyAt + 10_000
+    const tool = "loginom_dock_node_apply"
+    const callID = "prt_protected_step"
+    let busy: typeof receipts.busyStart | null = null
+    let unavailable = false
+    const reads: { body: unknown; directory: string | null; unavailable: boolean }[] = []
+    const user = userMessage([userText("Проверь и запусти сценарий продаж.")])
+    let messages = [user, assistantMessage([], { completed: false })]
+    await page.clock.setFixedTime(now)
+
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      onRpc(request) {
+        if (request.rpcID !== "loginom.work" || request.method !== "busy") return
+
+        reads.push({ body: request.body, directory: request.directory, unavailable })
+
+        return unavailable ? { unavailable: true } : { output: { busy } }
+      },
+      messages,
+      pageMessages: () => ({ items: messages }),
+    })
+
+    const warningText = "Агент работает в окне Loginom — не меняйте схему до конца шага"
+    const step = page.locator(`[data-timeline-part-id="${callID}"]`)
+    const warning = step.getByText(warningText, { exact: true })
+    const delay = page.getByText("Loginom отвечает дольше обычного", { exact: true })
+    const elapsed = page.getByText("Шаг идёт 2 мин 2 с", { exact: true })
+
+    await expect.poll(() => reads[0]).toEqual({ body: { input: { sessionID } }, directory, unavailable: false })
+    await expect(page.getByText(warningText, { exact: true })).toHaveCount(0)
+
+    busy = receipts.busyStart
+    await timeline.send(
+      partUpdated(toolPart(callID, tool, "running", {}, { metadata: { loginom: receipts.busyProgressStart } })),
+    )
+    await expect(warning).toBeVisible()
+    await expect(page.getByText("Работаю в Loginom…", { exact: true })).toBeVisible()
+
+    await timeline.send(
+      partUpdated(
+        toolPart(
+          callID,
+          tool,
+          "running",
+          {},
+          {
+            metadata: { loginom: receipts.busyProgressStart, loginomStep: receipts.waitingRecently },
+          },
+        ),
+      ),
+    )
+    await expect(page.getByText("Жду Loginom 10 с", { exact: true })).toBeVisible()
+    await expect(elapsed).toBeVisible()
+    await expect(delay).toHaveCount(0)
+
+    await timeline.send(
+      partUpdated(
+        toolPart(
+          callID,
+          tool,
+          "running",
+          {},
+          {
+            metadata: { loginom: receipts.busyProgressStart, loginomStep: receipts.stalled },
+          },
+        ),
+      ),
+    )
+    await expect(page.getByText("Жду Loginom 2 мин 0 с", { exact: true })).toBeVisible()
+    await expect(elapsed).toBeVisible()
+    await expect(delay).toBeVisible()
+
+    await timeline.send(
+      partUpdated(
+        toolPart(
+          callID,
+          tool,
+          "running",
+          {},
+          {
+            metadata: { loginom: receipts.busyProgressStart, loginomStep: receipts.resumed },
+          },
+        ),
+      ),
+    )
+    await expect(page.getByText("Выполняю шаг в Loginom…", { exact: true })).toBeVisible()
+    await expect(delay).toHaveCount(0)
+    await expect(elapsed).toBeVisible()
+
+    const readCount = reads.length
+    const pending = toolPart(callID, tool, "completed", {}, { metadata: receipts.pending })
+    await timeline.send(partUpdated(pending))
+    messages = [user, assistantMessage([pending], { completed: false })]
+    await expect(page.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
+    await expect.poll(() => reads.length).toBeGreaterThan(readCount)
+    await expect(elapsed).toHaveCount(0)
+    await expect(warning).toBeVisible()
+
+    unavailable = true
+    await expect.poll(() => reads.some((read) => read.unavailable)).toBe(true)
+    await expect(warning).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`loginom-pending-${width}.png`), animations: "disabled" })
+
+    if (width === 390) {
+      await page.getByRole("tab", { name: "Изменения" }).click()
+      await expect(warning).toBeHidden()
+      await page.getByRole("tab", { name: "Разговор" }).click()
+      await expect(page.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
+      await expect(warning).toBeVisible()
+      await page.screenshot({
+        path: testInfo.outputPath("loginom-protected-after-tab-390.png"),
+        animations: "disabled",
+      })
+    }
+
+    unavailable = false
+    await page.reload()
+    await expect(warning).toBeVisible()
+
+    busy = receipts.busyEnd
+    await expect(warning).toHaveCount(0)
+  })
+
+  test(`Loginom ends protected work from progress batched with a result when RPC fails at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    const callID = "prt_ending_protected_step"
+    const tool = "loginom_dock_node_wait"
+    let unavailable = false
+    let failedReads = 0
+    await page.clock.setFixedTime(receipts.resumed.lastReplyAt)
+
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      onRpc(request) {
+        if (request.rpcID !== "loginom.work" || request.method !== "busy") return
+
+        if (!unavailable) return { output: { busy: receipts.busyStart } }
+
+        failedReads++
+
+        return { unavailable: true }
+      },
+      messages: [
+        userMessage([userText("Дождись результата продаж.")]),
+        assistantMessage(
+          [
+            toolPart("prt_earlier_pending_step", "loginom_dock_node_apply", "completed", {}, {
+              metadata: receipts.pending,
+            }),
+            toolPart(
+              callID,
+              tool,
+              "running",
+              {},
+              {
+                metadata: { loginom: receipts.busyProgressStart, loginomStep: receipts.waitingRecently },
+              },
+            ),
+          ],
+          { completed: false },
+        ),
+      ],
+    })
+
+    const warningText = "Агент работает в окне Loginom — не меняйте схему до конца шага"
+    const step = page.locator(`[data-timeline-part-id="${callID}"]`)
+    const warning = step.getByText(warningText, { exact: true })
+    await expect(warning).toBeVisible()
+    await expect(page.getByText(warningText, { exact: true })).toHaveCount(1)
+    unavailable = true
+    await expect.poll(() => failedReads).toBeGreaterThan(0)
+    await expect(warning).toBeVisible()
+
+    const { busy: _settledBusy, ...readWithoutBusy } = receipts.readAfterBusy
+    const result = width === 1280 ? receipts.readAfterBusy : readWithoutBusy
+    await timeline.send([
+      ...partUpdated(
+        toolPart(callID, tool, "running", {}, {
+          metadata: { loginom: receipts.busyProgressEnd, loginomStep: receipts.resumed },
+        }),
+      ),
+      ...partUpdated(toolPart(callID, tool, "completed", {}, { metadata: { loginom: result } })),
+    ])
+    await expect(step.getByText("Прочитал результат узла «Продажи»", { exact: true })).toBeVisible()
+    await expect(page.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
+    await expect(page.getByText(warningText, { exact: true })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-confirmed-end-${width}.png`), animations: "disabled" })
+  })
+
+  test(`Loginom renders native, host and graph failures safely at ${width}px`, async ({ page }, testInfo) => {
+    const tool = "loginom_dock_node_wait"
+    const manualEdit = decodeLoginomMetadata(
+      { ...receipts.graphConflict, operationId: "edited-step" },
+      undefined,
+      {
+        operationId: "edited-step",
+        state: "settled",
+        step: {
+          outcome: "check_required",
+          retryAvailable: false,
+          reason: "graph_conflict",
+          manualEditObserved: true,
+          persistence: "unknown",
+          save: null,
+        },
+      },
+    )
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      messages: [
+        userMessage([userText("Проверь и запусти сценарий продаж.")]),
+        assistantMessage([
+          toolPart("prt_node_failure", tool, "error", {}, { metadata: { loginom: receipts.nativeNodeFailure } }),
+          toolPart("prt_launch_message", tool, "error", {}, { metadata: { loginom: receipts.nativeLaunchMessage } }),
+          toolPart("prt_host_failure", tool, "error", {}, receipts.hostFailure),
+          toolPart(
+            "prt_unbound_failure",
+            tool,
+            "error",
+            {},
+            { metadata: { loginom: receipts.nativeFailureWithoutNode } },
+          ),
+          toolPart("prt_graph_conflict", tool, "error", {}, { metadata: { loginom: receipts.graphConflict } }),
+          toolPart("prt_manual_edit", tool, "error", {}, { metadata: decodeToolMetadata({ loginom: manualEdit }) }),
+          toolPart("prt_old_pending", tool, "completed", {}, { metadata: receipts.pending }),
+        ]),
+      ],
+    })
+
+    await expect(page.getByText("Узел не выполнился: В источнике отсутствует столбец «Дата»")).toBeVisible()
+    await expect(page.getByText("Loginom сообщил после запуска: Нет доступа к источнику")).toBeVisible()
+    await expect(page.getByText("Хост Loginom уже выполняет другой запрос", { exact: true })).toBeVisible()
+    await expect(page.getByText("Узел не выполнился: Поле «Выручка» не найдено")).toBeVisible()
+    await expect(page.getByText(/Не удалось сверить состояние схемы Loginom/)).toBeVisible()
+    await expect(page.getByText(
+      "Вы изменили схему во время шага: шаг остановлен, ваши правки остались в окне",
+      { exact: true },
+    )).toBeVisible()
+    await expect(page.getByRole("button", { name: "Показать на схеме" })).toHaveCount(0)
+    await expect(page.getByText("LOGINOM_CALL_BUSY")).toHaveCount(0)
+    await expect(page.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
+    await expect(page.getByText(/Агент работает в окне Loginom/)).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-failures-${width}.png`), animations: "disabled" })
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`Loginom selects only the confirmed failed node on its diagram at ${width}px`, async ({ page }, testInfo) => {
+    const workflow = savedPackageFixture.workflows[0]!
+    const selected = workflow.nodes[2]!
+    const binding = { document_id: "owned-document", workflow_id: "owned-workflow" }
+    const native = receipts.nativeNodeFailure
+    const failure = {
+      ...native,
+      error: { ...native.error, node: { ...binding, node_id: "{" + selected.guid.toUpperCase() + "}" } },
+    }
+    const live = {
+      source: "window",
+      scope: "active_workflow",
+      complete: false,
+      observed_at: savedPackageFixture.observed_at,
+      package: { name: "Продажи из окна" },
+      workflow: { ...binding, navigation_path: [workflow.label], nodes: workflow.nodes, links: workflow.links },
+    }
+    const saved = {
+      ...savedPackageFixture,
+      target: binding,
+    }
+    const source = width === 1280 ? live : saved
+    const changed = width === 1280
+      ? { ...live, workflow: { ...live.workflow, workflow_id: "other-workflow" } }
+      : { ...saved, target: { ...saved.target, document_id: "other-document" } }
+    let snapshot = source
+    const schemaInputs: unknown[] = []
+    const schemaRequest = (response: { url(): string }) => response.url().includes("/api/rpc/loginom.package/schema")
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      settings: { newTimeline: width === 1280 },
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_confirmed_node", "loginom_dock_node_wait", "error", {}, { metadata: { loginom: failure } }),
+          toolPart("prt_unconfirmed_node", "loginom_dock_node_wait", "error", {}, {
+            metadata: {
+              loginom: { ...receipts.nativeFailureWithoutNode, stepNode: { ...binding, node_id: selected.guid } },
+            },
+          }),
+        ]),
+      ],
+      onRpc: ({ rpcID, method, body }) => {
+        if (rpcID !== "loginom.package" || method !== "schema") return
+
+        schemaInputs.push(body)
+        return { output: { snapshot } }
+      },
+    })
+
+    const showNode = page.getByRole("button", { name: "Показать на схеме", exact: true })
+    await expect(showNode).toHaveCount(1)
+    await showNode.click()
+    const graph = page.getByRole("region", { name: "Схема пакета" })
+    const target = graph.getByRole("button", { name: selected.label, exact: true })
+
+    await expect(target).toHaveAttribute("aria-pressed", "true")
+    await expect(target).toBeFocused()
+    expect(schemaInputs).toEqual(Array(2).fill({ input: { sessionID, target: binding } }))
+    await expect(target).toBeInViewport({ ratio: 1 })
+    await expect(graph.getByRole("button", { name: "CSV продаж", exact: true })).toHaveAttribute("aria-pressed", "false")
+    await expect(page.getByRole("heading", { name: selected.label, exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`loginom-failed-node-${width}.png`) })
+
+    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await expect(showNode).toBeVisible()
+    snapshot = changed
+    await showNode.click()
+    await expect(page.getByText("Для этого шага доступен только другой снимок схемы.")).toBeVisible()
+    await expect(graph).toHaveCount(0)
+
+    const refreshed = page.waitForResponse(schemaRequest)
+    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await refreshed
+    await expect(page.getByText("Узел не выполнился: В источнике отсутствует столбец «Дата»")).toBeVisible()
+    await expect(showNode).toHaveCount(0)
   })
 }

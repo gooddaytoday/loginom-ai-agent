@@ -71,6 +71,7 @@ test('a manual edit is retained and distinguishes a known pre-write conflict fro
   const meta=await f.finish(apply,'conflict',{status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
     error:{code:'NODE_GRAPH_CONFLICT'}});
   assert.equal(meta.reason,'graph_conflict');
+  assert.equal(meta.manualEditObserved,undefined);
   assert.equal(meta.retryAvailable,false);
   const checked=await f.retry.check('conflict',signal);
   assert.deepEqual(checked.lastConfirmedStep,{operationId:'import',label:'import'});
@@ -137,7 +138,9 @@ test('confirmed cleanup permits a fresh operation and keeps the edited draft blo
   const original={operation_id:'write',status:'FAILED',effect_possible:true,cleanup_complete:true};
   f.receipts.set('write',original);
   await f.retry.finish('dock_operation_recover',recoveryArgs,recoverReply(original),undefined,signal);
-  assert.ok(f.retry.admit('dock_node_resume',{operation_id:'write'}).blocked);
+  const blocked=f.retry.admit('dock_node_resume',{operation_id:'write'}).blocked;
+  assert.equal(blocked.operationId,'write');
+  assert.equal(blocked.step.manualEditObserved,true);
   assert.ok(f.retry.admit(apply,{operation_id:'next'}).step);
 });
 

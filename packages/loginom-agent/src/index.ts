@@ -19,7 +19,6 @@ import {
   TerminalPolicyRpc,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
@@ -31,7 +30,8 @@ import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Predicate, Schema } from "effect"
 import { next, permits, type Profile } from "./access"
-import { appVerifiedHandler, appVerifiedRpc } from "./app-verified"
+import { appVerifiedHandler } from "./app-verified"
+import { AppVerifiedRpc } from "./app-verified-contract"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
 import { ConversationSkillRpc, skillDraftMarker, skillDraftSchema, skillDraftTool } from "./conversation-skill"
@@ -80,11 +80,13 @@ import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 
 export { ownSkillsProfile }
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
+import { LoginomWorkRpc } from "./work-contract"
 
 export { Dashboard }
 export { checkNodeDraftDelivery } from "./node-draft-delivery"
 export { removeExportReceipts } from "./export-receipts"
 export { registerWindowRpc } from "./browser-window"
+export { registerPackageReferencesRpc } from "./package-references"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
 export { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
@@ -125,17 +127,6 @@ const writeOutcome = {
   events: {},
 } as const
 
-const work = {
-  id: "loginom.work",
-  methods: {
-    busy: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Session.ID })),
-      output: Schema.toStandardSchemaV1(Schema.Struct({ busy: Schema.NullOr(Busy) })),
-    },
-  },
-  events: {},
-} as const
-
 const loginomStep = {
   id: "loginom.step",
   methods: {
@@ -170,7 +161,7 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
   return (
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
-    (rpcID === work.id && method === "busy")
+    (rpcID === LoginomWorkRpc.id && method === "busy")
   )
 }
 
@@ -856,20 +847,20 @@ export default (
       }
     })
 
-    await ctx.rpc.register(appVerifiedRpc, {
+    await ctx.rpc.register(AppVerifiedRpc, {
       summary: appVerifiedHandler(ctx.session, ownsSession),
     })
     await ctx.rpc.register(exportReceiptsRpc, {
       turn: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))
           return call.error("not_found", "Turn not found")
-        const stored = receipts.turn(input)
         const messages = await ctx.session.turnMessages({
           sessionID: input.sessionID,
           promptID: input.messageID,
         }).catch(() => undefined)
+        if (!messages?.length) return call.error("not_found", "Turn not found")
+        const stored = receipts.turn(input)
         if (stored) return exportSummary(messages, stored.files)
-        if (!messages) return call.error("not_found", "Turn not found")
         const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
         const parent = session?.fork?.sessionID
         if (parent) {
@@ -884,7 +875,7 @@ export default (
           if (copy) return copy
         } else {
           const summary = exportSummary(messages, [])
-          if (summary.incomplete) return summary
+          if (summary.files.length || summary.incomplete) return summary
         }
         return call.error("not_found", "Turn not found")
       },
@@ -936,13 +927,12 @@ export default (
         return code ? { code } : {}
       },
     })
-    await registerPackageCopy(ctx, async (sessionID) =>
-      !dashboard() &&
-      await ownsSession(sessionID).catch(() => false) &&
-      !await rules({ sessionID }, "loginom_dock_action_run") &&
-      !await rules({ sessionID }, "loginom_package_copy"),
-    )
-    await ctx.rpc.register(work, {
+    await registerPackageCopy(ctx, {
+      owns: async (sessionID) => !dashboard() && await ownsSession(sessionID).catch(() => false),
+      save: async (sessionID) => !await rules({ sessionID }, "loginom_dock_action_run") &&
+        !await rules({ sessionID }, "loginom_package_copy"),
+    })
+    await ctx.rpc.register(LoginomWorkRpc, {
       busy: async ({ sessionID }, call) => {
         const { location } = await ctx.session.get({ sessionID })
         if (location.directory !== ctx.location.directory) throw Error("LOGINOM_SCOPE_DENIED")

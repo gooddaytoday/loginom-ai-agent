@@ -1,7 +1,13 @@
 // The parts of the SDK only the app's built-in plugins use, for workspace imports only: `tsconfig.build.json` leaves it
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
-import type { FormAnswer, FormInfo, JsonValue, SessionMessageAssistantTool } from "@opencode/client/promise"
+import type {
+  FormAnswer,
+  FormInfo,
+  JsonValue,
+  SessionMessageAssistant,
+  SessionMessageAssistantTool,
+} from "@opencode/client/promise"
 import type { Schema } from "effect"
 import type { OpenCodeClient, OpenCodeEvent, PermissionRequest, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
@@ -241,6 +247,12 @@ export interface ToolRenderer {
    * @param metadata - The metadata recorded on the failed tool call.
    */
   handlesFailure?(metadata: ToolRendererProps["metadata"]): boolean
+  /**
+   * Draws call notices above the timeline's standard error card while leaving its reason and controls intact.
+   * If omitted or if rendering throws, the card appears on its own.
+   * @param props - Live failed call data and the timeline's display options.
+   */
+  renderBeforeError?(props: ToolRendererProps): JSX.Element
   /**
    * Draws a call under the plugin context. The host shows its tool error card if this throws.
    * @param props - Live call data and the timeline's display options.
@@ -736,6 +748,33 @@ export interface ComposerAddItem {
  * ```
  */
 export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-item")
+
+/** The transcript and navigation for the end of a settled turn. */
+export interface TurnResultProps {
+  /** The session that owns the turn. */
+  readonly session: MountedSession
+  /** The user message that started the turn. */
+  readonly promptID: string
+  /** Assistant messages associated with the prompt, in transcript order. */
+  readonly messages: readonly SessionMessageAssistant[]
+  /**
+   * Reveals a tool call in the same timeline. Returns whether the call is in the timeline.
+   * @param call - The owning assistant message ID and the original tool call ID within it.
+   */
+  revealTool(call: Pick<NonNullable<ToolRendererProps["call"]>, "messageID" | "toolCallID">): boolean
+}
+
+/** A built-in plugin's optional content under the last assistant row of a settled turn. */
+export interface TurnResultRenderer {
+  /**
+   * Renders in the plugin's contribution boundary.
+   * @param props - The settled turn's input.
+   */
+  render(props: TurnResultProps): JSX.Element
+}
+
+/** Registry of turn-result renderers. The host rejects registration from external plugins. */
+export const TurnResultRenderer = Registry.define<TurnResultRenderer>("session.turn.result")
 
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {

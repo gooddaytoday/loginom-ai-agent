@@ -135,7 +135,7 @@ for(const kind of ['success','download_refusal','ambiguous_download','download_t
     assert.ok(success);retained++;},
    verify:async()=>{assert.ok(downloadSucceeded);return {artifact_id:'artifact',bytes:57,sha256:'abc'};}};}},
   execute:async code=>{
-   if(code.startsWith('async page=>page.evaluate(({tid,ref})'))return {viewport:{width:1024,height:633},ancestors:[]};
+   if(code.startsWith('async page=>page.evaluate(({tid,ref,epoch'))return {viewport:{width:1024,height:633},ancestors:[],scroll:null};
    if(code.includes('async function browserArtifactDownload')){
     downloads++;if(kind==='download_transport'){failed=true;throw Error('download call unconfirmed');}
     if(downloadSucceeded)return {operation_id:'export-op:export-download',action_key:'artifact.download',status:'SUCCEEDED',cleanup_complete:true,

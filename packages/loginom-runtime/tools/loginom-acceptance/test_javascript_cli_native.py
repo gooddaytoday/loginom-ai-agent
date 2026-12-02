@@ -98,7 +98,7 @@ for await(const command of reader){
  if(command==='close'){
   const cleanup={policy:'last_confirmed_own_save',session_id:e.runtime_session_id};
   await writeFile(spec.attempt+'/saved-package-cleanup.json',JSON.stringify(cleanup),{mode:0o600});
-  await record({event:'managed_saved_package_cleanup',cleanup});
+  await record({event:'managed_saved_package_cleanup',cleanup},{terminal:true});
   const ended=once(browser,'exit');browser.kill('SIGTERM');await ended;
   console.log('closed');break;
  }
@@ -172,6 +172,20 @@ reader.close();process.stdin.pause();process.stdin.destroy();
         path.write_bytes(original)
         self.close_producer()
         self.assertFalse(self.freeze()['passed'])
+
+    def test_replacement_with_an_ordinary_row_is_refused(self):
+        controller=self.producer()
+        path=self.attempt/'execution-events.jsonl';replacement=path.with_suffix('.tmp')
+        replacement.write_bytes(path.read_bytes()+b'{"event":"unexpected"}\n')
+        replacement.chmod(0o600)
+        replacement.replace(path)
+        with self.assertRaisesRegex(ValueError,'replaced_or_truncated'):controller.sample()
+
+    def test_an_append_after_observing_the_terminal_seal_is_refused(self):
+        self.producer();self.close_producer();self.watch.sample()
+        path=self.attempt/'execution-events.jsonl'
+        with path.open('ab') as journal:journal.write(b'{"event":"unexpected"}\n')
+        with self.assertRaisesRegex(ValueError,'replaced_or_truncated'):self.watch.sample()
 
     def test_same_size_prefix_edit_cannot_hide_behind_later_append(self):
         controller=self.producer()

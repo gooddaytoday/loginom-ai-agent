@@ -2,12 +2,12 @@ import { afterEach, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, posix, win32 } from "node:path"
 import { TextWriter, Uint8ArrayReader, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js"
 import { cliCredentials } from "../src/connection/cli-credentials"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
-import { DIAGNOSTICS_LIMITS, buildDiagnosticsArchive, profileSecrets } from "../src/diagnostics-export"
+import { DIAGNOSTICS_LIMITS, buildDiagnosticsArchive, exportHome, hasExportSecret, profileSecrets } from "../src/diagnostics-export"
 import { secretTool } from "./fixtures/secret-tool"
 
 const roots: string[] = []
@@ -40,6 +40,67 @@ async function unpack(zip: Uint8Array) {
     await reader.close()
   }
 }
+
+test("masks Windows home names with spaces in plain, nested JSON and URL paths", () => {
+  const username = "Probe Winspacetail"
+  const home = win32.join("C:\\", "Users", username)
+  const candidate = win32.join("c:\\", "users", username, "AppData", "report.log")
+  const expected = win32.join("~", "AppData", "report.log")
+  const fileURL = "file:///" + encodeURI(candidate.replaceAll(win32.sep, "/"))
+  const escaped = (value: string) => JSON.stringify(value).slice(1, -1)
+  expect(exportHome(candidate, home)).toBe(expected)
+  expect(exportHome(escaped(candidate), home)).toBe(escaped(expected))
+  expect(exportHome(escaped(escaped(candidate)), home)).toBe(escaped(escaped(expected)))
+  expect(exportHome(encodeURIComponent(candidate), home)).toBe(encodeURIComponent(expected))
+  expect(exportHome(fileURL, home)).toBe("file:///~/AppData/report.log")
+  expect(exportHome(win32.join("D:\\", "Users", "Other Profile", "AppData", "report.log"), home)).toBe(expected)
+  expect(exportHome(posix.join("/", "home", "Other Profile", "reports", "log"), home)).toBe("~/reports/log")
+})
+
+test("archives mask cookie arrays and URL sessions while retaining Dock session IDs", async () => {
+  const p = profile()
+  const file = join(attemptDir(p.runtime, "ses_credentials", "a1"), "execution-events.jsonl")
+  const cookie = 'fixture-cookie-"quoted"'
+  const session = "fixture-browser-session-plain"
+  const cookies = { cookies: [{ name: "LGSID", value: cookie }] }
+  const toolPath = win32.join("c:\\", "users", "Probe Winspacetail", "AppData", "report.log")
+  const encoded = encodeURIComponent(session + ' "quoted"')
+  const url = `https://app.loginom.ai/app/?session=${session}&view=tree`
+  const encodedUrl = `https://app.loginom.ai/app/?%73essionid=${encoded}&session_id=${encoded}&session-id=${encoded}&sid=${encoded}&view=tree`
+  put(file, JSON.stringify({
+    session_id: "fixture-dock-id", ...cookies,
+    output: JSON.stringify({ cookies: [{ name: "LGSID", value: encodeURIComponent(cookie) }], url: encodedUrl, path: toolPath }),
+    url,
+  }) + "\n")
+  put(join(p.logs, "encoded.log"), encodeURIComponent(JSON.stringify({ ...cookies, url: encodedUrl })) + "\n")
+  const { files, text, manifest } = await unpack((await buildDiagnosticsArchive({
+    runtime: p.runtime, logs: [{ dir: p.logs, prefix: "desktop" }],
+  })).zip)
+  expect(files.has("desktop/encoded.log")).toBe(false)
+  expect(manifest.files).toContainEqual(expect.objectContaining({
+    name: "desktop/encoded.log", status: "omitted", reason: "secret-after-redaction",
+  }))
+  const name = `runtime/generations/1/chats/${sha("ses_credentials")}/attempts/a1/execution-events.jsonl`
+  expect(files.has(name)).toBe(true)
+  const row = JSON.parse(text(name))
+  expect(row.session_id).toBe("fixture-dock-id")
+  expect(row.cookies).toBe("[redacted]")
+  expect(row.url).toContain("?session=%5Bredacted%5D&view=tree")
+  const output = JSON.parse(row.output)
+  expect(output.cookies).toBe("[redacted]")
+  expect(output.path).toBe(String.raw`~\AppData\report.log`)
+  expect(output.url).toContain("?%73essionid=%5Bredacted%5D&session_id=%5Bredacted%5D&session-id=%5Bredacted%5D&sid=%5Bredacted%5D&view=tree")
+  const exported = [...files].map(([entry, bytes]) => entry + Buffer.from(bytes).toString()).join("\n")
+  for (const fragment of ["fixture-cookie-", "fixture-browser-session-", "Winspacetail"]) expect(exported).not.toContain(fragment)
+  expect(hasExportSecret(url)).toBe(true)
+  expect(hasExportSecret(JSON.stringify(cookies))).toBe(true)
+  expect(hasExportSecret(JSON.stringify(JSON.stringify(cookies)))).toBe(true)
+  expect(hasExportSecret(encodeURIComponent(JSON.stringify(cookies)))).toBe(true)
+  expect(hasExportSecret(encodeURIComponent(encodedUrl))).toBe(true)
+  expect(hasExportSecret(JSON.stringify({ session_id: "fixture-dock-id", cookies: "[redacted]", url: row.url }))).toBe(false)
+  expect(hasExportSecret(JSON.stringify(JSON.stringify({ cookies: "[redacted]" })))).toBe(false)
+  expect(hasExportSecret(encodeURIComponent(JSON.stringify({ cookies: "[redacted]" })))).toBe(false)
+})
 
 test("secrets planted in the real profile stores never reach any archived byte", async () => {
   const p = profile()
@@ -352,13 +413,10 @@ test("drops lower-priority sources first when the archive budget is short", asyn
   expect(status(`runtime/generations/1/chats/${sha("ses_order")}/attempts/a1/execution-events.jsonl`)).toBe("included")
   expect(status("chat/session.json")).toBe("included")
   expect(status(`runtime/diagnostics/${sha("dock:dock-order")}/events.jsonl`)).toBe("included")
-  // Application logs precede startup failures; both yield to the session sources.
-  expect(status("desktop/run/0.log")).toBe("included")
-  expect(status("desktop/run/1.log")).toBe("included")
-  expect(status("runtime/startup-failures.jsonl")).toBe("omitted")
+  expect(status("runtime/startup-failures.jsonl")).toBe("included")
   const omitted = manifest.files.filter((file: any) => file.status === "omitted")
   expect(omitted.map((file: any) => file.name).sort()).toEqual(
-    ["desktop/run/2.log", "desktop/run/3.log", "desktop/run/4.log", "desktop/run/5.log", "runtime/startup-failures.jsonl"].sort(),
+    Array.from({ length: 6 }, (_, index) => `desktop/run/${index}.log`),
   )
   for (const file of omitted) expect(file.reason).toBe("archive-budget")
 })

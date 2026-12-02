@@ -29,7 +29,7 @@ import {
   MockNotFound,
   MockPtyFeatureUnsupported,
   MockPtyNotFound,
-  MockRpcUnavailable,
+  MockRpcError,
   MockServiceUnavailable,
   MockSessionNotFound,
   MockShellNotFound,
@@ -44,7 +44,7 @@ type Resolvable<T> = T | (() => T)
 // A hook's replacement response.
 export type MockAnswer = { status: number; body: unknown }
 
-type MockRpcAnswer = Required<MockResponse<"rpcCall">> | { unavailable: true | "rpc" } | undefined
+type MockRpcAnswer = Required<MockResponse<"rpcCall">> | { unavailable: true | "rpc" } | undefined | MockRpcError
 
 type ProviderInfo = MockResponse<"provider">["data"][number]
 
@@ -780,9 +780,10 @@ function mockHandlers(
         }),
       )
 
+      if (response instanceof MockRpcError) return yield* Effect.fail(response)
       if (response && "unavailable" in response) {
         if (response.unavailable === "rpc")
-          return yield* Effect.fail(new MockRpcUnavailable({ type: "rpc.unavailable", message: "RPC unavailable" }))
+          return yield* Effect.fail(new MockRpcError({ type: "rpc.unavailable", message: "RPC unavailable" }))
 
         return yield* Effect.fail(new MockServiceUnavailable({ message: "RPC unavailable" }))
       }
