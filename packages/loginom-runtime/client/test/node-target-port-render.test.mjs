@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import {verifyNodeTargetEffect} from '../lib/node-target.mjs';
 import {createNodeTargetBrowserAdapter,readGraph} from '../lib/node-target-browser.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
+import {releasePendingNode} from '../lib/node-pending-release.mjs';
 function fixture({portIndex=0}={}){
  class PackageTreeNode{};class WorkFlowTreeNode{};class ModelForm{};
  const request={document_id:'doc',workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',tab_tid:'tab',navigation_path:[{tid:'crumb',label:'Scenario'}]}};
@@ -11,7 +12,7 @@ function fixture({portIndex=0}={}){
  const tab=element('tab'),root=element('MF;TF-1;ModelForm;cmpDiagram'),body=element('MF;TF-1;Graph;Calc'),portDom=element('MF;TF-1;Graph;Calc;Output_Data-0'),crumb=element('crumb'),labelDom=element('MF;TF-1;Graph;Calc;Label;Label');
  const alternatePortDom=element(null),inside=[];let duplicateShape=false,wrongHit=false;
  root.contains=e=>e===body||e===portDom||e===alternatePortDom||e===labelDom||inside.includes(e);root.querySelectorAll=()=>[body,portDom,labelDom,...inside].filter(e=>e.getAttribute('data-tid'));
- const port={FCell:{visible:true}},node={FGuid:'n',FIconCls:'bg-vendor-icon-calcdata',FCell:{geometry:{x:10,y:10}},FPorts:[{FCollection:[port]}]};
+ const port={FCell:{visible:true}},node={FGuid:'n',data:{},FIconCls:'bg-vendor-icon-calcdata',FCell:{geometry:{x:10,y:10}},FPorts:[{FCollection:[port]}]};
  Object.assign(port,{FGuid:'port-guid',data:{},parent:node,FType:1,FSubType:1});port.FCell.parent=node.FCell;
  let portTid='MF;TF-1;Graph;Calc;Output_Data-'+portIndex,nodeTid='MF;TF-1;Graph;Calc';body.getAttribute=()=>nodeTid;labelDom.getAttribute=()=>nodeTid+';Label;Label';portDom.getAttribute=()=>portTid;
  node.FLabel={parent:node,FCell:{parent:node.FCell,visible:true},FRawValue:'Calc'};
@@ -23,11 +24,19 @@ function fixture({portIndex=0}={}){
  const packageNode=new PackageTreeNode(),workflowNode=Object.assign(new WorkFlowTreeNode(),{ParentNode:packageNode});
  const activeNode={data:{node:workflowNode}};
  const app={Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{Node:activeNode,FController:model}})}}}}}};
- const outside=[],windows=[];
+ const outside=[],windows=[],crumbs=[crumb],components=new Map();
+ class ModelNodeTreeNode{}
+ app.ModelNodeTreeNode=ModelNodeTreeNode;
+ const showNodeInNavigation=()=>{
+  const tree=Object.assign(new ModelNodeTreeNode(),{ParentNode:workflowNode,FGuid:node.FGuid,FModelNode:node.data});
+  const tail=element('crumb>'+nodeTid.split(';Graph;')[1]);tail.id='node-crumb';tail.textContent=node.FLabel.FRawValue;
+  activeNode.data.node=tree;crumbs.push(tail);components.set(tail.id,{el:{dom:tail},_node:activeNode});
+  return {tree,tail};
+ };
  const nodeList=values=>Object.assign(Object.fromEntries(values.map((v,i)=>[i,v])),{length:values.length,[Symbol.iterator]:function*(){yield* values;}});
- const document={querySelectorAll:selector=>nodeList(selector.startsWith('[data-tid^=')?[crumb]:selector.startsWith('.x-window,')?windows:[tab,root,body,portDom,...inside,...outside,...(labelRendered?[labelDom]:[])].filter(e=>selector==='[data-tid='+JSON.stringify(e.getAttribute())+']'))};
+ const document={querySelectorAll:selector=>nodeList(selector.startsWith('[data-tid^=')?crumbs:selector.startsWith('.x-window,')?windows:[tab,root,body,portDom,...inside,...outside,...(labelRendered?[labelDom]:[])].filter(e=>selector==='[data-tid='+JSON.stringify(e.getAttribute())+']'))};
  const preparation={id:'doc',document,receipts:new Map([['p',{phase:'verified',workflowId:'wf',packageNode,tab}]])};
- const context=vm.createContext({document,location:{origin:'http://loginom.test'},bg:{app},__loginomDockPreparationV1:preparation,getComputedStyle:()=>({visibility:'visible'}),setTimeout,clearTimeout,requestAnimationFrame:callback=>{if(pausedPaint)return;onPaint();callback(0);}});
+ const context=vm.createContext({document,Ext:{getCmp:id=>components.get(id)},location:{origin:'http://loginom.test'},bg:{app},__loginomDockPreparationV1:preparation,getComputedStyle:()=>({visibility:'visible'}),setTimeout,clearTimeout,requestAnimationFrame:callback=>{if(pausedPaint)return;onPaint();callback(0);}});
  const page={evaluate:(fn,arg)=>vm.runInContext('('+fn.toString()+')('+JSON.stringify(arg)+')',context)};
  const adapter=createNodeTargetBrowserAdapter({origin:'http://loginom.test',build:'7.4.2',pinned:{},execute:code=>vm.runInNewContext('('+code+')',{...context})(page)});
  const restLink=(tree=false,mixed=false,table=false)=>{
@@ -77,7 +86,7 @@ function fixture({portIndex=0}={}){
   portTid=nodeTid+suffix;
   duplicateShape=alternate;
  };
- return {page,request,reopened,crumb,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
+ return {adapter,page,request,reopened,crumb,showNodeInNavigation,renameByHand,variable:()=>{portTid=portTid.replace('_Data-','_Var-');port.FSubType=3;},mislabeledShape:()=>{alternatePortDom.getAttribute=()=>nodeTid+';Output_Var-3';duplicateShape=true;},tree:()=>{portTid=portTid.replace('_Data-','_DataTree-');},rename:(suffix='Output_Data-'+portIndex,keys='R_Segment')=>{const factor=node.FIconCls===NODE_TYPES['research.factor_analysis'].icon_class,regression=node.FIconCls==='bg-vendor-icon-linregression',cross=node.FIconCls===NODE_TYPES['transform.cross_table'].icon_class,excel=node.FIconCls===NODE_TYPES['imports.excel'].icon_class;nodeTid='MF;TF-1;Graph;'+(excel?'%ExcelPath%':factor?'Фактор._анализ:_X_Y_Z':cross?'cols:_Category;__rows:_'+keys+';__cells:_Amount':regression?'Линрегрессия:_Y_X1_X2_X3':'Квантование:_X');node.FLabel.FRawValue=excel?'%ExcelPath%':factor?'Фактор. анализ: X Y Z':cross?'cols: Category; rows: '+keys.replaceAll('_',' ')+'; cells: Amount':regression?'Линрегрессия: Y X1 X2 X3':'Квантование: X';portTid=nodeTid+';'+suffix;duplicateShape=true;},hideBody:()=>{bodyRendered=false;},showBody:()=>{bodyRendered=true;},changeDocument:()=>{preparation.id='foreign';},restLink,addService,binding:()=>readGraph(page,{request,types:NODE_TYPES,origin:'http://loginom.test',build:'7.4.2',read_bindings:true}),outline:()=>{outside.push(element(portTid),element(labelDom.getAttribute()));},duplicatePort:()=>{const copy=element(portTid);inside.push(copy);return ()=>inside.splice(inside.indexOf(copy),1);},read:()=>adapter.observe(request,Date.now()+1000),input:()=>{portTid='MF;TF-1;Graph;Calc;Input_Data-0';port.FType=0;},alternateShape:()=>{duplicateShape=true;},wrongHit:(enabled=true)=>{wrongHit=enabled;},setPortSuffix:suffix=>{portTid=nodeTid+';'+suffix;},removeLink:link=>inside.splice(inside.indexOf(link.dom),1),losePortTid:()=>{portTid=null;},hide:()=>{rendered=false;},show:()=>{rendered=true;},paintWith:callback=>{onPaint=callback;},pausePaint:()=>{pausedPaint=true;},hideLabel:()=>{labelRendered=false;},port,node,labelDom};
 }
 for(const readOnly of [false,true])test('reopened graph reads native bindings and the quiet package, readOnly='+readOnly,async()=>{
  const state=fixture().reopened(readOnly);
@@ -444,6 +453,47 @@ test('Binning rebinds the same native output after caption replacement and alter
  f.rename();const observed=await f.read();assert.equal(observed.nodes[0].label,'Квантование: X');
  const bound=await f.binding();assert.deepEqual(Array.from(bound.native_bindings[0].outputs),[1]);
 });
+test('replacement recovery keeps its native output after the automatic caption redraw',async()=>{
+ const f=fixture({portIndex:1});f.node.FIconCls=NODE_TYPES['transform.replace_columns'].icon_class;
+ await f.read();
+ f.renameByHand({alternate:true});
+ const graph=await f.binding();
+ assert.equal(graph.nodes[0].ref.node_id,'n');
+ assert.equal(graph.nodes[0].label,'Renamed Calculator');
+ assert.deepEqual(Array.from(graph.native_bindings[0].outputs),[1]);
+ for(const change of [g=>g.wrongHit(),g=>g.duplicatePort(),g=>{g.port.FGuid='other';},g=>g.setPortSuffix('Output_Data-0')]){
+  const g=fixture({portIndex:1});g.node.FIconCls=f.node.FIconCls;
+  await g.read();g.renameByHand({alternate:true});change(g);
+  await assert.rejects(g.binding(),/Visible port identity is not rendered/);
+ }
+});
+
+test('recovery reads the same graph with its renamed node selected in navigation',async()=>{
+ const node={document_id:'doc',workflow_id:'wf',node_id:'n'};
+ for(const fault of [null,'ancestor','node','data','component']){
+  const f=fixture();f.node.FIconCls=NODE_TYPES['transform.replace_columns'].icon_class;
+  await f.read();f.renameByHand({alternate:true});
+  const {tree,tail}=f.showNodeInNavigation();
+  if(fault==='ancestor')f.crumb.textContent='Other scenario';
+  if(fault==='node')tree.FGuid='other';
+  if(fault==='data')tree.FModelNode={};
+  if(fault==='component')tail.id='unbound';
+  const receipt={status:'AMBIGUOUS',action_key:'ui.act',effect_possible:true,cleanup_complete:true,
+   error:{code:'WIZARD_CONTEXT_CHANGED'},trace:[{event:'ui_gesture_applied',verb:'finish_wizard'}]};
+  const operation={deadline:Date.now()+10000,lastReceipt:{id:'apply:n1'},nodeTargetAdapter:f.adapter,
+   nodeApply:{pending:{phase:'output_mapping'},node,request:{...f.request,target:{type:'transform.replace_columns'}}}};
+  const inspect=()=>releasePendingNode({operation,readReceipt:async()=>({state:'completed',receipt}),
+   channel:{observe:async()=>({wizard:{status:'absent'},prepared_node_context:{...node,verified:true,surface:'graph',locked:false},
+    ui:{dialogs:[],masks:[]}})}});
+  if(fault){await assert.rejects(inspect(),/Workflow navigation changed/);continue;}
+  const released=await inspect();
+  assert.equal(released.cleanup_complete,true);
+  assert.equal(released.graph.nodes[0].ref.node_id,node.node_id);
+  assert.deepEqual(Array.from(released.graph.nodes[0].outputs),[0]);
+  await assert.rejects(f.binding(),/Workflow navigation changed/);
+ }
+});
+
 test('Binning caption rebinding preserves native identity, unique DOM and exact port suffix guards',async()=>{
  for(const change of [f=>f.wrongHit(),f=>f.duplicatePort(),f=>f.losePortTid(),f=>{f.port.FGuid='foreign';},f=>{f.port.data={};},
   f=>{f.port.parent={};},f=>{f.port.FCell={...f.port.FCell};},f=>{f.port.FCell.parent={};},f=>{f.port.FType=0;},f=>{f.port.FSubType=9;},f=>f.rename('Output_Data-0')]){
