@@ -77,6 +77,13 @@ describe("tool policy", () => {
   test("dashboard built-ins stay unavailable in ordinary and other product profiles", () => {
     for (const profile of profiles) for (const tool of dashboardTools) expect(permits(profile, tool)).toBe(false)
   })
+
+  test("a conversation skill draft follows the task's tool profile", () => {
+    expect(permits("default", "own_skill_draft")).toBe(true)
+    expect(permits("loginom-automation", "own_skill_draft")).toBe(true)
+    expect(permits("package-docs", "own_skill_draft")).toBe(false)
+    expect(permits("loginom-dashboard", "own_skill_draft")).toBe(false)
+  })
 })
 
 describe("grant transitions", () => {

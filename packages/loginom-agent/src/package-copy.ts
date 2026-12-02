@@ -9,6 +9,7 @@ import {
   CopyRevision,
   CopySaveCheck,
   CopySaveRequest,
+  CopyRollbackPath,
   CopyStatus,
   CopyStatusRequest,
   CopyUndoTarget,
@@ -31,6 +32,7 @@ const target = { sessionID: SessionID }
 const errors = {
   package_busy: standard(CopyBusy),
   path_exists: standard(CopyExists),
+  rollback_path_occupied: standard(CopyRollbackPath),
   access_denied: empty,
   copy_missing: empty,
   copy_changed: empty,
@@ -61,7 +63,7 @@ const rpc = {
   events: {},
 } as const
 
-const unknownState = "Нужно проверить состояние пакета перед повтором операции."
+const unknownState = "Не удалось подтвердить состояние пакета. Проверьте пакет в Loginom."
 
 export function registerPackageCopy(ctx: Plugin.Context, access: {
   owns: (sessionID: SessionID) => Promise<boolean>
@@ -110,6 +112,8 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
       }
       case "path_exists":
         return call.error(code, "Пакет с таким именем уже существует.", data)
+      case "rollback_path_occupied":
+        return call.error(code, "Исходный путь временного файла копии занят. Оба файла сохранены.", data)
       case "access_denied":
         return call.error(code, "Нет прав для изменения пакета.", {})
       case "copy_missing":
