@@ -10,6 +10,44 @@ import { readFile } from "node:fs/promises"
 
 test.use({ viewport: { width: 1440, height: 900 } })
 
+for (const width of [1440, 390]) {
+  test.describe(`Russian conversation (${width})`, () => {
+    const mobile = width === 390
+    test.use({ viewport: { width, height: mobile ? 844 : 900 }, hasTouch: mobile, isMobile: mobile })
+
+    test("offers files and steps and explains forking", async ({ page }) => {
+      const prompt = "Проверь этот сценарий"
+      const created = Date.UTC(2026, 10, 28, 12)
+      await openSession(page, {
+        name: "ReviewCopy",
+        sessions: [{ id: "ses_review_copy", title: "Проверка сценария" }],
+        seed: { locale: "ru" },
+        pageMessages: () => ({ items: [{ id: "msg_stage_c", type: "user", text: prompt, time: { created } }] }),
+      })
+
+      const message = page.locator('[data-component="user-message"]').filter({ hasText: prompt })
+      if (!mobile) await message.getByText(prompt, { exact: true }).hover()
+      await message.getByRole("button", { name: "Другие действия", exact: true }).click()
+      const fork = page.getByRole("menuitem", { name: "Ответвить", exact: true })
+      const description = "Новый разговор с историей до этого места"
+      await expect(fork).toHaveAccessibleDescription(description)
+      await expect(fork.getByText(description, { exact: true })).toBeVisible()
+      await page.keyboard.press("Escape")
+      await expect(fork).toBeHidden()
+
+      const panel = "Файлы и шаги"
+      if (mobile) {
+        await page.getByRole("tab", { name: "Ещё…", exact: true }).click()
+        await page.getByRole("dialog", { name: "Дополнительные опции" }).getByRole("button", { name: panel }).click()
+      } else {
+        await page.getByRole("button", { name: panel, exact: true }).click()
+        await expect(page.getByRole("tab", { name: panel, exact: true })).toHaveAttribute("aria-selected", "true")
+      }
+      await expect(page.getByRole("button", { name: "Экспортировать сессию", exact: true })).toBeVisible()
+    })
+  })
+}
+
 test("review toggle shows its tooltip with the side panel open or closed", async ({ page }) => {
   await openSession(page, {
     name: "ReviewTooltip",
