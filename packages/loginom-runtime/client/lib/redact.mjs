@@ -30,10 +30,11 @@ const textQuotes = '"\'`‘‚‛“„‟«‹’”»';
 // Private-use stand-in for a known value during the native pass; it is part of
 // any value or path around it and becomes the marker afterwards.
 const knownMark = '';
+const basePathRoot = String.raw`(?<![\p{L}\p{N}_.~$%@\\/-])(?:file:(?:\\?\/)+|[a-z]:[\\/]|(?<!:)[\\/]{2}[^\s\\/]|\\(?:users|documents and settings)[\\/]|\/[^\s\\/]+\/|~[\p{L}\p{N}_.-]*\/)`;
 const pathRoot = String.raw`(?<![\p{L}\p{N}_.~$%@\\/-])(?<!\[путь скрыт\])(?:file:(?:\\?\/)+|[a-z]:[\\/]|(?<!:)[\\/]{2}[^\s\\/]|\\(?:users|documents and settings)[\\/]|\/(?=[^\s\\/]+\/|[\p{L}\p{N}_.~-])|~[\p{L}\p{N}_.-]*\/)`;
 const nativeKey = String.raw`(?<![?&#\p{L}\p{N}_])(?:[a-z][a-z0-9_]*(?:key|token|secret|password)|api[_-]?key|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|token|secret|sessionid|signature)(?![\p{L}\p{N}_])["']?\s*[:=]\s*|(?:пароль|токен|секретный ключ)\s*[:=]\s*`;
 const baseNativeSpan = new RegExp([
-  `(?<path>${pathRoot})`,
+  `(?<path>${basePathRoot})`,
   `(?<driver>${driverAssignment})`,
   `(?<field>${nativeKey})`,
   String.raw`(?<query>[?&#][^\s?&#=]+=)`,
@@ -54,23 +55,16 @@ const additionalNativeSpan = new RegExp([
   String.raw`(?=(?<colonUser>${authorityName}):)[\s\S]`,
   String.raw`(?<query>[?&#][^\s?&#=]+=)`,
 ].join('|'), 'giu');
-const nextPathRoot = new RegExp(pathRoot, 'giu');
+const nextPathRoot = new RegExp(basePathRoot, 'giu');
 const pathSeparator = /[\\/]/;
 const pathStop = /[\s,;:|()[\]{}<>"`«»‹›“”']/g;
-const pathContinuation = /[ \t,;"'’»”]*(?![ \t,;"'’»”])(?:\[[^[\]\\/\r\n]*\]|[^\r\n,;:|[\]{}<>"'`«»‹›“”=/\\])+(?<=\S)[\\/]/y;
-const directoryQualifier = /(?:\([^()\\/\r\n]*\)|\[[^[\]\\/\r\n]*\])[\\/]$/;
-const fileExtension = /\.[\p{L}\p{N}_-]+$/u;
-const fileUriDrive = /(?:\\?\/)*[a-z]:[\\/]/iy;
-const fileUriSuffix = /[?#]/;
-const fileUriPathStop = new RegExp(pathStop.source + '|' + fileUriSuffix.source, 'g');
+const simpleUnquotedDirectory = /^(?:file:)?[\\/]*(?:[a-z]:)?[\p{L}\p{M}\p{N}_.%+~\\/-]*$/iu;
+const fileUriSuffix = /[?#]/g;
 const urlHostLabel = String.raw`(?:[\p{L}\p{N}_-]|\[redacted\])+`;
 const urlAuthority = new RegExp(
   String.raw`^(?<userInfo>[^/?#\\@]*@)?(?:\[[a-f\d:.]*:[a-f\d:.]+\]|\[::\]|${urlHostLabel}(?:\.${urlHostLabel})*\.?)` +
   String.raw`(?::\d+)?(?=$|[\s\\/?#"'\];,)|}>»’”])`, 'iu');
 const encodedUrlDelimiter = /%(?:2f|3f|23)/gi;
-const driverAddressBefore = new RegExp(
-  String.raw`(?<=(?<![\p{L}\p{N}_-])${connectionAddress}[^\S\r\n]*=[^\S\r\n]*)`, 'iyu');
-const driverUid = /^;UID=(?:[\p{L}\p{N}_.-]|\[redacted\])+$/iu;
 const fileContext = /(?<![\p{L}\p{N}_])(?:files?|файл(?:[аеуы]|ами?|ах|ов|ом)?|не удалось открыть)[^\S\r\n]+["'`«‘“„]?$/iu;
 const fileNameTail = /[\p{L}\p{N}_.-]*\.[a-z][a-z0-9]{0,7}(?=$|[\s"',;)\]»’”“]|[.:](?:\s|$))/iyu;
 const driverKey = /(?:password|passwd|pwd)$|^(?:pass|пароль)$/i;
@@ -191,68 +185,51 @@ function nativeScanBounds(raw) {
 
   // Inside quotes, a path can include unquoted paths but stops before the next
   // quoted path. Outside quotes, any next path or line break ends the span.
-  function pathEnd(start, rootEnd, boundEnd = raw.length) {
+  function pathBounds(start, rootEnd, boundEnd = raw.length) {
     const end = Math.min(endOfLine(start), boundEnd);
     const opener = raw[start - 1];
     const quoted = Boolean(closers[opener]);
     const next = nextPath(rootEnd, quoted);
     const bound = next && next.index < end ? next.index - (closers[raw[next.index - 1]] ? 1 : 0) : end;
     const close = quoted ? findCloser(opener, start, bound) : -1;
-    return close < 0 ? bound : close;
+    return {end:close < 0 ? bound : close, close};
   }
 
   function pathEdits(start, rootEnd, boundEnd = raw.length) {
     const fileUri = /^file:/i.test(raw.slice(start,start + 5));
-    fileUriDrive.lastIndex = rootEnd;
-    if (fileUri && fileUriDrive.test(raw)) rootEnd = fileUriDrive.lastIndex;
-    const quoted = Boolean(closers[raw[start - 1]]);
-    const bound = quoted ? pathEnd(start, rootEnd, boundEnd) : Math.min(endOfLine(start), boundEnd);
-    let pathLimit = bound;
-    if (quoted && fileUri) pathLimit = firstMatch(raw, rootEnd, bound, fileUriSuffix);
-    if (!quoted) {
-      // A balanced directory qualifier immediately before a separator can follow a dotted name.
-      const stops = fileUri ? fileUriPathStop : pathStop;
-      let componentStart = rootEnd;
-      stops.lastIndex = componentStart;
-      let stop;
-      while ((stop = stops.exec(raw)) && stop.index < bound) {
-        pathContinuation.lastIndex = stop.index;
-        const continuation = fileUri && fileUriSuffix.test(stop[0]) ? null : pathContinuation.exec(raw);
-        if (!continuation || pathContinuation.lastIndex > bound
-            || fileUri && fileUriSuffix.test(continuation[0])
-            || fileExtension.test(raw.slice(componentStart, stop.index)) && !directoryQualifier.test(continuation[0])) {
-          pathLimit = stop.index;
-          break;
-        }
-        componentStart = pathContinuation.lastIndex;
-        stops.lastIndex = componentStart;
-      }
-    }
-    const value = raw.slice(start, pathLimit);
-    const last = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
-    let maskEnd = pathLimit, replacement = '[путь скрыт]';
-    // UNC server names and paths ending in a separator have no filename.
-    if (last >= 0 && last + 1 < value.length && !(last === 1 && pathSeparator.test(value[0]))) {
-      let separator = last;
-      while (separator > 0 && pathSeparator.test(value[separator - 1])) separator--;
-      maskEnd = start + separator;
-      if (!separator) {
-        maskEnd = start + last + 1;
-        replacement += value.slice(0, last + 1);
-      }
-    }
-    const edits = [{start,end:maskEnd,replacement}];
-    let end = pathLimit;
-    if (fileUri && pathLimit < bound && fileUriSuffix.test(raw[pathLimit])) {
-      end = quoted ? bound : urlEnd(start, pathLimit, boundEnd);
-      edits.push({start:pathLimit,end,replacement:''});
-    }
+    const opener = raw[start - 1];
+    const quoted = Boolean(closers[opener]);
+    const lineLimit = Math.min(endOfLine(start), boundEnd);
+    const legacy = quoted ? pathBounds(start, rootEnd, boundEnd) : {end:lineLimit,close:-1};
+    // An embedded path can make the base mask continue beyond the URI's quote.
+    const ambiguous = quoted && (legacy.close < 0 || fileUri && findCloser(opener, rootEnd, lineLimit) > legacy.end);
+    const end = fileUri && ambiguous ? lineLimit : legacy.end;
+    const hidden = {end, edits:[{start,end,replacement:'[путь скрыт]'}]};
+    if (ambiguous) return hidden;
+
+    // Locate the basename inside the protected span. A file URI tail is never a path component.
+    const pathLimit = fileUri ? firstMatch(raw, rootEnd, end, fileUriSuffix) : end;
+    const path = raw.slice(start, pathLimit);
+    const last = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+    if (last < 0 || last + 1 >= path.length || last === 1 && pathSeparator.test(path[0])) return hidden;
+
+    const nameStart = start + last + 1;
+    const directory = raw.slice(start, nameStart);
+    if (fileUri && /^file:(?:\\?\/){2}$/i.test(directory)) return hidden;
+    // In free text a slash after a space can be part of a diagnostic or another path.
+    // Keep the entire span hidden when the absolute directory cannot be established.
+    if (!quoted && !simpleUnquotedDirectory.test(directory)) return hidden;
+    const nameEnd = quoted ? pathLimit : firstMatch(raw, nameStart, pathLimit, fileUri ? /\s/ : pathStop);
+    if (nameStart === nameEnd || /^\.{1,2}$/.test(raw.slice(nameStart, nameEnd))) return hidden;
+
+    const edits = [{start,end:nameStart,replacement:'[путь скрыт]'+path[last],pathPrefix:true}];
+    if (nameEnd < end) edits.push({start:nameEnd,end,replacement:''});
     return {end, edits};
   }
 
   function withInnerPath(from, end) {
     const inner = nextPath(from, false);
-    return inner && inner.index < end ? Math.max(end, pathEnd(inner.index, inner.index + inner[0].length)) : end;
+    return inner && inner.index < end ? Math.max(end, pathBounds(inner.index, inner.index + inner[0].length).end) : end;
   }
 
   function urlEnd(start, matchEnd, bound) {
@@ -330,8 +307,6 @@ function nativeUrlEdits(raw, start, authorityStart, end) {
   if (!match) return [{start,end,replacement:'[URL скрыт]'}];
   const userInfoEnd = authorityStart + (match.groups.userInfo?.length ?? 0);
   const hostEnd = authorityStart + match[0].length;
-  driverAddressBefore.lastIndex = start;
-  if (driverUid.test(raw.slice(hostEnd, end)) && driverAddressBefore.test(raw)) end = hostEnd;
   return [
     ...userInfoEnd > authorityStart ? [{start:authorityStart,end:userInfoEnd,replacement:''}] : [],
     ...hostEnd < end ? [{start:hostEnd,end,replacement:''}] : [],
@@ -547,7 +522,7 @@ function unionNativeIntervals(...passes) {
   const merged = [];
   for (const edit of passes.flat().sort((a,b) => a.start - b.start)) {
     const last = merged.at(-1);
-    if (last && edit.start <= last.end) {
+    if (last && (edit.start < last.end || edit.start === last.end && !last.pathPrefix)) {
       if (!last.replacement && edit.start === last.end) last.replacement = edit.replacement;
       last.end = Math.max(last.end, edit.end);
     } else merged.push({...edit});
@@ -806,7 +781,10 @@ export function createRedactor(knownValues = [], {logQueries = false, sanitizeNa
       start:match.index,end:match.index + match[0].length,replacement:marker,
     }));
     const base = baseNativePlan(schemed);
-    return unionNativeIntervals(base.tokens,additionalNativeEdits(base),base.fields,prepared);
+    const edits = unionNativeIntervals(base.tokens,additionalNativeEdits(base),base.fields,prepared);
+    // Keep metadata outside the protected URL token across a second pass.
+    for (const edit of edits) if (!edit.replacement && raw[edit.end] === ';') edit.replacement = ' ';
+    return edits;
   }
   function nativeText(raw) {
     return renderEdits(raw, nativeIntervals(raw))

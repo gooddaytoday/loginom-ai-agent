@@ -9,7 +9,7 @@ export const nativeDriverAddressCases = [
   ['IPv6 address', `Host=[2001:db8::17]:5432;Password=${driverPassword};Username=reader`,
     'Host=[2001:db8::17]:5432;Password= [redacted];Username=reader'],
   ['URL in an address field', `Server=postgres://qz7user:qz7urlsecret@fixture.example.test;Password=${driverPassword};UID=reader`,
-    'Server=postgres://fixture.example.test;UID=reader', undefined, ['postgres://','fixture.example.test']],
+    'Server=postgres://fixture.example.test ;UID=reader', undefined, ['postgres://','fixture.example.test']],
   ['quoted URL with a semicolon in an address field', 'Server="postgres://qz7user:qz7left;param=qz7right@fixture.example.test";UID=reader',
     'Server="postgres://fixture.example.test', undefined, ['postgres://','fixture.example.test']],
   ['quoted URL before separate connection metadata', 'Server="postgres://qz7user:qz7left;param=qz7right@fixture.example.test"; UID=reader',
@@ -23,8 +23,8 @@ export const nativeRedactionRegressionCases = [
     '[redacted];Database=sales', ['qz7fixtureleft', 'qz7fixtureright']],
   ['Windows Data Source path spanning a semicolon',
     `Не удалось открыть файл Data Source=${win32.join('C:\\','Users','qz7fixtureleft;qz7fixtureright','database.accdb')}`,
-    'Не удалось открыть файл Data Source=[путь скрыт]\\database.accdb',
-    ['qz7fixtureleft', 'qz7fixtureright'], ['\\database.accdb']],
+    'Не удалось открыть файл Data Source=[путь скрыт]',
+    ['qz7fixtureleft', 'qz7fixtureright', 'database.accdb']],
 ];
 
 export const nativeJsonKeyRegressionNames = ['clientKey','sshKey','storageKey','licenseKey'];
@@ -76,7 +76,7 @@ export const nativeErrorRedactionCases = [
     "Error opening '[путь скрыт]/masked-tail.txt'"],
   ['LAB-2483 semicolon in unquoted Windows profile',
     `Error opening ${win32.join('C:\\','Users','Fixture;Profile','masked-tail.txt')}\nNext diagnostic`,
-    'Error opening [путь скрыт]\\masked-tail.txt\nNext diagnostic'],
+    'Error opening [путь скрыт]\nNext diagnostic'],
   ['LAB-2492 apostrophe in a token of a double-quoted URL',
     `Запрос "https://example.test/api?token=fixture'masked-tail&page=2" отклонён`, 'Запрос "https://example.test" отклонён'],
   ['LAB-2492 Windows profile in typographic single quotes',
@@ -156,14 +156,14 @@ const positions = [
   }],
 ];
 
-const variants = (name, shapes, {allowed = () => true, visible = () => []}) =>
+const variants = (name, shapes, {allowed = () => true, visible = () => [], keepsAfter = () => true}) =>
   shapes.flatMap(([shapeName, shape, secrets]) => kinds.flatMap(kind => characters(kind)
     .filter(([, character]) => allowed(kind, character))
     .flatMap(([characterName, character]) => positions.map(([positionName, position]) => {
       const placed = position(shape(character), kind);
       return {label: `${name}: ${shapeName}, ${kind[0]}, ${characterName}, ${positionName}`,
         message: placed.message + next, secrets,
-        keep: [...placed.before, ...placed.after, next.trim()], visible:visible(placed.message)};
+        keep: [...placed.before, ...(keepsAfter(kind) ? placed.after : []), next.trim()], visible:visible(placed.message)};
     }))));
 
 const sides = ['qz7left', 'qz7right'];
@@ -201,14 +201,37 @@ const pathShapes = [
 ];
 const hasSpace = (kind, character) => /\s/.test(character);
 
+// Source positions of the leaf come from the fixture, independently of the sanitizer.
+export function* pathWidthProbes() {
+  const directories = ['branch','Jane.Doe','Архив.Запад'].flatMap(name=>[
+    '', ' sales office', ' (Finance (West))', ' (Finance (West', ' )Finance(',
+    ' [Archive [2026]]', ' [Archive', ' Archive]', ' [Архив (Запад)]',
+  ].map(qualifier=>name+qualifier));
+  const names = ['sales.csv','sales(2026).csv','сводка[год].csv','Jane.Doe'];
+  for (const [root,separator] of [['C:\\data\\','\\'],['\\\\fixture\\share\\','\\'],['/srv/','/'],['file:///srv/','/']]) {
+    const suffixes = root.startsWith('file:') ? ['', '?view=quarterly#internal-notes',
+      '?token=fixture#internal-notes', '?target=/private/inside.csv#internal-notes', '#internal-notes'] : [''];
+    for (const directory of directories) for (const name of names) for (const suffix of suffixes) {
+      for (const quote of ['', '"', "'"]) for (const tail of ['', ' failed', ' access/denied.csv']) {
+        const prefix = 'Open '+quote+root+directory+separator+'private'+separator;
+        const message = prefix+name+suffix+quote+tail;
+        yield {label:'qualified path '+message,message,secrets:[],
+          visible:[[prefix.length,prefix.length+name.length]]};
+      }
+    }
+  }
+  const message = 'Server=postgres://fixture.test:5432;UID=reader';
+  yield {label:'adjacent driver property',message,secrets:['UID=reader'],visible:['postgres://fixture.test:5432']};
+}
+
 export const nativeErrorRedactionClasses = {
   // The URL fixtures expose only their fixed scheme and authority.
   url: variants('URL', urlShapes, {allowed: (kind, character) => kind[1] || !hasSpace(kind, character),
     visible: message => [message.match(/(?:https|postgres):(?:\\?\/){2}/)[0], message.match(/qz7host\.example\.test(?::5432)?/)[0]]}),
   // A query parameter without a scheme ends at `&`, `#`, whitespace or the line end.
   query: variants('query', queryShapes, {allowed: (kind, character) => !/[\s&#]/.test(character)}),
-  // The path fixtures have a fixed basename, followed only by diagnostic text.
-  path: variants('path', pathShapes, {visible: message => [message.slice(message.indexOf('qz7file.csv') - 1)]}),
+  // The migration base protects the rest of the line after an unquoted path.
+  path: variants('path', pathShapes, {visible: () => ['qz7file.csv'], keepsAfter: kind=>Boolean(kind[1])}),
   field: fieldVariants(),
   driver: driverVariants(),
   assignments: [

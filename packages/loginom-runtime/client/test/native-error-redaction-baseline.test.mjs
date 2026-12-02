@@ -8,7 +8,7 @@ import {createRedactor} from '../lib/redact.mjs';
 import {baseCoverage} from './support/native-error-base-coverage.mjs';
 import {nativeErrorKnownValue,nativeErrorRedactionCases,nativeErrorRedactionClasses,
   nativeFieldBoundaryCases,nativeIntervalRegressionCases,nativeJsonAuthFirstCase,nativeJsonAuthLastCase,nativeJsonKeyRegressionNames,
-  nativeProtectedTailCases,nativeRedactionRegressionCases} from './support/native-error-redaction-cases.mjs';
+  nativeProtectedTailCases,nativeRedactionRegressionCases,pathWidthProbes} from './support/native-error-redaction-cases.mjs';
 
 const snapshotPath = new URL('./support/native-error-redaction-baseline.json',import.meta.url);
 const exactProbes = nativeErrorRedactionCases.flatMap(([label,message,,secrets = message.match(/qz7\w+/g),visible]) =>
@@ -34,7 +34,7 @@ function keyProbes(key) {
     ['control before key','é\u0000'+key+'='+fieldValue],
   ].map(([form,message])=>({label:form+' key '+key,message,secrets:[fieldValue]}));
 }
-const makeProbes = names => [...Object.values(nativeErrorRedactionClasses).flat(),...exactProbes,...compositeProbes,
+const makeProbes = names => [...Object.values(nativeErrorRedactionClasses).flat(),...exactProbes,...compositeProbes,...pathWidthProbes(),
   ...[...nativeFieldBoundaryCases,...nativeProtectedTailCases,...nativeIntervalRegressionCases]
     .map(([label,message,secrets,keep,visible])=>({label,message,secrets,keep,visible})),
   ...[...new Set([...nativeJsonKeyRegressionNames,...names])].flatMap(keyProbes)]
@@ -86,9 +86,10 @@ if (process.argv[2] === '--snapshot') {
     const bitmap = trace(message);
     for (const fragment of visible) {
       // Keep the baseline at every position outside the explicit fixture exceptions.
-      const start = message.indexOf(fragment);
-      assert.ok(start >= 0 && !secrets.some(secret=>fragment.includes(secret)));
-      bitmap.fill(0,start,start + fragment.length);
+      const [start,end] = typeof fragment === 'string'
+        ? [message.indexOf(fragment),message.indexOf(fragment)+fragment.length] : fragment;
+      assert.ok(start >= 0 && end <= message.length && !secrets.some(secret=>message.slice(start,end).includes(secret)));
+      bitmap.fill(0,start,end);
     }
     return bitmap;
   }));
@@ -140,23 +141,23 @@ if (process.argv[2] === '--snapshot') {
 
   const ranges = ({nativeIntervals}, message) => nativeIntervals(message).map(({start,end})=>[start,end]);
 
-  test('native file paths mask the directory and keep the last component with its separator',()=>{
+  test('file paths consume the source separator and keep the last component when established',()=>{
     const redact = createRedactor();
-    for (const [prefix, directory, tail] of [
-      ['Open "', String.raw`C:\data\Private Folder`, String.raw`\sales.csv" failed`],
-      ['Open «', '/srv/Private Folder', '/sales.csv» failed'],
-      ['Open ', '', '/sales.csv failed'],
-      ['Open ', String.raw`\\server\share\folder`, String.raw`\sales.csv failed`],
-      ['Open ', 'file:///C:/data/Private', '/sales.csv failed'],
+    for (const [prefix, directory, leaf, after] of [
+      ['Open "', 'C:\\data\\Private Folder\\', 'sales.csv', '" failed'],
+      ['Open «', '/srv/Private Folder/', 'sales.csv', '» failed'],
+      ['Open ', '/', 'sales.csv', ''],
+      ['Open ', String.raw`\\server\share\folder`+'\\', 'sales.csv', ''],
+      ['Open ', 'file:///C:/data/Private/', 'sales.csv', ''],
+      ['Open ', 'file:///', 'sales.csv', ''],
     ]) {
-      const message = prefix + directory + tail;
-      // The leading slash of a root-level file is itself the absolute path.
-      const end = prefix.length + directory.length + Number(!directory);
-      assert.deepEqual(ranges(redact,message),[[prefix.length,end]]);
-      const expected = prefix+'[путь скрыт]'+tail;
+      const message = prefix + directory + leaf + after;
+      assert.deepEqual(ranges(redact,message),[[prefix.length,prefix.length + directory.length]]);
+      const expected = prefix+'[путь скрыт]'+directory.at(-1)+leaf+after;
       assert.equal(redact.nativeText(message),expected);
       assert.equal(redact.nativeText(expected),expected);
     }
+    assert.equal(redact.nativeText('Open file://fixture.example'),'Open [путь скрыт]');
   });
 
   test('native URLs keep the scheme, host and port and mask source ranges on both sides',()=>{
@@ -182,75 +183,65 @@ if (process.argv[2] === '--snapshot') {
     }
   });
 
-  test('unquoted paths stop at the adjacent diagnostic separator or space',()=>{
+  test('a simple unquoted path keeps only the filename from the base masked span',()=>{
     const redact = createRedactor();
-    const prefix = 'Open ', directory = '/srv/private';
+    const prefix = 'Open ', directory = '/srv/private/';
     for (const next of [' failed with EACCES', ',EACCES', ';errno=13', '|EACCES', ': EACCES', ') failed']) {
-      const message = prefix+directory+'/sales.csv'+next;
-      assert.deepEqual(ranges(redact,message),[[prefix.length,prefix.length + directory.length]]);
-      assert.equal(redact.nativeText(message),prefix+'[путь скрыт]/sales.csv'+next);
+      const nameStart = prefix.length + directory.length;
+      const message = prefix+directory+'sales.csv'+next;
+      assert.deepEqual(ranges(redact,message),[[prefix.length,nameStart],[nameStart+'sales.csv'.length,message.length]]);
+      assert.equal(redact.nativeText(message),prefix+'[путь скрыт]/sales.csv');
     }
   });
 
-  test('an unquoted path keeps multiword directories private and stops after a complete filename',()=>{
+  test('ambiguous unquoted paths keep the full base mask and quoted directories keep the basename',()=>{
     const redact = createRedactor();
-    for (const [directory, suffix] of [
-      [String.raw`C:\Program Files (x86)\Private`, String.raw`\sales.csv failed`],
-      ['/srv/Program Files (x86)/private', '/sales.csv failed'],
-      ['/srv/private', '/sales.csv access/denied'],
-    ]) {
-      const prefix = 'Open ';
-      const message = prefix + directory + suffix;
-      assert.deepEqual(ranges(redact,message),[[prefix.length,prefix.length + directory.length]]);
-      assert.equal(redact.nativeText(message),prefix+'[путь скрыт]'+suffix);
+    for (const directory of [String.raw`C:\Program Files (x86)\Private`,
+      String.raw`C:\Data\Jane.Doe (Finance (West))\Private`,
+      String.raw`C:\Data\Jane.Doe (Finance (West\Private`,
+      String.raw`C:\Data\Q1 [Archive [2026]]\Private`, '/srv/Архив.Запад [Год]/private']) {
+      const separator = directory.startsWith('/') ? '/' : '\\';
+      const path = directory+separator+'sales.csv';
+      assert.deepEqual(ranges(redact,'Open '+path),[[5,5+path.length]]);
+      assert.equal(redact.nativeText('Open '+path),'Open [путь скрыт]');
+      assert.equal(redact.nativeText('Open "'+path+'" failed'),'Open "[путь скрыт]'+separator+'sales.csv" failed');
     }
+    assert.equal(redact.nativeText('Open /srv/private/sales.csv access/denied'),'Open [путь скрыт]');
   });
 
-  test('a bracketed directory qualifier is part of the unquoted path even after a dot',()=>{
+  test('a file URI protects the complete query and fragment with any filename punctuation',()=>{
     const redact = createRedactor();
-    for (const [directory, suffix] of [
-      [String.raw`C:\Data\Jane.Doe (Finance)\Private`, String.raw`\sales.csv failed`],
-      [String.raw`C:\Data\Q1 [Archive]\Private`, String.raw`\sales.csv failed`],
-      ['/srv/Q1.release [Archive]/private', '/sales.csv access/denied'],
-    ]) {
-      const prefix = 'Open ';
-      const message = prefix + directory + suffix;
-      assert.deepEqual(ranges(redact,message),[[prefix.length,prefix.length + directory.length]]);
-      assert.equal(redact.nativeText(message),prefix+'[путь скрыт]'+suffix);
-    }
-  });
-
-  test('a file URI keeps the basename and masks all query and fragment positions',()=>{
-    const redact = createRedactor();
-    for (const [head, suffix, after] of [
-      ['Open file:///srv/private','?view=quarterly#internal-notes',' failed'],
-      ['Open "file:///srv/private','?view=quarterly/report#internal notes','" failed'],
-      ['Open file:///srv/private','#internal-notes',' failed'],
-      ['Open file:///srv/private','?token=fixture:value/subdir#internal-notes',' failed'],
-    ]) {
-      const path = head+'/sales.csv';
+    for (const [head, leaf, after] of [
+      ['Open file:///srv/private','sales.csv',' failed'],
+      ['Open file:///srv/private','sales(2026).csv',' failed'],
+      ['Open "file:///srv/private','сводка[год].csv','" failed'],
+    ]) for (const suffix of ['?view=quarterly#internal-notes','#internal-notes',
+      '?token=fixture:value/subdir#internal-notes','?target=/private/inside.csv#internal-notes']) {
+      const path = head+'/'+leaf;
       const message = path+suffix+after;
-      const prefix = head.startsWith('Open "') ? 'Open "' : 'Open ';
-      const expected = prefix+'[путь скрыт]/sales.csv'+after;
-      assert.deepEqual(ranges(redact,message),[[prefix.length,head.length],[path.length,path.length+suffix.length]]);
+      const quoted = head.startsWith('Open "');
+      const prefix = quoted ? 'Open "' : 'Open ';
+      const expected = prefix+'[путь скрыт]/'+leaf+(quoted ? after : '');
+      assert.deepEqual(ranges(redact,message),[[prefix.length,head.length+1],[path.length,quoted ? path.length+suffix.length : message.length]]);
       assert.equal(redact.nativeText(message),expected);
       assert.equal(redact.nativeText(expected),expected);
     }
-    assert.equal(redact.nativeText('Open /srv/private/sales#2026.csv failed'),'Open [путь скрыт]/sales#2026.csv failed');
-    assert.equal(redact.nativeText('Open file:///srv/private/sales%232026.csv failed'),'Open [путь скрыт]/sales%232026.csv failed');
+    assert.equal(redact.nativeText('Open /srv/private/sales#2026.csv failed'),'Open [путь скрыт]/sales#2026.csv');
+    assert.equal(redact.nativeText('Open file:///srv/private/sales%232026.csv failed'),'Open [путь скрыт]/sales%232026.csv');
   });
 
   test('checking for another directory component stays bounded on a long diagnostic separator',()=>{
     const redact = createRedactor();
     const message = 'Open /srv/cache' + ' '.repeat(100 * 1024) + '/sales.csv failed';
     const start = performance.now();
-    assert.equal(redact.nativeText(message),'Open [путь скрыт]/cache');
+    assert.equal(redact.nativeText(message),'Open [путь скрыт]');
     assert.ok(performance.now()-start < 1_000);
   });
 
   test('a connection UID following a masked URL survives another native pass',()=>{
     const {nativeText} = createRedactor();
-    const expected = 'Server=postgres://fixture.example.test;UID=reader';
+    const expected = 'Server=postgres://fixture.example.test ;UID=reader';
+    assert.equal(nativeText('Server=postgres://fixture.example.test;UID=reader'),'Server=postgres://fixture.example.test');
     assert.equal(nativeText('Server=postgres://reader:fixture@fixture.example.test;Password=two words;UID=reader'),expected);
     assert.equal(nativeText(expected),expected);
   });
@@ -260,7 +251,7 @@ if (process.argv[2] === '--snapshot') {
     const prefix = 'Open file:///srv/private';
     for (const name of ['fixture%2B%C3%A9','fixture%2b%c3%a9','fixture%2b%C3%a9']) {
       const message = prefix + '/' + name;
-      assert.deepEqual(ranges(redact,message),[[5,prefix.length],[prefix.length+1,message.length]]);
+      assert.deepEqual(ranges(redact,message),[[5,prefix.length+1],[prefix.length+1,message.length]]);
       assert.equal(redact.nativeText(message),'Open [путь скрыт]/[redacted]');
     }
     assert.equal(redact.nativeText(prefix + '/Fixture%2b%c3%a9'),'Open [путь скрыт]/Fixture%2b%c3%a9');
@@ -273,7 +264,7 @@ if (process.argv[2] === '--snapshot') {
     for (const name of ['%66ixture%2Bkey','f%69xture+%6Bey','%66%69%78%74%75%72%65%2b%6b%65%79',
       '%c3%A9%63lair','p%6cain']) {
       const message = prefix+'/'+name;
-      assert.deepEqual(ranges(redact,message),[[5,prefix.length],[prefix.length+1,message.length]]);
+      assert.deepEqual(ranges(redact,message),[[5,prefix.length+1],[prefix.length+1,message.length]]);
       assert.equal(redact.nativeText(message),'Open [путь скрыт]/[redacted]');
     }
     assert.equal(redact.nativeText(prefix+'/%46ixture%2Bkey'),'Open [путь скрыт]/%46ixture%2Bkey');
@@ -295,7 +286,7 @@ if (process.argv[2] === '--snapshot') {
     const secret = 'fixture-secret';
     const redact = createRedactor([secret]);
     const file = 'Open /private/folder/'+secret;
-    assert.deepEqual(ranges(redact,file),[[5,20],[21,file.length]]);
+    assert.deepEqual(ranges(redact,file),[[5,21],[21,file.length]]);
     assert.equal(redact.nativeText(file),'Open [путь скрыт]/[redacted]');
     const url = 'Get https://user:pass@'+secret+'/private';
     assert.deepEqual(ranges(redact,url),[[12,url.length]]);
