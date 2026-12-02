@@ -13,6 +13,7 @@ import createLoginomAgent, {
   ModelServerRpc,
   ownSkillsProfile,
   profileInstructions,
+  registerPackageReferencesRpc,
   registerWindowRpc,
   removeExportReceipts,
   requiresSessionRpcLocation,
@@ -98,6 +99,7 @@ export const plugins: readonly InternalPlugin[] = [
           if (dashboard()) editor.list().forEach((name) => editor.remove(name))
         })
         yield* registerWindowRpc(ctx).pipe(Effect.orDie)
+        yield* registerPackageReferencesRpc(ctx).pipe(Effect.orDie)
         // The public session representation omits workspaceID.
         const readSession = (id: string) =>
           Effect.runPromise(

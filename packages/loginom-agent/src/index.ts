@@ -84,6 +84,7 @@ export { Dashboard }
 export { checkNodeDraftDelivery } from "./node-draft-delivery"
 export { removeExportReceipts } from "./export-receipts"
 export { registerWindowRpc } from "./browser-window"
+export { registerPackageReferencesRpc } from "./package-references"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
 export { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
@@ -835,7 +836,10 @@ export default (
         }).catch(() => undefined)
         if (!messages?.length) return call.error("not_found", "Turn not found")
         const stored = receipts.turn(input)
-        if (stored) return exportSummary(messages, stored.files)
+        if (stored) return exportSummary(messages, stored.files, {
+          incomplete: stored.incomplete,
+          allowsMetadata: (artifactID) => receipts.allowsMetadata(input, artifactID),
+        })
         const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
         const parent = session?.fork?.sessionID
         if (parent) {

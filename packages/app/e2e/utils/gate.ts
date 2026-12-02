@@ -1,15 +1,28 @@
 import { expect, type Page, type TestInfo } from "@playwright/test"
+import { Schema } from "effect"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { isolatedEnv } from "../../../cli/test/fixture/environment"
+import { Status } from "../../../loginom-host/src/settings-rpc"
 import { draftHref, seed } from "./app"
-import { gatePassword, type GateScenario } from "./gate-scenarios"
+import { gateLoginom, gatePassword, publicStand, type GateScenario } from "./gate-scenarios"
 import { APP_READY_TIMEOUT } from "./waits"
 
-type Gate = { url: string; loginomURL: string; directory: string; requests: unknown[]; openedPackages: string[] }
+type Gate = {
+  url: string
+  loginomURL: string
+  directory: string
+  requests: unknown[]
+  openedPackages: string[]
+  publicChecks: unknown[]
+}
+
+const isConnectionStatus = Schema.is(Schema.Struct({
+  output: Schema.Struct({ ok: Schema.Literal(true), value: Status }),
+}))
 
 export async function withGate(
   page: Page,
@@ -76,6 +89,44 @@ export async function withGate(
           await route.fulfill({ response })
         },
       )
+      const publicChecks: unknown[] = []
+      if (scenario === "publicConnection") {
+        await page.context().route(
+          (target) => target.origin === url && target.pathname === "/api/rpc/loginom.connection/check",
+          async (route) => {
+            publicChecks.push(route.request().postDataJSON())
+            await route.continue({
+              postData: {
+                input: {
+                  revision: 0,
+                  url: loginomURL,
+                  username: gateLoginom.username,
+                  password: { operation: "replace", value: gateLoginom.password },
+                },
+              },
+            })
+          },
+        )
+        await page.context().route(
+          (target) => target.origin === url && target.pathname === "/api/rpc/loginom.connection/status",
+          async (route) => {
+            const response = await route.fetch()
+            const body: unknown = await response.json()
+            // Report the requested demo identity once the real Host has applied the loopback connection.
+            if (isConnectionStatus(body)) {
+              const { value } = body.output
+              if (value.url === loginomURL && value.username === gateLoginom.username) {
+                await route.fulfill({
+                  response,
+                  json: { output: { ok: true, value: { ...value, ...publicStand, folder: "/user", hasPassword: false } } },
+                })
+                return
+              }
+            }
+            await route.fulfill({ response })
+          },
+        )
+      }
       await seed(page, {
         locale: "ru",
         storage: {
@@ -87,7 +138,7 @@ export async function withGate(
         ],
       })
       await page.goto(new URL(draftHref("gate"), url).href)
-      await run({ url, loginomURL, directory, requests, openedPackages })
+      await run({ url, loginomURL, directory, requests, openedPackages, publicChecks })
     } finally {
       if (child.connected) child.disconnect()
       await exited

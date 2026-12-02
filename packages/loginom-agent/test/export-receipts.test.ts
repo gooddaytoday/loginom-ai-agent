@@ -4,7 +4,8 @@ import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { exportReceipts } from "../src/export-receipts"
+import { Schema } from "effect"
+import { exportReceipts, exportSummary } from "../src/export-receipts"
 import { temporaryData } from "./fixture/temporary-data"
 
 const node = { document_id: "doc", workflow_id: "workflow", node_id: "node" }
@@ -157,6 +158,77 @@ test.each(["current", "legacy"] as const)("a repeat while the %s reserve is lock
   expect(reopened.turn({ sessionID, messageID: first })).toEqual({ files: [receipt] })
   expect(reopened.turn({ sessionID, messageID: repeated })).toEqual({ files: [] })
   expect(reopened.localFile(lookup)).toEqual({ path: firstPath })
+})
+
+test("an exclusive lock on a pre-WAL reserve still allows a new artifact in the main journal", async () => {
+  await using temp = await temporaryData()
+  const sessionID = Session.ID.create()
+  const first = SessionMessage.ID.make("msg_first")
+  const next = SessionMessage.ID.make("msg_next")
+  const repeated = SessionMessage.ID.make("msg_repeated")
+  const legacy = join(temp.directory, "legacy")
+  const reserve = join(legacy, "exports.sqlite")
+  const firstPath = join(temp.directory, "first", receipt.name)
+  // The old reserve used the same rollback journal schema as the primary. Seed it independently
+  // so the new store has never seen the first confirmation before the lock.
+  expect(exportReceipts(legacy).record(sessionID, first, receipt, firstPath)).toBe("recorded")
+
+  const store = exportReceipts(temp.directory, reserve)
+  const fresh = { ...receipt, artifact_id: "new-artifact" }
+  const localPath = join(temp.directory, fresh.name)
+  const lookup = { sessionID, artifactId: receipt.artifact_id, name: receipt.name }
+  {
+    using lock = new Database(reserve, { create: false })
+    expect(lock.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" })
+    lock.exec("BEGIN EXCLUSIVE")
+    expect(store.record(sessionID, next, fresh, localPath)).toBe("recorded")
+    using main = new Database(join(temp.directory, "exports.sqlite"), { readonly: true })
+    expect(
+      main.query("SELECT message FROM export_artifacts WHERE session = ? AND artifact = ?")
+        .get(sessionID, fresh.artifact_id),
+    ).toEqual({ message: next })
+    store.record(sessionID, repeated, { ...receipt, destination: "/exports/repeated.txt" }, localPath)
+    expect(store.turn({ sessionID, messageID: repeated })).toEqual({ files: [], incomplete: true })
+    expect(store.allowsMetadata({ sessionID, messageID: repeated }, receipt.artifact_id)).toBe(false)
+    expect(store.localFile(lookup)).toBeNull()
+  }
+
+  const reopened = exportReceipts(temp.directory, reserve)
+  expect(reopened.turn({ sessionID, messageID: next })).toEqual({ files: [fresh] })
+  expect(reopened.localFile({ sessionID, artifactId: fresh.artifact_id, name: fresh.name })).toEqual({ path: localPath })
+  expect(reopened.localFile(lookup)).toEqual({ path: firstPath })
+  expect(reopened.turn({ sessionID, messageID: first })).toEqual({ files: [receipt] })
+  expect(reopened.turn({ sessionID, messageID: repeated })).toEqual({ files: [] })
+  const echoedExport = Schema.decodeUnknownSync(SessionMessage.Assistant)({
+    id: "msg_echo",
+    type: "assistant",
+    time: { created: 0 },
+    agent: "build",
+    model: { providerID: "test", id: "fixture" },
+    content: [{
+      type: "tool",
+      id: "repeat",
+      name: "loginom_dock_node_status",
+      time: { created: 0 },
+      state: {
+        status: "completed",
+        input: {},
+        content: [{ type: "text", text: "Export completed" }],
+        metadata: { loginom: {
+          v: 1, operationId: "op", state: "settled", status: "SUCCEEDED",
+          export: {
+            artifactId: receipt.artifact_id, name: receipt.name, bytes: receipt.bytes, sha256: receipt.sha256,
+            destination: "/exports/repeated.txt", verificationId: receipt.verification_id,
+            node: { documentId: node.document_id, workflowId: node.workflow_id, nodeId: node.node_id },
+          },
+        } },
+      },
+    }],
+  })
+  expect(exportSummary([echoedExport], []).files).toHaveLength(1)
+  expect(exportSummary([echoedExport], [], {
+    allowsMetadata: (id) => reopened.allowsMetadata({ sessionID, messageID: repeated }, id),
+  })).toEqual({ files: [] })
 })
 
 test("the journal records exports while confirmations are locked and deletion remains retryable", async () => {
