@@ -2,11 +2,65 @@
 // conversation's package even when another package is active.
 export async function readPackageState({
   origin, build, documentId, operationId, account, sessionId, inventory = false, confirmedLogout = false,
-  trackCopyPath = false, observedAt,
+  trackCopyPath = false, observedAt, observeSavesOnly = false,
 }) {
-  const packagePath = node => {
-    const path = node?.PackageFileName;
-    return typeof path === 'string' && path ? '/' + path.replaceAll('\\', '/').replace(/^\/+/, '') : null;
+  const normalizePath = value => typeof value === 'string' && value
+    ? '/' + value.replaceAll('\\', '/').replace(/^\/+/, '') : null;
+  const packagePath = node => normalizePath(node?.PackageFileName);
+  // Observe the two native Save methods on this verified session instance.
+  // Leave their receiver, arguments and returned promise untouched.
+  const nativeSaves = (preparation, session) => {
+    const trackers = preparation.packageSaveTrackers ??= new WeakMap();
+    if (!trackers.has(session)) {
+      const tracker = { epoch: 0, pending: 0, expectedPaths: new WeakMap() };
+      const hooks = [];
+      try {
+        for (const name of ['SavePackage', 'SavePackageAs']) {
+          const method = session[name];
+          const descriptor = Object.getOwnPropertyDescriptor(session, name);
+          if (typeof method !== 'function' || descriptor && !('value' in descriptor)) throw Error('Save observer unavailable');
+          const observe = function (...args) {
+            tracker.epoch++;
+            tracker.pending++;
+            if (name === 'SavePackageAs') {
+              const [target, filename] = args;
+              const path = normalizePath(filename);
+              if (target && typeof target === 'object' && path) tracker.expectedPaths.set(target, path);
+              else tracker.uncertain = true;
+            }
+            const settle = () => { tracker.pending--; };
+            let result;
+            try {
+              result = Reflect.apply(method, this, args);
+            } catch (error) {
+              settle();
+              throw error;
+            }
+            try {
+              // Subscribing to an arbitrary thenable could start a second request.
+              if (result && typeof result.then === 'function') Promise.prototype.then.call(result, settle, settle);
+              else settle();
+            } catch {
+              tracker.uncertain = true;
+              settle();
+            }
+            return result;
+          };
+          Object.defineProperty(session, name, { ...(descriptor ?? { configurable: true, writable: true }), value: observe });
+          hooks.push({ name, observe, descriptor });
+        }
+        trackers.set(session, { tracker, hooks });
+      } catch {
+        for (const { name, descriptor } of hooks) {
+          if (descriptor) Object.defineProperty(session, name, descriptor);
+          else delete session[name];
+        }
+        trackers.set(session, null);
+      }
+    }
+    const installed = trackers.get(session);
+    return installed?.hooks.every(({ name, observe }) => session[name] === observe) && !installed.tracker.uncertain
+      ? installed.tracker : null;
   };
   const visible = element => element && element.getBoundingClientRect().width && element.getBoundingClientRect().height
     && getComputedStyle(element).visibility !== 'hidden';
@@ -79,49 +133,42 @@ export async function readPackageState({
         && (entry.stepSession?.nativeSession ?? entry.openServerSession) === connection.Session
         && JSON.parse(entry.request).session === sessionId)
       .map(entry => entry.workflowId))];
+    const saves = nativeSaves(preparation, connection.Session);
+    const path = packagePath(node);
+    const liveProxy = node?.Package;
+    const expected = saves?.expectedPaths.get(liveProxy);
+    const copyReady = !saves || (saves.pending === 0 && (expected === undefined || path === expected));
     return { preparation, receipt, boundNode, bindings, previous, inventory: items, node, connection,
-      session: connection.Session, proxy: node?.Package, path: packagePath(node), workflowIds };
+      session: connection.Session, proxy: liveProxy, path, workflowIds, saves, saveEpoch: saves?.epoch, copyReady };
   };
 
   const remember = state => ({
-    node: state.node, proxy: state.proxy, inventory: state.inventory, path: state.path, observedAt,
-    pathChanged: state.previous?.pathChanged === true || !!state.previous && state.previous.path !== state.path,
+    node: state.node, proxy: state.proxy, inventory: state.inventory,
+    confirmation: state.saves && state.copyReady && state.path
+      ? { path: state.path, observedAt, saves: state.saves, epoch: state.saveEpoch } : null,
   });
   const closedWithoutPath = { open: false, path: null, modified: null };
   const closed = (state, lastOpen) => {
-    const unresolved = () => {
+    if (lastOpen?.unresolved || state.inventory.some(node => !lastOpen?.inventory.includes(node))) {
       state.bindings.set(state.boundNode, { ...lastOpen, unresolved: true });
       return null;
-    };
-    if (lastOpen?.unresolved || state.inventory.some(node => !lastOpen?.inventory.includes(node))) return unresolved();
-    if (!lastOpen) return closedWithoutPath;
-
-    let previous = lastOpen;
-    if (lastOpen.node) {
-      // Save As and closure can both happen between observations. Check the
-      // last observed node once, before keeping its closed-package path.
-      const { node, fromPreparation, ...saved } = lastOpen;
-      previous = saved;
-      try {
-        const path = packagePath(node);
-        if ((fromPreparation || path !== saved.path) && (!saved.proxy || node.Package !== saved.proxy)) return unresolved();
-        // A replacement may have reused the proxy and closed without updating
-        // the detached node's original filename. Keep the closure without a path.
-        if (fromPreparation && path === saved.path) return closedWithoutPath;
-        if (path !== saved.path) {
-          if (!/^\/[^\r\n]+\.lgp$/i.test(path ?? '')) return unresolved();
-          previous = { ...saved, path, observedAt, pathChanged: true };
-        }
-      } catch {
-        return unresolved();
-      }
     }
-    state.bindings.set(state.boundNode, previous);
-    return { open: false, path: null, modified: null, workflowIds: state.workflowIds,
-      savedPath: previous.path, pathObservedAt: previous.observedAt, pathChanged: previous.pathChanged };
+    if (!lastOpen) return closedWithoutPath;
+    state.bindings.set(state.boundNode, lastOpen);
+    const proof = lastOpen.confirmation;
+    // The detached node can retain its original filename across any number
+    // of Save As operations. Only an open observation in this epoch can attest it.
+    if (!proof || proof.saves !== state.saves || proof.epoch !== state.saveEpoch || !state.copyReady)
+      return closedWithoutPath;
+    try {
+      if (packagePath(lastOpen.node) !== proof.path) return closedWithoutPath;
+    } catch {
+      return closedWithoutPath;
+    }
+    return { ...closedWithoutPath, workflowIds: state.workflowIds, savedPath: proof.path, pathObservedAt: proof.observedAt };
   };
   const before = snapshot();
-  if (!before) return null;
+  if (!before || observeSavesOnly) return null;
   if (inventory && (before.packageCount > (before.open ? 1 : 0) || before.open && before.node.HasRunningNodes() !== false)) return null;
   if (!trackCopyPath && !before.open) return { ...closedWithoutPath, packageCount: before.packageCount };
   if (trackCopyPath && !before.node) return closed(before, before.previous);
@@ -151,15 +198,12 @@ export async function readPackageState({
   if (trackCopyPath) {
     if (['preparation', 'receipt', 'boundNode', 'connection', 'session', 'previous'].some(key => before[key] !== after[key])
       || before.workflowIds.join() !== after.workflowIds.join()) return null;
-    if (!after.node) {
-      const lastOpen = before.previous;
-      const samePreparedPath = lastOpen?.fromPreparation && before.node === lastOpen.node && before.path === lastOpen.path;
-      return closed(after, samePreparedPath ? lastOpen : remember(before));
-    }
+    if (!after.node) return closed(after, remember(before));
 
     // The dirty reply describes the pre-await native package. Keep the fresh
-    // path even when a rename or reopen makes that reply unusable.
-    if (before.node !== after.node || before.proxy !== after.proxy || before.path !== after.path) modified = null;
+    // path even when a rename, reopen or Save makes that reply unusable.
+    if (before.node !== after.node || before.proxy !== after.proxy || before.path !== after.path
+      || before.saves !== after.saves || before.saveEpoch !== after.saveEpoch) modified = null;
     after.bindings.set(after.boundNode, remember(after));
   } else if (Object.keys(before).some(key => before[key] !== after[key])
     || inventory && (blocked() || after.node.HasRunningNodes() !== false)) return null;
@@ -168,7 +212,7 @@ export async function readPackageState({
     preparation.packageStateIdentity = { node: after.node, id: (preparation.packageStateIdentity?.id ?? 0) + 1 };
   }
   const result = { open: true, path: after.path, modified, packageId: preparation.packageStateIdentity.id };
-  return trackCopyPath ? { ...result, workflowIds: after.workflowIds, pathObservedAt: observedAt }
+  return trackCopyPath ? { ...result, workflowIds: after.copyReady ? after.workflowIds : undefined, pathObservedAt: observedAt }
     : { ...result, packageCount: after.packageCount };
 }
 
@@ -293,13 +337,8 @@ export function createPackageStateReader(metadata, loginomUrl, { now = Date.now,
       && (isPackagePath(knownPath) || prepared.package_ref?.path === null || prepared.package_ref?.persisted === true)
       ? nativePath : undefined;
     const pathObservedAt = observation.pathObservedAt ?? at;
-    // A detached node can retain its original name after an unseen Save As.
-    // Only keep a closed package's path when a new filename was observed.
-    const closedPath = observedPath
-      && (observation.pathChanged || isPackagePath(opened) && observedPath !== opened)
-      && (!ownedSave || ownedSave.path === observedPath || pathObservedAt >= ownedSave.confirmedAt)
+    const path = observation.open || !ownedSave || ownedSave.path === observedPath || pathObservedAt >= ownedSave.confirmedAt
       ? observedPath : undefined;
-    const path = observation.open ? observedPath : closedPath;
     return isPackagePath(path) ? { ...snapshot, copy: {
       document_id: documentId, workflow_id: workflowId, workflow_ids: workflowIds, path,
       lastSave: observation.modified !== false,

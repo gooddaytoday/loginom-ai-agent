@@ -17,6 +17,8 @@ function fixture() {
   const other = { PackageFileName: 'user/other.lgp', Package: {} };
   const packages = [owned, other];
   const session = {
+    async SavePackage() {},
+    async SavePackageAs() {},
     async IsPackageModified(proxy) {
       assert.equal(proxy, packages[0].Package);
       await data.onRead();
@@ -443,7 +445,7 @@ test('busy polling keeps the aged state but cannot copy a path that may have cha
 
 for (const proof of ['original native node', 'observed replacement node', 'unobserved replacement node', 'missing native proxy'])
 test('copy after Save As and closure between polls: '+proof, async () => {
-  const { copySnapshot, data, owned, packages, metadata } = fixture();
+  const { copySnapshot, data, owned, packages, metadata, connection } = fixture();
   metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
   owned.PackageFileName = 'user/Sales.lgp';
   const options = { save: { document_id: 'doc', workflow_id: 'workflow', path: '/user/Sales.lgp', confirmedAt: 150 } };
@@ -453,6 +455,7 @@ test('copy after Save As and closure between polls: '+proof, async () => {
     packages[0] = { ...owned };
     assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
   }
+  await connection.Session.SavePackageAs(owned.Package, 'user/Sales-v2.lgp');
   if (proof === 'unobserved replacement node') packages[0] = { ...owned };
   packages[0].PackageFileName = 'user/Sales-v2.lgp';
   if (proof === 'missing native proxy') packages[0].Package = undefined;
@@ -461,18 +464,73 @@ test('copy after Save As and closure between polls: '+proof, async () => {
   for (const time of [2100, 4100]) {
     data.time = time;
     const closed = await copySnapshot(options);
-    if (proof === 'missing native proxy') {
-      assert.equal(closed.open, null);
-      assert.equal(closed.copy, undefined);
-    } else if (proof === 'unobserved replacement node') {
-      assert.equal(closed.open, false);
-      assert.equal(closed.copy, undefined);
-    } else {
-      assert.equal(closed.open, false);
-      assert.equal(closed.copy.path, '/user/Sales-v2.lgp');
-      assert.equal(closed.copy.lastSave, true);
-    }
+    assert.equal(closed.open, false);
+    assert.equal(closed.copy, undefined);
   }
+});
+
+test('Save As needs a settled call and the destination visible in an open poll', async () => {
+  const { copySnapshot, data, owned, packages, metadata, connection } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+  const completion = Promise.withResolvers();
+  const nativeSession = connection.Session;
+  nativeSession.SavePackageAs = function (proxy, filename) {
+    assert.equal(this, nativeSession);
+    assert.equal(proxy, owned.Package);
+    assert.equal(filename, 'user/Sales-v2.lgp');
+    return completion.promise;
+  };
+
+  assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+  const pending = nativeSession.SavePackageAs(owned.Package, 'user/Sales-v2.lgp');
+  assert.equal(pending, completion.promise);
+  data.time += 2000;
+  assert.equal((await copySnapshot(options)).copy, undefined);
+  completion.resolve();
+  await pending;
+  assert.equal((await copySnapshot(options)).copy, undefined);
+
+  packages[0] = { Package: owned.Package, PackageFileName: 'user/Sales-v2.lgp' };
+  const confirmed = await copySnapshot(options);
+  assert.equal(confirmed.copy.path, '/user/Sales-v2.lgp');
+  packages.shift();
+  const closed = await copySnapshot(options);
+  assert.equal(closed.open, false);
+  assert.equal(closed.copy.path, '/user/Sales-v2.lgp');
+  assert.equal(closed.copy.lastSave, true);
+});
+
+for (const pollAfterSave of [false, true]) {
+  test('a same-name Save needs a new open poll before closure: '+pollAfterSave, async () => {
+    const { copySnapshot, owned, packages, metadata, connection } = fixture();
+    metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+    owned.PackageFileName = 'user/Sales.lgp';
+    const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+    assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+    await connection.Session.SavePackage(owned.Package);
+    if (pollAfterSave) assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+    packages.shift();
+
+    const expected = pollAfterSave ? '/user/Sales.lgp' : undefined;
+    assert.equal((await copySnapshot(options)).copy?.path, expected);
+    assert.equal((await copySnapshot(options)).copy?.path, expected);
+  });
+}
+
+test('a session without a native save observer does not authorize copy after closure', async () => {
+  const { copySnapshot, owned, packages, metadata, connection } = fixture();
+  metadata.workspacePreparation.state.workflow_ref.workflow_id = 'workflow';
+  owned.PackageFileName = 'user/Sales.lgp';
+  const options = { openedPackage: { documentID: 'doc', workflowID: 'workflow', path: '/user/Sales.lgp' } };
+  Object.defineProperty(connection.Session, 'SavePackageAs', { value: connection.Session.SavePackageAs, writable: false, configurable: false });
+
+  assert.equal((await copySnapshot(options)).copy.path, '/user/Sales.lgp');
+  packages.shift();
+  const closed = await copySnapshot(options);
+  assert.equal(closed.open, false);
+  assert.equal(closed.copy, undefined);
 });
 
 for (const transition of ['close', 'rename', 'reopen', 'unverified replacement', 'close during read of the new path',
@@ -505,19 +563,20 @@ test('copy after a package transition during native state read: '+transition, as
   if (!transition.startsWith('close')) packages.shift();
 
   const closed = await copySnapshot(options);
-  if (transition === 'unverified replacement' || transition.endsWith('without native proof')) {
+  if (transition === 'unverified replacement') {
     assert.equal(changed.copy, undefined);
     assert.equal(closed.open, null);
     assert.equal(closed.copy, undefined);
-  } else if (transition === 'close') {
+  } else if (transition.startsWith('close after renaming')) {
     assert.equal(changed.open, false);
     assert.equal(changed.copy, undefined);
     assert.equal(closed.open, false);
     assert.equal(closed.copy, undefined);
   } else {
-    assert.equal(changed.copy.path, '/user/Sales-v2.lgp');
+    const path = transition === 'close' ? '/user/Sales.lgp' : '/user/Sales-v2.lgp';
+    assert.equal(changed.copy.path, path);
     assert.equal(closed.open, false);
-    assert.equal(closed.copy.path, '/user/Sales-v2.lgp');
+    assert.equal(closed.copy.path, path);
     assert.equal(closed.copy.lastSave, true);
   }
 });

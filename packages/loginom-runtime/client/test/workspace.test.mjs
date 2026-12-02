@@ -113,7 +113,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
   map.PackageNodes={get Count(){return packages.size;},Items:index=>[...packages.values()][index]};
   map.FServerConnection.Connected=true;
   if(nativeWorkflow) Object.assign(map.FServerConnection,{FRemoteSession:{},FSession:{}});
-  map.FServerConnection.Session={async get_FileStorage(){return {async FileExists(path){events.push({file_exists:path});await fileRead?.(context);return fileExists;}};}};
+  map.FServerConnection.Session={async SavePackage(){},async SavePackageAs(){},async get_FileStorage(){return {async FileExists(path){events.push({file_exists:path});await fileRead?.(context);return fileExists;}};}};
   const locator = selector => ({
     or() { return this; }, first() { return this; }, async waitFor() {}, async inputValue() { return ''; },
     async isVisible() {
@@ -140,9 +140,11 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
     locator(child) { return locator(selector + ' ' + child); },
   });
   return { events, tabs, context, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);},
-    replaceActivePackage(path) {
+    async replaceActivePackage(path) {
+      const proxy = packages.get(active).Package;
+      await map.FServerConnection.Session.SavePackageAs(proxy,path);
       const replacement = new PackageNode(path);
-      replacement.Package = packages.get(active).Package;
+      replacement.Package = proxy;
       packages.set(active,replacement);
       active.workflowNode.ParentNode = replacement;
     },
@@ -352,15 +354,18 @@ test('bindOpenOnly retains an already rebound logical workflow identity',async()
 
 for (const [scenario, expectedPath] of [
   ['ordinary close', undefined],
+  ['ordinary close after a successful poll', '/user/Sales.lgp'],
   ['close with replaced native identity', undefined],
-  ['Save As', '/user/Sales-v2.lgp'],
+  ['Save As', undefined],
   ['Save As without retained native identity', undefined],
   ['Save As without a readable filename', undefined],
   ['close without a native binding', undefined],
   ['Save As replacing the native node between preparation and closure', undefined],
   ['Save As replacing the native node observed before closure', '/user/Sales-v2.lgp'],
   ['Save As replacing the native node during the first poll', undefined],
+  ['Save As started before the first poll and closed before the next', undefined],
   ['Save As replacing the native node after a successful poll', undefined],
+  ['Save As replacing the native node after a poll that observed an earlier replacement', undefined],
 ]) test('package path on the first poll after '+scenario, async () => {
   const fixture = pageFixture({authenticated:true,workflow:true,nativeWorkflow:true});
   const url = 'http://loginom.example/app?testable=true';
@@ -370,6 +375,10 @@ for (const [scenario, expectedPath] of [
   const node = fixture.tabs[0].workflowNode.ParentNode;
   node.PackageFileName = path;
   if (scenario !== 'close without a native binding') node.Package = {};
+  const session = fixture.context.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session;
+  session.IsPackageModified = async () => false;
+  const save = Promise.withResolvers();
+  if (scenario.startsWith('Save As started before')) session.SavePackageAs = () => save.promise;
   const prepared = await execute(fixture,{
     intent:'open_package',operationId,packagePath:path,bindOpenOnly:true,sessionId:'standalone',
   });
@@ -383,11 +392,21 @@ for (const [scenario, expectedPath] of [
   const page = { ...fixture.page, isClosed: () => false };
   const openedPackage = {documentID:prepared.document_id,workflowID:prepared.workflow_ref.workflow_id,path};
   const snapshot = () => read(page,undefined,false,false,false,{openedPackage});
-  const session = fixture.context.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session;
-  session.IsPackageModified = async () => false;
+  if (scenario.startsWith('Save As started before')) {
+    const saving = fixture.replaceActivePackage('/user/Sales-v2.lgp');
+    const pending = await snapshot();
+    assert.equal(pending.open,true);
+    assert.equal(pending.copy,undefined);
+    save.resolve();
+    await saving;
+    fixture.closeActivePackage();
+    assert.equal((await snapshot()).copy,undefined);
+    assert.equal((await snapshot()).copy,undefined);
+    return;
+  }
   if (scenario.endsWith('during the first poll')) {
     session.IsPackageModified = async () => {
-      fixture.replaceActivePackage('/user/Sales-v2.lgp');
+      await fixture.replaceActivePackage('/user/Sales-v2.lgp');
       fixture.closeActivePackage();
       return false;
     };
@@ -400,10 +419,19 @@ for (const [scenario, expectedPath] of [
     assert.equal(before.open,true);
     assert.equal(before.copy?.path,path);
   }
+  if (scenario.endsWith('after a poll that observed an earlier replacement')) {
+    await fixture.replaceActivePackage('/user/Sales-v1.lgp');
+    const before = await snapshot();
+    assert.equal(before.open,true);
+    assert.equal(before.copy?.path,'/user/Sales-v1.lgp');
+  }
   if (scenario.includes('replacing the native node')) {
-    fixture.replaceActivePackage('/user/Sales-v2.lgp');
+    await fixture.replaceActivePackage('/user/Sales-v2.lgp');
     assert.equal(node.PackageFileName,path);
-  } else if (scenario.startsWith('Save As')) node.PackageFileName = '/user/Sales-v2.lgp';
+  } else if (scenario.startsWith('Save As')) {
+    await session.SavePackageAs(node.Package,'/user/Sales-v2.lgp');
+    node.PackageFileName = '/user/Sales-v2.lgp';
+  }
   if (scenario.endsWith('native identity')) node.Package = {};
   if (scenario.endsWith('readable filename')) Object.defineProperty(node,'PackageFileName',{
     get() {throw Error('Closed package filename is unavailable');},
