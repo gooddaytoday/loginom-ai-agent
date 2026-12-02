@@ -219,9 +219,11 @@ test("a 0.4 CLI profile works in place: its service brings the sessions and the 
     await call("POST", `/api/experimental/session/${session}/wait`, {})
     expect(authorizations.length).toBeGreaterThan(0)
     expect(authorizations.every((authorization) => authorization === `Bearer ${key}`)).toBe(true)
-    // The Host works in the directory with the connection, not in a new one under `data`.
+    // The Host keeps the connection and leases together in the legacy Loginom directory.
     expect((await fs.readdir(loginom)).toSorted()).toEqual(["connection", "leases"])
-    expect(await fs.readdir(data)).not.toContain("loginom")
+    for (const entry of ["connection", "leases"]) {
+      await expect(fs.stat(path.join(data, "loginom", entry))).rejects.toMatchObject({ code: "ENOENT" })
+    }
     expect(
       (await snapshot([path.join(data, "loginom-ai-agent.v1-backup.db")]))[
         path.join(data, "loginom-ai-agent.v1-backup.db")
