@@ -2010,11 +2010,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     return result('SUCCEEDED', { package_ref: { kind: 'package', path: actualPath, active_identity: actualPath },
       reopened: false, workflow_preserved: true, save_completed: true, persisted_content_verified: false, workflow_continuations: continuations });
   };
-  const saveCurrentCheckpoint = async (before, checkpointWorkflow) => {
+  const saveCurrentCheckpoint = async (before, workflowIds) => {
     const binding = task.storage_binding;
     const read = async (cleanDeadline, confirmationDeadline) => (await page.evaluate(readSavedState, {
       sessionId:binding.session_id, documentId:binding.document_id, account:binding.loginom_account,
-      origin:binding.origin, loginomBuild, packagePath:before.path, checkpointWorkflow, cleanDeadline, confirmationDeadline,
+      origin:binding.origin, loginomBuild, packagePath:before.path, cleanDeadline, confirmationDeadline,
+      checkpointOwner:{tabTid:before.workflow_ref.tab_tid, workflowIds},
     })).modified;
     await read();
     const button = nativeSaveButton();
@@ -2059,8 +2060,9 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       throw new Error('The active package is read-only. Save a copy to an explicitly different package path.');
     const binding = task.storage_binding;
     if (keepOpen && binding && normalizeStoredPath(before.package_identity.path) === before.path) {
-      const owned = before.continuations.find(item => item.document_id === binding.document_id);
-      if (owned) return saveCurrentCheckpoint(before, owned.workflow_ref);
+      const workflowIds = before.continuations.filter(item => item.document_id === binding.document_id)
+        .map(item => item.workflow_ref.workflow_id);
+      if (workflowIds.length) return saveCurrentCheckpoint(before, workflowIds);
     }
     const normalizeRest = before.package_identity.rest_reference === true
       && ['packages.close','packages.open'].every(symbol => task.action.selector_symbols.includes(symbol));

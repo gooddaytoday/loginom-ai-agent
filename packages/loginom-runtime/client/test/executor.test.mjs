@@ -1392,7 +1392,7 @@ test('checkpoint binds the current workflow on the reopened tab with two Save co
  assert.deepEqual(saved.output.workflow_continuations.map(c=>c.workflow_ref.workflow_id),['earlier','workflow']);
  const [,continuation]=saved.output.workflow_continuations;
  const {tab}=current;
- tab.visible=true;tab.getBoundingClientRect=()=>({width:100,height:25});
+ tab.visible=true;tab.isConnected=true;tab.getBoundingClientRect=()=>({width:100,height:25});
  const {document,location}=page.context;
  location.pathname='/';
  Object.assign(page.context,{innerWidth:1000,innerHeight:800,outerWidth:1000,outerHeight:800,screen:{availWidth:1000,availHeight:800}});
@@ -1413,6 +1413,7 @@ test('checkpoint binds the current workflow on the reopened tab with two Save co
  assert.equal(rebound.status,'READY',JSON.stringify(rebound));
  assert.equal(rebound.effect_possible,false);
  assert.deepEqual(rebound.workflow_ref,continuation.workflow_ref);
+ assert.equal(rebound.native_step_owner,true);
  // Simulate replacing the REST connection by hand before the next request.
  Object.assign(page.model.FDiagram.FNodes.FCollection[0],{FGuid:'manual-replacement',FIconCls:'bg-vendor-icon-importtextfile'});
  page.nodes[0].label='Manual text import';
@@ -1420,9 +1421,10 @@ test('checkpoint binds the current workflow on the reopened tab with two Save co
  assert.equal(stale.status,'NOT_READY');
  assert.equal(stale.reason,'WORKFLOW_CHANGED');
  assert.equal(stale.effect_possible,false);
- const next=await run(page,'package.save_checkpoint',{path,conflict_policy:'replace'},{operation_id:'next-checkpoint'});
+ const next=await run(page,'package.save_checkpoint',{path,conflict_policy:'fail'},{operation_id:'next-checkpoint'});
  assert.equal(next.status,'SUCCEEDED',JSON.stringify(next));
  assert.equal(next.output.reopened,false);
+ assert.equal(page.events.filter(event=>event==='native_save').length,1);
  assert.equal(page.storage.get(path).nodes[0].label,'Manual text import');
 });
 

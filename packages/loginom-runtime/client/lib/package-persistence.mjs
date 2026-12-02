@@ -37,14 +37,17 @@ export function readSavedPackageState(o) {
       &&receipt.openServerSession===connection.Session,'Reopened saved package identity changed');
    }
    let checkpointOwner;
-   if(o.checkpointWorkflow){
-    const tab=card?.tab?.el?.dom, connection=m.FServerConnection;
-    checkpointOwner=[...prep.receipts.values()].find(r=>r.phase==='verified'&&r.workflowId===o.checkpointWorkflow.workflow_id
+   if(o.checkpointOwner){
+    const {tabTid,workflowIds}=o.checkpointOwner, connection=m.FServerConnection;
+    const tabs=document.querySelectorAll('[data-tid='+JSON.stringify(tabTid)+']');
+    const tab=tabs[0];
+    need(f.FReconnecting!==true&&tabs.length===1&&tab.isConnected&&tab.classList.contains('x-tab-active'),
+      'Prepared checkpoint tab changed');
+    checkpointOwner=[...prep.receipts.values()].find(r=>r.phase==='verified'&&workflowIds.includes(r.workflowId)
       &&r.packageNode===pack&&r.tab===tab&&r.nodeTargetWorkflowNode===card?.Controller?.Node?.data?.node
       &&r.stepSession?.connection===connection&&r.stepSession.nativeSession===connection.Session
       &&JSON.parse(r.request).session===o.sessionId);
-    need(f.FReconnecting!==true&&checkpointOwner&&tab?.isConnected&&tab.classList.contains('x-tab-active')
-      &&tab.getAttribute('data-tid')===o.checkpointWorkflow.tab_tid,'Prepared checkpoint owner changed');
+    need(checkpointOwner,'Prepared checkpoint owner changed');
    }
    const matches=Array.from({length:m.PackageNodes.Count},(_,i)=>m.PackageNodes.Items(i)).filter(p=>p===pack);
    need(matches.length===1&&pack.HasRunningNodes()===false,'Saved package inventory or execution changed');
