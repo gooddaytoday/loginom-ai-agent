@@ -103,6 +103,7 @@ const runtime = Layer.effect(
             orElse: () => Effect.logError("shutdown timed out, continuing anyway"),
           }),
         )
+
         if (restoresWindows(driver.state())) return runPromise(stop)
 
         // Let each renderer unload and release its connections before stopping the service it is talking to.
