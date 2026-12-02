@@ -1,5 +1,7 @@
-import { Show } from "solid-js"
-import { usePlugin } from "@opencode/plugin/gui"
+import { createMemo, Show } from "solid-js"
+import { createLatest, usePlugin } from "@opencode/plugin/gui"
+import { AdministratorLock } from "../administrator-lock"
+import { profileNetwork, profileService } from "../loginom-gui/contract"
 import type definition from "./index"
 import type en from "./i18n/en"
 
@@ -15,6 +17,23 @@ export default function UpdatesSection(props: {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
   const releaseNotes = ctx.stores.releaseNotes
+
+  const service = createMemo(() => {
+    const server = profileService(ctx)
+
+    return server?.connected ? server : undefined
+  })
+
+  const policy = createLatest(service, async (server, signal) => ({
+    network: await profileNetwork(server, signal),
+    server,
+  }))
+
+  const locked = () => {
+    const current = policy.latest
+
+    return current?.server === service() && current?.network?.updates !== undefined
+  }
 
   return (
     <ui.SettingsSection title={ctx.t("section.title")}>
@@ -36,9 +55,14 @@ export default function UpdatesSection(props: {
       </ui.SettingsRow>
 
       <ui.SettingsRow id="settings-check-updates" title={ctx.t("check.title")} description={ctx.t("check.description")}>
-        <ui.Button disabled={!props.action().run} onClick={() => props.run()}>
-          {ctx.t(props.action().label)}
-        </ui.Button>
+        <div class="flex flex-col gap-1">
+          <ui.Button disabled={!props.action().run} onClick={() => props.run()}>
+            {ctx.t(props.action().label)}
+          </ui.Button>
+          <Show when={locked()}>
+            <AdministratorLock label={ctx.t("policy.administrator")} />
+          </Show>
+        </div>
       </ui.SettingsRow>
 
       <Show when={props.reset}>

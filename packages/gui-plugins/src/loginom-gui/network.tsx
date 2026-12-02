@@ -3,6 +3,7 @@ import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { TextField } from "@opencode/ui/text-field"
 import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js"
 import type definition from "./index"
+import ModeSettings from "./network-mode"
 import { initial, transition, type Command, type State } from "./network/machine"
 import { profileDirectory, profileService } from "./profile-service"
 
@@ -95,6 +96,21 @@ export default function NetworkPage() {
           </div>
         }
       >
+        <Show when={form()?.status.network}>
+          {(network) => (
+            <ModeSettings
+              network={network()}
+              save={async (mode, signal) => {
+                const selected = target()
+                const directory = await profileDirectory(selected?.server, signal)
+
+                if (!selected || !directory || selected !== target()) return "unavailable"
+
+                return selected.client.rpc(Definition).saveMode({ mode }, { location: { directory }, signal })
+              }}
+            />
+          )}
+        </Show>
         <ui.SettingsSection>
           <ui.SettingsRow
             id="network-proxy"

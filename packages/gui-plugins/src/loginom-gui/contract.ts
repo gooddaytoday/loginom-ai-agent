@@ -6,6 +6,8 @@ import { Schema } from "effect"
 import type { NodeContext } from "./node-context"
 import type { Package } from "./package-model"
 
+export { profileNetwork, profileService } from "./profile-service"
+
 export type PackageConnectionIdentity = { readonly server: string; readonly key: string; readonly generation: number }
 
 /** A package for an action: from Loginom, a file picked on this computer, or an `.lgp` attached to the composer by its server path. */

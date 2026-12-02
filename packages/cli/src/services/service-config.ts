@@ -157,7 +157,11 @@ const paths = Effect.gen(function* () {
 export function processEnv(env: Info["env"]) {
   if (env === undefined) return undefined
   const { XDG_STATE_HOME: _state, ...rest } = env
-  return rest
+  if (process.platform !== "win32") return rest
+  // Machine policy resolves ProgramData through Windows, outside the profile's environment.
+  return Object.fromEntries(
+    Object.entries(rest).filter(([key]) => !["systemroot", "programdata"].includes(key.toLowerCase())),
+  )
 }
 
 export const options = Effect.fnUntraced(function* (input: { readonly checkVersion?: boolean } = {}) {

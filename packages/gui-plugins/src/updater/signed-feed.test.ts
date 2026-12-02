@@ -1,3 +1,4 @@
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { Predicate } from "effect"
 import { expect, test } from "bun:test"
 import { createHash, generateKeyPairSync, sign } from "node:crypto"
@@ -97,7 +98,6 @@ test.each([
     const policyPath = join(root, "policy.json")
     const s3Path = join(root, "updates-s3.json")
 
-    if (policy) writeFileSync(policyPath, JSON.stringify(policy))
     writeFileSync(
       s3Path,
       JSON.stringify({
@@ -159,7 +159,8 @@ test.each([
 
     const check = async () => {
       const settings = readUpdateSettings({
-        policyPath,
+        policy: policy ? MachinePolicy.parse(JSON.stringify(policy), policyPath) : { kind: "absent", file: policyPath },
+        network: "online",
         s3Path,
         feed: githubStatus ? null : feed,
         preference,

@@ -3,23 +3,40 @@ export * as NetworkMode from "./network-mode"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { parse, type ParseError } from "jsonc-parser"
+import { MachinePolicy } from "./policy"
 
-// Loginom AI Agent (B2.8, U4): the product's network mode is the `network` key of its global config, the file the
-// settings write (`<config>/loginom-ai-agent.json(c)`, in a CLI profile its `config`), so it reaches the server without
-// Desktop's environment. A project's `.loginom-ai-agent` or an environment variable cannot change it. "online"
-// («Интернет», В-32) is the default; "device" («Только этот компьютер») makes no request off loopback. Any other value,
-// or a file that does not parse, reads as "device", as a broken policy file does (В-33). «Сеть организации» is not a
-// mode yet: 0.4 had none.
-export type Mode = "online" | "device"
+export type Mode = typeof MachinePolicy.Network.Type
 
-export async function read(config: string): Promise<Mode> {
-  // Core merges both global files, the later over the earlier.
-  const values = await Promise.all(
-    ["loginom-ai-agent.json", "loginom-ai-agent.jsonc"].map((name) =>
-      fs.readFile(path.join(config, name), "utf8").then(decode, () => undefined),
-    ),
-  )
-  return values.findLast((value) => value !== undefined) ?? "online"
+// The settings use a separate profile file so they cannot overwrite concurrent edits to permissions and providers.
+// Existing global JSON(C) network values still apply until a user chooses a mode in Settings.
+const preferenceFile = "network.json"
+
+export async function read(config: string, policy?: MachinePolicy.Result): Promise<Mode> {
+  const locked = managedMode(policy ?? (await MachinePolicy.read()))
+  if (locked) return locked
+
+  for (const name of [preferenceFile, "loginom-ai-agent.jsonc", "loginom-ai-agent.json"]) {
+    const value = await fs.readFile(path.join(config, name), "utf8").then(decode, () => undefined)
+    if (value !== undefined) return value
+  }
+  return "online"
+}
+
+export function managedMode(policy: MachinePolicy.Result) {
+  if (policy.kind === "invalid") return "device"
+  if (policy.kind === "valid") return policy.fields.network
+}
+
+export async function save(config: string, network: Mode) {
+  await fs.mkdir(config, { recursive: true })
+  const temporary = await fs.mkdtemp(path.join(config, ".network-"))
+  try {
+    const source = path.join(temporary, preferenceFile)
+    await fs.writeFile(source, JSON.stringify({ network }) + "\n", { mode: 0o600 })
+    await fs.rename(source, path.join(config, preferenceFile))
+  } finally {
+    await fs.rm(temporary, { recursive: true, force: true })
+  }
 }
 
 function decode(text: string): Mode | undefined {
@@ -27,5 +44,5 @@ function decode(text: string): Mode | undefined {
   const input: unknown = parse(text, errors, { allowTrailingComma: true })
   if (errors.length || typeof input !== "object" || input === null || Array.isArray(input)) return "device"
   if (!("network" in input)) return undefined
-  return input.network === "online" ? "online" : "device"
+  return input.network === "online" || input.network === "intranet" ? input.network : "device"
 }

@@ -1,7 +1,7 @@
 import type { PluginInfo } from "@opencode/client/promise"
 import { expect, type Page } from "@playwright/test"
 import { Schema } from "effect"
-import { Port, type Status } from "../../../loginom-host/src/network-settings-rpc"
+import { Port, type Mode, type Status } from "../../../loginom-host/src/network-settings-rpc"
 import type { Status as ConnectionStatus } from "../../../loginom-host/src/settings-rpc"
 import { serviceProxyStatus } from "../../../loginom-host/src/system-proxy/service-status"
 import { NO_PROVIDER } from "./app"
@@ -88,10 +88,12 @@ export async function openNetworkSettings(
     fallback?: boolean
     web?: boolean
     stallSave?: Promise<void>
+    network?: Status["network"]
   },
 ) {
   const directory = "/repo"
 
+  let network = input.network
   let port: NonNullable<Status["port"]> = {
     current: 28288,
     saved: input.fallback ? 28289 : 28288,
@@ -113,7 +115,23 @@ export async function openNetworkSettings(
       expect(request.directory).toBe(directory)
 
       if (request.method === "status") {
-        return { output: { proxy: serviceProxyStatus(proxyEnvironments[input.proxy]), port } satisfies Status }
+        return {
+          output: {
+            proxy: serviceProxyStatus(proxyEnvironments[input.proxy]),
+            port,
+            ...(network && { network }),
+          } satisfies Status,
+        }
+      }
+
+      if (request.method === "saveMode" && network) {
+        if (network.locked) throw Error("The locked control should not send a save request")
+        const modes: readonly Mode[] = ["online", "intranet", "device"]
+        const input = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Struct({ mode: Schema.Literals(modes) }) }))(
+          request.body,
+        ).input
+        network = { ...network, preference: input.mode }
+        return { output: "saved" }
       }
 
       if (request.method !== "savePort" || !Schema.is(PortRequest)(request.body)) return

@@ -3,6 +3,7 @@ import fs from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { withRegistrationLock } from "@opencode/client/effect/service"
 import { Effect } from "effect"
@@ -27,21 +28,22 @@ afterAll(async () => {
 })
 
 describe("network mode in the global config", () => {
-  test("is online without a value and device for any other value or a broken file", async () => {
+  test("defaults to online, supports three modes and falls back to device for a broken file", async () => {
     const config = await temporary("cli-network-read-")
     const write = (name: string, text: string) => Bun.write(path.join(config, name), text)
-    expect(await NetworkMode.read(config)).toBe("online")
+    const absent: MachinePolicy.Result = { kind: "absent", file: path.join(config, "policy.json") }
+    expect(await NetworkMode.read(config, absent)).toBe("online")
     await write("loginom-ai-agent.json", JSON.stringify({ model: "stub/stub-model" }))
-    expect(await NetworkMode.read(config)).toBe("online")
+    expect(await NetworkMode.read(config, absent)).toBe("online")
     await write("loginom-ai-agent.json", JSON.stringify({ network: "device" }))
-    expect(await NetworkMode.read(config)).toBe("device")
+    expect(await NetworkMode.read(config, absent)).toBe("device")
     await write("loginom-ai-agent.jsonc", `{\n  // «Интернет»\n  "network": "online",\n}\n`)
-    expect(await NetworkMode.read(config)).toBe("online")
+    expect(await NetworkMode.read(config, absent)).toBe("online")
     await write("loginom-ai-agent.jsonc", JSON.stringify({ network: "intranet" }))
-    expect(await NetworkMode.read(config)).toBe("device")
+    expect(await NetworkMode.read(config, absent)).toBe("intranet")
     await write("loginom-ai-agent.json", JSON.stringify({ network: "online" }))
     await write("loginom-ai-agent.jsonc", `{ "network": "online"`)
-    expect(await NetworkMode.read(config)).toBe("device")
+    expect(await NetworkMode.read(config, absent)).toBe("device")
   })
 })
 
@@ -72,6 +74,7 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
         const settings = client.rpc(Definition)
         expect(await settings.status({}, location)).toEqual({
           proxy: { source: "environment", hosts: ["127.0.0.1:1"] },
+          network: { mode: "online", locked: false, preference: "online" },
           port: { current, saved: current, editable: true, maximum },
         })
         if (process.platform === "win32") expect(await settings.savePort({ port: 0x8000 }, location)).toBe("invalid")
@@ -79,6 +82,12 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
         expect((await settings.status({}, location)).port?.saved).toBe(current)
         expect(await settings.savePort({ port: saved }, location)).toBe("saved")
         expect((await settings.status({}, location)).port).toEqual({ current, saved, editable: true, maximum })
+        expect(await settings.saveMode({ mode: "intranet" }, location)).toBe("saved")
+        expect((await settings.status({}, location)).network).toEqual({
+          mode: "online",
+          preference: "intranet",
+          locked: false,
+        })
       },
       env,
       ["--service"],
@@ -93,6 +102,11 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
           saved,
           editable: true,
           maximum,
+        })
+        expect((await client.rpc(Definition).status({}, location)).network).toEqual({
+          mode: "intranet",
+          preference: "intranet",
+          locked: false,
         })
       },
       env,
