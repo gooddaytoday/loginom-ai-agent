@@ -2,6 +2,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { describe, expect } from "bun:test"
+import { Database } from "bun:sqlite"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Bus } from "@opencode/core/bus"
@@ -14,6 +15,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Location } from "@opencode/schema/location"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { AbsolutePath } from "@opencode/schema/schema"
+import { Skill } from "@opencode/schema/skill"
 import { Global } from "@opencode/util/global"
 import { Context, Deferred, Effect, Fiber, Layer, Schema, Stream, type Scope } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
@@ -22,8 +24,11 @@ import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { exportReceipts } from "../../loginom-agent/src/export-receipts"
 import { ServiceHost } from "../../loginom-agent/src/host"
 import { declinedText, deniedKindsText, deniedText, policyDeniedText } from "../../loginom-agent/src/permissions"
+import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
+import { nodeResultReply } from "../../loginom-runtime/client/lib/node-result-reply.mjs"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
 import { createEmbeddedRoutes } from "../src/routes"
 import { dockTool, scriptedHost } from "./fixture/loginom-dock-host"
@@ -212,12 +217,12 @@ const boot = (
         ).pipe(Effect.map((response) => (response.status === 200 ? true : undefined))),
       ).pipe(Effect.andThen(wait ? sessions.wait(sessionID) : Effect.void))
     // The server's HTTP API of the Location: permission questions and replies, a reload.
-    const call = (route: string, body?: unknown) =>
+    const call = (route: string, body?: unknown, directory = dir, method = body === undefined ? "GET" : "POST") =>
       Effect.promise(async () => {
-        const at = `location[directory]=${encodeURIComponent(dir)}`
+        const at = `location[directory]=${encodeURIComponent(directory)}`
         const response = await handler(
           new Request(`http://opencode.local${route}${route.includes("?") ? "&" : "?"}${at}`, {
-            method: body === undefined ? "GET" : "POST",
+            method,
             headers: { "content-type": "application/json" },
             body: body === undefined ? undefined : JSON.stringify(body),
           }),
@@ -1093,6 +1098,412 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         )
         expect(host.requests("call")).toHaveLength(6)
         expect((yield* test.answers(id)).at(-1)?.text).toBe("finished without a repeated read")
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
+    "summarizes first confirmations from Resume, Stop and Cancel in delivered and forked turns",
+    () =>
+      Effect.gen(function* () {
+        const destination = "/server/exports/отчёт.csv"
+        const longDestination = "/server/exports/" + Array(9).fill("界".repeat(75)).join("/") + "/отчёт.csv"
+        expect(Buffer.byteLength(longDestination)).toBe(2064)
+        const step = { outcome: "completed", retryAvailable: false, persistence: "step_unsaved", save: null }
+        const started = Promise.withResolvers<void>()
+        const finish = Promise.withResolvers<void>()
+        const busyStarted = Promise.withResolvers<void>()
+        const busyFinish = Promise.withResolvers<void>()
+        const recheckStarted = Promise.withResolvers<void>()
+        const recheckFinish = Promise.withResolvers<void>()
+        yield* Effect.addFinalizer(() => Effect.sync(() => {
+          finish.resolve()
+          busyFinish.resolve()
+          recheckFinish.resolve()
+        }))
+        const operation = (id: string) => id === "third" ? "second" : id
+        const expected = (id: string) => ({
+          artifact_id: `artifact-${id}`,
+          verification_id: `${operation(id)}:export-download`,
+          node: { document_id: "doc", workflow_id: "flow", node_id: `node-${id}` },
+          destination: id === "third" ? longDestination : destination,
+          name: "отчёт.csv",
+          bytes: 24,
+          sha256: "a".repeat(64),
+        })
+        const host = scriptedHost({
+          catalog: () => ["apply", "resume", "stop", "cancel", "status", "read"].map((action) => dockTool(`dock_node_${action}`)),
+          call: async (input) => {
+            const { path: id } = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input.args)
+            const tool = String(input.name)
+            if (tool === "dock_node_apply" && id === "first") {
+              started.resolve()
+              await finish.promise
+              return nodeResultReply({ operation_id: id, state: "running" }, { userProfile: true })
+            }
+            if (id === "journal-busy" && tool === "dock_node_apply") {
+              busyStarted.resolve()
+              await busyFinish.promise
+            }
+            if (id === "journal-busy" && tool === "dock_node_status") {
+              recheckStarted.resolve()
+              await recheckFinish.promise
+            }
+            const { node, name, ...file } = expected(id)
+            const execution_id = `execution-${id}`
+            const output =
+              tool === "dock_node_read"
+                ? { status: "complete", ports: [{ port: 0, row_count: 2, sample: [[]], schema: [] }] }
+                : {
+                    status: "complete",
+                    file_artifacts: [
+                      { ...file, execution_id, freshness_basis: "native_absence_check_and_completed_execution" },
+                    ],
+                  }
+            const reply = nodeResultReply(
+              {
+                operation_id: operation(id),
+                state: "settled",
+                outcome: {
+                  status: "SUCCEEDED",
+                  action_key: "node.apply",
+                  cleanup_complete: true,
+                  output: { node, execution: { status: "completed", execution_id }, output },
+                },
+              },
+              { userProfile: true },
+            )
+            const receipt = {
+              operationId: operation(id),
+              state: "settled",
+              status: "SUCCEEDED",
+              files: [{ artifactId: file.artifact_id, name, bytes: file.bytes }],
+            } as const
+            return tool === "dock_node_read"
+              ? reply
+              : withLoginomMetadata(
+                  {
+                    ...reply,
+                    _meta: {
+                      outputFiles: [{ artifact_id: file.artifact_id, path: "/runtime/private.csv", name }],
+                      loginomFields: {
+                        step,
+                        export: {
+                          artifactId: file.artifact_id,
+                          verificationId: file.verification_id,
+                          name,
+                          destination: file.destination,
+                          bytes: file.bytes,
+                          sha256: file.sha256,
+                          node: { documentId: node.document_id, workflowId: node.workflow_id, nodeId: node.node_id },
+                        },
+                      },
+                    },
+                  },
+                  { receipt },
+                )
+          },
+        })
+        const journal = (yield* tmpdirScoped("loginom-export-journal-")).path
+        const journalRoot = path.join(journal, "loginom", "export-receipts")
+        const legacyDirectory = path.join(journalRoot, "a".repeat(64))
+        const legacyPath = path.join(legacyDirectory, "exports.sqlite")
+        yield* Effect.promise(() => fs.mkdir(legacyDirectory, { recursive: true }))
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const previous = Global.Path.data
+            Global.Path.data = journal
+            return previous
+          }),
+          (previous) =>
+            Effect.sync(() => {
+              Global.Path.data = previous
+            }),
+        )
+        const closedProject = (yield* tmpdirScoped("loginom-export-closed-project-")).path
+        const releaseActivation = yield* Deferred.make<void>()
+        // Keep the destination's built-in plugin pending until after the DELETE, regardless of runner warm-up.
+        const test = yield* boot(host, (ctx) =>
+          ctx.location.directory === closedProject ? Deferred.await(releaseActivation) : Effect.void,
+        )
+        yield* Effect.addFinalizer(() => Deferred.succeed(releaseActivation, undefined))
+        const id = yield* test.create("exports")
+        const call = (action: string, id: string) => ({ tool: `loginom_dock_node_${action}`, input: { path: id } })
+        const turn = (messageID: string, sessionID = id) =>
+          test.call("/api/rpc/loginom.exports/turn", { input: { sessionID, messageID } })
+        yield* test.wizard(id, script(call("apply", "first"), call("resume", "first"), call("status", "first")), false)
+        yield* Effect.promise(() => started.promise)
+        const [active] = yield* test.sessions.messages({ sessionID: id, order: "asc", type: "user" })
+        const queued = yield* test.sessions.prompt({
+          sessionID: id,
+          text: script(call("status", "first")),
+          skills: [{ id: Skill.ID.make("loginom-automation") }],
+          delivery: "queue",
+          resume: false,
+        })
+        expect(yield* turn(active.id)).toEqual({ status: 200, body: { output: { files: [] } } })
+        expect((yield* turn(queued.id)).body).toMatchObject({ type: "not_found" })
+        finish.resolve()
+        yield* test.sessions.wait(id)
+        yield* test.wizard(id, script(call("stop", "second"), call("cancel", "third"), call("status", "third")))
+        yield* test.wizard(id, script(call("read", "sample")))
+
+        const calls = yield* test.calls(id)
+        expect(calls.map((part) => part.state.status)).toEqual(Array(8).fill("completed"))
+        const feed = calls.map((part) => part.state.status === "completed" && part.state.metadata?.loginom)
+        expect(feed[1]).toEqual({
+          v: 1,
+          operationId: "first",
+          state: "settled",
+          status: "SUCCEEDED",
+          step,
+          files: [{ artifactId: "artifact-first", name: "отчёт.csv", bytes: 24 }],
+          export: {
+            artifactId: "artifact-first",
+            verificationId: "first:export-download",
+            node: { documentId: "doc", workflowId: "flow", nodeId: "node-first" },
+            destination,
+            name: "отчёт.csv",
+            bytes: 24,
+            sha256: "a".repeat(64),
+          },
+        })
+        expect(feed[3]).toEqual({ v: 1, operationId: "first", state: "settled", status: "SUCCEEDED", step })
+        expect(feed[5]).toMatchObject({
+          omitted: { "export.destination": expect.any(Number) },
+          export: { artifactId: "artifact-third", destination: expect.stringContaining("…") },
+        })
+        expect(feed.filter((item) => item && typeof item === "object" && "export" in item)).toHaveLength(3)
+        expect(feed.filter((item) => item && typeof item === "object" && "files" in item)).toHaveLength(3)
+        expect(feed[7]).toBeUndefined()
+        const messages = yield* test.sessions.messages({ sessionID: id, order: "asc", type: "user" })
+        expect(messages.slice(0, 2).map((message) => message.id)).toEqual([active.id, queued.id])
+        yield* test.sessions.compact({ sessionID: id })
+        yield* test.sessions.wait(id)
+        expect((yield* test.sessions.context(id)).some((message) => message.id === messages[0].id)).toBe(false)
+        const summaries = [[expected("first")], [], [expected("second"), expected("third")], []]
+        for (const [index, files] of summaries.entries()) {
+          expect(yield* turn(messages[index].id)).toEqual({ status: 200, body: { output: { files } } })
+        }
+        expect(yield* test.call("/api/rpc/loginom.appVerified/summary", {
+          input: { sessionID: id, promptID: active.id },
+        })).toMatchObject({ status: 200, body: { output: { facts: [] } } })
+        const forked = yield* test.sessions.fork({ sessionID: id })
+        const copied = yield* test.sessions.messages({ sessionID: forked.id, order: "asc", type: "user" })
+        expect(copied).toHaveLength(messages.length)
+        const forkedCalls = yield* test.calls(forked.id)
+        expect(forkedCalls.find((part) => part.name === "loginom_dock_node_resume")?.state).toMatchObject({
+          status: "completed",
+          metadata: { loginom: { export: { artifactId: "artifact-first" } } },
+        })
+        for (const [index, files] of summaries.entries()) {
+          expect(yield* turn(copied[index].id, forked.id)).toEqual({ status: 200, body: { output: { files } } })
+        }
+        const nested = yield* test.sessions.fork({ sessionID: forked.id })
+        const nestedPrompts = yield* test.sessions.messages({ sessionID: nested.id, order: "asc", type: "user" })
+        expect(yield* turn(nestedPrompts[2].id, nested.id)).toEqual({
+          status: 200,
+          body: { output: { files: summaries[2] } },
+        })
+        expect((yield* turn(messages[0].id, forked.id)).body).toMatchObject({ type: "not_found" })
+        const partial = yield* test.sessions.fork({ sessionID: id, before: calls[1].messageID })
+        const [partialPrompt] = yield* test.sessions.messages({ sessionID: partial.id, order: "asc", type: "user" })
+        expect(yield* turn(partialPrompt.id, partial.id)).toEqual({ status: 200, body: { output: { files: [] } } })
+        // A fork that runs on without a prompt of its own still answers its copied, inherited turn (#1561): the journal
+        // does not register that turn as an empty one of the fork.
+        const resumed = yield* test.sessions.fork({ sessionID: id, before: messages[3].id })
+        const resumedPrompts = yield* test.sessions.messages({ sessionID: resumed.id, order: "asc", type: "user" })
+        expect(resumedPrompts).toHaveLength(3)
+        yield* test.sessions.synthetic({ sessionID: resumed.id, text: "Continue the copied task." })
+        yield* test.sessions.wait(resumed.id)
+        expect((yield* test.answers(resumed.id)).at(-1)).toEqual({ text: "done", finish: "stop" })
+        expect(yield* turn(resumedPrompts[2].id, resumed.id)).toEqual({
+          status: 200,
+          body: { output: { files: summaries[2] } },
+        })
+        const cut = yield* test.sessions.fork({ sessionID: id, before: calls[5].messageID })
+        const cutPrompts = yield* test.sessions.messages({ sessionID: cut.id, order: "asc", type: "user" })
+        const other = yield* test.create("another conversation")
+        expect((yield* turn(messages[0].id, other)).body).toMatchObject({ type: "not_found" })
+
+        yield* test.wizard(id, script(call("apply", "journal-busy"), call("status", "journal-busy")), false)
+        yield* Effect.promise(() => busyStarted.promise)
+        const [busyPrompt] = yield* test.sessions.messages({ sessionID: id, order: "desc", type: "user", limit: 1 })
+        const journalPath = path.join(journalRoot, "exports.sqlite")
+        {
+          using database = new Database(journalPath, { create: false })
+          database.exec("BEGIN IMMEDIATE")
+          busyFinish.resolve()
+          // Apply has published its card under the refused journal write; the journal recovers before Status replies.
+          yield* Effect.promise(() => recheckStarted.promise)
+          expect(yield* turn(busyPrompt.id)).toEqual({ status: 200, body: { output: { files: [], incomplete: true } } })
+          database.exec("ROLLBACK")
+        }
+        recheckFinish.resolve()
+        yield* test.sessions.wait(id)
+        const repeated = (yield* test.calls(id))
+          .slice(-2)
+          .map((part) => part.state.status === "completed" && part.state.metadata?.loginom)
+        expect(repeated[0]).toMatchObject({
+          files: [{ artifactId: "artifact-journal-busy" }],
+          export: { artifactId: "artifact-journal-busy" },
+        })
+        expect(repeated[1]).toEqual({ v: 1, operationId: "journal-busy", state: "settled", status: "SUCCEEDED", step })
+        expect(yield* turn(busyPrompt.id)).toEqual({
+          status: 200,
+          body: { output: { files: [expected("journal-busy")] } },
+        })
+        const lockedFork = yield* Effect.gen(function* () {
+          using database = new Database(journalPath, { create: false })
+          database.exec("BEGIN IMMEDIATE")
+          try {
+            return yield* test.sessions.fork({ sessionID: id, before: messages[3].id })
+          } finally {
+            database.exec("ROLLBACK")
+          }
+        })
+
+        const journalBackup = path.join(journal, "journal-backup")
+        yield* Effect.promise(async () => {
+          await fs.rename(journalRoot, journalBackup)
+          await fs.writeFile(journalRoot, "not a directory")
+        })
+        expect(yield* turn(copied[2].id, forked.id)).toEqual({
+          status: 200, body: { output: { files: summaries[2] } },
+        })
+        const unjournaled = yield* test.sessions.fork({ sessionID: id, before: messages[3].id })
+        yield* test.wizard(id, script(call("apply", "journal-unavailable"), call("status", "journal-unavailable")))
+        const [unavailable, unavailableRepeat] = (yield* test.calls(id)).slice(-2)
+        expect(unavailable?.state).toMatchObject({
+          status: "completed",
+          metadata: { loginom: { step, export: { artifactId: "artifact-journal-unavailable" } } },
+        })
+        expect(unavailableRepeat?.state.status === "completed" && unavailableRepeat.state.metadata?.loginom).toEqual({
+          v: 1, operationId: "journal-unavailable", state: "settled", status: "SUCCEEDED", step,
+        })
+        const [unavailablePrompt] = yield* test.sessions.messages({
+          sessionID: id, order: "desc", type: "user", limit: 1,
+        })
+        expect(yield* turn(unavailablePrompt.id)).toEqual({
+          status: 200, body: { output: { files: [], incomplete: true } },
+        })
+        yield* test.prompt(id, script({ text: "chat is still working" }))
+        expect((yield* test.answers(id)).at(-1)).toEqual({ text: "chat is still working", finish: "stop" })
+        yield* Effect.promise(async () => {
+          await fs.unlink(journalRoot)
+          await fs.rename(journalBackup, journalRoot)
+        })
+        expect(yield* turn(messages[2].id)).toEqual({
+          status: 200, body: { output: { files: summaries[2] } },
+        })
+
+        const project = (yield* tmpdirScoped("loginom-export-project-")).path
+        expect(yield* test.call(`/api/session/${id}/move`, { directory: project })).toEqual({
+          status: 204, body: undefined,
+        })
+        yield* test.prompt(id, script({ text: "First turn in the project." }))
+        const [projectPrompt] = yield* test.sessions.messages({ sessionID: id, order: "desc", type: "user", limit: 1 })
+        const projectTurn = (messageID: string) =>
+          test.call("/api/rpc/loginom.exports/turn", { input: { sessionID: id, messageID } }, project)
+        expect(yield* projectTurn(projectPrompt.id)).toEqual({ status: 200, body: { output: { files: [] } } })
+        expect(yield* projectTurn(messages[2].id)).toEqual({
+          status: 200, body: { output: { files: summaries[2] } },
+        })
+        expect((yield* turn(messages[2].id)).body).toMatchObject({ type: "not_found" })
+
+        const stored = (file = journalPath) => {
+          using database = new Database(file, { readonly: true })
+          return database.query<{ turns: number; receipts: number; inherited: number }, [string]>(`
+            SELECT (SELECT count(*) FROM turns WHERE session = ?1) AS turns,
+                   (SELECT count(*) FROM export_artifacts WHERE session = ?1) AS receipts,
+                   (SELECT count(*) FROM inherited_artifacts WHERE session = ?1) AS inherited
+          `).get(id)
+        }
+        const beforeDelete = stored()
+        expect(beforeDelete).toMatchObject({ receipts: 4 })
+        {
+          using database = new Database(journalPath, { create: false })
+          database.exec("BEGIN IMMEDIATE")
+          try {
+            const refused = yield* test.call(`/api/session/${id}`, undefined, project, "DELETE")
+            expect(stored()).toEqual(beforeDelete)
+            expect(refused.status).toBe(500)
+            expect(yield* test.call(`/api/session/${id}`, undefined, project)).toMatchObject({
+              status: 200, body: { data: { id, location: { directory: project } } },
+            })
+          } finally {
+            database.exec("ROLLBACK")
+          }
+        }
+
+        const legacy = exportReceipts(legacyDirectory)
+        const messageID = messages[2].id
+        for (const file of summaries[2]) legacy.record(id, messageID, file)
+        {
+          using database = new Database(journalPath, { create: false })
+          database.exec("PRAGMA foreign_keys = ON")
+          database.run("DELETE FROM turns WHERE session = ? AND message = ?", [id, messageID])
+        }
+        const legacySummary = { status: 200, body: { output: { files: summaries[2] } } }
+        expect(stored()).toMatchObject({ receipts: 2 })
+        expect(stored(legacyPath)).toMatchObject({ receipts: 2 })
+        expect(yield* projectTurn(messageID)).toEqual(legacySummary)
+        {
+          using database = new Database(journalPath, { create: false })
+          database.exec("BEGIN IMMEDIATE")
+          try {
+            const refused = yield* test.call(`/api/session/${id}`, undefined, project, "DELETE")
+            expect(refused.status).toBe(500)
+            expect((yield* test.call(`/api/session/${id}`, undefined, project)).status).toBe(200)
+            expect(yield* projectTurn(messageID)).toEqual(legacySummary)
+            expect(stored()).toMatchObject({ receipts: 2 })
+            expect(stored(legacyPath)).toMatchObject({ receipts: 2 })
+          } finally {
+            database.exec("ROLLBACK")
+          }
+        }
+        expect(yield* projectTurn(messageID)).toEqual(legacySummary)
+        expect(yield* test.call(`/api/session/${id}/move`, { directory: closedProject }, project)).toEqual({
+          status: 204, body: undefined,
+        })
+        yield* until(() => test.sessions.get(id).pipe(
+          Effect.map((session) => session.location.directory === closedProject ? true : undefined),
+        ))
+        expect(yield* test.call(`/api/session/${id}`, undefined, project, "DELETE")).toEqual({
+          status: 204, body: undefined,
+        })
+        expect(stored()).toEqual({ turns: 0, receipts: 0, inherited: 0 })
+        expect(stored(legacyPath)).toEqual({ turns: 0, receipts: 0, inherited: 0 })
+        yield* Deferred.succeed(releaseActivation, undefined)
+        const deleted = yield* until(() =>
+          test.call("/api/rpc/loginom.exports/turn", { input: { sessionID: id, messageID: messages[2].id } }, closedProject)
+            .pipe(Effect.map((response) => response.body?.type === "rpc.unavailable" ? undefined : response)),
+        )
+        expect(deleted).toMatchObject({ status: 400, body: { type: "not_found" } })
+        const journalFailures = [["SQLITE_BUSY", lockedFork], ["ENOTDIR", unjournaled]] as const
+        const inherited = []
+        for (const [failure, session] of journalFailures) {
+          const prompts = yield* test.sessions.messages({ sessionID: session.id, order: "asc", type: "user" })
+          inherited.push({ failure, summary: yield* turn(prompts[2].id, session.id) })
+        }
+        expect(inherited).toEqual(journalFailures.map(([failure]) => ({
+          failure, summary: { status: 200, body: { output: { files: summaries[2] } } },
+        })))
+        for (const [index, files] of summaries.entries()) {
+          expect(yield* turn(copied[index].id, forked.id)).toEqual({ status: 200, body: { output: { files } } })
+        }
+        expect(yield* turn(cutPrompts[2].id, cut.id)).toEqual({
+          status: 200, body: { output: { files: [expected("second")] } },
+        })
+        const afterDeletion = yield* test.sessions.fork({ sessionID: forked.id })
+        const afterDeletionPrompts = yield* test.sessions.messages({ sessionID: afterDeletion.id, order: "asc", type: "user" })
+        yield* test.sessions.remove(forked.id)
+        expect((yield* turn(copied[2].id, forked.id)).body).toMatchObject({ type: "not_found" })
+        for (const [session, prompts] of [[nested, nestedPrompts], [afterDeletion, afterDeletionPrompts]] as const) {
+          expect(yield* turn(prompts[2].id, session.id)).toEqual({
+            status: 200, body: { output: { files: summaries[2] } },
+          })
+        }
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
@@ -2112,6 +2523,8 @@ describe("OpenCode hooks the Dock catalog relies on (contract)", () => {
 })
 
 function respond(request: LLMRequest) {
+  if (request.messages.some((message) => text(message).includes("Do not continue the task or call tools.")))
+    return TestLLM.text("## Objective\n- Check confirmed file exports.", "text_summary")
   // Titles and other tool-less requests get plain text.
   const user = request.messages.findLastIndex((message) => message.role === "user" && text(message).includes("SCRIPT<"))
   if (user < 0 || request.tools.length === 0) return TestLLM.text("ok", "text_ok")

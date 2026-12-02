@@ -24,6 +24,7 @@ import { credentials } from "../src/connection/credentials"
 import { WindowSnapshot } from "../src/windows"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
 import { dockToolResult, dockTools } from "../../loginom-agent/src/dock"
+import { exportReceipts } from "../../loginom-agent/src/export-receipts"
 
 async function managedFixture() {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
@@ -206,7 +207,8 @@ async function managedFixture() {
       import { readFileSync } from 'node:fs';
       import { createArtifactStore } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/artifacts.mjs", import.meta.url).href)};
       export async function createSession(config, {managed}) {
-        return { artifactStore: await createArtifactStore({directory:managed.directory+'/artifacts'}),
+        return { artifactStore: await createArtifactStore({directory:managed.directory+'/artifacts',
+          sessionId:'export-session', storageDirectories:config.storageDirectories}),
           browserConfig: ${JSON.stringify(work)}, metadata: {
           clientRevision: 'fixture',
           get workspaceReady() {
@@ -242,18 +244,27 @@ async function managedFixture() {
       import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
       import { loginomFeedMetadata, loginomSaveMetadata } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-results.mjs", import.meta.url).href)};
       import { createPackageStateReader } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/package-state.mjs", import.meta.url).href)};
+      import { createStepRetry } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/step-retry.mjs", import.meta.url).href)};
+      import { nodeResultReply } from ${JSON.stringify(new URL("../../loginom-runtime/client/lib/node-result-reply.mjs", import.meta.url).href)};
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
       export let saveReply;
       export let markPrepared;
       export let editFilter;
       export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation}) {
-       protect = protectOperation;
-       let cleanupUnconfirmed = false;
-       let filter = 'original';
-       editFilter = () => { filter = 'draft-filter'; };
-       markPrepared = () => { session.metadata.fixturePrepared = true; };
-       const readPackage = createPackageStateReader(session.metadata, 'http://example.test');
+        protect = protectOperation;
+        let cleanupUnconfirmed = false;
+        let filter = 'original';
+        editFilter = () => { filter = 'draft-filter'; };
+        markPrepared = () => { session.metadata.fixturePrepared = true; };
+        const readPackage = createPackageStateReader(session.metadata, 'http://example.test');
+        const node = {document_id:'document', workflow_id:'workflow', node_id:'node'};
+        const scope = {document_id:node.document_id, workflow_ref:{workflow_id:node.workflow_id}};
+        const retry = createStepRetry({
+          workspace: () => scope, receipt: () => undefined, busy: () => false, unsettled: () => false,
+          confirmedSave: () => null, label: () => 'Export',
+          observe: async () => ({status:'READY', graph:{complete:true, interaction_ready:true, nodes:[]}, modified:true}),
+        });
        saveReply = async ({operation_id, action_key, status, path, savedFile}) => {
         const end = await protectOperation(operation_id);
         end();
@@ -330,7 +341,29 @@ async function managedFixture() {
               return loginomFeedMetadata(reply, {...options, tool:'dock_node_apply'});
             });
         },
-        trackedStep: (_name, _args, dispatch) => dispatch(),
+        trackedStep: async (name, args, dispatch, signal) => {
+          if (name !== 'dock_node_apply' || args.operation_id !== 'export-operation') return dispatch();
+          const admitted = retry.admit(name, args);
+          const execution_id = 'export-execution';
+          const destination = '/user/secret-password/secret-password.csv';
+          const lease = await session.artifactStore.stageOutput({
+            ...node, execution_id, destination, session_id:'export-session',
+          });
+          await writeFile(lease.path, 'data');
+          const file = await lease.verify(lease.name, 4);
+          await lease.retain();
+          const reply = nodeResultReply({
+            operation_id:args.operation_id, state:'settled', outcome:{
+              status:'SUCCEEDED', action_key:'node.apply', cleanup_complete:true,
+              output:{node, execution:{status:'completed', execution_id}, output:{status:'complete', file_artifacts:[{
+                ...file, verification_id:'export-operation:export-download',
+                freshness_basis:'native_absence_check_and_completed_execution',
+              }]}},
+            },
+          }, {userProfile:true, tool:name});
+          const delivered = await presentNodeReply(reply, options => loginomFeedMetadata(reply, {...options, tool:name}));
+          return retry.finish(name, args, delivered, admitted.step, signal);
+        },
         knowsWriteOperation: id => id === work().checkId,
         checkStepState: async (id, signal) => {
           if (id !== work().checkId) return { state: 'unavailable', retryAvailable: false };
@@ -526,6 +559,7 @@ async function managedDock(
   task: Parameters<typeof dockTools>[0]["task"],
 ) {
   type DockPlugin = Parameters<typeof dockTools>[0]["plugin"]
+  const receipts = exportReceipts(join(directory, "export-journal"))
   const captured: { transform?: Parameters<DockPlugin["tool"]["transform"]>[0] } = {}
   const dock = await dockTools({
     plugin: {
@@ -546,6 +580,7 @@ async function managedDock(
     ready: () => true,
     lease,
     task,
+    recordExport: receipts.record,
     failure: () => undefined,
     wrap: (tool) => tool,
   })
@@ -558,7 +593,7 @@ async function managedDock(
     })
     return items
   }
-  return { dock, tools }
+  return { dock, tools, receipts }
 }
 
 test("a lost sample reply allows Save and the next step after reopening the window", async () => {
@@ -1236,7 +1271,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       async (id) => (id === manualSessionID ? manualRun : run),
       async () => messageID,
     )
-    const { dock } = fixture
+    const { dock, receipts } = fixture
     await dock.refresh(sessionID, "loginom-automation", undefined)
     const tools = fixture.tools()
     const tool = tools.get("loginom_fixture")
@@ -1278,6 +1313,21 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         packageAccess: { packagePath: "/copy.lgp", kind: "writable" },
       } },
     })
+    const exported = await apply.execute({ operation_id: "export-operation" }, {
+      sessionID, messageID, agent: Agent.ID.make("fixture"), id: Tool.CallID.make("export"),
+      signal: new AbortController().signal, progress: async () => undefined,
+    })
+    expect(exported.metadata?.loginom).toMatchObject({
+      operationId: "export-operation",
+      step: { outcome: "completed", retryAvailable: false, persistence: "unknown" },
+      files: [{ name: "[redacted].csv", bytes: 4 }],
+      export: { name: "[redacted].csv", destination: "/user/[redacted]/[redacted].csv", bytes: 4 },
+    })
+    expect(receipts.turn({ sessionID, messageID })).toMatchObject({
+      files: [{ name: "[redacted].csv", destination: "/user/[redacted]/[redacted].csv", bytes: 4 }],
+    })
+    const journalBytes = await readFile(join(directory, "export-journal", "exports.sqlite"))
+    expect(journalBytes.includes("secret-password")).toBe(false)
     await Bun.sleep(1_600)
     expect(updates).toHaveLength(4)
     for (const [name, code] of [

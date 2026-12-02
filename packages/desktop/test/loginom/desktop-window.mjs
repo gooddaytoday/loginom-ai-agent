@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process"
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -16,14 +17,30 @@ const version = "2.3.0-test"
 const startupFailure = "Test service could not initialize storage"
 
 const timeout = 60_000
+const homeTitle = /^(Create a session to get started|Создайте (сессию|разговор), чтобы начать)$/
 
 const expectWindow = expect.configure({ timeout })
 
 const require = createRequire(import.meta.url)
 
+function alive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error
+    return false
+  }
+}
+
 let build
+let modelUrl
+const model = createServer((_request, response) => response.writeHead(204).end())
 
 before(async () => {
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve))
+  modelUrl = `http://127.0.0.1:${model.address().port}/v1`
+  expect((await fetch(`${modelUrl}/models`)).status).toBe(204)
   build = await mkdtemp(join(tmpdir(), "ld-"))
   await symlink(join(desktop, "node_modules"), join(build, "node_modules"), "dir")
   await mkdir(join(build, "cli", "src"), { recursive: true })
@@ -52,6 +69,7 @@ before(async () => {
 })
 
 after(async () => {
+  model.close()
   if (build) await rm(build, { recursive: true, force: true })
 })
 
@@ -96,6 +114,13 @@ async function launch(t, { failStartup = false, missingCli = false } = {}) {
         update: "disable",
         enabled_providers: ["test"],
         model: "test/test-model",
+        provider: {
+          test: {
+            npm: "@ai-sdk/openai-compatible",
+            options: { baseURL: modelUrl },
+            models: { "test-model": { name: "test-model" } },
+          },
+        },
       }),
       DESKTOP_WINDOW_CLI_SOURCE: join(cli, "src/index.ts"),
       DESKTOP_WINDOW_SERVICE_PIDS: servicePids,
@@ -179,7 +204,7 @@ test(
 
 test("recovery-ui: the same window reconnects after the service crashes", async (t) => {
   const { page, servicePids } = await launch(t)
-  const ready = page.getByText(/^(Create a session to get started|Создайте (сессию|разговор), чтобы начать)$/)
+  const ready = page.getByText(homeTitle)
   await expectWindow(ready).toBeVisible()
   const pid = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
   expect(Number.isSafeInteger(pid) && pid > 1).toBe(true)
@@ -215,6 +240,74 @@ test("startup-failure: the window explains why the local service did not start",
     new RegExp(startupFailure),
   )
 })
+
+async function checkQuit(t, exercise) {
+  const { app, page, home, servicePids } = await launch(t)
+  const desktop = app.process()
+  try {
+    await expectWindow(page.getByText(homeTitle)).toBeVisible()
+    const service = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
+    expect(Number.isSafeInteger(service) && service > 1 && alive(service)).toBe(true)
+    const window = await app.browserWindow(page)
+    await exercise({ app, page, home, close: () => window.evaluate((win) => win.close()) })
+    await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
+    expect(alive(service)).toBe(false)
+  } finally {
+    if (desktop.exitCode === null && desktop.signalCode === null) desktop.kill("SIGTERM")
+  }
+}
+
+test("LIFE-01: closing Desktop without packages also stops its service", (t) =>
+  checkQuit(t, ({ close }) => close()),
+)
+
+test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice when inventory fails", (t) =>
+  checkQuit(t, async ({ app, page, home, close }) => {
+    await app.evaluate((_electron, directory) => {
+      const fetchFromMain = globalThis.fetch
+      globalThis.failPackageInventory = false
+      globalThis.fetch = async (input, options) => {
+        if (new URL(input).pathname !== "/api/rpc/loginom.package-state/active") return fetchFromMain(input, options)
+        if (globalThis.failPackageInventory) {
+          return Response.json({ _tag: "RpcInternalError", type: "rpc.internal", message: "Inventory failed" }, { status: 500 })
+        }
+        return Response.json({
+          output: [{
+            sessionID: "ses_fixture",
+            directory,
+            workspaceID: null,
+            title: "Quit fixture",
+            state: { open: true, path: "/user/fixture.lgp", modified: true, targetId: "fixture" },
+          }],
+        })
+      }
+    }, home)
+
+    async function prompt() {
+      const next = app.waitForEvent("window")
+      await close()
+      return next
+    }
+
+    const cancel = /^(Cancel|Отмена)$/
+    const dirty = await prompt()
+    await expectWindow(dirty.getByText(/fixture\.lgp.*Quit fixture/)).toBeVisible()
+    await expectWindow(dirty.getByRole("button")).toHaveText([
+      /^(Save in Loginom|Сохранить в Loginom)$/,
+      /^(Close Without Saving|Закрыть без сохранения)$/,
+      cancel,
+    ])
+    await Promise.all([dirty.waitForEvent("close"), dirty.getByRole("button", { name: cancel }).click()])
+    await expectWindow(page.getByText(homeTitle)).toBeVisible()
+
+    await app.evaluate(() => { globalThis.failPackageInventory = true })
+    const unknown = await prompt()
+    const quitUnchecked = /^(Quit Without Checking|Выйти без проверки)$/
+    await expectWindow(unknown.getByRole("button")).toHaveText([quitUnchecked, cancel])
+    await expectWindow(unknown.getByRole("button", { name: cancel })).toBeFocused()
+    await unknown.getByRole("button", { name: quitUnchecked }).click()
+  }),
+)
 
 test("the conversation command reaches Loginom through the Desktop window IPC", async (t) => {
   const { app, page, home } = await launch(t)
