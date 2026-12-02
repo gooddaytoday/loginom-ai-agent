@@ -245,7 +245,8 @@
         "packages/schema/src/session-message.ts", "packages/client/src/effect/api/api.ts",
         "packages/app/src/runtime/server/data.test.ts", "packages/core/src/config.ts",
         "packages/core/src/model-resolver.ts", "packages/core/src/models-dev.ts", "packages/core/test/models.test.ts",
-        "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts"
+        "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts",
+        "packages/cli/src/index.ts", "packages/cli/test/otlp-startup.test.ts"
       ],
       "notes": {
         "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries.",
@@ -258,6 +259,8 @@
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",
         "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",
+        "packages/cli/src/index.ts": "F11 (LAB-3018): resolve the effective network mode before creating the CLI and Desktop sidecar OTLP exporters. Keep local logging in both modes.",
+        "packages/cli/test/otlp-startup.test.ts": "F11 (LAB-3018): use a local collector to count connections from the CLI and Desktop sidecar entrypoints in both network modes.",
         "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: verifies terminal native error attribution separately from Host failures. LAB-2594: verifies interruption after competing rejections and repeated receiptless timeouts. LAB-2708: checks read targets using defaults from earlier responses, parallel calls in both orders, and late receipts including Execute. LAB-2694 verifies receipt retention across forks and moves, preservation across current and legacy journals when HTTP DELETE is refused, and cleanup on retry before the destination plugin activates. LAB-2897 verifies first-turn attribution with a locked journal or an IMMEDIATE or EXCLUSIVE lock on the reserve, recovery when the saved step contains only a marker or history reads fail, and rejection of a replaced prompt ID.",
         "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }

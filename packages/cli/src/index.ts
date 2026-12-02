@@ -2,7 +2,7 @@
 
 import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Cause, Effect } from "effect"
+import { Cause, Effect, Layer, Option } from "effect"
 import { defaultTeardown, getErrorReported } from "effect/Runtime"
 import { Commands } from "./commands/commands"
 import { Runtime } from "./framework/runtime"
@@ -18,6 +18,7 @@ import { EffectFlock } from "@opencode/util/effect-flock"
 import { Heap } from "./heap"
 import { CpuProfile } from "./cpu-profile"
 import { desktopServiceLogger } from "./desktop-service-logging"
+import { NetworkMode } from "./network-mode"
 import { ShutdownDeadline } from "./shutdown-deadline"
 
 // Keep requests to the local service off any proxy. Bun reads lowercase `no_proxy` alone whenever it is set, so both
@@ -102,6 +103,23 @@ const Handlers = Runtime.handlers(Commands, {
 
 const serviceLogs = desktopServiceLogger()
 
+const startupNetwork = Effect.gen(function* () {
+  const global = yield* Global.Service
+  const args = process.argv.slice(2)
+  const separator = args.indexOf("--")
+  const flags = separator < 0 ? args : args.slice(0, separator)
+  const service = flags.findIndex((arg) => arg === "--service" || arg.startsWith("--service="))
+  const serviceValue = flags[service]?.split("=")[1] ?? flags[service + 1]
+  // Managed services apply their saved environment after bootstrapping the CLI logger.
+  if (service >= 0 && flags.includes("serve") && !/^(false|no|off|0)$/i.test(serviceValue ?? "")) {
+    const { ServiceConfig } = yield* Effect.promise(() => import("./services/service-config"))
+    const saved = yield* ServiceConfig.read().pipe(Effect.option)
+    if (Option.isNone(saved)) return "device"
+    return yield* Effect.promise(() => NetworkMode.read(saved.value.env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config))
+  }
+  return yield* Effect.promise(() => NetworkMode.read(global.config))
+})
+
 Effect.gen(function* () {
   yield* Heap.listen
   yield* CpuProfile.listen
@@ -140,6 +158,23 @@ Effect.gen(function* () {
   Effect.provide(Config.layer),
   Effect.provide(Updater.layer),
   Effect.provide(
+    Layer.unwrap(
+      Effect.gen(function* () {
+        const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT
+        return Observability.layer(
+          {
+            endpoint: endpoint && (yield* startupNetwork) === "online" ? endpoint : undefined,
+            headers: process.env.OTEL_EXPORTER_OTLP_HEADERS,
+            client: process.env.LOGINOM_AI_AGENT_CLIENT ?? LOGINOM_AI_AGENT_ARTIFACT,
+            version: LOGINOM_AI_AGENT_VERSION,
+            channel: LOGINOM_AI_AGENT_CHANNEL,
+          },
+          serviceLogs?.logger,
+        )
+      }),
+    ),
+  ),
+  Effect.provide(
     LayerNode.compile(LayerNode.group([Global.node, AppProcess.node, Npm.node, EffectFlock.node]), {
       replacements: [
         Global.node.replace(
@@ -147,18 +182,6 @@ Effect.gen(function* () {
         ),
       ],
     }),
-  ),
-  Effect.provide(
-    Observability.layer(
-      {
-        endpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
-        headers: process.env.OTEL_EXPORTER_OTLP_HEADERS,
-        client: process.env.LOGINOM_AI_AGENT_CLIENT ?? LOGINOM_AI_AGENT_ARTIFACT,
-        version: LOGINOM_AI_AGENT_VERSION,
-        channel: LOGINOM_AI_AGENT_CHANNEL,
-      },
-      serviceLogs?.logger,
-    ),
   ),
   Effect.provide(NodeServices.layer),
   Effect.scoped,
