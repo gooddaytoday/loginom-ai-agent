@@ -120,7 +120,7 @@ test.each(channels)("Windows URI and installer cache for $channel", async ({ cha
   const config = load(channel, "windows-x64")
   const packager = new Packager({ projectDir: import.meta.dirname, config })
   await packager.validateConfig()
-  const app = new AppInfo(packager, config.win ?? null)
+  const app = new AppInfo(packager, null, config.win)
 
   // NSIS discovers old installations under this shared name before moving each to its app ID.
   expect(getWindowsInstallationDirName(app, false)).toBe("@loginom-ai-agentdesktop")
