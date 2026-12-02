@@ -5,7 +5,7 @@ import { createMemo, createSignal, createUniqueId, For, onCleanup, Show, untrack
 import type definition from "./index"
 import { initialPermissions, permissionPatch, permissionView, transitionPermissions } from "./permissions-machine"
 import { AdministratorLock } from "../administrator-lock"
-import { profileNetwork, profileService } from "./profile-service"
+import { profileService } from "./profile-service"
 
 const effects = ["allow", "ask", "deny"] as const
 
@@ -36,28 +36,18 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
     const target = request.target
     const location = target.directory ? { directory: target.directory } : undefined
 
-    const [result, network] = await Promise.all([
-      target.client.rpc(TerminalPolicyRpc).terminalPolicy(
-        {},
-        { location, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) },
-      ),
-      profileNetwork(target.server, signal).catch(() => undefined),
-    ])
-
-    return {
-      disabled: result.disabled,
-      managed: result.disabled && network?.locked && network.mode !== "online",
-      owns: () => policySource() === request,
-    }
+    const status = await target.client.rpc(TerminalPolicyRpc).terminalPolicy(
+      {},
+      { location, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) },
+    )
+    return { status, owns: () => policySource() === request }
   })
 
-  const terminalMode = () => {
+  const effective = () => {
     const result = policy.latest
-
-    if (!result?.owns()) return
-
-    return result.disabled ? "device" : "online"
+    return result?.owns() ? result.status : undefined
   }
+  const managed = (kind: Kind) => effective()?.managed?.find((permission) => permission.kind === kind)?.effect
 
   const [state, setState] = createSignal(initialPermissions)
   let controller: AbortController | undefined
@@ -109,10 +99,13 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
       const refresh = () => setPolicyAttempt((attempt) => attempt + 1)
 
       onCleanup(target.data.on("server.connected", refresh))
+      window.addEventListener("focus", refresh)
+      onCleanup(() => window.removeEventListener("focus", refresh))
+      onCleanup(target.data.on("config.updated", refresh))
       onCleanup(target.data.on("plugin.updated", (event) => {
         const directory = target.directory || target.data.location.default().directory
 
-        if ((!directory || event.location?.directory === directory) && terminalMode() === undefined) refresh()
+        if ((!directory || event.location?.directory === directory) && effective() === undefined) refresh()
       }))
       reload()
     },
@@ -123,7 +116,9 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
   const label = (effect: ReturnType<typeof current>) => ctx.t(`permission_${effect}`)
   const disabled = () => state().type !== "ready"
 
-  const terminalAvailable = () => terminalMode() === "online"
+  const terminalAvailable = () => effective()?.disabled === false && !managed("terminal")
+  const terminalManaged = () => effective()?.source === "administrator" || effective()?.source === "policy-error" || Boolean(managed("terminal"))
+  const editable = (kind: Kind) => kind === "terminal" ? terminalAvailable() : !managed(kind)
   const descriptionPrefix = createUniqueId()
 
   const description = (kind: Kind) =>
@@ -134,14 +129,10 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
         })
 
   const terminalDescription = () => {
-    switch (terminalMode()) {
-      case "device":
-        return ctx.t("permissionTerminalClosedNetwork")
-      case "online":
-        return description("terminal")
-      default:
-        return ctx.t("permissionTerminalPolicyUnavailable")
-    }
+    if (effective()?.disabled) return ctx.t("permissionTerminalClosedNetwork")
+    if (managed("terminal")) return ctx.t("permissionTerminalAdministrator")
+    if (terminalAvailable()) return description("terminal")
+    return ctx.t("permissionTerminalPolicyUnavailable")
   }
 
   const issue = () => {
@@ -192,10 +183,10 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
           footer={
             <div class="pt-3">
               <ui.Button
-                disabled={disabled()}
+                disabled={disabled() || !permissionKinds.some(editable)}
                 onClick={() => dispatch({
                   type: "save",
-                  selected: permissionKinds.map((kind) => ({ kind, effect: permissionDefaults[kind] })),
+                  selected: permissionKinds.filter(editable).map((kind) => ({ kind, effect: permissionDefaults[kind] })),
                 })}
               >
                 {ctx.t("permissionsReset")}
@@ -211,30 +202,38 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
                     class="max-w-full cursor-pointer rounded-md border border-border-base bg-surface-raised-base px-2 py-1 text-text-strong"
                     aria-label={ctx.t(`permission_${kind}`)}
                     aria-describedby={`${descriptionPrefix}-${kind}`}
-                    disabled={disabled()}
+                    disabled={disabled() || !editable(kind)}
                     onChange={(event) => {
                       const effect = effects.find((value) => value === event.currentTarget.value)
 
                       if (effect) dispatch({ type: "save", selected: [{ kind, effect }] })
                     }}
                   >
-                    <Show when={current(kind) === "mixed"}>
-                      <option disabled selected>
-                        {label("mixed")}
-                      </option>
-                    </Show>
-                    <For each={effects}>
-                      {(effect) => (
-                        <option value={effect} selected={current(kind) === effect}>
-                          {label(effect)}
-                        </option>
+                    <Show when={managed(kind)} fallback={
+                      <>
+                        <Show when={current(kind) === "mixed"}>
+                          <option disabled selected>{label("mixed")}</option>
+                        </Show>
+                        <For each={effects}>
+                          {(effect) => (
+                            <option value={effect} selected={current(kind) === effect}>
+                              {label(effect)}
+                            </option>
+                          )}
+                        </For>
+                      </>
+                    }>
+                      {(value) => (
+                        <option selected>{value() === "deny" ? label("deny") : ctx.t("permissionPolicyRestricted")}</option>
                       )}
-                    </For>
+                    </Show>
                   </select>
                   <span id={`${descriptionPrefix}-${kind}`} class="text-12-regular text-text-base">
-                    {description(kind)}
+                    <Show when={managed(kind)} fallback={description(kind)}>
+                      <AdministratorLock label={ctx.t("policy.administrator")} />
+                    </Show>
                   </span>
-                  <Override kind={kind} />
+                  <Show when={editable(kind)}><Override kind={kind} /></Show>
                 </div>
               </ui.SettingsRow>
             )}
@@ -256,8 +255,13 @@ export default function PermissionsPage(props: Pick<Parameters<SettingsPage["ren
                   dispatch({ type: "save", selected: [{ kind: "terminal", effect: checked ? "ask" : "deny" }] })
                 }
               />
-              <Show when={policy.latest?.owns() && policy.latest?.managed}>
-                <AdministratorLock label={ctx.t("policy.administrator")} />
+              <Show when={effective() && !terminalAvailable()}>
+                <span class="text-12-regular text-text-base">{ctx.t("permissionTerminalOff")}</span>
+              </Show>
+              <Show when={terminalManaged()}>
+                <AdministratorLock label={effective()?.source === "policy-error"
+                  ? ctx.t("permissionTerminalPolicyError")
+                  : ctx.t("policy.administrator")} />
               </Show>
               <Show when={terminalAvailable()}>
                 <Override kind="terminal" />

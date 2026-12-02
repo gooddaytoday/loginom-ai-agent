@@ -69,7 +69,7 @@
       "id": "CAT-01",
       "title": "Manifests and lockfile",
       "paths": ["bun.lock", "**/package.json"],
-      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks."
+      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks. LAB-3061: Core depends on Product for machine and profile network policy."
     },
     {
       "id": "CAT-02",
@@ -158,6 +158,9 @@
         "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions.",
         "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions.",
         "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2697: check that a copy-only conversation grant leaves a simultaneous ordinary Save question pending.",
+        "packages/client/src/promise/generated/client.ts": "LAB-3061: decode the declared HTTP 403 responses for shell and terminal creation.",
+        "packages/client/src/promise/generated/types.ts": "LAB-3061: include ForbiddenError in the generated shell and terminal creation responses.",
+        "packages/protocol/openapi.json": "LAB-3061: document ForbiddenError for session shell and both terminal creation routes.",
         "packages/server/src/handlers/permission.ts": "C3.2. permission.reply returns the existing 409 ConflictError for an in-progress reply and 404 for a closed request."
       }
     },
@@ -213,10 +216,10 @@
         "packages/server/test/loginom-permissions.test.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list. LAB-3017: exercise all network choices and administrator locks at desktop and narrow widths.",
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list. LAB-3017: exercise all network choices and administrator locks at desktop and narrow widths. LAB-3061: verify administrator permission locks and one-time shell confirmation at 1440 and 390.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin. LAB-2676: Match mock JSON responses to the protocol by HTTP method and path.",
         "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types.",
-        "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission."
+        "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission. LAB-3061: cover both closed modes, all shell entry points and revocation during pending approval."
       }
     },
     {
@@ -225,7 +228,11 @@
       "paths": [
         "packages/core/src/session/skill.ts", "packages/protocol/src/groups/session.ts", "packages/server/src/handlers/session.ts",
         "packages/core/test/session-skill.test.ts", "packages/core/test/session-owned.test.ts"
-      ]
+      ],
+      "notes": {
+        "packages/protocol/src/groups/session.ts": "LAB-3061: declare HTTP 403 for attempts to use session.shell in a closed network.",
+        "packages/server/src/handlers/session.ts": "LAB-3061: surface the shell policy refusal as ForbiddenError."
+      }
     },
     {
       "id": "CAT-07",
@@ -243,6 +250,7 @@
         "packages/core/test/shell-restart.test.ts", "packages/server/test/schedule.test.ts",
         "packages/sdk/test/embedded.test.ts", "packages/core/src/schedule/check.ts",
         "packages/core/src/tool/plugin/shell.ts", "packages/core/src/tool.ts", "packages/core/src/formatter.ts",
+        "packages/core/test/tool-shell.test.ts",
         "packages/core/src/session/execution/restart.ts", "packages/core/test/session-execution.test.ts",
         "packages/core/test/subagent-idle-e2e.test.ts", "packages/core/src/plugin/product.ts", "packages/core/src/session.ts",
         "packages/core/src/session/history.ts", "packages/protocol/openapi.json",
@@ -250,16 +258,34 @@
         "packages/schema/src/session-message.ts", "packages/client/src/effect/api/api.ts",
         "packages/app/src/runtime/server/data.test.ts", "packages/core/src/config.ts",
         "packages/core/src/model-resolver.ts", "packages/core/src/models-dev.ts", "packages/core/test/models.test.ts",
-        "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts"
+        "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts",
+        "packages/core/src/instance.ts", "packages/core/src/terminal-policy.ts", "packages/core/src/shell.ts",
+        "packages/protocol/src/groups/pty.ts", "packages/protocol/src/groups/persistent-pty.ts",
+        "packages/server/src/handlers/pty.ts", "packages/server/src/handlers/persistent-pty.ts",
+        "packages/app/e2e/regression/terminal.spec.ts", "packages/gui-plugins/src/loginom-gui/permission-dock.tsx"
       ],
       "notes": {
         "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries.",
         "packages/server/test/loginom-package-state.test.ts": "LAB-2856: validate and forward the approved conversation scope on prepareQuit.",
         "packages/server/test/loginom-package-variables-scope.test.ts": "LAB-2390: verifies the package variables RPC rejects a session from another workspace in the same directory.",
         "packages/server/test/loginom-model-server.test.ts": "C2.6: verifies that discovery and saves omit identifiers containing an echoed server secret, and that writes from different Locations preserve both the model server and a shell or permission change.",
-        "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location. C3.11: give the built-in Loginom plugin an exact stored message lookup for authorized output receipts, independent of the model context window. LAB-2694: pass paginated stored assistant history to the built-in plugin for its fork journal, including steps before compaction, and expose its profile journal cleanup to Session. Register the Loginom package references RPC with the Effect session API so it can check directory, workspace and project before calling Host. LAB-3017: each closed network mode disables the agent terminal through the product policy.",
+        "packages/core/src/plugin/product.ts": "LAB-2456: use one global product policy for every Location. C3.11: give the built-in Loginom plugin an exact stored message lookup for authorized output receipts, independent of the model context window. LAB-2694: pass paginated stored assistant history to the built-in plugin for its fork journal, including steps before compaction, and expose its profile journal cleanup to Session. Register the Loginom package references RPC with the Effect session API so it can check directory, workspace and project before calling Host. LAB-3017: each closed network mode disables the agent terminal through the product policy. LAB-3061: use live terminal admission and expose administrator permission locks.",
         "packages/core/src/session.ts": "LAB-2694: purge profile export receipts before publishing Session.Deleted so cleanup failures leave the session available for retry, even after a move to a cold Location.",
-        "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin.",
+        "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin. LAB-3061: share live terminal admission with the product plugin.",
+        "packages/core/src/instance.ts": "LAB-3061: provide the global terminal gate to schedule checks in every Location.",
+        "packages/core/src/terminal-policy.ts": "LAB-3061: combine live machine policy with the startup profile for terminal admission.",
+        "packages/core/src/shell.ts": "LAB-3061: check terminal policy before preparation and at process dispatch, including fallback.",
+        "packages/core/src/session/session.ts": "LAB-3061: retain the operational failure notice while forwarding policy denial to session.shell callers.",
+        "packages/core/src/schedule/check.ts": "LAB-3061: reject closed-mode shell checks before questions and process dispatch.",
+        "packages/core/src/tool/plugin/shell.ts": "LAB-3061: give the permission card the complete command and recheck denial after approval.",
+        "packages/core/test/tool-shell.test.ts": "LAB-3061: have the shell fixture share its denial behavior between initial approval and the subsequent check.",
+        "packages/server/src/routes.ts": "LAB-3061: provide the terminal gate to HTTP and WebSocket handlers.",
+        "packages/gui-plugins/src/loginom-gui/permission-dock.tsx": "LAB-3061: show the complete command before granting one-time terminal permission.",
+        "packages/app/e2e/regression/terminal.spec.ts": "LAB-3061: show the server denial without opening a manual terminal at 1440 and 390.",
+        "packages/server/src/handlers/pty.ts": "LAB-3061: block terminal creation and further input in a closed network.",
+        "packages/server/src/handlers/persistent-pty.ts": "LAB-3061: block persistent terminal creation and further input in a closed network.",
+        "packages/protocol/src/groups/pty.ts": "LAB-3061: declare HTTP 403 for legacy terminal creation.",
+        "packages/protocol/src/groups/persistent-pty.ts": "LAB-3061: declare HTTP 403 for persistent terminal creation.",
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",
         "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",

@@ -60,22 +60,17 @@ const assertions: Permission.AssertInput[] = []
 let denyAction: string | undefined
 let afterPermission = (_input: Permission.AssertInput): Effect.Effect<void> => Effect.void
 
+const assertNotDenied = (input: Permission.AssertInput) =>
+  input.action === denyAction
+    ? Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }))
+    : Effect.void
 const permission = permissionLayer({
   assert: (input) =>
     Effect.sync(() => assertions.push(input)).pipe(
       Effect.andThen(Effect.suspend(() => afterPermission(input))),
-      Effect.andThen(
-        input.action === denyAction
-          ? Effect.fail(
-              new Permission.BlockedError({
-                rules: [],
-                permission: input.action,
-                resources: input.resources,
-              }),
-            )
-          : Effect.void,
-      ),
+      Effect.andThen(assertNotDenied(input)),
     ),
+  assertNotDenied,
 })
 
 const reset = () => {

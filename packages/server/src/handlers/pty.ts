@@ -1,5 +1,6 @@
 import { Pty } from "@opencode/core/pty"
 import { PtyProtocol } from "@opencode/core/pty/protocol"
+import { TerminalPolicy } from "@opencode/core/terminal-policy"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -25,6 +26,10 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
     const locations = yield* LocationServiceMap.Service
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
+    const terminalPolicy = yield* TerminalPolicy.Service
+    const terminalAllowed = terminalPolicy.assertAllowed.pipe(
+      Effect.mapError(({ message }) => new ForbiddenError({ message })),
+    )
 
     return handlers
       .handle(
@@ -37,6 +42,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
       .handle(
         "pty.create",
         Effect.fn(function* (ctx) {
+          yield* terminalAllowed
           const pty = yield* Pty.Service
           const location = yield* Location.Service
           return yield* response(
@@ -80,6 +86,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
       .handle(
         "pty.connectToken",
         Effect.fn(function* (ctx) {
+          yield* terminalAllowed
           const request = yield* HttpServerRequest.HttpServerRequest
           // The custom header forces a CORS preflight, so cross-origin browser pages cannot
           // mint tickets without passing the server's origin policy.
@@ -103,6 +110,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
       .handleRaw(
         "pty.connect",
         Effect.fn("PtyHandler.connect")(function* (ctx) {
+          if (yield* terminalPolicy.source) return HttpServerResponse.empty({ status: 403 })
           if (!isAllowedRequestOrigin(ctx.request.headers.origin, ctx.request.headers.host, cors))
             return HttpServerResponse.empty({ status: 403 })
 
@@ -165,9 +173,12 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
             yield* runPtySocket({
               socket,
               outbox,
-              onMessage: (message) =>
-                Effect.sync(() => {
+              onMessage: Effect.fnUntraced(function* (message) {
                   if (!attachment) return
+                  if (yield* terminalPolicy.source) {
+                    Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "Terminal disabled by network policy"))
+                    return
+                  }
                   const decoded = PtyProtocol.decodeInput(message)
                   if (decoded !== undefined) attachment.write(decoded)
                 }),

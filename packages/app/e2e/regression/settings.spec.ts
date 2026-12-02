@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
+import type { Patch as ConfigPatch } from "@opencode/schema/config"
 import type { Schema } from "effect"
 import type {
   ConfigEntry,
@@ -1618,37 +1619,66 @@ test("permissions stay editable while the terminal policy waits for a cold plugi
   await expect(write).toHaveValue("deny")
 })
 
-for (const width of [1280, 390]) {
-  test(`permissions disable the terminal in a closed network (${width}px)`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 844 })
-    await mockWorkspace(page, {
-      name: "Closed network",
-      directory,
-      configEntries: [
-        {
-          type: "document",
-          path: "/profile/loginom-ai-agent.jsonc",
-          profile: true,
-          info: { permissions: [{ action: "shell", resource: "*", effect: "ask" }] },
+for (const width of [1440, 390]) {
+  for (const mode of ["online", "intranet", "device"] as const) {
+    test(`F6 permissions show the terminal and administrator locks in ${mode} (${width}px)`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+      const patches: ConfigPatch[] = []
+      const closed = mode !== "online"
+      await mockWorkspace(page, {
+        name: "Terminal permissions",
+        directory,
+        configEntries: [
+          {
+            type: "document",
+            path: "/profile/loginom-ai-agent.jsonc",
+            profile: true,
+            info: { permissions: [{ action: "shell", resource: "*", effect: "ask" }] },
+          },
+        ],
+        onConfigUpdate(patch) {
+          patches.push(patch)
         },
-      ],
-      onRpc: ({ rpcID, method }) => {
-        if (rpcID === "loginom.permission" && method === "terminalPolicy") return { output: { disabled: true } }
-      },
+        onRpc: ({ rpcID, method }) => {
+          if (rpcID === "loginom.permission" && method === "terminalPolicy")
+            return {
+              output: {
+                disabled: closed,
+                ...(closed && { source: "administrator" }),
+                managed: [{ kind: "write", effect: "deny" }],
+              },
+            }
+        },
+      })
+      await page.goto("/settings?tab=permissions")
+
+      const settings = page.getByTestId("settings-screen")
+      const write = settings.getByRole("combobox", { name: "Create and change project files" })
+      await expect(write).toBeDisabled()
+      await expect(write).toHaveValue("Denied")
+      await expect(write).toHaveAccessibleDescription("Set by your administrator")
+      await expect(settings.getByRole("combobox", { name: "Read project files" })).toBeEnabled()
+      const terminal = settings.getByRole("switch", { name: "Allow the agent to use the terminal" })
+      if (closed) {
+        await expect(terminal).toBeDisabled()
+        await expect(terminal).not.toBeChecked()
+        await expect(terminal).toHaveAccessibleDescription("The terminal is disabled in a closed network.")
+        await expect(settings.getByText("Set by your administrator", { exact: true })).toHaveCount(2)
+      } else {
+        await expect(terminal).toBeEnabled()
+        await expect(terminal).toBeChecked()
+        await expect(settings.getByText("Set by your administrator", { exact: true })).toHaveCount(1)
+      }
+      if (width === 390 && mode === "intranet")
+        await page.screenshot({ path: info.outputPath("f6-permissions-admin-390.png"), animations: "disabled" })
+      await terminal.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: info.outputPath(`f6-${mode}-${width}.png`), animations: "disabled" })
+
+      await settings.getByRole("button", { name: "Reset to defaults", exact: true }).click()
+      await expect.poll(() => patches.length).toBe(1)
+      expect(patches[0].permissions?.some(({ action }) => action === "edit" || (closed && action === "shell"))).toBe(false)
     })
-    await page.goto("/settings?tab=permissions")
-
-    const settings = page.getByTestId("settings-screen")
-    await expect(settings.getByRole("combobox", { name: "Create and change project files" })).toBeEnabled()
-    const terminal = settings.getByRole("switch", { name: "Allow the agent to use the terminal" })
-    await expect(terminal).toBeDisabled()
-    await expect(terminal).not.toBeChecked()
-    await expect(terminal).toHaveAccessibleDescription("The terminal is disabled in a closed network.")
-
-    const reason = settings.getByText("The terminal is disabled in a closed network.", { exact: true })
-    await reason.scrollIntoViewIfNeeded()
-    await expect(reason).toBeInViewport()
-  })
+  }
 
   test(`permissions show the persisted result when other profile rules win (${width}px)`, async ({ page }) => {
     const exception: PermissionRule = { action: "edit", resource: "docs/*", effect: "allow" }
@@ -1777,9 +1807,11 @@ test("project settings hide the auto-accept control", async ({ page }) => {
 })
 
 for (const previouslyEnabled of [false, true]) {
+  const width = previouslyEnabled ? 390 : 1440
   test(`terminal requests require confirmation ${previouslyEnabled ? "with saved auto-accept enabled" : "after the former auto-accept shortcut"}`, async ({
     page,
-  }) => {
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     const sessionID = "ses_terminal_permission"
     const title = "Terminal permission"
     const pending: PermissionRequest[] = []
@@ -1813,7 +1845,8 @@ for (const previouslyEnabled of [false, true]) {
       id: "per_terminal",
       sessionID: workspace.session.id,
       action: "shell",
-      resources: ["git status"],
+      resources: ["git status", "git diff --stat"],
+      metadata: { input: { command: "git status && git diff --stat" } },
     }
 
     pending.push(request)
@@ -1829,6 +1862,17 @@ for (const previouslyEnabled of [false, true]) {
 
     const allow = page.getByRole("button", { name: "Allow once", exact: true })
     await expect(allow).toBeVisible()
+    await expect(page.getByRole("button", { name: "Allow in this conversation", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Allow always", exact: true })).toHaveCount(0)
+    await expect(page.getByText("command: git status && git diff --stat", { exact: true })).toBeVisible()
+    await expect.poll(() => allow.evaluate((element) => {
+      for (let node: Element | null = element; node; node = node.parentElement) {
+        if (getComputedStyle(node).opacity !== "1") return false
+      }
+      return true
+    })).toBe(true)
+    await allow.click({ trial: true })
+    await page.screenshot({ path: info.outputPath(`f6-once-${width}.png`), animations: "disabled" })
     expect(replies).toEqual([])
     await allow.click()
     await expect.poll(() => replies).toEqual([{ decision: "once", notice: "You allowed once: Run shell commands" }])

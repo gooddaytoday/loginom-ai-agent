@@ -1,6 +1,7 @@
 export * as Shell from "./shell.js"
 
 import path from "path"
+import { TerminalPolicy } from "./terminal-policy.js"
 import {
   Context,
   Deferred,
@@ -148,7 +149,7 @@ export interface Interface {
   readonly create: <E = never, R = never>(
     input: CreateInput,
     before?: (input: ShellCreateBefore) => Effect.Effect<void, E, R>,
-  ) => Effect.Effect<Shell.Info, E | AppProcess.AppProcessError, R>
+  ) => Effect.Effect<Shell.Info, E | AppProcess.AppProcessError | TerminalPolicy.DisabledError, R>
   // Currently running commands only; exited shells are retained for get/output but excluded here.
   readonly list: () => Effect.Effect<Shell.Info[]>
   readonly get: (id: Shell.ID) => Effect.Effect<Shell.Info, NotFoundError>
@@ -607,6 +608,7 @@ const layer = () =>
       const shell = yield* ShellSelect.Service
       const environment = yield* Environment.Service
       const hooks = yield* PluginHooks.Service
+      const terminal = yield* TerminalPolicy.Service
       const environments = yield* SessionEnvironment.Service
       const config = yield* Config.Service
       const daemon = yield* Daemon
@@ -881,6 +883,7 @@ const layer = () =>
         input: CreateInput,
         before?: (input: ShellCreateBefore) => Effect.Effect<void, E, R>,
       ) {
+        yield* terminal.assertAllowed
         const sessionID = input.metadata?.sessionID
         const baseEnv =
           location.workspaceID !== undefined
@@ -919,6 +922,7 @@ const layer = () =>
         yield* annotate(info)
 
         if (runs) {
+          yield* terminal.assertAllowed
           const created = yield* runs
             .create({
               info,
@@ -949,6 +953,7 @@ const layer = () =>
         // Spawn through the Environment and stream combined output to the file. The handle is scope-bound, so
         // the managing fiber keeps its scope open until the command terminates (it awaits `done` at the
         // end). `create` returns once `ready` resolves with the registered command.
+        yield* terminal.assertAllowed
         const ready = Deferred.makeUnsafe<Spawned, AppProcess.AppProcessError>()
         runFork(
           Effect.scoped(
@@ -1165,6 +1170,7 @@ export const node = makeLocationNode({
     Environment.node,
     PluginHooks.node,
     SessionEnvironment.node,
+    TerminalPolicy.node,
     Config.node,
     daemonNode,
     cleanupNode,

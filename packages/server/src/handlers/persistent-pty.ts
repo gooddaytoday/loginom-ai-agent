@@ -1,5 +1,6 @@
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Project } from "@opencode/core/project"
+import { TerminalPolicy } from "@opencode/core/terminal-policy"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import { rmdir } from "node:fs/promises"
 import {
@@ -31,6 +32,10 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
     const pty = yield* PersistentPty.Service
+    const terminalPolicy = yield* TerminalPolicy.Service
+    const terminalAllowed = terminalPolicy.assertAllowed.pipe(
+      Effect.mapError(({ message }) => new ForbiddenError({ message })),
+    )
     const artifact = yield* makeArtifact
     const job = yield* makeJob
     const mediaGet = yield* makeMediaGet
@@ -85,6 +90,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle(
         "persistentPty.create",
         Effect.fn(function* (ctx) {
+          yield* terminalAllowed
           return {
             data: yield* pty
               .create(ctx.params.sessionID, {
@@ -152,6 +158,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle(
         "persistentPty.connectToken",
         Effect.fn(function* (ctx) {
+          yield* terminalAllowed
           const request = yield* HttpServerRequest.HttpServerRequest
           if (
             request.headers[PTY_CONNECT_TOKEN_HEADER] !== PTY_CONNECT_TOKEN_HEADER_VALUE ||
@@ -165,6 +172,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handleRaw(
         "persistentPty.connect",
         Effect.fn("PersistentPtyHandler.connect")(function* (ctx) {
+          if (yield* terminalPolicy.source) return HttpServerResponse.empty({ status: 403 })
           if (!isAllowedRequestOrigin(ctx.request.headers.origin, ctx.request.headers.host, cors))
             return HttpServerResponse.empty({ status: 403 })
 
@@ -242,22 +250,26 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
             socket,
             outbox,
             onOpen,
-            onMessage: (message) => {
-              if (!attachment) return Effect.void
+            onMessage: Effect.fnUntraced(function* (message) {
+              if (!attachment) return
+              if (yield* terminalPolicy.source) {
+                Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "Terminal disabled by network policy"))
+                return
+              }
               const data = typeof message === "string" ? Buffer.from(message) : message
               if (!framedInput)
-                return pty
+                return yield* pty
                   .input(ctx.params.ptyID, attachmentID, attachment.info.size.cols, attachment.info.size.rows, data)
                   .pipe(Effect.ignore)
-              if (data.byteLength < 5) return Effect.void
+              if (data.byteLength < 5) return
               const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
               const type = data[0]
               const cols = view.getUint16(1)
               const rows = view.getUint16(3)
-              if ((type !== 0 && type !== 1) || cols === 0 || rows === 0) return Effect.void
-              if (type === 0) return pty.control(ctx.params.ptyID, attachmentID, cols, rows).pipe(Effect.ignore)
-              return pty.input(ctx.params.ptyID, attachmentID, cols, rows, data.subarray(5)).pipe(Effect.ignore)
-            },
+              if ((type !== 0 && type !== 1) || cols === 0 || rows === 0) return
+              if (type === 0) return yield* pty.control(ctx.params.ptyID, attachmentID, cols, rows).pipe(Effect.ignore)
+              yield* pty.input(ctx.params.ptyID, attachmentID, cols, rows, data.subarray(5)).pipe(Effect.ignore)
+            }),
             detach: () => attachment?.detach(),
           })
           return HttpServerResponse.empty()

@@ -18,6 +18,7 @@ import createLoginomAgent, {
   removeExportReceipts,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
+import { permissionKinds, settingRules } from "@loginom-ai-agent/product/permissions"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
 import type { SessionMessage } from "@opencode/schema/session-message"
@@ -36,6 +37,7 @@ import { ModelsDev } from "../models-dev.js"
 import { Provider } from "../provider.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { Session } from "../session.js"
+import { TerminalPolicy } from "../terminal-policy.js"
 import { Skill } from "../skill.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
@@ -91,6 +93,7 @@ export const plugins: readonly InternalPlugin[] = [
         const sessions = yield* Session.Service
         const formatter = yield* Formatter.Service
         const policy = yield* Policy
+        const terminal = yield* TerminalPolicy.Service
         const dashboard = Dashboard.latch(ctx.location.directory)
         yield* formatter.transform((editor) => {
           if (dashboard()) editor.list().forEach((name) => editor.remove(name))
@@ -109,11 +112,22 @@ export const plugins: readonly InternalPlugin[] = [
         const skills = yield* Skill.Service
         const run = Effect.runPromiseWith(yield* Effect.context<Scope.Scope>())
         const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.skill.reload())
+        const managedStatements = () =>
+          ManagedPolicy.statements(loaded.entries.filter((entry) => entry instanceof ConfigManaged.Document))
+        const managedPermissions = () => {
+          const statements = managedStatements()
+          return permissionKinds.flatMap((kind) => {
+            const rules = settingRules(kind)
+            const denied = rules.filter(({ action, resource }) =>
+              ManagedPolicy.decision(statements, "tool.use", `${action}:${resource}`) === "deny",
+            )
+            if (!denied.length) return []
+            return [{ kind, effect: denied.length === rules.length ? "deny" as const : "mixed" as const }]
+          })
+        }
         const skillPolicy = (id: string, managedOnly: boolean) => {
-          const entries = managedOnly
-            ? loaded.entries.filter((entry) => entry instanceof ConfigManaged.Document)
-            : loaded.entries
-          return ManagedPolicy.match(ManagedPolicy.statements(entries), "skill.use", id)?.effect
+          const statements = managedOnly ? managedStatements() : ManagedPolicy.statements(loaded.entries)
+          return ManagedPolicy.match(statements, "skill.use", id)?.effect
         }
         async function* copiedAssistants(sessionID: Session.ID) {
           const limit = 64
@@ -133,6 +147,8 @@ export const plugins: readonly InternalPlugin[] = [
         }
         const product = createLoginomAgent(readSession, {
           terminalDisabled: policy.terminalDisabled,
+          terminalSource: () => Effect.runPromise(terminal.source),
+          managedPermissions,
           readMessage: (input) => Effect.runPromise(sessions.message(input)),
           bindOwnSkills: policy.ownSkills,
           registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),
