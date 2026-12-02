@@ -685,25 +685,25 @@ test("port contender recognizes an incumbent registered during the bind race", a
   await fs.mkdir(path.dirname(config), { recursive: true })
   await fs.writeFile(config, JSON.stringify({ port: listener.port }))
   await fs.mkdir(path.dirname(registration), { recursive: true })
-  const bind = observeBind(root)
+  const info = {
+    id: "incumbent",
+    version: LOGINOM_AI_AGENT_VERSION,
+    url: `http://127.0.0.1:${listener.port}`,
+    pid: process.pid,
+    password: "incumbent",
+  }
+  const bind = observeBind(root, { file: registration, info })
   const contender = Bun.spawn(bind.command, {
     env: { ...serviceEnv(root), ...bind.env },
     stderr: "pipe",
-    stdout: "ignore",
+    stdout: "pipe",
   })
+  const stdout = new Response(contender.stdout).text()
+  const stderr = new Response(contender.stderr).text()
 
   try {
-    await bind.occupied()
-    const info = {
-      id: "incumbent",
-      version: LOGINOM_AI_AGENT_VERSION,
-      url: `http://127.0.0.1:${listener.port}`,
-      pid: process.pid,
-      password: "incumbent",
-    }
-    await fs.writeFile(registration, JSON.stringify(info))
-
-    expect(await Promise.race([contender.exited, Bun.sleep(20_000).then(() => undefined)])).toBe(0)
+    const code = await Promise.race([contender.exited, Bun.sleep(20_000).then(() => undefined)])
+    expect(code, code === undefined ? "Timed out waiting for the contender" : (await stdout) + (await stderr)).toBe(0)
     expect(await Bun.file(registration).json()).toEqual(info)
   } finally {
     contender.kill("SIGTERM")
@@ -854,7 +854,7 @@ test("a failed service stays registered and owns the selected port until stopped
   }
 }, 30_000)
 
-function observeBind(root: string) {
+function observeBind(root: string, publish?: { file: string; info: Info }) {
   const marker = path.join(root, "bind-occupied")
   return {
     command: [
@@ -865,7 +865,11 @@ function observeBind(root: string) {
       "serve",
       "--service",
     ],
-    env: { LOGINOM_AI_AGENT_TEST_BIND_FAILURE: marker },
+    env: {
+      LOGINOM_AI_AGENT_TEST_BIND_FAILURE: marker,
+      LOGINOM_AI_AGENT_TEST_BIND_REGISTRATION: publish?.file,
+      LOGINOM_AI_AGENT_TEST_BIND_INCUMBENT: publish && JSON.stringify(publish.info),
+    },
     async occupied() {
       const file = Bun.file(marker)
       for (let attempt = 0; attempt < 400; attempt++) {
