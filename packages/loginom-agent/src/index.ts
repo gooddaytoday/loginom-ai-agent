@@ -218,7 +218,7 @@ export default (
       if (options.skillPolicy(id, false) === "deny") return false
       if (!id.startsWith("file.")) return true
       return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
-    })
+    }, !options.terminalDisabled)
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
       apply(editor, catalog, hub, packageDocsReferences)
