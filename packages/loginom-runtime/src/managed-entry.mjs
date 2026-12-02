@@ -313,10 +313,10 @@ async function handle(message) {
         try {
           await loginBrowser({ ...login, validationLogout, onPhase: event => startupPhase(event, journal) })
         } catch (error) {
-          await publishValidationPhases(state.startupStateDir, input.chat)
+          if (!input.validationJournalByHost) await publishValidationPhases(state.startupStateDir, input.chat)
           throw error
         }
-        await publishValidationPhases(state.startupStateDir, input.chat, true)
+        if (!input.validationJournalByHost) await publishValidationPhases(state.startupStateDir, input.chat, true)
         send({ id: message.id, result: { checked: true, protocol: 1, generation: input.generation } })
         return
       }

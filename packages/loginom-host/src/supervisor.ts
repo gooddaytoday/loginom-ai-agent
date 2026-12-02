@@ -184,7 +184,8 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
   const runtime = await superviseProcess(
     { ...input, validationChat: input.validation ? input.chat : undefined,
       diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
-    { ...input, packageBrowserProfile, environment: undefined, protocol: 1, ...(onWindow ? { observeWindow: true } : {}) },
+    { ...input, packageBrowserProfile, environment: undefined, protocol: 1,
+      ...(input.validation ? { validationJournalByHost: true } : {}), ...(onWindow ? { observeWindow: true } : {}) },
     Math.max(1, Math.min(input.validation ? 210_000 : 120_000, (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
     // Both short sessions may have already submitted a login when cancelled.
@@ -261,6 +262,7 @@ async function superviseProcess(
     { operation: string; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>; progress?(value: unknown): void }
   >()
   const startupFailure: { value?: ReturnType<typeof knowledgeStartupFailure> } = {}
+  let validationChecked = false
   const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }))
     child.on("error", () => {
@@ -366,6 +368,8 @@ async function superviseProcess(
       try {
         const outcome = expired ? await Promise.race([exited, expired]) : await exited
         if (!outcome) kill()
+        if (outcome && input.validationChat)
+          await publishValidationPhases(input.startupLogDir ?? input.stateDir, input.validationChat, validationChecked)
         // Private transport evidence, not a cleanup receipt. Never include the
         // remote reply or exception text; they may contain sensitive values.
         const diagnostic = writeFile(join(input.stateDir, `runtime-close-${child.pid}-${randomUUID()}.json`), JSON.stringify({
@@ -416,6 +420,7 @@ async function superviseProcess(
     ) {
       throw new Error("LOGINOM_HANDSHAKE_INVALID")
     }
+    validationChecked = "checked" in ready && ready.checked === true
     return { ready, request, close, exited }
   } catch (cause) {
     await appendFile(startupFailures, JSON.stringify({ version: 1,
@@ -426,10 +431,6 @@ async function superviseProcess(
       () => true,
       () => false,
     )
-    const lostRuntime = child.signalCode !== null ||
-      (child.exitCode !== null && cause instanceof Error && cause.message === "LOGINOM_RUNTIME_DISCONNECTED")
-    if (input.validationChat && lostRuntime)
-      await publishValidationPhases(input.startupLogDir ?? input.stateDir, input.validationChat)
     // A closed worker does not certify server logout.
     const logoutUnconfirmed = pickerProfiles.length > 0 && cause instanceof Error && cause.message === "LOGINOM_LOGOUT_UNCONFIRMED"
     throw new RuntimeStartupError(signal?.aborted && cleanupConfirmed && !logoutUnconfirmed ? signal.reason : cause, cleanupConfirmed)
