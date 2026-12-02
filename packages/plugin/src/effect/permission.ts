@@ -26,6 +26,8 @@ type Reply = PermissionApi<unknown>["reply"]
 
 export type PermissionDomain = Pick<PermissionApi<unknown>, "list" | "get"> & {
   readonly hook: Hooks<PermissionHooks>
+  /** Evaluates the rules and returns the decision. On "ask", the returned ID identifies the pending request to reply to. */
+  readonly ask: (input: AssertInput) => Effect.Effect<{ id: Permission.ID; effect: Permission.Effect }, unknown>
   /** Resolves the history notice after the reply is claimed and before the tool resumes. Overrides `input.notice`. */
   readonly reply: (input: Parameters<Reply>[0], resolveNotice?: Effect.Effect<ReplyNotice>) => ReturnType<Reply>
   /**
