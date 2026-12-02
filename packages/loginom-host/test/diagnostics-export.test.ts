@@ -41,20 +41,95 @@ async function unpack(zip: Uint8Array) {
   }
 }
 
-test("masks Windows home names with spaces in plain, nested JSON and URL paths", () => {
+test("masks ten Windows home variants, including other profiles with spaces", () => {
   const username = "Probe Winspacetail"
   const home = win32.join("C:\\", "Users", username)
   const candidate = win32.join("c:\\", "users", username, "AppData", "report.log")
+  const other = win32.join("D:\\", "uSeRs", "Other Profile", "AppData", "report.log")
   const expected = win32.join("~", "AppData", "report.log")
   const fileURL = "file:///" + encodeURI(candidate.replaceAll(win32.sep, "/"))
   const escaped = (value: string) => JSON.stringify(value).slice(1, -1)
+  expect(exportHome(win32.join(home, "AppData", "report.log"), home)).toBe(expected)
   expect(exportHome(candidate, home)).toBe(expected)
   expect(exportHome(escaped(candidate), home)).toBe(escaped(expected))
   expect(exportHome(escaped(escaped(candidate)), home)).toBe(escaped(escaped(expected)))
   expect(exportHome(encodeURIComponent(candidate), home)).toBe(encodeURIComponent(expected))
   expect(exportHome(fileURL, home)).toBe("file:///~/AppData/report.log")
-  expect(exportHome(win32.join("D:\\", "Users", "Other Profile", "AppData", "report.log"), home)).toBe(expected)
-  expect(exportHome(posix.join("/", "home", "Other Profile", "reports", "log"), home)).toBe("~/reports/log")
+  expect(exportHome(other, home)).toBe(expected)
+  expect(exportHome(other.replaceAll(win32.sep, "/"), home)).toBe("~/AppData/report.log")
+  expect(exportHome(escaped(other), home)).toBe(escaped(expected))
+  expect(exportHome(escaped(escaped(other)), home)).toBe(escaped(escaped(expected)))
+})
+
+test.each([
+  ["cwd=" + posix.join("/", "home", "probe-other-user") + " exit=1 elapsed=3s", "cwd=~ exit=1 elapsed=3s"],
+  [
+    'message="watcher subscribe" path=' + posix.join("/", "Users", "ProbeOtherUser") + " type=entries ignores=0",
+    'message="watcher subscribe" path=~ type=entries ignores=0',
+  ],
+  ["cleared cookies: 3 entries", "cleared cookies: 3 entries"],
+  ["GET https://app.loginom.ai/app/api/users/42/profile", "GET https://app.loginom.ai/app/api/users/42/profile"],
+  ["GET https://loginom.ai/home/index.html status=200", "GET https://loginom.ai/home/index.html status=200"],
+  [
+    'GET https://loginom.ai/app/Users/42 cwd="' + posix.join("/", "home", "probe-other-user", "reports") + '"',
+    'GET https://loginom.ai/app/Users/42 cwd="~/reports"',
+  ],
+])("archives the full diagnostic line %s", async (line, expected) => {
+  const p = profile()
+  put(join(p.logs, "main.log"), line + "\n")
+  const { text, manifest } = await unpack((await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+  })).zip)
+  expect(manifest.files).toContainEqual(expect.objectContaining({ name: "desktop/main.log", status: "included" }))
+  expect(text("desktop/main.log")).toBe(expected + "\n")
+})
+
+test("masks a POSIX home in a file URL", () => {
+  const file = "file://localhost" + posix.join("/", "home", "probe-other-user", "reports", "log")
+  expect(exportHome(file)).toBe("file://localhost~/reports/log")
+})
+
+test("the archive and its residual scan protect 22 browser credential forms", async () => {
+  const p = profile()
+  const secret = "fixture-browser-credential"
+  const cookieArray = JSON.stringify({ cookies: [{ name: "LGSID", value: secret }] })
+  const cookieObject = JSON.stringify({ cookies: { LGSID: secret } })
+  const sessionUrl = "https://app.loginom.ai/app/?sessionid=" + secret
+  const cases = {
+    cookie: "Cookie: LGSID=" + secret,
+    setCookie: "Set-Cookie: LGSID=" + secret + "; Secure",
+    bearer: "Authorization: Bearer " + secret,
+    basic: "Authorization: Basic " + Buffer.from(secret).toString("base64"),
+    cookiesAssignment: "cookies=" + secret,
+    spacedCookiesAssignment: 'COOKIES = "' + secret + '"',
+    inlineArray: 'cookies: ["' + secret + '"]',
+    inlineObject: "cookies: " + JSON.stringify({ LGSID: secret }),
+    cookieArray,
+    cookieObject,
+    cookieString: JSON.stringify({ cookies: secret }),
+    escapedCookie: JSON.stringify(cookieArray),
+    nestedEscapedCookie: JSON.stringify(JSON.stringify(cookieObject)),
+    encodedCookie: encodeURIComponent(cookieArray),
+    session: "https://app.loginom.ai/app/?session=" + secret,
+    sessionId: sessionUrl,
+    sessionUnderscore: "https://app.loginom.ai/app/?session_id=" + secret,
+    sessionDash: "https://app.loginom.ai/app/?session-id=" + secret,
+    sid: "https://app.loginom.ai/app/?sid=" + secret,
+    encodedName: "https://app.loginom.ai/app/?%73id=" + secret,
+    encodedValue: "https://app.loginom.ai/app/?sid=" + encodeURIComponent(secret + " +"),
+    encodedUrl: encodeURIComponent(sessionUrl),
+  }
+  for (const [name, line] of Object.entries(cases)) {
+    expect(hasExportSecret(line), name).toBe(true)
+    put(join(p.logs, name + ".log"), line + "\n")
+  }
+  const { files, manifest } = await unpack((await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+  })).zip)
+  expect(manifest.files).toHaveLength(Object.keys(cases).length)
+  const bytes = Buffer.concat([...files.values()])
+  expect(bytes.includes(secret)).toBe(false)
+  expect(bytes.includes(Buffer.from(secret).toString("base64"))).toBe(false)
 })
 
 test("archives mask cookie arrays and URL sessions while retaining Dock session IDs", async () => {
