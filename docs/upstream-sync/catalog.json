@@ -131,7 +131,7 @@
         "packages/cli/test/updater-install.test.ts"
       ],
       "notes": {
-        "packages/gui-plugins/src/updater/main.ts": "LAB-3017: resolve the Desktop updater through the shared machine policy and profile network mode.",
+        "packages/gui-plugins/src/updater/main.ts": "LAB-3017: use the effective Desktop startup snapshot (machine policy and saved service profile) for the updater.",
         "packages/plugin/src/gui/updater.ts": "LAB-3017: propagate the updater's optional machine-management flag to the settings window."
       }
     },
@@ -517,6 +517,8 @@
       "notes": {
         "packages/desktop/src/main/index.ts": "LAB-3017: resolve the network mode before Electron ready and disable Chromium proxy/PAC in closed modes.",
         "packages/desktop/src/main/desktop.ts": "LAB-3017: pass the startup snapshot to Desktop initialization. LAB-3062: skip dictionary startup while the machine policy is invalid.",
+        "packages/desktop/src/main/plugin/index.ts": "LAB-3017: configure the updater main entry with the same startup snapshot used to gate Chromium and proxy setup.",
+        "packages/desktop/test/loginom/docker/installed-updater-network.mjs": "LAB-3017: verify updater traffic at cold start with a saved service profile and a machine feed, via manual proxy and PAC.",
         "packages/desktop/src/main/constants.ts": "LAB-2918: select the URI scheme for the desktop channel and platform.",
         "packages/desktop/src/main/lifecycle/environment.ts": "LAB-2918: register the desktop channel URI scheme. LAB-3017: configure the Node proxy only in Internet mode.",
         "packages/desktop/src/main/lifecycle/deep-link.ts": "LAB-2918: accept the channel URI from the command line on Windows at both cold and warm starts.",
@@ -796,6 +798,7 @@
         "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
+        "packages/gui-plugins/src/main.ts": "LAB-3017: attach the updater main entry when the host supplies the startup snapshot.",
         "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID.",
         "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures.",
         "packages/app/vite.js": "C3.7b: pre-optimize the lazy local package reader's XML and ZIP dependencies so opening a package does not reload the development window.",

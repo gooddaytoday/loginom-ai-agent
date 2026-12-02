@@ -9,6 +9,11 @@ import { Info, LegacyInfo } from "./service-config"
 
 export type Mode = typeof MachinePolicy.Network.Type
 
+export interface Snapshot {
+  readonly mode: Mode
+  readonly policy: MachinePolicy.Result
+}
+
 // The settings use a separate profile file so they cannot overwrite concurrent edits to permissions and providers.
 // Existing global JSON(C) network values still apply until a user chooses a mode in Settings.
 const preferenceFile = "network.json"

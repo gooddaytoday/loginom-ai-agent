@@ -38,10 +38,11 @@ else if (acquireApplicationLock()) {
   app.on("browser-window-created", (_event, window) => window.once("session-end", endSession))
   registerRendererScheme()
   const { startupNetwork } = await import("./lifecycle/startup-network")
-  const { network, restricted } = await startupNetwork()
+  const network = await startupNetwork()
+  const restricted = network.policy.kind === "invalid"
 
   // Chromium consumes its proxy switches before ready and can fetch a PAC during the first window's startup.
-  if (network !== "online") app.commandLine.appendSwitch("no-proxy-server")
+  if (network.mode !== "online") app.commandLine.appendSwitch("no-proxy-server")
   if (restricted) disableExternalStartup()
 
   // Window first, then the bundle: starting the import before ready delays ready itself, because the
@@ -65,6 +66,6 @@ else if (acquireApplicationLock()) {
     if (earlyWindowClosed()) return
 
     const { startDesktop } = await import("./desktop")
-    startDesktop(network, restricted)
+    startDesktop(network)
   })
 }

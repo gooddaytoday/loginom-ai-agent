@@ -1,7 +1,7 @@
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { NodePath } from "@effect/platform-node"
 import { Effect } from "effect"
-import { serviceNetworkMode } from "../service/service-identity"
+import { serviceNetworkSnapshot } from "../service/service-identity"
 import { getUserShell, loadShellEnv } from "../service/shell-env"
 
 const preferApplicationEnvironment = Effect.fnUntraced(function* (restricted: boolean) {
@@ -24,9 +24,7 @@ export function startupNetwork() {
       const policy = yield* Effect.promise(MachinePolicy.read)
       const restricted = policy.kind === "invalid"
       yield* preferApplicationEnvironment(restricted)
-      const network = yield* Effect.promise(() => serviceNetworkMode(policy))
-
-      return { network, restricted }
+      return yield* Effect.promise(() => serviceNetworkSnapshot(policy))
     }).pipe(Effect.provide(NodePath.layer)),
   )
 }

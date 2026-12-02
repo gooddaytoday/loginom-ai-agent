@@ -44,10 +44,12 @@ export function serviceFile() {
   return path.join(state, directory, `service-${identity}.json`)
 }
 
-export async function serviceNetworkMode(policy: MachinePolicy.Result) {
+export async function serviceNetworkSnapshot(policy: MachinePolicy.Result): Promise<NetworkMode.Snapshot> {
   const configHome = process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config")
   const config = process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? path.join(configHome, directory)
-  return NetworkMode.readService(config, `service-${identity}.json`, policy)
+  const mode = await NetworkMode.readService(config, `service-${identity}.json`, policy)
+
+  return { mode, policy }
 }
 
 /**

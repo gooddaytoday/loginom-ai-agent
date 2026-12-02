@@ -1,4 +1,4 @@
-import type { Mode } from "@loginom-ai-agent/product/network-mode"
+import type { Snapshot } from "@loginom-ai-agent/product/network-mode"
 import { NodeFileSystem, NodePath } from "@effect/platform-node"
 import { app } from "electron"
 import { Cause, Effect, Exit, Layer, Runtime } from "effect"
@@ -57,7 +57,7 @@ const runMain = Runtime.makeRunMain(({ fiber, teardown }) => {
   })
 })
 
-export function startDesktop(network: Mode, restricted: boolean) {
+export function startDesktop(network: Snapshot) {
   marks.bundle = Date.now()
 
   runIpc().pipe(
@@ -65,7 +65,7 @@ export function startDesktop(network: Mode, restricted: boolean) {
     Effect.provide(BackgroundService.layer),
     Effect.provide(DesktopCredentials.layer),
     Effect.provide(DesktopCli.layer),
-    Effect.provide(DesktopInitialization.layer(network, restricted)),
+    Effect.provide(DesktopInitialization.layer(network)),
     Effect.provide(ApplicationLifecycle.layer),
     Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer)),
     Effect.scoped,
