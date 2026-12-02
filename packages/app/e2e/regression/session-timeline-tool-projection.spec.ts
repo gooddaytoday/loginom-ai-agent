@@ -20,6 +20,7 @@ import {
   sessionID,
   setupTimeline,
   status,
+  stepStarted,
   textPart,
   toolPart,
   userMessage,
@@ -912,17 +913,21 @@ const readyConnection = {
   },
 }
 
-test("Loginom: a retry with a new operation ID needs a matching terminal receipt", async ({ page, context }) => {
+const retryReadInput = { source_operation_id: "configure-orders", execution: "existing", read: { ports: [0] } }
+const retryReadNode = { guid: "orders", label: "Orders", type: "imports.text" }
+const readReceipt = { v: 1, operationId: "new-read", kind: "read", phase: "read", node: retryReadNode }
+const runningRead = { loginomPending: true, loginom: { ...readReceipt, state: "running" } }
+const completedRead = { loginom: { ...readReceipt, state: "settled", status: "SUCCEEDED" } }
+
+function retryReadHistory(): SessionMessageInfo[] {
   const secret = "Bearer must-not-copy /private/example.lgp password=do-not-copy"
-  const input = { source_operation_id: "configure-orders", execution: "existing", read: { ports: [0] } }
-  const node = { guid: "orders", label: "Orders", type: "imports.text" }
 
   const failedRead = (attempt: number) =>
     toolPart(
       attempt === 1 ? "prt_loginom_read_first" : "prt_loginom_read_second",
       readTool,
       "error",
-      { ...input, read: attempt === 1 ? undefined : input.read, operation_id: `read-${attempt}` },
+      { ...retryReadInput, read: attempt === 1 ? undefined : retryReadInput.read, operation_id: `read-${attempt}` },
       {
         error: secret,
         metadata: {
@@ -933,14 +938,14 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
             state: "settled",
             status: "FAILED",
             phase: "read",
-            node,
+            node: retryReadNode,
             readSelection: { ports: [0], variablePorts: [] },
           },
         },
       },
     )
 
-  const history: SessionMessageInfo[] = [
+  return [
     userMessage(),
     assistantMessage([failedRead(1)]),
     assistantMessage(
@@ -948,7 +953,20 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
       { id: "msg_loginom_parallel_step" },
     ),
   ]
+}
 
+function retryReadPart(metadata: Record<string, JsonValue>, execution = retryReadInput.execution) {
+  return toolPart(
+    "prt_loginom_read_retry",
+    readTool,
+    "completed",
+    { ...retryReadInput, execution, operation_id: "new-read", budget_ms: 10_000 },
+    { metadata },
+  )
+}
+
+test("Loginom: a retry with a new operation ID needs a matching terminal receipt", async ({ page, context }) => {
+  const history = retryReadHistory()
   let retries = 0
   let retryID: string | undefined
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
@@ -1008,57 +1026,30 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   await expect(pending).toBeVisible()
   await expect(attention).toBeVisible()
 
-  const result = (metadata: Record<string, JsonValue>, execution = input.execution, poll?: Record<string, JsonValue>) =>
-    assistantMessage(
-      [
-        toolPart(
-          "prt_loginom_read_retry",
-          readTool,
-          "completed",
-          { ...input, execution, operation_id: "new-read", budget_ms: 10_000 },
-          { metadata },
-        ),
-        ...(poll
-          ? [
-              toolPart(
-                "prt_loginom_read_poll",
-                "loginom_dock_node_wait",
-                "completed",
-                { operation_id: "new-read" },
-                { metadata: poll },
-              ),
-            ]
-          : []),
-      ],
-      { id: "msg_loginom_retried", parentID: retryID, created: 1700000005000 },
-    )
-
-  const receipt = { v: 1, operationId: "new-read", kind: "read", phase: "read", node }
-  const running = { loginomPending: true, loginom: { ...receipt, state: "running" } }
-  const completed = { loginom: { ...receipt, state: "settled", status: "SUCCEEDED" } }
-  history.push(result(running))
-  await page.reload()
+  const result = { id: "msg_loginom_retried", parentID: retryID, created: 1700000005000 }
+  const step = assistantMessage([], result)
+  const read = retryReadPart(runningRead)
+  await timeline.transport.waitForConnection()
+  await timeline.send([
+    stepStarted(step),
+    ...partUpdated({ ...read, messageID: result.id }),
+    messageUpdated(step),
+  ])
+  await timeline.waitForPart(read.id)
   await expect(pending).toBeVisible()
   await expect(succeeded).toHaveCount(0)
   await expect(attention).toBeVisible()
 
-  const unconfirmed = page.getByText("После повтора выполнение шага не подтверждено.")
-
-  for (const unrelated of [
-    result({}),
-    result({ loginom: { ...completed.loginom, node: { ...node, guid: "another-node" } } }),
-    result({ loginom: { ...completed.loginom, kind: "execute" } }),
-    result(completed, "execute"),
-  ]) {
-    history[history.length - 1] = unrelated
-    await page.reload()
-    await expect(unconfirmed).toBeVisible()
-    await expect(succeeded).toHaveCount(0)
-    await expect(attention).toBeVisible()
-  }
-
-  history[history.length - 1] = result(running, "existing", completed)
-  await page.reload()
+  const poll = toolPart(
+    "prt_loginom_read_poll",
+    "loginom_dock_node_wait",
+    "completed",
+    { operation_id: "new-read" },
+    { metadata: completedRead },
+  )
+  const pollEvents = partUpdated({ ...poll, messageID: result.id })
+  history.push(assistantMessage([read, poll], result))
+  await timeline.send(pollEvents)
   await expect(succeeded).toBeVisible()
   const receiptRow = page.locator('[data-timeline-part-id="prt_loginom_read_poll"]')
   await expect(receiptRow.getByText("Вы повторили шаг", { exact: true })).toBeVisible()
@@ -1083,6 +1074,51 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   await expect(receiptRow.getByText("Вы повторили шаг", { exact: true })).toBeVisible()
   await expect(succeeded).toHaveCount(1)
 })
+
+const unconfirmedReadResults: { reason: string; metadata: Record<string, JsonValue>; execution?: string }[] = [
+  { reason: "a result without a receipt", metadata: {} },
+  {
+    reason: "a receipt for another node",
+    metadata: { loginom: { ...completedRead.loginom, node: { ...retryReadNode, guid: "another-node" } } },
+  },
+  {
+    reason: "a receipt for another operation kind",
+    metadata: { loginom: { ...completedRead.loginom, kind: "execute" } },
+  },
+  { reason: "a result with another execution mode", metadata: completedRead, execution: "execute" },
+]
+
+for (const { reason, metadata, execution } of unconfirmedReadResults) {
+  test(`Loginom: ${reason} cannot confirm a retry with a new operation ID`, async ({ page }) => {
+    const retry = userMessage([userText("Запрос на повтор отправлен")], {
+      id: "msg_loginom_retry_request",
+      created: 1700000004000,
+    })
+    retry.metadata = {
+      displayText: "Запрос на повтор отправлен",
+      loginomRetry: "prt_loginom_read_second",
+      loginomRetryMessage: "msg_loginom_parallel_step",
+    }
+
+    const result = assistantMessage([retryReadPart(metadata, execution)], {
+      id: "msg_loginom_retried",
+      parentID: retry.id,
+      created: 1700000005000,
+    })
+
+    await setupTimeline(page, {
+      locale: "ru",
+      tabs: [sessionID],
+      sessionMessages: [...retryReadHistory(), retry, result],
+    })
+
+    await expect(page.getByText("После повтора выполнение шага не подтверждено.")).toBeVisible()
+    await expect(page.getByText("Вы повторили шаг", { exact: true })).toHaveCount(0)
+    await expect(
+      page.locator("[data-titlebar-tab]:visible").getByRole("img", { name: "Шаг Loginom требует внимания" }),
+    ).toBeVisible()
+  })
+}
 
 test("Loginom: retry waits for a live connection even when Host status is ready", async ({ page }, testInfo) => {
   let reachable = false
