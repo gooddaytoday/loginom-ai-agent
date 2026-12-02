@@ -221,7 +221,7 @@ export function hasExportSecret(text: string) {
   const hasAssignment = (source: string) => {
     // An unquoted "cookies:" label can introduce a count. Require an array or object after it.
     const fields =
-      /\b(?!cookies\s*:(?!\s*[\[{]))(?:api[_-]?key|authorization|password|passwd|(?:set-)?cookies?|access[_-]?token|refresh[_-]?token)\b(?:\\*["'])?\s*[:=]\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&#]+)/gi
+      /\b(?!cookies\s*:\s*\d+(?=\s|$|[,;.)"\\]))(?:api[_-]?key|authorization|password|passwd|(?:set-)?cookies?|access[_-]?token|refresh[_-]?token)\b(?:\\*["'])?\s*[:=]\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&#]+)/gi
     for (const [, value] of source.matchAll(fields)) if (isUnmasked(value)) return true
     // Session metadata in a journal identifies Dock. Only URL parameters carry browser credentials here.
     for (const [, key, value] of source.matchAll(/[?&#]([^?&#=\s"'\\]+)=([^?&#\s"'\\]+)/g)) {
@@ -238,7 +238,7 @@ export function hasExportSecret(text: string) {
 
 const posixHome = /(?:\/Users\/|\/home\/)[^/\s"'\\]+/g
 // Match URL paths first so route segments cannot be mistaken for filesystem paths.
-const urlPath = /(?<![A-Za-z\d+.-])([A-Za-z][A-Za-z\d+.-]*):\/\/[^\s"'\\?#<>`]*/
+const urlPath = /(?<![A-Za-z\d+.-])(https?):\/\/[^\s"'\\?#<>`;,]*/
 const urlOrPosixHome = new RegExp(urlPath.source + "|" + posixHome.source, "g")
 
 export function exportHome(input: string | TrackedRedaction, home = homedir()) {
@@ -253,7 +253,8 @@ export function exportHome(input: string | TrackedRedaction, home = homedir()) {
   text.replace(/[A-Za-z]:(?:\\+|\/)Users(?:\\+|\/)[^\\/"'\r\n]+/gi, () => "~")
   text.replace(urlOrPosixHome, (match: string, scheme: string | undefined) => {
     if (!scheme) return "~"
-    return scheme.toLowerCase() === "file" ? match.replace(posixHome, "~") : match
+    // A web route such as /users/42 stays readable; a home directory inside the path is still masked.
+    return match.replace(/(?:\/Users\/|\/home\/)[^/\s"'\\]+(?=\/)/g, "~")
   })
   return text.value
 }
