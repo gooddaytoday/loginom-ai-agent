@@ -1,5 +1,8 @@
 import { Panel, Slot, useDrawer, usePlugin, type PanelProps, type PanelTab, type Plugin } from "@opencode/plugin/gui"
+import { toolTitle } from "@opencode/session-ui/message"
+import { createMediaQuery } from "@solid-primitives/media"
 import { Button } from "@opencode/ui/button"
+import { useI18n } from "@opencode/ui/context/i18n"
 import { Icon } from "@opencode/ui/icon"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
@@ -28,8 +31,9 @@ function Files(props: { title: string; items: ReturnType<typeof turnReview>["att
   )
 }
 
-function FilesAndSteps(props: Pick<PanelProps, "session">) {
+function FilesAndSteps(props: Pick<PanelProps, "session"> & { dialog?: true }) {
   const ctx = usePlugin<typeof definition>()
+  const i18n = useI18n()
   const drawer = useDrawer()
   const [section, setSection] = createSignal<(typeof sections)[number]>("plan")
 
@@ -37,15 +41,15 @@ function FilesAndSteps(props: Pick<PanelProps, "session">) {
     const data = props.session.server.data.session
     const id = props.session.id
 
-    return turnReview(ctx, data.message.list(id), data.get(id)?.revert?.messageID)
+    return turnReview({ t: ctx.t, toolTitle: (tool) => toolTitle(tool, i18n) }, data.message.list(id), data.get(id)?.revert?.messageID)
   })
 
   return (
     <section
       aria-label={ctx.t("turnReview.title")}
       class="min-h-0 p-3 text-13-regular"
-      classList={{ "overflow-y-auto": !drawer }}
-      data-scrollable={drawer ? undefined : ""}
+      classList={{ "overflow-y-auto": !drawer && !props.dialog }}
+      data-scrollable={drawer || props.dialog ? undefined : ""}
     >
       <Show when={drawer}>
         {(mobile) => (
@@ -82,7 +86,7 @@ function FilesAndSteps(props: Pick<PanelProps, "session">) {
       <Switch>
         <Match when={section() === "plan"}>
           <Show when={review().plan.length} fallback={<p>{ctx.t("turnReview.noPlan")}</p>}>
-            <ol class="list-decimal space-y-2 ps-5">
+            <ol aria-label={ctx.t("turnReview.plan")} class="list-decimal space-y-2 ps-5">
               <For each={review().plan}>
                 {(todo) => (
                   <li class="break-words">
@@ -104,7 +108,7 @@ function FilesAndSteps(props: Pick<PanelProps, "session">) {
         </Match>
         <Match when={section() === "journal"}>
           <Show when={review().journal.length} fallback={<p>{ctx.t("turnReview.noSteps")}</p>}>
-            <ol class="list-decimal space-y-2 break-words ps-5">
+            <ol aria-label={ctx.t("turnReview.journal")} class="list-decimal space-y-2 break-words ps-5">
               <For each={review().journal}>{(step) => <li>{step}</li>}</For>
             </ol>
           </Show>
@@ -123,6 +127,7 @@ function FilesAndSteps(props: Pick<PanelProps, "session">) {
 
 export function registerFilesAndSteps(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   const key = `${ctx.id}:${panelID}`
+  const overlay = createMediaQuery("(max-width: 1000px)")
 
   const tab: PanelTab = {
     id: panelID,
@@ -143,7 +148,7 @@ export function registerFilesAndSteps(ctx: Parameters<Plugin.Setup<typeof defini
       order: 35,
       icon: "file-document",
     },
-    list: (input) => (input.open.includes(panelID) ? [tab] : []),
+    list: (input) => (!overlay() && input.open.includes(panelID) ? [tab] : []),
     render: (props) => <FilesAndSteps session={props.session} />,
   })
 
@@ -161,8 +166,17 @@ export function registerFilesAndSteps(ctx: Parameters<Plugin.Setup<typeof defini
             size="small"
             class="shrink-0 whitespace-nowrap"
             aria-label={ctx.t("turnReview.title")}
-            aria-expanded={ctx.layout.state(key, input.session) === "visible"}
-            onClick={() => ctx.layout.toggle(key, input.session)}
+            aria-haspopup={overlay() ? "dialog" : undefined}
+            aria-expanded={overlay() ? undefined : ctx.layout.state(key, input.session) === "visible"}
+            onClick={() => {
+              if (!overlay()) return ctx.layout.toggle(key, input.session)
+
+              ctx.dialogs.open(() => (
+                <ctx.ui.Dialog title={ctx.t("turnReview.title")}>
+                  <FilesAndSteps session={input.session} dialog />
+                </ctx.ui.Dialog>
+              ))
+            }}
           >
             <Icon name="file-document" size="small" />
             <Show when={showLabel()}>{ctx.t("turnReview.title")}</Show>

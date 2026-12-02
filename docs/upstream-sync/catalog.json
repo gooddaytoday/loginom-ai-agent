@@ -28,6 +28,7 @@
       ],
       "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes.",
       "notes": {
+        "packages/session-ui/src/message/current-message.tsx": "LAB-2985: expose the timeline's localized tool title through the existing message entry point.",
         "packages/ui/src/i18n/en.ts": "LAB-2985: explain the fork action in the message menu.",
         "packages/ui/src/i18n/ru.ts": "LAB-2985: use the prototype's fork label and explanation from decision В-125.",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step.",
@@ -68,6 +69,7 @@
         "packages/session-ui/src/tools/tool-renderer.tsx"
       ],
       "notes": {
+        "packages/session-ui/src/tools/tool-renderer.tsx": "LAB-2985: share the existing localized tool titles with the Files and steps journal.",
         "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-2985: register the Loginom Files and steps panel for active conversations.",
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label."
       }
@@ -205,7 +207,11 @@
         "packages/core/src/plugin/product.ts", "packages/core/src/plugin/host.ts", "packages/core/src/plugin/storage.ts",
         "packages/protocol/openapi.json", "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",
         "packages/server/test/loginom-instructions.test.ts"
-      ]
+      ],
+      "notes": {
+        "packages/core/src/session/instruction-entry.ts": "LAB-2985: also record the file instruction source when it reaches the prepared system prompt.",
+        "packages/server/test/loginom-instructions.test.ts": "LAB-2985: verify delivery of distinct settings and file instruction sources, including when a hook removes the settings instructions."
+      }
     },
     {
       "id": "CAT-20",
@@ -556,12 +562,12 @@
         "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
-        "packages/gui-plugins/src/loginom-gui/files-and-steps.tsx": "LAB-2985: render the plan, files, and journal in the desktop side panel and mobile drawer.",
-        "packages/gui-plugins/src/loginom-gui/turn-review.ts": "LAB-2985: project the current answer's files and steps from delivered messages and receipts.",
+        "packages/gui-plugins/src/loginom-gui/files-and-steps.tsx": "LAB-2985: open Files and steps over the conversation through 1000 pixels and use the side panel on wider screens.",
+        "packages/gui-plugins/src/loginom-gui/turn-review.ts": "LAB-2985: project the current answer's verified file creations, journal and applied instruction sources.",
         "packages/gui-plugins/src/loginom-gui/i18n/en.ts": "LAB-2985: add the Files and steps panel copy.",
         "packages/gui-plugins/src/loginom-gui/i18n/ru.ts": "LAB-2985: add the Russian Files and steps panel copy.",
         "packages/gui-plugins/src/loginom-gui/documentation-run.ts": "LAB-2985: share the parser for completed local document output receipts.",
-        "packages/gui-plugins/src/loginom-gui/step-phrase.ts": "LAB-2985: share the saved package path from the completed receipt with the panel.",
+        "packages/gui-plugins/src/loginom-gui/step-phrase.ts": "LAB-2985: share the saved package path with the panel once the receipt confirms presence and reopening.",
         "packages/gui-plugins/src/loginom-gui/step-renderer.tsx": "LAB-2985: read host error codes as strings at the step renderer boundary.",
         "packages/gui-plugins/src/loginom-gui/documentation-driver.ts": "LAB-3030: keep the run folder after a download failure and remove the unused conversation.",
         "packages/gui-plugins/src/loginom-gui/documentation-machine.ts": "LAB-3030: retain the requested copy disposition across cleanup retries."
@@ -824,7 +830,7 @@
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2697: exercise publication-bound mutations, recovery from two tabs, and hide the previous card’s actions during a continuation and restore them after a stop in both timelines.",
         "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing. LAB-2985: remove the unused skill documentation link styles.",
         "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",
-        "packages/app/e2e/regression/review.spec.ts": "LAB-2620: align the completed compaction fixture with the current protocol. LAB-2985: navigate the Russian Files and steps panel and verify visible plan items, confirmed files, and journal entries at 1440 and 390 pixels.",
+        "packages/app/e2e/regression/review.spec.ts": "LAB-2620: align the completed compaction fixture with the current protocol. LAB-2985: verify the Russian Files and steps panel at 1440, 900 and 390 pixels, including confirmed creations, journal labels and applied instructions.",
         "packages/app/e2e/regression/session-panel-scrollbar.spec.ts": "LAB-2620: remove an unused chat panel locator.",
         "packages/app/e2e/regression/settings.spec.ts": "C2.12 (CON-06): Loginom settings drain, catalog readiness, and applied/failed RPC events. C2.6: own-server ordering after reconnect and short-key warning. LAB-2308: automatic startup across plugin registration, Host handshake, one dropped status request, and catalog readiness. C5 (CON-08): Retry unavailable status RPCs, refresh on the restored connection's ready event, and acknowledge the failure notice from the form. LAB-2521: retry after unlocking Secret Service and enter a replacement password if the key is missing. LAB-2620: type the activity fixture and handle an optional Web Locks name.",
         "packages/gui-plugins/src/loginom-gui/machine.ts": "LAB-2521: keep connection settings editable when a Secret Service key is lost, distinguish a keyring failure from a Loginom service outage, and reread the profile only on explicit Retry.",
@@ -887,7 +893,14 @@
         "packages/schema/src/project.ts", "packages/protocol/src/groups/project.ts", "packages/protocol/src/groups/experimental.ts",
         "packages/server/src/handlers/persistent-pty.ts", "packages/server/src/handlers/session.ts",
         "packages/client/src/solid/data.ts", "packages/**"
-      ]
+      ],
+      "notes": {
+        "packages/core/src/tool/plugin/patch.ts": "LAB-2985: record newly created patch targets independently of the patch command and diff status.",
+        "packages/core/test/tool-patch.test.ts": "LAB-2985: distinguish a newly created patch target from replacement, including a target written during permission approval.",
+        "packages/loginom-agent/src/loginom-metadata.ts": "LAB-2985: decode the export freshness evidence when present in the receipt.",
+        "packages/loginom-runtime/client/lib/user-results.mjs": "LAB-2985: retain checked creation or replacement evidence in the export receipt.",
+        "packages/loginom-runtime/client/test/loginom-feed-metadata.test.mjs": "LAB-2985: verify both native export freshness bases survive receipt projection."
+      }
     }
   ]
 }

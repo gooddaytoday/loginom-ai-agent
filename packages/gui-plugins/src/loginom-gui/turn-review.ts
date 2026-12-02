@@ -1,20 +1,24 @@
 import { ExportMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
-import type { SessionMessageInfo, SessionMessageToolStateCompleted } from "@opencode/client/promise"
+import type {
+  SessionMessageAssistantTool,
+  SessionMessageInfo,
+  SessionMessageToolStateCompleted,
+} from "@opencode/client/promise"
 import type { Plugin } from "@opencode/plugin/gui"
 import { sessionTodos } from "@opencode/session-ui/todos"
 import { getFilename } from "@opencode/util/path"
 import { Option, Predicate, Schema } from "effect"
-import { documentationOutput } from "./documentation-run"
 import type definition from "./index"
-import { completedUpload, decodeFacts, loginomStepPhrase, savedPackagePath, uploadPhrase } from "./step-phrase"
+import { documentationOutput } from "./documentation-run"
+import { completedUpload, confirmedSavedPackagePath, decodeFacts, loginomStepPhrase, uploadPhrase } from "./step-phrase"
 
-type Copy = Pick<Parameters<Plugin.Setup<typeof definition>>[0], "t">
+type Copy = Pick<Parameters<Plugin.Setup<typeof definition>>[0], "t"> & {
+  toolTitle: (tool: SessionMessageAssistantTool) => string
+}
 
 const decodeExport = Schema.decodeUnknownOption(Schema.Struct({ export: ExportMetadata }))
 
-const decodeAddedFiles = Schema.decodeUnknownOption(
-  Schema.Array(Schema.Struct({ file: Schema.NonEmptyString, status: Schema.String })),
-)
+const decodeCreatedFiles = Schema.decodeUnknownOption(Schema.Array(Schema.NonEmptyString))
 
 const decodeSaveParameters = Schema.decodeUnknownOption(
   Schema.Struct({ conflict_policy: Schema.optionalKey(Schema.Literals(["fail", "replace"])) }),
@@ -63,17 +67,24 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
   for (const message of turn) {
     if (message.type === "skill") instructions.add(copy.t("turnReview.skill", { name: message.name }))
 
-    if (message.type === "system" && message.metadata?.notice === "instructions") {
-      const sources = message.metadata.instructionSources
+    if (message.type !== "assistant") continue
 
-      if (Array.isArray(sources)) {
-        for (const source of sources) {
-          if (Predicate.isString(source)) instructions.add(getFilename(source))
+    const sources = message.metadata?.instructionSources
+
+    if (Array.isArray(sources)) {
+      for (const source of sources.filter(Predicate.isString)) {
+        switch (source) {
+          case "api/loginom-profile":
+            instructions.add(copy.t("turnReview.profileInstructions"))
+            break
+          case "core/instructions":
+            instructions.add(copy.t("turnReview.fileInstructions"))
+            break
+          default:
+            instructions.add(getFilename(source))
         }
       }
     }
-
-    if (message.type !== "assistant") continue
 
     for (const tool of message.content) {
       if (tool.type !== "tool" || tool.name === "todowrite") continue
@@ -95,24 +106,24 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
 
         if (facts?.state !== "settled" || facts.status !== "SUCCEEDED" || state.status !== "completed") continue
 
+        if (facts.kind === "save") {
+          const path = confirmedSavedPackagePath(facts)
+          const parameters = Option.getOrUndefined(decodeSaveParameters(state.input.parameters))
+
+          journal.push(path ? loginomStepPhrase(copy, receipt) : copy.t("verified.saveCompleted"))
+
+          if (path && state.input.action_key === "package.save_as" && parameters && parameters.conflict_policy !== "replace")
+            addFile(path)
+
+          continue
+        }
+
         if (facts.kind !== "upload") journal.push(loginomStepPhrase(copy, receipt))
 
         const exported = Option.getOrUndefined(decodeExport(state.metadata?.loginom))?.export
 
-        if (exported) {
+        if (exported?.freshnessBasis === "native_absence_check_and_completed_execution")
           addFile(exported.destination, exported.name)
-        } else if (facts.kind === "export") {
-          for (const file of facts.files ?? []) {
-            if (file.name) created.set(file.artifactId, { name: file.name })
-          }
-        }
-
-        if (facts.kind === "save" && state.input.action_key === "package.save_as") {
-          const parameters = Option.getOrUndefined(decodeSaveParameters(state.input.parameters))
-          const path = savedPackagePath(facts)
-
-          if (parameters && parameters.conflict_policy !== "replace" && path) addFile(path)
-        }
 
         continue
       }
@@ -129,9 +140,7 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
       }
 
       if (tool.name === "patch" && !tool.executed) {
-        for (const file of Option.getOrElse(decodeAddedFiles(state.metadata?.files), () => [])) {
-          if (file.status === "added") addFile(file.file)
-        }
+        for (const path of Option.getOrElse(decodeCreatedFiles(state.metadata?.createdFiles), () => [])) addFile(path)
       }
 
       if (tool.name === "package_docs_run" && !tool.executed && state.input.operation === "emit") {
@@ -142,7 +151,7 @@ export function turnReview(copy: Copy, messages: readonly SessionMessageInfo[], 
         }
       }
 
-      journal.push(copy.t("turnReview.tool", { name: tool.name }))
+      journal.push(copy.t("turnReview.tool", { name: copy.toolTitle(tool) }))
     }
   }
 

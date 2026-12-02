@@ -10,6 +10,8 @@ export const dict = {
   "turnReview.attached": "Attached",
   "turnReview.created": "Created",
   "turnReview.instructions": "Instructions the agent uses",
+  "turnReview.profileInstructions": "Instructions from settings",
+  "turnReview.fileInstructions": "Instructions from files",
   "turnReview.attachment": "Attachment",
   "turnReview.noPlan": "No plan yet.",
   "turnReview.noFiles": "No files yet.",

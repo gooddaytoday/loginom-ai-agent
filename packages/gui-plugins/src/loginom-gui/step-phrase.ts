@@ -77,6 +77,14 @@ export function savedPackagePath(facts?: Facts) {
   }
 }
 
+export function confirmedSavedPackagePath(facts: Facts) {
+  const evidence = facts.evidence?.flatMap((item) => Option.toArray(decodeEvidence(item))) ?? []
+  const presence = evidence.findLast((item) => item.kind === "savedFilePresence")
+
+  if (presence?.fileExists === true && evidence.some((item) => item.kind === "reopenedGraphRead"))
+    return savedPackagePath(facts)
+}
+
 export function nativeFailure(facts?: Facts) {
   const error = facts?.error
 

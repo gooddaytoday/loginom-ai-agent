@@ -11,6 +11,8 @@ export const dict = {
   "turnReview.attached": "Приложено",
   "turnReview.created": "Создано",
   "turnReview.instructions": "Агент учитывает",
+  "turnReview.profileInstructions": "Инструкции из настроек",
+  "turnReview.fileInstructions": "Инструкции из файлов",
   "turnReview.attachment": "Вложение",
   "turnReview.noPlan": "Плана пока нет.",
   "turnReview.noFiles": "Файлов пока нет.",

@@ -14,9 +14,10 @@ import { readFile } from "node:fs/promises"
 
 test.use({ viewport: { width: 1440, height: 900 } })
 
-for (const width of [1440, 390]) {
+for (const width of [1440, 900, 390]) {
   test.describe(`Russian conversation (${width})`, () => {
     const mobile = width === 390
+    const overlay = width <= 1000
     test.use({ viewport: { width, height: mobile ? 844 : 900 }, hasTouch: mobile, isMobile: mobile })
 
     test("shows the turn's plan, attached and created files, and completed steps", async ({ page }) => {
@@ -34,57 +35,137 @@ for (const width of [1440, 390]) {
           mime: "text/csv",
           url: "data:text/csv;base64,Y2l0eSxhbW91bnQK",
         }]),
-        assistantMessage([
-          toolPart("tool_review_plan", "todowrite", "completed", {
-            todos: [
-              { content: "Проверить продажи", status: "completed" },
-              { content: "Подготовить отчёт", status: "pending" },
-            ],
-          }),
-          toolPart("tool_review_run", "loginom_dock_step_submit", "completed", {}, {
-            metadata: {
-              loginom: {
-                v: 1, operationId: "review", state: "settled", status: "SUCCEEDED", kind: "execute",
-                node: { guid: "sales", label: "Продажи", type: "transformations.filter" },
-              },
-            },
-          }),
-          toolPart("tool_review_write", "write", "completed", { path: "Отчёт.csv" }, {
-            output: "Created file successfully: Отчёт.csv",
-          }),
-          toolPart("tool_review_export", "loginom_dock_step_submit", "completed", {}, {
-            metadata: {
-              loginom: {
-                v: 1,
-                operationId: "review-export",
-                state: "settled",
-                status: "SUCCEEDED",
-                kind: "export",
-                files: [{ artifactId: "verified", name: "Выгрузка.csv", bytes: 42 }],
-                export: {
-                  artifactId: "verified",
-                  verificationId: "verification",
-                  name: "Выгрузка.csv",
-                  destination: "/outputs/Выгрузка.csv",
-                  bytes: 42,
-                  sha256: "a".repeat(64),
-                  node: { documentId: "document", workflowId: "workflow", nodeId: "node" },
+        {
+          ...assistantMessage([
+            toolPart("tool_review_plan", "todowrite", "completed", {
+              todos: [
+                { content: "Проверить продажи", status: "completed" },
+                { content: "Подготовить отчёт", status: "pending" },
+              ],
+            }),
+            toolPart("tool_review_run", "loginom_dock_step_submit", "completed", {}, {
+              metadata: {
+                loginom: {
+                  v: 1, operationId: "review", state: "settled", status: "SUCCEEDED", kind: "execute",
+                  node: { guid: "sales", label: "Продажи", type: "transformations.filter" },
                 },
               },
-            },
-          }),
-          toolPart(
-            "tool_review_save",
-            "loginom_dock_action_run",
-            "completed",
-            { action_key: "package.save_as", parameters: { conflict_policy: "fail" } },
-            { metadata: { loginom: Schema.decodeUnknownSync(Schema.MutableJson)(receipts.save) } },
-          ),
-          toolPart("tool_review_overwrite", "write", "completed", { path: "Старый.csv" }, {
-            output: "Wrote file successfully: Старый.csv",
-          }),
-          toolPart("tool_review_failed", "write", "error", { path: "Не создан.csv" }),
-        ]),
+            }),
+            toolPart("tool_review_write", "write", "completed", { path: "Отчёт.csv" }, {
+              output: "Created file successfully: Отчёт.csv",
+            }),
+            toolPart("tool_review_export", "loginom_dock_step_submit", "completed", {}, {
+              metadata: {
+                loginom: {
+                  v: 1,
+                  operationId: "review-export",
+                  state: "settled",
+                  status: "SUCCEEDED",
+                  kind: "export",
+                  files: [{ artifactId: "verified", name: "Выгрузка.csv", bytes: 42 }],
+                  export: {
+                    artifactId: "verified",
+                    verificationId: "verification",
+                    name: "Выгрузка.csv",
+                    destination: "/outputs/Выгрузка.csv",
+                    bytes: 42,
+                    sha256: "a".repeat(64),
+                    freshnessBasis: "native_absence_check_and_completed_execution",
+                    node: { documentId: "document", workflowId: "workflow", nodeId: "node" },
+                  },
+                },
+              },
+            }),
+            toolPart("tool_review_replace_export", "loginom_dock_node_apply", "completed", { overwrite: "replace" }, {
+              metadata: {
+                loginom: {
+                  v: 1,
+                  operationId: "review-replace-export",
+                  state: "settled",
+                  status: "SUCCEEDED",
+                  kind: "export",
+                  files: [{ artifactId: "replacement", name: "Заменён.csv", bytes: 42 }],
+                  export: {
+                    artifactId: "replacement",
+                    verificationId: "verification-replace",
+                    name: "Заменён.csv",
+                    destination: "/outputs/Заменён.csv",
+                    bytes: 42,
+                    sha256: "a".repeat(64),
+                    freshnessBasis: "explicit_replace_and_completed_native_execution",
+                    node: { documentId: "document", workflowId: "workflow", nodeId: "node" },
+                  },
+                },
+              },
+            }),
+            toolPart(
+              "tool_review_save",
+              "loginom_dock_action_run",
+              "completed",
+              { action_key: "package.save_as", parameters: { conflict_policy: "fail" } },
+              {
+                metadata: {
+                  loginom: Schema.decodeUnknownSync(Schema.MutableJson)({
+                    ...receipts.save,
+                    evidence: [...receipts.save.evidence, { kind: "savedFilePresence", fileExists: true }],
+                  }),
+                },
+              },
+            ),
+            toolPart(
+              "tool_review_missing_save",
+              "loginom_dock_action_run",
+              "completed",
+              { action_key: "package.save_as", parameters: { conflict_policy: "fail" } },
+              {
+                metadata: {
+                  loginom: {
+                    ...receipts.save,
+                    operationId: "review-missing-save",
+                    evidence: [
+                      { kind: "saved", path: "/user/Не найден.lgp" },
+                      { kind: "reopenedGraphRead", nodeCount: 2, scope: "activeWorkflow" },
+                      { kind: "savedFilePresence", fileExists: false },
+                    ],
+                  },
+                },
+              },
+            ),
+            toolPart(
+              "tool_review_unopened_save",
+              "loginom_dock_action_run",
+              "completed",
+              { action_key: "package.save_as", parameters: { conflict_policy: "fail" } },
+              {
+                metadata: {
+                  loginom: {
+                    ...receipts.save,
+                    operationId: "review-unopened-save",
+                    evidence: [
+                      { kind: "saved", path: "/user/Не открыт.lgp" },
+                      { kind: "savedFilePresence", fileExists: true },
+                    ],
+                  },
+                },
+              },
+            ),
+            toolPart("tool_review_patch", "patch", "completed", {}, {
+              metadata: {
+                files: [
+                  { file: "Новый.md", status: "added" },
+                  { file: "Перезаписан.md", status: "added" },
+                ],
+                createdFiles: ["Новый.md"],
+              },
+            }),
+            toolPart("tool_review_read", "read", "completed", { path: "Новый.md" }),
+            toolPart("tool_review_overwrite", "write", "completed", { path: "Старый.csv" }, {
+              output: "Wrote file successfully: Старый.csv",
+            }),
+            toolPart("tool_review_failed", "write", "error", { path: "Не создан.csv" }),
+          ]),
+          metadata: { instructionSources: ["api/loginom-profile", "core/instructions"] },
+        },
       ]
 
       await openSession(page, {
@@ -110,34 +191,48 @@ for (const width of [1440, 390]) {
         await expect(page.getByRole("dialog", { name: panel, exact: true })).toBeVisible()
       } else {
         await toggle.click()
-        await expect(page.getByRole("tab", { name: panel, exact: true })).toHaveAttribute("aria-selected", "true")
       }
 
+      await expect(page.getByRole("dialog", { name: panel, exact: true })).toHaveCount(overlay ? 1 : 0)
+
+      if (!overlay)
+        await expect(page.getByRole("tab", { name: panel, exact: true })).toHaveAttribute("aria-selected", "true")
+
       const review = page.getByRole("region", { name: panel, exact: true })
-      await expect(review.getByRole("listitem")).toHaveText([
+      await expect(review.getByRole("list", { name: "План" }).getByRole("listitem")).toHaveText([
         /Проверить продажи.*Выполнено/,
         /Подготовить отчёт.*Ожидает выполнения/,
       ])
+      await expect(review.getByRole("heading", { name: "Агент учитывает" })).toBeVisible()
+      await expect(review.getByText("Инструкции из настроек", { exact: true })).toBeVisible()
+      await expect(review.getByText("Инструкции из файлов", { exact: true })).toBeVisible()
       await review.getByRole("button", { name: "Файлы", exact: true }).click()
       await expect(review.getByRole("list", { name: "Приложено" }).getByRole("listitem")).toHaveText(["Продажи.csv"])
       await expect(review.getByRole("list", { name: "Создано" }).getByRole("listitem")).toHaveText([
         "Отчёт.csv",
         "Выгрузка.csv",
         "ABC-анализ.lgp",
+        "Новый.md",
       ])
+      await expect(review.getByRole("button", { name: "Журнал", exact: true })).toBeInViewport()
       await review.getByRole("button", { name: "Журнал", exact: true }).click()
-      await expect(review.getByRole("listitem")).toHaveText([
+      await expect(review.getByRole("list", { name: "Журнал" }).getByRole("listitem")).toHaveText([
         "Выполнил узел «Продажи»",
         "Создал файл «Отчёт.csv»",
         "Выгрузил «Выгрузка.csv»",
+        "Выгрузил «Заменён.csv»",
         "Сохранил «ABC-анализ.lgp» в /user",
+        "Сохранение пакета завершено",
+        "Сохранение пакета завершено",
+        "Выполнил инструмент «Патч»",
+        "Выполнил инструмент «Чтение»",
         "Изменил файл «Старый.csv»",
       ])
       await expect(review.getByRole("button", { name: "Экспортировать сессию" })).toHaveCount(0)
 
-      if (mobile) {
+      if (overlay) {
         await page.keyboard.press("Escape")
-        await expect(more).toBeFocused()
+        await expect(mobile ? more : toggle).toBeFocused()
       } else {
         await toggle.click()
       }
