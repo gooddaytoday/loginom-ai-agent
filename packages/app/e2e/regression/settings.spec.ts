@@ -3814,6 +3814,101 @@ test("providers: the free model picker lists Go without a subscription offer", a
   await expect(providers.getByText("OpenCode Go", { exact: true })).toBeVisible()
 })
 
+for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+  test(`providers: the model picker offers only permitted providers at ${viewport.width}px`, async ({ page }, info) => {
+    await page.setViewportSize(viewport)
+
+    const view = await openSession(page, {
+      name: "ManagedProviders",
+      provider: NO_PROVIDER,
+      seed: { locale: "ru" },
+      integrations: [
+        { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] },
+        {
+          id: "anthropic",
+          name: "Anthropic",
+          methods: [{ type: "key" }],
+          connections: [],
+          metadata: { modelUseDenied: true },
+        },
+        { id: "google", name: "Google", methods: [{ type: "key" }], connections: [], metadata: { modelUseDenied: true } },
+      ],
+    })
+
+    await expect(view.editor).toBeVisible()
+
+    await page.locator('[data-action="composer-model"]').click()
+    const models = page.getByRole("dialog", { name: "Выбрать модель", exact: true })
+
+    if (viewport.width === 1280) {
+      await expect(models.getByRole("button", { name: "OpenAI", exact: true })).toBeVisible()
+      await expect(models.locator("[data-provider-id]")).toHaveCount(1)
+      await page.screenshot({ path: info.outputPath("model-policy-1280.png"), animations: "disabled" })
+    }
+
+    await models
+      .getByRole("button", { name: viewport.width === 1280 ? "Ещё провайдеры" : "Подключить модель…", exact: true })
+      .click()
+    const providers = page.getByRole("dialog", { name: "Подключить провайдера", exact: true })
+    const openAI = providers.getByRole("button", { name: "OpenAI", exact: true })
+    await expect(openAI).toBeVisible()
+    await expect(providers.getByRole("button", { name: "Anthropic", exact: true })).toHaveCount(0)
+    await expect(providers.getByRole("button", { name: "Google", exact: true })).toHaveCount(0)
+
+    if (viewport.width === 390) {
+      await page.screenshot({ path: info.outputPath("model-policy-390.png"), animations: "disabled" })
+    }
+
+    await openAI.click()
+    await expect(page.getByRole("dialog", { name: "Подключить OpenAI", exact: true })).toBeVisible()
+  })
+}
+
+test("providers: a policy edit refreshes the open picker and disables its old keyboard selection", async ({ page }) => {
+  const openAI = { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] } satisfies IntegrationInfo
+  let denied = false
+
+  const view = await openSession(page, {
+    name: "ProviderPolicyUpdate",
+    integrations: () => [{ ...openAI, metadata: { modelUseDenied: denied } }],
+  })
+
+  await page.locator('[data-action="composer-model"]').click()
+  await page.getByRole("button", { name: "More providers", exact: true }).click()
+  const picker = page.getByRole("dialog", { name: "Connect provider", exact: true })
+  const provider = picker.getByRole("button", { name: "OpenAI", exact: true })
+  const search = picker.getByRole("searchbox", { name: "Search providers" })
+
+  await search.fill("OpenAI")
+  await expect(provider).toBeVisible()
+  await search.press("ArrowDown")
+  await expect(provider).toBeFocused()
+
+  const changePolicy = async (value: boolean) => {
+    denied = value
+
+    await view.push([
+      {
+        id: value ? "evt_providers_denied" : "evt_providers_allowed",
+        created: Date.now(),
+        type: "provider.updated",
+        location: { directory: view.directory },
+        data: {},
+      },
+    ])
+  }
+
+  await changePolicy(true)
+  await expect(provider).toHaveCount(0)
+  await search.press("Enter")
+  await expect(picker).toBeVisible()
+
+  await changePolicy(false)
+  await expect(provider).toBeVisible()
+  await provider.click()
+  await expect(page.getByRole("dialog", { name: "Connect OpenAI", exact: true })).toBeVisible()
+})
+
 test("providers: settings and the connect dialog list popular providers in the same order", async ({ page }) => {
   const popular = [
     { id: "opencode", name: "OpenCode Console" },

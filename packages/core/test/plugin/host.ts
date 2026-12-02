@@ -120,6 +120,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       hook: () => Effect.die("unused permission.hook"),
       list: () => Effect.die("unused permission.list"),
       get: () => Effect.die("unused permission.get"),
+      ask: () => Effect.die("unused permission.ask"),
       reply: () => Effect.die("unused permission.reply"),
       assert: () => Effect.die("unused permission.assert"),
     },
