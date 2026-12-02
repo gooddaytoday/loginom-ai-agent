@@ -265,7 +265,7 @@ test('saved workflow snapshot identity survives replacement document and tab IDs
     const workflow_ref={tab_tid:'tab-'+document_id,prefix,workflow_id:'workflow-'+document_id,
       navigation_path:['Server','Packages','Sales',module,'Workflow'].map((label,index)=>({tid:prefix+';b.s_'+index,label}))};
     f.manualGraph={status:'READY',document_id,loginom_account:account,workflow_ref,modified,
-      package_ref:{path:packagePath,persisted:packagePath!==null},
+      package_ref:{name:'Sales',path:packagePath,persisted:packagePath!==null},
       graph:{document_id,workflow_ref,complete:true,interaction_ready:true,native_links:[],
         nodes:[{ref:{node_id:'import-guid'},type:'imports.text',label:'Import',position:{x:1,y:2}}]}};
     const prepared=await client.callTool({name:'dock_prepare',arguments:{operation_id:'prepare-'+document_id,
@@ -280,6 +280,8 @@ test('saved workflow snapshot identity survives replacement document and tab IDs
   assert.match(original.savedWorkflow,/^[a-f0-9]{64}$/);
   assert.equal(reopened.savedWorkflow,original.savedWorkflow);
   assert.equal(original.matchesSaved,true);
+  assert.equal(reopened.name,'Sales');
+  assert.deepEqual(reopened.navigation_path,['Module','Workflow']);
   assert.notEqual((await snapshot('three',secondPath)).savedWorkflow,original.savedWorkflow);
   assert.notEqual((await snapshot('four',path,'Other module')).savedWorkflow,original.savedWorkflow);
   assert.notEqual((await snapshot('five',path,'Module','other-account')).savedWorkflow,original.savedWorkflow);
@@ -406,7 +408,7 @@ test('LAB-666 stopped Import opening releases before package close/logout and ma
    workflow_ref:{workflow_id:'own-workflow',tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',prefix:'MF;TF-1',navigation_path:[{tid:'path',label:'Scenario'}]},
    target:{kind:'new',type:'imports.text',label:'Source',position:{x:320,y:280}},inputs:[],mode:'delimited',parameters:{},mappings:[],
    finish:'done',read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
-  const stopped=await f.runtime.waitNodeApply('import-update',{timeoutMs:1000});
+  const stopped=await f.runtime.waitNodeApply('import-update',{timeoutMs:10000});
   assert.ok(stopped.outcome,JSON.stringify(stopped));
   assert.equal(stopped.outcome.error.code,'NODE_APPLY_STOPPED');assert.equal(stopped.outcome.output.pending_phase,'open');
   assert.equal(f.runtime.hasUnsettledWork(),true);

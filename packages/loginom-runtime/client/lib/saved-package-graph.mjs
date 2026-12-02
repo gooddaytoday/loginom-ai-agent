@@ -108,17 +108,46 @@ async function inSavedFileTab(page, options) {
       const session = connection?.Session;
       let pack = card?.Controller?.Node?.data?.node;
       for (let depth = 0; pack && !(pack instanceof app.PackageTreeNode) && depth < 32; depth++) pack = pack.ParentNode;
+      const target = options.target;
+      // Historical workflow ownership is independent of the currently selected
+      // tab. That tab may have been opened by the user after the last preparation.
+      const ownsWorkflow = receipt => ['verified', 'superseded'].includes(receipt?.phase) && receipt.packageNode === pack
+        && JSON.parse(receipt.request).session === options.sessionId
+        && (receipt.stepSession?.connection ?? receipt.openConnection) === connection
+        && (receipt.stepSession?.nativeSession ?? receipt.openServerSession) === session;
+      const ownsPackage = receipts => target
+        ? ownsWorkflow(receipts.get(target.preparationId))
+          && [...receipts.values()].some(receipt => receipt.workflowId === target.workflowId && ownsWorkflow(receipt))
+        : [...receipts.values()].some(receipt => receipt.phase === 'verified' && receipt.packageNode === pack
+          && JSON.parse(receipt.request).session === options.sessionId);
       const verify = () => {
         if (location.origin !== options.origin || app?.Version !== options.build || app.Version !== '7.4.2'
           || globalThis.__loginomDockPreparationV1 !== prep || prep?.document !== document || prep.id !== options.documentId
-          || ![...prep.receipts.values()].some(receipt => receipt.phase === 'verified' && receipt.packageNode === pack
-            && JSON.parse(receipt.request).session === options.sessionId)
+          || !ownsPackage(prep.receipts)
           || form.FReconnecting === true || form.FMapTree.FServerConnection !== connection
           || connection?.Connected !== true || connection.UserName !== options.account || connection.Session !== session
           || !(pack instanceof app.PackageTreeNode) || pack.HasRunningNodes() !== false
           || '/' + pack.PackageFileName.replaceAll('\\', '/').replace(/^\/+/, '') !== options.path
           || !Array.from({length: form.FMapTree.PackageNodes.Count}, (_, index) => form.FMapTree.PackageNodes.Items(index)).includes(pack))
           throw Error('Saved package owner changed');
+      };
+      const readModified = async () => {
+        verify();
+        const proxy = pack.Package;
+        if (!proxy || prep.packageStateRead) return null;
+        let timer;
+        try {
+          const pending = Promise.resolve(session.IsPackageModified(proxy)).finally(() => { delete prep.packageStateRead; });
+          prep.packageStateRead = pending;
+          const modified = await Promise.race([
+            pending,
+            new Promise(resolve => { timer = setTimeout(resolve, 3000, null); }),
+          ]);
+          verify();
+          return pack.Package === proxy ? modified : null;
+        } finally {
+          clearTimeout(timer);
+        }
       };
       verify();
       const cards = workspace.items?.items;
@@ -135,17 +164,27 @@ async function inSavedFileTab(page, options) {
         if (added.length > 1) throw Error('Ambiguous new Files tabs');
         return added[0];
       };
-      return {verify, workspace, card, isFiles, inventory, openedFiles, path: options.path, limit: options.limit, release};
+      return {verify, readModified, workspace, card, isFiles, inventory, openedFiles, path: options.path, limit: options.limit, release};
     } catch (error) {
       release.released = true;
       throw error;
     }
   }, options);
-  const tab = page.locator('[data-tid='+JSON.stringify(options.tabTid)+']');
   let files, attempted = false, readerStarted = false;
   try {
+    const tabTid = options.target ? await owner.evaluate(owner => owner.card.tab?.el?.dom?.getAttribute('data-tid')) : options.tabTid;
+    if (!tabTid) throw Error('Save workflow tab is unavailable');
+    const tab = page.locator('[data-tid='+JSON.stringify(tabTid)+']');
+    if (options.target) {
+      const modified = await owner.evaluate(owner => owner.readModified());
+      if (modified === true) return {saveRequired:true};
+      if (modified !== false) throw Error('Saved package modified state unavailable');
+      if (await page.locator('[role="dialog"]:visible,.x-window:visible,.bg-dialog:visible').count())
+        throw Error('Saved package window is blocked');
+    }
     if (await tab.count() !== 1 || !await tab.evaluate((element, owner) =>
-      owner.card.tab?.el?.dom === element && element.classList.contains('x-tab-active'), owner))
+      owner.workspace.getActiveTab() === owner.card && owner.card.tab?.el?.dom === element
+      && element.classList.contains('x-tab-active'), owner))
       throw Error('Save workflow tab is not active');
     attempted = true;
     await page.locator('[data-tid="MF;cntMain;tlbMainToolbar;btnFilestorage"]').click({timeout: 1500});
@@ -155,7 +194,7 @@ async function inSavedFileTab(page, options) {
       return controller?.constructor?.name === 'FileStorageForm' && controller.FFileStorage ? card : null;
     }, owner, {timeout: 2500});
     readerStarted = true;
-    return await page.evaluate(async ({owner, files}) => {
+    return await page.evaluate(async ({owner, files, requireClean}) => {
       const verify = () => {
         owner.verify();
         if (owner.workspace.getActiveTab() !== files) throw Error('Saved package Files tab changed');
@@ -230,6 +269,12 @@ async function inSavedFileTab(page, options) {
           bytes.set(chunk, offset);
         }
         verify();
+        if (requireClean) {
+          const modified = await Promise.race([owner.readModified(), deadline]);
+          verify();
+          if (modified === true) return {saveRequired:true};
+          if (modified !== false) throw Error('Saved package modified state unavailable');
+        }
         return {fileExists:true, mtime, size, base64:bytes.toBase64()};
       } finally {
         clearTimeout(readTimer);
@@ -239,7 +284,7 @@ async function inSavedFileTab(page, options) {
         try { await Promise.race([dispose(), cleanupDeadline]); }
         finally { clearTimeout(cleanupTimer); }
       }
-    }, {owner, files});
+    }, {owner, files, requireClean: !!options.target});
   } finally {
     try {
       if (!readerStarted) await owner.evaluate(owner => { owner.release.released = true; });
@@ -319,8 +364,12 @@ export function parseSavedPackageRead(response) {
     if (block.type !== 'text' || typeof block.text !== 'string') continue;
     const text = resultText(block);
     if (text.length > Math.ceil(maxBytes / 3) * 4 + 160) continue;
+    let result;
+    try { result = JSON.parse(text); }
+    catch { continue; }
+    if (result?.saveRequired === true) throw Object.assign(Error('Save the package first'), {code:'PACKAGE_SCHEMA_SAVE_REQUIRED'});
     try {
-      const {base64, fileExists, mtime, size} = JSON.parse(text);
+      const {base64, fileExists, mtime, size} = result;
       if ((fileExists === false || fileExists === null) && base64 === undefined) return {fileExists};
       if (typeof base64 !== 'string') continue;
       const bytes = Buffer.from(base64, 'base64');
