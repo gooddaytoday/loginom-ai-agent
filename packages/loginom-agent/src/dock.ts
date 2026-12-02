@@ -398,7 +398,7 @@ export async function dockTools(input: {
       ...(file && (recorded === "duplicate" || recorded === "unavailable"
         ? { duplicateArtifactId: file.artifactId }
         : { agent: { export: file } })),
-      missingExport: recorded === undefined ? file?.artifactId : undefined,
+      missingExport: recorded === undefined || recorded === "unavailable" ? file?.artifactId : undefined,
       hasSession: (sessionID) => plugin.session.get({ sessionID }),
     })
   }

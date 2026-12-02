@@ -178,6 +178,20 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
       Effect.runSync(Effect.logWarning("Loginom export journal unavailable", { operation, code: journalErrorCode(error) }))
     }
   }
+  function lookup(file: string, sessionID: string, artifactID: string) {
+    return bestEffort("lookup", () => {
+      try {
+        if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return null
+      } catch (error) {
+        if (journalErrorCode(error) === "ENOTDIR") return null
+        throw error
+      }
+      using database = new Database(file, { readonly: true })
+      return database.query<{ message: string; receipt: string }, [string, string]>(
+        "SELECT message, receipt FROM export_artifacts WHERE session = ? AND artifact = ?",
+      ).get(sessionID, artifactID) ?? null
+    })
+  }
   return {
     start(sessionID: string, messageID: string) {
       bestEffort("start", () => {
@@ -186,35 +200,41 @@ export function exportReceipts(directory: string, confirmationsPath = join(direc
       })
     },
     record(sessionID: string, messageID: string, receipt: typeof ExportRecord.Type) {
-      // Remember the first confirmation before attempting the journal, which may be locked or unavailable.
-      const confirmation = bestEffort("confirm", () => {
-        using database = open(confirmationsPath)
-        return database.transaction(() => {
-          const first = database.query<{ message: string; receipt: string }, [string, string]>(
-            "SELECT message, receipt FROM export_artifacts WHERE session = ? AND artifact = ?",
-          ).get(sessionID, receipt.artifact_id)
-          if (first) return { ...first, repeated: true }
-          const serialized = JSON.stringify(receipt)
-          register(database, sessionID, messageID)
-          database.run("INSERT INTO export_artifacts VALUES (?, ?, ?, ?)", [
-            sessionID, messageID, receipt.artifact_id, serialized,
-          ])
-          return { message: messageID, receipt: serialized, repeated: false }
-        })()
-      })
-      if (!confirmation) return "unavailable"
+      const artifactID = receipt.artifact_id
+      const stored = lookup(path, sessionID, artifactID)
+      const pending = lookup(confirmationsPath, sessionID, artifactID)
+      // An unreadable database may still own the artifact. Only claim it when both lookups agree it is new.
+      if (!stored && !pending && (stored === undefined || pending === undefined)) return "unavailable"
+      const first = stored ?? pending ?? { message: messageID, receipt: JSON.stringify(receipt) }
       const outcome = bestEffort("record", () => {
         using database = open()
         return database.transaction(() => {
           register(database, sessionID, messageID)
-          register(database, sessionID, confirmation.message)
+          if (stored) return "duplicate"
+          register(database, sessionID, first.message)
           const result = database.run("INSERT OR IGNORE INTO export_artifacts VALUES (?, ?, ?, ?)", [
-            sessionID, confirmation.message, receipt.artifact_id, confirmation.receipt,
+            sessionID, first.message, artifactID, first.receipt,
           ])
-          return result.changes === 0 ? "duplicate" : "recorded"
+          return pending || result.changes === 0 ? "duplicate" : "recorded"
         })()
       })
-      return confirmation.repeated ? "duplicate" : outcome
+      if (outcome !== undefined && pending) {
+        bestEffort("clear confirmation", () => {
+          using database = open(confirmationsPath)
+          database.run("DELETE FROM export_artifacts WHERE session = ? AND artifact = ?", [sessionID, artifactID])
+        })
+      }
+      if (stored || pending || outcome !== undefined) return outcome ?? "duplicate"
+      const confirmed = bestEffort("confirm", () => {
+        using database = open(confirmationsPath)
+        return database.transaction(() => {
+          register(database, sessionID, first.message)
+          return database.run("INSERT OR IGNORE INTO export_artifacts VALUES (?, ?, ?, ?)", [
+            sessionID, first.message, artifactID, first.receipt,
+          ]).changes
+        })()
+      })
+      return confirmed === undefined ? "unavailable" : confirmed === 0 ? "duplicate" : undefined
     },
     turn({ sessionID, messageID }: typeof turnInput.Type) {
       const files = new Map<string, typeof ExportRecord.Type>()

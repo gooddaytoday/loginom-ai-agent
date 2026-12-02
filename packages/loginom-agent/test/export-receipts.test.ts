@@ -114,23 +114,38 @@ test("the first confirmed receipt survives reopening when its tool result could 
   expect(reopened.record(sessionID, next, { ...receipt, destination: "/exports/later.txt" })).toBe("duplicate")
   expect(reopened.turn({ sessionID, messageID: first })).toEqual({ files: [receipt] })
   expect(reopened.turn({ sessionID, messageID: next })).toEqual({ files: [] })
+  using confirmations = new Database(join(temp.directory, "export-confirmations.sqlite"), { readonly: true })
+  expect(confirmations.query("SELECT COUNT(*) AS count FROM export_artifacts").get()).toEqual({ count: 0 })
 })
 
-test("an unavailable confirmation store prevents assigning a new receipt and keeps deletion retryable", async () => {
+test("the journal records exports while confirmations are locked and deletion remains retryable", async () => {
   await using temp = await temporaryData()
   const sessionID = Session.ID.create()
   const first = SessionMessage.ID.make("msg_first")
   const next = SessionMessage.ID.make("msg_next")
   const store = exportReceipts(temp.directory)
-  expect(store.record(sessionID, first, receipt)).toBe("recorded")
+  store.start(sessionID, first)
+  {
+    using lock = new Database(join(temp.directory, "exports.sqlite"), { create: false })
+    lock.exec("BEGIN IMMEDIATE")
+    expect(store.record(sessionID, first, { ...receipt, artifact_id: "pending" })).toBeUndefined()
+  }
   {
     using lock = new Database(join(temp.directory, "export-confirmations.sqlite"), { create: false })
     lock.exec("BEGIN IMMEDIATE")
-    expect(store.record(sessionID, next, { ...receipt, artifact_id: "new" })).toBe("unavailable")
-    expect(store.turn({ sessionID, messageID: next })).toBeUndefined()
+    expect(store.record(sessionID, first, receipt)).toBe("recorded")
     expect(() => store.remove(sessionID)).toThrow("Loginom export journal unavailable")
     expect(store.turn({ sessionID, messageID: first })).toEqual({ files: [receipt] })
   }
+  {
+    // The main journal alone owns this receipt. An unreadable journal cannot establish a new owner.
+    using lock = new Database(join(temp.directory, "exports.sqlite"), { create: false })
+    lock.exec("BEGIN EXCLUSIVE")
+    expect(store.record(sessionID, next, receipt)).toBe("unavailable")
+  }
+  expect(store.record(sessionID, next, receipt)).toBe("duplicate")
+  expect(store.turn({ sessionID, messageID: next })).toEqual({ files: [] })
+  expect(store.turn({ sessionID, messageID: first })).toEqual({ files: [receipt] })
   store.remove(sessionID)
   expect(store.turn({ sessionID, messageID: first })).toBeUndefined()
   expect(store.record(sessionID, next, receipt)).toBe("recorded")
