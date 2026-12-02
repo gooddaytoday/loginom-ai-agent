@@ -267,8 +267,9 @@ async function con07() {
   assert.equal((await active()).generation, 2)
   assert((await receipts()).some((value) => value.id === receipt.id && value.status === "unknown"))
   const { data: history } = await call(`/api/session/${session.id}/message`)
-  assert(history.flatMap((message) => message.parts).some((part) =>
-    part.tool === "loginom_dock_prepare" && /state_check_required|unconfirmed|uncertain/i.test(JSON.stringify(part.state))))
+  const tool = history.flatMap((message) => message.type === "assistant" ? message.content : [])
+    .find((part) => part.type === "tool" && part.name === "loginom_dock_prepare")
+  assert.match(JSON.stringify(tool?.state ?? {}), /state_check_required/i)
   assert.deepEqual(fixture.mutations, ["copy", "move"], "The copy must not be reissued on a generation change or restart")
   await showConversation()
   await showResult()
@@ -287,6 +288,9 @@ async function con07() {
   async function showResult() {
     await expect(page.getByText("CLI oracle completed", { exact: true }).first()).toBeVisible()
     await page.getByRole("button", { name: /^(Detailed|Подробно)$/ }).click()
+    const group = page.locator('[data-component="collapsed-tool-group"] > [data-component="collapsible"] > [data-slot="collapsible-trigger"]').first()
+    if (await group.isVisible() && await group.getAttribute("aria-expanded") !== "true") await group.click()
+    await expect(page.getByText(/^state_check_required$/i)).toBeVisible()
   }
 }
 
