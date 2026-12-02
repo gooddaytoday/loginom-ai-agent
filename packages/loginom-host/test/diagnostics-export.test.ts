@@ -522,6 +522,25 @@ test("P2.1: known values are masked in base64, base64url, double JSON and form e
     ])
 })
 
+test("known secret case variants are masked in the archived log and chat", async () => {
+  const p = profile()
+  const encoded = Buffer.from("FixtureEncodedValue").toString("base64")
+  const value = `qz7.known+VALUE qz7.known ExistingValue cASE+VALUE%21 ${encoded}`
+  const expected = "[redacted] qz7.known [redacted] [redacted] [redacted]"
+  put(join(p.logs, "run", "main.log"), value + "\n")
+  const { zip } = await buildDiagnosticsArchive({
+    logs: [{ dir: p.logs, prefix: "desktop" }],
+    chat: { messages: [{ role: "user", text: value }] },
+    knownSecrets: ["QZ7.Known+Value", "ExistingValue", "Case Value!", "FixtureEncodedValue", encoded.slice(0, 8).toLowerCase()],
+    secretsRetiredAt: undefined,
+  })
+  const archive = await unpack(zip)
+  expect([
+    archive.text("desktop/run/main.log").trimEnd(),
+    JSON.parse(archive.text("chat/session.json")).messages[0].text,
+  ]).toEqual([expected, expected])
+})
+
 test("P2.2: URL user info is removed for every scheme and the host is masked", async () => {
   const bytes = await archiveBytes({
     lines: ["proxy socks5://alice:S3cretPw@proxy.company.ru:1080", "db postgres://svc:Pg-Pass-77@10.9.8.7:5432/app"],

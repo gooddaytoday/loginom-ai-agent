@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import vm from 'node:vm';
@@ -28,6 +28,28 @@ test('REST/Join JSON cells retain the exact phase ACK through the real journal r
 
 test('output redaction failure cannot become accepted table evidence',()=>{
  assert.throws(()=>nodeOutputForJournal({}, {redact:()=>({type:'redaction_failure'})}),/could not be redacted/);
+});
+
+test('known secret case variants are masked in returned cells and on disk',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'node-known-secret-'));
+ try{
+  const knownSecrets=['QZ7.Known+Value','ExistingValue','ABCDE','cdeFG','password','mixed'];
+  const cases=[
+   ['qz7.known+VALUE ExistingValue qz7.known qz7Xknown+value','[redacted] [redacted] qz7.known qz7Xknown+value'],
+   ['ABcdeFG ordinary','[redacted][redacted] ordinary'],
+   ['PASSWORD=unrelated-driver-value;UID=reader','[redacted]= [redacted];UID=reader'],
+   ['https://example.test/?key=old-key&view=qz7.known+VALUE&token=old-token',
+    'https://example.test/?key=%5Bredacted%5D&view=[redacted]&token=%5Bredacted%5D'],
+   ['https://Mixed.test/Uppercase?token=old-token','https://[redacted].test/Uppercase?token=%5Bredacted%5D'],
+  ];
+  const output={ports:[{port:0,sample:cases.map(([value])=>[{type:'string',value}])}]};
+  const result=nodeOutputForJournal(output,createRedactor(knownSecrets));
+  const record=createExecutionJournal({directory,metadata:{sessionId:'test'},knownSecrets});
+  await record({phase:'node_phase_completed',output});
+  const journal=JSON.parse(await readFile(join(directory,'execution-events.jsonl'),'utf8'));
+  const expected=cases.map(([,masked])=>masked);
+  assert.deepEqual([result,journal.output].map(item=>item.ports[0].sample.map(([cell])=>cell.value)),[expected,expected]);
+ }finally{await rm(directory,{recursive:true,force:true});}
 });
 
 test('JSON source numbers survive secret redaction and repeated durable ACK without binary64 conversion',async()=>{

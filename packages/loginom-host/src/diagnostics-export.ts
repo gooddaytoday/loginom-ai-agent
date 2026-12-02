@@ -248,22 +248,20 @@ export function exportHome(text: string, home = homedir()) {
     .replace(/(?:\/Users\/|\/home\/)[^/\\"'\r\n]+/gi, "~")
 }
 
-// Spellings in which a known value reaches journals: raw, URL and form
-// encoding, single and double JSON escaping, standard and URL-safe base64.
-function variants(value: string) {
+function textVariants(value: string) {
   const json = JSON.stringify(value).slice(1, -1)
-  const base64 = Buffer.from(value).toString("base64")
-  const base64url = Buffer.from(value).toString("base64url")
-  return new Set([
+  return [
     value,
     encodeURIComponent(value),
     new URLSearchParams({ v: value }).toString().slice(2),
     json,
     JSON.stringify(json).slice(1, -1),
-    base64,
-    base64.replace(/=+$/, ""),
-    base64url,
-  ])
+  ]
+}
+
+function variants(value: string) {
+  const base64 = Buffer.from(value).toString("base64")
+  return new Set([...textVariants(value), base64, base64.replace(/=+$/, ""), Buffer.from(value).toString("base64url")])
 }
 
 export function maskValues(text: string, values: string[], marker: string) {
@@ -406,9 +404,13 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
   const allowed = [...PUBLIC_HOSTS, ...(input.publicHosts ?? [])]
   const secrets = (input.knownSecrets ?? []).filter((value) => typeof value === "string" && value.length >= 4)
   const users = (input.users ?? []).filter((value) => typeof value === "string" && value.length >= 3)
-  const redactor = createRedactor(secrets, { logQueries: true })
-  const scrub = (text: string) =>
-    maskHosts(exportHome(maskLogins(maskValues(text, secrets, "[redacted]"), users)), allowed)
+  const redactor = createRedactor(secrets, { logQueries: true, deferKnownCaseMasks: true })
+  const textualSpellings = secrets.flatMap(textVariants)
+  // Apply the new comparisons after archive-specific masking, including exact base64 and host matches.
+  const scrub = (text: string) => redactor.maskKnownCases(
+    maskHosts(exportHome(maskLogins(maskValues(text, secrets, "[redacted]"), users)), allowed),
+    textualSpellings,
+  )
 
   // Runtime keys attempts by sha256(sessionID) (loginom-host/src/host-port.ts).
   const chat = input.sessionID ? sha256(input.sessionID) : undefined
