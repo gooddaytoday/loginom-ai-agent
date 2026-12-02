@@ -4591,7 +4591,10 @@ for (const width of [1280, 390]) {
     await expect(showNode).toHaveCount(1)
     await showNode.click()
     const graph = page.getByRole("region", { name: "Схема пакета" })
-    await expect(graph.getByRole("button", { name: selected.label, exact: true })).toHaveAttribute("aria-pressed", "true")
+    const target = graph.getByRole("button", { name: selected.label, exact: true })
+
+    await expect(target).toHaveAttribute("aria-pressed", "true")
+    await expect(target).toBeInViewport({ ratio: 1 })
     await expect(graph.getByRole("button", { name: "CSV продаж", exact: true })).toHaveAttribute("aria-pressed", "false")
     await expect(page.getByRole("heading", { name: selected.label, exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath(`loginom-failed-node-${width}.png`) })
