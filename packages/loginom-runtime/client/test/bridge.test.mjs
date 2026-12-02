@@ -148,7 +148,8 @@ test('observation usage is a separate bounded hint and never changes the authori
 const testBudgetMs = 60_000;
 // Independent budgets for fixture startup/prepare, journal redaction and MCP schema compilation.
 const startupBudgetMs = 20_000;
-const journalBudgetMs = 45_000;
+// Three journal children sharing one CPU took up to 46 seconds end to end.
+const journalBudgetMs = 55_000;
 const protocolBudgetMs = testBudgetMs - 5_000;
 const catalogFaults = ['initialize-one', 'list-one', 'read-one', 'list-two', 'read-two', 'list-semantic'];
 
