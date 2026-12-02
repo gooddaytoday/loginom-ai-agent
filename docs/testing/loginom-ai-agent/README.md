@@ -2,7 +2,7 @@
 
 **Шлюз C, сценарии 1, 2 и 4**
 
-Нужны Linux x64 (например, Ubuntu 24.04), Bun 1.4.4, Node.js 24.19.0 с npm в `PATH` и рабочий Chromium sandbox для обычного пользователя. Host запускает копию закреплённого Chromium 1246 из временного каталога. Политика хоста должна разрешать этому процессу создание пользовательского пространства имён или предоставлять рабочий setuid sandbox.
+Запускайте шлюз под обычным пользователем Linux x64 (например, Ubuntu 24.04). Нужны Bun 1.4.4 и Node.js 24.19.0 с npm в `PATH`. Host запускает копию закреплённого Chromium 1246 из временного каталога. Если политика хоста ограничивает пользовательские пространства имён, оставьте строку с `ln -s` в блоке ниже и укажите в ней путь к уже установленному системному `chrome-sandbox` (владелец `root:root`, режим `4755`). Ссылка создаётся только во временной установке Chromium для этого прогона. Если пространства имён доступны, пропустите строку с `ln -s`.
 
 Выполните из корня репозитория. Если на поддерживаемом Playwright дистрибутиве ещё нет системных библиотек Chromium, после `bun install` установите их командой `bun run --cwd packages/app playwright install-deps chromium`. Для неё могут понадобиться права администратора. На Ubuntu 26.04 с установленными библиотеками сначала выполните `export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64`, чтобы Playwright 1.60 загрузил совместимую сборку.
 
@@ -18,15 +18,19 @@
   export PLAYWRIGHT_BROWSERS_PATH="$gate_root/browsers"
 
   bun install --frozen-lockfile
-  npm ci --ignore-scripts --prefix packages/loginom-runtime/client
+  (cd packages/loginom-runtime/client && npm ci --ignore-scripts --no-audit --no-fund)
   bun run --cwd packages/app playwright install --only-shell chromium
   node packages/loginom-runtime/client/node_modules/playwright/cli.js install --no-shell chromium
   export LOGINOM_DOCK_TEST_BROWSER="$PLAYWRIGHT_BROWSERS_PATH/chromium-1246/chrome-linux64/chrome"
 
-  test -x "$LOGINOM_DOCK_TEST_BROWSER"
+  # Только если хосту нужен setuid sandbox. Используйте путь установленного помощника.
+  ln -s /opt/google/chrome/chrome-sandbox "${LOGINOM_DOCK_TEST_BROWSER%/*}/chrome-sandbox"
+
   bun run --cwd packages/app test:e2e:gate
 )
 ```
+
+Перед сборкой `test:e2e:gate` проверяет npm-зависимости Loginom Runtime и запускает копию закреплённого Chromium с включённым sandbox. При отказе команда завершится до начала сценариев и укажет на подготовку хоста.
 
 Отчёт со снимками 1280 и 390 px сохраняется в `packages/app/e2e/playwright-report/gate`.
 
