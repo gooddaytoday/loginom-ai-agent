@@ -510,6 +510,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         throw stateCheck();
     };
     const copyStorage = packageCopy?.storage;
+    let preparedCopy;
     const copies = packageCopy && createPackageCopy({
       ...packageCopy,
       record: recordExecution,
@@ -645,12 +646,36 @@ export async function createBridge(config, session, { browserTransport: managedB
           session.metadata.skillPath = prepared.directory;
           let workspace = null;
           if (actionRuntime) {
-            workspace = await dockGate(request.params.name, async () => {
+            const preparation = await dockGate(request.params.name, async () => {
+              const blocked = stepRetry?.blockedOperation();
+              const requestedPreparation = preparationRequest;
+              const copyForEdit = args.copy_for_edit === true;
+              const held = blocked && JSON.parse(session.metadata.workspacePreparation?.identity ?? 'null');
+              const boundCopyPreparation = preparedCopy && {...preparedCopy.request, package_path:preparedCopy.draft.path};
+              let edit;
+              if (blocked && copyForEdit && preparedCopy && isDeepStrictEqual(requestedPreparation, preparedCopy.request)
+                  && isDeepStrictEqual(boundCopyPreparation, held)) {
+                actionRuntime.assertPreparationAllowed();
+                edit = await copies.reusePrepared(preparedCopy.draft, extra.signal);
+              }
+              if (blocked && !(copyForEdit ? edit : isDeepStrictEqual(requestedPreparation, held))) {
+                const instruction = blocked.retainedDraftChanged
+                  ? 'Ask the user to finish or cancel the step with manual edits in Loginom. Then inspect the original operation before preparing another workspace.'
+                  : 'Inspect the original operation and resolve the blocked step before preparing another workspace.';
+                return {refusal:{isError:true,content:[{type:'text',text:JSON.stringify({
+                  status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,prepared:false,
+                  code:blocked.retainedDraftChanged?'RETAINED_DRAFT_CHANGED':'OPERATION_STILL_PENDING',
+                  message:'Workspace preparation is blocked by operation_id '+blocked.id+'.',
+                  next_step:{tool:'dock_operation_inspect',arguments:{operation_id:blocked.id},instruction},
+                })}]}};
+              }
               if (copies && !copyAction) {
-                if (args.copy_for_edit === true) {
-                  actionRuntime.assertPreparationAllowed();
-                  copyStarted = true;
-                  const edit = await copies.execute('begin', {originalPath:preparationRequest.package_path}, extra.signal);
+                if (copyForEdit) {
+                  if (!edit) {
+                    actionRuntime.assertPreparationAllowed();
+                    copyStarted = true;
+                    edit = await copies.execute('begin', {originalPath:requestedPreparation.package_path}, extra.signal);
+                  }
                   copyOpened = true;
                   preparationRequest = {...preparationRequest, package_path:edit.path};
                 } else {
@@ -736,12 +761,17 @@ export async function createBridge(config, session, { browserTransport: managedB
                   session.metadata.workspaceReady = false;
                   throw Error('Prepared workflow is outside the owned agent copy');
                 }
+                if (edit && path === edit.path) preparedCopy = {request:requestedPreparation,draft:edit};
+                else if (path !== boundCopyPreparation?.package_path || !isDeepStrictEqual(requestedPreparation, boundCopyPreparation))
+                  preparedCopy = undefined;
               }
               if (localPackageUpload && state.status === 'READY' && state.package_ref?.path === localPackageUpload.destination)
                 ownedPreparedPackages.add(localPackageUpload.destination);
               if (userProfile && session.metadata.workspaceReady === true) userWorkflows.remember(state);
-              return state;
+              return {workspace:state};
             });
+            if (preparation.refusal) return preparation.refusal;
+            workspace = preparation.workspace;
             if(localPackageUpload&&workspace.status!=='READY')throw Error('Local package opening was not verified: '+workspace.reason);
           }
           if (!actionRuntime) await session.save(catalog);
