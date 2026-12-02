@@ -2,7 +2,7 @@
 
 import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Cause, Effect, Layer, Option } from "effect"
+import { Cause, Effect } from "effect"
 import { defaultTeardown, getErrorReported } from "effect/Runtime"
 import { Commands } from "./commands/commands"
 import { Runtime } from "./framework/runtime"
@@ -20,6 +20,7 @@ import { CpuProfile } from "./cpu-profile"
 import { desktopServiceLogger } from "./desktop-service-logging"
 import { NetworkMode } from "./network-mode"
 import { ShutdownDeadline } from "./shutdown-deadline"
+import { StartupTelemetry, type WithStartupTelemetry } from "./startup-telemetry"
 
 // Keep requests to the local service off any proxy. Bun reads lowercase `no_proxy` alone whenever it is set, so both
 // spellings get the same merged list.
@@ -103,22 +104,13 @@ const Handlers = Runtime.handlers(Commands, {
 
 const serviceLogs = desktopServiceLogger()
 
-const startupNetwork = Effect.gen(function* () {
-  const global = yield* Global.Service
-  const args = process.argv.slice(2)
-  const separator = args.indexOf("--")
-  const flags = separator < 0 ? args : args.slice(0, separator)
-  const service = flags.findIndex((arg) => arg === "--service" || arg.startsWith("--service="))
-  const serviceValue = flags[service]?.split("=")[1] ?? flags[service + 1]
-  // Managed services apply their saved environment after bootstrapping the CLI logger.
-  if (service >= 0 && flags.includes("serve") && !/^(false|no|off|0)$/i.test(serviceValue ?? "")) {
-    const { ServiceConfig } = yield* Effect.promise(() => import("./services/service-config"))
-    const saved = yield* ServiceConfig.read().pipe(Effect.option)
-    if (Option.isNone(saved)) return "device"
-    return yield* Effect.promise(() => NetworkMode.read(saved.value.env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config))
-  }
-  return yield* Effect.promise(() => NetworkMode.read(global.config))
-})
+const app = {
+  client: process.env.LOGINOM_AI_AGENT_CLIENT ?? LOGINOM_AI_AGENT_ARTIFACT,
+  version: LOGINOM_AI_AGENT_VERSION,
+  channel: LOGINOM_AI_AGENT_CHANNEL,
+}
+const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT
+const headers = process.env.OTEL_EXPORTER_OTLP_HEADERS
 
 Effect.gen(function* () {
   yield* Heap.listen
@@ -143,13 +135,36 @@ Effect.gen(function* () {
       process.off("unhandledRejection", unhandledRejection)
     }),
   )
+  const global = yield* Global.Service
+  const profileNetwork = Effect.promise(() => NetworkMode.read(global.config))
+  let started = false
   // Loginom AI Agent: no command line in the log on disk, as in 0.4: it carries keys (`--answer key=…`) and prompts.
-  yield* Effect.logInfo("cli starting", {
+  const startupLog = Effect.logInfo("cli starting", {
     version: LOGINOM_AI_AGENT_VERSION,
     channel: LOGINOM_AI_AGENT_CHANNEL,
     local: LOGINOM_AI_AGENT_LOCAL,
-  })
-  return yield* Runtime.run(Commands, Handlers, { version: LOGINOM_AI_AGENT_VERSION })
+  }).pipe(
+    Effect.annotateLogs({ role: "cli" }),
+    Effect.tap(() =>
+      Effect.sync(() => {
+        started = true
+      }),
+    ),
+  )
+  const withStartup: WithStartupTelemetry = (effect, network) =>
+    Effect.gen(function* () {
+      const run = Effect.andThen(startupLog, effect)
+      if (!endpoint || (network ?? (yield* profileNetwork)) !== "online") return yield* run
+      return yield* run.pipe(Effect.provide(Observability.otlpLayer({ ...app, endpoint, headers })))
+    })
+  return yield* Runtime.run(Commands, Handlers, {
+    version: LOGINOM_AI_AGENT_VERSION,
+    // The parsed serve handler supplies the network mode from server startup, including its saved environment.
+    wrapHandler: (command, effect) => (command === Commands.commands.serve ? effect : withStartup(effect)),
+  }).pipe(
+    Effect.provideService(StartupTelemetry, withStartup),
+    Effect.ensuring(Effect.suspend(() => (started ? Effect.void : startupLog))),
+  )
 }).pipe(
   Effect.catchCause((cause) =>
     Effect.logError("cli process failed", { cause }).pipe(Effect.andThen(Effect.failCause(cause))),
@@ -157,28 +172,14 @@ Effect.gen(function* () {
   Effect.annotateLogs({ role: "cli" }),
   Effect.provide(Config.layer),
   Effect.provide(Updater.layer),
-  Effect.provide(
-    Layer.unwrap(
-      Effect.gen(function* () {
-        const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT
-        return Observability.layer(
-          {
-            endpoint: endpoint && (yield* startupNetwork) === "online" ? endpoint : undefined,
-            headers: process.env.OTEL_EXPORTER_OTLP_HEADERS,
-            client: process.env.LOGINOM_AI_AGENT_CLIENT ?? LOGINOM_AI_AGENT_ARTIFACT,
-            version: LOGINOM_AI_AGENT_VERSION,
-            channel: LOGINOM_AI_AGENT_CHANNEL,
-          },
-          serviceLogs?.logger,
-        )
-      }),
-    ),
-  ),
+  Effect.provide(Observability.layer(app, serviceLogs?.logger)),
   Effect.provide(
     LayerNode.compile(LayerNode.group([Global.node, AppProcess.node, Npm.node, EffectFlock.node]), {
       replacements: [
         Global.node.replace(
-          Global.layerWith(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ? { config: process.env.LOGINOM_AI_AGENT_CONFIG_DIR } : {}),
+          Global.layerWith(
+            process.env.LOGINOM_AI_AGENT_CONFIG_DIR ? { config: process.env.LOGINOM_AI_AGENT_CONFIG_DIR } : {},
+          ),
         ),
       ],
     }),
@@ -207,12 +208,12 @@ Effect.gen(function* () {
               ? 143
               : (code === 1 && process.exitCode) || code
         // process.exit drops output still queued for a pipe; ending the streams waits for it.
-        void Promise.all(
-          [
-            ...[process.stdout, process.stderr].map((stream) => new Promise<void>((resolve) => stream.end(() => resolve()))),
-            serviceLogs?.flush(),
-          ],
-        ).then(() => process.exit(status))
+        void Promise.all([
+          ...[process.stdout, process.stderr].map(
+            (stream) => new Promise<void>((resolve) => stream.end(() => resolve())),
+          ),
+          serviceLogs?.flush(),
+        ]).then(() => process.exit(status))
       }),
   }),
 )
