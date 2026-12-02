@@ -4471,8 +4471,8 @@ function readRenderedInputMapping(observation) {
     cacheReadPredicates:!!task.prepared_node_context,definitionPrefix:task.prepared_node_context?.workflow_ref.prefix??null});
     timeout();
     if (observed?.ui_read_failure) {
-      const code=observed.ui_read_failure.code;
-      if(code==='UI_SCAN_LIMIT')record('ui_scan_limit',{limit_kind:observed.ui_read_failure.limit_kind??'unknown',scan_stage:observed.ui_read_failure.scan_stage??'unknown'});
+      const {code,limit_kind='unknown',scan_stage='unknown'}=observed.ui_read_failure;
+      if(code==='UI_SCAN_LIMIT')record('ui_scan_limit',{limit_kind,scan_stage});
       const before=task.snapshot,scroll=task.mode==='act'&&task.action?.verb==='scroll'
         ?before?.ui.elements.find(e=>e.ref===task.action.ref):null;
       const moved=effectPossible&&scroll?.scroll&&trace.find(t=>t.event==='ui_scroll_applied'
@@ -4534,7 +4534,7 @@ function readRenderedInputMapping(observation) {
         }
         return fresh;
       }
-      const messages={UI_SCAN_LIMIT:'Workspace scan budget exceeded; use root discovery and a narrower observation',
+      const messages={UI_SCAN_LIMIT:`Workspace scan budget exceeded (limit: ${limit_kind}, stage: ${scan_stage}); use root discovery and a narrower observation`,
         UI_ROOT_STALE:'Observed root is detached, hidden, inactive or expired',
         UI_PORT_MENU_VISIBLE:'A port context menu is visible',
         UI_EPOCH_UNAVAILABLE:'DOM mutation tracking is unavailable',UI_OBSERVATION_FAILED:'Browser observation failed'};

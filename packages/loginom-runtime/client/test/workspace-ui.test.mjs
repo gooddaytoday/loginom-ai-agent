@@ -1242,8 +1242,8 @@ for(const stage of ['controls','data_views'])for(const fault of ['transient','pe
  // A refused read must name the limit kind and stage it actually hit.
  if(['persistent','before','work','elements','traversal','other_stage'].includes(fault)){
   assert.equal(result.error.code,'UI_SCAN_LIMIT');
-  assert.equal(result.error.message,'Workspace scan budget exceeded; use root discovery and a narrower observation');
   const kind=['work','elements','traversal'].includes(fault)?fault:'time',scanStage=fault==='other_stage'?'collect':stage;
+  assert.match(result.error.message,new RegExp('limit: '+kind+', stage: '+scanStage));
   assert.deepEqual(result.trace.filter(e=>e.event==='ui_scan_limit').map(e=>[e.limit_kind,e.scan_stage]),Array(failures).fill([kind,scanStage]));
  }
 });
