@@ -11,6 +11,7 @@ import {
   type TurnPresentationValue,
 } from "@opencode/plugin/gui/builtin"
 import { Icon } from "@opencode/ui/icon"
+import type { SessionMessageAssistant, SessionMessageIdle } from "@opencode/client/promise"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { sessionTodos } from "../composer/todos"
@@ -26,6 +27,8 @@ export function createTurnPresentation(
   disclosure: TurnDisclosure,
   detail: Accessor<TimelineDetail>,
   sessionKey: Accessor<string>,
+  working: Accessor<boolean>,
+  pending: Accessor<ReadonlySet<string>>,
 ) {
   const host = usePluginHost()
 
@@ -35,47 +38,85 @@ export function createTurnPresentation(
     return preset === "detailed" || preset === "everything"
   })
 
-  const open = (id: string) => forcedOpen() || disclosure.open(id)
+  const instructionTurns = createMemo(() => new Set(
+    base.rows().flatMap((row) => Predicate.isTagged(row, "Worked") && row.instructions ? [row.userMessageID] : []),
+  ))
 
-  const descriptions = createMemo(() => {
+  const turns = createMemo(() => {
     const entries = host.items(TurnPresentation)
-    const views = new Map<string, TurnPresentationValue>()
-
-    if (!entries.length) return views
+    type Turn = {
+      prompts: string[]
+      messages: SessionMessageAssistant[]
+      marker?: SessionMessageIdle
+      view?: TurnPresentationValue
+      phase?: TurnPresentationInput["phase"]
+      instructions?: boolean
+    }
+    const byPrompt = new Map<string, Turn>()
+    if (!entries.length) return byPrompt
 
     const transcript = [...base.messageByID().values()]
-    const indexes = new Map(transcript.map((message, index) => [message.id, index] as const))
-    const legacy = SessionTurn.legacy(transcript)
+    const active = base.activeMessageID()
+    const live = working()
+    const waiting = pending()
+    const instructions = instructionTurns()
+    // Modern executions end at idle. A markerless live transcript can be the first execution with steers.
+    const perPrompt = !live && SessionTurn.legacy(transcript)
     const phases = base.turnPhaseByID()
     const key = sessionKey()
+    const groups: Turn[] = []
+    let turn: Turn | undefined
 
-    for (const [id, messages] of base.assistantMessagesByParent()) {
-      if (base.messageByID().get(id)?.type !== "user") continue
+    for (const message of transcript) {
+      if (message.type === "idle") {
+        if (turn) turn.marker = message
+        turn = undefined
+      } else if (message.type === "user" && !waiting.has(message.id)) {
+        if (!turn || perPrompt) {
+          turn = { prompts: [], messages: [] }
+          groups.push(turn)
+        }
+        turn.prompts.push(message.id)
+        turn.instructions ||= instructions.has(message.id)
+        byPrompt.set(message.id, turn)
+      } else if (message.type === "assistant") {
+        turn?.messages.push(message)
+      }
+    }
 
-      const phase = phases.get(id)?.status
-      const last = messages.at(-1)
+    for (const group of groups) {
+      const first = group.prompts[0]
+      const last = group.prompts.at(-1)
+      if (!first || !last) continue
 
+      const phase = phases.get(last)?.status
+      const terminal = phase === "failed" || phase === "interrupted"
+      const step = group.messages.findLast((message) => message.time.completed !== undefined)
+      const started = base.messageByID().get(first)?.time.created
+      const ending =
+        group.marker?.time.created ?? step?.time.completed ?? (terminal ? group.messages.at(-1)?.time.created : undefined)
       let input: TurnPresentationInput
 
-      if (phase === "working" || phase === "thinking" || phase === "retrying") {
-        input = { phase: "working", sessionKey: key, messages, todos: sessionTodos(messages) }
-      } else if (phase === "idle" && last?.time.completed !== undefined) {
+      if (!group.marker && active === last && live && !terminal) {
+        input = { phase: "working", sessionKey: key, messages: group.messages, todos: sessionTodos(group.messages) }
+      } else if (ending !== undefined && started !== undefined && group.messages.length) {
         input = {
           phase: "completed",
           sessionKey: key,
-          messages,
-          durationMs: SessionTurn.duration(transcript, last, { legacy, index: indexes.get(last.id) }),
+          messages: group.messages,
+          durationMs: Math.max(0, ending - started),
         }
       } else {
         continue
       }
 
+      group.phase = input.phase
       for (const entry of entries) {
         try {
           const value = entry.value.describe(input)
 
           if (!value) continue
-          views.set(id, value)
+          group.view = value
           break
         } catch (error) {
           queueMicrotask(() => host.fail(entry.plugin, error))
@@ -83,40 +124,46 @@ export function createTurnPresentation(
       }
     }
 
-    return views
+    return byPrompt
   })
 
-  const instructionTurns = createMemo(() => new Set(
-    base.rows().flatMap((row) => Predicate.isTagged(row, "Worked") && row.instructions ? [row.userMessageID] : []),
-  ))
+  const description = (id: string) => turns().get(id)?.view
+  const opener = (id: string) => turns().get(id)?.prompts[0] ?? id
+  const open = (id: string) => forcedOpen() || disclosure.open(opener(id))
 
   const keepToolVisible = (id: string, toolID: string) => {
-    const value = descriptions().get(id)
+    const value = description(id)
 
     return value?.kind === "summary" && value.visibleToolIDs?.includes(toolID) === true
   }
 
   return {
     keepToolVisible,
-    messages: (id: string) => base.assistantMessagesByParent().get(id) ?? [],
-    description: (id: string) => descriptions().get(id),
+    opener,
+    prompts: (id: string) => turns().get(id)?.prompts ?? [id],
+    messages: (id: string) => turns().get(id)?.messages ?? base.assistantMessagesByParent().get(id) ?? [],
+    description,
     open,
     forcedOpen,
     projection: createTurnPresentationProjection({
       base,
       presentation: (id) => {
-        const value = descriptions().get(id)
-
-        return value?.label && (value.kind !== "summary" || !instructionTurns().has(id)) ? value.kind : undefined
+        if (opener(id) !== id) return
+        const turn = turns().get(id)
+        if (turn?.phase === "completed" && turn.instructions) return "instructions"
+        return turn?.view?.label ? turn.view.kind : undefined
+      },
+      replacesInstructions: (id) => turns().get(id)?.phase !== undefined,
+      collapse: (id) => {
+        const turn = turns().get(id)
+        return turn?.view?.kind === "summary" && !!turn.view.label && !turn.instructions && !open(id)
       },
       footer: (id) => {
-        const value = descriptions().get(id)
-
-        return value?.kind === "summary" && !!value.footer
+        const turn = turns().get(id)
+        return turn?.prompts.at(-1) === id && turn.view?.kind === "summary" && !!turn.view.footer
       },
       keepToolVisible,
-      open,
-      setOpen: disclosure.setOpen,
+      reveal: (id) => disclosure.setOpen(opener(id), true),
     }),
   }
 }

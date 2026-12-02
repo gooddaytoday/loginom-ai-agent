@@ -31,6 +31,7 @@ export function groupWorkedSteps(
   messages: ReadonlyMap<string, SessionMessageInfo>,
   liveTurn: string | undefined,
   keepToolVisible?: (turnID: string, toolID: string) => boolean,
+  workedTurn?: (turnID: string) => string,
 ) {
   const turns = new Map<string, { key: string; steps: TimelineRow.TimelineRow[] }>()
   const parents = new Map<string, string>()
@@ -40,7 +41,7 @@ export function groupWorkedSteps(
       turns.set(row.userMessageID, { key: TimelineRow.key(row), steps: [] })
     }
 
-    const group = turns.get(row.userMessageID)
+    const group = turns.get(workedTurn?.(row.userMessageID) ?? row.userMessageID)
 
     if (!group || !isStep(row, messages, keepToolVisible)) return true
     group.steps.push(row)

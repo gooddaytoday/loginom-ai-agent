@@ -108,6 +108,7 @@ type Input = {
   revealActivity?: (matches: (ref: PartRef) => boolean) => void
   working: Accessor<boolean>
   keepToolVisible?: (turnID: string, toolID: string) => boolean
+  workedTurn?: (turnID: string) => string
   showHeader: Accessor<boolean>
   extraHeaderHeight?: Accessor<number>
   /** Whether the timeline follows the newest content. Drives every anchoring decision. */
@@ -241,6 +242,7 @@ export function createTimelineVirtualizer(input: Input) {
       input.projection.messageByID(),
       input.working() ? input.projection.activeMessageID() : undefined,
       input.keepToolVisible,
+      input.workedTurn,
     ),
   )
 

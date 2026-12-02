@@ -30,7 +30,7 @@ import { decodeBusy } from "./step-progress"
 import { decodeFolderListings, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { UploadInput, validUpload } from "./package-upload"
 import { startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
-import { maxPackageBytes, savedPackageSchema, windowPackageSchema } from "./package-schema"
+import { maxPackageBytes, type PackageWorkflow, savedPackageSchema, windowPackageSchema } from "./package-schema"
 import { chatId } from "./host-port"
 import type { WindowIdentity } from "./window-identity"
 
@@ -787,6 +787,15 @@ export async function createLoginomHost(options: {
       await retainPackageDiagnostics().catch(() => undefined)
     }
   }
+  async function storedPackageBytes(input: StoredPackage, signal?: AbortSignal) {
+    if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+    const ready = await enqueuePackageStorage(input, signal)
+    const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
+    if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
+    const bytes = Buffer.from(encoded, "base64")
+    if (!bytes.length || bytes.length > maxPackageBytes || bytes.toString("base64") !== encoded) return null
+    return bytes
+  }
   const recoveries = new Map<string, NonNullable<ReturnType<typeof service.acquire>>>()
   const browserDispatches = new Set<string>()
   const timedOutStepChecks = new WeakSet<Runtime>()
@@ -996,14 +1005,10 @@ export async function createLoginomHost(options: {
         throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
       return uploaded
     },
+    storedPackageBytes,
     async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
-      if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
-      const ready = await enqueuePackageStorage(input, signal)
-      const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
-      if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
-      const bytes = Buffer.from(encoded, "base64")
-      if (!bytes.length || bytes.length > maxPackageBytes || bytes.toString("base64") !== encoded) return null
-      return savedPackageSchema(basename(input.path), bytes)
+      const bytes = await storedPackageBytes(input, signal)
+      return bytes ? savedPackageSchema(basename(input.path), bytes) : null
     },
     async readDashboard(input: DashboardRead, signal?: AbortSignal): Promise<PublicationSource | null> {
       if (!Schema.is(DashboardRead)(input)) throw new Error("DASHBOARD_INPUT_INVALID")
@@ -1271,18 +1276,28 @@ export async function createLoginomHost(options: {
         throw new Error("LOGINOM_CALL_BUSY")
       timedOutStepChecks.delete(runtime)
     },
-    async packageSchema(sessionID: string) {
+    async packageSchema(sessionID: string, target?: typeof PackageWorkflow.Type) {
       const chat = chatId(sessionID)
       const before = await service.api.status()
       const generation = generations.get(before.generation)
       const child = generation?.children.get(chat)
       if (!child || stale.has(chat) || journal.pending().length || recoveries.has(chat)) return null
-      const result = await (await child).request("packageSchema", undefined, 12_000)
+      const result = await (await child).request("packageSchema", target, target ? 38_000 : 12_000)
       const after = await service.api.status()
       if (
         before.generation !== after.generation || generation?.children.get(chat) !== child ||
         stale.has(chat) || journal.pending().length || recoveries.has(chat)
       ) return null
+      if (target && result && typeof result === "object" && "source" in result && result.source === "save_required")
+        return { source: "save_required" as const }
+      if (target && result && typeof result === "object" && "source" in result && result.source === "saved" &&
+        "name" in result && typeof result.name === "string" && "base64" in result && typeof result.base64 === "string" &&
+        result.base64.length <= Math.ceil(maxPackageBytes / 3) * 4) {
+        const snapshot = await savedPackageSchema(result.name, Buffer.from(result.base64, "base64"))
+        if ((await service.api.status()).generation !== before.generation || generation?.children.get(chat) !== child ||
+          stale.has(chat) || journal.pending().length || recoveries.has(chat)) return null
+        return { ...snapshot, target }
+      }
       const snapshot = windowPackageSchema(result)
       return snapshot ? { ...snapshot, generation: before.generation } : null
     },

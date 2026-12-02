@@ -193,6 +193,8 @@ function MessageTimelineView(
     props.turnDisclosure,
     props.data.timelineDetail,
     () => props.view.key,
+    () => sessionStatus().type !== "idle",
+    props.data.pendingInputIDs,
   )
   const projection = turns.projection
   const sessionDirectory = createMemo(() => props.session.data.info()?.location.directory ?? sdk().directory)
@@ -241,6 +243,7 @@ function MessageTimelineView(
     revealActivity: projection.revealActivity,
     working: () => sessionStatus().type !== "idle",
     keepToolVisible: turns.keepToolVisible,
+    workedTurn: turns.opener,
     showHeader,
     extraHeaderHeight,
     follow: props.follow,
@@ -501,6 +504,7 @@ function MessageTimelineView(
     revealPart: virtualized.revealPart,
     work: {
       grouped: (turnID: string) => virtualized.workedSteps(turnID) !== undefined,
+      messages: turns.messages,
       render: (turnID: string, onSizeChange?: () => void): JSX.Element => (
         <For each={virtualized.workedSteps(turnID)}>
           {(step) => (
@@ -784,6 +788,9 @@ function MessageTimelineView(
                           return sessionID() ?? ""
                         },
                         messageID: current.userMessageID,
+                        get promptIDs() {
+                          return turns.prompts(current.userMessageID)
+                        },
                         get messages() {
                           return turns.messages(current.userMessageID)
                         },

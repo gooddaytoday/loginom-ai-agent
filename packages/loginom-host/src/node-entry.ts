@@ -189,8 +189,8 @@ async function dispatch(message: unknown) {
       return
     }
     if (message.method === "package.schema") {
-      const { sessionID } = Schema.decodeUnknownSync(PackageSchemaSession)(input)
-      reply({ id: message.id, result: await state.host.packageSchema(sessionID) })
+      const { sessionID, target } = Schema.decodeUnknownSync(PackageSchemaSession)(input)
+      reply({ id: message.id, result: await state.host.packageSchema(sessionID, target) })
       return
     }
     if (message.method === "package.state") {
@@ -231,13 +231,16 @@ async function dispatch(message: unknown) {
       }) })
       return
     }
-    if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.schema") {
+    if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.schema" || message.method === "packages.download") {
       const host = state.host
       const run = message.method === "packages.list"
         ? Schema.is(ReadFolder)(input) && ((signal: AbortSignal) => host.readPackageFolders(input, signal))
         : message.method === "packages.schema"
           ? Schema.is(StoredPackage)(input) && ((signal: AbortSignal) => host.storedPackageSchema(input, signal))
-          : Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+          : message.method === "packages.download"
+            ? Schema.is(StoredPackage)(input) && (async (signal: AbortSignal) =>
+              (await host.storedPackageBytes(input, signal))?.toString("base64") ?? null)
+            : Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
       if (!run) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const controller = new AbortController()
       cancellable.set(message.id, controller)

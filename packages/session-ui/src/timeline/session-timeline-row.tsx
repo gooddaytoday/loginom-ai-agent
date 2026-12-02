@@ -103,6 +103,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
   renderRetry?: SessionRetryOverride
   renderUserNotice?: (message: SessionMessageUser) => JSX.Element
   work?: {
+    messages?: (turnID: string) => readonly SessionMessageAssistant[]
     grouped(turnID: string): boolean
     render(turnID: string, onSizeChange?: () => void): JSX.Element
   }
@@ -1340,7 +1341,11 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
             <WorkedRow
               user={input.projection.messageByID().get(id())}
-              steps={input.projection.assistantMessagesByParent().get(id()) ?? emptyAssistantMessages}
+              steps={
+                (current().instructions ? input.work?.messages?.(id()) : undefined) ??
+                input.projection.assistantMessagesByParent().get(id()) ??
+                emptyAssistantMessages
+              }
               instructions={current().instructions}
               grouped={input.work?.grouped(id())}
               detail={input.timelineDetail?.()}

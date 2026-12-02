@@ -249,7 +249,8 @@ Built-ins can also register a `TurnPresentation` with `ctx.add(TurnPresentation,
 receives the turn's assistant messages, plus its todos while working or its duration once completed. Returning
 `undefined` leaves the turn's presentation in place. A completed summary lets the reader disclose the activity;
 the answer and rows that carry results stay in view. A built-in can mark result rows with `visibleToolIDs`. A summary can also supply a `footer` component after the answer.
-The description receives the owning session key. The footer receives the server, session and user message IDs, and the loaded assistant messages.
+The description receives the owning session key. The footer receives the server and session IDs, the delivered prompt IDs,
+and the loaded assistant messages. It mounts after the turn settles, including a failed turn with a confirmed result.
 Use `createLatest` for a footer that reads server data so the timeline stays mounted while the request runs.
 Use `client.experimental.rpc.session.call` when the method belongs to the instance that owns the session.
 The host accepts `Page` and `TurnPresentation` registrations only from built-in plugins.
@@ -390,6 +391,8 @@ to the displayed repository or worktree instead of adding a second menu item.
 
 Use `ctx.desktop?.reveal(path, { checkOnly: true })` to check whether a local path can be revealed without opening it.
 Call `reveal(path)` on the user's action. Use `createLatest` for checks that refresh while the timeline is visible.
+Export cards get the path from the current local session's `loginom.exports.localFile` RPC. The artifact journal
+binds it to the producing session. Transcript metadata supplies the card's display data.
 
 ### Built-in only
 

@@ -18,7 +18,7 @@ import type { StepConfirmation } from "./step-renderer"
 
 const decodeTurnFiles = Schema.decodeUnknownOption(
   Schema.Struct({
-    files: Schema.Array(Schema.Struct({ name: Schema.NonEmptyString })),
+    files: Schema.Array(Schema.Struct({ artifact_id: Schema.NonEmptyString, name: Schema.NonEmptyString })),
     incomplete: Schema.optionalKey(Schema.Literal(true)),
   }),
 )
@@ -75,6 +75,10 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
         props.messages.some((message) => message.content.some((part) => part.type === "tool" && carriesExport(part))),
     )
 
+    const prompts = createMemo(() => props.promptIDs, [], {
+      equals: (left, right) => left.length === right.length && left.every((id, index) => id === right[index]),
+    })
+
     const exports = createLatest(
       () => {
         const client = ctx.servers.get(props.serverID)?.client
@@ -86,27 +90,47 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
           serverID: props.serverID,
           sessionID: props.sessionID,
           messageID: props.messageID,
+          promptIDs: prompts(),
           reads: useExportLane() ? exportReads : backgroundReads,
         }
       },
-      ({ client, serverID, sessionID, messageID, reads }, signal) => {
+      ({ client, serverID, sessionID, messageID, promptIDs, reads }, signal) => {
         const read = Effect.tryPromise({
           try: async (requestSignal) => {
-            const { output } = await client.experimental.rpc.session.call(
-              {
-                rpcID: "loginom.exports",
-                method: "turn",
-                sessionID,
-                input: { sessionID, messageID },
-              },
-              { signal: requestSignal },
-            )
+            const files = new Map<string, { name: string }>()
+            let found = false
+            let incomplete = false
+
+            for (const promptID of promptIDs) {
+              const summary = await client.experimental.rpc.session.call(
+                {
+                  rpcID: "loginom.exports",
+                  method: "turn",
+                  sessionID,
+                  input: { sessionID, messageID: promptID },
+                },
+                { signal: requestSignal },
+              ).then(
+                ({ output }) => Option.getOrUndefined(decodeTurnFiles(output)),
+                (error: unknown) => {
+                  if (!isRpcError(error) || error.type !== "not_found") throw error
+                  return undefined
+                },
+              )
+
+              if (!summary) continue
+
+              found = true
+              incomplete ||= summary.incomplete === true
+              for (const file of summary.files) files.set(file.artifact_id, file)
+            }
 
             return {
               serverID,
               sessionID,
               messageID,
-              summary: Option.getOrUndefined(decodeTurnFiles(output)),
+              promptsKey: promptIDs.join("\n"),
+              summary: found ? { files: [...files.values()], incomplete } : undefined,
             }
           },
           catch: (error) =>
@@ -139,7 +163,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
         !result?.summary ||
         result.serverID !== props.serverID ||
         result.sessionID !== props.sessionID ||
-        result.messageID !== props.messageID
+        result.messageID !== props.messageID ||
+        result.promptsKey !== prompts().join("\n")
       )
         return
 

@@ -429,6 +429,7 @@ export function createTimelineController(input: {
       sessionKey: input.session.identity.sessionKey,
       sessionID: input.session.identity.sessionID,
       status: input.session.data.status,
+      pendingInputIDs,
       titleValue,
       titleLabel,
       parentID: input.session.data.parentID,

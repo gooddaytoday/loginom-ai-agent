@@ -2,6 +2,14 @@ import { Rpc } from "@opencode/schema/rpc"
 import { PreparePackageQuit } from "@loginom-ai-agent/loginom-host/package-quit"
 import { Schema } from "effect"
 
+export const PackageCopyPath = Schema.Struct({
+  document_id: Schema.NonEmptyString,
+  workflow_id: Schema.NonEmptyString,
+  workflow_ids: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+  path: Schema.String.check(Schema.isPattern(/^\/[^\r\n]+\.lgp$/i)),
+  lastSave: Schema.Boolean,
+})
+
 const sessionID = { type: "string", minLength: 1 } as const
 const path = { type: ["string", "null"] } as const
 const targetId = { type: "string", minLength: 1, maxLength: 512 } as const
@@ -66,6 +74,7 @@ export const PackageSnapshot = Schema.Struct({
   modified: Schema.NullOr(Schema.Boolean),
   modifiedDetectedAt: Schema.NullOr(Schema.Int),
   lastSave: Schema.NullOr(Schema.Struct({ path: Schema.String, confirmedAt: Schema.Int })),
+  copy: Schema.optionalKey(Schema.NullOr(PackageCopyPath)),
   staleForSeconds: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 })
 

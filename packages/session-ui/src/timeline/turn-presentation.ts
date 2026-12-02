@@ -7,11 +7,12 @@ type Projection = ReturnType<typeof createReactiveTimelineProjection>
 
 export function createTurnPresentationProjection(input: {
   base: Projection
-  presentation: (id: string) => "plan" | "summary" | undefined
+  presentation: (id: string) => "plan" | "summary" | "instructions" | undefined
+  replacesInstructions: (id: string) => boolean
+  collapse: (id: string) => boolean
   footer: (id: string) => boolean
   keepToolVisible: (id: string, toolID: string) => boolean
-  open: (id: string) => boolean
-  setOpen: (id: string, open: boolean) => void
+  reveal: (id: string) => void
 }) {
   const base = input.base
 
@@ -38,19 +39,23 @@ export function createTurnPresentationProjection(input: {
   }
 
   const hiddenRefs = (row: TimelineRow.TimelineRow) =>
-    input.presentation(row.userMessageID) === "summary" && !input.open(row.userMessageID)
-      ? activityRefs(row)
-      : undefined
+    input.collapse(row.userMessageID) ? activityRefs(row) : undefined
 
   const rows = createMemo(() => {
     const native = base.rows()
 
     const displayed = native.flatMap((row, index) => {
       const { userMessageID } = row
-      const visible = hiddenRefs(row) ? [] : [row]
+      const replaced = Predicate.isTagged(row, "Worked") && row.instructions && input.replacesInstructions(userMessageID)
+      const visible = replaced || hiddenRefs(row) ? [] : [row]
 
-      if (Predicate.isTagged(row, "UserMessage") && input.presentation(userMessageID))
-        visible.push(new TimelineRow.TurnPresentation({ userMessageID, placement: "header" }))
+      if (Predicate.isTagged(row, "UserMessage")) {
+        const presentation = input.presentation(userMessageID)
+        if (presentation === "instructions")
+          visible.push(new TimelineRow.Worked({ userMessageID, instructions: true }))
+        else if (presentation)
+          visible.push(new TimelineRow.TurnPresentation({ userMessageID, placement: "header" }))
+      }
 
       if (native[index + 1]?.userMessageID !== userMessageID && input.footer(userMessageID))
         visible.push(new TimelineRow.TurnPresentation({ userMessageID, placement: "footer" }))
@@ -91,7 +96,7 @@ export function createTurnPresentationProjection(input: {
     revealActivity(matches: (ref: PartRef) => boolean) {
       const row = base.rows().find((row) => hiddenRefs(row)?.some(matches))
 
-      if (row) input.setOpen(row.userMessageID, true)
+      if (row) input.reveal(row.userMessageID)
     },
   }
 }

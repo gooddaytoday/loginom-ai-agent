@@ -40,7 +40,7 @@ import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
-import { discardDocumentation, prepareDocumentation } from "./documentation-run"
+import { documentationCopies } from "./documentation-copies"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
@@ -160,6 +160,10 @@ const permission = {
 } as const
 
 export const pluginID = "loginom.product"
+
+export function requiresSessionRpcLocation(rpcID: string, method: string) {
+  return rpcID === exportReceiptsRpc.id && method === "localFile"
+}
 
 export function usesSessionRpcLocation(rpcID: string, method: string) {
   return (
@@ -803,6 +807,8 @@ export default (
       summary: appVerifiedHandler(ctx.session, ownsSession),
     })
     await ctx.rpc.register(exportReceiptsRpc, {
+      localFile: async (input) =>
+        (await ownsSession(input.sessionID).catch(() => false)) ? receipts.localFile(input) : null,
       turn: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))
           return call.error("not_found", "Turn not found")
@@ -833,25 +839,12 @@ export default (
       },
     })
     await registerPackageSchema(ctx, files, ownsSession)
-    const copies = new Map<string, ReturnType<typeof prepareDocumentation>>()
     await ctx.rpc.register(Runner, {
       ready: async () => ({}),
-      prepareDocumentation: ({ packagePath, runID }, call) => {
-        if (copies.has(runID)) throw new Error("PACKAGE_DOCS_COPY_ALREADY_REGISTERED")
-        const copy = prepareDocumentation(packagePath, call.signal).catch((error: unknown) => {
-          copies.delete(runID)
-          throw error
-        })
-        copies.set(runID, copy)
-        return copy
-      },
-      finishDocumentation: async ({ runID, keep }) => {
-        const copy = await copies.get(runID)?.catch(() => undefined)
-        if (!copy) return {}
-        if (!keep) await discardDocumentation(copy)
-        copies.delete(runID)
-        return {}
-      },
+      ...documentationCopies(ctx, async (sessionID, directory) => {
+        const session = await readSession(sessionID)
+        return session?.location.directory === directory && session.location.workspaceID === undefined
+      }),
       start: async (input) => {
         if (
           input.documentationFile &&
@@ -1002,7 +995,12 @@ export default (
         if (!(await ownsSession(sessionID).catch(() => false)))
           return call.error("invalid_session", "The conversation is unavailable in this location", {})
         call.signal.throwIfAborted()
-        return ServiceHost.packageState(sessionID, call.signal)
+        const state = await ServiceHost.packageState(sessionID, call.signal)
+        call.signal.throwIfAborted()
+
+        if (!(await ownsSession(sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        return state
       },
       active: async () => {
         const entries = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ sessionID: Schema.String, state: Schema.Unknown })))(

@@ -1,16 +1,23 @@
 import { createLatest, usePlugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
-import { Effect } from "effect"
+import { isRpcError } from "@opencode/client/promise"
+import { Effect, Option, Schedule, Schema } from "effect"
 import { createSignal, onCleanup, Show } from "solid-js"
 import { canReveal, transition, type RevealEvent, type RevealState } from "./export-card-machine"
 import type definition from "./index"
 import type { ExportReceipt } from "./export-receipt"
 
-export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; path?: string }) {
+const decodeLocalFile = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.NonEmptyString }))
+
+export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; sessionKey?: string }) {
   const ctx = usePlugin<typeof definition>()
   const desktop = ctx.desktop
-  const path = () => (desktop && ctx.sessions.current()?.server.local ? props.path : undefined)
+  const session = () => {
+    const current = ctx.sessions.current()
+
+    if (desktop && current?.server.local && current.key === props.sessionKey) return current
+  }
 
   const size = () =>
     new Intl.NumberFormat(ctx.locale.locale(), { style: "unit", unit: "byte" }).format(props.receipt.bytes)
@@ -22,17 +29,67 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
 
   const availability = createLatest(
     () => {
-      const current = path()
+      const current = session()
+      if (!current) return
 
-      return current ? { path: current, focus: focus() } : undefined
+      return {
+        session: current,
+        receipt: props.receipt,
+        focus: focus(),
+      }
     },
-    async (target) => ({
-      path: target.path,
-      exists: await desktop?.reveal(target.path, { checkOnly: true }).catch(() => false),
-    }),
+    async (target, signal) => {
+      const { id: sessionID, server } = target.session
+      const { artifactId, name } = target.receipt
+      const { output } = await Effect.runPromise(
+        Effect.tryPromise({
+          try: (signal) => server.client.experimental.rpc.session.call(
+            {
+              rpcID: "loginom.exports",
+              method: "localFile",
+              sessionID,
+              input: { sessionID, artifactId, name },
+            },
+            { signal },
+          ),
+          catch: (error) => error,
+        }).pipe(
+          Effect.retry({
+            times: 4,
+            schedule: Schedule.exponential("200 millis"),
+            while: (error) => isRpcError(error) && error.type === "rpc.unavailable",
+          }),
+          Effect.timeout("5 seconds"),
+        ),
+        { signal },
+      )
+      const file = Option.getOrUndefined(decodeLocalFile(output))
+
+      if (!file || signal.aborted) return
+
+      return {
+        sessionKey: target.session.key,
+        artifactId,
+        name,
+        path: file.path,
+        exists: await desktop?.reveal(file.path, { checkOnly: true }).catch(() => false),
+      }
+    },
   )
 
-  const available = () => availability.latest?.path === path() && availability.latest?.exists === true
+  const localFile = () => {
+    const file = availability.latest
+
+    if (
+      !availability.error &&
+      file &&
+      file.sessionKey === session()?.key &&
+      file.artifactId === props.receipt.artifactId &&
+      file.name === props.receipt.name
+    )
+      return file
+  }
+
   const [revealState, setRevealState] = createSignal<RevealState>({ type: "idle" })
   const lifetime = new AbortController()
   const signal = AbortSignal.any([ctx.signal, lifetime.signal])
@@ -54,11 +111,11 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
   })
 
   const reveal = async () => {
-    const current = path()
+    const file = localFile()
 
-    if (!desktop || !current || !available() || signal.aborted) return
+    if (!desktop || !file?.exists || signal.aborted) return
 
-    const request = { path: current }
+    const request = { path: file.path }
 
     if (!dispatch({ type: "open", request })) return
 
@@ -70,7 +127,7 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
       { signal },
     ).catch(() => false)
 
-    if (!dispatch({ type: "settled", request }) || opened || signal.aborted || path() !== request.path) return
+    if (!dispatch({ type: "settled", request }) || opened || signal.aborted || localFile()?.path !== request.path) return
 
     refresh()
     ctx.toast.show({ title: ctx.t("export.unavailable"), variant: "error" })
@@ -88,17 +145,19 @@ export function ExportCard(props: { receipt: ExportReceipt; nodeLabel?: string; 
         <Show when={props.nodeLabel}>{(name) => <div>{ctx.t("export.node", { name: name() })}</div>}</Show>
         <div>{ctx.t("export.path", { path: props.receipt.destination })}</div>
         <div>{size()}</div>
-        <Show when={path()}>
-          <Button
-            variant="ghost"
-            size="small"
-            class="mt-1"
-            disabled={!available() || !canReveal(revealState())}
-            title={!available() && !availability.loading ? ctx.t("export.unavailable") : undefined}
-            onClick={() => void reveal()}
-          >
-            {ctx.t("export.reveal")}
-          </Button>
+        <Show when={localFile()}>
+          {(file) => (
+            <Button
+              variant="ghost"
+              size="small"
+              class="mt-1"
+              disabled={!file().exists || !canReveal(revealState())}
+              title={!file().exists && !availability.loading ? ctx.t("export.unavailable") : undefined}
+              onClick={() => void reveal()}
+            >
+              {ctx.t("export.reveal")}
+            </Button>
+          )}
         </Show>
       </div>
     </div>

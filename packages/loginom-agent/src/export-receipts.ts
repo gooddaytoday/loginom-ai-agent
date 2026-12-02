@@ -1,12 +1,12 @@
 import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs"
-import { join } from "node:path"
+import { basename, isAbsolute, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Global } from "@opencode/util/global"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { decodeLoginomMetadata, type ExportMetadata } from "./loginom-metadata"
 
 const node = Schema.Struct({
@@ -30,8 +30,25 @@ export const fullExportDestination = "loginomExportDestination"
 // are repeats whatever the journal says, and the receipt is journaled for the first turn once the journal accepts it.
 // Kept per journal and session for the process: a Runtime artifact ID dies with the process, while the idle sweep can
 // rebuild the Location plugin that owns the journal.
-type Confirmation = { message: string; receipt: typeof ExportRecord.Type; journaled: boolean }
+type Confirmation = { message: string; receipt: typeof ExportRecord.Type; localPath?: string; journaled: boolean }
 const confirmed = new Map<string, Map<string, Confirmation>>()
+
+const decodeOutputFiles = Schema.decodeUnknownOption(Schema.Array(Schema.Struct({
+  artifact_id: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  path: Schema.NonEmptyString,
+})))
+const readLocalFile = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+  name: Schema.NonEmptyString,
+  localPath: Schema.optionalKey(Schema.NonEmptyString),
+})))
+
+export function confirmedLocalExport(file: typeof ExportMetadata.Type, outputFiles: unknown) {
+  return Option.getOrUndefined(decodeOutputFiles(outputFiles))?.find((output) =>
+    output.artifact_id === file.artifactId && output.name === file.name &&
+    isAbsolute(output.path) && basename(output.path) === file.name,
+  )?.path
+}
 
 export function exportSummary(
   messages: readonly SessionMessage.Info[] | undefined,
@@ -103,10 +120,20 @@ export async function copiedExportTurn(
 }
 
 const turnInput = Schema.Struct({ sessionID: Session.ID, messageID: SessionMessage.ID })
+const localFileInput = Schema.Struct({
+  sessionID: Session.ID,
+  artifactId: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+})
 
 export const exportReceiptsRpc = {
   id: "loginom.exports",
   methods: {
+    localFile: {
+      input: Schema.toStandardSchemaV1(localFileInput),
+      output: Schema.toStandardSchemaV1(Schema.NullOr(Schema.Struct({ path: Schema.NonEmptyString }))),
+      errors: {},
+    },
     turn: {
       input: Schema.toStandardSchemaV1(turnInput),
       output: Schema.toStandardSchemaV1(Schema.Struct({
@@ -188,12 +215,12 @@ export function exportReceipts(directory: string) {
         register(database, sessionID, messageID)
       })
     },
-    record(sessionID: string, messageID: string, receipt: typeof ExportRecord.Type) {
+    record(sessionID: string, messageID: string, receipt: typeof ExportRecord.Type, localPath?: string) {
       const key = JSON.stringify([path, sessionID])
       const session = confirmed.get(key) ?? new Map<string, Confirmation>()
       confirmed.set(key, session)
       const first = session.get(receipt.artifact_id)
-      const entry = first ?? { message: messageID, receipt, journaled: false }
+      const entry = first ?? { message: messageID, receipt, localPath, journaled: false }
       session.set(receipt.artifact_id, entry)
       const outcome = bestEffort("record", () => {
         using database = open()
@@ -202,7 +229,7 @@ export function exportReceipts(directory: string) {
           if (entry.journaled) return "duplicate"
           register(database, sessionID, entry.message)
           const result = database.run("INSERT OR IGNORE INTO export_artifacts VALUES (?, ?, ?, ?)", [
-            sessionID, entry.message, receipt.artifact_id, JSON.stringify(entry.receipt),
+            sessionID, entry.message, receipt.artifact_id, JSON.stringify({ ...entry.receipt, localPath: entry.localPath }),
           ])
           return result.changes === 0 ? "duplicate" : "recorded"
         })()
@@ -230,6 +257,19 @@ export function exportReceipts(directory: string) {
         for (const receipt of receipts) files.set(receipt.artifact_id, receipt)
       }
       if (found) return { files: [...files.values()] }
+    },
+    localFile({ sessionID, artifactId, name }: typeof localFileInput.Type) {
+      // Only a live producer can write this field, and a fork or imported transcript cannot supply it.
+      return bestEffort("localFile", () => {
+        if (!existsSync(path)) return null
+        using database = new Database(path, { readonly: true })
+        const row = database.query<{ receipt: string }, [string, string]>(
+          "SELECT receipt FROM export_artifacts WHERE session = ? AND artifact = ?",
+        ).get(sessionID, artifactId)
+        if (!row) return null
+        const local = readLocalFile(row.receipt)
+        return local.name === name && local.localPath ? { path: local.localPath } : null
+      }) ?? null
     },
     original(sessionID: string, copied: typeof ExportRecord.Type) {
       for (const file of journals()) {

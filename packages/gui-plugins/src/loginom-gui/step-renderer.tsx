@@ -1,12 +1,15 @@
+import { Menu } from "@opencode/ui/menu"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Spinner } from "@opencode/ui/spinner"
 import { Option } from "effect"
-import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
-import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
+import { createMemo, createResource, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
+import { createKeyed, Slot, usePlugin, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
+import { copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
 import { ExportCard } from "./export-card"
-import { confirmedExport, localExportPath } from "./export-receipt"
+import { confirmedExport } from "./export-receipt"
+import { readStepNode, type StepNode } from "./package-schema/contract"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
 import { NodeOutputPort } from "./node-output-view"
@@ -22,7 +25,9 @@ type OutputSelection = {
   toggle(turn: string, port: string): void
 }
 
-function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: StepConfirmation) {
+type OpenNode = (session: MountedSession, node: StepNode) => void
+
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], openNode: OpenNode, confirmed: StepConfirmation) {
   const timeline = builtinContext(ctx).timeline
 
   const [openPorts, setOpenPorts] = createSignal(new Map<string, string>())
@@ -76,17 +81,112 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
     project: projectUploadSteps,
     matches: (status, metadata, stopped) =>
       Option.isSome(decodeFacts(metadata.loginom)) ||
+      Option.isSome(readStepNode(metadata)) ||
       ((stopped || status === "running" || status === "streaming") &&
         Option.isSome(decodeProgress(metadata.loginomStep))),
     handlesFailure: (metadata) => {
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+
       return Boolean(completedUpload(facts) || failureReason(ctx, facts))
     },
-    render: (props) => <Step {...props} confirmed={confirmed} selection={selection} />,
+    render: (props) => <Step {...props} openNode={openNode} confirmed={confirmed} selection={selection} />,
   })
 }
 
-function Step(props: ToolRendererProps & { confirmed: StepConfirmation; selection: OutputSelection }) {
+function StepActions(props: { node: StepNode; openNode: OpenNode }) {
+  const ctx = usePlugin<typeof definition>()
+  const [request, setRequest] = createSignal<{ serverID: string; sessionID: string; directory: string }>()
+  const [path] = createResource(request, (location) => readPackageCopy(ctx, location))
+
+  const copy = () => {
+    if (path.loading) return
+    const current = path()
+
+    if (current && current !== "workspaceUnavailable" && samePackage(current, props.node)) return current
+  }
+
+  const copyPackage = async () => {
+    const location = request()
+    const session = ctx.sessions.current()
+    const node = props.node
+
+    if (
+      !location ||
+      !session ||
+      session.id !== location.sessionID ||
+      session.server.id !== location.serverID ||
+      session.directory !== location.directory ||
+      !copy()
+    )
+      return
+
+    const fresh = await readPackageCopy(ctx, location)
+
+    if (ctx.sessions.current() !== session || props.node !== node) return
+
+    if (fresh && fresh !== "workspaceUnavailable" && samePackage(fresh, node)) await copyText(ctx, fresh.path)
+    else reportUnavailableCopy(ctx, fresh)
+  }
+
+  const copyBadge = () => {
+    if (path.loading) return ctx.t("copy.loading")
+
+    if (path() === "workspaceUnavailable") return ctx.t("target.workspaceUnavailable")
+
+    if (copy()?.lastSave) return ctx.t("copy.lastSave")
+  }
+
+  const showNode = () => {
+    const session = ctx.sessions.current()
+
+    if (session) props.openNode(session, props.node)
+  }
+
+  return (
+    <>
+      <Button type="button" size="small" variant="ghost" onClick={showNode}>
+        {ctx.t("showOnSchema")}
+      </Button>
+      <Menu
+        modal={false}
+        placement="bottom-end"
+        onOpenChange={(open) => {
+          const session = open && ctx.sessions.current()
+          setRequest(
+            session ? { serverID: session.server.id, sessionID: session.id, directory: session.directory } : undefined,
+          )
+        }}
+      >
+        <Menu.Trigger as={Button} size="small" variant="ghost" aria-label={ctx.t("step.actions")}>
+          <Icon name="outline-dots" size="small" />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Content>
+            <Menu.Item
+              disabled={!copy()}
+              badge={copyBadge()}
+              onSelect={() => void copyPackage()}
+            >
+              {ctx.t("copy.path")}
+            </Menu.Item>
+            <Menu.Item
+              disabled={!props.node.label}
+              onSelect={() => {
+                const name = props.node.label
+
+                if (name) void copyText(ctx, name)
+              }}
+            >
+              {ctx.t("copy.node")}
+            </Menu.Item>
+          </Menu.Content>
+        </Menu.Portal>
+      </Menu>
+    </>
+  )
+}
+
+function Step(props: ToolRendererProps & { openNode: OpenNode; confirmed: StepConfirmation; selection: OutputSelection }) {
   const ctx = usePlugin<typeof definition>()
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
@@ -95,6 +195,7 @@ function Step(props: ToolRendererProps & { confirmed: StepConfirmation; selectio
   const upload = () => completedUpload(facts())
   const uploadIsPrimary = () => facts()?.kind === "upload"
 
+  const node = createMemo(() => Option.getOrUndefined(readStepNode(props.metadata)))
   const output = createMemo(() => decodeNodeOutput(props.metadata.loginom))
   const ports = createMemo(() => output()?.ports.filter((port) => port.details) ?? [])
 
@@ -238,6 +339,13 @@ function Step(props: ToolRendererProps & { confirmed: StepConfirmation; selectio
           </button>
         </Show>
       </div>
+      <Show when={node()}>
+        {(current) => (
+          <div class="flex flex-wrap items-center gap-1 ps-7">
+            <StepActions node={current()} openNode={props.openNode} />
+          </div>
+        )}
+      </Show>
       <ul id={id} hidden={!open() || details().length === 0} class="min-w-0 break-words ps-7 text-v2-text-text-faint">
         <For each={details()}>{(detail) => <li>{detail}</li>}</For>
       </ul>
@@ -251,7 +359,7 @@ function Step(props: ToolRendererProps & { confirmed: StepConfirmation; selectio
           <ExportCard
             receipt={file()}
             nodeLabel={facts()?.node?.guid === file().node.nodeId ? facts()?.node?.label : undefined}
-            path={localExportPath(file(), props.metadata)}
+            sessionKey={props.sessionKey}
           />
         )}
       </Show>

@@ -1,7 +1,6 @@
 import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { NonNegativeInt } from "@opencode/schema/schema"
-import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
 import type { LoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { decodeFacts } from "./step-phrase"
@@ -25,18 +24,6 @@ const decodeReceipt = Schema.decodeUnknownOption(
   Schema.Struct({ export: receipt, omitted: Schema.optionalKey(Schema.Unknown) }),
 )
 const decodeDestination = Schema.decodeUnknownOption(text)
-
-const decodeOutputFiles = Schema.decodeUnknownOption(
-  Schema.Array(
-    Schema.Struct({
-      artifact_id: text,
-      path: Schema.String.check(
-        Schema.isPattern(/^(?:\/(?![/\\])|[A-Za-z]:[/\\]|(?:\\\\|\/\/)(?![?.][/\\])[^/\\?]+[/\\][^/\\]+[/\\])/u),
-      ),
-      name: text,
-    }),
-  ),
-)
 
 const exportNode = Schema.Literals(["exports.text", "exports.excel", "exports.lgd"])
 
@@ -83,16 +70,6 @@ export function confirmedExport(tool: string, status: string | undefined, metada
     ? Option.getOrUndefined(decodeDestination(metadata?.loginomExportDestination))
     : undefined
   return destination ? { ...decoded.export, destination } : decoded.export
-}
-
-export function localExportPath(receipt: ExportReceipt, metadata: ToolMetadata) {
-  const files = Option.getOrUndefined(decodeOutputFiles(metadata.outputFiles))
-
-  // The runtime has already looked up these private paths in this session's output store.
-  return files?.find(
-    (file) =>
-      file.artifact_id === receipt.artifactId && file.name === receipt.name && getFilename(file.path) === file.name,
-  )?.path
 }
 
 export function isExportRequest(

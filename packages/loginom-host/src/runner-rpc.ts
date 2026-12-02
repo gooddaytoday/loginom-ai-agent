@@ -1,5 +1,6 @@
 import { Rpc } from "@opencode/schema/rpc"
 import { Schema } from "effect"
+import { StoredPackage } from "./package-folder"
 
 const standard = Schema.toStandardSchemaV1
 
@@ -31,8 +32,15 @@ export const Runner = Rpc.define({
       output: standard(Schema.Struct({})),
     },
     prepareDocumentation: {
-      input: standard(Schema.Struct({ packagePath: Schema.String, runID: RunID })),
+      input: standard(Schema.Union([
+        Schema.Struct({ packagePath: Schema.String, runID: RunID }),
+        Schema.Struct({ loginom: StoredPackage, runID: RunID }),
+      ])),
       output: standard(Schema.Struct({ directory: Schema.String, filename: Schema.String })),
+    },
+    downloadDocumentation: {
+      input: standard(Schema.Struct({ runID: RunID, sessionID: Schema.String, language: Schema.Literals(["ru", "en"]) })),
+      output: standard(Schema.Struct({})),
     },
     finishDocumentation: {
       input: standard(Schema.Struct({ runID: RunID, keep: Schema.Boolean })),

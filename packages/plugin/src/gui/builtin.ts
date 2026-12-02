@@ -279,7 +279,7 @@ export type TurnPresentationInput = {
       readonly todos: readonly TurnTodo[]
     }
   | {
-      /** The turn completed successfully. */
+      /** The turn is settled, including failure or interruption. */
       readonly phase: "completed"
       /** Elapsed milliseconds from the opening prompt to the last assistant message. */
       readonly durationMs: number
@@ -292,8 +292,10 @@ export type TurnPresentationFooterProps = {
   readonly serverID: string
   /** The owning session's identifier on its server. */
   readonly sessionID: string
-  /** The identifier of the user message that opened this turn. */
+  /** The user message anchoring the footer at the end of the turn. */
   readonly messageID: string
+  /** Delivered user inputs in order, from the opener through any corrections. */
+  readonly promptIDs: readonly string[]
   /** The assistant messages currently loaded for the turn, in transcript order. */
   readonly messages: readonly SessionMessageAssistant[]
 }

@@ -6,7 +6,11 @@ import { Schema } from "effect"
 import { readFile } from "node:fs/promises"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { withLoginomMetadata } from "../../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { compareSavedPackageGraph, savedGraphMessage } from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
+import {
+  compareSavedPackageGraph,
+  readSavedPackageFacts,
+  savedGraphMessage,
+} from "../../../loginom-runtime/client/lib/saved-package-graph.mjs"
 import { withSavedPackageGraph } from "../../../loginom-runtime/client/lib/user-results.mjs"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { readSessionDraftText } from "../utils/drafts"
@@ -3436,23 +3440,26 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
   const packagePath = "/user/ABC-анализ.lgp"
   const operationId = "save"
   const nodeId = "770a65bc-5ea0-47f2-80f8-ab900e5e43c2"
+
   const bytes = await readFile(
     new URL("../../../../evals/fixtures/calibration/sales-by-category/reference.lgp", import.meta.url),
   )
-  const graph = await compareSavedPackageGraph({
-    bytes,
-    graphs: undefined,
-    before: { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] },
-  })
+
+  const before = { nodes: [{ id: nodeId, label: "Сортировка" }], links: [] }
+  const { graphs } = await readSavedPackageFacts({ file: { fileExists: true, bytes }, before })
+  const graph = await compareSavedPackageGraph({ bytes, graphs, before })
   const report = { ...graph, status: "compared", save_operation_id: operationId, package_path: packagePath }
+
   const save = {
     action_key: "package.save_checkpoint",
     operation_id: operationId,
     status: "SUCCEEDED",
     output: { package_ref: { path: packagePath } },
   }
+
   const busy = { version: 1, operationId, windowId: "09a4db75-00cf-4ee0-912d-c252afbaba0f", active: false }
   const packageAccess = { kind: "writable", packagePath }
+
   const raw = withSavedPackageGraph(
     {
       content: [{ type: "text", text: savedGraphMessage(report) }],
@@ -3462,13 +3469,16 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
     report,
     (value: string) => value,
   )
+
   const receipt = { operationId, state: "settled", status: save.status } as const
   const { _meta } = withLoginomMetadata(raw, { receipt })
+
   const loginom = decodeLoginomMetadata(_meta?.loginom, {
     toolCallId: operationId,
     host: _meta?.loginomFields,
     agent: { kind: "save", evidence: [{ kind: "saved", path: packagePath }] },
   })
+
   expect(loginom).toMatchObject({
     v: 1,
     operationId,
@@ -3665,6 +3675,7 @@ test("Loginom shows aborted steps as stopped and preserves tool failures", async
   const upload = {
     operationId: "stopped:upload", name: "Demo.lgp", folder: "/user", destination: "/user/Demo.lgp",
   }
+
   await setupTimeline(page, {
     locale: "ru",
     viewport: { width: 1280, height: 900 },
@@ -4068,14 +4079,18 @@ for (const width of [1280, 390]) {
         ], { completed: false }),
       ],
     })
+
     const name = "loginom_dock_artifact_delivery_status"
+
     const upload = {
       operationId: "transfer:upload", name: "sales#2025.csv", folder: "/user", destination: "/user/sales_2025.csv",
       runtimeId: "11111111-1111-4111-8111-111111111111",
     }
+
     const metadata = {
       loginom: { v: 1, kind: "upload", state: "settled", status: "SUCCEEDED", operationId: upload.operationId, upload },
     }
+
     const phrase = page.getByText("Загрузил «sales#2025.csv» в /user", { exact: true })
     await expect(page.getByText("Жду подтверждения передачи.", { exact: true })).toBeVisible()
     await expect(phrase).toHaveCount(0)
@@ -4094,11 +4109,13 @@ for (const width of [1280, 390]) {
     await expect(phrase).toHaveCount(1)
 
     const again = { ...upload, runtimeId: "33333333-3333-4333-8333-333333333333" }
+
     for (const id of ["prt_same_destination", "prt_repeated_same_destination"]) {
       await timeline.send(partUpdated(toolPart(id, name, "completed", {}, {
         metadata: { loginom: { ...metadata.loginom, upload: again } },
       })))
     }
+
     await expect(phrase).toHaveCount(2)
     await page.screenshot({ path: testInfo.outputPath(`loginom-upload-${width}.png`), animations: "disabled" })
   })
@@ -4114,6 +4131,7 @@ for (const width of [1280, 390]) {
       operationId,
       upload: { operationId, name, folder: "/user", destination: `/user/${name}` },
     })
+
     const sales = file("sales:upload", "sales.csv")
     const north = file("north:upload", "north.tsv")
     const uploads = [sales, sales, north]
@@ -4138,6 +4156,7 @@ for (const width of [1280, 390]) {
       await expect(receipt).toHaveCount(1)
       await expect(receipt).toBeVisible()
     }
+
     await page.screenshot({ path: testInfo.outputPath(`loginom-reused-call-id-${width}.png`), animations: "disabled" })
   })
 }
@@ -4147,14 +4166,18 @@ for (const width of [1280, 390]) {
     const packageUpload = {
       operationId: "package:upload", name: "Demo.lgp", folder: "/user", destination: "/user/Demo.lgp",
     }
+
     const dataUpload = {
       operationId: "data:upload", name: "sales.csv", folder: "/user", destination: "/user/sales.csv",
     }
+
     const settled = { v: 1, state: "settled", status: "SUCCEEDED" }
+
     const read = {
       ...settled, operationId: "node:read", kind: "read", upload: dataUpload,
       node: { guid: "sales", label: "Sales", type: "transform.filter_data" },
     }
+
     await setupTimeline(page, {
       locale: "ru",
       viewport: { width, height: 900 },

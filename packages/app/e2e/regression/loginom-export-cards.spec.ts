@@ -2,9 +2,15 @@ import { expect, test, type Page } from "@playwright/test"
 import { Schema } from "effect"
 import {
   assistantMessage,
+  inboxDelivered,
+  inboxEnqueued,
+  messageUpdated,
+  partUpdated,
   reasoningPart,
   sessionID,
   setupTimeline,
+  status,
+  stepStarted,
   textPart,
   toolPart,
   userID,
@@ -32,13 +38,29 @@ const RpcError = Schema.TaggedStruct("RpcError", { type: Schema.String, message:
 
 async function setupExportTimeline(
   page: Page,
-  input: NonNullable<Parameters<typeof setupTimeline>[1]>,
+  input: NonNullable<Parameters<typeof setupTimeline>[1]> & {
+    localExports?: readonly (typeof localFile)[]
+    turnExports?: ReadonlyMap<string, typeof receipts.single>
+  },
   first = receipts.single,
   beforeReply?: (turn: string) => Promise<typeof RpcError.Type | void>,
 ) {
-  await setupTimeline(page, {
-    ...input,
+  const { localExports = [localFile], turnExports, ...timeline } = input
+  return setupTimeline(page, {
+    ...timeline,
     async beforeNavigate() {
+      if (timeline.desktopReveal) {
+        await page.route(turnPath.replace(/turn$/, "localFile"), async (route) => {
+          if (route.request().method() !== "POST") return route.fallback()
+          const { input } = route.request().postDataJSON()
+          const file = localExports.find((file) => file.artifact_id === input.artifactId && file.name === input.name)
+          await route.fulfill({
+            headers: { "access-control-allow-origin": "*" },
+            json: { output: input.sessionID === sessionID && file ? { path: file.path } : null },
+          })
+        })
+      }
+
       await page.route(turnPath, async (route) => {
         if (route.request().method() !== "POST") return route.fallback()
 
@@ -48,7 +70,9 @@ async function setupExportTimeline(
 
         if (error) return route.fulfill({ status: 400, headers, json: error })
 
-        const output = body.input.sessionID === sessionID && body.input.messageID === userID ? first : receipts.empty
+        const output = body.input.sessionID === sessionID
+          ? (turnExports?.get(body.input.messageID) ?? (body.input.messageID === userID ? first : receipts.empty))
+          : receipts.empty
 
         return route.fulfill({ headers, json: { output } })
       })
@@ -273,6 +297,7 @@ test("shows a verified resume card and opens its UNC copy", async ({ page }) => 
   })
   await setupExportTimeline(page, {
     desktopReveal: true,
+    localExports: [local],
     locale: "ru",
     messages: [
       userMessage(),
@@ -290,6 +315,96 @@ test("shows a verified resume card and opens its UNC copy", async ({ page }) => 
   await open.click()
   await expect.poll(() => revealed).toEqual([local.path])
 })
+
+test("an export transcript without a local receipt never probes a Desktop path", async ({ page }) => {
+  const reveals: string[] = []
+  await page.route("**/e2e/reveal-path", async (route) => {
+    reveals.push(route.request().postDataJSON().path)
+    await route.fulfill({ status: 204 })
+  })
+  const checked = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === turnEndpoint.replace(/turn$/, "localFile") &&
+    response.request().method() === "POST",
+  )
+  await setupExportTimeline(page, {
+    desktopReveal: true,
+    localExports: [],
+    locale: "ru",
+    messages: [userMessage(), assistantMessage([confirmed("prt_imported_export"), answer()])],
+  })
+
+  expect((await checked).ok()).toBe(true)
+  const card = page.getByRole("group", { name: report.name })
+  await expect(card).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")))
+  await expect(card.getByRole("button", { name: "Открыть папку" })).toHaveCount(0)
+  expect(reveals).toEqual([])
+})
+
+for (const newTimeline of [false, true]) {
+  const mode = newTimeline ? "new timeline" : "default timeline"
+
+  test(`one final export summary follows a delivered correction in the ${mode}`, async ({ page }) => {
+    const correctionID = "msg_export_correction"
+    const correction = "Уточнение к выгрузке"
+    const step = assistantMessage([], { id: "msg_corrected", parentID: correctionID })
+    const journalReads: string[] = []
+    const timeline = await setupExportTimeline(page, {
+      locale: "ru",
+      settings: { newTimeline },
+      sessionStatus: { [sessionID]: { type: "busy" } },
+      messages: [userMessage(), assistantMessage([confirmed("prt_export_before_correction"), answer()])],
+      turnExports: new Map([[correctionID, {
+        files: receipts.double.files.filter((file) => file.artifact_id === detailReport.artifactId),
+      }]]),
+    }, receipts.single, async (id) => void journalReads.push(id))
+    const summary = page.getByRole("button", { name: /^Работал / })
+    const files = page.getByText(/^Файлы этого хода:/)
+
+    await timeline.send([
+      inboxEnqueued({
+        sessionID,
+        inboxID: correctionID,
+        item: { type: "user", delivery: "steer", payload: { text: correction } },
+      }),
+      inboxDelivered({ sessionID, inboxID: correctionID }),
+      stepStarted(step),
+      ...partUpdated({ ...confirmed("prt_export_live_correction", receipts.second, "loginom_dock_node_wait"), messageID: step.id }),
+      ...partUpdated({ ...textPart("prt_corrected_answer", "Готово с учётом поправки."), messageID: step.id }),
+      messageUpdated(step),
+    ])
+    await expect(page.getByText(correction, { exact: false })).toBeVisible()
+    await expect(page.getByText("Готово с учётом поправки.", { exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Остановить", exact: true })).toBeVisible()
+    await expect(summary).toHaveCount(0)
+    await expect(files).toHaveCount(0)
+    await expect(page.getByRole("group", { name: report.name })).toBeVisible()
+    expect(journalReads).toEqual([])
+
+    await timeline.send(status("idle"))
+    await expect(summary).toHaveCount(1)
+    await expect(files).toHaveText(`Файлы этого хода: ${report.name} и ${detailReport.name}`)
+    expect(journalReads).toContain(userID)
+    expect(journalReads).toContain(correctionID)
+  })
+
+  test(`keeps the confirmed files after a model failure in the ${mode}`, async ({ page }) => {
+    const error = "Модель завершилась с ошибкой"
+    await setupExportTimeline(page, {
+      locale: "ru",
+      settings: { newTimeline },
+      messages: [
+        userMessage(),
+        assistantMessage([confirmed("prt_export_before_error"), answer()]),
+        assistantMessage([], { id: "msg_failed_model", error: { type: "provider.error", message: error } }),
+      ],
+    })
+
+    await expect(page.getByText(error, { exact: false })).toBeVisible()
+    await expect(page.getByRole("group", { name: report.name })).toBeVisible()
+    await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
+  })
+}
 
 test("shows both export cards when stop and cancel return completed work", async ({ page }) => {
   await setupExportTimeline(
