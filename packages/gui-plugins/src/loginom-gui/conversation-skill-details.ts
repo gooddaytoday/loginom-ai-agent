@@ -1,11 +1,16 @@
 import type { ConversationSkillDraft } from "@loginom-ai-agent/loginom-agent/conversation-skill"
 
+// Bare paths use single-word components, with the standard Program Files directories spelled out.
+const unquotedWindowsPath = /(?:[a-z]:[\\/]|\\\\)(?:(?:Program Files(?: \(x86\))?|[\p{L}\p{N}_.~-]+)[\\/])*(?:Program Files(?: \(x86\))?|[\p{L}\p{N}_.~-]*[\p{L}\p{N}_~-])(?![\p{L}\p{N}_~\\/-]|\.[\p{L}\p{N}_~-])/giu
+
+// Treat a possible continuation as one protected range unless a conjunction starts the next instruction.
+const ambiguousWindowsTail = /^[ \t]+(?!(?:and|or|then|и|или|затем)[ \t])[\p{L}\p{N}_.~(][\\/\p{L}\p{N}_.~() -]*/iu
+
 const detailPatterns = [
   /(?:пароль|password|token|ключ)[ \t]*[:=][ \t]*(?:«[^»\n]+»|"[^"\n]+"|`[^`\n]+`|[^\s,;»"`]+)/giu,
   /(?:[\w.+-]+@[\w-]+(?:\.[\w-]+)+)/gu,
   /(?<=[«"`])(?:[a-z]:[\\/]|\\\\|~?\/)[^»"`\n]+(?=[»"`])/giu,
-  // An unquoted space belongs to the path when another separator follows, or the filename ends in an extension.
-  /(?:[a-z]:[\\/]|\\\\)(?:[\p{L}\p{N}_.~()-]+(?: +[\p{L}\p{N}_.~()-]+)*[\\/])*(?:[\p{L}\p{N}_.~()-]+(?: +[\p{L}\p{N}_.~()-]+)*?\.[\p{L}\p{N}]+(?![\p{L}\p{N}_~\\/-])|[\p{L}\p{N}_.~-]+)/giu,
+  unquotedWindowsPath,
   /~?\/(?:[\p{L}\p{N}_.~-]+\/)*[\p{L}\p{N}_.~-]+/giu,
   /(?<=[«"`])[^»"`\n]+\.(?:lgp|csv|tsv|xlsx?|txt|json|pdf|docx?)(?=[»"`])/giu,
   /[\p{L}\p{N}_.-]+\.(?:lgp|csv|tsv|xlsx?|txt|json|pdf|docx?)\b/giu,
@@ -21,15 +26,22 @@ export type SkillDetail = { field: (typeof fields)[number]; start: number; end: 
 
 export function sensitiveDetails(draft: ConversationSkillDraft): SkillDetail[] {
   return fields.flatMap((field) => {
+    const text = draft[field]
     const found: SkillDetail[] = []
+    const covered: Pick<SkillDetail, "start" | "end">[] = []
 
     for (const pattern of detailPatterns) {
-      for (const match of draft[field].matchAll(pattern)) {
+      for (const match of text.matchAll(pattern)) {
         const start = match.index
         const end = start + match[0].length
+        const tail = pattern === unquotedWindowsPath ? ambiguousWindowsTail.exec(text.slice(end))?.[0] : undefined
+        const spanEnd = end + (tail?.length ?? 0)
 
-        if (!found.some((item) => start < item.end && item.start < end))
-          found.push({ field, start, end, text: match[0] })
+        if (covered.some((range) => start < range.end && range.start < spanEnd)) continue
+
+        covered.push({ start, end: spanEnd })
+
+        if (!tail) found.push({ field, start, end, text: match[0] })
       }
     }
 

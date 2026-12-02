@@ -89,19 +89,55 @@ test("keeps the instruction ending in a colon and the next line", () => {
 })
 
 test.each([
-  String.raw`C:\Program Files\Work\report.csv`,
-  String.raw`\\host\shared folder\Work\monthly report.csv`,
-  String.raw`C:\Program Files\Work`,
-  String.raw`C:\Program Files (x86)\Work\monthly report (backup).csv`,
-])("removes %s as a single unquoted Windows path", (path) => {
+  [String.raw`C:\Program Files\Work\report.csv`, false],
+  [String.raw`\\host\shared folder\Work\monthly report.csv`, true],
+  [String.raw`C:\Program Files\Work`, false],
+  [String.raw`C:\Program Files (x86)\Work\monthly report (backup).csv`, true],
+  [String.raw`C:\Program Files`, false],
+  [String.raw`C:\Program Files (x86)\Work\report.csv`, false],
+])("removes %s as a single Windows path", (path, quoted) => {
   const draft = {
     name: "Проверка отчёта",
     description: "Используй при проверке файлов",
-    instructions: `Проверь отчёт в ${path}, затем сравни колонки.`,
+    instructions: `Проверь отчёт в ${quoted ? `«${path}»` : path}, затем сравни колонки.`,
   }
 
   expect(sensitiveDetails(draft).map((item) => item.text)).toEqual([path])
   const clean = removeSkillDetail(draft, findDetail(draft, path))
 
   expect(clean.instructions).toBe("Проверь отчёт, затем сравни колонки.")
+})
+
+test.each([false, true])("keeps the following instruction and filename when deleting a path (quoted: %s)", (quoted) => {
+  const path = String.raw`C:\Work\archive`
+  const filename = "backup.csv"
+  const wrap = (value: string) => quoted ? `\`${value}\`` : value
+
+  const draft = {
+    name: "Проверка архива",
+    description: "Используй при проверке файлов",
+    instructions: `Открой ${wrap(path)} и сравни с ${wrap(filename)}.`,
+  }
+
+  expect(sensitiveDetails(draft).map((item) => item.text)).toEqual([path, filename])
+
+  const clean = removeSkillDetail(draft, findDetail(draft, path))
+
+  expect(clean.instructions).toBe(`Открой и сравни с ${wrap(filename)}.`)
+  expect(sensitiveDetails(clean).map((item) => item.text)).toEqual([filename])
+})
+
+test.each([
+  String.raw`C:\Program Files\Work\monthly report.csv`,
+  String.raw`C:\Program Files\Work\report then.csv`,
+  String.raw`\\host\shared folder\Work\monthly report.csv`,
+  String.raw`C:\Program Files (x86)\Work\monthly report (backup).csv`,
+])("offers no removable fragment of an ambiguous unquoted path %s", (path) => {
+  const draft = {
+    name: "Проверка отчёта",
+    description: "Используй при проверке файлов",
+    instructions: `Проверь ${path}, затем сравни колонки.`,
+  }
+
+  expect(sensitiveDetails(draft)).toEqual([])
 })

@@ -103,13 +103,30 @@ test("7б · Сохранить навык из разговора", async ({ pa
       `Сверь число строк в ${report}, затем сравни колонки.`,
     )
     await remove(report).click()
-    await expect(instructions).toHaveValue(
-      "Проверь итоговую сумму и отправь отчёт:\nСверь число строк, затем сравни колонки.",
+    const remaining = "Проверь итоговую сумму и отправь отчёт:\nСверь число строк, затем сравни колонки."
+    await expect(instructions).toHaveValue(remaining)
+
+    const archive = String.raw`C:\Work\archive`
+    const programFiles = String.raw`C:\Program Files`
+    await instructions.fill(`${remaining}\nОткрой ${archive} и сравни с backup.csv.\nПроверь каталог ${programFiles}.`)
+    await expect(remove("backup.csv")).toBeVisible()
+    await remove(archive).click()
+    await expect(remove("backup.csv")).toBeVisible()
+    await remove(programFiles).click()
+
+    const savedInstructions = `${remaining}\nОткрой и сравни с backup.csv.\nПроверь каталог.`
+    await expect(instructions).toHaveValue(savedInstructions)
+
+    const created = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/rpc/loginom.own-skills/create" && response.ok(),
     )
+
     await expect(save).toBeEnabled()
     await instructions.scrollIntoViewIfNeeded()
     await gateScreenshot(page, info, "07b-redacted")
     await save.click()
+
+    expect((await created).request().postDataJSON()).toMatchObject({ input: { draft: { instructions: savedInstructions } } })
 
     await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
     const saved = page.getByRole("article").filter({ has: page.getByRole("heading", { name: edited, exact: true }) })
