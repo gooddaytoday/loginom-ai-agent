@@ -138,17 +138,21 @@ windows(
     const root = `HKCU\\Software\\Classes\\${installer.protocol}`
     const key = `${root}\\shell\\open\\command`
     const directory = path.join(installer.dir, "installed app")
+
     try {
       await mkdir(directory)
       const fixture = path.join(installer.dir, "protocol.reg")
+
       const cleanup = await installer.compile(
         "protocol-cleanup",
         `  StrCpy $INSTDIR "$EXEDIR\\installed app"
   !insertmacro removeProtocolKey`,
       )
+
       // NSIS resolves an existing path, and customUnInstall runs before deleting the installed files.
       await copyFile(cleanup, path.join(directory, "OpenCode.exe"))
       await copyFile(cleanup, path.join(directory, "another.exe"))
+
       for (const { executable, keepsHandler } of [
         { executable: "OpenCode.exe", keepsHandler: false },
         { executable: "another.exe", keepsHandler: true },
@@ -167,6 +171,7 @@ windows(
         expect((await installer.run([cleanup])).code).toBe(0)
         const found = await installer.run(["reg.exe", "query", root, "/s"])
         expect(found.code, executable).toBe(keepsHandler ? 0 : 1)
+
         if (keepsHandler) expect(found.stdout).toContain(command)
       }
     } finally {
