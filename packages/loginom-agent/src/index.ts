@@ -178,7 +178,7 @@ type PackageConversation = {
 export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
   options: { terminalDisabled: boolean; readMessage: ReadNodeOutputMessage },
-  storedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
+  copiedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
 ) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
@@ -342,14 +342,7 @@ export default (
       await current?.endTurn()
     }
 
-    const receipts = profileExportReceipts(async (sessionID, artifactID) => {
-      for await (const messages of storedAssistants(sessionID)) {
-        for (const { file } of copiedExports(messages)) {
-          if (file.artifact_id === artifactID) return true
-        }
-      }
-      return false
-    })
+    const receipts = profileExportReceipts()
     const ancestorReceipt = async (parent: string, file: Parameters<typeof receipts.original>[1]) => {
       let ancestor: string | undefined = parent
       while (ancestor && await ownsSession(ancestor).catch(() => false)) {
@@ -795,7 +788,7 @@ export default (
       const parent = (await ctx.session.get({ sessionID })).fork?.sessionID
       if (!parent) return
       // Older steps need their omitted destinations from the journal, including in compacted history.
-      for await (const messages of storedAssistants(sessionID)) {
+      for await (const messages of copiedAssistants(sessionID)) {
         const full = []
         for (const { file, omitted } of copiedExports(messages)) {
           if (!omitted) continue

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite"
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { NonNegativeInt } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
@@ -26,18 +26,7 @@ const ExportRecord = Schema.Struct({
 const storedReceipt = Schema.decodeUnknownSync(Schema.fromJsonString(ExportRecord))
 export const missingExportReceipt = "loginomMissingExportReceipt"
 export const fullExportDestination = "loginomExportDestination"
-// Share recent confirmations across Location reloads. A refused write can still publish its card in session history.
-const recentConfirmationLimit = 64
-type Confirmation = {
-  path: string
-  sessionID: Session.ID
-  message: string
-  receipt: typeof ExportRecord.Type
-  journaled: boolean
-}
-type PublishedConfirmation = (sessionID: Session.ID, artifactID: string) => Promise<boolean>
-const confirmed = new Map<string, Confirmation>()
-let confirmationsEvicted = false
+const confirmationsFile = "export-confirmations.sqlite"
 
 export function exportSummary(
   messages: readonly SessionMessage.Info[],
@@ -124,8 +113,9 @@ export const exportReceiptsRpc = {
   events: {},
 }
 
-export function profileExportReceipts(published?: PublishedConfirmation) {
-  return exportReceipts(join(Global.Path.data, "loginom", "export-receipts"), published)
+export function profileExportReceipts() {
+  const root = join(Global.Path.data, "loginom")
+  return exportReceipts(join(root, "export-receipts"), join(root, confirmationsFile))
 }
 
 export function removeExportReceipts(sessionID: string) {
@@ -137,7 +127,7 @@ function journalErrorCode(error: unknown) {
   return typeof code === "string" && /^(?:E[A-Z0-9_]{1,15}|SQLITE_[A-Z0-9_]{1,48})$/.test(code) ? code : "UNKNOWN"
 }
 
-export function exportReceipts(directory: string, published?: PublishedConfirmation) {
+export function exportReceipts(directory: string, confirmationsPath = join(directory, confirmationsFile)) {
   const path = join(directory, "exports.sqlite")
   let legacyPaths: readonly string[] | undefined
   // Older versions partitioned the same session-keyed schema by a hash of the Location.
@@ -147,14 +137,16 @@ export function exportReceipts(directory: string, published?: PublishedConfirmat
       .map((entry) => join(directory, entry.name, "exports.sqlite"))
   function* journals(strict = false) {
     const exists = strict ? (file: string) => statSync(file, { throwIfNoEntry: false }) !== undefined : existsSync
-    if (!exists(directory)) return
-    const legacy = strict ? listLegacyPaths() : (legacyPaths ??= bestEffort("legacy", listLegacyPaths))
-    for (const file of [...(legacy ?? []), path]) {
+    const legacy = exists(directory)
+      ? (strict ? listLegacyPaths() : (legacyPaths ??= bestEffort("legacy", listLegacyPaths))) ?? []
+      : []
+    const confirmations = strict ? [confirmationsPath, ...legacy.map((file) => join(dirname(file), confirmationsFile))] : []
+    for (const file of [...legacy, path, ...confirmations]) {
       if (exists(file)) yield file
     }
   }
   function open(file = path, create = true) {
-    if (create) mkdirSync(directory, { recursive: true, mode: 0o700 })
+    if (create) mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
     const database = new Database(file, { create })
     try {
       database.exec(`
@@ -193,39 +185,36 @@ export function exportReceipts(directory: string, published?: PublishedConfirmat
         register(database, sessionID, messageID)
       })
     },
-    async record(sessionID: Session.ID, messageID: string, receipt: typeof ExportRecord.Type) {
-      const key = JSON.stringify([path, sessionID, receipt.artifact_id])
-      // After eviction the original tool step still owns the receipt, even if it never reached SQLite.
-      if (confirmationsEvicted && !confirmed.has(key) && published) {
-        const alreadyPublished = await published(sessionID, receipt.artifact_id).catch((error: unknown) => {
-          Effect.runSync(Effect.logWarning("Loginom export history unavailable", { code: journalErrorCode(error) }))
-          return false
-        })
-        if (alreadyPublished) return "duplicate"
-      }
-      const first = confirmed.get(key)
-      const entry = first ?? { path, sessionID, message: messageID, receipt, journaled: false }
-      confirmed.delete(key)
-      confirmed.set(key, entry)
-      if (confirmed.size > recentConfirmationLimit) {
-        const oldest = confirmed.keys().next()
-        if (!oldest.done) confirmed.delete(oldest.value)
-        confirmationsEvicted = true
-      }
+    record(sessionID: string, messageID: string, receipt: typeof ExportRecord.Type) {
+      // Remember the first confirmation before attempting the journal, which may be locked or unavailable.
+      const confirmation = bestEffort("confirm", () => {
+        using database = open(confirmationsPath)
+        return database.transaction(() => {
+          const first = database.query<{ message: string; receipt: string }, [string, string]>(
+            "SELECT message, receipt FROM export_artifacts WHERE session = ? AND artifact = ?",
+          ).get(sessionID, receipt.artifact_id)
+          if (first) return { ...first, repeated: true }
+          const serialized = JSON.stringify(receipt)
+          register(database, sessionID, messageID)
+          database.run("INSERT INTO export_artifacts VALUES (?, ?, ?, ?)", [
+            sessionID, messageID, receipt.artifact_id, serialized,
+          ])
+          return { message: messageID, receipt: serialized, repeated: false }
+        })()
+      })
+      if (!confirmation) return "unavailable"
       const outcome = bestEffort("record", () => {
         using database = open()
         return database.transaction(() => {
           register(database, sessionID, messageID)
-          if (entry.journaled) return "duplicate"
-          register(database, sessionID, entry.message)
+          register(database, sessionID, confirmation.message)
           const result = database.run("INSERT OR IGNORE INTO export_artifacts VALUES (?, ?, ?, ?)", [
-            sessionID, entry.message, receipt.artifact_id, JSON.stringify(entry.receipt),
+            sessionID, confirmation.message, receipt.artifact_id, confirmation.receipt,
           ])
           return result.changes === 0 ? "duplicate" : "recorded"
         })()
       })
-      entry.journaled ||= outcome !== undefined
-      return first ? "duplicate" : outcome
+      return confirmation.repeated ? "duplicate" : outcome
     },
     turn({ sessionID, messageID }: typeof turnInput.Type) {
       const files = new Map<string, typeof ExportRecord.Type>()
@@ -297,9 +286,6 @@ export function exportReceipts(directory: string, published?: PublishedConfirmat
       } finally {
         // Closing a connection rolls back any uncommitted changes.
         for (const database of databases) database.close()
-      }
-      for (const [key, entry] of confirmed) {
-        if (entry.path === path && entry.sessionID === sessionID) confirmed.delete(key)
       }
     },
   }
