@@ -1970,6 +1970,87 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     await interact(timeout => input.press('Tab', { timeout }));
     if (await input.inputValue() !== value) throw new Error('Loginom file name editor did not commit the requested path');
   };
+  const captureSaveGraph = async () => {
+    try { saveGraph = await page.evaluate(readSaveGraph, Math.min(2000, Math.max(0, remaining() - 1000))); }
+    catch { saveGraph = null; }
+  };
+  const nativeSaveButton = () => {
+    const definition = task.normalization_selector;
+    if (definition?.strategy !== 'data_tid' || definition.match !== 'exact') throw Error('Native Save selector unavailable');
+    return tid('', definition.value);
+  };
+  const verifyOpenCheckpoint = async (before, continuationsBefore) => {
+    const prefix = await ensureReady();
+    const actualPath = normalizeStoredPath((await packageIdentity()).path);
+    const graph = await graphSnapshot(prefix);
+    const workflowMatches = same(workflow, before.workflow_ref);
+    const pathMatches = actualPath === before.path, graphMatches = same(graph, before.graph);
+    record('open_saved_package_observed', { requested_path: before.path, actual_path: actualPath,
+      workflow_ref: workflow, workflow_matches: workflowMatches, path_matches: pathMatches,
+      graph_matches: graphMatches, graph });
+    if (!workflowMatches || !pathMatches || !graphMatches)
+      return result('AMBIGUOUS', { reason: 'Saved destination, workflow or graph changed' });
+    let recovered=[];
+    try { recovered=await bindSavedContinuations(before,[],'recover'); }
+    catch { record('saved_reopen_recovery_refused'); }
+    if(recovered===null)throw Error('Saved graph changed during reopen recovery');
+    const continuationsAfter = await packageContinuations(before.workflow_ref);
+    if(continuationsBefore.length && continuationsAfter.length
+        && !same(continuationsBefore[0].workflow_ref.navigation_path,continuationsAfter[0].workflow_ref.navigation_path)) {
+      await refreshSavedNavigation(continuationsAfter[0]);
+      await ensureReady();
+      await verifyRefreshedSavedGraph(before);
+    }
+    const continuations=recovered.length?recovered:await packageContinuations(before.workflow_ref,
+      {previous:continuationsBefore,path:before.path,graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding.native_prefix});
+    record('save_continuations_observed', { continuations,...(recovered.length?{recovered_reopen:true,native_identity_verified:true}:{}) });
+    transientDialog = false; phase = 'verified';
+    record('postcondition_verified', { proof: 'awaited_save_flow_same_open_workflow', package_path: actualPath,
+      workflow_ref: workflow, graph, reopened: false, persisted_content_verified: false });
+    return result('SUCCEEDED', { package_ref: { kind: 'package', path: actualPath, active_identity: actualPath },
+      reopened: false, workflow_preserved: true, save_completed: true, persisted_content_verified: false, workflow_continuations: continuations });
+  };
+  const saveCurrentCheckpoint = async (before, workflowIds) => {
+    const binding = task.storage_binding;
+    const read = async (cleanDeadline, confirmationDeadline) => (await page.evaluate(readSavedState, {
+      sessionId:binding.session_id, documentId:binding.document_id, account:binding.loginom_account,
+      origin:binding.origin, loginomBuild, packagePath:before.path, cleanDeadline, confirmationDeadline,
+      checkpointOwner:{tabTid:before.workflow_ref.tab_tid, workflowIds},
+    })).modified;
+    await read();
+    const button = nativeSaveButton();
+    transientDialog = true;
+    if (!await button.isVisible() && !await resolve('packages.save_as', {}, {cardinality:'zeroOrOne', stable:false})) {
+      const menu = await resolve('packages.menu');
+      await interact(timeout => menu.click({timeout}));
+    }
+    const staged = await packageCheckpoint();
+    if (!same(staged, before)) throw Error('Package changed after save preflight');
+    if (await button.count() !== 1 || !await button.isVisible() || !await button.isEnabled())
+      throw Error('Native Save control unavailable for the prepared package');
+    await captureSaveGraph();
+    await read();
+    if (task.quit_package) await packageIdentity(task.quit_package);
+    await interact(timeout => button.click({timeout}), true);
+    record('save_requested', {path:before.path, mode:'current'});
+    const assertNoSaveDialog = async () => {
+      for (const selector of ['message.text', 'message.error', 'file_dialog.file_name']) {
+        if (await resolve(selector, {}, {cardinality:'zeroOrOne', stable:false}))
+          throw Error('Native Save opened an unexpected dialog');
+      }
+    };
+    await poll(async () => {
+      await assertNoSaveDialog();
+      return !await button.isVisible();
+    });
+    await waitForNoMask(60000);
+    const cleanDeadline = Math.min(deadline, Date.now()+5000);
+    if (await read(cleanDeadline, Math.min(deadline, cleanDeadline+500)) !== false)
+      throw Error('Native Save did not clear the modified state');
+    await assertNoSaveDialog();
+    record('save_flow_completed', {path:before.path, mode:'current'});
+    return verifyOpenCheckpoint(before, before.continuations);
+  };
   const runPackageSaveAs = async ({ keepOpen = false } = {}) => {
     const before = await packageCheckpoint();
     if (before.package_identity.running)
@@ -1977,6 +2058,12 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (task.checkpoint && !same(before, task.checkpoint)) throw new Error('Package changed after save preflight');
     if (before.package_identity.read_only && normalizeStoredPath(before.package_identity.path) === before.path)
       throw new Error('The active package is read-only. Save a copy to an explicitly different package path.');
+    const binding = task.storage_binding;
+    if (keepOpen && binding && normalizeStoredPath(before.package_identity.path) === before.path) {
+      const workflowIds = before.continuations.filter(item => item.document_id === binding.document_id)
+        .map(item => item.workflow_ref.workflow_id);
+      if (workflowIds.length) return saveCurrentCheckpoint(before, workflowIds);
+    }
     const normalizeRest = before.package_identity.rest_reference === true
       && ['packages.close','packages.open'].every(symbol => task.action.selector_symbols.includes(symbol));
     const continuationsBefore = await packageContinuations(before.workflow_ref);
@@ -2050,10 +2137,6 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (staged.package_identity.running)
       throw new Error('Cannot save the package while a process is running or its nodes are locked. No save request was sent.');
     if (!same(staged, before)) throw Error('Package changed after save preflight');
-    const captureSaveGraph = async () => {
-      try { saveGraph = await page.evaluate(readSaveGraph, Math.min(2000, Math.max(0, remaining() - 1000))); }
-      catch { saveGraph = null; }
-    };
     await captureSaveGraph();
     await submit('file_dialog.confirm');
     record('save_requested', { path: before.path });
@@ -2103,37 +2186,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (saveError) throw new Error((await saveError.innerText()).slice(0, 500));
     record('save_flow_completed', { path: before.path });
     const normalizationStarted = Date.now();
-    if (keepOpen && !normalizeRest) {
-      const prefix = await ensureReady();
-      const actualPath = normalizeStoredPath((await packageIdentity()).path);
-      const graph = await graphSnapshot(prefix);
-      const workflowMatches = same(workflow, before.workflow_ref);
-      const pathMatches = actualPath === before.path, graphMatches = same(graph, before.graph);
-      record('open_saved_package_observed', { requested_path: before.path, actual_path: actualPath,
-        workflow_ref: workflow, workflow_matches: workflowMatches, path_matches: pathMatches,
-        graph_matches: graphMatches, graph });
-      if (!workflowMatches || !pathMatches || !graphMatches)
-        return result('AMBIGUOUS', { reason: 'Saved destination, workflow or graph changed' });
-      let recovered=[];
-      try { recovered=await bindSavedContinuations(before,[],'recover'); }
-      catch { record('saved_reopen_recovery_refused'); }
-      if(recovered===null)throw Error('Saved graph changed during reopen recovery');
-      const continuationsAfter = await packageContinuations(before.workflow_ref);
-      if(continuationsBefore.length && continuationsAfter.length
-          && !same(continuationsBefore[0].workflow_ref.navigation_path,continuationsAfter[0].workflow_ref.navigation_path)) {
-        await refreshSavedNavigation(continuationsAfter[0]);
-        await ensureReady();
-        await verifyRefreshedSavedGraph(before);
-      }
-      const continuations=recovered.length?recovered:await packageContinuations(before.workflow_ref,
-        {previous:continuationsBefore,path:before.path,graph:before.graph,boundNodeKeys:before.graph_bound_node_keys,nativePrefix:graphBinding.native_prefix});
-      record('save_continuations_observed', { continuations,...(recovered.length?{recovered_reopen:true,native_identity_verified:true}:{}) });
-      transientDialog = false; phase = 'verified';
-      record('postcondition_verified', { proof: 'awaited_save_flow_same_open_workflow', package_path: actualPath,
-        workflow_ref: workflow, graph, reopened: false, persisted_content_verified: false });
-      return result('SUCCEEDED', { package_ref: { kind: 'package', path: actualPath, active_identity: actualPath },
-        reopened: false, workflow_preserved: true, save_completed: true, persisted_content_verified: false, workflow_continuations: continuations });
-    }
+    if (keepOpen && !normalizeRest) return verifyOpenCheckpoint(before, continuationsBefore);
     transientDialog = false;
     await click('packages.menu');
     await poll(() => resolve('packages.close', {}, { cardinality: 'zeroOrOne', stable: false }));
@@ -2201,9 +2254,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       modifiedAfter = modifiedBefore;
       if (modifiedBefore) {
         await click('packages.menu');
-        const definition = task.normalization_selector;
-        if (definition?.strategy !== 'data_tid' || definition.match !== 'exact') throw Error('Native normalization Save selector unavailable');
-        const button = tid('', definition.value);
+        const button = nativeSaveButton();
         if (await button.count() !== 1 || !await button.isVisible() || !await button.isEnabled()
           || normalizeStoredPath((await packageIdentity()).path) !== before.path) throw Error('REST normalization Save owner changed');
         additionalSave = true;
@@ -3926,7 +3977,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const owner=state=>[state.origin,state.loginom_build,state.dom_epoch?.document,state.workflow_ref];
         const binding=state=>[...owner(state),state.active_tab_ref,state.package_identity,state.file_storage?.directory??null];
         const quiet=state=>state?.authenticated===true&&!state.ui?.masks?.length&&!state.ui?.dialogs?.length;
-        let workflowBeforeFiles,filesEntered,filesCheckpoint,navigationUncertain=false;
+        const strip='MF;cntMain;cntWorkspace;Workspace;t.br';
+        const filesButtonTid='MF;cntMain;tlbMainToolbar;btnFilestorage';
+        const tabStrip=state=>detail(state,one(state.ui.elements.filter(e=>e.tid===strip)));
+        const tabMatches=(tab,state)=>tab.tid===state.workflow_ref.tab_tid&&tab.ref===state.active_tab_ref;
+        const sameTab=(a,b)=>a.active_tab_ref&&a.active_tab_ref===b.active_tab_ref&&same(owner(a),owner(b));
+        let workflowBeforeFiles,verifiedFilesOwner,filesCheckpoint,navigationUncertain=false;
+        let tabsBeforeFiles=[];
         const noGesture=result=>result.status==='NOT_APPLIED'&&result.phase==='preconditions'&&result.effect_possible===false
           &&result.cleanup_complete===true&&Array.isArray(result.trace)
           &&!result.trace.some(t=>['ui_preconditions_verified','ui_gesture_applied','ui_scroll_applied'].includes(t.event));
@@ -3978,13 +4035,16 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             }
           }
           const original=binding(s),rootIdentity=s.observation_root?.identity??e.identity??{anchor_tid:e.tid,path:[]};let settled=null;
+          const workflowContext=e.tid===filesButtonTid&&s.navigation_context?.kind==='workflow'&&s.navigation_context.status==='observed'
+            ?s.navigation_context:null;
+          const matchesBinding=fresh=>same(binding(fresh),original)&&(!workflowContext||same(fresh.navigation_context,workflowContext));
           const matchesTarget=item=>item.tid===e.tid&&(!exactRef||item.ref===exactRef)&&same(item.identity,e.identity)&&same(item.signature,e.signature);
           for(let attempt=0;attempt<3;attempt++){
             let previous=null;
             s=await ready(async()=>{
               const fresh=await read({rootRef:e.ref,observationId:s.observation_id});
               const matches=fresh.ui.elements.filter(matchesTarget);
-              if(!same(binding(fresh),original)||matches.length!==1)throw Error('Server storage navigation target changed');
+              if(!matchesBinding(fresh)||matches.length!==1)throw Error('Server storage navigation target changed');
               const item=matches[0],stamp=[fresh.dom_epoch,item.bounding_box,item.interaction];
               const interaction=item.interaction?.state;
               const canSettle=interaction==='point_observed'||exactRef&&['outside_viewport','point_not_observed'].includes(interaction);
@@ -4006,7 +4066,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             const root=one(discovered.ui.elements.filter(item=>same(item.identity??{anchor_tid:item.tid,path:[]},rootIdentity)));
             const fresh=await detail(discovered,root);
             const matches=fresh.ui.elements.filter(matchesTarget);
-            if(!same(binding(fresh),original)||matches.length!==1)throw Error('Server storage navigation target changed');
+            if(!matchesBinding(fresh)||matches.length!==1)throw Error('Server storage navigation target changed');
             s=fresh;e=matches[0];
           }
         };
@@ -4018,7 +4078,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           }
           throw Error('Server storage UI is not ready');
         };
-        const directory=(expected,owner)=>ready(async()=>{
+        const directory=(expected,previous)=>ready(async()=>{
           const s=await roots();
           // The confirmed Files click can precede its tab/region mounting.
           // Reading the previous graph's NavigationPanel races its detach.
@@ -4030,22 +4090,33 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           // Loginom can replace the newly mounted Files tab with the previous
           // one after a confirmed click. Its route belongs to a different tab;
           // stop waiting for that route and plan from the restored breadcrumbs.
-          if(owner&&fresh.file_storage?.status==='observed'
-            &&fresh.dom_epoch.document===owner.dom_epoch.document
-            &&JSON.stringify(fresh.workflow_ref)!==JSON.stringify(owner.workflow_ref))
+          if(previous&&fresh.file_storage?.status==='observed'
+            &&fresh.dom_epoch.document===previous.dom_epoch.document
+            &&!same(fresh.workflow_ref,previous.workflow_ref)){
+            if(workflowBeforeFiles){
+              let tabs;
+              try{tabs=await tabStrip(s);}catch(error){if(error.code==='UI_ROOT_STALE')return null;throw error;}
+              if(!quiet(tabs)||!same(binding(tabs),binding(fresh))||!sameTab(previous,verifiedFilesOwner)
+                ||!same(owner(fresh).slice(0,3),owner(workflowBeforeFiles).slice(0,3))
+                ||tabsBeforeFiles.filter(tab=>tabMatches(tab,fresh)).length!==1
+                ||tabs.ui.elements.filter(tab=>tabMatches(tab,fresh)).length!==1
+                ||tabsBeforeFiles.some(tab=>(tab.tid===previous.workflow_ref.tab_tid||tab.ref===previous.active_tab_ref)
+                  &&!tabMatches(tab,previous)))
+                throw Error('Original Files owner could not be verified');
+              verifiedFilesOwner=fresh;
+            }
             throw Object.assign(Error('Files tab restored'),{storageRestored:fresh});
+          }
           return fresh;
         },s=>s.file_storage?.status==='observed'&&(expected===undefined||s.file_storage.directory===expected));
         const restoreWorkflow=async()=>{
-          if(!filesCheckpoint||!filesEntered||!same(owner(filesCheckpoint),owner(filesEntered))
-            ||filesCheckpoint.active_tab_ref!==filesEntered.active_tab_ref
+          if(!filesCheckpoint||!verifiedFilesOwner||!sameTab(filesCheckpoint,verifiedFilesOwner)
             ||!same(owner(filesCheckpoint).slice(0,3),owner(workflowBeforeFiles).slice(0,3)))
             throw Error('Original Files owner could not be verified');
           // Reserve bounded cleanup after lookup expiry and leave five seconds
           // to deliver a public receipt before the 105 s IPC timeout.
           deadline=Math.min(now()+15000,deadlineAt??Infinity,consume?Infinity:started+100000);
-          const strip='MF;cntMain;cntWorkspace;Workspace;t.br',r=await roots();
-          const tabs=await detail(r,one(r.ui.elements.filter(e=>e.tid===strip)));
+          const tabs=await tabStrip(await roots());
           if(!quiet(tabs)||!same(binding(tabs),binding(filesCheckpoint)))throw Error('Files owner changed before return');
           const tab=one(tabs.ui.elements.filter(e=>e.tid===workflowBeforeFiles.workflow_ref.tab_tid&&e.ref===workflowBeforeFiles.active_tab_ref));
           if(!await act(tabs,tab,'click',{},tab.ref))return 'refused';
@@ -4063,12 +4134,28 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           const initial=await roots();
           if(!initial.ui.elements.some(e=>e.tid?.includes(';FileStorageForm;'))){
             const toolbar=await detail(initial,one(initial.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar'),'main_toolbar'));
-            const before=await act(toolbar,one(toolbar.ui.elements.filter(e=>e.tid==='MF;cntMain;tlbMainToolbar;btnFilestorage'),'files_button'));
+            if(toolbar.navigation_context?.kind==='workflow'&&toolbar.navigation_context.status==='observed'
+              &&toolbar.active_tab_ref&&toolbar.package_identity){
+              let tabs;
+              try{tabs=await tabStrip(initial);}catch(error){
+                if(error.code!=='UI_ROOT_STALE')throw error;
+                const fresh=await roots();
+                if(!same(owner(fresh),owner(toolbar)))throw Error('Original workflow owner could not be verified');
+                tabs=await tabStrip(fresh);
+              }
+              if(!quiet(tabs)||!same(binding(tabs),binding(toolbar))||!same(tabs.navigation_context,toolbar.navigation_context)
+                ||tabs.ui.elements.filter(tab=>tabMatches(tab,toolbar)).length!==1)
+                throw Error('Original workflow owner could not be verified');
+              tabsBeforeFiles=tabs.ui.elements.filter(tab=>tab.tid?.startsWith(strip+';tb'));
+            }
+            const before=await act(toolbar,one(toolbar.ui.elements.filter(e=>e.tid===filesButtonTid),'files_button'));
             if(before.navigation_context?.kind==='workflow'&&before.navigation_context.status==='observed'
-              &&before.active_tab_ref&&before.package_identity)workflowBeforeFiles=before;
+              &&before.active_tab_ref&&before.package_identity){
+              workflowBeforeFiles=before;
+            }
           }
           let current=await directory();const destination=listing?path:path.slice(0,path.lastIndexOf('/'));
-          filesEntered=filesCheckpoint=current;
+          verifiedFilesOwner=filesCheckpoint=current;
           const row=async name=>{
             const parent=current;let last;
             return findNativeStorageRow({name,guard,roots:async()=>{last=await roots();return last;},
@@ -5482,6 +5569,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     // the owned worker or removing its private local download cache.
     closeNodeOperations:()=>nodeJobs.close(),
     markEditedDraft,settleEditedDraft,isEditedDraft:id=>operations.get(id)?.retainedDraftChanged===true,
+    manualGraphEditObserved:id=>operations.get(id)?.targetPhase?.manualEditObserved===true,
     stepReceipt:id=>operations.get(id)?.outcome,
     stepReboundScope:id=>operations.get(id)?.reboundScope,
     stepContinuationWindow(id){

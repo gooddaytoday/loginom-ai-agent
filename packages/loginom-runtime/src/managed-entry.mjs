@@ -6,11 +6,10 @@ import { randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { appendFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
-import { appendFileSync } from "node:fs"
-import { createHook } from "node:async_hooks"
+import { AsyncLocalStorage, createHook } from "node:async_hooks"
 import { verifyResources } from "./resources.mjs"
 import { validateStartInput } from "./start-input.mjs"
-import { closeManagedResources } from "./managed-resources-close.mjs"
+import { closeManagedResources, writeCloseDiagnostics } from "./managed-resources-close.mjs"
 import { observeLoginomWindow } from "./window-observer.mjs"
 import { dashboardStorage } from "./dashboard-storage.mjs"
 import { runtimeExitTimeout, shortLoginShutdownTimeout } from "./short-login-timeouts.mjs"
@@ -25,9 +24,35 @@ import { observeLoginomReplies, withStepProgress } from "../client/lib/step-prog
 import { createProtectedOperation } from "./protected-operation.mjs"
 import { withLoginomMetadata, withUploadFeedFields } from "../client/lib/loginom-feed-metadata.mjs"
 
+function normalizePackageGuid(value) {
+  const bare = value.replace(/^\{([^{}]+)\}$/, "$1")
+  return /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(bare) ? bare.toLowerCase() : value
+}
+
+// The node identity comes from the bounded runtime receipt. Captions come from
+// the owned workflow snapshot and are optional when the window cannot be read.
+function stepNode(result, graph) {
+  const receipt = result.structuredContent
+  const node = receipt?.node
+  const validID = (id) => typeof id === "string" && id.length > 0 && id.length <= 256
+  if (receipt?.result_version !== "user-v1" || receipt.state !== "settled"
+    || !validID(node?.document_id) || !validID(node.workflow_id) || !validID(node.node_id)) return
+  const nodeID = normalizePackageGuid(node.node_id)
+  const ref = { document_id: node.document_id, workflow_id: node.workflow_id, node_id: nodeID }
+  if (graph?.document !== ref.document_id || graph.workflow !== ref.workflow_id) return ref
+  if (!Array.isArray(graph.nodes) || !Array.isArray(graph.navigation_path)) return ref
+  const matches = graph.nodes.filter((item) => typeof item.guid === "string" && normalizePackageGuid(item.guid) === nodeID)
+  if (matches.length !== 1 || typeof matches[0].label !== "string" || !matches[0].label.trim()) return ref
+  const names = [graph.name, ...graph.navigation_path, matches[0].label]
+    .flatMap((name) => typeof name === "string" && name.trim() ? [name.trim()] : [])
+  const label = names.join(" › ")
+  return label.length <= 2048 ? { ...ref, label } : ref
+}
+
 const require = createRequire(new URL("../client/package.json", import.meta.url))
 const sampleCleanupUnconfirmed = Error("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
 process.umask(0o077)
+const toolInvocation = new AsyncLocalStorage()
 const state = {
   starting: false,
   startupController: new AbortController(),
@@ -38,6 +63,7 @@ const state = {
   startupStarted: performance.now(),
   startupStateDir: undefined,
   closing: undefined,
+  closeDeadline: undefined,
   bridge: undefined,
   client: undefined,
   controller: undefined,
@@ -86,12 +112,21 @@ async function startupPhase(event) {
     elapsed_ms: Math.round(performance.now() - state.startupStarted), ...event,
   }) + "\n", { mode: 0o600 }).catch(() => undefined)
 }
+const terminalRows = []
 const terminalTrace = (stage) => {
-  if (!state.session?.directory) return
-  try {
-    appendFileSync(join(state.session.directory, "terminal-close.jsonl"),
-      JSON.stringify({ version: 1, stage, recorded_at: new Date().toISOString() }) + "\n", { mode: 0o600 })
-  } catch { /* Diagnostics cannot change the checked shutdown result. */ }
+  if (state.session?.directory)
+    terminalRows.push(JSON.stringify({ version: 1, stage, recorded_at: new Date().toISOString() }) + "\n")
+}
+async function flushTerminalTrace() {
+  if (!terminalRows.length) return
+  terminalTrace("exit_event")
+  await writeCloseDiagnostics(state.session.directory, "terminal-close.jsonl", terminalRows.splice(0), state.closeDeadline)
+}
+let forcedExit = false
+const exitWithTerminalTrace = (code) => {
+  if (forcedExit) return
+  forcedExit = true
+  void flushTerminalTrace().catch(() => undefined).then(() => process.exit(code))
 }
 const send = (message, disconnect = false) => {
   if (disconnect) terminalTrace("reply_sending")
@@ -114,6 +149,7 @@ const send = (message, disconnect = false) => {
 }
 function close(deadline) {
   if (state.closing) return state.closing
+  if (Number.isSafeInteger(deadline)) state.closeDeadline = deadline
   state.controller?.abort()
   state.nodeOutput?.controller.abort()
   state.startupController.abort(Error("LOGINOM_HOST_CLOSED"))
@@ -136,8 +172,8 @@ const stop = (exitCode = 0) => {
   // Separate shutdown allowance, never an extension of an admitted operation.
   const timer = setTimeout(() => {
     terminalTrace("cleanup_budget_exhausted_lock_may_remain")
-    setTimeout(() => process.exit(1), runtimeExitTimeout).unref()
-    void Promise.resolve().then(() => state.browser?.close()).finally(() => process.exit(1))
+    setTimeout(() => exitWithTerminalTrace(1), runtimeExitTimeout).unref()
+    void Promise.resolve().then(() => state.browser?.close()).finally(() => exitWithTerminalTrace(1))
   }, state.shortLogin ? shortLoginShutdownTimeout - runtimeExitTimeout : 30_000)
   void close().then(
     () => {
@@ -154,13 +190,13 @@ const stop = (exitCode = 0) => {
       state.timers.clear()
       setTimeout(() => {
         terminalTrace("exit_fallback")
-        process.exit(exitCode)
+        exitWithTerminalTrace(exitCode)
       }, 3000).unref()
     },
-    () => { clearTimeout(timer); terminalTrace("cleanup_rejected_lock_may_remain"); process.exit(1) },
+    () => { clearTimeout(timer); terminalTrace("cleanup_rejected_lock_may_remain"); exitWithTerminalTrace(1) },
   )
 }
-process.on("exit", () => terminalTrace("exit_event"))
+process.once("beforeExit", () => { void flushTerminalTrace().catch(() => undefined) })
 process.on("disconnect", () => stop())
 process.on("SIGTERM", () => stop())
 process.on("SIGINT", () => stop())
@@ -211,7 +247,7 @@ async function handle(message) {
           || typeof input.packageBrowserProfile !== "string" || !isAbsolute(input.packageBrowserProfile)))
         throw Error("LOGINOM_START_INVALID")
       state.owner = { chat: input.chat, generation: input.generation, attempt: randomUUID() }
-      state.startupStateDir = input.stateDir
+      state.startupStateDir = input.startupLogDir ?? input.stateDir
       state.startupStarted = performance.now()
       state.uploadDirectory = `/${input.connection.username}`
       // Match the existing supervisor allowance; retries never restart it.
@@ -377,7 +413,7 @@ async function handle(message) {
         },
         browserSecrets: knownSecrets,
         nodeOutputPages: () => authenticated.context.pages(),
-        protectOperation: state.protectedOperation.begin,
+        protectOperation: operationId => state.protectedOperation.begin(operationId, toolInvocation.getStore()),
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         presentNodeReply: async (reply, project) => {
           const outputFiles = await session.artifactStore.outputFiles(reply.structuredContent)
@@ -385,7 +421,8 @@ async function handle(message) {
           try {
             const projection = project({ outputFiles, knownSecrets })
             if (projection) {
-              const { outputConfiguration, ...receipt } = projection
+              // Keep the full export receipt private until the Dock journals it.
+              const { export: file, outputConfiguration, ...receipt } = projection
               const nativeError = receipt.error?.source === "loginom" ? receipt.error : undefined
               result = withLoginomMetadata(reply, {
                 receipt: nativeError ? { ...receipt, error: undefined } : receipt,
@@ -398,9 +435,9 @@ async function handle(message) {
               const own = base?.v === 1 && base.operationId === receipt.operationId
               const error = nativeError && own && base.state === "settled" ? nativeError : undefined
               const configuration = own ? outputConfiguration : undefined
-              if (error || busy || configuration)
+              if (file || error || busy || configuration)
                 result = { ...result, _meta: { ...result._meta, loginomFields: {
-                  ...result._meta?.loginomFields, ...(error && { error }), ...(busy && { busy }),
+                  ...result._meta?.loginomFields, ...(file && { export: file }), ...(error && { error }), ...(busy && { busy }),
                   ...(configuration && { outputConfiguration: configuration }),
                 } } }
             }
@@ -613,7 +650,7 @@ async function handle(message) {
       const controller = new AbortController()
       state.controller = controller
       try {
-        state.schemaRead = state.bridge.schemaSnapshot(controller.signal).catch(() => null)
+        state.schemaRead = state.bridge.packageSchema(state.windowPage, message.input, controller.signal).catch(() => null)
         const result = await state.schemaRead
         send({ id: message.id, result: controller.signal.aborted ? null : result })
       } finally {
@@ -712,7 +749,9 @@ async function handle(message) {
       }
       const read = state.packageStateRead ??= state.bridge.packageState(state.windowPage, false)
         .finally(() => { state.packageStateRead = undefined })
-      send({ id: message.id, result: await read })
+      const result = await read
+      if (result?.copy && (state.controller || state.bridge.hasActiveWork())) delete result.copy
+      send({ id: message.id, result })
       return
     }
     if (message.operation === "packageAction") {
@@ -744,7 +783,7 @@ async function handle(message) {
           unsettledWork: state.bridge.hasUnsettledWork(),
           ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
           dispatching: state.controller !== undefined,
-          busy: state.protectedOperation.snapshot() ?? null,
+          busy: state.protectedOperation.snapshotForWork() ?? null,
         },
       })
       return
@@ -861,7 +900,7 @@ async function handle(message) {
       controller.signal.throwIfAborted()
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
-      const reply = await withStepProgress({
+      const reply = await toolInvocation.run(message.input.invocation, () => withStepProgress({
         name,
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,
@@ -882,7 +921,7 @@ async function handle(message) {
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
-      }, controller.signal))
+      }, controller.signal)))
       const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)
       const preparation = state.session.metadata.workspacePreparation
       const prepared = preparation?.state
@@ -900,12 +939,19 @@ async function handle(message) {
       const writeVerdict = writeReceipt ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args) : undefined
       const recoveryPending = state.bridge.hasUnsettledWork()
       const graphAfter = recoveryPending ? null : await snapshot()
+      const node = name.startsWith("dock_node_")
+        ? stepNode(result, graphAfter)
+        : undefined
       send({
         id: message.id,
         result: {
-          result: outputFiles.length || schemaRef ? { ...result, _meta: { ...result._meta,
+          result: outputFiles.length || schemaRef || node ? { ...result, _meta: { ...result._meta,
             ...(outputFiles.length ? { outputFiles } : {}),
-            ...(schemaRef ? { loginomFields: { ...result._meta?.loginomFields, package_schema: schemaRef } } : {}),
+            ...(schemaRef || node ? { loginomFields: {
+              ...result._meta?.loginomFields,
+              ...(schemaRef ? { package_schema: schemaRef } : {}),
+              ...(node ? { stepNode: node } : {}),
+            } } : {}),
           } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
           recoveryPending,

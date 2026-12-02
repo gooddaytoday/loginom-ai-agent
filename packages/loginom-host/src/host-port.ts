@@ -19,6 +19,7 @@ import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-ru
 import { WriteIntent, type WriteRecord } from "./connection/write-outcomes"
 import { graphSteps } from "./manual-edits"
 import { DockReply, LoginomReceiptIdentity, loginomReceiptId, loginomResultState } from "./loginom-result"
+import { Invocation } from "./step-progress"
 
 const knowledgeTools = new Set(["find", "search", "read", "grep", "glob", "list", "tree"])
 const StepReply = Schema.Struct({ _meta: Schema.Struct({ loginomFields: StepFields }) })
@@ -41,7 +42,6 @@ const PackageAdmission = Schema.Tuple([
     upload: Schema.Struct({ grant_id: Schema.NonEmptyString, destination: Schema.NonEmptyString }),
   }),
 ])
-const Invocation = Schema.Struct({ turn: Schema.NonEmptyString, call: Schema.NonEmptyString })
 const diagnosticTool = {
   name: "dock_diagnostics",
   description:
@@ -886,6 +886,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             (state.closed || run.released || preparation.signal.aborted || Date.now() >= preparation.deadline)
           )
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
+          const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation) : undefined
           const server = writes ? service.writeServer(lease.generation) : undefined
           if (writes && server) {
             const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {
@@ -896,8 +897,6 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&
                 entry.receipt.owner === intent.owner && entry.receipt.operationID === intent.operationId)) throw uncertainCall()
             } else if (intent.effect !== "read") {
-              const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation)
-                : { turn: input.userMessage, call: data.id }
               // Resume stays under the same durable record. Runtime checks the
               // original receipt before it can perform more work.
               const original = input.name === "dock_node_resume" && stepId === intent.receipt.operationID
@@ -917,7 +916,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                     packagePath, "operation_id" in callArgs ? callArgs.operation_id : null])).digest("hex"),
                   ...await service.copyWriteTarget(lease.generation, run.chat, { action: "begin", originalPath: packagePath }),
                 } : undefined
-                write = await writes.begin({ ...intent, ...invocation, generation: lease.generation, chat: run.chat, server,
+                write = await writes.begin({ ...intent, ...(invocation ?? { turn: input.userMessage, call: data.id }),
+                  generation: lease.generation, chat: run.chat, server,
                   ...copyTarget,
                 })
               }
@@ -975,6 +975,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(packageArtifact ? { packageArtifact } : {}),
               ...(input.name === "dock_node_apply" && "scanReceipt" in input ? { scanReceipt: input.scanReceipt } : {}),
               ...(stepProgress ? { stepProgress: true } : {}),
+              ...(invocation ? { invocation } : {}),
               ...(write ? { writeReceipt: write.receipt } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },

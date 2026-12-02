@@ -4,6 +4,8 @@ export const LOGINOM_METADATA_FIELD_MAX_BYTES = Object.freeze({
   upload: 8 * 1024,
   busy: 256,
   step: 2 * 1024,
+  stepNode: 8 * 1024,
+  export: 2 * 1024,
   manualEdits: 4 * 1024,
   verificationStale: 5,
   savedPackageGraph: 8 * 1024,
@@ -93,6 +95,15 @@ function fieldList(metadata, key, name) {
 }
 
 function shortenField(metadata, key, fits, names) {
+  if (key === 'export' && typeof metadata.export?.destination === 'string' && !fits(metadata)) {
+    const destination = Array.from(metadata.export.destination);
+    return shorten(destination, length => {
+      const prefix = destination.slice(0, Math.ceil(length / 2)).join('');
+      const suffix = destination.slice(destination.length - Math.floor(length / 2)).join('');
+      const value = {...metadata.export, destination: prefix + '…' + suffix};
+      return noteOmitted({...metadata, export: value}, 'export.destination', destination.length - length);
+    }, fits);
+  }
   if (!Object.hasOwn(lists, key)) return metadata;
   names ??= [...arrayNames(key)].sort((a,b) => listBytes(fieldList(metadata, key, b)) - listBytes(fieldList(metadata, key, a)));
   for (const name of names) {

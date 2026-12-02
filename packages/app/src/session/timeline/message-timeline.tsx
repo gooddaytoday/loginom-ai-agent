@@ -4,7 +4,7 @@ import { ModelRetry, ModelStop, readModelContinuation, stopReason } from "./mode
 import { MODEL_STOP_ACTION_TIMEOUT_MS } from "./model-stop-machine"
 import { sameModel } from "../free-limit-reset"
 import { modelConnectionRestricted, useSessionConfig } from "../config"
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Accessor, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, For, Show, type Accessor, type JSX } from "solid-js"
 import { Predicate } from "effect"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { abort } from "@opencode/util/abort"
@@ -212,6 +212,7 @@ function MessageTimelineView(
     presentationKey: () => `${props.next ? "next:" : ""}${JSON.stringify(props.data.timelineDetail())}`,
     keepsDisclosure: props.next,
     projection,
+    working: () => sessionStatus().type !== "idle",
     showHeader,
     extraHeaderHeight,
     follow: props.follow,
@@ -356,6 +357,23 @@ function MessageTimelineView(
     }
   }
 
+  const turnResultPrompt = (row: TimelineRow.AssistantPart | TimelineRow.Worked, settled: boolean) => {
+    const promptID = row.userMessageID
+
+    if (!settled || !promptID) return
+
+    const lastGroup = projection.lastAssistantGroupKey().get(promptID)
+    const assistant = Predicate.isTagged(row, "AssistantPart")
+
+    if (!lastGroup || (assistant && row.group.key !== lastGroup)) return
+
+    const grouped = virtualized.workedSteps(promptID)?.some(
+      (step) => Predicate.isTagged(step, "AssistantPart") && step.group.key === lastGroup,
+    )
+
+    if (assistant ? !grouped : grouped) return promptID
+  }
+
   const rowInput = {
     foldUserMessages: settings.general.foldUserMessages,
     sessionID: () => sessionID()!,
@@ -470,15 +488,8 @@ function MessageTimelineView(
     padding: turnPadding,
     anchor: props.anchor,
     revealPart: virtualized.revealPart,
-    renderTurnResult: (row: Accessor<TimelineRow.AssistantPart>, settled: Accessor<boolean>) => (
-      <Show
-        when={
-          settled() &&
-          projection.lastAssistantGroupKey().get(row().userMessageID) === row().group.key &&
-          row().userMessageID
-        }
-        keyed
-      >
+    renderTurnResult: (row: Accessor<TimelineRow.AssistantPart | TimelineRow.Worked>, settled: Accessor<boolean>) => (
+      <Show when={turnResultPrompt(row(), settled())} keyed>
         {(promptID) => (
           <For each={pluginHost.items(TurnResultRenderer)}>
             {(item) => (
@@ -501,6 +512,18 @@ function MessageTimelineView(
         )}
       </Show>
     ),
+    work: {
+      grouped: (turnID: string) => virtualized.workedSteps(turnID) !== undefined,
+      render: (turnID: string, onSizeChange?: () => void): JSX.Element => (
+        <For each={virtualized.workedSteps(turnID)}>
+          {(step) => (
+            <li>
+              <rowRenderer.Row row={() => step} onSizeChange={onSizeChange} />
+            </li>
+          )}
+        </For>
+      ),
+    },
   }
 
   const rowRenderer = props.next

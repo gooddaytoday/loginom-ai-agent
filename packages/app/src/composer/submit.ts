@@ -938,6 +938,7 @@ async function sendPrompt(
   if (staged) await commit()
   // A retried admission reuses the first commit rather than switching again.
   let committed: Promise<void> | undefined
+  const turnScopedSkills = value.prompt.flatMap((part) => (part.type === "skill" && part.trial ? [part.id] : []))
 
   const admission = {
     id: value.id,
@@ -956,6 +957,7 @@ async function sendPrompt(
       displayText: request.displayText,
       comments: request.comments,
       attachments: request.attachments,
+      ...(turnScopedSkills.length > 0 && { turnScopedSkills }),
       agent: value.selection.agent,
       model: selectionModel(value.selection),
     },

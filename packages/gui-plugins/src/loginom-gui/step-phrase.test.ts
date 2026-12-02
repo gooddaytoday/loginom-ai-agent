@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { Option } from "effect"
 import { decodeLoginomMetadata } from "../../../loginom-agent/src/loginom-metadata"
 import { dict } from "./i18n/ru"
-import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, stepDetails } from "./step-phrase"
+import { decodeFacts, failureReason, failureTitle, loginomStepPhrase, nativeFailure, stepDetails } from "./step-phrase"
 
 function russianCopy() {
   const messages = new Map(Object.entries(dict))
@@ -104,7 +104,6 @@ test("uses the confirmed error code and short reason without inferring a retry l
   expect(failureReason(russianCopy(), undefined)).toBeUndefined()
 })
 
-
 test("names the scope of the graph and distinguishes it from reading the saved file", () => {
   const copy = russianCopy()
 
@@ -129,4 +128,25 @@ test.each([
   { fileExists: null, title: "Наличие файла сохранённого пакета не подтверждено" },
 ])("formats saved-file presence $fileExists", ({ fileExists, title }) => {
   expect(loginomStepPhrase(russianCopy(), { kind: "savedFilePresence", fileExists })).toBe(title)
+})
+
+test("only a verified native failure supplies a workflow node reference", () => {
+  const node = { document_id: "sales", workflow_id: "main", node_id: "{fc94c88b-6b37-451b-9d57-a9378122d8a3}" }
+
+  const error = {
+    code: "NODE_EXECUTION_FAILED",
+    message: "Ошибка чтения",
+    source: "loginom",
+  }
+
+  const failure = (details: { attribution: "verified_node" | "after_launch"; node?: typeof node }) =>
+    nativeFailure(
+      Option.getOrUndefined(
+        decodeFacts(decodeLoginomMetadata({ ...settled, status: "FAILED", error: { ...error, ...details } })),
+      ),
+    )
+
+  expect(failure({ attribution: "verified_node", node })).toEqual({ kind: "node_failed", message: "Ошибка чтения", node })
+  expect(failure({ attribution: "after_launch" })).toEqual({ kind: "post_launch_message", message: "Ошибка чтения" })
+  expect(failure({ attribution: "after_launch", node })).toBeUndefined()
 })

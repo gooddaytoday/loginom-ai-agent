@@ -30,6 +30,7 @@ import { createResizeObserver } from "@solid-primitives/resize-observer"
 import type { createTimelineProjection } from "./projection"
 import { observeElementOffsetReconnectAware } from "./observe-element-offset"
 import { filterVirtualIndexes } from "./virtual-items"
+import { groupWorkedSteps } from "./worked-steps"
 import {
   ACTIVATED,
   CHECK_REQUESTED,
@@ -94,7 +95,7 @@ const cache = new Map<
 
 type Projection = Pick<
   ReturnType<typeof createTimelineProjection>,
-  "activeMessageID" | "messageByID" | "messageLastRowIndex" | "messageRowIndex" | "rowByKey" | "rows"
+  "activeMessageID" | "messageByID" | "rowByKey" | "rows"
 >
 
 type Input = {
@@ -104,6 +105,7 @@ type Input = {
   /** Whether what the user opened or closed survives a change of detail setting, as in the New timeline. */
   keepsDisclosure?: boolean
   projection: Projection
+  working: Accessor<boolean>
   showHeader: Accessor<boolean>
   extraHeaderHeight?: Accessor<number>
   /** Whether the timeline follows the newest content. Drives every anchoring decision. */
@@ -231,8 +233,17 @@ export function createTimelineVirtualizer(input: Input) {
 
   const [rendering, setRendering] = createStore({ scrollAdjustment: 0 })
 
-  const rows = input.projection.rows
+  const work = createMemo(() =>
+    groupWorkedSteps(
+      input.projection.rows(),
+      input.projection.messageByID(),
+      input.working() ? input.projection.activeMessageID() : undefined,
+    ),
+  )
+
+  const rows = () => work().rows
   const rowByKey = input.projection.rowByKey
+  const visibleKey = (key: string) => work().parents.get(key) ?? key
 
   const rowKeys = createMemo(() => rows().map(TimelineRow.key), undefined, {
     equals: (previous, next) => previous.length === next.length && previous.every((key, index) => key === next[index]),
@@ -255,10 +266,10 @@ export function createTimelineVirtualizer(input: Input) {
 
   const rangeExtractor = createMemo(() => {
     const id = input.projection.activeMessageID()
-    const active = id ? (input.projection.messageLastRowIndex().get(id) ?? -1) : -1
+    const active = id ? rows().findLastIndex((row) => row.userMessageID === id) : -1
     const initialTail = coldTailOnly() && input.follow.following()
     const anchor = input.follow.anchor()
-    const anchored = anchor ? rowKeys().indexOf(anchor.key) : -1
+    const anchored = anchor ? rowKeys().indexOf(visibleKey(anchor.key)) : -1
 
     return (range: Range) => {
       // Batch a bounded cheap suffix, but stop before unknown/large content.
@@ -560,11 +571,12 @@ export function createTimelineVirtualizer(input: Input) {
       )
     }
 
-    const found = rows()
-      .flatMap((row, index) =>
+    const found = input.projection
+      .rows()
+      .flatMap((row) =>
         Predicate.isTagged(row, "AssistantPart")
           ? (row.group.type === "part" ? [row.group.ref] : row.group.refs).flatMap((ref) =>
-              matches(ref) ? [{ group: row.group, index, partID: ref.partID }] : [],
+              matches(ref) ? [{ row, partID: ref.partID }] : [],
             )
           : [],
       )
@@ -572,26 +584,31 @@ export function createTimelineVirtualizer(input: Input) {
 
     if (!found) return false
 
-    const key = found.group.key
+    const key = found.row.group.key
+    const rowKey = TimelineRow.key(found.row)
+    const parent = work().parents.get(rowKey)
+    const index = rowKeys().indexOf(parent ?? rowKey)
 
+    if (index < 0) return false
     prepareNavigation()
     // Opening the group and anchoring its row render the tool synchronously, wherever the row is.
     batch(() => {
+      if (parent) setToolOpen(parent, true)
       setToolOpen(
-        found.group.type === "context"
+        found.row.group.type === "context"
           ? { [`context:${key}`]: true, [`${key}:tool:${found.partID}`]: true }
           : { [key]: true },
       )
       input.follow.dispatch({
         type: "anchor",
-        anchor: { key: TimelineRow.key(rows()[found.index]!), partID: found.partID },
+        anchor: { key: rowKey, partID: found.partID },
       })
     })
     // Until its ResizeObserver delivers, the opened row keeps its collapsed size, so the timeline may not scroll yet
     // or ends above the tool. Commit the real size first.
-    const opened = virtualContent?.querySelector<HTMLElement>(`[data-index="${found.index}"]`)
+    const opened = virtualContent?.querySelector<HTMLElement>(`[data-index="${index}"]`)
 
-    if (opened) resizeItem(found.index, opened.offsetHeight)
+    if (opened) resizeItem(index, opened.offsetHeight)
     pinAnchor()
 
     return true
@@ -606,7 +623,9 @@ export function createTimelineVirtualizer(input: Input) {
     if (!anchor || !root || !active()) return
 
     if (!rowByKey().has(anchor.key)) return input.follow.dispatch({ type: "release" })
-    const row = virtualContent?.querySelector<HTMLElement>(`[data-timeline-key="${CSS.escape(anchor.key)}"]`)
+
+    const key = CSS.escape(visibleKey(anchor.key))
+    const row = virtualContent?.querySelector<HTMLElement>(`[data-timeline-key="${key}"]`)
 
     // A row that has not mounted yet pins once its first measurement lands.
     if (!row) return
@@ -695,21 +714,40 @@ export function createTimelineVirtualizer(input: Input) {
     input.setRevealMessage?.((id, partID) => {
       if (!active()) return
 
-      const partIndex = partID
-        ? rows().findIndex(
-            (row) =>
-              Predicate.isTagged(row, "AssistantPart") && row.group.type === "part" && row.group.ref.partID === partID,
-          )
-        : -1
+      const part = partID
+        ? input.projection
+            .rows()
+            .find(
+              (row) =>
+                Predicate.isTagged(row, "AssistantPart") &&
+                row.group.type === "part" &&
+                row.group.ref.partID === partID,
+            )
+        : undefined
 
-      const promptIndex = rows().findIndex((row) => Predicate.isTagged(row, "UserMessage") && row.userMessageID === id)
+      const partKey = part && TimelineRow.key(part)
+      const parent = partKey && work().parents.get(partKey)
 
-      const index =
-        partIndex >= 0 ? partIndex : promptIndex >= 0 ? promptIndex : input.projection.messageRowIndex().get(id)
+      const index = partKey
+        ? rowKeys().indexOf(parent || partKey)
+        : rows().findIndex((row) => Predicate.isTagged(row, "UserMessage") && row.userMessageID === id)
 
-      if (index === undefined) return
+      const target = index >= 0 || partKey ? index : rows().findIndex((row) => row.userMessageID === id)
+
+      if (target < 0) return
       prepareNavigation()
-      virtualizer.scrollToIndex(index, { align: partIndex >= 0 ? "center" : "start" })
+
+      if (parent && partKey && partID) {
+        batch(() => {
+          setToolOpen(parent, true)
+          input.follow.dispatch({ type: "anchor", anchor: { key: partKey, partID } })
+        })
+        pinAnchor()
+
+        return
+      }
+
+      virtualizer.scrollToIndex(target, { align: part ? "center" : "start" })
     })
     input.setScrollToEnd?.((behavior) => {
       const root = listRoot()
@@ -1336,10 +1374,12 @@ export function createTimelineVirtualizer(input: Input) {
       value: (key: string) => toolOpen[key],
       set: (key: string, open: boolean) => {
         // Following the end would scroll an opened user message's top away; it stays where it was pressed.
-        if (open && key.startsWith("user-expanded:")) input.follow.dispatch({ type: "detach" })
+        if ((open && key.startsWith("user-expanded:")) || key.startsWith("worked:"))
+          input.follow.dispatch({ type: "detach" })
         setToolOpen(key, open)
       },
     },
+    workedSteps: (turnID: string) => work().turns.get(turnID)?.steps,
     revealPart,
     View,
   }

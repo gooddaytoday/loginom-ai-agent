@@ -19,7 +19,6 @@ import {
   TerminalPolicyRpc,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
@@ -41,7 +40,8 @@ import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
-import { discardDocumentation, prepareDocumentation } from "./documentation-run"
+import { documentationCopies } from "./documentation-copies"
+import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
@@ -74,10 +74,16 @@ import {
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
 import { apply, bundled, hub } from "./skills"
+import { OwnSkillsRpc } from "./own-skills-contract"
+import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
+
+export { ownSkillsProfile }
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
+import { LoginomWorkRpc } from "./work-contract"
 
 export { Dashboard }
 export { checkNodeDraftDelivery } from "./node-draft-delivery"
+export { removeExportReceipts } from "./export-receipts"
 export { registerWindowRpc } from "./browser-window"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
@@ -119,17 +125,6 @@ const writeOutcome = {
   events: {},
 } as const
 
-const work = {
-  id: "loginom.work",
-  methods: {
-    busy: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Session.ID })),
-      output: Schema.toStandardSchemaV1(Schema.Struct({ busy: Schema.NullOr(Busy) })),
-    },
-  },
-  events: {},
-} as const
-
 const loginomStep = {
   id: "loginom.step",
   methods: {
@@ -164,7 +159,7 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
   return (
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
-    (rpcID === work.id && method === "busy")
+    (rpcID === LoginomWorkRpc.id && method === "busy")
   )
 }
 
@@ -176,7 +171,14 @@ type PackageConversation = {
 
 export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
-  options: { terminalDisabled: boolean; readMessage: ReadNodeOutputMessage },
+  options: {
+    terminalDisabled: boolean
+    readMessage: ReadNodeOutputMessage
+    bindOwnSkills: ReturnType<typeof ownSkillsProfile>
+    registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
+    skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
+  },
+  copiedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
 ) => Plugin.define({
   id: pluginID,
   setup: async (ctx) => {
@@ -208,14 +210,22 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const catalog = await bundled(resources)
-    await ctx.skill.transform((editor) => apply(editor, catalog, hub))
+    const ownSkills = await options.bindOwnSkills(ctx, (id) => {
+      if (options.skillPolicy(id, false) === "deny") return false
+      if (!id.startsWith("file.")) return true
+      return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
+    })
+    await options.registerSkills((editor) => {
+      ownSkills.apply(editor)
+      apply(editor, catalog, hub)
+    })
     // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
     // the prompt, so reading on each step or tool call grows with the square of a long task's calls. The prompt and its
     // completed calls change only at a step boundary, and after a step that called a tool only a steer is delivered there.
     // So `experimental.tools.prepare` reads again at the first step, after a step without tool calls (where a queued
     // prompt is delivered), after a skill call and while a steer waits. A steer revokes the grant once admitted: its
     // prompt and each inbox change drop the read, so the next check sees it.
-    type DeliveredTurn = { task: SessionMessage.ID | ""; profile: Profile; steering: boolean }
+    type DeliveredTurn = { task: SessionMessage.ID | ""; profile: Profile; steering: boolean; inherited: boolean }
     const turns = new Map<string, Promise<DeliveredTurn>>()
     const turn = (sessionID: string) => {
       const cached = turns.get(sessionID)
@@ -224,6 +234,7 @@ export default (
         task: active.user?.id ?? "",
         profile: await deliveredProfile(sessionID, active),
         steering: active.steering,
+        inherited: active.inherited,
       }))
       turns.set(sessionID, read)
       // A failed read is not kept, so the next check reads again.
@@ -339,6 +350,16 @@ export default (
       await current?.endTurn()
     }
 
+    const receipts = profileExportReceipts()
+    const ancestorReceipt = async (parent: string, file: Parameters<typeof receipts.original>[1]) => {
+      let ancestor: string | undefined = parent
+      while (ancestor && await ownsSession(ancestor).catch(() => false)) {
+        const original = receipts.original(ancestor, file)
+        if (original) return original
+        ancestor = (await ctx.session.get({ sessionID: ancestor }).catch(() => undefined))?.fork?.sessionID
+      }
+    }
+
     // Browser recovery (G4), 0.4 `turnLifecycle.endTurn`: when the session would go idle while an attempt still holds the
     // Loginom page, one reminder per attempt keeps the same execution working. A synthetic message is not a prompt, so the
     // task and its grant stay. The second end stops the attempt instead of repeating the instruction.
@@ -429,6 +450,17 @@ export default (
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
+      const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
+      if (event.action === "skill" && event.effect !== "deny" && event.source?.type === "tool" &&
+        event.resources.some((id) => !ownSkills.canInvoke(id))) {
+        // Only a reference read may use a draft from this turn's explicit user attachment.
+        const active = tool === "read" ? await ctx.session.experimental.activePrompt({ sessionID: event.sessionID }) : undefined
+        const attachments = active && !active.inherited && !active.steering ? active.user?.skills : undefined
+        if (event.resources.some((id) => !ownSkills.canInvoke(id, attachments?.some((skill) => skill.id === id)))) {
+          event.effect = "deny"
+          return
+        }
+      }
       if (options.terminalDisabled && event.action === "shell" && event.effect !== "deny") {
         event.effect = "deny"
         event.message = terminalClosedText
@@ -455,7 +487,6 @@ export default (
         if ("message" in word) event.message = word.message
         return
       }
-      const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       const entry = classify(event.action, event.resources)
       const packageAction = conversationPackageAction(event)
       const grantScope = packageAction ?? (packagePermissionAction(event) ? undefined : entry?.kind)
@@ -539,6 +570,7 @@ export default (
       ready: () => ServiceHost.connected(),
       failure: (sessionID) => refused.get(sessionID),
       task,
+      recordExport: receipts.record,
       wrap: repeats.wrap,
     })
 
@@ -563,23 +595,25 @@ export default (
     })().catch(() => undefined)
     void (async () => {
       const types = [
-        "session.deleted",
         "session.execution.started",
         "session.execution.succeeded",
         "session.execution.failed",
         "session.execution.interrupted",
+        "session.deleted",
       ] as const
       for await (const event of ctx.event.subscribe({ types: [...types], signal: stop.signal })) {
+        if (event.type === "session.execution.started") {
+          void hold(event.data.sessionID)
+          continue
+        }
         if (event.type === "session.deleted") {
           const prefix = conversationPrefix(event.data.sessionID)
           const packageActions = [localPackageUploadPermission.action, serverPackageCopyPermission.action]
           for (const action of packageActions) packageGrants.get(action)?.delete(event.data.sessionID)
           await Promise.allSettled([...Object.keys(kinds), ...packageActions].map((scope) => ctx.storage.remove(prefix + scope)))
-        } else if (event.type === "session.execution.started") void hold(event.data.sessionID)
-        else {
-          repeats.reset(event.data.sessionID)
-          await drop(event.data.sessionID)
         }
+        repeats.reset(event.data.sessionID)
+        await drop(event.data.sessionID)
       }
     })().catch(() => undefined)
     // An inbox change can admit, move or end a steer, or deliver the next prompt, and an execution starts or ends a task:
@@ -620,6 +654,7 @@ export default (
       if (tasks.get(event.sessionID) !== current.task) {
         tasks.set(event.sessionID, current.task)
         repeats.reset(event.sessionID)
+        if (current.task && !current.inherited) receipts.start(event.sessionID, current.task)
       }
       void hold(event.sessionID)
       // The Host may finish starting after Dock skips this tool snapshot.
@@ -766,31 +801,62 @@ export default (
       }
       repeats.reset(event.sessionID)
     })
-    await ctx.session.hook("fork", (event) => binding.fork(event.sessionID))
+    await ctx.session.hook("fork", async ({ sessionID }) => {
+      await binding.fork(sessionID)
+      const parent = (await ctx.session.get({ sessionID })).fork?.sessionID
+      if (!parent) return
+      // Older steps need their omitted destinations from the journal, including in compacted history.
+      for await (const messages of copiedAssistants(sessionID)) {
+        const full = []
+        for (const { file, omitted } of copiedExports(messages)) {
+          if (!omitted) continue
+          const original = await ancestorReceipt(parent, file)
+          if (original) full.push(original)
+        }
+        receipts.inherit(sessionID, full)
+      }
+    })
 
     await ctx.rpc.register(AppVerifiedRpc, {
       summary: appVerifiedHandler(ctx.session, ownsSession),
     })
+    await ctx.rpc.register(exportReceiptsRpc, {
+      turn: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("not_found", "Turn not found")
+        const messages = await ctx.session.turnMessages({
+          sessionID: input.sessionID,
+          promptID: input.messageID,
+        }).catch(() => undefined)
+        if (!messages?.length) return call.error("not_found", "Turn not found")
+        const stored = receipts.turn(input)
+        if (stored) return exportSummary(messages, stored.files)
+        const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
+        const parent = session?.fork?.sessionID
+        if (parent) {
+          const copy = await copiedExportTurn(messages, input.messageID, async (file) => {
+            const own = receipts.original(input.sessionID, file)
+            if (own) return own
+            // A fork made with an older journal can adopt its full receipt on the first successful read.
+            const original = await ancestorReceipt(parent, file)
+            if (original) receipts.inherit(input.sessionID, [original])
+            return original
+          })
+          if (copy) return copy
+        } else {
+          const summary = exportSummary(messages, [])
+          if (summary.files.length || summary.incomplete) return summary
+        }
+        return call.error("not_found", "Turn not found")
+      },
+    })
     await registerPackageSchema(ctx, files, ownsSession)
-    const copies = new Map<string, ReturnType<typeof prepareDocumentation>>()
     await ctx.rpc.register(Runner, {
       ready: async () => ({}),
-      prepareDocumentation: ({ packagePath, runID }, call) => {
-        if (copies.has(runID)) throw new Error("PACKAGE_DOCS_COPY_ALREADY_REGISTERED")
-        const copy = prepareDocumentation(packagePath, call.signal).catch((error: unknown) => {
-          copies.delete(runID)
-          throw error
-        })
-        copies.set(runID, copy)
-        return copy
-      },
-      finishDocumentation: async ({ runID, keep }) => {
-        const copy = await copies.get(runID)?.catch(() => undefined)
-        if (!copy) return {}
-        if (!keep) await discardDocumentation(copy)
-        copies.delete(runID)
-        return {}
-      },
+      ...documentationCopies(ctx, async (sessionID, directory) => {
+        const session = await readSession(sessionID)
+        return session?.location.directory === directory && session.location.workspaceID === undefined
+      }),
       start: async (input) => {
         if (
           input.documentationFile &&
@@ -837,7 +903,7 @@ export default (
       !await rules({ sessionID }, "loginom_dock_action_run") &&
       !await rules({ sessionID }, "loginom_package_copy"),
     )
-    await ctx.rpc.register(work, {
+    await ctx.rpc.register(LoginomWorkRpc, {
       busy: async ({ sessionID }, call) => {
         const { location } = await ctx.session.get({ sessionID })
         if (location.directory !== ctx.location.directory) throw Error("LOGINOM_SCOPE_DENIED")
@@ -941,7 +1007,12 @@ export default (
         if (!(await ownsSession(sessionID).catch(() => false)))
           return call.error("invalid_session", "The conversation is unavailable in this location", {})
         call.signal.throwIfAborted()
-        return ServiceHost.packageState(sessionID, call.signal)
+        const state = await ServiceHost.packageState(sessionID, call.signal)
+        call.signal.throwIfAborted()
+
+        if (!(await ownsSession(sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        return state
       },
       active: async () => {
         const entries = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ sessionID: Schema.String, state: Schema.Unknown })))(
@@ -957,7 +1028,7 @@ export default (
           }
         }))
       },
-      prepareQuit: (value) => ServiceHost.preparePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
+      prepareQuit: ({ attempt, uncheckedSessions }) => ServiceHost.preparePackageQuit(attempt, uncheckedSessions),
       releaseQuit: (value) => ServiceHost.releasePackageQuit(Schema.decodeUnknownSync(quitAttemptInput)(value).attempt),
       save: async (value, call) => {
         const input = Schema.decodeUnknownSync(savePackageInput)(value)
@@ -1061,6 +1132,9 @@ export default (
         return visible.filter((row) => row !== undefined)
       },
     })
+    await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
+    const unsubscribeSkills = ownSkills.watch(() => ctx.skill.reload())
+    await ctx.skill.reload()
     const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
       void windows.events.emit("changed", {}).catch(() => undefined)
     })
@@ -1070,6 +1144,7 @@ export default (
     return async () => {
       unsubscribeApplication()
       unsubscribeWindows()
+      unsubscribeSkills()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()

@@ -86,7 +86,7 @@ const saveKey = (
 
 export function appVerifiedHandler(sessions: SummarySessions, ownsSession: (sessionID: string) => Promise<boolean>) {
   return async ({ sessionID, promptID }: typeof request.Type) => {
-    if (!(await ownsSession(sessionID))) return unavailable()
+    if (!(await ownsSession(sessionID).catch(() => false))) return unavailable()
     return appVerifiedSummary(await sessions.turnMessages({ sessionID, promptID }), promptID)
   }
 }

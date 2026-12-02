@@ -3,7 +3,8 @@ import type { SessionMessageAssistant, SessionMessageInfo, SessionMessageUser } 
 import { Predicate } from "effect"
 import { createRoot } from "solid-js"
 import { timelinePresets } from "../timeline/detail"
-import { createNextTimelineProjection, workedDuration } from "./projection"
+import { workedDuration } from "../timeline/worked"
+import { createNextTimelineProjection } from "./projection"
 import { replayScript, scenarios } from "./stories/session-replay"
 
 const messagesOnly = timelinePresets.find((preset) => preset.id === "text-only")!.value
@@ -21,6 +22,41 @@ const step = (id: string, created: number, rest: Partial<SessionMessageAssistant
 })
 
 describe("New timeline projection", () => {
+  test("adds one worked row for the turn that sent the requested instruction source", () => {
+    const source = "api/profile"
+
+    const messages: SessionMessageInfo[] = [
+      { id: "first", type: "user", text: "First question", time: { created: 1 } },
+      step("first-answer", 2, { metadata: { instructionSources: ["api/other"] } }),
+      { id: "second", type: "user", text: "Second question", time: { created: 3 } },
+      step("read", 4, { metadata: { instructionSources: [source] } }),
+      step("second-answer", 5, {
+        metadata: { instructionSources: [source] },
+        content: [{ type: "text", text: "Second answer" }],
+      }),
+    ]
+
+    createRoot((dispose) => {
+      const timeline = createNextTimelineProjection({
+        sessionMessages: () => messages,
+        status: () => ({ type: "idle" }),
+        timelineDetail: () => detailed,
+        instructionSources: () => new Set([source]),
+      })
+
+      const rows = timeline.rows()
+
+      expect(rows.filter(Predicate.isTagged("Worked"))).toMatchObject([{ userMessageID: "second", instructions: true }])
+      expect(rows.filter((row) => row.userMessageID === "second").map((row) => row._tag)).toEqual([
+        "TurnGap",
+        "UserMessage",
+        "Worked",
+        "AssistantPart",
+      ])
+      dispose()
+    })
+  })
+
   test("a stopped turn says how long it worked where the work stopped, above Interrupted and what followed", () => {
     const document = replayScript(scenarios["Feature work"], Number.MAX_SAFE_INTEGER, 0).document
 

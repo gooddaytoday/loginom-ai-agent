@@ -318,24 +318,36 @@ test("a successful wait settles only its operation; another failed node keeps bo
   ])
 })
 
-test("summary RPC reads receipts only for an owned session", async () => {
+test("summary RPC reads only the confirmed session in its Location", async () => {
   const decode = Schema.decodeUnknownSync(request)
   const input = decode({ sessionID: "ses_session", promptID: "msg_old_prompt" })
+  let reads = 0
+
   const run = appVerifiedHandler(
     {
       turnMessages: async (target) => {
+        reads++
         expect(target).toEqual(input)
         return [user(input.promptID), step("save", "save-op", saved)]
       },
     },
-    async (sessionID) => sessionID === input.sessionID,
+    async (sessionID) => {
+      if (sessionID === "ses_lookup_failed") throw new Error("Session lookup failed")
+
+      return sessionID === input.sessionID
+    },
   )
 
   expect((await run(input)).facts.map(({ evidence }) => evidence)).toEqual([saved])
-  expect(await run(decode({ ...input, sessionID: "ses_another" }))).toEqual({
-    facts: [],
-    notVerified: [unconfirmed("promptUnavailable")],
-  })
+
+  for (const sessionID of ["ses_another", "ses_lookup_failed"]) {
+    expect(await run(decode({ ...input, sessionID }))).toEqual({
+      facts: [],
+      notVerified: [unconfirmed("promptUnavailable")],
+    })
+  }
+
+  expect(reads).toBe(1)
 })
 
 test("a late Save receipt resolves the original and does not count an ambiguous replay as another attempt", () => {
