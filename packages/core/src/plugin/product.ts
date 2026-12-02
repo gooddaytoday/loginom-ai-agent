@@ -18,7 +18,7 @@ import createLoginomAgent, {
   removeExportReceipts,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
-import { permissionKinds, settingRules } from "@loginom-ai-agent/product/permissions"
+import { permissionKinds, permissionTable } from "@loginom-ai-agent/product/permissions"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
 import type { SessionMessage } from "@opencode/schema/session-message"
@@ -119,7 +119,7 @@ export const plugins: readonly InternalPlugin[] = [
           const statements = managedStatements().filter((statement) => statement.action === "tool.use")
           const denied = (target: string) => ManagedPolicy.decision(statements, "tool.use", target) === "deny"
           return permissionKinds.flatMap((kind) => {
-            const coverage = settingRules(kind).map(({ action, resource }) => {
+            const coverage = permissionTable.filter((rule) => rule.kind === kind).map(({ action, resource }) => {
               const prefix = `${action}:`
               const suffixes = (pattern: string) =>
                 [...pattern.matchAll(/:/g)].flatMap(({ index }) =>

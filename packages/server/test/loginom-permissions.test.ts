@@ -1090,13 +1090,21 @@ describe("loginom.product permissions (B2.6a)", () => {
       Effect.gen(function* () {
         const test = yield* boot({}, undefined, [
           { action: "tool.use", resource: "edit:private/*", effect: "deny" },
+          { action: "tool.use", resource: "external_directory:/private/*", effect: "deny" },
         ])
         const id = yield* test.create("F6 managed folder")
         const at = `location[directory]=${encodeURIComponent(test.dir)}`
         const terminal = yield* test.call(`/api/rpc/loginom.permission/terminalPolicy?${at}`, { input: {} })
-        expect(terminal.body).toEqual({ output: { disabled: false, managed: [{ kind: "write", effect: "mixed" }] } })
+        expect(terminal.body).toEqual({
+          output: {
+            disabled: false,
+            managed: [{ kind: "read", effect: "mixed" }, { kind: "write", effect: "mixed" }],
+          },
+        })
         expect((yield* test.ask(id, { action: "edit", resources: ["private/data.md"], source })).effect).toBe("deny")
         expect((yield* test.ask(id, { action: "edit", resources: ["public/data.md"], source })).effect).toBe("ask")
+        expect((yield* test.ask(id, { action: "external_directory", resources: ["/private/*"], source })).effect).toBe("deny")
+        expect((yield* test.ask(id, { action: "external_directory", resources: ["/public/*"], source })).effect).toBe("ask")
       }).pipe(Effect.scoped, Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
