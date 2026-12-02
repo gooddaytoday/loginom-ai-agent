@@ -29,7 +29,6 @@ export function mountTimelineVirtualizer(input: {
     )
 
     const rowByKey = new Map(rows.map((row) => [TimelineRow.key(row), row]))
-    const indexes = new Map(rows.map((row, index) => [row.userMessageID, index]))
     let viewport!: HTMLDivElement
     let content!: HTMLDivElement
     let container!: HTMLDivElement
@@ -42,9 +41,8 @@ export function mountTimelineVirtualizer(input: {
         rowByKey: () => rowByKey,
         activeMessageID: () => undefined,
         messageByID: () => new Map(),
-        messageRowIndex: () => indexes,
-        messageLastRowIndex: () => indexes,
       },
+      working: () => false,
       showHeader: () => false,
       follow,
       scroll: () => ({ overflow: false, jump: false }),

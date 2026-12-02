@@ -41,7 +41,7 @@ import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
 import { dockTools } from "./dock"
-import { discardDocumentation, prepareDocumentation } from "./documentation-run"
+import { documentationCopies } from "./documentation-copies"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
@@ -890,25 +890,12 @@ export default (
       },
     })
     await registerPackageSchema(ctx, files, ownsSession)
-    const copies = new Map<string, ReturnType<typeof prepareDocumentation>>()
     await ctx.rpc.register(Runner, {
       ready: async () => ({}),
-      prepareDocumentation: ({ packagePath, runID }, call) => {
-        if (copies.has(runID)) throw new Error("PACKAGE_DOCS_COPY_ALREADY_REGISTERED")
-        const copy = prepareDocumentation(packagePath, call.signal).catch((error: unknown) => {
-          copies.delete(runID)
-          throw error
-        })
-        copies.set(runID, copy)
-        return copy
-      },
-      finishDocumentation: async ({ runID, keep }) => {
-        const copy = await copies.get(runID)?.catch(() => undefined)
-        if (!copy) return {}
-        if (!keep) await discardDocumentation(copy)
-        copies.delete(runID)
-        return {}
-      },
+      ...documentationCopies(ctx, async (sessionID, directory) => {
+        const session = await readSession(sessionID)
+        return session?.location.directory === directory && session.location.workspaceID === undefined
+      }),
       start: async (input) => {
         if (
           input.documentationFile &&

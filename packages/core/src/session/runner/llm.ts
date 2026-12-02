@@ -6,6 +6,7 @@ import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
+import { InstructionEntry } from "../instruction-entry.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
 import { SessionContext } from "../context.js"
@@ -274,6 +275,7 @@ const layer = Layer.effect(
           includeMetadataOnly: true,
           includeTurnScopedSkills: true,
         })
+        const before = transcript.system.map((part) => ({ ...part }))
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -313,6 +315,11 @@ const layer = Layer.effect(
             // A tool call can arrive during a reload; its permission check reads the session's agent.
             executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
           },
+          instructionSources: InstructionEntry.sourcesInSystem({
+            initial: loaded.initial,
+            before,
+            system: prepared.request.system,
+          }),
           retryAttempt,
           retry: (cause, error, proposed) =>
             retry.decide({
