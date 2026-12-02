@@ -27,6 +27,7 @@ import { CliResources } from "./resources"
 import { NetworkMode } from "./network-mode"
 import { ServiceOwner } from "./service-owner"
 import { ShutdownDeadline } from "./shutdown-deadline"
+import { StartupTelemetry } from "./startup-telemetry"
 
 export type Mode = "default" | "service" | "stdio"
 
@@ -40,6 +41,8 @@ export type Options = {
 // The process effect lives until server shutdown; tracing it would parent every request to one process-lifetime trace.
 export const run = Effect.fnUntraced(function* (options: Options, platform = process.platform) {
   return yield* processEffect(options, platform).pipe(
+    Effect.annotateLogs({ role: "server" }),
+    Effect.scoped,
     Effect.provide(
       LayerNode.compile(LayerNode.group([Global.node, AppProcess.node]), {
         replacements: [
@@ -72,61 +75,62 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
     yield* Effect.try(() => process.chdir(global.home)).pipe(
       Effect.catch((cause) => Effect.logWarning("failed to change service directory to home", { cause })),
     )
-  return yield* Effect.scoped(
+  const foreground = options.mode === "default"
+  const serviceOptions = options.mode === "service" ? yield* ServiceConfig.options() : undefined
+  const releaseStartup = serviceOptions ? yield* ServiceRegistration.lockStartup(serviceOptions.file) : undefined
+  const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
+  const hostname = options.hostname ?? config.hostname ?? "127.0.0.1"
+  const defaultPort = options.mode === "service" ? ServiceConfig.defaultPort(LOGINOM_AI_AGENT_CHANNEL, platform) : undefined
+  const port = options.port ?? config.port ?? defaultPort
+  const fallbackPort =
+    platform === "win32" && options.port === undefined && port !== defaultPort ? defaultPort : undefined
+  let vacantLegacyRegistration: string | undefined
+  const findIncumbent = Effect.fnUntraced(function* () {
+    if (!serviceOptions) return undefined
+
+    // Saving a port does not move an already running service.
+    const registered = yield* Service.incumbent(serviceOptions)
+    if (registered) return registered
+
+    const vacancy = yield* ServiceRegistration.prepareStartup(serviceOptions.file).pipe(Effect.result)
+    if (vacancy._tag === "Success") {
+      vacantLegacyRegistration = vacancy.success
+      return
+    }
+    // The incumbent may have published its registration just after the first probe.
+    if (vacancy.failure instanceof ServiceRegistration.Occupied) {
+      const incumbent = yield* Service.incumbent(serviceOptions)
+      if (incumbent) return incumbent
+    }
+    return yield* Effect.fail(vacancy.failure)
+  })
+  if ((yield* findIncumbent()) !== undefined) return
+  // Loginom AI Agent (B2.7c): one server writes a CLI profile (`.writer`); a second one opens neither its database nor
+  // its Host.
+  const profile = CliProfile.current()
+  if (profile && (yield* CliProfile.hold(profile.root, options.mode === "service")) === "incumbent") return
+  // Desktop can launch the service directly without injecting its saved environment.
+  Object.assign(process.env, ServiceConfig.processEnv(config.env))
+  // Keep a package-manager or curl install replaceable while the service runs; Desktop updates its own copy.
+  if (options.mode === "service" && process.platform === "win32" && RetainedImage.installed(global.home))
+    yield* RetainedImage.retain(global.cache, "service")
+  // Loginom AI Agent (B3.1b): a 0.3.9/0.4 database at this path is migrated before v2 opens it, or the start fails.
+  const { LegacyMigrate } = yield* Effect.promise(() => import("@opencode/server/legacy-migrate"))
+  yield* LegacyMigrate.guard(databasePath(global.data))
+  // Loginom AI Agent (B2.7a2, B2.7a2b): a built product CLI takes the resources next to its binary, or stops here.
+  if (profile) yield* CliResources.apply()
+  // Loginom AI Agent (B2.7a10b): as in 0.4, glob and grep find the resources' rg on PATH before core downloads one.
+  if (process.env.LOGINOM_AI_AGENT_RESOURCES)
+    withBundledRipgrep(process.env, process.env.LOGINOM_AI_AGENT_RESOURCES)
+  // Loginom AI Agent (B2.8, U4): the network mode comes from the product's global config, not from Desktop's
+  // environment: the directory the server below reads, which a saved service environment may move. "device" closes
+  // the model catalog and OpenCode's free models, whose switch core reads from the environment only.
+  const network = yield* Effect.promise(() =>
+    NetworkMode.read(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config),
+  )
+  const withStartup = yield* StartupTelemetry
+  return yield* withStartup(
     Effect.gen(function* () {
-      const foreground = options.mode === "default"
-      const serviceOptions = options.mode === "service" ? yield* ServiceConfig.options() : undefined
-      const releaseStartup = serviceOptions ? yield* ServiceRegistration.lockStartup(serviceOptions.file) : undefined
-      const config = options.mode === "service" ? yield* ServiceConfig.read() : {}
-      const hostname = options.hostname ?? config.hostname ?? "127.0.0.1"
-      const defaultPort = options.mode === "service" ? ServiceConfig.defaultPort(LOGINOM_AI_AGENT_CHANNEL, platform) : undefined
-      const port = options.port ?? config.port ?? defaultPort
-      const fallbackPort =
-        platform === "win32" && options.port === undefined && port !== defaultPort ? defaultPort : undefined
-      let vacantLegacyRegistration: string | undefined
-      const findIncumbent = Effect.fnUntraced(function* () {
-        if (!serviceOptions) return undefined
-
-        // Saving a port does not move an already running service.
-        const registered = yield* Service.incumbent(serviceOptions)
-        if (registered) return registered
-
-        const vacancy = yield* ServiceRegistration.prepareStartup(serviceOptions.file).pipe(Effect.result)
-        if (vacancy._tag === "Success") {
-          vacantLegacyRegistration = vacancy.success
-          return
-        }
-        // The incumbent may have published its registration just after the first probe.
-        if (vacancy.failure instanceof ServiceRegistration.Occupied) {
-          const incumbent = yield* Service.incumbent(serviceOptions)
-          if (incumbent) return incumbent
-        }
-        return yield* Effect.fail(vacancy.failure)
-      })
-      if ((yield* findIncumbent()) !== undefined) return
-      // Loginom AI Agent (B2.7c): one server writes a CLI profile (`.writer`); a second one opens neither its database nor
-      // its Host.
-      const profile = CliProfile.current()
-      if (profile && (yield* CliProfile.hold(profile.root, options.mode === "service")) === "incumbent") return
-      // Desktop can launch the service directly without injecting its saved environment.
-      Object.assign(process.env, ServiceConfig.processEnv(config.env))
-      // Keep a package-manager or curl install replaceable while the service runs; Desktop updates its own copy.
-      if (options.mode === "service" && process.platform === "win32" && RetainedImage.installed(global.home))
-        yield* RetainedImage.retain(global.cache, "service")
-      // Loginom AI Agent (B3.1b): a 0.3.9/0.4 database at this path is migrated before v2 opens it, or the start fails.
-      const { LegacyMigrate } = yield* Effect.promise(() => import("@opencode/server/legacy-migrate"))
-      yield* LegacyMigrate.guard(databasePath(global.data))
-      // Loginom AI Agent (B2.7a2, B2.7a2b): a built product CLI takes the resources next to its binary, or stops here.
-      if (profile) yield* CliResources.apply()
-      // Loginom AI Agent (B2.7a10b): as in 0.4, glob and grep find the resources' rg on PATH before core downloads one.
-      if (process.env.LOGINOM_AI_AGENT_RESOURCES)
-        withBundledRipgrep(process.env, process.env.LOGINOM_AI_AGENT_RESOURCES)
-      // Loginom AI Agent (B2.8, U4): the network mode comes from the product's global config, not from Desktop's
-      // environment: the directory the server below reads, which a saved service environment may move. "device" closes
-      // the model catalog and OpenCode's free models, whose switch core reads from the environment only.
-      const network = yield* Effect.promise(() =>
-        NetworkMode.read(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config),
-      )
       const settings = yield* networkSettings({
         editable: options.mode === "service" && options.port === undefined,
         hostname,
@@ -305,7 +309,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         : options.mode === "stdio"
           ? waitForStdinClose()
           : Effect.never
-    }).pipe(Effect.annotateLogs({ role: "server" })),
+    }).pipe(Effect.scoped),
+    network,
   )
 })
 

@@ -255,7 +255,9 @@
         "packages/schema/src/session-message.ts", "packages/client/src/effect/api/api.ts",
         "packages/app/src/runtime/server/data.test.ts", "packages/core/src/config.ts",
         "packages/core/src/model-resolver.ts", "packages/core/src/models-dev.ts", "packages/core/test/models.test.ts",
-        "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts"
+        "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts",
+        "packages/cli/src/index.ts", "packages/cli/src/framework/runtime.ts", "packages/cli/src/startup-telemetry.ts",
+        "packages/cli/test/otlp-startup.test.ts"
       ],
       "notes": {
         "packages/core/test/location-layer.test.ts": "C2.7 (CAT-27): assert the connection-required tool in both exact per-Location registries.",
@@ -268,6 +270,10 @@
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
         "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart.",
         "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",
+        "packages/cli/src/index.ts": "F11 (LAB-3018): enable OTLP after command parsing and use the server's startup mode for serve. Keep local logging throughout startup.",
+        "packages/cli/src/framework/runtime.ts": "F11 (LAB-3018): allow callers to wrap a parsed command handler before it runs.",
+        "packages/cli/src/startup-telemetry.ts": "F11 (LAB-3018): pass the server's startup network decision to the process telemetry wrapper.",
+        "packages/cli/test/otlp-startup.test.ts": "F11 (LAB-3018): count connections from both entrypoints and verify that serve --service=n ignores the managed service's saved network settings.",
         "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: verifies terminal native error attribution separately from Host failures. LAB-2594: verifies interruption after competing rejections and repeated receiptless timeouts. LAB-2708: checks read targets using defaults from earlier responses, parallel calls in both orders, and late receipts including Execute. LAB-2694 verifies receipt retention across forks and moves, preservation across current and legacy journals when HTTP DELETE is refused, and cleanup on retry before the destination plugin activates. LAB-2897 verifies first-turn attribution with a locked journal or an IMMEDIATE or EXCLUSIVE lock on the reserve, recovery when the saved step contains only a marker or history reads fail, and rejection of a replaced prompt ID.",
         "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }
@@ -321,6 +327,9 @@
     {
       "id": "CAT-13",
       "title": "Product storage root and own background service (U5)",
+      "notes": {
+        "packages/util/src/observability.ts": "F11 (LAB-3018): add OTLP to existing local loggers after startup policy is known."
+      },
       "note": "C5.4: Desktop initialization starts the fork's proxy detection; background-service.ts consumes its environment at spawn. LAB-2276: Service discovery and stop distinguish an unreaped Linux process from a live service. Registration publication and conditional removal serialize through the same per-registration filesystem lock.",
       "paths": [
         "packages/util/src/global.ts", "packages/client/src/service-probe.ts", "packages/client/src/service.ts",
@@ -678,7 +687,7 @@
         "packages/app/e2e/utils/settings-network.fixture.tsx", "packages/app/e2e/utils/settings-network.html"
       ],
       "notes": {
-        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe.",
+        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe. F11 (LAB-3018): reuse the server's startup network mode for OTLP.",
         "packages/cli/test/fixture/service-bind.ts": "LAB-2976: publish a fixture registration after a failed bind and a missed probe."
       }
     },
