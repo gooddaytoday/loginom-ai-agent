@@ -18,6 +18,7 @@ import {
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
+import { documentAction, isReady } from "./catalog"
 import { registerComposer } from "./composer"
 import {
   DashboardLink,
@@ -125,6 +126,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [documented, setDocumented] = createSignal<PackageInput>()
 
   createKeyed(ctx.use(PackagePicker), (picker) => {
+    if (!isReady(documentAction)) return
+
     onCleanup(
       picker.register({
         id: "document-package",

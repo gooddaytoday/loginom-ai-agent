@@ -1,5 +1,6 @@
 import { usePlugin } from "@opencode/plugin/gui"
 import { For, Match, Show, Switch } from "solid-js"
+import { upcomingPackageActions } from "./catalog"
 import type { PackageAction, PackageSelection } from "./contract"
 import type definition from "./index"
 import { SelectedPackageDiagram } from "./package-schema/page"
@@ -59,27 +60,41 @@ export default function Packages(props: {
             )}
           </Match>
         </Switch>
-        <section class="flex flex-col gap-2">
+        <section class="flex flex-col gap-2" aria-label={ctx.t("packages.actions")}>
           <h2 class="text-16-medium">{ctx.t("packages.actions")}</h2>
-          <Show when={remote()}>
-            {(entry) => (
-              <div class="grid gap-2 sm:grid-cols-2">
-                <For each={props.actions} fallback={<p class="text-text-weak">{ctx.t("packages.noActions")}</p>}>
-                  {(action) => (
-                    <button
-                      type="button"
-                      class="rounded-lg border border-border-weak-base p-3 text-start hover:bg-surface-base-hover"
-                      onClick={() => props.run(action, entry())}
-                    >
-                      <span class="block text-13-medium">{action.title}</span>
-                      <Show when={action.description}>
-                        <span class="text-12-regular text-text-weak">{action.description}</span>
-                      </Show>
-                    </button>
-                  )}
-                </For>
-              </div>
-            )}
+          <Show when={props.selected}>
+            <div class="grid gap-2 sm:grid-cols-2">
+              <Show when={remote()}>
+                {(entry) => (
+                  <For each={props.actions} fallback={<p class="text-text-weak">{ctx.t("packages.noActions")}</p>}>
+                    {(action) => (
+                      <button
+                        type="button"
+                        class="rounded-lg border border-border-weak-base p-3 text-start hover:bg-surface-base-hover"
+                        onClick={() => props.run(action, entry())}
+                      >
+                        <span class="block text-13-medium">{action.title}</span>
+                        <Show when={action.description}>
+                          <span class="text-12-regular text-text-weak">{action.description}</span>
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                )}
+              </Show>
+              <For each={upcomingPackageActions}>
+                {(action) => (
+                  <button
+                    type="button"
+                    class="rounded-lg border border-border-weak-base p-3 text-start disabled:opacity-70"
+                    disabled
+                  >
+                    <span class="block text-13-medium">{ctx.t(action.packageLabel)}</span>
+                    <span class="text-12-regular text-text-weak">{ctx.t("catalog.soon")}</span>
+                  </button>
+                )}
+              </For>
+            </div>
           </Show>
           <a class="w-fit text-13-medium underline" href={`/page/${encodeURIComponent(ctx.id)}/catalog`}>
             {ctx.t("packages.moreActions")}
