@@ -17,6 +17,7 @@ export async function fixture(
     cliButton = false,
     clipboardWrite = true,
     popupBlocking = false,
+    userAgent,
     app = "recorder",
     mode = "normal",
     lookupMode = mode,
@@ -35,7 +36,7 @@ export async function fixture(
     ...(popupBlocking && { ignoreDefaultArgs: ["--disable-popup-blocking"] }),
   })
   t.after(() => browser.close())
-  const context = await browser.newContext()
+  const context = await browser.newContext({ userAgent })
   await context.addInitScript(() => {
     window.channels = 0
     const Channel = window.MessageChannel
@@ -44,11 +45,13 @@ export async function fixture(
     }
     window.violations = []
     addEventListener("securitypolicyviolation", event => window.violations.push({ directive: event.violatedDirective, blockedURI: event.blockedURI }))
+    const desktopProtocol = /^loginom-ai-agent(?:-beta|-dev)?:/
     window.blockedDesktopLinks = 0
+    window.desktopLinks = []
     window.desktopOpens = []
     const open = window.open.bind(window)
     window.open = (url, target, features) => {
-      if (String(url).startsWith("loginom-ai-agent:")) {
+      if (desktopProtocol.test(String(url))) {
         window.desktopOpens.push({ url, target, features })
         return open("/desktop-link", target, features)
       }
@@ -58,9 +61,10 @@ export async function fixture(
       "click",
       (event) => {
         const link = event.target.closest?.("a")
-        if (!link?.href.startsWith("loginom-ai-agent:")) return
+        if (!desktopProtocol.test(link?.href ?? "")) return
         event.preventDefault()
         window.blockedDesktopLinks++
+        window.desktopLinks.push(link.href)
       },
       true,
     )

@@ -5,6 +5,7 @@ import { request as httpRequest, type IncomingMessage } from "node:http"
 import { request as httpsRequest } from "node:https"
 import { BlockList, isIP } from "node:net"
 import { HttpsProxyAgent } from "https-proxy-agent"
+import { createCaseByteMatcher } from "../../loginom-runtime/client/lib/redact.mjs"
 
 const blocked = new BlockList()
 blocked.addSubnet("169.254.0.0", 16)
@@ -125,49 +126,101 @@ export async function resolveModelServer(input: string, signal: AbortSignal) {
   } as const
 }
 
+function completeUTF8Length(bytes: Buffer) {
+  let start = bytes.length - 1
+  while (start >= 0 && bytes.length - start < 4 && (bytes[start] & 0xc0) === 0x80) start--
+  if (start < 0) return bytes.length
+  const first = bytes[start]
+  const width = first >= 0xc2 && first <= 0xf4 ? first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4 : 1
+  return bytes.length - start < width ? start : bytes.length
+}
+
 function redactBody(body: ReadableStream<Uint8Array>, key: string) {
-  const needles = Array.from(new Set([JSON.stringify(key).slice(1, -1), key]), (value) => Buffer.from(value))
-  const mask = Buffer.from("[redacted]".includes(key) ? "…" : "[redacted]")
-  let pending = Buffer.alloc(0)
-
-  return body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, stream) {
-        const bytes = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk)
-        let offset = 0
-
-        // Secret matches take precedence even when they overlap a protocol field name.
-        while (offset < bytes.length) {
-          let first = bytes.length
-          let length = 0
-          for (const needle of needles) {
-            const found = bytes.indexOf(needle, offset)
-            if (found < 0 || found >= first) continue
-            first = found
-            length = needle.length
-          }
-          if (!length) break
-          if (first > offset) stream.enqueue(bytes.subarray(offset, first))
-          stream.enqueue(mask)
-          offset = first + length
-        }
-
-        let end = bytes.length
-        for (const needle of needles) {
-          for (let start = Math.max(offset, bytes.length - needle.length + 1); start < end; start++) {
-            if (!bytes.subarray(start).equals(needle.subarray(0, bytes.length - start))) continue
-            end = start
-            break
-          }
-        }
-        if (end > offset) stream.enqueue(bytes.subarray(offset, end))
-        pending = Buffer.from(bytes.subarray(end))
-      },
-      flush(stream) {
-        if (pending.length) stream.enqueue(pending)
-      },
-    }),
+  const variants = [...new Set([JSON.stringify(key).slice(1, -1), key])]
+  const needles = variants.map((value) => Buffer.from(value))
+  const prefixes = variants.map((value) =>
+    [...value].map((character) => new RegExp("^" + RegExp.escape(character) + "$", "iu")),
   )
+  const maxPrefix = Math.max(...prefixes.map((value) => value.length)) - 1
+  const caseMatches = createCaseByteMatcher(variants)
+  const mask = Buffer.from(new RegExp(RegExp.escape(key), "iu").test("[redacted]") ? "…" : "[redacted]")
+  let pending: Buffer = Buffer.alloc(0)
+  let coveredPrefix = 0
+  let exactPrefix = 0
+
+  function readyLength(bytes: Buffer) {
+    const complete = completeUTF8Length(bytes)
+    const tail = [...bytes.toString("utf8", Math.max(0, complete - 4 * maxPrefix), complete)].slice(-maxPrefix)
+    for (let index = 0; index < tail.length; index++) {
+      const length = tail.length - index
+      const partial = prefixes.some((value) => {
+        if (length >= value.length) return false
+        for (let step = 0; step < length; step++) {
+          if (!value[step].test(tail[index + step])) return false
+        }
+        return true
+      })
+      if (partial) return complete - Buffer.byteLength(tail.slice(index).join(""))
+    }
+    return complete
+  }
+
+  function write(bytes: Buffer, ready: number, stream: TransformStreamDefaultController<Uint8Array>) {
+    if (!ready) {
+      pending = bytes
+      return
+    }
+    const exact: { start: number; end: number }[] = []
+    let nextExact = Math.max(0, exactPrefix - ready)
+    // Keep the original selection of exact matches, independently of any
+    // case variant that intersects them.
+    for (let offset = exactPrefix; offset < ready;) {
+      let first = bytes.length
+      let length = 0
+      for (const needle of needles) {
+        const found = bytes.indexOf(needle, offset)
+        if (found < 0 || found >= first) continue
+        first = found
+        length = needle.length
+      }
+      if (first >= ready) break
+      offset = first + length
+      exact.push({ start: first, end: offset })
+      nextExact = Math.max(nextExact, offset - ready)
+    }
+
+    const ranges = coveredPrefix ? [{ start: 0, end: coveredPrefix }] : []
+    const matches = [...exact, ...caseMatches(bytes)].sort((a, b) => a.start - b.start)
+    for (const span of matches) {
+      const last = ranges.at(-1)
+      if (last && span.start < last.end) last.end = Math.max(last.end, span.end)
+      else ranges.push(span)
+    }
+
+    let offset = 0
+    for (const span of ranges) {
+      if (span.start >= ready) break
+      if (span.start > offset) stream.enqueue(bytes.subarray(offset, span.start))
+      if (!coveredPrefix || span.start > 0) stream.enqueue(mask)
+      offset = span.end
+    }
+    if (offset < ready) stream.enqueue(bytes.subarray(offset, ready))
+    // A match may span the cutoff. Keep the bounded suffix for comparisons
+    // against the next chunk and remember which bytes already have a mask.
+    coveredPrefix = Math.max(0, offset - ready)
+    exactPrefix = nextExact
+    pending = Buffer.from(bytes.subarray(ready))
+  }
+
+  return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, stream) {
+      const bytes = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk)
+      write(bytes, readyLength(bytes), stream)
+    },
+    flush(stream) {
+      write(pending, pending.length, stream)
+    },
+  }))
 }
 
 export const modelServerFetch = Object.assign(

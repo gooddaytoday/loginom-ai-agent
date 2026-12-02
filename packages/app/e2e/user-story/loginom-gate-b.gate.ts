@@ -2,7 +2,16 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Schema } from "effect"
-import { catalogSkill, gatePrompts, packagePath, salesCsv, salesFile, uploadPath } from "../../../server/test/fixture/loginom-gate-scenarios"
+import {
+  catalogSkill,
+  gatePrompts,
+  gateRestart,
+  gateSkill,
+  packagePath,
+  salesCsv,
+  salesFile,
+  uploadPath,
+} from "../../../server/test/fixture/loginom-gate-scenarios"
 import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
 import { recordNotifications } from "../utils/notifications"
 
@@ -39,6 +48,112 @@ async function openTrial(page: Page, editor: Locator) {
 
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
 }
+
+test("7б · Сохранить навык из разговора", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw new Error("Missing Playwright app URL")
+  await withLoginomGate({ page, baseURL, scenario: "7b", info }, async (gate) => {
+    await gate.editor.fill(gatePrompts.skillContext)
+    await gate.submit.click()
+    await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    const create = page.getByRole("button", { name: "Save as skill", exact: true })
+    await create.click()
+    await expect(page.getByText("Could not prepare a skill draft. Try again.", { exact: true })).toBeVisible()
+    await create.click()
+
+    await expect(page.getByRole("heading", { name: "New skill", exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "From conversation", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    const name = page.getByRole("textbox", { name: "Name", exact: true })
+    const description = page.getByRole("textbox", { name: "When the agent should use it", exact: true })
+    const instructions = page.getByRole("textbox", { name: "What to do", exact: true })
+    await expect(name).toHaveValue(gateSkill.draft.name)
+    await expect(description).toHaveValue(gateSkill.draft.description)
+    await expect(instructions).toHaveValue(gateSkill.draft.instructions)
+
+    const remove = (value: string) =>
+      page
+        .getByRole("listitem")
+        .filter({ has: page.getByText(value, { exact: true }) })
+        .getByRole("button", { name: "Remove", exact: true })
+
+    const save = page.getByRole("button", { name: "Save draft", exact: true })
+    await remove("Продажи.lgp").click()
+    await remove("ann@example.test").click()
+    await expect(instructions).toHaveValue(
+      "Задай условие и проверь оба выхода.\nОтправь отчёт и копию на joann@example.test.\n\nПример из разговора.",
+    )
+    await expect(remove("joann@example.test")).toBeVisible()
+    await expect(save).toBeEnabled()
+    await name.fill("solo@example.test")
+    await remove("solo@example.test").click()
+    await expect(name).toHaveValue("")
+    await expect(save).toBeDisabled()
+
+    const edited = "Проверка результатов фильтра"
+    await name.fill(edited)
+    const report = String.raw`C:\Program Files\Work\report.csv`
+    await instructions.fill(
+      "Проверь итоговую сумму и отправь отчёт на ann@example.test:\n" +
+      `Сверь число строк в ${report}, затем сравни колонки.`,
+    )
+    await remove("ann@example.test").click()
+    await expect(instructions).toHaveValue(
+      "Проверь итоговую сумму и отправь отчёт:\n" +
+      `Сверь число строк в ${report}, затем сравни колонки.`,
+    )
+    await remove(report).click()
+    const remaining = "Проверь итоговую сумму и отправь отчёт:\nСверь число строк, затем сравни колонки."
+    await expect(instructions).toHaveValue(remaining)
+
+    const archive = String.raw`C:\Work\archive`
+    const programFiles = String.raw`C:\Program Files`
+    await instructions.fill(`${remaining}\nОткрой ${archive} и сравни с backup.csv.\nПроверь каталог ${programFiles}.`)
+    await expect(remove("backup.csv")).toBeVisible()
+    await remove(archive).click()
+    await expect(remove("backup.csv")).toBeVisible()
+    await remove(programFiles).click()
+
+    const savedInstructions = `${remaining}\nОткрой и сравни с backup.csv.\nПроверь каталог.`
+    await expect(instructions).toHaveValue(savedInstructions)
+
+    const created = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/rpc/loginom.own-skills/create" && response.ok(),
+    )
+
+    await expect(save).toBeEnabled()
+    await instructions.scrollIntoViewIfNeeded()
+    await gateScreenshot(page, info, "07b-redacted")
+    await save.click()
+
+    expect((await created).request().postDataJSON()).toMatchObject({ input: { draft: { instructions: savedInstructions } } })
+
+    await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
+    const saved = page.getByRole("article").filter({ has: page.getByRole("heading", { name: edited, exact: true }) })
+    await expect(saved.getByText("From conversation", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Draft", { exact: true })).toBeVisible()
+    await expect(page.getByRole("heading", { name: gateSkill.draft.name, exact: true })).toHaveCount(0)
+    await page.reload()
+    await expect(saved).toBeVisible()
+    expect((await gate.status()).calls).toEqual([])
+    await gateScreenshot(page, info, "07b-own-catalog")
+  })
+})
+
+test("7б · В разговоре дашборда нет действия сохранения навыка", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw new Error("Missing Playwright app URL")
+  await withLoginomGate({ page, baseURL, scenario: "7b", info, dashboard: true }, async (gate) => {
+    await gate.editor.fill(gatePrompts.skillContext)
+    await gate.submit.click()
+    await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    await expect(gate.submit).toBeDisabled()
+    await page.reload()
+    await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Save as skill", exact: true })).toHaveCount(0)
+    await gateScreenshot(page, info, "07b-dashboard")
+  })
+})
 
 test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
   test.setTimeout(120_000)
@@ -442,7 +557,6 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       await expect(repeats).toHaveCount(1)
       expect((await gate.status()).calls).toEqual(stoppedCalls)
     })
-    await test.step.skip("C3.16 · «Ход прерван» и «Продолжить»: #1502 в базе, интерфейс ещё не подключён", async () => {})
     await test.step(
       "LAB-2228 · модель повторяет чтение один раз, приложение останавливает ход после второго отказа",
       async () => {
@@ -473,6 +587,51 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       await expect(packageStatus.getByText("Продажи.lgp", { exact: true })).toBeVisible()
       await expect(packageStatus.getByText("только чтение", { exact: true })).toBeVisible()
       await gateScreenshot(page, info, "08-package-access")
+    })
+    await test.step("Б4 · UI «Ход прерван» и «Продолжить» после перезапуска", async () => {
+      const heading = page.getByRole("heading", { name: "Ход прерван", exact: true })
+      await expect(heading).toHaveCount(0)
+      await gate.editor.fill(gateRestart.prompt)
+      await gate.submit.click()
+      await expect.poll(gate.status).toMatchObject({ waitingWrite: true })
+
+      const sessionURL = page.url()
+      await gate.restart()
+      await expect(page).toHaveURL(sessionURL)
+      const notice = page.getByRole("status").filter({ has: heading })
+      await expect(notice.getByText("Причина — перезапуск.", { exact: false })).toBeVisible()
+      await expect(notice.getByText(/^Последняя активность — /)).toBeVisible()
+      await expect(
+        notice.getByText("Последний завершённый шаг — сохранил «Продажи.lgp» в /gate", { exact: true }),
+      ).toBeVisible()
+      const recovered = await gate.status()
+      expect(recovered).toMatchObject({ continuationChecks: 0, continuations: 0 })
+      const resume = page.getByRole("button", { name: "Продолжить", exact: true })
+      await expect(resume).toBeEnabled()
+      await resume.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "08-turn-interrupted")
+
+      await resume.click()
+      await expect(notice.getByText("Не удалось подтвердить исход записи в Loginom.", { exact: true })).toBeVisible()
+      await expect(page.getByText("Продолжить прерванный ход", { exact: true })).toHaveCount(0)
+      expect(await gate.status()).toMatchObject({ continuationChecks: 1, continuations: 0, calls: recovered.calls })
+      await gateScreenshot(page, info, "08-turn-check-needed")
+
+      await resume.click()
+      await expect(page.getByText("Продолжить прерванный ход", { exact: true })).toHaveCount(1)
+      const reply = page.getByText(gateRestart.reply, { exact: true })
+      await expect(reply).toBeVisible()
+      await expect(page).toHaveURL(sessionURL)
+      await expect(heading).toHaveCount(0)
+      await expect(resume).toHaveCount(0)
+      expect(await gate.status()).toMatchObject({
+        continuationChecks: 2,
+        continuations: 1,
+        calls: recovered.calls,
+        saveBrowserCalls: [...recovered.saveBrowserCalls, `receipt:${gateRestart.pending}`],
+      })
+      await reply.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "08-turn-continued")
     })
     await test.step("Лимит модели останавливает ход, приложение отправляет системное уведомление", async () => {
       await expect.poll(() => recorded.notifications).toContainEqual({ title: "Ход закончен", body: "Шлюз C · 8" })
@@ -530,6 +689,7 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
   await withLoginomGate({ page, baseURL, scenario: "10", info }, async (gate) => {
     const packageStatus = page.getByRole("status", { name: "Working package" })
     const retry = page.getByRole("button", { name: "Retry step", exact: true })
+    const saveAnswer = page.getByText(`Пакет сохранён в Loginom по пути ${packagePath}.`, { exact: true })
     await test.step("Приложить sales-demo.csv и разрешить разовую доставку в Loginom", async () => {
       await page.locator('input[type="file"]').setInputFiles({
         name: salesFile,
@@ -604,7 +764,7 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
     const savePromptID = await test.step("Попросить сохранить и увидеть путь из квитанции", async () => {
       await gate.editor.fill(gatePrompts.save)
       const promptID = await gate.submitTurn()
-      await expect(page.getByText("Пакет сохранён в Loginom по пути /gate/Продажи.lgp.", { exact: true })).toBeVisible()
+      await expect(saveAnswer).toBeVisible()
       expect(await gate.status()).toMatchObject({
         calls: [
           "dock_prepare",
@@ -624,6 +784,8 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
           "dock_node_apply",
           "dock_node_wait",
           "dock_action_run",
+          "dock_node_read",
+          "dock_node_wait",
         ],
       })
       await gateScreenshot(page, info, "10-save")
@@ -645,13 +807,70 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
           ]),
         },
       })
+    })
+    await test.step("S10-9 · под ответом о сохранении видны подтверждённые факты и границы проверки", async () => {
+      const summary = await gate.rpc("loginom.appVerified/summary", { promptID: savePromptID })
+      const saveSource = expect.objectContaining({
+        operationId: "gate-save",
+        messageID: expect.any(String),
+        toolCallID: expect.any(String),
+      })
+      const runSource = expect.objectContaining({
+        operationId: "gate-verify-saved-result",
+        messageID: expect.any(String),
+        toolCallID: expect.any(String),
+        nodeGuid: "result",
+      })
+      const executionId = "gate-verify-saved-result:execution"
+      expect(summary).toMatchObject({
+        output: {
+          facts: expect.arrayContaining([
+            expect.objectContaining({ evidence: { kind: "saved", path: packagePath }, source: saveSource }),
+            expect.objectContaining({
+              evidence: { kind: "executed", executionId, scope: "activeWorkflow" },
+              source: runSource,
+              relativeToSave: { timing: "after", source: saveSource },
+            }),
+            expect.objectContaining({
+              evidence: { kind: "tableRead", executionId, port: 0, portGuid: "result-out", rowsRead: 8, rowCount: 8 },
+              source: runSource,
+            }),
+          ]),
+        },
+      })
       expect(summary).not.toMatchObject({
         output: {
           notVerified: expect.arrayContaining([expect.objectContaining({ status: "unconfirmed" })]),
         },
       })
+      const card = page.getByRole("region", { name: "Verified by the app", exact: true }).filter({
+        has: page.getByRole("button", { name: `Package saved to ${packagePath}`, exact: true }),
+      })
+
+      await expect(card).toBeVisible()
+      await expect(card.getByRole("listitem")).toHaveText([
+        `Package saved to ${packagePath}`,
+        "Active workflow graph read after reopening · 3 nodes",
+        "Saved package file found",
+        "Saved package file read · 3 nodes",
+        "Run in the working package completed · after saving",
+        "Result rows read · 8 of 8",
+      ])
+      const limits = card.getByText("Not verified", { exact: true })
+      await expect(limits).toBeVisible()
+      await expect(card.getByRole("button", { name: "after saving", exact: true })).toBeVisible()
+      await expect.poll(async () => {
+        const [answer, verification] = await Promise.all([saveAnswer.boundingBox(), card.boundingBox()])
+
+        return !!answer && !!verification && verification.y >= answer.y + answer.height
+      }).toBe(true)
+      await expect(packageStatus.getByText("saved", { exact: true })).toBeVisible()
+      await card.scrollIntoViewIfNeeded()
+      await saveAnswer.evaluate((element) => element.scrollIntoView({ block: "nearest" }))
+      await expect(saveAnswer).toBeInViewport({ ratio: 1 })
+      await expect(card).toBeInViewport({ ratio: 1 })
+      await gateScreenshot(page, info, "10-app-verified")
     })
-    await test.step.skip("LAB-2224 · блок «Проверено приложением» ожидает слияния #1516", async () => {})
     await test.step("LAB-2229 · показать сохранённый пакет в строке пакета и в списке окон", async () => {
       await expect(packageStatus.getByText("Продажи.lgp", { exact: true })).toBeVisible()
       await expect(packageStatus.getByText("saved", { exact: true })).toBeVisible()

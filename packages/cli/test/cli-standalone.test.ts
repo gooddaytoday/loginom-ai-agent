@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { Product } from "@loginom-ai-agent/product"
 import { CliProfile } from "../src/profile"
 import { isolatedEnv } from "./fixture/environment"
 
@@ -26,7 +27,7 @@ test("help and version create neither the profile nor Desktop storage", async ()
   }
 })
 
-test("version prints the bare number, as in 0.4", async () => {
+test("standalone version prints the product executable name and version", async () => {
   const root = await temporary()
   const { LOGINOM_AI_AGENT_VERSION } = await import("../src/version")
   for (const args of [["--version"], ["-v"], ["run", "--version"], ["--version", "--headless"]]) {
@@ -34,12 +35,37 @@ test("version prints the bare number, as in 0.4", async () => {
     expect({ args, code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual({
       args,
       code: 0,
-      stdout: `${LOGINOM_AI_AGENT_VERSION}\n`,
+      stdout: `${Product.cliExecutable} v${LOGINOM_AI_AGENT_VERSION}\n`,
       stderr: "",
     })
   }
   expect(await fs.readdir(root)).toEqual([])
 })
+
+test("the bundled executable uses the product name in version, help and flag errors", async () => {
+  const root = await temporary()
+  const bundled = path.join(root, Product.cliExecutable + (process.platform === "win32" ? ".exe" : ""))
+  await fs.copyFile(process.execPath, bundled)
+  const command = ['--define=LOGINOM_AI_AGENT_CLI_NAME="opencode"', path.join(cli, "src/index.ts")]
+  const { LOGINOM_AI_AGENT_VERSION } = await import("../src/version")
+  const cases = [
+    { args: ["--version"], code: 0, text: `${Product.cliExecutable} v${LOGINOM_AI_AGENT_VERSION}\n` },
+    { args: ["--help"], code: 0, text: `${Product.cliExecutable} <subcommand>` },
+    {
+      args: ["--unknown-flag"],
+      code: 1,
+      text: `Unrecognized flag: --unknown-flag in command ${Product.cliExecutable}`,
+    },
+  ]
+  for (const { args, code, text } of cases) {
+    const result = await invoke(root, bundled, [...command, ...args])
+    expect(result.code).toBe(code)
+    expect(result.stdout + result.stderr).toContain(text)
+  }
+  const upstream = await invoke(root, process.execPath, [...command, "--version"])
+  expect(upstream.stdout).toBe(`opencode v${LOGINOM_AI_AGENT_VERSION}\n`)
+  expect(upstream.code).toBe(0)
+}, 30_000)
 
 test("the profile selector alone does not move Desktop's paths", async () => {
   const root = await temporary()
@@ -327,7 +353,16 @@ function environment(root: string, overrides: Record<string, string | undefined>
 }
 
 async function product(root: string, args: string[], overrides: Record<string, string | undefined> = {}) {
-  const child = Bun.spawn([process.execPath, path.join(cli, "src/loginom-cli.ts"), ...args], {
+  return invoke(root, process.execPath, [path.join(cli, "src/loginom-cli.ts"), ...args], overrides)
+}
+
+async function invoke(
+  root: string,
+  executable: string,
+  args: string[],
+  overrides?: Record<string, string | undefined>,
+) {
+  const child = Bun.spawn([executable, ...args], {
     // The CLI entry needs the preload from this package's bunfig.toml.
     cwd: cli,
     env: environment(root, overrides),

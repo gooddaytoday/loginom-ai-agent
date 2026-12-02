@@ -68,19 +68,18 @@ if (!app && os === "win") {
 }
 
 // electron-builder writes resources/app-update.yml only for dmg, zip and nsis targets, not for --dir builds.
-// electron-updater reads its feed from that file, so write the one those targets would. They name the updater
-// cache after the package name the config gives the app, not the workspace package's.
+// Keep electron-updater's cache aligned with the NSIS installer built from this config.
 async function writeUpdateConfig(resources: string) {
   const config = getConfig()
   const publish = config.publish
-  const name: string = config.extraMetadata.name
+  const cache: string = config.extraMetadata.updaterCacheDirName
   await Bun.write(
     path.join(resources, "app-update.yml"),
     [
       `provider: ${publish.provider}`,
       `url: ${publish.url}`,
       `channel: ${publish.channel}`,
-      `updaterCacheDirName: '${name.replace(/[/\\:*?"<>|]/g, "").toLowerCase()}-updater'`,
+      `updaterCacheDirName: '${cache}'`,
     ].join("\n") + "\n",
   )
 }

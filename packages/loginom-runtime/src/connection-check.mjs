@@ -415,10 +415,10 @@ function loginFailure(error, candidate, phase, duration, elapsed) {
       // The shared redactor intentionally ignores very short known values;
       // replace only data strings, never serialized JSON syntax or keys before
       // the structured credential policy has run.
-      for (const secret of known.sort((a,b) => b.length - a.length))
-        for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1,-1)]))
-          text = text.replaceAll(variant, "[redacted]")
-      return redactor.text(text)
+      const variants = known.sort((a,b) => b.length - a.length)
+        .flatMap(secret => [...new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1,-1)])])
+      for (const variant of variants) text = text.replaceAll(variant, "[redacted]")
+      return redactor.maskKnownCases(redactor.text(text), variants)
     }
     const clean = value => {
       let input = String(value)
@@ -594,24 +594,29 @@ async function logoutValidation(page, candidate, deadline, onPhase) {
     if (left <= 0) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
     return left
   }
+  let stage = "owner"
   try {
     const origin = new URL(candidate.url).origin
     if (new URL(page.url()).origin !== origin) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
-    const avatar = at("MF;cntMain;tlbMainToolbar;btnAvatar")
+    const avatar = at("MF;cntMain;tlbMainToolbar;btnAvatar").filter({ visible: true })
     const owner = await page.waitForFunction(({ origin, username }) => location.origin === origin
       && globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName === username,
     { origin, username: candidate.username }, { timeout: timeout() })
     await owner.dispose()
+    stage = "avatar"
     await avatar.click({ timeout: timeout() })
-    await at("MF;AppMenuForm;btnLogOut").click({ timeout: timeout() })
+    stage = "command"
+    await at("MF;AppMenuForm;btnLogOut").filter({ visible: true }).click({ timeout: timeout() })
+    stage = "login-form"
     // The old form can still be mounted when its visible replacement appears.
     await page.locator("html").filter({
       has: at("LoginForm;Login;edtUsername").filter({ visible: true }),
-      hasNot: avatar.filter({ visible: true }),
+      hasNot: avatar,
     }).waitFor({ state: "attached", timeout: timeout() })
     if (new URL(page.url()).origin !== origin) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
     await onPhase({ phase: "login.logout", status: "ready", duration_ms: Math.round(performance.now() - started) })
   } catch {
+    await onPhase({ phase: "login.logout", status: "failed", stage, duration_ms: Math.round(performance.now() - started) })
     throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
   }
 }

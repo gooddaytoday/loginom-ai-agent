@@ -30,6 +30,9 @@ const readReady = Schema.decodeUnknownSync(
 
 const readStatus = Schema.decodeUnknownSync(
   Schema.Struct({
+    waitingWrite: Schema.Boolean,
+    continuationChecks: Schema.Number,
+    continuations: Schema.Number,
     saveBrowserCalls: Schema.Array(Schema.String),
     outageModelRequests: Schema.Int,
     calls: Schema.Array(Schema.String),
@@ -44,7 +47,7 @@ const readStatus = Schema.decodeUnknownSync(
 const promptAdmission = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))
 
 export async function withLoginomGate(
-  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo; denyOwnSkills?: boolean },
+  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo; denyOwnSkills?: boolean; dashboard?: boolean },
   run: (gate: Awaited<ReturnType<typeof openGate>>) => Promise<void>,
 ) {
   const { page, baseURL, scenario, info } = input
@@ -71,6 +74,8 @@ export async function withLoginomGate(
     const args = [server, scenario, root, appOrigin, "test/gate"]
 
     if (input.denyOwnSkills) args.push("deny-own-skills")
+
+    if (input.dashboard) args.push("dashboard")
 
     const child = spawn("bun", args, {
       cwd: root,
@@ -142,7 +147,7 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   const local = [appOrigin, ready.origin].map((origin) => RegExp.escape(origin)).join("|")
   await page.route(new RegExp(`^(?!(?:${local})/)https?://`), (route) => route.abort("blockedbyclient"))
   await seed(page, {
-    locale: scenario === "7" || scenario === "8" || scenario === "check" ? "ru" : "en",
+    locale: scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "check" ? "ru" : "en",
     servers: [ready.origin],
     storage: scenario === "check" ? { "opencode.e2e.loginom-composer": "1" } : undefined,
     tabs: [{ session: ready.session, server: ready.origin }],
@@ -178,6 +183,11 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
     },
     async releaseHostStep() {
       await expect(await page.request.post(ready.origin + "/__gate/release")).toBeOK()
+    },
+    async restart() {
+      await expect(await page.request.post(ready.origin + "/__gate/restart")).toBeOK()
+      await page.reload()
+      await expectSessionTitle(page, ready.title)
     },
     async submitTurn() {
       const [admitted] = await Promise.all([

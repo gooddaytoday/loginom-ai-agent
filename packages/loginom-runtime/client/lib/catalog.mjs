@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createRedactor } from './redact.mjs';
+import { createRedactor, maskKnownValues } from './redact.mjs';
 
 export function catalogStartup({ signal, deadline = Date.now() + 120000, onFailure } = {}) {
   const bounded = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(Math.max(0, deadline - Date.now()))]);
@@ -40,14 +40,13 @@ export function startupDiagnostic(error, knownSecrets = []) {
   const clean = value => {
     // Remove URL tails before replacing even one-character passwords, which
     // could otherwise corrupt a URL scheme and defeat query removal.
-    let text = redactor.text(String(value)).replace(/\b(?:https?|wss?):\/\/[^\r\n]*/gi, raw => {
+    const text = redactor.text(String(value)).replace(/\b(?:https?|wss?):\/\/[^\r\n]*/gi, raw => {
       try { const url = new URL(raw); url.username = ''; url.password = ''; url.search = ''; url.hash = ''; return url.href; }
       catch { return '[URL omitted]'; }
     });
-    for (const secret of knownSecrets.filter(value => typeof value === 'string' && value.length))
-      for (const variant of new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)]))
-        text = text.replaceAll(variant, '[redacted]');
-    return text.slice(0, 1024);
+    const variants = knownSecrets.filter(value => typeof value === 'string' && value.length)
+      .flatMap(secret => [...new Set([secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)])]);
+    return maskKnownValues(text, variants).slice(0, 1024);
   };
   function record(item, depth = 0) {
     if (!item || seen.has(item) || depth > 2) return undefined;

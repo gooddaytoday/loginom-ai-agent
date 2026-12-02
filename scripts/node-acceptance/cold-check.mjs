@@ -118,7 +118,8 @@ const compatibilityPlatform = resources.manifest.target?.startsWith("win32-")
     ? "macos"
     : "linux"
 const { loginBrowser } = await load("src/connection-check.mjs")
-const { makeWorkspacePrepareCode } = await load("client/lib/workspace.mjs")
+const { makeWorkspacePrepareCode, redactPreparationError } = await load("client/lib/workspace.mjs")
+const { createRedactor } = await load("client/lib/redact.mjs")
 const { createNodeTargetBrowserAdapter } = await load("client/lib/node-target-browser.mjs")
 const { createNodeProcedure } = await load("client/lib/node-procedure.mjs")
 const { createNodeExecutionProcedure,trainConfiguredNode } = await load("client/lib/node-execution-procedure.mjs")
@@ -137,10 +138,11 @@ const metadata = {
   clientRevision: resources.manifestHash,
   actionManifestDigest: resources.manifest.actionManifestSha256,
 }
+const preparationRedactor = createRedactor([config.api_key, loginPassword])
 const record = createExecutionJournal({
   directory: args.output,
   metadata,
-  knownSecrets: [config.api_key, loginPassword].filter(Boolean),
+  redactor: preparationRedactor,
 })
 const state = { prepared: undefined, closed: false, cleanupAttempted: false }
 // Any dispatched cold Execute dirties the owned package; a failed check then discards it.
@@ -193,8 +195,10 @@ page = context.pages()[0]
       operationId: "cold-open",
       intent: "open_package",
       packagePath: saved.path,
+      captureFailure: true,
     }),
   )
+  if(prepared.preparation_error)prepared.preparation_error=redactPreparationError(prepared.preparation_error,preparationRedactor)
   state.prepared = prepared
   await record({phase:"cold_package_opened",prepared,settings_applied:false})
   if (state.cancelled) throw Error("COLD_CANCELLED")
@@ -482,7 +486,6 @@ page = context.pages()[0]
   if(target.type==='programming.javascript'){
    const {createJavascriptSourceAdmission}=await load('client/lib/javascript-source-admission.mjs');
    const {createJavascriptManagedSourceAdapter}=await load('client/lib/javascript-managed-source-adapter.mjs');
-   const {createRedactor}=await load('client/lib/redact.mjs');
    const redactor=createRedactor([config.api_key,loginPassword]);
    const owner={...node,operation_id:operation.id,ui_epoch:Date.now()};
    const receiptOptions=(id,action_key,signature)=>({receipt_namespace:session,receipt_id:id,
@@ -734,6 +737,8 @@ page = context.pages()[0]
   state.failure=state.cancelled?"COLD_CANCELLED":String(error?.message??error)
   if(state.openAttempted&&state.prepared?.status!=='READY'&&!state.openFailure)
     state.openFailure={status:state.prepared?.status??'UNCONFIRMED',reason:state.prepared?.reason??state.failure}
+  if(state.openFailure&&state.prepared?.preparation_error)
+    state.openFailure.preparation_error=state.prepared.preparation_error
   for(const secret of [config.api_key,loginPassword].filter(Boolean)){
     state.failure=state.failure.split(secret).join('[REDACTED]')
     if(state.openFailure)state.openFailure.reason=String(state.openFailure.reason).split(secret).join('[REDACTED]')
