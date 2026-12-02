@@ -534,6 +534,7 @@ export function SelectedPackageDiagram(props: {
     }
 
     if (!("path" in request)) return { snapshot: null }
+
     return readStoredSchema(() => ctx.servers.get(request.serverID), request, lifetime)
   })
 

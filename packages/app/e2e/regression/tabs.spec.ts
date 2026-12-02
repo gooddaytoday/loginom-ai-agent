@@ -326,6 +326,7 @@ for (const viewport of [
       expect(url.searchParams.get("location[directory]")).toBe(directory)
       const method = url.pathname.split("/").at(-1)
       const answer = (output: Schema.Json) => route.fulfill({ json: { output } })
+
       if (url.pathname.includes("/loginom.window/") && method !== "openPackage") return route.fallback()
 
       if (method === "status") {
@@ -364,8 +365,10 @@ for (const viewport of [
 
       if (method === "openPackage") {
         viewerCalls.push(input)
+
         return answer("opened")
       }
+
       if (method === "storedSchema") {
         const selected = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input)
 

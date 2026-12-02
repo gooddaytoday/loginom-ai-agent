@@ -200,7 +200,7 @@ export async function setupPackageChanges(
     viewport: { width: options.width ?? 1280, height: 900 },
     settings: { newTimeline: options.newTimeline ?? false },
     messages,
-    ...(options.onRpc ? { plugins: [loginomProductPlugin] } : {}),
+    plugins: options.onRpc ? [loginomProductPlugin] : undefined,
     sessionStatus: options.running ? { [sessionID]: { type: "busy" } } : undefined,
     pageMessages: options.running ? () => ({ items: history }) : undefined,
     sessionMessages: options.stopped === "idle" ? [
@@ -212,6 +212,7 @@ export async function setupPackageChanges(
     ] : undefined,
     async onRpc(request) {
       const { rpcID, method, body } = request
+
       if (rpcID !== "loginom.package-copy") return options.onRpc?.(request)
       const input = Option.getOrUndefined(decodeRequest(body))?.input
 

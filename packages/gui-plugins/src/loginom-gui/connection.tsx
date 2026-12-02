@@ -464,6 +464,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
     },
     packageViewConnection(serverID: string) {
       const status = page().status
+
       if (server()?.id === serverID && page().connected && status)
         return { generation: status.generation, username: status.username }
     },

@@ -16,9 +16,11 @@ export function PackageViewButton(props: {
   disabled?: boolean
 }) {
   const ctx = usePlugin<typeof definition>()
+
   const target = createMemo(() => {
     const server = props.server
     const input = { path: props.path, generation: props.generation }
+
     if (server?.connected && Schema.is(PackageViewRequest)(input)) return { input, server, client: server.client }
   }, undefined, {
     equals: (prior, next) => prior?.server.id === next?.server.id && prior?.client === next?.client &&
@@ -36,11 +38,14 @@ export function PackageViewButton(props: {
           if (props.disabled || status() === "loading") return
           setStatus("loading")
           const signal = AbortSignal.any([controller.signal, ctx.signal, AbortSignal.timeout(310_000)])
+
           try {
             const directory = await profileDirectory(server, signal)
+
             if (!directory) throw Error("Loginom profile location unavailable")
             signal.throwIfAborted()
             const result = await client.rpc(packageViewRpc).openPackage(input, { location: { directory }, signal })
+
             if (!controller.signal.aborted) setStatus(result)
           } catch {
             if (!controller.signal.aborted) setStatus("unavailable")

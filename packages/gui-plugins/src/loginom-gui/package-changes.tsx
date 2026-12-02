@@ -84,25 +84,33 @@ export function PackageChangesCard(props: {
   const editing = () => props.session.server.data.session.status(props.session.id) === "running"
   const controller = new AbortController()
   onCleanup(() => controller.abort())
+
   const [previewOwner, setPreviewOwner] = createSignal<{
     generation: number
     username: string
     client: MountedSession["server"]["client"]
   }>()
+
   const readStatus = async (owner: MountedSession, client: MountedSession["server"]["client"]) => {
     const { copyPath, revision } = card()
+
     const reply = await client.rpc(packageCopy).status({ sessionID: owner.id, copyPath, revision }, {
       signal: controller.signal, location: { directory: owner.directory },
     })
+
     return loadedOutcome(decodeStatus(reply))
   }
+
   let initialRead: Promise<Outcome> | undefined
   const loadInitial = () => initialRead ??= readStatus(props.session, props.session.server.client)
+
   const sameConnection = (owner: NonNullable<ReturnType<typeof previewOwner>>) => {
     const server = props.session.server
     const current = props.connection(server.id)
+
     return current?.generation === owner.generation && current.username === owner.username && server.client === owner.client
   }
+
   let previewChecked = false
   createKeyed(() => props.connection(props.session.server.id), (connection) => {
     if (previewChecked) return
@@ -120,6 +128,7 @@ export function PackageChangesCard(props: {
   onMount(async () => {
     try {
       const outcome = await loadInitial()
+
       if (controller.signal.aborted) return
       send({ kind: "loaded", outcome })
     } catch {
@@ -127,25 +136,33 @@ export function PackageChangesCard(props: {
     }
   })
   const [savedReview, setSavedReview] = createSignal<SavedReview>()
+
   const display = () => {
     const review = savedReview()
     const { v, sessionID, turnID } = card()
 
     return review?.kind === "changed" ? { ...review.value, v, sessionID, turnID } : card()
   }
+
   const rows = createMemo(() => nodeRows(display(), ctx.t))
   const counts = createMemo(() => display().summary ?? nodeCounts(rows()))
   const comparison = createMemo(() => savedReview() ? undefined : comparisonRows(card().comparison))
   const outcome = () => state().outcome
+
   const viewPath = () => {
     const value = outcome()
+
     if (value.kind === "draft") return card().copyPath
+
     if (value.kind === "saved" || value.kind === "replaced" || value.kind === "restored") return value.path
   }
+
   const connected = () => {
     const owner = previewOwner()
+
     if (owner && sameConnection(owner)) return owner
   }
+
   const saved = () => {
     const value = outcome()
 
@@ -164,18 +181,22 @@ export function PackageChangesCard(props: {
   const ready = () => state().kind === "ready"
 
   let reviewRead: Promise<SavedReview> | undefined
+
   function refreshReview(owner: NonNullable<ReturnType<typeof connected>>) {
     if (reviewRead) return reviewRead
 
     const { copyPath, revision } = card()
     const current = props.session
+
     return reviewRead = owner.client.rpc(packageCopy).status({ sessionID: current.id, copyPath, revision, generation: owner.generation }, {
       signal: controller.signal, location: { directory: current.directory },
     }).then((reply): SavedReview => {
       const status = decodeStatus(reply)
+
       return status.kind === "draft" ? status.review : { kind: "unavailable" }
     }).catch((): SavedReview => ({ kind: "unavailable" })).then((review) => {
       if (!controller.signal.aborted && sameConnection(owner) && card().revision === revision) setSavedReview(review)
+
       return review
     }).finally(() => { reviewRead = undefined })
   }
@@ -184,6 +205,7 @@ export function PackageChangesCard(props: {
     const refresh = () => {
       if (!document.hidden) void refreshReview(owner)
     }
+
     refresh()
     window.addEventListener("focus", refresh)
     document.addEventListener("visibilitychange", refresh)
@@ -217,6 +239,7 @@ export function PackageChangesCard(props: {
       if ((!owner && previewOwner() && working.outcome.kind === "draft") ||
           (owner && (!sameConnection(owner) || refreshed?.kind === "unavailable" || previous !== display().revision))) {
         send({ kind: "cancel" })
+
         return
       }
 
@@ -444,6 +467,7 @@ export function PackageChangesCard(props: {
               const owner = session()
               const path = viewPath()
               const connection = connected()
+
               if (url) ctx.system.openExternal(url)
               else if (owner && path && connection) props.openSchema(owner, path, connection)
             }}>

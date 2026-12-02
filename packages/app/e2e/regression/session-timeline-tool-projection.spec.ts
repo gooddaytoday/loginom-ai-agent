@@ -42,13 +42,17 @@ for (const width of [1440, 390]) {
       onRpc(request) {
         if (request.rpcID === "loginom.connection" && request.method === "status") {
           observed = generation
+
           return { output: { ok: true, value: { ...connection.status, generation,
             username: generation === 4 ? "analyst" : "another-user" } } }
         }
+
         if (request.rpcID === "loginom.window" && request.method === "openPackage") {
           requests.push(request.body)
+
           return { output: "opened" }
         }
+
         return connection.onRpc?.(request)
       },
     })
@@ -74,17 +78,22 @@ for (const width of [1440, 390]) {
     const requests: unknown[] = []
     const release = Promise.withResolvers<void>()
     let statusReads = 0
+
     const { card, copy } = await setupPackageChanges(page, {
       width,
       async onRpc(request) {
         if (request.rpcID === "loginom.connection" && request.method === "status") statusReads++
+
         if (request.rpcID === "loginom.window" && request.method === "openPackage") {
           requests.push(request.body)
           await release.promise
+
           return { output: "session-limit" }
         }
+
         if (request.rpcID === "loginom.package" && request.method === "storedSchema")
           return { output: { snapshot: savedPackageFixture } }
+
         return connection.onRpc?.(request)
       },
     })
@@ -94,6 +103,7 @@ for (const width of [1440, 390]) {
     await open.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath("view-card.png") })
     await open.click()
+
     try {
       const progress = card.getByText("Открываем окно Loginom…", { exact: false })
       await expect(progress).toBeVisible()
@@ -125,12 +135,14 @@ for (const width of [1440, 390]) {
     ])
   })
 }
+
 import { mockWorkspace } from "../utils/workspace"
 
 test("D4c replaces the displayed comparison after a manual Save", async ({ page }, testInfo) => {
   const connection = loginomSettingsFixture()
   const fingerprint = "6".repeat(64)
   let saved = false
+
   const { card, calls, copy, original, revision } = await setupPackageChanges(page, {
     onRpc(request) {
       if (request.rpcID === "loginom.package-copy" && request.method === "status" && saved) {
@@ -139,7 +151,9 @@ test("D4c replaces the displayed comparison after a manual Save", async ({ page 
           edits: [{ kind: "node_renamed", guid: "summary", from: "Группировка", to: "Итоги после ручного Save" }],
         } } } }
       }
+
       if (request.rpcID === "loginom.window" && request.method === "openPackage") return { output: "opened" }
+
       return connection.onRpc?.(request)
     },
   })
@@ -168,17 +182,22 @@ test("D4c never pairs a rendered card with a replacement connection", async ({ p
   let generation = 4
   let observed = 0
   const calls: unknown[] = []
+
   const { card } = await setupPackageChanges(page, {
     onRpc(request) {
       if (request.rpcID === "loginom.connection" && request.method === "status") {
         observed = generation
+
         return { output: { ok: true, value: { ...connection.status, generation,
           username: generation === 4 ? "analyst" : "another-user" } } }
       }
+
       if (request.rpcID === "loginom.window" || request.method === "storedSchema") calls.push(request.body)
+
       return connection.onRpc?.(request)
     },
   })
+
   const viewer = card.getByRole("button", { name: "Посмотреть в Loginom" })
   const scheme = card.getByRole("button", { name: "Посмотреть на схеме" })
   await expect(viewer).toBeVisible()
@@ -493,11 +512,13 @@ test("stacks a setting name over its labelled values on a narrow screen", async 
 test("keeps the only changed setting in a large package and replaces from the version shown", async ({ page }) => {
   const connection = loginomSettingsFixture()
   const viewerCalls: unknown[] = []
+
   const { card, calls, sessionID, revision, version, savedFingerprint, savedRecordID } = await setupPackageChanges(page, {
     review: "setting",
     onRpc(request) {
       if (request.rpcID !== "loginom.window" || request.method !== "openPackage") return connection.onRpc?.(request)
       viewerCalls.push(request.body)
+
       return { output: "opened" }
     },
   })
@@ -709,14 +730,17 @@ for (const outcome of [
   test(`D4c opens the ${outcome.kind} path shown on the card`, async ({ page }) => {
     const calls: unknown[] = []
     const connection = loginomSettingsFixture()
+
     const { card } = await setupPackageChanges(page, {
       state: { outcome, publications: 0 },
       onRpc(request) {
         if (request.rpcID !== "loginom.window" || request.method !== "openPackage") return connection.onRpc?.(request)
         calls.push(request.body)
+
         return { output: "opened" }
       },
     })
+
     await card.getByRole("button", { name: "Посмотреть в Loginom" }).click()
     await expect.poll(() => calls).toEqual([{ input: { path: outcome.path, generation: 4 } }])
   })
@@ -1058,9 +1082,13 @@ const readyConnection = {
 }
 
 const retryReadInput = { source_operation_id: "configure-orders", execution: "existing", read: { ports: [0] } }
+
 const retryReadNode = { guid: "orders", label: "Orders", type: "imports.text" }
+
 const readReceipt = { v: 1, operationId: "new-read", kind: "read", phase: "read", node: retryReadNode }
+
 const runningRead = { loginomPending: true, loginom: { ...readReceipt, state: "running" } }
+
 const completedRead = { loginom: { ...readReceipt, state: "settled", status: "SUCCEEDED" } }
 
 function retryReadHistory(): SessionMessageInfo[] {
@@ -1191,6 +1219,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
     { operation_id: "new-read" },
     { metadata: completedRead },
   )
+
   const pollEvents = partUpdated({ ...poll, messageID: result.id })
   history.push(assistantMessage([read, poll], result))
   await timeline.send(pollEvents)
@@ -1238,6 +1267,7 @@ for (const { reason, metadata, execution } of unconfirmedReadResults) {
       id: "msg_loginom_retry_request",
       created: 1700000004000,
     })
+
     retry.metadata = {
       displayText: "Запрос на повтор отправлен",
       loginomRetry: "prt_loginom_read_second",
