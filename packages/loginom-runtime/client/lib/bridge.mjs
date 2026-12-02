@@ -32,7 +32,7 @@ import { createRecoveryContext } from './recovery-context.mjs';
 import { outcomeVerification } from './outcome-verification.mjs';
 import { withLoginomMetadata } from './loginom-feed-metadata.mjs';
 import { createHostArtifactAdmission, codexInputIdentity } from './host-artifacts.mjs';
-import { compactActionResult, compactNodeRequestFailure, userResultSchema, compactKnowledgeBundle, loginomFeedMetadata, loginomSaveMetadata, withSavedPackageGraph } from './user-results.mjs';
+import { compactActionResult, compactNodeRequestFailure, userResultSchema, compactKnowledgeBundle, loginomFeedMetadata, loginomSaveMetadata, createSaveTextMask, withSavedPackageGraph } from './user-results.mjs';
 import { recordLocalDiagnostics } from './local-diagnostics.mjs';
 import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInventory, userActionKeys } from './user-workflow.mjs';
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
@@ -172,7 +172,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   let packageSaveFloor=0;
   let openedPackage=null;
   const knownSecrets = [config.apiKey, ...browserSecrets];
-  const maskSavedGraph = createRedactor(knownSecrets,{includeShortKnownValues:true}).text;
+  const maskSavedGraph = createSaveTextMask(knownSecrets);
   let savedFileRead;
   const savedFileReleased = async () => {
     if (!savedFileRead) return true;
