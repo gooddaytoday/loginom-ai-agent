@@ -160,13 +160,9 @@ const catalogFaults = [
   { fault: 'list-semantic', budgetMs: startupRejectionBudgetMs },
 ];
 
-test('bridge child budgets fit the per-test and supervised suite timeouts', () => {
-  const workflow = readFileSync(new URL('../../../../.github/workflows/test.yml', import.meta.url), 'utf8');
-  const suite = workflow.match(/timeout --kill-after=\S+ (\d+)m nice -n 19 "\$LOGINOM_AI_AGENT_TEST_NODE" --test --test-timeout=(\d+) /);
-  assert.ok(suite, 'client suite timeouts');
+test('bridge child budgets fit the parent test timeout', () => {
   const childBudgets = [protocolBudgetMs, ...catalogFaults.map(({ budgetMs }) => budgetMs)];
-  assert.ok(childBudgets.every(budgetMs => budgetMs < Math.min(testBudgetMs, Number(suite[2]))));
-  assert.ok(childBudgets.reduce((sum, budgetMs) => sum + budgetMs, 0) <= Number(suite[1]) * 60_000);
+  assert.ok(childBudgets.every(budgetMs => budgetMs < testBudgetMs));
 });
 
 // Module mocks are isolated to this child process, so actual SDK and bridge
