@@ -966,7 +966,7 @@ export default (
         await bound(input.sessionID)
         await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
-        return ServiceHost.checkWriteOutcome(input)
+        return ServiceHost.checkWriteOutcome(input, call.signal)
       },
       checkBeforeContinue: async (input, call) => {
         await bound(input.sessionID)

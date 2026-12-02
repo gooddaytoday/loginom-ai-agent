@@ -330,8 +330,8 @@ export async function windowRequest(method: "window.place" | "window.show", inpu
   return request(method, input).catch(() => undefined)
 }
 
-export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type): Promise<typeof WriteOutcomeResult.Type> {
-  const reply = await request("loginom.write-outcome.check", input)
+export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type, signal: AbortSignal): Promise<typeof WriteOutcomeResult.Type> {
+  const reply = await request("loginom.write-outcome.check", input, undefined, signal)
   return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
 }
 

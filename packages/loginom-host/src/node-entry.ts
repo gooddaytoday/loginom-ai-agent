@@ -252,22 +252,21 @@ async function dispatch(message: unknown) {
       }
       return
     }
-    if (message.method === "loginom.write-outcome.check") {
-      reply({ id: message.id, result: await checkWriteOutcome(state.host, Schema.decodeUnknownSync(WriteOutcomeInput)(input)) })
-      return
-    }
-    if (message.method === "loginom.write-outcome.checkBeforeContinue") {
-      const { sessionID } = Schema.decodeUnknownSync(ResumeWriteCheck)(input)
+    if (message.method === "loginom.write-outcome.check" || message.method === "loginom.write-outcome.checkBeforeContinue") {
       const host = state.host
-      const journal = host.writes
-      const chat = createHash("sha256").update(sessionID).digest("hex")
-      if (!journal) return reply({ id: message.id, result: { ready: false } })
       const controller = new AbortController()
       cancellable.set(message.id, controller)
       try {
+        if (message.method === "loginom.write-outcome.check") {
+          const value = Schema.decodeUnknownSync(WriteOutcomeInput)(input)
+          return reply({ id: message.id, result: await checkWriteOutcome(host, value, controller.signal) })
+        }
+        const { sessionID } = Schema.decodeUnknownSync(ResumeWriteCheck)(input)
+        const journal = host.writes
+        if (!journal) return reply({ id: message.id, result: { ready: false } })
+        const chat = createHash("sha256").update(sessionID).digest("hex")
         for (const entry of journal.unsettled(chat)) {
-          controller.signal.throwIfAborted()
-          await checkWriteOutcome(host, { sessionID, writeID: entry.id })
+          await checkWriteOutcome(host, { sessionID, writeID: entry.id }, controller.signal)
         }
         controller.signal.throwIfAborted()
         reply({ id: message.id, result: { ready: journal.unsettled(chat).length === 0 } })
@@ -301,7 +300,8 @@ async function dispatch(message: unknown) {
   }
 }
 
-async function checkWriteOutcome(host: Awaited<ReturnType<typeof createLoginomHost>>, input: typeof WriteOutcomeInput.Type): Promise<typeof WriteOutcomeResult.Type> {
+async function checkWriteOutcome(host: Awaited<ReturnType<typeof createLoginomHost>>, input: typeof WriteOutcomeInput.Type, signal: AbortSignal): Promise<typeof WriteOutcomeResult.Type> {
+  signal.throwIfAborted()
   const journal = host.writes
   const entry = journal?.find(createHash("sha256").update(input.sessionID).digest("hex"), input.writeID, input.operationId)
   if (!journal || !entry) return { status: "unknown" }
@@ -309,13 +309,8 @@ async function checkWriteOutcome(host: Awaited<ReturnType<typeof createLoginomHo
   const ref = { writeID: entry.id, ...(Schema.is(StepOperationId)(operationId) ? { operationId } : {}) }
   if (journal.active(entry)) return { ...ref, status: "unknown", step: writeStep("unknown") }
   if (entry.status !== "unknown") return { ...ref, status: entry.status, step: entry.step ?? writeStep(entry.status) }
-  const result = await host.checkRecordedStep(entry)
-  const status = result.status ?? "unknown"
-  const observed = result.observation.state === "observed" ? result.observation.step : undefined
-  const step = observed && (status !== "unknown" || observed.outcome === "check_required") ? observed : writeStep(status)
-  return { ...ref, status, step,
-    ...(result.ownerLost ? { readback: await host.readSavedWriteTarget(entry) } : {}),
-  }
+  const { observation, ...result } = await host.checkRecordedStep(entry, signal)
+  return { ...ref, ...result }
 }
 
 async function management(method: string, input: unknown, host: Awaited<ReturnType<typeof createLoginomHost>>) {

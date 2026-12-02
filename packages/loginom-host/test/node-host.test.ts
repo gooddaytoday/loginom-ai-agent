@@ -103,6 +103,13 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const droppedReply = join(directory, "dropped-reply")
   const entry = join(directory, "drop-reply.mjs")
   const target = "/fixture/packages/original.lgp"
+  const restartPath = "/fixture/packages/restart.lgp"
+  const replacedPath = "/fixture/packages/replaced.lgp"
+  const savedCopies = { [restartPath]: join(directory, "restart.lgp"), [replacedPath]: join(directory, "replaced.lgp") }
+  const holdReadback = join(directory, "hold-readback")
+  const readbackStarted = join(directory, "readback-started")
+  const readbackClosed = join(directory, "readback-closed")
+  await Promise.all(Object.values(savedCopies).map(file => writeFile(file, "previous saved copy")))
   await writeFile(entry, `
     import {writeFileSync} from 'node:fs';
     const send = process.send.bind(process);
@@ -119,11 +126,16 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   await stageKnowledgeFixture(resources)
   await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({}))
   await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
-    import { randomUUID } from 'node:crypto';
-    import { appendFileSync, existsSync } from 'node:fs';
+    import { createHash, randomUUID } from 'node:crypto';
+    import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
     import { writeIntent } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/write-outcome.mjs")).href)};
+    import { recordSavedWriteProof, savedCopyDigest } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/src/saved-copy-readback.mjs")).href)};
     const owner = randomUUID(), receipts = new Map();
-    let path, validation, readCleanupPending = false;
+    const savedCopies = ${JSON.stringify(savedCopies)};
+    const digest = packagePath => savedCopies[packagePath]
+      ? createHash('sha256').update(readFileSync(savedCopies[packagePath])).digest('hex') : undefined;
+    let path, directory, validation, blockedReadback, readCleanupPending = false;
     const step = (operationId, outcome, reason) => ({outcome, ...(reason ? {reason} : {}),
       retryAvailable:outcome === 'not_applied', persistence:outcome === 'completed' ? 'saved_through' : 'unknown',
       save:outcome === 'completed' ? {operationId,path,throughStep:{operationId,label:'Test save'}} : null});
@@ -132,15 +144,19 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       const reply = result => process.send({id,result});
       if (operation === 'start') {
         validation=input.validation;
+        directory=join(input.stateDir,'generations',String(input.generation),'chats',input.chat,'attempts',owner);
         reply({protocol:1, generation:input.generation, chat:input.chat, ready:true, checked:validation === true});
       }
-      if (operation === 'close') process.send({id,result:{closed:true}},()=>process.disconnect());
+      if (operation === 'close') {
+        if (blockedReadback) writeFileSync(${JSON.stringify(readbackClosed)}, '');
+        return process.send({id,result:{closed:true}},()=>process.disconnect());
+      }
       if (operation === 'interrupt') reply({interrupted:true});
       if (operation === 'list') reply({prepared:true,tools:['dock_action_run','dock_workspace_observe','dock_node_apply','dock_node_wait','dock_node_stop','dock_node_cancel'].map(name=>({name,inputSchema:{type:'object'}}))});
       if (operation === 'write-outcome.prepare') {
         const intent = writeIntent(input, {document_id:'doc',workflow_ref:{workflow_id:'workflow'},package_ref:{path}},
           {owner,knownOperation:operationId=>receipts.has(operationId)});
-        if (intent.effect === 'save') intent.baseline.savedDigest = 'a'.repeat(64);
+        if (intent.effect === 'save') intent.baseline.savedDigest = digest(intent.baseline.packagePath) ?? 'a'.repeat(64);
         reply(intent);
       }
       if (operation === 'checkStepState') {
@@ -156,12 +172,34 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         return reply(first ? {failure:{code:'state_check_required',data:{}}}
           : {output:{path:input.sourcePath,backupPath:'/fixture/packages/backup.lgp'}});
       }
-      if (operation === 'write-outcome.readback') reply(input.packagePath === ${JSON.stringify(target)} ? 'changed' : 'unavailable');
+      if (operation === 'write-outcome.readback') {
+        if (input.packagePath === ${JSON.stringify(replacedPath)} && existsSync(${JSON.stringify(holdReadback)})) {
+          blockedReadback = true;
+          writeFileSync(${JSON.stringify(readbackStarted)}, '');
+          return;
+        }
+        const browser = { pages: () => [{ evaluate: async (_read, { path }) => savedCopies[path]
+          ? readFileSync(savedCopies[path]).toString('base64') : null }] };
+        void savedCopyDigest(browser, input.packagePath).then(value =>
+          reply(value ?? (input.packagePath === ${JSON.stringify(target)} ? 'b'.repeat(64) : null)));
+        return;
+      }
       if (operation !== 'call') return;
       if (input.name === 'dock_prepare') path=input.arguments.package_path;
       const answer = (result, recoveryPending = false) => reply({result,recoveryPending,
         activeWork:recoveryPending,readCleanupPending,writeVerdict:'applied',...(input.observeOnly ? {writeOwner:owner} : {})});
       const operationID=input.arguments.operation_id;
+      if (['restart-save', 'restart-replaced'].includes(operationID)) {
+        appendFileSync(${JSON.stringify(effects)}, JSON.stringify({path,operationID})+'\\n');
+        writeFileSync(savedCopies[path], 'bytes after save ' + operationID);
+        mkdirSync(directory,{recursive:true,mode:0o700});
+        void recordSavedWriteProof(directory, input.writeReceipt, { _meta: {
+          loginomFields:{operationId:operationID,state:'settled',step:step(operationID,'completed')},
+          loginom:{kind:'save',operationId:operationID,status:'SUCCEEDED',
+            evidence:[{kind:'savedFileRead',file:{hash:digest(path)}}]},
+        } }).then(() => process.send({id,error:'LOGINOM_RUNTIME_FAILED'}));
+        return;
+      }
       const [scenario, phase]=operationID?.split(':')??[];
       if (['sync','wait','control','save-as'].includes(scenario)) {
         if(input.name!=='dock_node_wait')
@@ -377,9 +415,24 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await prepare("replacement", "third-chat", "/fixture/packages/different.lgp")
     await expect(call("replacement", "dock_node_cancel", { operation_id: "dead" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     await expect(write("blocked-replacement", "replacement")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await prepare("restart-save", "restart-save-chat", restartPath)
+    await expect(write("restart-save", "restart-save")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await prepare("restart-replaced", "restart-replaced-chat", replacedPath)
+    await expect(write("restart-replaced", "restart-replaced")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect(await readFile(savedCopies[restartPath], "utf8")).toBe("bytes after save restart-save")
     await host.close()
+    expect(await host.exited).toEqual({ code: 0, signal: null })
+    await writeFile(savedCopies[replacedPath], "replacement from another session")
     host = await launch()
     await host.request("connection.ready", {})
+    expect(await checkBeforeContinue("restart-save-chat")).toEqual({ ready: true })
+    expect(await check("restart-save-chat", "restart-save")).toMatchObject({
+      status: "applied", step: { outcome: "completed", save: { path: restartPath } },
+    })
+    expect(await checkBeforeContinue("restart-replaced-chat")).toEqual({ ready: false })
+    expect(await check("restart-replaced-chat", "restart-replaced")).toMatchObject({
+      status: "unknown", readback: "changed",
+    })
     expect(await checkBeforeContinue()).toEqual({ ready: false })
     expect(await check()).toMatchObject({ status: "unknown", writeID: expect.any(String), readback: "changed" })
     expect(await check("chat", "committed")).toMatchObject({ status: "applied", step: { outcome: "completed", save: { path: target } } })
@@ -389,7 +442,22 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await expect(write("blocked-restart")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
       .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", ...readbackEffects,
-        "unrelated-to-copy", "committed", "partial", "unrelated", "undelivered", "dead"])
+        "unrelated-to-copy", "committed", "partial", "unrelated", "undelivered", "dead", "restart-save", "restart-replaced"])
+    await writeFile(holdReadback, "")
+    async function waitForReadbackMarker(file: string) {
+      const deadline = AbortSignal.timeout(5_000)
+      while (!(await Bun.file(file).exists())) {
+        deadline.throwIfAborted()
+        await Bun.sleep(20)
+      }
+    }
+    const controller = new AbortController()
+    const pending = host.request("loginom.write-outcome.checkBeforeContinue", { sessionID: "restart-replaced-chat" }, 10_000, controller.signal)
+      .catch((error: unknown) => error)
+    await waitForReadbackMarker(readbackStarted)
+    controller.abort(Error("Check cancelled"))
+    expect(await pending).toMatchObject({ message: "Check cancelled" })
+    await waitForReadbackMarker(readbackClosed)
   } finally {
     await host.close()
   }

@@ -1,12 +1,39 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { savedPackagePath } from '../client/lib/write-outcome.mjs';
 
-export async function savedCopyDigest(context, path) {
+export async function savedCopyDigest(context, path, { limit = 1_048_576, ...binding } = {}) {
   if (!savedPackagePath(path)) return null;
   const page = context.pages()[0];
   if (!page) return null;
-  const encoded = await readSavedBytes(page, { path, limit: 1_048_576 }).catch(() => null);
+  const encoded = await readSavedBytes(page, { path, limit, ...binding }).catch(() => null);
   return encoded ? createHash('sha256').update(Buffer.from(encoded, 'base64')).digest('hex') : null;
+}
+
+// A confirmed Save may outlive its IPC reply. Keep the already observed file
+// hash with the exact write admission, outside the browser profile.
+export async function recordSavedWriteProof(directory, receipt, reply) {
+  const proof = receipt?.saveProof;
+  const operationId = receipt?.operationID;
+  const fields = reply?._meta?.loginomFields;
+  const metadata = reply?._meta?.loginom;
+  const readback = Array.isArray(metadata?.evidence) && metadata.evidence.find(item => item?.kind === 'savedFileRead');
+  if (!proof || !/^[a-f0-9-]{36}$/.test(proof.id) || !receipt.fresh || !savedPackagePath(proof.path)
+    || typeof operationId !== 'string' || fields?.state !== 'settled' || fields.operationId !== operationId
+    || fields.step?.outcome !== 'completed' || fields.step.save?.operationId !== operationId
+    || fields.step.save.path !== proof.path
+    || metadata?.kind !== 'save' || metadata.status !== 'SUCCEEDED' || metadata.operationId !== operationId
+    || !/^[a-f0-9]{64}$/.test(readback?.file?.hash ?? '')) return;
+  const destination = join(directory, 'saved-write-' + proof.id + '.json');
+  const temporary = destination + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(temporary, JSON.stringify({ digest: readback.file.hash, step: fields.step }),
+      { flag: 'wx', mode: 0o600, flush: true });
+    await rename(temporary, destination);
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }
 
 export function readSavedBytes(page, input) {
