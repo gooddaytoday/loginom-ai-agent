@@ -836,7 +836,7 @@
         "packages/app/test-browser/builtin-plugins.test.ts": "C2.1: covers registration of the Loginom built-in in gui-plugins/src/main.ts and gui-plugins/src/renderer.ts. LAB-2394: these three paths stay with CAT-10.",
         "packages/gui-plugins/src/loginom-gui/documentation-run.ts": "LAB-2924: confirm documentation from completed local emit receipts with the expected output paths.",
         "packages/app/e2e/regression/menu-scrollbars.spec.ts": "LAB-2621: exercise the overflowing list through the Search action moved in PR #1461.",
-        "packages/app/e2e/regression/mobile-plugins.spec.ts": "LAB-2621: account for the read-only Loginom RPCs from PR #1533 while still checking that staging a comment sends no write.",
+        "packages/app/e2e/regression/mobile-plugins.spec.ts": "LAB-2621: account for the read-only Loginom RPCs from PR #1533 while still checking that staging a comment sends no write. LAB-2838: count the conversation-skill availability check as a background read.",
         "packages/app/e2e/regression/mobile-timeline-scroll.spec.ts": "LAB-2621: wait for the timeline to reveal its rows, hit-test below the package-state strip from PR #1533, and release a resting touch.",
         "packages/app/e2e/regression/multi-server.spec.ts": "LAB-2621: wait for the routed transcript request before advancing the resolution timeout.",
         "packages/app/e2e/utils/command-palette.ts": "LAB-2621: serve idle Loginom package, busy and window reads introduced by PR #1533.",
