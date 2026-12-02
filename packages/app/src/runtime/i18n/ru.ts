@@ -1166,6 +1166,7 @@ export const dict = {
   "desktop.loginom.quit.unknown": "Не удалось проверить несохранённые изменения во всех открытых пакетах Loginom. Проверьте окна Loginom и повторите выход.",
   "desktop.loginom.quit.save": "Сохранить в Loginom",
   "desktop.loginom.quit.discard": "Закрыть без сохранения",
+  "desktop.loginom.quit.quitUnchecked": "Выйти без проверки",
   "desktop.loginom.quit.cancel": "Отмена",
   "desktop.loginom.quit.changed": "Выход отменён: пакеты Loginom изменились или их не удалось проверить. Проверьте окна Loginom и повторите выход.",
   "desktop.loginom.quit.discardFailed": "Выход отменён: не удалось закрыть все открытые пакеты Loginom.",

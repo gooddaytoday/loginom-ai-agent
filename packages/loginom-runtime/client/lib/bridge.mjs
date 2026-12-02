@@ -10,6 +10,7 @@ import { makeClipboardCode, runClipboardTransfer, createSerialGate, clipboardToo
 import { createSkillLoader, prepareTool } from './skill.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {createHash,randomUUID} from 'node:crypto';
 import {savedPackagePath} from './write-outcome.mjs';
 import { openArchive } from './archive.mjs';
@@ -509,6 +510,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         throw stateCheck();
     };
     const copyStorage = packageCopy?.storage;
+    let preparedCopy;
     const copies = packageCopy && createPackageCopy({
       ...packageCopy,
       record: recordExecution,
@@ -644,12 +646,36 @@ export async function createBridge(config, session, { browserTransport: managedB
           session.metadata.skillPath = prepared.directory;
           let workspace = null;
           if (actionRuntime) {
-            workspace = await dockGate(request.params.name, async () => {
+            const preparation = await dockGate(request.params.name, async () => {
+              const blocked = stepRetry?.blockedOperation();
+              const requestedPreparation = preparationRequest;
+              const copyForEdit = args.copy_for_edit === true;
+              const held = blocked && JSON.parse(session.metadata.workspacePreparation?.identity ?? 'null');
+              const boundCopyPreparation = preparedCopy && {...preparedCopy.request, package_path:preparedCopy.draft.path};
+              let edit;
+              if (blocked && copyForEdit && preparedCopy && isDeepStrictEqual(requestedPreparation, preparedCopy.request)
+                  && isDeepStrictEqual(boundCopyPreparation, held)) {
+                actionRuntime.assertPreparationAllowed();
+                edit = await copies.reusePrepared(preparedCopy.draft, extra.signal);
+              }
+              if (blocked && !(copyForEdit ? edit : isDeepStrictEqual(requestedPreparation, held))) {
+                const instruction = blocked.retainedDraftChanged
+                  ? 'Ask the user to finish or cancel the step with manual edits in Loginom. Then inspect the original operation before preparing another workspace.'
+                  : 'Inspect the original operation and resolve the blocked step before preparing another workspace.';
+                return {refusal:{isError:true,content:[{type:'text',text:JSON.stringify({
+                  status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,prepared:false,
+                  code:blocked.retainedDraftChanged?'RETAINED_DRAFT_CHANGED':'OPERATION_STILL_PENDING',
+                  message:'Workspace preparation is blocked by operation_id '+blocked.id+'.',
+                  next_step:{tool:'dock_operation_inspect',arguments:{operation_id:blocked.id},instruction},
+                })}]}};
+              }
               if (copies && !copyAction) {
-                if (args.copy_for_edit === true) {
-                  actionRuntime.assertPreparationAllowed();
-                  copyStarted = true;
-                  const edit = await copies.execute('begin', {originalPath:preparationRequest.package_path}, extra.signal);
+                if (copyForEdit) {
+                  if (!edit) {
+                    actionRuntime.assertPreparationAllowed();
+                    copyStarted = true;
+                    edit = await copies.execute('begin', {originalPath:requestedPreparation.package_path}, extra.signal);
+                  }
                   copyOpened = true;
                   preparationRequest = {...preparationRequest, package_path:edit.path};
                 } else {
@@ -735,12 +761,17 @@ export async function createBridge(config, session, { browserTransport: managedB
                   session.metadata.workspaceReady = false;
                   throw Error('Prepared workflow is outside the owned agent copy');
                 }
+                if (edit && path === edit.path) preparedCopy = {request:requestedPreparation,draft:edit};
+                else if (path !== boundCopyPreparation?.package_path || !isDeepStrictEqual(requestedPreparation, boundCopyPreparation))
+                  preparedCopy = undefined;
               }
               if (localPackageUpload && state.status === 'READY' && state.package_ref?.path === localPackageUpload.destination)
                 ownedPreparedPackages.add(localPackageUpload.destination);
               if (userProfile && session.metadata.workspaceReady === true) userWorkflows.remember(state);
-              return state;
+              return {workspace:state};
             });
+            if (preparation.refusal) return preparation.refusal;
+            workspace = preparation.workspace;
             if(localPackageUpload&&workspace.status!=='READY')throw Error('Local package opening was not verified: '+workspace.reason);
           }
           if (!actionRuntime) await session.save(catalog);
@@ -1045,10 +1076,11 @@ export async function createBridge(config, session, { browserTransport: managedB
             if(ownedConfirmation)admission.confirmed??=receiptSequence.next();
             // Reconciliation confirms the original admission, not a new Save.
             // An older receipt can never supersede a later confirmed mutation.
-            if(ownedConfirmation
+            const newlyConfirmed=ownedConfirmation
               &&admission.document_id===session.metadata.workspacePreparation?.state?.document_id
               &&(!lastConfirmedSave||admission.sequence>lastConfirmedSave.sequence)
-              &&(!admission.quit || confirmedSave.cleanup_complete === true && confirmedSave.output.package_ref.active_identity === admission.path)) {
+              &&(!admission.quit || confirmedSave.cleanup_complete === true && confirmedSave.output.package_ref.active_identity === admission.path);
+            if(newlyConfirmed) {
               savedPackages.set(admission.path,confirmedSave.operation_id);
               lastSavedPackage={path:admission.path,operation_id:confirmedSave.operation_id,
                 document_id:admission.document_id,sequence:admission.sequence,confirmedAt:Date.now()};
@@ -1063,24 +1095,29 @@ export async function createBridge(config, session, { browserTransport: managedB
             let workspaceBindingAdvice = null;
             const saveContinuations = savedOutcome.output?.workflow_continuations
               ?? savedOutcome.trace?.find(e => e.event === 'save_continuations_observed' && e.native_identity_verified === true)?.continuations ?? [];
-            if (savedOutcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key)
+            if (newlyConfirmed
                 && savedOutcome.trace?.some(e => e.event === 'save_continuations_observed' && e.native_identity_verified === true
                   && (savedOutcome.output?.reopened === true && e.reopened === true || e.recovered_reopen === true))) {
               const beforeBinding = Object.fromEntries(['workspacePreparation','workspaceReady','targetIdentity','workflowRef']
                 .map(key => [key,session.metadata[key]]));
               const previous = beforeBinding.workspacePreparation?.state;
+              const continuation = saveContinuations.find(c => c.document_id === previous?.document_id
+                && c.workflow_ref.workflow_id === previous?.workflow_ref.workflow_id);
               const bindingRequest = {intent:'open_package',package_path:savedOutcome.output.package_ref.path,operation_id:'rest-save-bind-'+randomUUID()};
               try {
+                if(!continuation)throw Error('Current workflow missing from the verified Save receipt');
+                const workflowRef = {document_id:continuation.document_id,...continuation.workflow_ref};
                 normalizedWorkspace = await prepareWorkspaceSession({metadata:session.metadata,request:bindingRequest,signal:extra.signal,
                   assertAllowed:() => actionRuntime.assertPreparationAllowed(),
                   prepare:async () => {
                     const code = makeWorkspacePrepareCode({loginomUrl:config.loginomUrl,compatibility:pinnedActions.compatibility,
                       sessionId:session.metadata.sessionId,operationId:bindingRequest.operation_id,intent:'open_package',
-                      packagePath:bindingRequest.package_path,bindOpenOnly:true,timeoutMs:5000});
-                    const state = parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:6000}));
+                      packagePath:bindingRequest.package_path,bindOpenOnly:true,timeoutMs:5000,
+                      saveOperationId:savedOutcome.operation_id,workflowRef});
+                    const state = parseWorkspacePreparation(await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,{timeout:6000,signal:extra.signal}));
                     if(state.status!=='READY'||state.effect_possible!==false||state.document_id!==previous.document_id
                       ||state.loginom_account!==previous.loginom_account||state.package_ref?.path!==bindingRequest.package_path
-                      ||state.workflow_ref.workflow_id!==previous.workflow_ref.workflow_id)
+                      ||!isDeepStrictEqual(state.workflow_ref,continuation.workflow_ref))
                       throw Error('Save succeeded, but its reopened workspace could not be bound');
                     return state;
                   },assertTarget:target=>assertCatalogTarget(pinnedActions,target),record:recordExecution,save:()=>session.save(catalog)});
@@ -1091,15 +1128,13 @@ export async function createBridge(config, session, { browserTransport: managedB
                 Object.assign(session.metadata,beforeBinding);
                 try { await session.save(catalog); } catch {}
                 normalizedWorkspace = null;
-                const continuation = saveContinuations.find(c => c.document_id === previous?.document_id
-                  && c.workflow_ref.workflow_id === previous?.workflow_ref.workflow_id);
                 workspaceBindingAdvice = {kind:'dock_saved_package_workspace',state:'unbound',package_ref:savedOutcome.output.package_ref,
                   instruction:'Save succeeded. Do not repeat Save. Use dock_prepare existing_workflow to bind the saved workflow before continuing.',
                   next_step:{tool:'dock_prepare',arguments:{intent:'existing_workflow',operation_id:'rest-save-prepare-'+randomUUID(),
                     workflow_ref:{document_id:previous?.document_id,...(continuation?.workflow_ref??previous?.workflow_ref)}}}};
               }
             }
-            if (userProfile && savedOutcome.status === 'SUCCEEDED' && ['package.save_as','package.save_checkpoint'].includes(savedOutcome.action_key))
+            if (userProfile && newlyConfirmed)
               for (const continuation of saveContinuations) userWorkflows.remember(continuation);
             // A package-copy Save reads the complete receipt; the model receives the compact reply.
             const reply = copyAction ? actionReply(outcome, { userProfile })

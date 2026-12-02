@@ -333,6 +333,7 @@ describe("config plugin reloads", () => {
     Effect.gen(function* () {
       const bus = yield* Bus.Service
       const integrations = yield* Integration.Service
+      const providers = yield* Provider.Service
       const plugins = yield* Plugin.Service
       const websearch = yield* WebSearch.Service
       const baseHost = yield* PluginHost.make(plugins, "test")
@@ -397,10 +398,10 @@ describe("config plugin reloads", () => {
           yield* ConfigAgentPlugin.Plugin.effect(host)
           yield* ConfigCommandPlugin.Plugin.effect(host)
           yield* ConfigSkillPlugin.Plugin.effect(host)
-          yield* ConfigPolicyPlugin.Plugin.effect(host)
           yield* ConfigReferencePlugin.Plugin.effect(host)
           yield* ConfigWebSearchPlugin.Plugin.effect(host)
           yield* ConfigProviderPlugin.Plugin.effect(host)
+          yield* ConfigPolicyPlugin.Plugin.effect(host)
         }),
       )
       expect(Object.fromEntries(counts)).toEqual({
@@ -478,6 +479,23 @@ describe("config plugin reloads", () => {
         [WebSearch.Event.Updated.type]: 1,
         [Integration.Event.Updated.type]: 1,
       })
+
+      counts.clear()
+      tracked.add(Provider.Event.Updated.type)
+      yield* test.setEntries([
+        config("second"),
+        new Document({
+          type: "document",
+          info: decode({ policies: [{ action: "integration.use", resource: "second", effect: "deny" }] }),
+        }),
+      ])
+      yield* bus.publish(Event.Updated, {})
+      yield* waitUntil(
+        Effect.gen(function* () {
+          const modelUseDenied = yield* providers.modelUseDenied()
+          return modelUseDenied("second") && count(Provider.Event.Updated.type) > 0
+        }),
+      )
     }).pipe(
       Effect.provide(Config.testLayer([config("first")])),
       Effect.provideService(Global.Service, Global.Service.of(Global.make())),
