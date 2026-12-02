@@ -700,9 +700,11 @@ At that boundary, the runner verifies package close, logout and runtime ACK,
 applies the edit in a separate browser, reopens the package to confirm it, and
 resumes the same chat in a new CLI process. For `"output_mode":"ports"`, the
 runner checks native port receipts against the expected graph and values.
-A partial intermediate receipt requires a verified read before the next turn
-can overwrite its Save. The runner verifies CLI shutdown, package close,
-logout and runtime ACK, reads the saved port, then resumes the same chat.
+An intermediate turn with required node types or a partial port receipt needs
+a verified reopen before the next turn can overwrite its Save. The runner
+verifies CLI shutdown, package close, logout and runtime ACK, then reopens the
+Save to check the required types and read any partial ports. It then resumes
+the same chat.
 At the end of the chain or before a manual edit, it also checks intermediate
 ports against the latest Save if the target GUIDs and saved Component and
 Engine hashes match across all intervening Saves. The final read matches the

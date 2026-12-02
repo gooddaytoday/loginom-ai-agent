@@ -3674,8 +3674,9 @@ class Runner:
                     if node and port_path(owner, port) and owner.get('status') == 'SUCCEEDED':
                         candidates.append(dict(node_id=node_id, type=node['type'], label=node['label'], port=port.get('port'), data=port))
             write(folder / 'case-port-evidence.json', candidates)
-            intermediate = (live and live.child is not None and not spec.get('manual_edit')
-                            and folder.name != self.current.get('scenario'))
+            live_turn = live and live.child is not None
+            before_next_turn = live_turn and folder.name != self.current.get('scenario')
+            intermediate = before_next_turn and not spec.get('manual_edit')
             oracle = [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/case-ports.mjs',
                       *(['--all'] if intermediate else []),
                       folder / 'expected.json', folder / 'case-port-evidence.json']
@@ -3686,9 +3687,10 @@ class Runner:
                 write(folder / 'case-port-final-expected.json', case_port_expected(package, targets, expected,
                       save_index=len(live.save_history) - 1))
             readback = [target for target in targets if target.get('partial', True)]
-            if readback:
+            check_original = readback or (before_next_turn and expected.get('nodes'))
+            if check_original:
                 write(folder / 'case-port-expected.json', case_port_expected(package, readback, expected))
-            if (readback or intermediate) and live and live.child is not None:
+            if (check_original or intermediate) and live_turn:
                 self.current['csv'] = PENDING_PORT_READBACK
                 live.port_readbacks.append((folder, package, login, build, saved_file_version(live.turn_saved)))
                 return session, expected, None, None
@@ -4087,8 +4089,8 @@ class Runner:
         observed = saved_file_version(verified)
         if verified['status'] == 'FAIL' and observed == version:
             error = verified.get('error') or 'CASE_PORT_READBACK_UNCONFIRMED'
-            if error.partition(':')[0] == 'COLD_NODE_TYPE_MISSING':
-                # Required graph types belong to this Save even if port verification uses a later one.
+            if error.partition(':')[0] == 'COLD_NODE_TYPE_MISSING' or not read(expected)['case_port_node_ids']:
+                # Graph requirements belong to this Save even if port verification uses a later one.
                 raise AssertionError(error)
             raise CasePortReadbackMismatch(error)
         assert not exit_code and verified['status'] in ('PASS', 'UNKNOWN'), 'CASE_PORT_READBACK_UNCONFIRMED'
@@ -4097,7 +4099,11 @@ class Runner:
         if observed != version:
             return 'CASE_PORT_OPENED_FILE_VERSION_CHANGED'
         assert verified['status'] == 'PASS', 'CASE_PORT_READBACK_UNCONFIRMED'
-        if [match['node']['node_id'] for match in verified['correspondence']] != read(expected)['case_port_node_ids']:
+        node_ids = read(expected)['case_port_node_ids']
+        if not node_ids:
+            assert verified['correspondence'] == [], 'CASE_PORT_READBACK_NODE_CHANGED'
+            return
+        if [match['node']['node_id'] for match in verified['correspondence']] != node_ids:
             raise CasePortReadbackMismatch('CASE_PORT_READBACK_NODE_CHANGED')
         try:
             self.phase(prefix + '-sample-oracle', [node, REPO / 'scripts/node-acceptance/case-ports.mjs',
@@ -4258,7 +4264,10 @@ class Runner:
                 final_expected = stage / 'case-port-final-expected.json'
                 intermediate = final_expected.is_file()
                 try:
-                    if intermediate and version is not None and final_version is not None:
+                    checkpoint = live.port_checkpoints.get(stage)
+                    types_unverified = (isinstance(checkpoint, str)
+                                        and read(stage / 'case-port-expected.json').get('nodes'))
+                    if intermediate and not types_unverified and version is not None and final_version is not None:
                         evidence = read(final_expected)
                         start = evidence['save_index']
                         saves = live.save_history[start:] if start >= 0 else []
@@ -4268,7 +4277,7 @@ class Runner:
                     if final:
                         reason = self.case_port_readback(stage, package, login, build, version=final_version, final=True)
                     elif intermediate and stage in live.port_checkpoints:
-                        reason = live.port_checkpoints[stage]
+                        reason = checkpoint
                         if isinstance(reason, CasePortReadbackMismatch):
                             raise reason
                     elif intermediate and not (stage / 'case-port-expected.json').is_file():

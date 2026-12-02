@@ -87,6 +87,7 @@ const {multiple,outputs:expectedOutputs}=sampling??parseExpectedOutputs(expected
 const nodeIds=expected.case_port_node_ids;
 if(nodeIds!==undefined&&(!Array.isArray(nodeIds)||nodeIds.length!==expectedOutputs.length
  ||!nodeIds.every(id=>typeof id==='string'&&id.length>0)))throw Error('CASE_PORT_NODE_IDS_INVALID');
+const caseNodesOnly=nodeIds?.length===0&&expected.nodes.length>0;
 if(!['names','labels'].includes(args['csv-header']))throw Error('COLD_EXPORT_CSV_HEADER_MODE_INVALID')
 // --csv is the actual runtime-downloaded export, already checked in full by
 // the scenario's file oracle. It supplies order only, never cold cell values.
@@ -361,7 +362,7 @@ page = context.pages()[0]
   // A deleted node must stay absent from the saved graph.
   for(const type of expected.absent_node_types??[])if(graph.nodes.some(node=>node.type===type))throw Error(`COLD_NODE_TYPE_PRESENT:${type}`)
 
-  const reads=expectedOutputs.length===0&&(Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
+  const reads=caseNodesOnly||expectedOutputs.length===0&&(Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
    ||state.variableInventory?.outputs.length===variableInventory?.outputs.length&&state.variableInventory.outputs.length>0)
    ?[]:selectColdOutputReads(graph,expectedOutputs,{exportInput,savedNode:multiple?undefined:saved.node,nodeIds:expected.case_port_node_ids});
   if(expected.tree_outputs){
@@ -685,7 +686,7 @@ page = context.pages()[0]
       loginomUrl: config.loginom_url,
       loginomBuild: "7.4.2",
       tabTid: prepared.workflow_ref.tab_tid,
-      diagnosticDiscard: true,
+      diagnosticDiscard: !caseNodesOnly || state.executionDispatched === true,
       diagnosticWaitForIdle: true,
     }),
   )
