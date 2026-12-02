@@ -36,6 +36,7 @@ it.live("serves package state only for a conversation in the requested Location"
       modifiedDetectedAt: 200,
       lastSave: { path: "/user/result.lgp", confirmedAt: 100 },
       staleForSeconds: 3,
+      targetId: "original",
     }
     let response: typeof PackageSnapshot.Type | null = snapshot
     const calls: unknown[] = []
@@ -71,13 +72,13 @@ it.live("serves package state only for a conversation in the requested Location"
               if (method === "package.quit.prepare" || method === "package.quit.release") return true
               if (method === "package.action") {
                 if (!input || typeof input !== "object") return { status: "blocked" }
-                if ("close" in input && input.close) return { status: "closed" }
-                if ("sessionID" in input && input.sessionID === activeSession) {
+                if ("decision" in input && input.decision === "save" && "sessionID" in input && input.sessionID === activeSession) {
                   const receipt = { operationId: "save-operation", state: "settled" as const, status: "SUCCEEDED" }
-                  return withLoginomMetadata({ status: "saved", lastSave: snapshot.lastSave }, {
+                  return withLoginomMetadata({ status: "close" in input && input.close ? "closed" : "saved", lastSave: snapshot.lastSave }, {
                     receipt, kind: "save", evidence, verificationRequest, receiptWindow,
                   })
                 }
+                if ("close" in input && input.close) return { status: "closed" }
                 return { status: "not_attempted" }
               }
               return response
@@ -137,6 +138,16 @@ it.live("serves package state only for a conversation in the requested Location"
     expect((yield* request("save", save)).status).not.toBe(200)
     expect(yield* request("save", { ...save, targetId: "original" }))
       .toEqual({ status: 200, body: { output: { status: "not_attempted" } } })
+
+    const ownDiscard = { ...save, decision: "discard" }
+    expect((yield* request("close", ownDiscard)).status).not.toBe(200)
+    expect(yield* request("close", { ...ownDiscard, targetId: snapshot.targetId })).toEqual({
+      status: 200,
+      body: { output: { status: "closed" } },
+    })
+    expect((yield* sessions.get(own.id)).metadata).toMatchObject({
+      loginom: { lastClose: { decision: "discard", sessionID: own.id } },
+    })
 
     const publicSession = yield* Effect.promise(async () => {
       const response = await routes.fetch(`http://opencode.local/api/session/${workspaceSession.id}`)
@@ -226,6 +237,18 @@ it.live("serves package state only for a conversation in the requested Location"
     } } })
     expect(yield* request("close", { ...discard, workspaceID })).toEqual({ status: 200, body: { output: { status: "closed" } } })
 
+    expect(yield* request("close", { ...target, decision: "save", workspaceID })).toMatchObject({
+      status: 200,
+      body: { output: { status: "closed", lastSave: snapshot.lastSave } },
+    })
+    expect((yield* sessions.get(workspaceSession.id)).metadata).toMatchObject({
+      loginom: { lastClose: { decision: "save", path: snapshot.path, sessionID: workspaceSession.id } },
+    })
+    expect(yield* request("close", { sessionID: own.id, path: null, decision: "clean" })).toEqual({
+      status: 200,
+      body: { output: { status: "closed" } },
+    })
+
     const attempt = randomUUID()
     const partial = { attempt, uncheckedSessions: [foreign.id] }
     expect(yield* request("prepareQuit", { ...partial, uncheckedSessions: [1] }))
@@ -236,6 +259,7 @@ it.live("serves package state only for a conversation in the requested Location"
     expect(calls.splice(0)).toEqual([
       { method: "package.state", input: { sessionID: own.id } },
       { method: "package.action", input: { ...save, decision: "save", close: false, targetId: "original" } },
+      { method: "package.action", input: { ...ownDiscard, close: true, targetId: snapshot.targetId } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
       { method: "package.state", input: { sessionID: workspaceSession.id } },
@@ -245,6 +269,8 @@ it.live("serves package state only for a conversation in the requested Location"
       { method: "package.inventory", input: [workspaceSession.id] },
       { method: "package.action", input: { ...target, decision: "save", close: false } },
       { method: "package.action", input: { ...discard, close: true } },
+      { method: "package.action", input: { ...target, decision: "save", close: true } },
+      { method: "package.action", input: { sessionID: own.id, path: null, decision: "clean", close: true, targetId: undefined } },
       { method: "package.quit.prepare", input: partial },
       { method: "package.quit.release", input: attempt },
     ])
