@@ -88,6 +88,17 @@ def saved_file_version(receipt):
         return dict(mtime=mtime, size=size, hash=digest)
 
 
+def case_port_expected(package, targets, expected, *, save_index=None):
+    contract = dict(package_path=package, outputs=[target['output'] for target in targets],
+                    case_port_node_ids=[target['node_id'] for target in targets])
+    if save_index is not None:
+        # Later turns may rename the output or remove unrelated graph nodes.
+        outputs = [{key: value for key, value in output.items() if key != 'output_node_label'}
+                   for output in contract['outputs']]
+        return dict(contract, outputs=outputs, nodes=[], save_index=save_index)
+    return dict(contract, **{key: expected[key] for key in ('nodes', 'n18_javascript_step') if key in expected})
+
+
 def saved_port_settings_unchanged(node_ids, saves):
     targets = {node_id.strip('{}').lower() for node_id in node_ids}
     if not targets or len(saves) < 2:
@@ -3671,17 +3682,12 @@ class Runner:
             self.phase('case-port-oracle', oracle, folder, timeout=60)
             targets = read(folder / 'case-port-oracle.stdout')
 
-            def port_expected(selected):
-                return dict(package_path=package, outputs=[target['output'] for target in selected],
-                    case_port_node_ids=[target['node_id'] for target in selected],
-                    **{key: expected[key] for key in ('nodes', 'n18_javascript_step') if key in expected})
-
             if intermediate:
-                write(folder / 'case-port-final-expected.json', dict(port_expected(targets),
+                write(folder / 'case-port-final-expected.json', case_port_expected(package, targets, expected,
                       save_index=len(live.save_history) - 1))
             readback = [target for target in targets if target.get('partial', True)]
             if readback:
-                write(folder / 'case-port-expected.json', port_expected(readback))
+                write(folder / 'case-port-expected.json', case_port_expected(package, readback, expected))
             if (readback or intermediate) and live and live.child is not None:
                 self.current['csv'] = PENDING_PORT_READBACK
                 live.port_readbacks.append((folder, package, login, build, saved_file_version(live.turn_saved)))

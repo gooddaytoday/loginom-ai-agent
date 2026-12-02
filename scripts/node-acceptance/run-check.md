@@ -705,7 +705,9 @@ can overwrite its Save. The runner verifies CLI shutdown, package close,
 logout and runtime ACK, reads the saved port, then resumes the same chat.
 At the end of the chain or before a manual edit, it also checks intermediate
 ports against the latest Save if the target GUIDs and saved Component and
-Engine hashes match across all intervening Saves. A successful comparison
+Engine hashes match across all intervening Saves. The final read matches the
+saved node by GUID and checks the expected port and values. Node labels and
+required graph types are checked on their own turn. A successful comparison
 records `FINAL_SAVED_PACKAGE_PORT_MATCH`. A changed or unavailable fingerprint
 selects the result from the original turn. A mismatch in the selected read
 reports `FAIL`. The cold reader verifies modification time, size and SHA-256

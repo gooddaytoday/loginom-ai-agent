@@ -2266,6 +2266,53 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                     self.assertNotIn('failure_class', instance.current)
 
 
+    def test_final_readback_accepts_renamed_output_when_unrelated_node_is_removed(self):
+        package = '/test/import.lgp'
+        output = dict(output_node_type='imports.text', output_node_label='Заказы', output_port=1,
+                      columns=[dict(name='Key', type='integer')], rows=[dict(Key=42)])
+        expected = dict(nodes=[dict(type='imports.text'), dict(type='transform.calculator')])
+        targets = [dict(node_id='orders', output=output)]
+        settings = dict(node_id='orders', component_sha256='a' * 64, engine_sha256='b' * 64)
+        on_turn = runner.case_port_expected(package, targets, expected)
+        final = runner.case_port_expected(package, targets, expected, save_index=0)
+        self.assertTrue(runner.saved_port_settings_unchanged(final['case_port_node_ids'], [
+            dict(node_settings=[dict(settings, label='Заказы'), dict(node_id='calculator')]),
+            dict(node_settings=[dict(settings, label='Заказы (проверено)')]),
+        ]))
+        matcher = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {parseExpectedOutputs, selectColdOutputReads, matchExpectedOutputs} from './scripts/node-acceptance/expected-outputs.mjs';
+const {on_turn, final} = JSON.parse(readFileSync(0, 'utf8'));
+const saved = {ref: {node_id: 'orders'}, type: 'imports.text', label: 'Заказы (проверено)', outputs: [0, 1]};
+const other = {...saved, ref: {node_id: 'other'}, label: 'Заказы'};
+const graph = {nodes: [other, saved]};
+const {outputs: turnOutputs} = parseExpectedOutputs(on_turn);
+assert.throws(() => selectColdOutputReads(graph, turnOutputs, {nodeIds: on_turn.case_port_node_ids}),
+  /COLD_EXTRA_OR_MISSING_OUTPUT_NODE/);
+const {outputs} = parseExpectedOutputs(final);
+const options = {nodeIds: final.case_port_node_ids};
+assert.deepEqual(selectColdOutputReads(graph, outputs, options), [{node: saved, ports: [{port: 1, content_candidate: false}]}]);
+const actual = {node: saved.ref, type: saved.type, label: saved.label, output_port: 1, data: {
+  row_count: 1, sample_complete: true, precision: {numbers_verified: true},
+  schema: [{name: 'Key', label: 'Key', type: 'integer'}],
+  sample: [[{type: 'integer', value: '42', is_null: false}]],
+}};
+assert.equal(matchExpectedOutputs([actual], outputs, options)[0].node.node_id, 'orders');
+for (const wrong of [{...actual, node: other.ref}, {...actual, output_port: 0},
+  {...actual, data: {...actual.data, sample: [[{type: 'integer', value: '9', is_null: false}]]}}]) {
+  assert.throws(() => matchExpectedOutputs([wrong], outputs, options), /COLD_OUTPUT_NOT_UNIQUELY_MATCHED/);
+}
+"""
+        result = subprocess.run(['node', '--input-type=module', '-e', matcher], cwd=runner.REPO,
+                                input=json.dumps(dict(on_turn=on_turn, final=final)), capture_output=True, text=True)
+        with self.subTest(change='output renamed'):
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with self.subTest(change='unrelated node removed'):
+            self.assertEqual(final['nodes'], [])
+            self.assertEqual(on_turn['nodes'], expected['nodes'])
+            self.assertEqual(on_turn['outputs'][0]['output_node_label'], 'Заказы')
+
     def intermediate_port_run(self, later_node, *, final_matches=True, checkpoint_matches=True):
         from run_check_live import LiveChain
 

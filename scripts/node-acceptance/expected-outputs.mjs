@@ -88,9 +88,10 @@ export function parseExpectedOutputs(expected,{maxRows=100}={}){
  // Compatibility with the coefficient oracles: once nodes no longer requires
  // Regression, its old port-1 selector must not reintroduce that requirement.
  // Explicit node requirements and unrelated typed outputs retain their meaning.
- return {multiple,outputs:outputs.map(output=>{
+ return {multiple,outputs:outputs.map((output,index)=>{
   if(output.output_node_type!=='datamining.lin_regression'||output.output_port!==1
-   ||output.output_node_label!==undefined||expected.nodes.some(n=>n.type===output.output_node_type)
+   ||expected.case_port_node_ids?.[index]!==undefined||output.output_node_label!==undefined
+   ||expected.nodes.some(n=>n.type===output.output_node_type)
    ||output.columns.length!==2||!output.columns.some(c=>c.name==='Name'&&c.type==='string')
    ||!output.columns.some(c=>c.name.endsWith('_coefficients')&&c.type==='real'))return output;
   const {output_port,...content}=output;
