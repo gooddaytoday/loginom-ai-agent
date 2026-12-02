@@ -789,6 +789,15 @@ export async function createLoginomHost(options: {
       await retainPackageDiagnostics().catch(() => undefined)
     }
   }
+  async function storedPackageBytes(input: StoredPackage, signal?: AbortSignal) {
+    if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+    const ready = await enqueuePackageStorage(input, signal)
+    const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
+    if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
+    const bytes = Buffer.from(encoded, "base64")
+    if (!bytes.length || bytes.length > maxPackageBytes || bytes.toString("base64") !== encoded) return null
+    return bytes
+  }
   const recoveries = new Map<string, NonNullable<ReturnType<typeof service.acquire>>>()
   const browserDispatches = new Set<string>()
   const timedOutStepChecks = new WeakSet<Runtime>()
@@ -998,14 +1007,10 @@ export async function createLoginomHost(options: {
         throw Error("LOGINOM_PACKAGE_UPLOAD_UNCERTAIN")
       return uploaded
     },
+    storedPackageBytes,
     async storedPackageSchema(input: StoredPackage, signal?: AbortSignal) {
-      if (!Schema.is(StoredPackage)(input)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
-      const ready = await enqueuePackageStorage(input, signal)
-      const encoded = "packageBytes" in ready ? ready.packageBytes : undefined
-      if (typeof encoded !== "string" || encoded.length > Math.ceil(maxPackageBytes / 3) * 4) return null
-      const bytes = Buffer.from(encoded, "base64")
-      if (!bytes.length || bytes.length > maxPackageBytes || bytes.toString("base64") !== encoded) return null
-      return savedPackageSchema(basename(input.path), bytes)
+      const bytes = await storedPackageBytes(input, signal)
+      return bytes ? savedPackageSchema(basename(input.path), bytes) : null
     },
     async readDashboard(input: DashboardRead, signal?: AbortSignal): Promise<PublicationSource | null> {
       if (!Schema.is(DashboardRead)(input)) throw new Error("DASHBOARD_INPUT_INVALID")
