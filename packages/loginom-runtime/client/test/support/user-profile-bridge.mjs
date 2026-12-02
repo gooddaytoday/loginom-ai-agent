@@ -153,7 +153,14 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     await Promise.all([client.connect(agent), bridge.server.connect(server)]);
     assert.match(client.getInstructions(), /activate.*loginom-automation/i);
     assert.match(client.getInstructions(), /Help, diagnostics, and package reports do not require/i);
-    const describeTool=(await client.listTools()).tools.find(tool=>tool.name==='dock_action_describe');
+    const {tools}=await client.listTools();
+    const copyTool=tools.find(tool=>tool.name==='dock_storage_copy');
+    assert.deepEqual(copyTool?.inputSchema.required,['operation_id','path']);
+    const beforeCopyCalls=browserCalls.length;
+    const copyBeforePrepare=await client.callTool({name:'dock_storage_copy',arguments:{operation_id:'copy-file',path:'/user/sales.csv'}});
+    assert.equal(copyBeforePrepare.isError,true);
+    assert.equal(browserCalls.length,beforeCopyCalls);
+    const describeTool=tools.find(tool=>tool.name==='dock_action_describe');
     assert.match(describeTool.description,/Pass JSON arrays directly for action_keys, node_types and modes/);
     for(const key of ['action_keys','node_types','modes'])assert.equal(describeTool.inputSchema.properties[key].type,'array');
     const connection={Connected:true,UserName:'user',FRemoteSession:{},FSession:{}};

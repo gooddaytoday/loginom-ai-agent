@@ -484,6 +484,7 @@ test("automation cannot implicitly create a runtime with a non-prepare call or s
       "dock_operation_inspect",
       "dock_operation_recover",
       "dock_prepare",
+      "dock_storage_copy",
       "dock_storage_download_cancel",
       "dock_storage_download_cleanup",
       "dock_storage_download_start",
