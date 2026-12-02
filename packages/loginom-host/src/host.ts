@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
 import { SessionID } from "@opencode/schema/session-id"
 import { PackageObservation, PackagePath, type PackageAccess, type PackageRecheck } from "./package-access"
+import { CopyStatus, type CopyRequest, type CopyStatusRequest } from "./package-copy"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
 import { WindowSnapshot } from "./windows"
@@ -19,8 +20,7 @@ import { StepCheckResult, StepOperationId } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { DashboardRead, DashboardDelete, DashboardDeleteResult, DashboardPublish, PublicationRef, PublicationSet, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
-import { packageCopyJournal, packageCopyPaths, packageCopyScope, readPackageCopyJournal } from "../../loginom-runtime/src/package-copy-source.mjs"
-import type { CopyRequest } from "./package-copy"
+import { legacyCopyTarget, packageCopyJournal, packageCopyPaths, packageCopyScope, readPackageCopyJournal, readPackageCopyStatus } from "../../loginom-runtime/src/package-copy-source.mjs"
 import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
@@ -1199,6 +1199,18 @@ export async function createLoginomHost(options: {
     journal,
     recoveries,
     writes,
+    async packageCopyStatus(input: typeof CopyStatusRequest.Type): Promise<typeof CopyStatus.Type> {
+      const { generation } = await service.api.status()
+      const current = generations.get(generation)
+
+      if (!current) return { kind: "unavailable" }
+      const chat = createHash("sha256").update(input.sessionID).digest("hex")
+      const file = packageCopyJournal(runtimeStateDir, current.connection, chat)
+      const status = await readPackageCopyStatus(file, input)
+
+      if ((await service.api.status()).generation !== generation) return { kind: "unavailable" }
+      return Schema.decodeUnknownSync(CopyStatus)(status)
+    },
     writeServer(generation: number) {
       const current = generations.get(generation)
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
@@ -1212,10 +1224,13 @@ export async function createLoginomHost(options: {
       const { connection } = current
       const copyScope = packageCopyScope(connection)
       const file = packageCopyJournal(runtimeStateDir, connection, chat)
-      const paths = await readPackageCopyJournal(file)
-        .then((state) => packageCopyPaths(state, request).filter(Schema.is(PackagePath)))
-        .catch(() => [])
-      return { copyScope, paths: [...new Set(paths)] }
+      const { paths, legacyRecord } = await readPackageCopyJournal(file)
+        .then((state) => ({
+          paths: packageCopyPaths(state, request).filter(Schema.is(PackagePath)),
+          legacyRecord: legacyCopyTarget(state, request),
+        }))
+        .catch(() => ({ paths: [], legacyRecord: false }))
+      return { copyScope, paths: [...new Set(paths)], ...(legacyRecord && { legacyRecord }) }
     },
     async checkRecordedStep(entry: WriteRecord) {
       const unavailable = { state: "unavailable", retryAvailable: false } as const

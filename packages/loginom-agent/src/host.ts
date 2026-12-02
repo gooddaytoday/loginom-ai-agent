@@ -16,6 +16,7 @@ import type { PackageWorkflow } from "@loginom-ai-agent/loginom-host/package-sch
 import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
+import { CopyStatus, type CopyStatusRequest } from "@loginom-ai-agent/loginom-host/package-copy"
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
@@ -208,6 +209,12 @@ export async function packageState(sessionID: string, signal: AbortSignal) {
   return result == null
     ? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
     : decodePackageSnapshot(result)
+}
+
+export function packageCopyStatus(input: typeof CopyStatusRequest.Type, signal: AbortSignal) {
+  return request("package-copy.status", input, 5_000, signal)
+    .then(Schema.decodeUnknownSync(CopyStatus))
+    .catch(() => ({ kind: "unavailable" } as const))
 }
 
 export async function packageInventory() {
