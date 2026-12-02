@@ -139,17 +139,31 @@ windows(
     const key = `${root}\\shell\\open\\command`
     const directory = path.join(installer.dir, "installed app")
     try {
+      await mkdir(directory)
+      const fixture = path.join(installer.dir, "protocol.reg")
       const cleanup = await installer.compile(
         "protocol-cleanup",
         `  StrCpy $INSTDIR "$EXEDIR\\installed app"
   !insertmacro removeProtocolKey`,
       )
+      // NSIS resolves an existing path, and customUnInstall runs before deleting the installed files.
+      await copyFile(cleanup, path.join(directory, "OpenCode.exe"))
+      await copyFile(cleanup, path.join(directory, "another.exe"))
       for (const { executable, keepsHandler } of [
         { executable: "OpenCode.exe", keepsHandler: false },
         { executable: "another.exe", keepsHandler: true },
       ]) {
         const command = `"${path.join(directory, executable)}" "%1"`
-        expect((await installer.run(["reg.exe", "add", key, "/ve", "/d", command, "/f"])).code).toBe(0)
+        await Bun.write(
+          fixture,
+          Buffer.from(
+            `\uFEFFWindows Registry Editor Version 5.00\r\n\r\n[${key.replace("HKCU", "HKEY_CURRENT_USER")}]\r\n@=${JSON.stringify(command)}\r\n`,
+            "utf16le",
+          ),
+        )
+        expect((await installer.run(["reg.exe", "import", fixture])).code).toBe(0)
+        const registered = await installer.run(["reg.exe", "query", key, "/ve"])
+        expect(registered.stdout).toContain(command)
         expect((await installer.run([cleanup])).code).toBe(0)
         const found = await installer.run(["reg.exe", "query", root, "/s"])
         expect(found.code, executable).toBe(keepsHandler ? 0 : 1)
