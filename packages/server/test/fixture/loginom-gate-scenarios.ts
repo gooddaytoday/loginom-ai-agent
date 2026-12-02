@@ -21,12 +21,14 @@ export const gatePrompts = {
   read: "Прочитай пакет Продажи.lgp.",
   queue: "Укажи путь пакета.",
   outage: "Прочитай настройки узлов пакета «Продажи.lgp».",
+  limit: "Сделай ещё один запрос к модели.",
   write: "Сохрани новую версию пакета Продажи.lgp.",
   check: "Проверь, сохранился ли пакет Продажи.lgp.",
   repeat: "Примени настройку фильтра в пакете Продажи.lgp.",
   closed: "Ответь, доступна ли модель организации.",
   import: "Импортируй учебную таблицу sales-demo.csv, подключи «Импорт» к узлу «Результат» и запусти «Результат».",
   filter: "Вставь фильтр перед «Результат»: только 2026 год.",
+  retryGraph: "Перечитай схему с ручной правкой и повтори только подключение узла «Результат».",
   save: "Сохрани учебный пакет продаж в Loginom.",
 }
 
@@ -77,7 +79,7 @@ type DockCall = {
   name: string
   input: Record<string, unknown>
   expected: Record<string, unknown>
-  hold?: boolean
+  hold?: "read" | "protected"
 }
 
 type Turn = {
@@ -86,7 +88,7 @@ type Turn = {
   automation?: boolean
   admitUpload?: boolean
   repeatStop?: boolean
-  automaticReadRetry?: boolean
+  stopAfterReadRetry?: boolean
   calls: DockCall[]
 }
 
@@ -104,7 +106,7 @@ const observe = (expected: DockCall["expected"], hold = false): DockCall => ({
   name: "dock_workspace_observe",
   input: { scope: "graph" },
   expected,
-  hold,
+  ...(hold && { hold: "read" }),
 })
 const checkpoint = (
   operation_id: string,
@@ -134,7 +136,7 @@ const apply = (input: ReturnType<typeof node>, state?: "running"): DockCall => (
   expected: { operation_id: input.operation_id, ...(state ? { state } : {}) },
 })
 const runNode = (input: ReturnType<typeof node>, id: string, row_count: number, replaced = false): DockCall[] => [
-  apply(input, "running"),
+  { ...apply(input, "running"), ...(input.operation_id === "gate-import" && { hold: "protected" }) },
   {
     name: "dock_node_wait",
     input: { operation_id: input.operation_id, timeout_ms: 1000 },
@@ -151,6 +153,10 @@ const runNode = (input: ReturnType<typeof node>, id: string, row_count: number, 
 const repeatApply = apply(
   node("gate-repeat", { kind: "existing", type: filterNode, ref: nodeRef("filter") }, "conditions", conditions, []),
 )
+const relink = (operation: string) =>
+  node(operation, { kind: "existing", type: resultNode, ref: nodeRef("result") }, "keys", {}, [
+    { ...fromFilter, replace_existing: true },
+  ])
 const outage = observe({ status: "FAILED", action_key: "workspace.observe" })
 const saved = { package_ref: { path: packagePath }, save_completed: true }
 
@@ -227,9 +233,9 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
     {
       prompt: gatePrompts.outage,
       automation: true,
-      automaticReadRetry: true,
+      stopAfterReadRetry: true,
       calls: [outage, outage],
-      reply: "Чтение завершилось ошибкой.",
+      reply: "",
     },
   ],
   "9": [{ prompt: gatePrompts.closed, calls: [], reply: "Отвечаю моделью организации." }],
@@ -309,14 +315,24 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
           "filter",
           8,
         ),
-        ...runNode(
-          node("gate-result-relinked", { kind: "existing", type: resultNode, ref: nodeRef("result") }, "keys", {}, [
-            { ...fromFilter, replace_existing: true },
-          ]),
-          "result",
-          8,
-          true,
-        ),
+        apply(relink("gate-result-conflict"), "running"),
+        {
+          name: "dock_node_wait",
+          input: { operation_id: "gate-result-conflict", timeout_ms: 1000 },
+          expected: { state: "settled", status: "NOT_APPLIED", operation_id: "gate-result-conflict" },
+        },
+      ],
+      reply: "Схема изменилась во время шага. Подключение узла «Результат» не менялось.",
+    },
+    {
+      prompt: gatePrompts.retryGraph,
+      automation: true,
+      calls: [
+        observe({
+          status: "SUCCEEDED",
+          output: { nodes: [{ node_id: "import", label_text: "Импорт вручную" }] },
+        }),
+        ...runNode(relink("gate-result-relinked"), "result", 8, true),
       ],
       reply:
         "Связь «Импорт → Результат» заменена на «Импорт → Фильтр → Результат». В узле «Результат» 8 строк за 2026 год.",
@@ -331,9 +347,7 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
 }
 
 export function modelCalls(turn: Turn, uploadedPath: string | undefined) {
-  // Recovery belongs to the app/host. The recorded model asks for this read only once.
-  const requested = turn.automaticReadRetry ? turn.calls.slice(0, 1) : turn.calls
-  const dock = requested.map((call) => ({ tool: `loginom_${call.name}`, input: call.input }))
+  const dock = turn.calls.map((call) => ({ tool: `loginom_${call.name}`, input: call.input }))
   if (turn.repeatStop) dock.push({ tool: "loginom_dock_node_apply", input: repeatApply.input })
   if (turn.admitUpload) dock.splice(1, 0, { tool: "loginom_file_admit", input: { path: uploadedPath } })
   return turn.automation ? [skill, ...dock] : dock
