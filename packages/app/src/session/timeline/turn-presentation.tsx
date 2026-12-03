@@ -14,7 +14,7 @@ import {
 import { Icon } from "@opencode/ui/icon"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { usePluginHost } from "@/runtime/plugin/host"
-import { sessionTodos } from "../composer/todos"
+import { sessionTodos } from "@opencode/session-ui/todos"
 import type { TimelineSessionSource } from "./controller"
 import type { createTimelineProjection } from "./projection"
 
