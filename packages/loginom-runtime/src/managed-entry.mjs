@@ -664,11 +664,6 @@ async function handle(message) {
         const intent = writeIntent(message.input, workspace, {
           owner: state.owner.attempt, uploadPath, knownOperation: state.bridge.knowsWriteOperation,
         })
-        if (intent.effect === "save") {
-          const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
-          intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath,
-            { origin: state.owner.origin, username: state.owner.account, sizedOnly: true })
-        }
         controller.signal.throwIfAborted()
         send({ id: message.id, result: intent })
       } finally {
@@ -677,7 +672,7 @@ async function handle(message) {
       return
     }
     if (message.operation === "write-outcome.readback") {
-      const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
+      const { savedCopyDigest, savedCopySnapshot } = await import("./saved-copy-readback.mjs")
       const { maxPackageBytes } = await import("./package-folder-path.mjs")
       const { controller, schemaRead } = reserveBrowserCall()
       const cancel = () => { void state.browser.close().catch(() => undefined) }
@@ -685,15 +680,17 @@ async function handle(message) {
       try {
         await schemaRead
         controller.signal.throwIfAborted()
-        const { packagePath, copy } = message.input
-        const digest = await savedCopyDigest(state.browser, packagePath, {
+        const { packagePath, copy, snapshot } = message.input
+        const read = snapshot === true ? savedCopySnapshot : savedCopyDigest
+        const result = await read(state.browser, packagePath, {
           origin: state.owner.origin,
           username: state.owner.account,
-          limit: copy ? maxCopyPackageBytes : maxPackageBytes,
-          ...(copy && { pathname: state.owner.pathname, copy }),
+          ...(snapshot ? {} : { limit: copy ? maxCopyPackageBytes : maxPackageBytes }),
+          ...(copy || snapshot ? { pathname: state.owner.pathname } : {}),
+          ...(copy && { copy }),
         })
         controller.signal.throwIfAborted()
-        send({ id: message.id, result: digest })
+        send({ id: message.id, result })
       } finally {
         controller.signal.removeEventListener("abort", cancel)
         state.controller = undefined

@@ -4,25 +4,18 @@ import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { Schema } from "effect"
 import { uncertainCall } from "../errors"
-import { Step, StepOperationId, unknownWriteStep } from "../step-state"
+import { Step, StepOperationId, unknownWriteStep, WriteVerdict } from "../step-state"
 
-export const WriteOutcomeInput = Schema.Struct({
-  sessionID: Schema.NonEmptyString,
-  writeID: Schema.optional(Schema.String),
-  operationId: Schema.optional(StepOperationId),
-})
-export const WriteVerdict = Schema.Literals(["applied", "not_applied", "unknown"])
-export const SavedCopyReadback = Schema.Literals(["unchanged", "changed", "observed", "unavailable"])
-export const WriteOutcomeResult = Schema.Struct({
-  status: WriteVerdict,
-  writeID: Schema.optional(Schema.String),
-  operationId: Schema.optional(StepOperationId),
-  step: Schema.optional(Step),
-  readback: Schema.optional(SavedCopyReadback),
-})
+export { SavedCopyReadback, WriteOutcomeInput, WriteOutcomeResult, WriteVerdict } from "../step-state"
+
 const identity = Schema.NonEmptyString
 const path = Schema.String.check(Schema.isPattern(/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/i))
 export const SavedCopyDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+export const SaveFileSnapshot = Schema.Struct({
+  sha256: SavedCopyDigest,
+  size: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  time: Schema.Finite,
+})
 const digest = SavedCopyDigest
 const id = Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/))
 const receipt = Schema.Struct({ owner: id, operationID: Schema.NullOr(identity), fresh: Schema.Boolean })
@@ -51,6 +44,8 @@ const Record = Schema.Struct({
   step: Schema.optional(Step),
   copyRetryKey: Schema.optional(digest),
   copyScope: Schema.optional(digest),
+  acceptedFile: Schema.optional(SaveFileSnapshot),
+  priorAcceptance: Schema.optional(id),
   createdAt: Schema.Number,
   settledAt: Schema.optional(Schema.Number),
 })
@@ -58,7 +53,7 @@ export type WriteRecord = typeof Record.Type
 const retentionMs = 24 * 60 * 60 * 1000
 
 export function writeStep(status: typeof WriteVerdict.Type): typeof Step.Type {
-  if (status === "unknown") return unknownWriteStep
+  if (status === "unknown" || status === "resolved_by_user") return unknownWriteStep
   if (status === "not_applied") return { outcome: "not_applied", retryAvailable: true, persistence: "unknown", save: null }
   return { outcome: "completed", retryAvailable: false, persistence: "unknown", save: null }
 }
@@ -105,7 +100,10 @@ export async function writeOutcomes(
     entries.set(entry.id, entry)
   }
   function retained(entry: WriteRecord, now = Date.now()) {
-    return active.has(entry.id) || entry.status === "unknown" || now - (entry.settledAt ?? entry.createdAt) < retentionMs
+    return active.has(entry.id) || entry.status === "unknown" || entry.status === "resolved_by_user" ||
+      // Keep the durable proof that a later Save consumed an accepted baseline.
+      (entry.status === "applied" && entry.priorAcceptance !== undefined) ||
+      now - (entry.settledAt ?? entry.createdAt) < retentionMs
   }
   async function prune(now: number) {
     const expired = [...entries.values()].filter((entry) => !retained(entry, now))
@@ -115,9 +113,19 @@ export async function writeOutcomes(
     }
     if (expired.length) await sync()
   }
+  const pathKey = (value: string) => value.normalize("NFC").toLowerCase()
+  function acceptanceFor(server: string, packagePath: string) {
+    const key = pathKey(packagePath)
+    const settled = new Set([...entries.values()]
+      .filter((entry) => entry.status === "applied" || entry.status === "resolved_by_user")
+      .map((entry) => entry.priorAcceptance))
+    return [...entries.values()].find((entry) => entry.server === server && entry.status === "resolved_by_user" &&
+      entry.acceptedFile && entry.baseline.packagePath && pathKey(entry.baseline.packagePath) === key &&
+      !settled.has(entry.id))
+  }
   await prune(Date.now())
   return {
-    async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt">) {
+    async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance">) {
       await prune(Date.now())
       // Package Copy can explicitly resume its own durable runtime journal.
       // Every other active or unknown write still participates in admission.
@@ -125,10 +133,10 @@ export async function writeOutcomes(
         entry.copyRetryKey === input.copyRetryKey && entry.copyScope === input.copyScope &&
         entry.server === input.server && entry.chat === input.chat && entry.status === "unknown" && !active.has(entry.id))
       const targets = [...new Set([...input.paths, ...(resumable?.paths ?? [])])]
-      const paths = targets.map((value) => value.normalize("NFC").toLowerCase())
+      const paths = targets.map(pathKey)
       const conflict = [...entries.values()].find((entry) => entry !== resumable && entry.server === input.server &&
         (active.has(entry.id) || entry.status === "unknown") &&
-        (entry.paths.some((value) => paths.includes(value.normalize("NFC").toLowerCase())) ||
+        (entry.paths.some((value) => paths.includes(pathKey(value))) ||
           (!paths.length && !input.baseline.draft) || (!entry.paths.length && !entry.baseline.draft) ||
           (entry.chat === input.chat && (entry.baseline.draft || input.baseline.draft))))
       if (conflict) throw uncertainCall(conflict.chat === input.chat ? conflict.receipt.operationID ?? undefined : undefined)
@@ -136,7 +144,12 @@ export async function writeOutcomes(
         active.add(resumable.id)
         return { ...resumable, paths: targets }
       }
-      const entry = { ...input, id: randomUUID(), status: "not_applied", createdAt: Date.now() } satisfies WriteRecord
+      const acceptance = input.effect === "save" && input.baseline.packagePath
+        ? acceptanceFor(input.server, input.baseline.packagePath) : undefined
+      const entry = {
+        ...input, id: randomUUID(), status: "not_applied", createdAt: Date.now(),
+        ...(acceptance && { priorAcceptance: acceptance.id }),
+      } satisfies WriteRecord
       active.add(entry.id)
       entries.set(entry.id, entry)
       try { await put(entry) } catch (error) { active.delete(entry.id); throw error }
@@ -146,19 +159,35 @@ export async function writeOutcomes(
     unsettled: (chat: string) => [...entries.values()].filter((entry) =>
       entry.chat === chat && (active.has(entry.id) || entry.status === "unknown")),
     hasPending: (server: string) => [...entries.values()].some((entry) => entry.server === server && (active.has(entry.id) || entry.status === "unknown")),
-    find(chat: string, writeID?: string, operationId?: string) {
+    find(chat: string, writeID?: string, operationId?: string, callID?: string) {
       if (writeID !== undefined) {
         const entry = entries.get(writeID)
         return entry?.chat === chat && retained(entry) && (operationId === undefined || entry.receipt.operationID === operationId) ? entry : undefined
       }
       const recent = [...entries.values()]
-        .filter((entry) => entry.chat === chat && retained(entry) && (operationId === undefined || entry.receipt.operationID === operationId))
+        .filter((entry) => entry.chat === chat && retained(entry) &&
+          (operationId === undefined || entry.receipt.operationID === operationId) &&
+          (callID === undefined || entry.effect === "save" && entry.call === callID))
         .sort((left, right) => right.createdAt - left.createdAt)
       return recent.find((entry) => entry.status === "unknown" || active.has(entry.id)) ?? recent[0]
     },
     active: (entry: WriteRecord) => active.has(entry.id),
+    acceptedFile: (entry: WriteRecord) => entry.priorAcceptance
+      ? entries.get(entry.priorAcceptance)?.acceptedFile : undefined,
+    hasAcceptance: (chat: string) => [...entries.values()].some((entry) =>
+      entry.chat === chat && entry.status === "resolved_by_user"),
+    canReaccept(entry: WriteRecord) {
+      const path = entry.baseline.packagePath
+      return !!path && acceptanceFor(entry.server, path)?.id === entry.id &&
+        ![...entries.values()].some((other) => other.id !== entry.id && other.server === entry.server &&
+          (active.has(other.id) || other.status === "unknown") &&
+          (other.paths.some((target) => pathKey(target) === pathKey(path)) || (!other.paths.length && !other.baseline.draft)))
+    },
+    accept(entry: WriteRecord, acceptedFile: typeof SaveFileSnapshot.Type) {
+      return put({ ...entry, status: "resolved_by_user", step: writeStep("resolved_by_user"), acceptedFile, settledAt: Date.now() })
+    },
     reserveCheck(entry: WriteRecord) {
-      if (active.has(entry.id)) return false
+      if (active.has(entry.id) || entries.get(entry.id) !== entry) return false
       active.add(entry.id)
       return true
     },

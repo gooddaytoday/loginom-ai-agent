@@ -6,6 +6,8 @@ import { tmpdir } from "node:os"
 import { pathToFileURL } from "node:url"
 import { buildKeychain } from "../script/build-keychain"
 import { launchNodeHost, NodeHostStartupError } from "../src/node-client"
+import { Schema } from "effect"
+import { WriteOutcomeResult } from "../src/step-state"
 import { verifyInstallationResources } from "../src/host"
 import { LoginomHost } from "../src/adapter"
 import { connectionStore } from "../src/connection/connection-store"
@@ -113,6 +115,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const extraModulePath = "/fixture/packages/extra-module.lgp"
   const changedModulePath = "/fixture/packages/changed-module.lgp"
   const missingModulePath = "/fixture/packages/missing-module.lgp"
+  const acceptanceCases = ["replaced-sized", "replaced-unsized", "restart-sized", "restart-unsized", "recovery-pending"]
+    .map((id) => ({ id, path: "/fixture/packages/" + id + ".lgp", file: join(directory, id + ".lgp") }))
   const copyPreparations = ["published-copy", "changed-copy", "unbound-copy",
     "pending-copy", "pending-changed-copy", "pending-unbound-copy", "pending-stage-copy", "unsized-copy"].map((operation) => ({
     operation,
@@ -123,7 +127,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   }))
   const publications = join(directory, "publications.txt")
   const remainingStage = join(directory, "remaining-stage")
-  const savedCopies = {
+  const savedCopies: Record<string, string> = {
+    ...Object.fromEntries(acceptanceCases.map(({ path, file }) => [path, file])),
     [restartPath]: join(directory, "restart.lgp"),
     [replacedPath]: join(directory, "replaced.lgp"),
     [foreignPath]: join(directory, "foreign.lgp"),
@@ -132,6 +137,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     [changedModulePath]: join(directory, "changed-module.lgp"),
     [missingModulePath]: join(directory, "missing-module.lgp"),
   }
+  for (const { file } of acceptanceCases) await writeFile(file, "previous saved copy")
   const nodeId = "4527f5b0-c77f-4fcc-91be-fccae0406581"
   const moduleId = "a2530f22-0895-4207-a641-785244840db9"
   const otherModuleId = "648350e0-c455-4453-a033-b7c1d1029bf1"
@@ -185,7 +191,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     import { join } from 'node:path';
     import { runInNewContext } from 'node:vm';
     import { writeIntent } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/write-outcome.mjs")).href)};
-    import { recordSavedWriteProof, savedCopyDigest } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/src/saved-copy-readback.mjs")).href)};
+    import { recordSavedWriteProof, savedCopyDigest, savedCopySnapshot } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/src/saved-copy-readback.mjs")).href)};
     import { compareSavedPackageGraph, readSavedPackageFacts } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/saved-package-graph.mjs")).href)};
     import { loginomSaveMetadata, withSavedPackageGraph } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/user-results.mjs")).href)};
     import { createPackageCopy } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/package-copy.mjs")).href)};
@@ -307,13 +313,21 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
           },
         };
         const connection = {Connected:true, UserName:'fixture', Session:{get_FileStorage:async () => storage}};
-        const browser = {pages: () => [{evaluate: (read, input) => runInNewContext('(' + read + ')(input)', {
+        const evaluate = (read, input) => runInNewContext('(' + read + ')(input)', {
           input, btoa, ReleaseObject:async () => {}, bg:{
             TBGFileOpenMode:{fomRead:'read'}, TBGShareFileMode:{sfmShareDenyWrite:2},
             app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}},
           },
-        })}]};
-        void savedCopyDigest(browser, input.packagePath, {copy:input.copy}).then(value =>
+        });
+        const browser = {pages: () => [{
+          evaluate,
+          evaluateHandle: async (read, input) => {
+            const resource = await evaluate(read, input);
+            return {evaluate: (fn, input) => fn(resource, input), dispose: async () => {}};
+          },
+        }]};
+        const read = input.snapshot ? savedCopySnapshot : savedCopyDigest;
+        void read(browser, input.packagePath, {copy:input.copy}).then(value =>
           reply(value ?? (input.packagePath === ${JSON.stringify(target)} ? 'b'.repeat(64) : null)));
         return;
       }
@@ -344,6 +358,16 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       if (operationID === 'interrupted-copy-prepare') {
         interruptedBegin = true;
         return reply({result:{status:'AMBIGUOUS'},recoveryPending:false});
+      }
+      if (input.name === 'dock_action_run' && operationID === 'recovery-pending') {
+        writeFileSync(savedCopies[path], expectedCopy);
+        return reply({result:{saved:true,_meta:{loginomFields:{operationId:operationID,state:'settled',step:step(operationID,'completed')}}},
+          recoveryPending:true,activeWork:false});
+      }
+      if (input.name === 'dock_action_run' && operationID?.startsWith('accepted-next-')) {
+        appendFileSync(${JSON.stringify(effects)}, JSON.stringify({path,operationID})+'\\n');
+        writeFileSync(savedCopies[path], 'new saved contents');
+        return answer({saved:true,_meta:{loginomFields:{operationId:operationID,state:'settled',step:step(operationID,'completed')}}});
       }
       if (input.name === 'dock_action_run' && savedCopies[path]) {
         appendFileSync(${JSON.stringify(effects)}, JSON.stringify({path,operationID})+'\\n');
@@ -415,6 +439,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const launch = () => launchNodeHost({ node: fixture.node, entry, root, resources, headless: true, desktopWriteOutcomes: true })
   let host = await launch()
   const check = (sessionID = "chat", operationId?: string) => host.request("loginom.write-outcome.check", { sessionID, operationId })
+  const accept = (sessionID: string, writeID: string) => host.request("loginom.write-outcome.accept", { sessionID, writeID })
   const checkBeforeContinue = (sessionID = "chat") => host.request("loginom.write-outcome.checkBeforeContinue", { sessionID })
   const call = (run: string, name: string, args: object = {}, timeout?: number) => host.request("call", { run, name, args,
     userMessage: "msg_original", invocation: { turn: "msg_current", call: "tool-call" } }, timeout)
@@ -748,10 +773,78 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await writeFile(savedCopies[missingModulePath], "previous saved copy")
     expect(await check("restart-missing-module-chat", "restart-missing-module"))
       .toMatchObject({ status: "unknown", readback: "unchanged", step: { retryAvailable: false } })
+    const accepts = new Map<string, string>()
+    const decodeCheck = Schema.decodeUnknownSync(WriteOutcomeResult)
+    for (const { id, path, file } of acceptanceCases) {
+      await writeFile(unsizedReadback, id.endsWith("-unsized") ? path : "")
+      await prepare(id, id, path)
+      await expect(write(id, id)).rejects.toMatchObject({ message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: id } })
+      expect(await readFile(file)).toEqual(expectedCopy)
+      await host.request("release", { run: id })
+      if (id.startsWith("restart-")) {
+        await host.close()
+        host = await launch()
+        await host.request("connection.ready", {})
+      } else if (id.startsWith("replaced-")) {
+        await prepare("replacement-" + id, id, path)
+        await host.request("release", { run: "replacement-" + id })
+      }
+
+      const result = decodeCheck(await check(id, id))
+      expect(result).toMatchObject({ status: "unknown", acceptAvailable: true, step: { retryAvailable: false } })
+      if (!result.writeID) throw Error("Missing journal reference")
+      expect(await host.request("loginom.write-outcome.check", { sessionID: id, callID: "tool-call" }))
+        .toMatchObject({ status: "unknown", writeID: result.writeID, operationId: id, acceptAvailable: true })
+      accepts.set(id, result.writeID)
+      expect(await checkBeforeContinue(id)).toEqual({ ready: false })
+      expect(await accept("other-chat", result.writeID)).toEqual({ status: "unknown" })
+      await prepare("peer-" + id, "peer-" + id, path)
+      await expect(write("blocked-before-accept-" + id, "peer-" + id)).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      await host.request("release", { run: "peer-" + id })
+      expect(await accept(id, result.writeID)).toMatchObject({
+        status: "resolved_by_user", step: { outcome: "check_required", persistence: "unknown", retryAvailable: false },
+      })
+      expect(await checkBeforeContinue(id)).toEqual({ ready: true, resolvedByUser: true })
+      const record = JSON.parse(await readFile(join(root, "write-outcomes", result.writeID + ".json"), "utf8"))
+      expect(record.acceptedFile).toEqual({
+        sha256: createHash("sha256").update(expectedCopy).digest("hex"),
+        size: expectedCopy.length,
+        time: Date.parse("2026-12-02T00:00:00.000Z"),
+      })
+      expect(await readFile(file)).toEqual(expectedCopy)
+    }
+
+    await host.close()
+    host = await launch()
+    await host.request("connection.ready", {})
+    for (const { id, path, file } of acceptanceCases) {
+      await writeFile(unsizedReadback, id.endsWith("-unsized") ? path : "")
+      expect(await check(id, id)).toMatchObject({ status: "resolved_by_user", acceptAvailable: true })
+      expect(await checkBeforeContinue(id)).toEqual({ ready: true, resolvedByUser: true })
+      await prepare("after-" + id, "after-" + id, path)
+      if (id.startsWith("restart-")) {
+        const modified = Buffer.from(expectedCopy)
+        modified[0] ^= 0xff
+        await writeFile(file, modified)
+        await expect(write("accepted-next-rejected-" + id, "after-" + id)).rejects.toMatchObject({
+          message: "LOGINOM_ACCEPTED_FILE_CHANGED",
+          details: { reason: expect.stringContaining("Файл изменился после принятия") },
+        })
+        expect(await readFile(file)).toEqual(modified)
+        const writeID = accepts.get(id)
+        if (!writeID) throw Error("Missing acceptance reference")
+        expect(await accept(id, writeID)).toMatchObject({ status: "resolved_by_user", acceptAvailable: true })
+      }
+      expect(await write("accepted-next-" + id, "after-" + id)).toMatchObject({ saved: true })
+      expect(await readFile(file, "utf8")).toBe("new saved contents")
+      expect(await check(id, id)).toMatchObject({ status: "resolved_by_user", acceptAvailable: false })
+      expect(await write("accepted-next-again-" + id, "after-" + id)).toMatchObject({ saved: true })
+      await host.request("release", { run: "after-" + id })
+    }
   } finally {
     await host.close()
   }
-}, 30_000)
+}, 55_000)
 
 test.each(["rejected", "invalid"])(
   "failed host startup confirms cleanup and exit before rejecting: %s",

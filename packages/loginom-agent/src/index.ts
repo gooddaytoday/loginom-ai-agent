@@ -19,8 +19,7 @@ import {
   TerminalPolicyRpc,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { ResumeWriteCheck, ResumeWriteResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
-import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
+import { ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
@@ -122,6 +121,10 @@ const writeOutcome = {
   methods: {
     check: {
       input: Schema.toStandardSchemaV1(WriteOutcomeInput),
+      output: Schema.toStandardSchemaV1(WriteOutcomeResult),
+    },
+    accept: {
+      input: Schema.toStandardSchemaV1(WriteOutcomeAccept),
       output: Schema.toStandardSchemaV1(WriteOutcomeResult),
     },
     checkBeforeContinue: {
@@ -1015,6 +1018,12 @@ export default (
         await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
         return ServiceHost.checkWriteOutcome(input, call.signal)
+      },
+      accept: async (input, call) => {
+        await bound(input.sessionID)
+        await ctx.session.get({ sessionID: input.sessionID })
+        call.signal.throwIfAborted()
+        return ServiceHost.acceptWriteOutcome(input, call.signal)
       },
       checkBeforeContinue: async (input, call) => {
         await bound(input.sessionID)

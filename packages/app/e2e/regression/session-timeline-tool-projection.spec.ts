@@ -2962,6 +2962,116 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
   })
 }
 
+for (const width of [1440, 390]) {
+  test(
+    "Loginom accepts the current contents after an uncertain Save at " + width + "px",
+    async ({ page }, testInfo) => {
+      const operationId = "interrupted-save"
+      const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
+      let accepted = false
+      const prompts: string[] = []
+      const blocked = "Исход сохранения неизвестен. Текущее содержимое файла станет исходным для дальнейших изменений."
+      const resolved = "Исход сохранения неизвестен. Текущее содержимое файла принято для дальнейших изменений."
+      const prompt = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String }))
+
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 900 },
+        reducedMotion: true,
+        sessionMessages: [
+          userMessage([userText("Сохрани пакет.")]),
+          assistantMessage([
+            toolPart(
+              "prt_interrupted_save",
+              "loginom_dock_action_run",
+              width === 390 ? "running" : "error",
+              {
+                action_key: "package.save_checkpoint",
+                operation_id: operationId,
+              },
+              {
+                error: "LOGINOM_CALL_UNCERTAIN",
+                ...(width === 1440 && {
+                  metadata: { loginom: { v: 1, operationId, state: "settled", status: "AMBIGUOUS" } },
+                }),
+              },
+            ),
+          ]),
+          {
+            id: "msg_save_interrupted",
+            type: "idle",
+            outcome: "interrupted",
+            time: { created: 1700000010000 },
+            interruption: { reason: "restart" },
+          },
+        ],
+        onRpc({ rpcID, method, body }) {
+          if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
+          if (rpcID === "loginom.appVerified" && method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+
+          if (rpcID === "loginom.package-state" && method === "snapshot")
+            return {
+              output: { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null },
+            }
+
+          if (rpcID !== "loginom.write-outcome") return
+
+          if (method === "checkBeforeContinue")
+            return {
+              output: accepted ? { ready: true, resolvedByUser: true } : { ready: false },
+            }
+
+          if (method === "accept") {
+            expect(body).toMatchObject({ input: { sessionID, writeID } })
+            accepted = true
+          } else if (method === "check") {
+            expect(body).toMatchObject({
+              input: width === 390 ? { sessionID, callID: "prt_interrupted_save" } : { sessionID, operationId },
+            })
+          } else return
+
+          return {
+            output: {
+              operationId,
+              writeID,
+              status: accepted ? "resolved_by_user" : "unknown",
+              acceptAvailable: true,
+            },
+          }
+        },
+        onPrompt: ({ body }) => void prompts.push(prompt(body).text),
+      })
+
+      const accept = page.getByRole("button", { name: "Принять текущее содержимое", exact: true })
+      const proceed = page.getByRole("button", { name: "Продолжить", exact: true })
+      await expect(accept).toBeEnabled()
+      await expect(page.getByText(blocked, { exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
+      await proceed.click()
+      await expect(page.getByText("Не удалось подтвердить исход записи в Loginom.")).toBeVisible()
+      expect(prompts).toEqual([])
+      await accept.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath("save-unknown-" + width + ".png"), animations: "disabled" })
+
+      await accept.click()
+      await expect(page.getByText(resolved, { exact: true })).toBeVisible()
+      await expect(page.getByRole("heading", { name: "Шаг применён" })).toHaveCount(0)
+      await page.reload()
+      await expect(page.getByText(resolved, { exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Принять текущее содержимое заново" })).toBeEnabled()
+      await proceed.click()
+      await expect
+        .poll(() => prompts)
+        .toEqual([
+          "Продолжи прерванный ход. Сначала проверь текущее состояние в Loginom и не повторяй подтверждённые изменения. " +
+            "Исход прежнего сохранения неизвестен. Пользователь принял текущее содержимое файла. Сначала прочитай пакет заново.",
+        ])
+    },
+  )
+}
+
 test("Loginom: error text without a valid operation does not offer write recovery", async ({ page }) => {
   await setupTimeline(page, {
     locale: "ru",

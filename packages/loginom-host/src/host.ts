@@ -15,8 +15,8 @@ import { connectionService, type RuntimeHandle } from "./connection/connection-s
 import { connectionStore, type ActiveConnection } from "./connection/connection-store"
 import type { CredentialCodec } from "./connection/credentials"
 import { recoveryStore } from "./connection/recovery-store"
-import { SavedCopyDigest, writeOutcomes, writeStep, type WriteOutcomeResult, type WriteRecord } from "./connection/write-outcomes"
-import { StepCheckResult, StepOperationId } from "./step-state"
+import { SavedCopyDigest, SaveFileSnapshot, writeOutcomes, writeStep, type WriteRecord } from "./connection/write-outcomes"
+import { StepCheckResult, StepOperationId, type WriteOutcomeResult } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { DashboardRead, DashboardDelete, DashboardDeleteResult, DashboardPublish, PublicationRef, PublicationSet, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
@@ -1040,7 +1040,11 @@ export async function createLoginomHost(options: {
     return { ...copy, missingPaths }
   }
 
-  async function readSavedWriteTarget(entry: WriteRecord, signal: AbortSignal, copy?: { path: string; missingPaths: string[] }) {
+  async function readSavedWriteTarget(entry: WriteRecord, signal: AbortSignal, options?: {
+    copy?: { path: string; missingPaths: string[] }
+    snapshot?: boolean
+  }) {
+    const { copy, snapshot } = options ?? {}
     const path = copy?.path ?? entry.baseline.packagePath
     if (!path) return
     signal.throwIfAborted()
@@ -1049,16 +1053,21 @@ export async function createLoginomHost(options: {
     const chat = createHash("sha256").update(randomUUID()).digest("hex")
     try {
       const current = generations.get(lease.generation)
-      if (!current || lease.generation !== entry.generation || writeServer(current.connection.url) !== entry.server) return
+      if (!current || writeServer(current.connection.url) !== entry.server) return
+      if (lease.generation !== entry.generation) {
+        if (!snapshot) return
+        const original = await connections.identity(entry.generation)
+        if (!original || packageCopyScope(original) !== packageCopyScope(current.connection)) return
+      }
       const child = await retain(current, chat, launch(current.connection, chat, "dashboard", signal))
       const cancel = () => { void child.close().catch(() => undefined) }
       signal.addEventListener("abort", cancel, { once: true })
       try {
         signal.throwIfAborted()
-        const digest = await child.request("write-outcome.readback", {
-          packagePath: path, ...(copy && { copy: { missingPaths: copy.missingPaths } }),
-        }, copy ? 25_000 : 7_000)
-        if (Schema.is(SavedCopyDigest)(digest) && (await service.api.status()).generation === entry.generation) return digest
+        const result = await child.request("write-outcome.readback", {
+          packagePath: path, ...(copy && { copy: { missingPaths: copy.missingPaths } }), ...(snapshot && { snapshot }),
+        }, copy || snapshot ? 25_000 : 7_000)
+        if ((await service.api.status()).generation === lease.generation) return result
       } finally {
         signal.removeEventListener("abort", cancel)
         try { await child.close() }
@@ -1364,17 +1373,36 @@ export async function createLoginomHost(options: {
     async checkRecordedStep(
       entry: WriteRecord,
       signal?: AbortSignal,
+      accept = false,
     ): Promise<typeof WriteOutcomeResult.Type & { observation: typeof StepCheckResult.Type }> {
       signal?.throwIfAborted()
       const observation = { state: "unavailable", retryAvailable: false } as const
       const unknown = { status: "unknown", step: writeStep("unknown"), observation } as const
       if (!writes || !writes.reserveCheck(entry)) return unknown
+      const accepted = { status: "resolved_by_user", step: writeStep("resolved_by_user"), observation } as const
+      const acceptSnapshot = async (signal: AbortSignal) => {
+        const snapshot = await readSavedWriteTarget(entry, signal, { snapshot: true })
+        signal.throwIfAborted()
+        if (!Schema.is(SaveFileSnapshot)(snapshot)) throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
+        await writes.accept(entry, snapshot)
+        return { ...accepted, acceptAvailable: true }
+      }
       try {
+        if (accept && (!signal || entry.effect !== "save" || !entry.baseline.packagePath)) return unknown
+        if (entry.status === "resolved_by_user") {
+          const acceptAvailable = writes.canReaccept(entry)
+          if (signal && accept) {
+            if (!acceptAvailable) throw Error("LOGINOM_CALL_BUSY")
+            return await acceptSnapshot(signal)
+          }
+          return { ...accepted, acceptAvailable }
+        }
+        if (entry.status !== "unknown") return { status: entry.status, step: entry.step ?? writeStep(entry.status), observation }
         if (entry.operation === "dock_prepare" && entry.copyRetryKey) {
-          if (!signal) return unknown
+          if (!signal || accept) return unknown
           const copy = await readPreparedCopy(entry)
           if (!copy) return unknown
-          const digest = await readSavedWriteTarget(entry, signal, copy)
+          const digest = await readSavedWriteTarget(entry, signal, { copy })
           const confirmed = digest === copy.baseline ? await readPreparedCopy(entry) : undefined
           signal.throwIfAborted()
           if (confirmed?.path !== copy.path || confirmed.baseline !== digest ||
@@ -1385,10 +1413,11 @@ export async function createLoginomHost(options: {
         }
         const operationId = entry.receipt.operationID
         if (generations.get(entry.generation)?.children.has(entry.chat)) {
-          if (!entry.receipt.fresh || !Schema.is(StepOperationId)(operationId)) return unknown
+          if (!Schema.is(StepOperationId)(operationId)) return unknown
           const result = await checkStepState(entry.chat, operationId, entry.generation, entry.receipt.owner)
           signal?.throwIfAborted()
           if (result !== "owner_lost") {
+            if (!entry.receipt.fresh || accept) return unknown
             if (result.state !== "observed") return { ...unknown, observation: result }
             const step = result.step
             if (step.outcome === "completed" || (step.outcome === "not_applied" && result.retryAvailable)) {
@@ -1401,13 +1430,16 @@ export async function createLoginomHost(options: {
         }
         // The step endpoint reports a live window; only the write RPC reads saved storage.
         if (!signal) return unknown
+        const acceptAvailable = entry.effect === "save" && !!entry.baseline.packagePath
+        if (accept && acceptAvailable) return await acceptSnapshot(signal)
         // After owner loss, the saved path only provides a byte observation. Matching the baseline
         // can mean a later restore, and a stream matching a Save receipt may outlive its path.
         const digest = await readSavedWriteTarget(entry, signal)
         signal.throwIfAborted()
         const before = entry.baseline.savedDigest
-        const readback = !digest ? "unavailable" : !before ? "observed" : digest === before ? "unchanged" : "changed"
-        return { ...unknown, readback }
+        const readback = !Schema.is(SavedCopyDigest)(digest) ? "unavailable" : !before ? "observed"
+          : digest === before ? "unchanged" : "changed"
+        return { ...unknown, readback, ...(acceptAvailable && { acceptAvailable }) }
       } finally {
         writes.release(entry)
       }

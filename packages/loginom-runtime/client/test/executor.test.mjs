@@ -24,7 +24,7 @@ import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {createStepRetry} from '../lib/step-retry.mjs';
 import {makeWorkspacePrepareCode,makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
-import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
+import {savedCopyDigest,savedCopySnapshot} from '../../src/saved-copy-readback.mjs';
 
 for (const platform of ['linux','macos','windows'])
 test('private Save As admits only the verified common package destination: '+platform, async () => {
@@ -59,6 +59,10 @@ function savedPackageBrowser(storage) {
   bg:{TBGFileOpenMode:{fomRead:'read'},TBGShareFileMode:{sfmShareDenyWrite:2},
    app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}}},
  })};
+ page.evaluateHandle=async(read,input)=>{
+  const resource=await page.evaluate(read,input);
+  return {evaluate:(fn,input)=>fn(resource,input),dispose:async()=>{}};
+ };
  return {pages:()=>[page]};
 }
 
@@ -77,6 +81,32 @@ test('an independent readback opens only the exact saved package in its bound se
  assert.deepEqual(opened,[]);
  assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),digest);
  assert.deepEqual(opened,[[saveReadPath,'read'],[saveReadPath,'read']]);
+});
+
+test('Save acceptance hashes a large unsized stream and refuses a format-preserving replacement',async()=>{
+ let saved=Buffer.alloc(16*1024*1024+1,19);
+ saved[saved.length-1]=42;
+ let replace=false;
+ const browser=savedPackageBrowser({
+  GetFileInfo:async()=>({Size:saved.length,Time:new Date(1000)}),
+  OpenFile:async()=>{
+   const snapshot=saved;
+   let offset=0;
+   return {ReadBuffer:async bytes=>{
+    bytes.set(snapshot.subarray(offset,offset+bytes.length));
+    offset+=bytes.length;
+    if (replace && offset===snapshot.length) {
+     saved=Buffer.from(snapshot);
+     saved[saved.length-1]^=1;
+     replace=false;
+    }
+   }};
+  },
+ });
+ assert.deepEqual(await savedCopySnapshot(browser,saveReadPath,saveReadBinding),
+  {sha256:saveReadHash(saved),size:saved.length,time:1000});
+ replace=true;
+ assert.equal(await savedCopySnapshot(browser,saveReadPath,saveReadBinding),null);
 });
 
 test('a Save readback confirms new bytes from streams without Size',async()=>{

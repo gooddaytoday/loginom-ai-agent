@@ -16,7 +16,7 @@ import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./pack
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
-import { WriteIntent, type WriteRecord } from "./connection/write-outcomes"
+import { SaveFileSnapshot, WriteIntent, type WriteRecord } from "./connection/write-outcomes"
 import { graphSteps } from "./manual-edits"
 import { DockReply, LoginomReceiptIdentity, loginomReceiptId, loginomResultState } from "./loginom-result"
 import { Invocation } from "./step-progress"
@@ -986,6 +986,15 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const requestID = data.id
           const stepProgress = "stepProgress" in input && input.stepProgress === true
           if (writes && write) {
+            const accepted = writes.acceptedFile(write)
+            if (accepted && write.baseline.packagePath) {
+              const snapshot = await runtime.request("write-outcome.readback", {
+                packagePath: write.baseline.packagePath, snapshot: true,
+              }, 25_000)
+              if (!Schema.is(SaveFileSnapshot)(snapshot)) throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
+              if (snapshot.sha256 !== accepted.sha256) throw Error("LOGINOM_ACCEPTED_FILE_CHANGED")
+              if (packageAborted()) throw Error("LOGINOM_RUN_ABORTED")
+            }
             if (!resumingWrite) await writes.dispatch(write)
             if (state.closed || run.released || run.packagePreparation?.signal.aborted ||
               (preparation?.waited && Date.now() >= preparation.deadline) || !service.hasRuntime(lease.generation, run.chat)) {
@@ -1070,6 +1079,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           const recoveryRequired = result.recoveryPending && !("activeWork" in result && result.activeWork === true)
+          if (recoveryRequired && write?.effect === "save") {
+            service.markRuntimeStale(run.chat)
+            await service.retireRuntime(run.chat)
+            throw uncertainCall(stepId)
+          }
           if (recoveryRequired && !writes) await abandon(run)
           if (recoveryRequired || ("readCleanupPending" in result && result.readCleanupPending === true))
             service.markRuntimeStale(run.chat)

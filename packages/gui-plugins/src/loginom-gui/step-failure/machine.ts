@@ -2,6 +2,7 @@ import {
   attemptsIn,
   facts,
   failedRead,
+  interruptedSave,
   isPoll,
   isRead,
   receiptPending,
@@ -37,7 +38,7 @@ type RecoveryUser = Pick<Extract<SessionMessageInfo, { type: "user" }>, "type" |
 export type RecoveryMessage =
   | RecoveryUser
   | Pick<Extract<SessionMessageInfo, { type: "assistant" }>, "type" | "id" | "content" | "time" | "finish">
-  | Pick<Extract<SessionMessageInfo, { type: "idle" }>, "type" | "id">
+  | Pick<Extract<SessionMessageInfo, { type: "idle" }>, "type" | "id" | "interruption">
 
 export type RetryOrigin = { callID: string; messageID?: string; before: number }
 
@@ -81,9 +82,10 @@ function recoverTurn(
   const original = source ? sources.get(source) : undefined
   const { attempts, read } = attemptsIn<SessionMessageAssistantTool>(turn, roots)
   let write: WriteFailure | undefined
+  const restarted = turn.some((message) => message.type === "idle" && message.interruption?.reason === "restart")
 
   for (const attempt of attempts) {
-    write = unresolvedWrite(attempt)
+    write = unresolvedWrite(attempt) ?? (restarted ? interruptedSave(attempt) : undefined)
 
     if (write) sources.set(write.id, { failure: write, messageID: attempt.messageID, call: attempt.call })
 
@@ -206,16 +208,28 @@ export function currentRecovery(history: History, state: (failure: Failure) => S
   const unresolved = history.writes.find((failure) => {
     const check = checkedOperation(failure, state(failure))
 
-    return check?.kind !== "applied" && check?.kind !== "not_applied" && failure.step?.outcome !== "not_applied"
+    return (
+      check?.kind !== "applied" &&
+      check?.kind !== "not_applied" &&
+      check?.kind !== "resolved_by_user" &&
+      check?.kind !== "missing" &&
+      failure.step?.outcome !== "not_applied"
+    )
   })
 
   if (!unresolved) {
-    if (history.current) return history.current
+    if (
+      history.current &&
+      checkedOperation(history.current.failure, state(history.current.failure))?.kind !== "missing"
+    )
+      return history.current
 
     const failed = history.writes.findLast((failure) => {
       if (history.attempted.has(failure.id)) return false
 
       const check = checkedOperation(failure, state(failure))
+
+      if (check?.kind === "resolved_by_user") return !!check.acceptWriteID
 
       return check?.kind !== "applied" && (check?.kind === "not_applied" || failure.step?.outcome === "not_applied")
     })
@@ -231,7 +245,8 @@ export function currentRecovery(history: History, state: (failure: Failure) => S
 }
 
 export type Check = { operationId: string } & (
-  | { kind: "applied" | "unknown"; step?: typeof Step.Type }
+  | { kind: "applied" | "missing"; step?: typeof Step.Type }
+  | { kind: "unknown" | "resolved_by_user"; step?: typeof Step.Type; acceptWriteID?: string }
   | { kind: "not_applied"; retryAvailable: boolean; step?: typeof Step.Type }
 )
 
@@ -301,5 +316,10 @@ export function canRetry(failure: Failure, state: State, retry?: Retry) {
 }
 
 export function needsCheck(failure: Failure, state: State, retry?: Retry) {
-  return failure.kind === "write" && retry?.status !== "failed" && !canRetry(failure, state, retry)
+  return (
+    failure.kind === "write" &&
+    checkedOperation(failure, state)?.kind !== "resolved_by_user" &&
+    retry?.status !== "failed" &&
+    !canRetry(failure, state, retry)
+  )
 }

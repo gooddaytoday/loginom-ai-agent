@@ -3,7 +3,7 @@ import { stepOperationIdPattern } from "./step-operation-id"
 
 export const StepOperationId = Schema.String.check(Schema.isPattern(stepOperationIdPattern))
 export const ResumeWriteCheck = Schema.Struct({ sessionID: Schema.NonEmptyString })
-export const ResumeWriteResult = Schema.Struct({ ready: Schema.Boolean })
+export const ResumeWriteResult = Schema.Struct({ ready: Schema.Boolean, resolvedByUser: Schema.optional(Schema.Boolean) })
 const Label = Schema.String.check(Schema.isMaxLength(240))
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const StepRef = Schema.Struct({ operationId: StepOperationId, label: Label })
@@ -15,6 +15,24 @@ export const Step = Schema.Struct({
   manualEditObserved: Schema.optionalKey(Schema.Literal(true)),
   persistence: Schema.Literals(["saved_through", "step_unsaved", "unknown"]),
   save: Schema.NullOr(Save),
+})
+
+export const WriteOutcomeInput = Schema.Struct({
+  sessionID: Schema.NonEmptyString,
+  writeID: Schema.optional(Schema.String),
+  callID: Schema.optional(Schema.NonEmptyString),
+  operationId: Schema.optional(StepOperationId),
+})
+export const WriteOutcomeAccept = Schema.Struct({ sessionID: Schema.NonEmptyString, writeID: Schema.NonEmptyString })
+export const WriteVerdict = Schema.Literals(["applied", "not_applied", "unknown", "resolved_by_user"])
+export const SavedCopyReadback = Schema.Literals(["unchanged", "changed", "observed", "unavailable"])
+export const WriteOutcomeResult = Schema.Struct({
+  status: WriteVerdict,
+  writeID: Schema.optional(Schema.String),
+  operationId: Schema.optional(StepOperationId),
+  step: Schema.optional(Step),
+  readback: Schema.optional(SavedCopyReadback),
+  acceptAvailable: Schema.optional(Schema.Boolean),
 })
 
 export const StepFields = Schema.Struct({
