@@ -1,6 +1,8 @@
-import { Card, itemID, itemRole, itemVersion } from "@loginom-ai-agent/loginom-hub-schema"
+import { Card, hubBundleUploadLimit, itemID, itemRole, itemVersion } from "@loginom-ai-agent/loginom-hub-schema"
 import { Rpc } from "@opencode/plugin/rpc"
 import { Schema } from "effect"
+
+export { hubBundleUploadLimit }
 
 export type HubCard = typeof Card.Type
 
@@ -28,6 +30,26 @@ const Installed = Schema.Struct({
 })
 export type HubInstallation = typeof Installed.Type
 
+const BundleEntry = Schema.Struct({
+  card: Card,
+  status: Schema.Literals(["new", "update", "installed", "blocked"]),
+  reason: Schema.optionalKey(Schema.Literals(["catalog", "policy", "admin", "internet", "agent", "kind", "version"])),
+  files: Schema.optionalKey(Preview.fields.files),
+})
+const BundlePreview = Schema.Struct({
+  ticket: Schema.optionalKey(Ticket),
+  name: Schema.String,
+  expires: Schema.Number,
+  currentExpires: Schema.Number,
+  older: Schema.Boolean,
+  items: Schema.Array(BundleEntry),
+})
+export type HubBundlePreview = typeof BundlePreview.Type
+export type HubBundleEntry = typeof BundleEntry.Type
+
+const confirmation = Schema.Struct({ ticket: Ticket, accepted: Schema.Boolean })
+const installErrors = { blocked: noData, preview: noData, consent: noData, installed: noData, invalid: noData, revoked: noData }
+
 export const HubCatalogRpc = Rpc.define({
   id: "loginom.hub-catalog",
   methods: {
@@ -45,9 +67,31 @@ export const HubCatalogRpc = Rpc.define({
       errors: { invalid: noData },
     },
     install: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({ ticket: Ticket, accepted: Schema.Boolean })),
+      input: Schema.toStandardSchemaV1(confirmation),
       output: Schema.toStandardSchemaV1(Installed),
-      errors: { blocked: noData, preview: noData, consent: noData, installed: noData, invalid: noData, revoked: noData },
+      errors: installErrors,
+    },
+    offlineInfo: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({})),
+      output: Schema.toStandardSchemaV1(Schema.Struct({
+        configured: Schema.Boolean,
+        expires: Schema.optionalKey(Schema.Number),
+      })),
+    },
+    previewBundle: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({
+        archive: Schema.String.check(
+          Schema.isMaxLength(Math.ceil(hubBundleUploadLimit / 3) * 4),
+          Schema.isMinLength(4),
+        ),
+      })),
+      output: Schema.toStandardSchemaV1(BundlePreview),
+      errors: { invalid: noData, expired: noData },
+    },
+    installBundle: {
+      input: Schema.toStandardSchemaV1(confirmation, { parseOptions: { onExcessProperty: "error" } }),
+      output: Schema.toStandardSchemaV1(Schema.Array(Installed)),
+      errors: { ...installErrors, expired: noData },
     },
   },
   events: {},

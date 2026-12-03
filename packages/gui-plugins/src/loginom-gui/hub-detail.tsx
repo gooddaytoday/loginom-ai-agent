@@ -5,13 +5,8 @@ import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import type definition from "./index"
 import { canInstall, transitionHubInstall, type HubInstall } from "./hub-install-machine"
+import { visibleText } from "./hub-review-text"
 
-function visibleText(text: string) {
-  return text.replace(
-    /\[(?=\[U\+)|(?![ \t\n])[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Zl}\p{Zp}\p{Zs}]/gu,
-    (char) => `[[U+${char.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}]]`,
-  )
-}
 
 export function HubDetail(props: {
   item: HubCard

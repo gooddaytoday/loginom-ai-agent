@@ -23,7 +23,7 @@ import type { CatalogResult, HubCard } from "./hub-catalog-contract"
 import { readOptional, stageCatalogTrust } from "./hub-catalog-trust"
 
 const delegated = [...itemRoles, "revocations"] as const
-const metadataFiles = ["root", "timestamp", "snapshot", "targets", ...delegated].map((role) => `${role}.json`)
+export const metadataFiles = ["root", "timestamp", "snapshot", "targets", ...delegated].map((role) => `${role}.json`)
 const decodeCard = Schema.decodeUnknownSync(Card)
 const decodeRevocations = Schema.decodeUnknownSync(Revocations, { onExcessProperty: "error" })
 const sha256Pattern = /^[a-f0-9]{64}$/u
@@ -161,12 +161,13 @@ export async function withOnlineCatalog<A>(
   }
 }
 
-async function verifyCatalog(dir: string, baseURL: URL, fetcher: CatalogFetcher) {
+export async function verifyCatalog(dir: string, baseURL: URL, fetcher: BaseFetcher, forceCache = false) {
   const update = new Updater({
     metadataDir: dir,
     metadataBaseUrl: new URL("metadata/", baseURL).href,
     targetBaseUrl: new URL("targets/", baseURL).href,
     fetcher,
+    forceCache,
   })
   await update.refresh()
 

@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { mkdtemp, mkdir, rm } from "node:fs/promises"
+import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
 import { isolatedEnv } from "../../../cli/test/fixture/environment"
+import { MockRpcError } from "./mock-api"
 import type { MockServerConfig } from "./mock-server"
 import { APP_READY_TIMEOUT } from "./waits"
 
@@ -26,11 +27,14 @@ export async function withHubCatalog(
   run: (fixture: {
     onRpc: NonNullable<MockServerConfig["onRpc"]>
     request: (method: string, input: Schema.JsonObject, location?: "other") => Promise<Response>
+    bundle: (name: "one" | "many" | "tampered" | "expired" | "foreign" | "incompatible") => Promise<Buffer>
+    installedFiles: (id: string) => Promise<readonly { path: string; text: string }[]>
     publish: (name:
       | "recovered" | "broken" | "foreign" | "rollback" | "revoked" | "restored"
       | "withdrawn-community" | "damaged-archive" | "damaged-revocations"
     ) => Promise<void>
   }) => Promise<void>,
+  options: { closed?: boolean } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "loginom-hub-browser-"))
 
@@ -38,7 +42,7 @@ export async function withHubCatalog(
     const tmp = join(root, "tmp")
     await mkdir(tmp)
 
-    const child = spawn("bun", [backend, root, "test/hub"], {
+    const child = spawn("bun", [backend, root, "test/hub", options.closed ? "device" : "online"], {
       cwd: root,
       stdio: ["ignore", "ignore", "inherit", "ipc"],
       env: isolatedEnv(root, {
@@ -83,9 +87,31 @@ export async function withHubCatalog(
 
           const response = await rpc(method, rpcBody(body), fixture.directory)
 
-          if (!response.ok) throw new Error(`Hub RPC answered HTTP ${response.status}: ${await response.text()}`)
+          if (!response.ok) {
+            const error = Schema.decodeUnknownSync(Schema.Struct({ type: Schema.String, message: Schema.String }))(
+              await response.json(),
+            )
+
+            return new MockRpcError(error)
+          }
 
           return Schema.decodeUnknownSync(Schema.Struct({ output: Schema.Unknown }))(await response.json())
+        },
+        async bundle(name) {
+          const response = await fetch(new URL(`bundle/${name}`, fixture.hub))
+
+          if (!response.ok) throw new Error(`Hub fixture has no bundle ${name}`)
+
+          return Buffer.from(await response.arrayBuffer())
+        },
+        async installedFiles(id) {
+          const path = join(root, "data", "loginom-ai-agent-dev", "hub", "installed", `${id}.json`)
+
+          const data = Schema.decodeUnknownSync(Schema.Struct({
+            files: Schema.Array(Schema.Struct({ path: Schema.String, text: Schema.String })),
+          }))(JSON.parse(await readFile(path, "utf8")))
+
+          return data.files
         },
         async publish(name) {
           const response = await fetch(new URL(`fixture/${name}`, fixture.hub), { method: "POST" })

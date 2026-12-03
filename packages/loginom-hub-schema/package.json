@@ -6,6 +6,7 @@
   "license": "MIT",
   "exports": {
     ".": "./src/catalog.ts",
+    "./bundle": "./src/bundle.ts",
     "./build": "./src/build.ts",
     "./digest": "./src/digest.ts",
     "./skill-tree": "./src/skill-tree.ts"

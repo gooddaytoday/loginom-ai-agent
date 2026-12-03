@@ -336,3 +336,110 @@ test("an open Hub preview cannot install a version withdrawn by signed metadata"
     })
   })
 })
+
+for (const width of [1440, 390]) {
+  test(`imports a signed Hub bundle at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 })
+    await withHubCatalog(async (hub) => {
+      await openDraft(page, { name: "OfflineHub", provider: mockModel, seed: { locale: "ru" }, onRpc: hub.onRpc })
+      await page.goto("/page/loginom-gui/catalog")
+      const dialog = page.getByRole("dialog")
+      const open = () => page.getByRole("button", { name: "Импорт из файла", exact: true }).click()
+      const close = () => dialog.getByRole("button", { name: "Закрыть", exact: true }).last().click()
+
+      const select = async (name: Parameters<typeof hub.bundle>[0]) => {
+        await dialog.locator("input[type=file]").setInputFiles({
+          name: `${name}.loginom-hub`,
+          mimeType: "application/zip",
+          buffer: await hub.bundle(name),
+        })
+      }
+
+      await open()
+      await select("one")
+      await expect(dialog).toHaveAccessibleName("Что будет установлено")
+      await expect(dialog.getByText("Действует до", { exact: true })).toBeVisible()
+      await expect(dialog.getByText("Описать показатели")).toBeVisible()
+      await expect(dialog.getByText("Попросите администратора новый файл каталога")).toBeVisible()
+      await gateScreenshot(page, info, "hub-import-one")
+      await dialog.getByRole("button", { name: "Установить (1)" }).click()
+      await expect(dialog).toHaveAccessibleName("Готово")
+      await close()
+
+      await open()
+      await select("many")
+      const install = dialog.getByRole("button", { name: "Установить (2)" })
+      await expect(install).toBeDisabled()
+      await expect(dialog.getByText("Уже установлено")).toBeVisible()
+      await expect(dialog.getByText("Из файла сейчас устанавливаются только навыки.")).toBeVisible()
+      await expect(dialog.getByText("Совместимость", { exact: false }).first()).toBeVisible()
+      const instructions = dialog.getByText("[[U+200B]]", { exact: false })
+      await expect(instructions).toContainText("<!-- HUB_REVIEW_COMMENT -->")
+      await expect(dialog.getByText("HUB_REFERENCE_ORIGINAL", { exact: false })).toBeVisible()
+      await gateScreenshot(page, info, "hub-import-many")
+      await instructions.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "hub-import-community")
+      await dialog.getByRole("checkbox").check()
+      await install.click()
+      await expect(dialog).toHaveAccessibleName("Готово")
+      await gateScreenshot(page, info, "hub-import-done")
+      await expect(await hub.installedFiles("community.clean-data")).toEqual([
+        { path: "SKILL.md", text: "# Проверка качества\nПроверьте пропуски и дубликаты\u200b.\n<!-- HUB_REVIEW_COMMENT -->\nСм. references/checklist.txt.\n" },
+        { path: "references/checklist.txt", text: "HUB_REFERENCE_ORIGINAL\nСначала посчитайте пропуски.\n" },
+      ])
+      await close()
+
+      await open()
+
+      for (const name of ["tampered", "foreign", "expired"] as const) {
+        await select(name)
+        await expect(dialog).toHaveAccessibleName("Файл нельзя установить")
+        await expect(dialog.getByRole("alert")).toContainText(name === "expired" ? "Срок действия файла истёк" : "Не удалось подтвердить")
+
+        if (name === "tampered") await gateScreenshot(page, info, "hub-import-invalid")
+        await dialog.getByRole("button", { name: "Выбрать другой файл" }).click()
+      }
+
+      await select("incompatible")
+      await expect(dialog.getByText("Нужна другая версия приложения.")).toBeVisible()
+      await expect(dialog.getByRole("button", { name: /Установить/ })).toBeDisabled()
+      await gateScreenshot(page, info, "hub-import-incompatible")
+    })
+  })
+}
+
+test("closed-network policy blocks unapproved community skills and confirmation rejects replacement bytes", async ({ page }) => {
+  await withHubCatalog(async (hub) => {
+    await openDraft(page, { name: "OfflineHub", provider: mockModel, seed: { locale: "ru" }, onRpc: hub.onRpc })
+    await page.goto("/page/loginom-gui/catalog")
+    await expect(page.getByText("Закрытый контур.", { exact: false }).first()).toBeVisible()
+    await page.getByRole("button", { name: "Импорт из файла", exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    const original = await hub.bundle("many")
+    await dialog.locator("input[type=file]").setInputFiles({
+      name: "many.loginom-hub",
+      mimeType: "application/zip",
+      buffer: original,
+    })
+    await expect(dialog.getByText("В закрытом контуре навыки «Сообщество» выключены", { exact: false })).toBeVisible()
+    await expect(dialog.getByRole("checkbox")).toHaveCount(0)
+
+    const result = await hub.request("previewBundle", { archive: original.toString("base64") })
+
+    const { output: { ticket } } = Schema.decodeUnknownSync(Schema.Struct({
+      output: Schema.Struct({ ticket: Schema.String }),
+    }))(await result.json())
+
+    const changed = await hub.request("installBundle", {
+      ticket,
+      accepted: false,
+      archive: (await hub.bundle("tampered")).toString("base64"),
+    })
+
+    expect(changed.ok).toBe(false)
+    expect((await hub.request("installBundle", { ticket, accepted: false }, "other")).ok).toBe(false)
+    await dialog.getByRole("button", { name: "Установить (2)" }).click()
+    await expect(dialog).toHaveAccessibleName("Готово")
+    expect((await hub.request("installBundle", { ticket: crypto.randomUUID(), accepted: true })).ok).toBe(false)
+  }, { closed: true })
+})

@@ -226,6 +226,9 @@ export default (
       {
         baseURL: new URL(Product.hub.url),
         trustedRoot: resources && isAbsolute(resources) ? join(resources, "hub", "root.json") : undefined,
+        offlineRoot: resources && isAbsolute(resources) ? join(resources, "hub", "offline-root.json") : undefined,
+        agentVersion: ctx.app.version,
+        adminDenied: (card) => options.skillPolicy(hubSkillID(card), true) === "deny",
         profile: join(Global.Path.data, "hub"),
       },
       async () => !options.terminalDisabled &&
