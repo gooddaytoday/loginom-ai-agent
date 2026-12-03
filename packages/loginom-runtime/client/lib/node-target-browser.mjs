@@ -4,6 +4,7 @@ import { NODE_TYPES, NODE_POSITION_MIN } from './node-contracts.mjs';
 import {activatePreparedWorkflow,needsPreparedWorkflowActivation} from './node-workflow-activation.mjs';
 import {bindAddOnlyDrop,readAddOnlyDrop,settleAddOnlyDrop} from './node-add-only-window.mjs';
 import {exportPaletteScroll} from './text-export-palette.mjs';
+import {schemaRowCountEvent} from './schema-row-counts.mjs';
 import {nodePlacementViewport,nodePlacementPoint,nodePlacementPosition,nodePlacementGap,nodePlacementOverflow,revealNodePlacement,samePlacementGraph} from './node-placement.mjs';
 
 // Read cached graph objects and rendered SVG only. Never dereference the data
@@ -116,12 +117,14 @@ export async function readGraph(page, task) {
         const edge={source:source.FGuid,output:output.FGuid,target:target.FGuid,input:input.FGuid};
         if(!tablePorts.has(output)||!tablePorts.has(input))return edge;
         const receipt=preparation.schemaPortReceipts?.get(output);
-        const connection=receipt?.links.get(link);
+        const connection=receipt?.launch?.outputs.get(link);
         if(!connection||receipt.workflow!==workflowNode||receipt.diagram!==diagram
           ||receipt.node!==source||receipt.nodeGuid!==source.FGuid||receipt.nodeCell!==source.FCell||receipt.nodeData!==source.data
           ||source.FStatus!==1||source.FRunning!==false||output.FStatus!==1
           ||receipt.port_guid!==output.FGuid||receipt.portCell!==output.FCell||receipt.portData!==output.data
-          ||connection.linkCell!==link.FCell||connection.input!==input||connection.inputGuid!==input.FGuid
+          ||connection.output!==output||connection.outputGuid!==output.FGuid
+          ||connection.outputCell!==output.FCell||connection.outputData!==output.data
+          ||connection.linkGuid!==link.FGuid||connection.linkCell!==link.FCell||connection.input!==input||connection.inputGuid!==input.FGuid
           ||connection.inputCell!==input.FCell||connection.inputData!==input.data||connection.owner!==target
           ||connection.ownerGuid!==target.FGuid||connection.ownerCell!==target.FCell||connection.ownerData!==target.data)return edge;
         if(!verifiedExecutions.has(receipt)){
@@ -129,7 +132,7 @@ export async function readGraph(page, task) {
           try {
             receipt.inspect({documentId:request.document_id,execution:receipt.execution,nodeData:source.data},
               ok=>{if(!ok)fail('Execution receipt changed');},receipt.process);
-            current=receipt.schemaInputsCurrent();
+            current=preparation.schemaLaunches?.get(source.FGuid)===receipt.launch&&receipt.launch.current();
           }catch{}
           verifiedExecutions.set(receipt,current);
         }
@@ -139,7 +142,10 @@ export async function readGraph(page, task) {
       });
       return {document:request.document_id,workflow:request.workflow_ref.workflow_id,nodes,links};
     }
-    if (workflowNode && !read_only) record.nodeTargetWorkflowNode=workflowNode;
+    if (workflowNode && !read_only) {
+      record.nodeTargetWorkflowNode=workflowNode;
+      record.schemaDiagram=diagram;
+    }
     const epochs=preparation.nodeTargetDomEpochs??{objects:new WeakMap(),next:0};
     if(!read_only)preparation.nodeTargetDomEpochs=epochs;
     const epoch=e=>{
@@ -1128,6 +1134,10 @@ export function createNodeTargetBrowserAdapter({execute,origin,build,pinned,reco
       }
     },
     observe:observeGraph,
+    noteSchemaSettingsChange(node,deadline){
+      const event={kind:'settings',documentId:node.document_id,nodeId:node.node_id,origin,build};
+      return call(`async page=>page.evaluate(${schemaRowCountEvent.toString()},${JSON.stringify(event)})`,deadline).catch(()=>false);
+    },
     observeInputLink:(value,nodeId,deadline)=>call(readCode(task({request:value,read_only:true,capture_input_for:nodeId})),deadline),
     async choosePosition(value,graph,deadline,signal,reserved){
       // Only new REST auto-placement and its private implicit encoder (the

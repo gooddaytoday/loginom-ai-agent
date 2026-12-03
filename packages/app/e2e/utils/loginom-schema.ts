@@ -235,7 +235,7 @@ export function openLoginomSchemaConversation(
                   ],
                   links: [
                     { ...link(3, 30, 4, 40), ...counted },
-                    link(4, 41, 5, 50),
+                    { ...link(4, 41, 5, 50), last_execution_row_count: 77 },
                     { ...link(36, 360, 5, 52), ...counted, last_execution_row_count: 98_765 },
                   ],
                 },

@@ -143,12 +143,12 @@ function LinkCount(props: {
   endpoints: string
   number: string
   description: string
-  time?: string
+  time: string
 }) {
   const [tapped, setTapped] = createSignal(false)
   const compact = () => props.anchor?.compact ?? true
 
-  const tooltip = () => (props.time ? `${props.description} · ${props.time}` : props.description)
+  const tooltip = () => `${props.description} · ${props.time}`
 
   return (
     <div
@@ -319,8 +319,9 @@ function WorkflowView(props: {
 
     return current.links.flatMap((link) => {
       const count = link.link.last_execution_row_count
+      const started = link.link.last_execution_started_at
 
-      if (count === undefined || link.source.port.port.kind !== "data" || link.target.port.port.kind !== "data")
+      if (count === undefined || started === undefined || link.source.port.port.kind !== "data" || link.target.port.port.kind !== "data")
         return []
 
       if (showingChanges() && !currentEdges().has(linkKey(link.link))) return []
@@ -331,7 +332,6 @@ function WorkflowView(props: {
 
       if (anchor) occupied.push(anchor)
 
-      const started = link.link.last_execution_started_at
       const from = nodeLabel(link.source.entry.node, props.t)
       const to = nodeLabel(link.target.entry.node, props.t)
 
@@ -341,7 +341,7 @@ function WorkflowView(props: {
           endpoints: `${from} → ${to}`,
           number,
           description: props.t("schema.linkRows", { from, to, number }),
-          time: started === undefined ? undefined : props.t("schema.runTime", { time: timeFormat().format(started) }),
+          time: props.t("schema.runTime", { time: timeFormat().format(started) }),
         },
       ]
     })

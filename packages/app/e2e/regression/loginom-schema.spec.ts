@@ -177,7 +177,7 @@ for (const width of [1280, 390]) {
       await page.screenshot({ path: testInfo.outputPath(`loginom-single-digits-${width}.png`), animations: "disabled" })
     })
 
-    test("shows confirmed table rows without labelling other connections", async ({ page }, testInfo) => {
+    test("shows timed table counts and hides untimed and variable counts", async ({ page }, testInfo) => {
       await openLoginomSchemaConversation(page, "row-counts")
 
       await openConversationDiagram(page)

@@ -293,10 +293,6 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(finish?.mode==='execute'&&finish.execution_id===request.execution.execution_id)request={...request,captureInput:true};
       const options={
         origin:targetOrigin,build:targetBuild,deadline:operation.deadline,
-        ...(launchEvidence&&{schemaLaunch:{
-          started_at:launchEvidence.started_at,root_id:launchEvidence.baseline.root_id,
-          previous_ids:launchEvidence.baseline.roots.map(process=>process.process_id),
-        }}),
       };
       const code=makeNodePortOutputCode(preparedNodeContext,request,options);
       snapshot=null;evidenceSnapshot=null;
@@ -1387,6 +1383,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         ||['finish_wizard','execute_wizard','apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(action.verb))
         ?Math.max(1,Math.floor(operation.deadline-now())):null;
       const code = processCode??makeWorkspaceUiCode({ mode: 'act', operation_id: id, action,
+        ...(executionBaseline&&preparedNodeContext&&['execute_graph_node','execute_wizard'].includes(action.verb)&&{
+          schema_launch:{rootId:executionBaseline.root_id,previousIds:executionBaseline.roots.map(process=>process.process_id)},
+        }),
         ...(openingWait||settlementWait?{deadline:operation.deadline}:{}),
         ...(action.verb==='execute_graph_node'?{deadline_at:operation.deadline}:{}),
         ...(preserveJoinMapping?{preserve_join_mapping:true}:{}),...(variablesUnionInputChange?{variables_union_input_change:true}:{}),

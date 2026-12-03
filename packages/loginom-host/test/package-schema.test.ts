@@ -219,15 +219,15 @@ test("window and saved links share endpoint GUIDs and only a matching table rece
     source: { ...savedLink.source, kind: "data", index: 4 },
     target: { ...savedLink.target, kind: "data", index: 2 },
   }
-  const receipt = { execution_id: "doc:root:1", port_guid: savedLink.source.port_guid, row_count: 0 }
-  expect(snapshot(receipt)).toEqual({ ...windowLink, last_execution_row_count: 0 })
   const started = Date.UTC(2026, 10, 27, 14, 5)
-  expect(snapshot({ ...receipt, execution_started_at: started })).toEqual({
+  const receipt = { execution_id: "doc:root:1", port_guid: savedLink.source.port_guid, row_count: 0, execution_started_at: started }
+  expect(snapshot({ ...receipt, execution_started_at: undefined })).toEqual(windowLink)
+  expect(snapshot(receipt)).toEqual({
     ...windowLink,
     last_execution_row_count: 0,
     last_execution_started_at: started,
   })
-  expect(snapshot({ ...receipt, execution_started_at: -1 })).toEqual({ ...windowLink, last_execution_row_count: 0 })
+  expect(snapshot({ ...receipt, execution_started_at: -1 })).toEqual(windowLink)
   expect(savedLink).not.toHaveProperty("last_execution_row_count")
   expect(snapshot()).toEqual(windowLink)
   expect(snapshot({ ...receipt, port_guid: edge.input })).toEqual(windowLink)

@@ -179,7 +179,7 @@ export async function setupPackageChanges(
         nodes: workflow.nodes.map((node) => ({ ...node, ports: node.ports.map((port) => ({ ...port, kind: "data" })) })),
         links: workflow.links.map((link) =>
           before || link.source.node_guid === "import"
-            ? { ...link, last_execution_row_count: before ? 98_765 : 0 }
+            ? { ...link, last_execution_row_count: before ? 98_765 : 0, last_execution_started_at: Date.UTC(2026, 10, 27, 14, 5) }
             : link,
         ),
       })),

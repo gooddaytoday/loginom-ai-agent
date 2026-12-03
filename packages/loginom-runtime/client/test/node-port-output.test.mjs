@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {cancelNodePortOutput,decodePortCell,makeNodePortOutputCode,nodePortOutputCleanupConfirmed,readNodePortOutput,variantCapability} from '../lib/node-port-output.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
+import {schemaRowCountEvent} from '../lib/schema-row-counts.mjs';
 import {collectNativeRuntime} from '../lib/collapse-native-runtime.mjs';
 import {nativeRuntimePins} from '../lib/collapse-native-runtime-pins.mjs';
 import {directNativeRuntimePins} from '../lib/direct-source-native-pins.mjs';
@@ -18,7 +19,7 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
  const crumb=el('MF;TF-1;cnrNaviMode;b.s_Scenario');crumb.textContent='Scenario';
  const tab=el(binding.workflow_ref.tab_tid),graph=el('MF;TF-1;ModelForm;cmpDiagram'),body=el('MF;TF-1;Graph;Import'),portDom=el(body.id+(treeOutput?';Output_DataTree-0':';Output_Data-0'));
  portDom.querySelectorAll=()=>[{getAttribute:k=>k==='href'?'/output_table_active.svg':null}];graph.children=[body,portDom];
- class PackageTreeNode{};class WorkFlowTreeNode{};class ModelForm{};
+ class PackageTreeNode{};class WorkFlowTreeNode{};class ModelForm{};class ModelNodeTreeNode{};
  const packageNode=new PackageTreeNode(),workflow=Object.assign(new WorkFlowTreeNode(),{ParentNode:packageNode}),session={};
  const proxy=(name,values)=>({...values,dispose:async()=>{disposed.push(name);}});
  const helper={FBaseProxy:null,$FData:null,$FCacheInitialized:false};
@@ -49,8 +50,11 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
  const root={internalId:'root',data:{loaded:true},childNodes:[group]},store={getRoot:()=>root,isLoading:()=>false};
  const tree=el('ConsoleForm;ProgressForm;trpProgress;treepanel;tree');
  const prep={document:null,id:'doc',receipts:new Map([['prepared',{phase:'verified',workflowId:'flow',tab,packageNode,nodeTargetWorkflowNode:workflow}]])};
- const document={querySelectorAll:q=>{if(q.startsWith('[data-tid^='))return [crumb];if(!q.startsWith('[data-tid='))return [];const tid=JSON.parse(q.slice(10,-1));return elements.has(tid)?[elements.get(tid)]:[];}};prep.document=document;
- const app={Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:model,Node:{data:{node:workflow}}}})}}}}}};
+ const listeners=new Map();
+ const document={addEventListener:(name,fn)=>listeners.set(name,fn),
+  querySelectorAll:q=>{if(q.startsWith('[data-tid^='))return [crumb];if(!q.startsWith('[data-tid='))return [];const tid=JSON.parse(q.slice(10,-1));return elements.has(tid)?[elements.get(tid)]:[];}};prep.document=document;
+ let active=workflow;
+ const app={Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,ModelNodeTreeNode,Application:{FInstance:{FMainForm:{Items:{Workspace:{getActiveTab:()=>({Controller:{FController:model,Node:{data:{node:active}}}})}}}}}};
  const context=vm.createContext({document,bg:{app,IBGDataSource:{},IBGDataTree:{__riid:83},rpc:{TIBGDataSourceRpcCachedInternal_Proxy:{GetValues:batch},TIBGDataSource_Proxy:{prototype:{GetValueAsString:getValueAsString}}}},Out:class {},location:{origin:'http://example.test'},__loginomDockPreparationV1:prep,Ext:{getCmp:id=>id===tree.id?{getStore:()=>store}:null},TextEncoder,getComputedStyle:()=>({visibility:'visible'}),Date:clock?class extends Date{static now(){return clock.now;}}:Date});
  const page={evaluate:async(fn,arg)=>structuredClone(await vm.runInContext('('+fn.toString()+')('+JSON.stringify(arg)+')',context))};
  const addLink=(id,source=port,subtype=1)=>{
@@ -64,7 +68,14 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
   return link;
  };
  const schema=()=>readGraph(page,{request:binding,types:[],origin:'http://example.test',build:'7.4.2',read_only:true,snapshot_details:true});
- return {page,binding,diagram:d,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,addLink,schema,
+ const confirmSettings=owner=>{
+  active=Object.assign(new ModelNodeTreeNode(),{ParentNode:workflow,FGuid:owner.FGuid});
+  const control={matches:()=>false,getAttribute:()=>binding.workflow_ref.prefix+';WizrdMCF;btnDone'};
+  listeners.get('click')?.({isTrusted:true,target:{closest:()=>control}});
+  owner.data.setting='changed';
+  active=workflow;
+ };
+ return {page,binding,diagram:d,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,addLink,schema,confirmSettings,
   run:(request,options)=>vm.runInNewContext('('+makeNodePortOutputCode(binding,request,{origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000,...options})+')')(page)};
 }
 
@@ -169,9 +180,15 @@ test('private input proof identifies the actual single linked port and disappear
 });
 
 const schemaPortRequest={port:0,execution,sampleRows:0,requireExactNumbers:true};
-
-test('a disconnected input hides the previous output count until the node runs again',async()=>{
- const f=fixture(),outgoing=f.addLink('filter');
+const schemaStartedAt=Date.UTC(2026,10,27,14,5);
+const schemaEvent=(f,event)=>f.page.evaluate(schemaRowCountEvent,{
+ documentId:f.binding.document_id,origin:'http://example.test',build:'7.4.2',...event,
+});
+async function observeSchemaLaunch(f,id='launch',previousIds=[]){
+ await schemaEvent(f,{kind:'launch',binding:f.binding,operationId:id,rootId:'root',previousIds,startedAt:schemaStartedAt});
+ await schemaEvent(f,{kind:'confirmed',binding:f.binding,operationId:id});
+}
+function addSchemaInput(f){
  const input={FGuid:'source-input',FCell:{parent:f.node.FCell},FType:0,FSubType:1,parent:f.node,data:{}};
  f.node.FPorts[0].FCollection.push(input);
  const donor=f.addLink('donor');
@@ -180,6 +197,60 @@ test('a disconnected input hides the previous output count until the node runs a
  upstream.FPorts[0].FCollection.push(output);
  donor.FSourcePort=output;
  donor.FTargetPort=input;
+ return {donor,upstream};
+}
+
+test('a first read after disconnect cannot label the output from an earlier launch',async()=>{
+ const f=fixture(),outgoing=f.addLink('filter');
+ addSchemaInput(f);
+ await observeSchemaLaunch(f);
+ f.diagram.FLinks.FCollection=[outgoing];
+ assert.equal((await f.run(schemaPortRequest)).output.row_count,1);
+ assert.deepEqual((await f.schema()).links,[{source:'node',output:portGuid,target:'filter',input:'filter-input'}]);
+});
+
+test('a link created after Execute waits for a new launch receipt',async()=>{
+ const f=fixture();
+ f.addLink('filter');
+ await observeSchemaLaunch(f);
+ f.addLink('new-filter');
+ const before=await f.schema();
+ assert.equal((await f.run(schemaPortRequest)).output.row_count,1);
+ const {links}=await f.schema();
+ assert.equal(links[0].row_count_receipt.row_count,1);
+ assert.deepEqual(links[1],before.links[1]);
+});
+
+for(const change of ['node settings','source settings','copy rollback'])test('a fresh schema drops the old count after '+change,async()=>{
+ const f=fixture();
+ f.addLink('filter');
+ const {upstream}=addSchemaInput(f);
+ await observeSchemaLaunch(f);
+ const before=await f.schema();
+ assert.equal((await f.run(schemaPortRequest)).output.row_count,1);
+ assert.equal((await f.schema()).links[0].row_count_receipt.row_count,1);
+ if(change==='copy rollback')await schemaEvent(f,{kind:'reset'});
+ else if(change==='source settings')f.confirmSettings(upstream);
+ else {
+  f.node.data.setting='changed';
+  await schemaEvent(f,{kind:'settings',nodeId:f.node.FGuid});
+ }
+ assert.equal((await f.run(schemaPortRequest)).verified,true);
+ assert.deepEqual((await f.schema()).links,before.links);
+});
+
+test('a table output without a verified launch time has no label',async()=>{
+ const f=fixture();
+ f.addLink('filter');
+ const before=await f.schema();
+ assert.equal((await f.run(schemaPortRequest)).output.row_count,1);
+ assert.deepEqual((await f.schema()).links,before.links);
+});
+
+test('a disconnected input hides the previous output count until the node runs again',async()=>{
+ const f=fixture(),outgoing=f.addLink('filter');
+ const {donor}=addSchemaInput(f);
+ await observeSchemaLaunch(f);
 
  const edge={source:'node',output:portGuid,target:'filter',input:'filter-input'};
  assert.equal((await f.run(schemaPortRequest)).output.row_count,1);
@@ -193,6 +264,7 @@ test('a disconnected input hides the previous output count until the node runs a
  assert.deepEqual((await f.schema()).links[0],edge);
 
  const next={...execution,execution_id:'doc:root:2',group_id:'2',process_id:'2.1',process_record_id:'next-child'};
+ await observeSchemaLaunch(f,'next-launch',['1']);
  const child={...f.child,internalId:'next-child',data:{...f.child.data,id:'2.1'}};
  f.root.childNodes.push({...f.group,internalId:'next-group',data:{...f.group.data,id:'2'},childNodes:[child]});
  f.dataSource.get_RowCount=async()=>0;
@@ -205,6 +277,7 @@ test('a completed table port receipt labels each confirmed outgoing edge, includ
  const variablePort={...otherPort,FGuid:'variable-output',FSubType:3,FCell:{parent:f.node.FCell}};
  f.node.FPorts[0].FCollection.push(otherPort,variablePort);
  f.addLink('filter');f.addLink('export');f.addLink('other-filter',otherPort);f.addLink('variable-user',variablePort,3);
+ await observeSchemaLaunch(f);
  const before=await f.schema();
  assert.deepEqual(before.links,[
   {source:'node',output:portGuid,target:'filter',input:'filter-input'},
@@ -216,7 +289,7 @@ test('a completed table port receipt labels each confirmed outgoing edge, includ
  assert.deepEqual((await f.schema()).links,before.links);
  assert.equal((await f.run(schemaPortRequest)).output.row_count,0);
  const {links,nodes}=await f.schema();
- const receipt={execution_id:execution.execution_id,port_guid:portGuid,row_count:0};
+ const receipt={execution_id:execution.execution_id,port_guid:portGuid,row_count:0,execution_started_at:schemaStartedAt};
  assert.deepEqual(links,[...before.links.slice(0,2).map(link=>({...link,row_count_receipt:receipt})),...before.links.slice(2)]);
  assert.equal(nodes[0].ports.find(port=>port.guid==='variable-output').kind,'variables');
 });
@@ -224,13 +297,14 @@ test('a completed table port receipt labels each confirmed outgoing edge, includ
 test('a link exposes only the launch time bound to its completed process, also after a reread',async()=>{
  const f=fixture({rows:[]});
  f.addLink('filter');
- const started=Date.UTC(2026,10,27,14,5);
- await f.run(schemaPortRequest,{schemaLaunch:{started_at:started,root_id:'root',previous_ids:['1']}});
- assert.equal((await f.schema()).links[0].row_count_receipt.execution_started_at,undefined);
- await f.run(schemaPortRequest,{schemaLaunch:{started_at:started,root_id:'root',previous_ids:[]}});
- assert.equal((await f.schema()).links[0].row_count_receipt.execution_started_at,started);
+ await observeSchemaLaunch(f,'unmatched',['1']);
  await f.run(schemaPortRequest);
- assert.equal((await f.schema()).links[0].row_count_receipt.execution_started_at,started);
+ assert.equal((await f.schema()).links[0].row_count_receipt,undefined);
+ await observeSchemaLaunch(f);
+ await f.run(schemaPortRequest);
+ assert.equal((await f.schema()).links[0].row_count_receipt.execution_started_at,schemaStartedAt);
+ await f.run(schemaPortRequest);
+ assert.equal((await f.schema()).links[0].row_count_receipt.execution_started_at,schemaStartedAt);
 });
 
 test('a rejected port read leaves the graph without a count',async()=>{
@@ -270,6 +344,7 @@ for(const [change,edit] of [
 ])test('the schema omits the previous count when '+change,async()=>{
  const f=fixture();
  f.addLink('filter');
+ await observeSchemaLaunch(f);
  const edge=(await f.schema()).links[0];
  assert.equal((await f.run(schemaPortRequest)).verified,true);
  assert.equal((await f.schema()).links[0].row_count_receipt.row_count,1);
