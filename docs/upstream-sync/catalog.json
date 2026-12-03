@@ -578,11 +578,11 @@
       "note": "Plugin inventory is ready without waiting for the bundled CLI; setup still resolves the CLI before starting a main plugin (LAB-2276).",
       "paths": ["packages/desktop/**"],
       "notes": {
-        "packages/desktop/src/main/index.ts": "LAB-3263: capture macOS launch URLs before Electron ready.",
+        "packages/desktop/src/main/index.ts": "LAB-3263: capture open-url and second-instance links before loading the lifecycle module.",
         "packages/desktop/src/main/constants.ts": "LAB-2918: select the URI scheme for the desktop channel. LAB-3263: use the same channel scheme on every OS.",
         "packages/desktop/src/main/lifecycle/environment.ts": "LAB-2918: register the desktop channel URI scheme.",
-        "packages/desktop/src/main/lifecycle/deep-link.ts": "LAB-2918: accept the channel URI from the command line on Windows at both cold and warm starts. LAB-3263: buffer early macOS open-url events.",
-        "packages/desktop/src/main/lifecycle/index.ts": "LAB-2918: pass the desktop channel URI scheme through link handling. LAB-3263: apply the channel filter to live and buffered macOS open-url events.",
+        "packages/desktop/src/main/lifecycle/deep-link.ts": "LAB-2918: accept the channel URI from the command line on Windows at both cold and warm starts. LAB-3263: buffer deep links received before the lifecycle module starts. Normalize the empty dashboard path Windows may add, as in 0.4.",
+        "packages/desktop/src/main/lifecycle/index.ts": "LAB-2918: pass the desktop channel URI scheme through link handling. LAB-3263: filter live and buffered open-url and second-instance links by channel.",
         "packages/desktop/test/loginom/windows-installed-smoke.ps1": "LAB-2918: check and mutate only the channel URI and updater cache, and match the registered executable.",
         "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2984: enable the Loginom settings check and save scenario and verify the Settings entry at the foot of the Desktop sidebar at wide and narrow widths."
       }

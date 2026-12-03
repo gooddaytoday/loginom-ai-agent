@@ -2,7 +2,7 @@
 import { marks } from "./lifecycle/marks"
 import { app } from "electron"
 import { acquireApplicationLock, configureApplication } from "./lifecycle/configure"
-import { captureOpenUrl } from "./lifecycle/deep-link"
+import { captureOpenUrl, captureSecondInstance } from "./lifecycle/deep-link"
 import { LoginomResources } from "./loginom/resources"
 import { join } from "node:path"
 import { markCrashSession, monitorMainCrashes } from "./native/crash-logging"
@@ -30,7 +30,8 @@ if (process.argv.includes("--verify-resources"))
     },
   )
 else if (acquireApplicationLock()) {
-  // macOS may deliver the launch URL before ready and before the lifecycle module loads.
+  // Buffer incoming links while the first window opens and before the lifecycle module loads.
+  app.on("second-instance", captureSecondInstance)
   if (process.platform === "darwin") app.on("open-url", captureOpenUrl)
   app.once("quit", monitorMainCrashes(writeCrash))
   const logs = logFiles()

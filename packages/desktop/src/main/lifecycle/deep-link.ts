@@ -1,17 +1,27 @@
-export const protocolUrls = (argv: readonly string[], scheme: string) =>
-  argv.filter((arg) => arg.startsWith(`${scheme}://`))
+export function protocolUrls(argv: readonly string[], scheme: string, platform = process.platform) {
+  const urls = argv.filter((arg) => arg.startsWith(`${scheme}://`))
+  if (platform !== "win32") return urls
 
-const earlyOpenUrls: string[] = []
+  // Windows may add an empty path to a dashboard URL before passing it on the command line.
+  const dashboard = `${scheme}://dashboard`
+  return urls.map((url) => (url.startsWith(`${dashboard}/?`) ? dashboard + url.slice(dashboard.length + 1) : url))
+}
+
+const earlyArgs: string[] = []
 
 export function captureOpenUrl(event: { preventDefault(): void }, url: string) {
   event.preventDefault()
-  earlyOpenUrls.push(url)
+  earlyArgs.push(url)
 }
 
-export function takeOpenUrls() {
-  return earlyOpenUrls.splice(0)
+export function captureSecondInstance(_event: unknown, argv: readonly string[]) {
+  earlyArgs.push(...argv)
+}
+
+export function takeEarlyUrls(scheme: string) {
+  return protocolUrls(earlyArgs.splice(0), scheme)
 }
 
 // macOS delivers links through open-url. Linux and Windows receive them on the command line.
 export const startupUrls = (argv: readonly string[], platform: NodeJS.Platform, scheme: string) =>
-  platform === "linux" || platform === "win32" ? protocolUrls(argv, scheme) : []
+  platform === "linux" || platform === "win32" ? protocolUrls(argv, scheme, platform) : []

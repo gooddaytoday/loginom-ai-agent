@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { desktopScheme } from "@loginom-ai-agent/product"
-import { captureOpenUrl, protocolUrls, startupUrls, takeOpenUrls } from "./deep-link"
+import { captureOpenUrl, captureSecondInstance, protocolUrls, startupUrls, takeEarlyUrls } from "./deep-link"
 
 const schemes = [
   ["prod", "loginom-ai-agent"],
@@ -22,7 +22,7 @@ test.each(schemes)("%s accepts only its own links at cold and warm starts", (cha
     expect(startupUrls(argv, platform, registered), platform).toEqual(platform === "darwin" ? [] : [link])
 })
 
-test("macOS launch events can reach the channel handler after startup", () => {
+test("links arriving while Desktop starts reach the channel handler once", () => {
   let handled = 0
   const event = {
     preventDefault: () => {
@@ -32,10 +32,11 @@ test("macOS launch events can reach the channel handler after startup", () => {
   const prod = "loginom-ai-agent://dashboard?id=1&action=create"
   const beta = "loginom-ai-agent-beta://dashboard?id=2&action=edit"
 
-  captureOpenUrl(event, prod)
+  const second = "loginom-ai-agent-beta://dashboard?id=3&action=create"
   captureOpenUrl(event, beta)
+  captureSecondInstance(event, ["desktop", prod, second])
 
-  expect(handled).toBe(2)
-  expect(protocolUrls(takeOpenUrls(), desktopScheme("beta"))).toEqual([beta])
-  expect(takeOpenUrls()).toEqual([])
+  expect(handled).toBe(1)
+  expect(takeEarlyUrls(desktopScheme("beta"))).toEqual([beta, second])
+  expect(takeEarlyUrls(desktopScheme("beta"))).toEqual([])
 })
