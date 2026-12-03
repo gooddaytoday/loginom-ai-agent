@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url"
 import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import type { Page } from "@playwright/test"
 import { Option, Schema } from "effect"
+import { SchemaPair } from "../../../gui-plugins/src/loginom-gui/package-schema/contract"
 import { MockRpcError } from "./mock-api"
 import {
   assistantID,
@@ -54,7 +55,7 @@ const reviewFixture = fileURLToPath(new URL("../../../loginom-agent/test/fixture
 
 type Case = "changes" | "setting" | "large-setting" | "oversize-setting" | "replaced-import" | "large-replaced-import"
   | "oversize-replaced-import" | "hidden" | "ports" | "large-ports" | "range" | "union" | "credentials" | "fanout" | "snapshot-only"
-  | "encoding"
+  | "encoding" | "empty-copy"
 
 function publishedReview(scenario: Case) {
   type Publication = {
@@ -112,6 +113,7 @@ export async function setupPackageChanges(
     newTimeline?: boolean
     review?: Case
     wrongSchemaRevision?: boolean
+    schemaLinkCounts?: boolean
     state?: ReturnType<typeof packageChangesState>
   } = {},
 ) {
@@ -162,6 +164,33 @@ export async function setupPackageChanges(
 
   if (options.truncated) Object.assign(defaultReview, { summary: { added: 1, changed: 148, removed: 1 } })
   const review = options.review ? publishedReview(options.review) : defaultReview
+
+  if (options.schemaLinkCounts) {
+    const pair = review && "schemaPair" in review ? review.schemaPair : undefined
+
+    if (!pair) throw Error("Expected a complete Save comparison")
+
+    const fixtures = Schema.decodeUnknownSync(SchemaPair)(pair)
+
+    const snapshot = (side: SchemaPair["before"], before: boolean) => ({
+      ...side,
+      workflows: side.workflows.map((workflow) => ({
+        ...workflow,
+        nodes: workflow.nodes.map((node) => ({ ...node, ports: node.ports.map((port) => ({ ...port, kind: "data" })) })),
+        links: workflow.links.map((link) =>
+          before || link.source.node_guid === "import"
+            ? { ...link, last_execution_row_count: before ? 98_765 : 0, last_execution_started_at: Date.UTC(2026, 10, 27, 14, 5) }
+            : link,
+        ),
+      })),
+    })
+
+    const mutableJson = Schema.decodeUnknownSync(Schema.MutableJson)
+
+    pair.before = mutableJson(snapshot(fixtures.before, true))
+    pair.after = mutableJson(snapshot(fixtures.after, false))
+  }
+
   if (options.wrongSchemaRevision) {
     const pair = review && "schemaPair" in review ? review.schemaPair : undefined
 
