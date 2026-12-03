@@ -5,6 +5,7 @@ import { conversationPackageAction, localPackageUploadPermission, packagePermiss
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
 import { basename, extname, isAbsolute, join, resolve } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
+import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
@@ -41,6 +42,7 @@ import { DashboardTarget } from "./dashboard-target"
 import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
+import { diagnostics } from "./diagnostics"
 import { dockTools } from "./dock"
 import { documentationCopies } from "./documentation-copies"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
@@ -560,7 +562,8 @@ export default (
     // `package-docs` grant.
     const profiles = join(Global.Path.data, "file-profiles")
     const files = await localFiles(ctx, profiles)
-    const { settledStatus, ...loginomSettings } = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
+    const connection = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
+    const { settledStatus, ...loginomSettings } = connection
     const connectionNeeded = (value: Status) =>
       value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
       (value.state !== "ready" && value.failed)
@@ -959,6 +962,7 @@ export default (
       },
     })
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, loginomSettings)
+    await ctx.rpc.register(DiagnosticsRpc, await diagnostics(ctx.model, connection, ctx))
     const network = ServiceHost.networkSettings()
     if (network) await ctx.rpc.register(NetworkSettingsRpc, network)
     await ctx.rpc.register(InstructionsDefinition, {

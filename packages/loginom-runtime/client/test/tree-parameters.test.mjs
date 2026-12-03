@@ -99,7 +99,7 @@ for(const saved of [false,true])test('JSON tree configure confirms '+(saved?'sav
 
 test('tree-to-table global index is optional on new nodes, bounded and bound to the repeated array',()=>{
  const request={target:{kind:'new',type:'trees.to_table'},inputs:[{input:0}],mappings:[]};
- const base={selected_paths:['/items/sku'],repeat_parents:true,composite_names:false,composite_labels:false,label_separator:'.'};
+ const base={selected_paths:['/items/sku'],repeat_parents:true,composite_names:false,composite_labels:false};
  validateTreeParameters(base,'selected_nodes',request);
  validateTreeParameters({...base,global_index_paths:['/items']},'selected_nodes',request);
  validateTreeParameters({...base,global_index_paths:[]},'selected_nodes',request);
@@ -400,10 +400,11 @@ test('JSON tree Variant preflight admits scalar subtype changes and retains cont
 
 test('tree-to-table admits native composite names, labels and the five separators; other values refuse before UI',()=>{
  const request={target:{kind:'new',type:'trees.to_table'},inputs:[{input:0}],mappings:[]};
- const base={selected_paths:['/items/code'],repeat_parents:true,composite_names:false,composite_labels:false,label_separator:'.'};
+ const base={selected_paths:['/items/code'],repeat_parents:true,composite_names:false,composite_labels:false};
  validateTreeParameters(base,'selected_nodes',request);
+ assert.throws(()=>validateTreeParameters({...base,composite_labels:true},'selected_nodes',request),/requires every documented parameter/);
  for(const label_separator of ['.','|',' ','-','_'])validateTreeParameters({...base,composite_names:true,composite_labels:true,label_separator},'selected_nodes',request);
- for(const label_separator of [';','','..','/',1])assert.throws(()=>validateTreeParameters({...base,label_separator},'selected_nodes',request),/label_separator/);
+ for(const label_separator of [';','','..','/',1])assert.throws(()=>validateTreeParameters({...base,composite_labels:true,label_separator},'selected_nodes',request),/label_separator/);
  for(const k of ['composite_names','composite_labels'])assert.throws(()=>validateTreeParameters({...base,[k]:'true'},'selected_nodes',request),new RegExp(k));
 });
 function compositeState(){
@@ -411,7 +412,7 @@ function compositeState(){
  state.node_tree.nodes=state.node_tree.nodes.map((n,index)=>({...n,index,parent:[null,0,0,2,2][index]}));
  const box=key=>({tid:W+key+';ValueControl;DisplayEl',ref:key,allowed_actions:['click']});
  state.ui.elements.push(box('pedCompositeColumnNames'),box('pedCompositeColumnDisplayNames'),
-  {tid:W+'pedCompositeDisplayNameSeparator;ValueControl;trg_picker',ref:'picker',allowed_actions:['click']});
+  {tid:W+'pedCompositeDisplayNameSeparator;ValueControl;trg_picker',ref:'picker',allowed_actions:[]});
  return state;
 }
 function compositeChannel(state,performed){
@@ -420,7 +421,10 @@ function compositeChannel(state,performed){
   const action=o.resolve(state);if(action.verb!=='click'){state.wizard.stage='done';return;}
   performed.push(action.ref);const t=state.node_tree;
   if(action.ref==='pedCompositeColumnNames')t.composite_names=!t.composite_names;
-  else if(action.ref==='pedCompositeColumnDisplayNames')t.composite_labels=!t.composite_labels;
+  else if(action.ref==='pedCompositeColumnDisplayNames'){
+   t.composite_labels=!t.composite_labels;
+   state.ui.elements.find(e=>e.ref==='picker').allowed_actions=t.composite_labels?['click']:[];
+  }
   else if(action.ref==='picker')for(const [name,value] of Object.entries(options))
    state.ui.elements.push({tid:W+'pedCompositeDisplayNameSeparator;ValueControl;boundlist;'+name,ref:'option:'+value,label:name,role:'option',allowed_actions:['click']});
   else if(action.ref.startsWith('option:')){t.label_separator=action.ref.slice(7);state.ui.elements=state.ui.elements.filter(e=>!e.tid.includes(';boundlist;'));}
@@ -434,10 +438,19 @@ for(const [label_separator,clicks] of [['|',['picker','option:|']],[' ',['picker
   assert.deepEqual(performed,['pedCompositeColumnNames','pedCompositeColumnDisplayNames',...clicks]);
   assert.deepEqual([result.configuration.composite_names,result.configuration.composite_labels,result.configuration.label_separator],[true,true,label_separator]);
  });
+test('tree-to-table changes the separator when existing composite labels are already enabled',async()=>{
+ const implementation=tableImplementation(),request={finish:'execute',target:{kind:'existing'}};
+ const state=compositeState(),performed=[],channel=compositeChannel(state,performed);
+ state.node_tree.composite_labels=true;
+ state.ui.elements.find(e=>e.ref==='picker').allowed_actions=['click'];
+ const result=await implementation.configure(channel,{label_separator:'_'},{request});
+ assert.equal(result.configuration.label_separator,'_');
+ assert.equal(result.configuration.composite_labels,true);
+});
 test('tree-to-table keeps the plain dot settings without clicks and refuses a separator that does not settle',async()=>{
  let state=compositeState(),performed=[];
  const plain=await tableImplementation().configure(compositeChannel(state,performed),
-  {repeat_parents:true,composite_names:false,composite_labels:false,label_separator:'.'},{request:{finish:'execute',target:{kind:'new'}}});
+  {repeat_parents:true,composite_names:false,composite_labels:false},{request:{finish:'execute',target:{kind:'new'}}});
  assert.deepEqual(performed,[]);assert.equal(plain.configuration.label_separator,'.');
  state=compositeState();performed=[];const channel=compositeChannel(state,performed),perform=channel.perform;
  channel.perform=async o=>{const a=o.resolve(state);if(a.ref?.startsWith?.('option:')){performed.push(a.ref);return;}return perform(o);};
