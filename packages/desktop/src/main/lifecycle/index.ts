@@ -16,7 +16,7 @@ import { safeWebContentsURL } from "../windows/state"
 import { getLastFocusedWindow, getMainWindows, mainWindows } from "../windows"
 import type { Scope } from "@opencode/plugin/gui/host"
 import { APP_SCHEME } from "../constants"
-import { protocolUrls, startupUrls } from "./deep-link"
+import { captureOpenUrl, captureSecondInstance, protocolUrls, startupUrls, takeEarlyUrls } from "./deep-link"
 import { marks } from "./marks"
 import {
   createDriver,
@@ -205,10 +205,18 @@ const runtime = Layer.effect(
       if (!urls.length) focusWindow(getLastFocusedWindow())
     }
 
+    const receiveOpenUrl = (url: string) => {
+      const urls = protocolUrls([url], APP_SCHEME)
+
+      if (!urls.length) return
+
+      runFork(Effect.logInfo("deep link received via open-url", { url }))
+      receive(urls)
+    }
+
     const openUrl = (event: Event, url: string) => {
       event.preventDefault()
-      runFork(Effect.logInfo("deep link received via open-url", { url }))
-      receive([url])
+      receiveOpenUrl(url)
     }
 
     const beforeQuit = (event: Event) => {
@@ -252,6 +260,16 @@ const runtime = Layer.effect(
 
     app.on("second-instance", secondInstance)
     app.on("open-url", openUrl)
+    app.off("second-instance", captureSecondInstance)
+
+    if (process.platform === "darwin") app.off("open-url", captureOpenUrl)
+    const earlyUrls = takeEarlyUrls(APP_SCHEME)
+
+    if (earlyUrls.length) {
+      runFork(Effect.logInfo("deep links received during startup", { urls: earlyUrls }))
+      receive(earlyUrls)
+    }
+
     app.on("before-quit", beforeQuit)
     app.on("will-quit", willQuit)
     app.on("child-process-gone", childProcessGone)
