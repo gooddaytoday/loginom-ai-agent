@@ -16,7 +16,7 @@ AppImage также требует системные библиотеки GTK, 
 
 ## Сборка
 
-Из корня репозитория установите workspace-зависимости командой `bun install --frozen-lockfile` с Bun 1.4.4. Для сборки runtime нужны Node 24.19.0 и Chromium revision 1246; точные хеши и версии находятся в `packages/product/loginom-release.json`. Добавьте закреплённый Node и его npm в `PATH` только на время сборки.
+Из корня репозитория установите workspace-зависимости командой `bun install --frozen-lockfile` с Bun 1.4.4. Для сборки runtime нужны Node 24.19.0 и Chromium revision 1246; точные хеши и версии находятся в `packages/product/loginom-release.json`. В `PATH` на время сборки нужны закреплённые `bun`, `bunx`, `node` и `npm`.
 
 Затем установить зависимости клиента Dock закреплённым Node, как в CI (`.github/actions/setup-loginom-inputs`). Без них `bun run build` завершается ошибкой `Could not resolve "yaml"`. Из `packages/loginom-runtime/client`:
 
@@ -36,12 +36,12 @@ export LOGINOM_AI_AGENT_CHANNEL=prod
 export LOGINOM_AI_AGENT_NODE_SOURCE=/absolute/cache/node-v24.19.0-linux-x64/bin/node
 export LOGINOM_AI_AGENT_BROWSER_SOURCE=/absolute/cache/browsers
 export LOGINOM_AI_AGENT_PTY_BIN=/absolute/cache/pty/loginom-ai-agent-pty
-export LOGINOM_AI_AGENT_TARGET=linux-x64-baseline
 export CSC_IDENTITY_AUTO_DISCOVERY=false
-bun run --cwd packages/cli build --skip-install --skip-web-ui
+LOGINOM_AI_AGENT_TARGET=linux-x64-baseline bun run --cwd packages/cli build --skip-install --skip-web-ui
 test -x packages/cli/dist/cli-linux-x64-baseline/bin/opencode
 (
   cd packages/desktop
+  export LOGINOM_AI_AGENT_TARGET=linux-x64
   "$LOGINOM_AI_AGENT_NODE_SOURCE" node_modules/electron/install.js
   bun run build
   bun x --no-install electron-builder --linux deb --x64 --publish never --config electron-builder.config.ts
@@ -53,6 +53,8 @@ test -x packages/cli/dist/cli-linux-x64-baseline/bin/opencode
 Штатный installer зависимости Electron подготавливает её `dist`, необходимый release manifest. Упаковщик скачивает собственный Electron отдельно и не заменяет этот шаг.
 
 DEB появится в `packages/desktop/dist/loginom-ai-agent-linux-amd64.deb`.
+Desktop для цели `linux-x64` берёт уже собранный CLI из
+`packages/cli/dist/cli-linux-x64-baseline`.
 Чтобы получить все Linux-форматы (AppImage, DEB и RPM), из `packages/desktop`
 вместо прямого вызова `electron-builder` выполните `bun run pack`, как в CI.
 Runtime вне ASAR включает собственные Node, Playwright/MCP, Chromium и исходники клиента Dock. Ресурсы проверяются по `resource-manifest.json`. При первом запуске не выполняется установка npm или браузера.
