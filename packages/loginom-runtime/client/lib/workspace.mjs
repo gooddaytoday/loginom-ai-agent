@@ -9,7 +9,8 @@ export const editedDraftAdvice = 'Keep the manual changes in the open Loginom wi
 
 export function verifyRetainedDraft(key) {
   const draft=globalThis.__loginomDockPreparationV1?.retainedDraft;
-  return !!draft&&draft.key===key&&draft.verify(false);
+  if(draft?.key!==key)return false;
+  return draft.verify(false)===true?true:'RETAINED_DRAFT_CHANGED';
 }
 
 export function verifyRetainedStep(ticket) {
@@ -26,6 +27,12 @@ async function captureWorkspaceStep(page, options) {
     const refused=reason=>({status:'NOT_READY',reason});
     if(location.origin!==origin||location.pathname!==pathname||app?.Version!==expectedBuild
       ||state?.document!==document||workflowRef&&state.id!==workflowRef.document_id) return refused('WORKFLOW_LOST');
+    if(captureDraft){
+      state.retainedDraft?.dispose?.();
+      delete state.retainedDraft;
+      // Remember the opening even if its controls cannot be safely sampled.
+      if(continuation.node.surface==='wizard')state.retainedDraft={key:continuation.observed.key,verify:()=>false};
+    }
     if([...state.receipts.values()].some(r=>r.restore?.pending||r.restore?.replaced))return refused('NATIVE_MESSAGE_BOX_BLOCKED');
     const activation=state.stepActivation;
     const request=JSON.stringify({session:sessionId,intent,packagePath,workflowRef});
@@ -138,9 +145,17 @@ async function captureWorkspaceStep(page, options) {
       const roots=[root,...dialogs], modelNode=model.FModelNode, proxy=packageNode.Package;
       const diagram=model.FDiagram, view=model.FView, enginePort=model.FModelEnginePort, socket=model.FModelSocket;
       const file=packageNode.PackageFileName, nodeGuid=activeNode?.FGuid;
+      const watchWizard=captureDraft&&node.surface==='wizard';
+      const editors='.CodeMirror,.monaco-editor,.ace_editor';
+      const fieldSelector='input:not([type="hidden"]),textarea,select,[contenteditable],.x-form-checkbox,.x-form-radio,'+editors
+        +(node.surface==='wizard'?',.x-grid-row,.x-grid-checkcolumn':'');
       const draft=()=>{
-        const fields=[...new Set(roots.flatMap(root=>[...root.querySelectorAll(
-          'input,textarea,select,[contenteditable],.CodeMirror,.monaco-editor,.ace_editor,.x-form-checkbox,.x-form-radio')]))].filter(visible);
+        const fields=[...new Set(roots.flatMap(root=>[...root.querySelectorAll(fieldSelector)]))].filter(field=>{
+          if(!watchWizard)return visible(field);
+          // A hidden page can contain an edit after the visible page returns to its original state.
+          const editor=field.closest(editors);
+          return !editor||editor===field;
+        });
         if(fields.length>512)return null;
         const values=[];let size=0;
         for(const field of fields){
@@ -148,6 +163,7 @@ async function captureWorkspaceStep(page, options) {
           let value;
           // Loginom Ext check state lives on the owner, not in input.value or .checked.
           if(field.matches('.x-form-checkbox,.x-form-radio'))value=JSON.stringify(['ext',!!field.closest('.x-form-cb-checked')]);
+          else if(field.matches('.x-grid-checkcolumn'))value=JSON.stringify(field.classList.contains('x-grid-checkcolumn-checked'));
           else if(field.matches('.CodeMirror')){
             const editor=field.CodeMirror,doc=editor?.getDoc?.();
             if(editor?.getWrapperElement?.()!==field||!doc||typeof doc.getLine!=='function')return null;
@@ -171,14 +187,17 @@ async function captureWorkspaceStep(page, options) {
           if((size+=value.length)>65536)return null;
           values.push(value);
         }
-        return {fields,values,focus:fields.includes(document.activeElement)?document.activeElement:null};
+        return {fields,values,visibleFields:watchWizard?fields.filter(visible):fields,
+          focus:fields.includes(document.activeElement)?document.activeElement:null};
       };
       const original=draft();
-      if(!original)return {status:'UNAVAILABLE'};
+      if(!original)return !captureDraft&&node.surface==='wizard'?refused('RETAINED_DRAFT_CHANGED'):{status:'UNAVAILABLE'};
       ui.captureMutations(ui.observer.takeRecords());
       surface={node,crumbs,document:ui.epoch,revision:ui.revision,dialogs:dialogRefs,detail:observed.detail};
       const revision=ui.revision;
       const originalValues=new Map(original.fields.map((field,i)=>[field,original.values[i]]));
+      const sameFields=(a,b)=>a.length===b.length&&a.every((field,i)=>field===b[i]);
+      let wizardChanged;
       verifySurface=(exactWindow=true)=>{
         if(location.origin!==origin||location.pathname!==pathname||app.Version!==expectedBuild
           ||state!==globalThis.__loginomDockPreparationV1||state.document!==document
@@ -194,6 +213,7 @@ async function captureWorkspaceStep(page, options) {
             :model.FView!==view||view?.el?.dom!==root)
           ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false
           ||!roots.every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return false;
+        if(wizardChanged?.())return 'RETAINED_DRAFT_CHANGED';
         ui.captureMutations(ui.observer.takeRecords());
         const live=draft();
         // Native inputs can change without a mutation. Compare values only
@@ -201,10 +221,33 @@ async function captureWorkspaceStep(page, options) {
         if(live?.fields.some((field,i)=>originalValues.has(field)&&originalValues.get(field)!==live.values[i]))
           return 'RETAINED_DRAFT_CHANGED';
         return !!live&&(!exactWindow||ui.revision===revision&&live.focus===original.focus)
-          &&live.fields.length===original.fields.length&&live.fields.every((field,i)=>field===original.fields[i]);
+          &&sameFields(live.fields,original.fields)
+          &&(!watchWizard||sameFields(live.visibleFields,original.visibleFields));
       };
       if(captureDraft){
-        state.retainedDraft={key:observed.key,verify:verifySurface};
+        const opening={key:observed.key,verify:verifySurface};
+        if(watchWizard){
+          // A rebuilt page can remove the controls carrying an edit before the next snapshot.
+          let changed=false;
+          const parent=root.parentElement,events=new AbortController();
+          const markChanged=()=>{changed=true;opening.dispose();};
+          const containsField=node=>node.nodeType===1
+            &&(originalValues.has(node)||node.matches(fieldSelector)||node.querySelector(fieldSelector));
+          const inspectMutations=records=>{
+            if(records.some(record=>{
+              const moved=[...record.addedNodes,...record.removedNodes];
+              return record.target===parent?moved.includes(root):moved.some(containsField);
+            }))markChanged();
+          };
+          const observer=new MutationObserver(inspectMutations);
+          opening.dispose=()=>{observer.disconnect();events.abort();};
+          observer.observe(root,{subtree:true,childList:true});
+          if(parent)observer.observe(parent,{childList:true});
+          for(const event of ['beforeinput','input','change'])
+            root.addEventListener(event,markChanged,{capture:true,signal:events.signal});
+          wizardChanged=()=>{inspectMutations(observer.takeRecords());return changed;};
+        }
+        state.retainedDraft=opening;
         return {status:'READY'};
       }
     }else if(!samePath(source.crumbs,crumbs)){
@@ -246,10 +289,11 @@ async function captureWorkspaceStep(page, options) {
         return refused('WORKFLOW_CHANGED');
       if(surface){
         const key=continuation.observed.key,previous=state.retainedStep,opening=state.retainedDraft;
-        const openingState=opening?.key===key&&opening.verify(false);
+        const hasOpening=opening?.key===key;
+        const openingState=hasOpening&&opening.verify(false);
         const previousState=previous?.key===key&&previous.verify();
         const currentState=verifySurface();
-        if([openingState,previousState,currentState].includes('RETAINED_DRAFT_CHANGED'))
+        if(hasOpening&&openingState!==true||[previousState,currentState].includes('RETAINED_DRAFT_CHANGED'))
           return refused('RETAINED_DRAFT_CHANGED');
         if(openingState!==true||currentState!==true)return refused('WORKFLOW_CHANGED');
         if(previousState!==true){
