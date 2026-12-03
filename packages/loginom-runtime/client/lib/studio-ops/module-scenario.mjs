@@ -113,7 +113,14 @@ async function openModuleScenario(page, task) {
     };
     const tabs=exact(ref.tab_tid);
     if(tabs.length!==1 || tabs[0]!==source.tab || !tabs[0].classList.contains('x-tab-active'))throw Error('MODULE_TAB_CHANGED');
-    const blockers=elements('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.bg-mask-message,.x-mask-msg,.x-form-invalid-under');
+    const blockers=elements('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.bg-mask-message,.x-mask-msg,.x-form-invalid-under').filter(e=>{
+      // open_package retains its native-hidden picker (including children with layout).
+      const picker=e.closest?.('[data-tid="OpenDialogForm"]')??e;
+      if(picker.getAttribute('data-tid')!=='OpenDialogForm')return true;
+      const component=globalThis.Ext?.getCmp?.(picker.id);
+      return !(component?.$className==='bg.filedialog.view.OpenDialogForm' && component.el?.dom===picker && component.hidden===true
+        && [...prep.receipts.values()].some(r=>r.openDialogElement===picker && r.openDialog===component));
+    });
     if(blockers.length){
       if(blockers.every(e=>e.matches('.bg-mask-message,.x-mask-msg')))return null;
       throw Error('MODULE_UI_BLOCKED');

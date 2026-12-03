@@ -41,13 +41,14 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
   const workflowRef={workflow_id:'old',tab_tid:tabTid,prefix,navigation_path:labels.map(({tid,textContent})=>({tid,label:textContent}))};
 
   let controls=[...labels,graph];
-  const gestures=[];
+  const gestures=[], blockers=[], components=new Map();
   function element(tid,textContent='',active=false,node=null) {
     return {tid,id:tid,textContent,node,isConnected:true,getAttribute:()=>tid, getBoundingClientRect:()=>({width:20,height:20}),
       contains(child){return child?.parentElement===this;},
       querySelectorAll(selector){return document.querySelectorAll(selector).filter(child=>this.contains(child));},classList:{contains:()=>active}};
   }
   const document={querySelectorAll(selector){
+    if(selector.includes('.x-window'))return blockers;
     const elems=[tabEl,...controls];
     if(selector.startsWith('[data-tid^='))return elems.filter(e=>e.tid.startsWith(JSON.parse(selector.slice(11,-1))));
     if(selector.startsWith('[data-tid='))return elems.filter(e=>e.tid===JSON.parse(selector.slice(10,-1)));
@@ -60,6 +61,7 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
   }]])};
   const ctx=vm.createContext({document,location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible',display:'block'}),
     __loginomDockPreparationV1:state, Ext:{getCmp(id){
+      if(components.has(id))return components.get(id);
       const e=[tabEl,...controls].find(item=>item.id===id);
       return e&&{el:{dom:e},_node:{data:{node:e.node}}};
     }},bg:{app:{Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,
@@ -102,5 +104,22 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false,fo
     workflow_ref:workflowRef,package_ref:{path:null,persisted:false},created_draft:true};
   const metadata={sessionId:'session',workspaceReady:true,workflowRef,
     workspacePreparation:{operation_id:'open',identity:JSON.stringify({operation_id:'open',intent:'new_draft'}),state:prepared}};
-  return {page,metadata,state,gestures,origin,tabController,expectedGestures:[pkgCrumb.tid,moduleTid,targetTid]};
+  function retainPackagePicker() {
+    const picker=element('OpenDialogForm'), child=element('OpenDialogForm;error');
+    child.parentElement=picker;
+    child.closest=selector=>selector==='[data-tid="OpenDialogForm"]'?child.parentElement:null;
+    picker.matches=child.matches=()=>false;
+    const native={$className:'bg.filedialog.view.OpenDialogForm',el:{dom:picker},hidden:true};
+    components.set(picker.id,native);
+    blockers.push(picker,child);
+    const receipt=state.receipts.get('open');
+    const packagePath='/unit/example.lgp';
+    pkg.PackageFileName=packagePath;
+    Object.assign(receipt,{openDialogElement:picker,openDialog:native,
+      request:JSON.stringify({session:'session',intent:'open_package',packagePath,workflowRef:null})});
+    metadata.workspacePreparation.identity=JSON.stringify({operation_id:'open',intent:'open_package',package_path:packagePath});
+    Object.assign(prepared,{package_ref:{path:packagePath,persisted:true},created_draft:false});
+    return {native,picker,child,receipt};
+  }
+  return {page,metadata,state,gestures,origin,tabController,retainPackagePicker,expectedGestures:[pkgCrumb.tid,moduleTid,targetTid]};
 }

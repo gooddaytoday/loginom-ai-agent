@@ -147,6 +147,31 @@ test('already on the exact module is a verified no-op',async()=>{
   assert.equal(f.metadata.workspacePreparation,before);
 });
 
+test('a saved package can open a module after its exact native picker and a blocking descendant remain visibly laid out',async()=>{
+  const f=fixture();
+  f.retainPackagePicker();
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.gestures,f.expectedGestures);
+});
+
+for (const [reason,alter] of [
+  ['active picker',p=>{p.native.hidden=false;}],
+  ['foreign component',p=>{p.receipt.openDialog={...p.native};}],
+  ['foreign element',p=>{p.receipt.openDialogElement={...p.picker};}],
+  ['remounted picker',p=>{p.native.el.dom={...p.picker};}],
+  ['different dialog class',p=>{p.native.$className='OtherDialog';}],
+  ['foreign descendant',p=>{p.child.parentElement=null;}],
+]) test('module navigation refuses a visible '+reason,async()=>{
+  const f=fixture();
+  alter(f.retainPackagePicker());
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'NOT_APPLIED');
+  assert.equal(result.error.code,'MODULE_UI_BLOCKED');
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(f.gestures,[]);
+});
+
 for (const [phase,completed] of [['module',1],['scenario',2]]) test('an exact visible '+phase+' control reparented to a foreign form receives no click',async()=>{
   const f=fixture({foreignControl:phase});
   const result=await f.runtime.runStudioOp(op,request);
