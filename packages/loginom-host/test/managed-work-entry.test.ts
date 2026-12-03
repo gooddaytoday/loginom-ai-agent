@@ -59,6 +59,10 @@ async function managedFixture() {
       new URL("../../loginom-runtime/src/short-login-timeouts.mjs", import.meta.url),
       "utf8",
     ),
+    "runtime/src/validation-phases.mjs": await readFile(
+      new URL("../../loginom-runtime/src/validation-phases.mjs", import.meta.url),
+      "utf8",
+    ),
     "runtime/src/call-timeout.mjs": await readFile(
       new URL("../../loginom-runtime/src/call-timeout.mjs", import.meta.url),
       "utf8",

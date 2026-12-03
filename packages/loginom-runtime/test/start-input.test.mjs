@@ -15,6 +15,13 @@ test("managed startup journals stay under the owned runtime directory", () => {
     assert.throws(() => validateStartInput({ ...base, startupLogDir }), /^Error: LOGINOM_START_INVALID$/)
 })
 
+test("Host journal ownership is an explicit validation option", () => {
+  assert.doesNotThrow(() => validateStartInput({ ...base, validation: true, validationJournalByHost: true }))
+  assert.throws(() => validateStartInput({ ...base, validationJournalByHost: true }), /LOGINOM_START_INVALID/)
+  for (const validationJournalByHost of [null, 1, "true"])
+    assert.throws(() => validateStartInput({ ...base, validation: true, validationJournalByHost }), /LOGINOM_START_INVALID/)
+})
+
 test("managed start accepts an exact saved package path for acceptance cleanup", () => {
   const path = "/user/loginom-ai-agent-acceptance-run-A.lgp"
   assert.deepEqual(validateStartInput({ ...base, acceptanceCleanupPackage: path }), { acceptanceCleanupPackage: path, closeSavedPackageOnShutdown: false, browserRecovery: false, validationHttpCache: false, validationLogout: false })

@@ -76,6 +76,7 @@ export async function serveLoginomConnection(options: {
   packages?: Readonly<Record<string, { file: string; name: string }>>
   uploadDirectory?: string
   onOpen?: (path: string) => void
+  beforeNavigationReply?: () => Promise<void>
   beforeLoginReply?: (username: string) => Promise<void>
 } = {}) {
   const packages = options.packages || options.uploadDirectory ? new Map(Object.entries(options.packages ?? {})) : undefined
@@ -99,9 +100,14 @@ export async function serveLoginomConnection(options: {
     if (path === "/favicon.ico") return response.writeHead(204).end()
     requests.push({ method: request.method, path, cookie })
     if (request.method === "GET" && path === "/app/") {
-      return response
+      const reply = () => response
         .writeHead(200, { "Content-Type": "text/html" })
         .end(loginPage.replace("/* package support */", packages ? packagesScript : ""))
+      if (options.beforeNavigationReply) {
+        void options.beforeNavigationReply().then(reply, () => response.destroy())
+        return
+      }
+      return reply()
     }
     if (request.method === "POST" && path === "/login") {
       void text(request).then(

@@ -1039,8 +1039,9 @@ export async function createLoginomHost(options: {
       expiry.unref()
       const lock: PackageQuit = { attempt, children: new Set(), expiry, cancelled: false }
       packageQuit = lock
-      const leases = service.updateWorkState()
       const unchecked = new Set(uncheckedSessions.map(chatKey))
+      // Service shutdown interrupts these approved turns and preserves their write outcomes.
+      const leases = service.updateWorkState(unchecked)
       const unavailable = () => [...lost, ...stale].some((chat) => !unchecked.has(chat))
       const tracked = [...generations.values()].flatMap((entry) =>
         [...entry.children].flatMap(([chat, child]) => unchecked.has(chat) ? [] : [child]),
