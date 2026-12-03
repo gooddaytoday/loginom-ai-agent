@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url"
 import { $ } from "bun"
 import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-agent/product"
 import { decodeManifest, fileHash, hash } from "./manifest"
+import { macSigning } from "./mac-signing"
 import pins from "../../../product/loginom-release.json"
 
 const args = parseArgs({
@@ -184,7 +185,7 @@ const manifest = decodeManifest({
         },
   connection: { schemaVersion: 1, generationProtocol: 1 },
   updater: { feed: Product.updateFeed, channel, previousVersion: null },
-  signing: { status: mac ? "ad-hoc" : "unsigned", identity: mac ? "-" : null, notarized: false },
+  signing: mac ? macSigning() : { status: "unsigned", identity: null, notarized: false },
   installation: {
     scope: target === "linux-x64" ? "machine" : "user",
     uninstallPolicy: mac
@@ -222,4 +223,6 @@ const manifest = decodeManifest({
 const body = JSON.stringify(manifest, null, 2) + "\n"
 await writeFile(args.output, body)
 await writeFile(args.output + ".sha256", hash(body) + "\n")
-console.log(`Wrote ${args.output}: ${artifacts.length} hashed artifacts; ${manifest.signing.status}`)
+const signingReport = manifest.signing.status === "none" ? manifest.signing.note : `signing: ${manifest.signing.status}`
+console.log(`Wrote ${args.output}: ${artifacts.length} hashed artifacts; ${signingReport}`)
+if (mac && process.env.GITHUB_STEP_SUMMARY) await Bun.write(process.env.GITHUB_STEP_SUMMARY, signingReport + "\n")

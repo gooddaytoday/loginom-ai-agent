@@ -7,11 +7,12 @@ import { trackedSnapshot } from "./tracked"
 const { read } = trackedSnapshot(resolve(import.meta.dir, "../../.."))
 const workflow = read(".github/workflows/loginom-release.yml")
 const doc: any = (Bun as any).YAML.parse(workflow)
+const macWorkflow = read(".github/workflows/loginom-macos.yml")
+const macDoc: any = (Bun as any).YAML.parse(macWorkflow)
 const stepNames = (job: string): string[] => doc.jobs[job].steps.map((step: any) => step.name ?? step.uses)
 const platforms = [
   ["linux", "verify-linux"],
   ["windows", "verify-windows"],
-  ["macos", "verify-macos"],
 ] as const
 
 describe("loginom-release workflow", () => {
@@ -72,8 +73,27 @@ describe("loginom-release workflow", () => {
     )
   })
 
+  test("macOS finalizes and verifies its installers before uploading the candidate", () => {
+    const job = macDoc.jobs.macos
+    expect(job["runs-on"]).toMatch(/^macos-/)
+    const steps = job.steps as { name?: string; uses?: string; run?: string; with?: { name?: string } }[]
+    const inputs = steps.findIndex((step) => step.uses === "./.github/actions/setup-loginom-inputs")
+    const pack = steps.findIndex((step) => step.run?.includes("bun run --cwd packages/desktop pack"))
+    const g5 = steps.findIndex((step) => step.run?.includes("candidate.ts g5 --platform macos"))
+    const upload = steps.findIndex((step) => step.uses?.startsWith("actions/upload-artifact@"))
+    expect(inputs).toBeGreaterThanOrEqual(0)
+    expect(pack).toBeGreaterThan(inputs)
+    expect(g5).toBeGreaterThan(pack)
+    expect(upload).toBeGreaterThan(g5)
+    expect(steps[pack].run?.indexOf("candidate.ts prepare --platform macos")).toBeGreaterThan(
+      steps[pack].run?.indexOf("bun run --cwd packages/desktop pack") ?? -1,
+    )
+    expect(steps[g5].run).toContain("--undamaged")
+    expect(doc.jobs.collect.steps.some((step: any) => step.with?.name === steps[upload].with?.name)).toBe(true)
+  })
+
   test("macOS is built once per branch push: the release run calls it, it has no push trigger", () => {
-    expect(Object.keys((Bun as any).YAML.parse(read(".github/workflows/loginom-macos.yml")).on)).not.toContain("push")
+    expect(Object.keys(macDoc.on)).not.toContain("push")
   })
 
   test("the Linux job also runs cli-resources.test.ts", () => {
@@ -81,7 +101,7 @@ describe("loginom-release workflow", () => {
   })
 
   test("SHA256SUMS.txt is written only after all three platforms are verified", () => {
-    expect(doc.jobs.collect.needs).toEqual(["verify-linux", "verify-windows", "verify-macos"])
+    expect(doc.jobs.collect.needs).toEqual(["verify-linux", "verify-windows", "macos"])
     expect(workflow).toContain("scripts/release/sums.ts")
     expect(doc.jobs.collect.steps.map((step: any) => step.with?.pattern).filter(Boolean)).toEqual(["loginom-release-*"])
   })

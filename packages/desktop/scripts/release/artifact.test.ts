@@ -316,6 +316,20 @@ test("schema version 1 reads the released Linux manifest and accepts the macOS e
     })),
   }
   expect(decodeManifest(mac).target.platform).toBe("darwin")
+  const unsigned = { status: "none", identity: "-", notarized: false, note: "signing: none (как 0.4.5)" }
+  expect(decodeManifest({ ...mac, signing: unsigned }).signing).toEqual(unsigned)
+  const developerId = {
+    status: "developer-id",
+    identity: "Developer ID Application: Fixture (FIXTURE123)",
+    teamId: "FIXTURE123",
+    notarized: true,
+  }
+  expect(decodeManifest({ ...mac, signing: developerId }).signing).toEqual(developerId)
+  expect(() => decodeManifest({ ...mac, signing: { ...developerId, notarized: false } })).toThrow()
+  expect(() => decodeManifest({ ...mac, signing: { ...developerId, teamId: "FOREIGN123" } })).toThrow(
+    "RELEASE_MAC_POLICY_INVALID",
+  )
+  expect(() => decodeManifest({ ...linux, signing: developerId })).toThrow("RELEASE_MAC_POLICY_INVALID")
   expect(() => decodeManifest({ ...mac, signing: linux.signing })).toThrow("RELEASE_MAC_POLICY_INVALID")
   expect(() => decodeManifest({ ...mac, target: { ...mac.target, arch: "x64" } })).toThrow("RELEASE_TARGET_INVALID")
   expect(() => decodeManifest({ ...mac, artifacts: linux.artifacts })).toThrow("RELEASE_MANIFEST_INVALID")
