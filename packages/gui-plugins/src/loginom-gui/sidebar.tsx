@@ -195,7 +195,7 @@ export function ConversationSidebar(props: {
         props.onOpenConversation(item().id)
       }}
     >
-      <span class="min-w-0 flex-1 truncate" dir="auto">
+      <span class="min-w-0 flex-1 truncate" dir="auto" title={item().title}>
         {item().title}
       </span>
       {props.renderAttention?.(item)}
