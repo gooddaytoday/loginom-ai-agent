@@ -457,6 +457,48 @@ test("browser reports from an old generation cannot replace the saved connection
   }
 }, 15_000)
 
+test.skipIf(process.platform !== "linux")("the Node Host enforces the saved connection's allowed origins", async () => {
+  const f = await fixture("")
+  let hits = 0
+  using server = Bun.serve({
+    hostname: "0.0.0.0",
+    port: 0,
+    fetch() {
+      hits++
+      return new Response("Loginom fixture")
+    },
+  })
+  try {
+    const root = join(f.root, "service")
+    const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources: f.resources }))
+    await store.stage({
+      url: server.url.href,
+      username: "analyst",
+      password: "fixture-stored-password",
+      apiKey: "",
+      generation: 1,
+      revision: 1,
+    })
+    await store.activate(1)
+    const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+    if (!node) throw Error("Set the pinned Node binary")
+    const host = await launchNodeHost({ node, entry: await buildNodeHost(f.root), root, resources: f.resources, headless: true })
+    try {
+      await host.request("connection.ready", {})
+      expect(await host.request("connection.probe", { allowedOrigins: [] })).toEqual({ reachable: false })
+      expect(hits).toBe(0)
+      expect(await host.request("connection.probe", { allowedOrigins: [server.url.origin] })).toEqual({ reachable: true })
+      expect(hits).toBe(1)
+      expect(await host.request("connection.probe", {})).toEqual({ reachable: true })
+      expect(hits).toBe(2)
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await f.close()
+  }
+}, 15_000)
+
 test("settings reject a bad password through Node IPC without creating an active connection", async () => {
   const f = await fixture("LOGINOM_LOGIN_REJECTED")
   try {
