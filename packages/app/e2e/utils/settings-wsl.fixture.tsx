@@ -35,7 +35,7 @@ export function mount(input: {
   distros?: string | null
   /** Holds the distribution refresh job while inspecting disabled dialog controls. */
   busy?: string | null
-  /** Enables the updater Ipc; check and install reject with this message, which may be empty. */
+  /** Enables the updater Ipc. Use "up-to-date" for a successful check or pass an error message. */
   updater?: string | null
   groupedSettings?: boolean
   loginomWindow?: string | null
@@ -282,7 +282,12 @@ export function mount(input: {
           }
         }
 
-        if (request.ipc === "updater" && input.updater != null) throw new Error(input.updater)
+        if (request.ipc === "updater" && input.updater != null) {
+          if (input.updater === "up-to-date" && request.method === "check") return { status: "up-to-date" }
+
+          throw new Error(input.updater)
+        }
+
         const method = methods.get(request.ipc)?.[request.method]
 
         if (!method) throw new Error("Unexpected fixture action")
@@ -327,6 +332,7 @@ export function mount(input: {
 
     const platform: Platform = {
       platform: "desktop",
+      version: input.updater === "up-to-date" ? "2.3.0" : undefined,
       os: "windows",
       windowID: "settings-wsl-test",
       openExternal: (url) => {

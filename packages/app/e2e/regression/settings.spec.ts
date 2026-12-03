@@ -42,6 +42,25 @@ const contributors = "https://api.github.com/repos/anomalyco/opencode/contributo
 
 test.use({ serviceWorkers: "block" })
 
+for (const { locale, width, section, action, toast } of [
+  { locale: "ru", width: 1440, section: "Обновления", action: "Проверить сейчас", toast: "У вас последняя версия" },
+  { locale: "ru", width: 390, section: "Обновления", action: "Проверить сейчас", toast: "У вас последняя версия" },
+  { locale: "en", width: 1440, section: "Updates", action: "Check now", toast: "You have the latest version" },
+]) {
+  test(`desktop updates show the current version in Settings and after a check (${locale}, ${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await mockWorkspace(page, { name: "Desktop Updates", sessions: [], seed: { locale } })
+    const query = new URLSearchParams({ server: SERVER, mode: "stopped", locale, updater: "up-to-date" })
+    await page.goto(`/e2e/utils/settings-wsl.html?${query}`)
+
+    const updates = page.getByRole("region", { name: section, exact: true })
+
+    await expect(updates.getByText("2.3.0", { exact: true })).toBeVisible()
+    await updates.getByRole("button", { name: action, exact: true }).click()
+    await expect(page.getByText(`${toast} 2.3.0`, { exact: true })).toBeVisible()
+  })
+}
+
 test("diagnostics flags a disconnected catalog but treats a starting Loginom Host as neutral", async ({ page }, testInfo) => {
   const checks: unknown[] = []
   await mockWorkspace(page, {
@@ -1271,6 +1290,7 @@ test("Loginom settings recover from a cold Location, a slow Host and one dropped
     plugins: () => (registered ? [loginomProductPlugin] : []),
     onRpc(request) {
       if (request.rpcID === "loginom.connection" && request.method === "probe") return fixture.onRpc?.(request)
+
       if (request.rpcID !== "loginom.connection" || request.method !== "status") return
 
       if (!registered) {

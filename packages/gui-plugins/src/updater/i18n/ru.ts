@@ -7,11 +7,13 @@ export default {
   "action.download": "Скачать Loginom AI Agent",
   "action.installing": "Установка…",
   "toast.latest.title": "У вас последняя версия",
+  "toast.latest.versionTitle": "У вас последняя версия {{version}}",
   "toast.latest.description": "Вы используете последнюю версию Loginom AI Agent.",
   "migration.title": "Перейти с Beta на Stable",
   "migration.description":
     "Сейчас Loginom AI Agent Beta переходит на Loginom AI Agent Stable. Скачайте версию {{version}}, затем установите Loginom AI Agent из образа диска, чтобы продолжать получать обновления.",
   "section.title": "Обновления",
+  "version.title": "Текущая версия",
   "releaseNotes.title": "Примечания к выпуску",
   "releaseNotes.description": 'Показывать всплывающие окна "Что нового" после обновлений',
   "check.title": "Проверить обновления",

@@ -39,6 +39,8 @@ export async function check(ctx: Context, client: Client) {
 
   if (!state || ctx.signal.aborted) return
 
+  const version = ctx.app.version
+
   // Every settled check says what happened; only an install already underway stays quiet.
   switch (state.status) {
     case "download-required":
@@ -47,8 +49,7 @@ export async function check(ctx: Context, client: Client) {
       return void showToast({
         variant: "success",
         icon: () => <Icon name="circle-check" />,
-        title: ctx.t("toast.latest.title"),
-        description: ctx.t("toast.latest.description", { version: ctx.app.version }),
+        title: version ? ctx.t("toast.latest.versionTitle", { version }) : ctx.t("toast.latest.title"),
       })
     case "ready":
       return void showToast({
