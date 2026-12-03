@@ -12,9 +12,11 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { InstructionDiscovery } from "../instruction-discovery.js"
 import { Instructions } from "../instructions/index.js"
 import { InstructionBuiltIns } from "../instructions/builtins.js"
+import { KV } from "../kv.js"
 import { Location } from "../location.js"
 import { McpInstructions } from "../mcp/instructions.js"
 import { McpTool } from "../tool/mcp.js"
+import { PluginProduct } from "../plugin/product.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
 import { SkillInstructions } from "../skill/instructions.js"
 import { Tool } from "../tool.js"
@@ -82,6 +84,7 @@ const layer = Layer.effect(
     const db = (yield* Database.Service).db
     const discovery = yield* InstructionDiscovery.Service
     const entries = yield* InstructionEntry.Service
+    const kv = yield* KV.Service
     const location = yield* Location.Service
     const mcpInstructions = yield* McpInstructions.Service
     const mcpTools = yield* McpTool.Service
@@ -154,7 +157,9 @@ const layer = Layer.effect(
           skills: skillInstructions.load(permissions),
           references: referenceInstructions.load(),
           mcp: mcpInstructions.load(permissions),
-          entries: entries.load(sessionID),
+          entries: entries
+            .load(sessionID)
+            .pipe(Effect.flatMap((sources) => PluginProduct.currentInstructions(kv, sources))),
         },
         { concurrency: "unbounded" },
       )
@@ -233,6 +238,7 @@ export const node = makeLocationNode({
     InstructionBuiltIns.node,
     InstructionDiscovery.node,
     InstructionEntry.node,
+    KV.node,
     Location.node,
     McpInstructions.node,
     McpTool.node,

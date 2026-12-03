@@ -82,6 +82,7 @@ export default function ModelServer(props: ProviderSetupProps) {
       />
       <TextField
         label={ctx.t("modelServerKey")}
+        description={ctx.t("modelServerKeyHint")}
         type="password"
         autocomplete="off"
         value={fields().key}

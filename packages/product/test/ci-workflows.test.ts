@@ -16,6 +16,7 @@ const PRODUCT = new Set([
   "check-test",
   "check",
   "loginom-client-full",
+  "loginom-e2e",
   "loginom-linux",
   "loginom-macos",
   "loginom-pty",

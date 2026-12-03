@@ -318,8 +318,9 @@ test('saved workflow snapshot identity survives replacement document and tab IDs
 // and the ordinary managed resource closer decides whether it can acknowledge.
 if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   ['slow18',18000],['slow22',22000],['disconnect',9000],['session',9000],
-  ['account',9000],['mask',9000],['expired',32000],
-])test('Chromium managed cleanup with lazy menu: '+fault,{timeout:45000},async t=>{
+  ['account',9000],['mask',9000],['expired',32000],['extra-tab',0],
+])test(fault==='extra-tab'?'Chromium conversation Close after confirmed Logout':'Chromium managed cleanup with lazy menu: '+fault,
+{timeout:45000},async t=>{
   const directory=await mkdtemp(join(tmpdir(),'cleanup-chromium-'));
   const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
   let timer;
@@ -327,6 +328,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
     if(request.url==='/menu'){
       timer=setTimeout(()=>response.end('loaded'),delay);return;
     }
+    response.setHeader('content-type','text/html; charset=utf-8');
     response.end(`<!doctype html><style>[hidden]{display:none}button,section{width:160px;height:40px}</style>
       <div data-tid="own-tab">owned</div>
       <button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar">test-2</button>
@@ -338,13 +340,27 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
       <script>
         const fault=${JSON.stringify(fault)},at=tid=>document.querySelector('[data-tid="'+tid+'"]');
         window.gestures={close:0,avatar:0,logout:0};
-        const tab=at('own-tab'),node={PackageFileName:${JSON.stringify(path)},ReadOnly:false,Package:{},HasRunningNodes:()=>false};
+        const tab=at('own-tab'),node={DisplayName:'result',PackageFileName:${JSON.stringify(path)},ReadOnly:false,Package:{},HasRunningNodes:()=>false};
+        const dirty=fault==='extra-tab';
         const map={PackageNodes:{Count:1,Items:()=>node},HasRunningNodes:()=>false,
-          FServerConnection:{UserName:'test-2',Connected:true,Session:{IsPackageModified:async()=>false}},
-          ClosePackage:async()=>{gestures.close++;map.PackageNodes.Count=0;tab.remove();return true;}};
+          FServerConnection:{UserName:'test-2',Connected:true,Session:{IsPackageModified:async()=>dirty}},
+          async ClosePackage(){
+            gestures.close++;
+            if(dirty){
+              await new Promise(resolve=>{window.continueClose=resolve;});
+              const prompt=document.createElement('section');
+              prompt.setAttribute('role','dialog');
+              prompt.innerHTML='<p data-tid="msgbox;cnt;cnt;cmp">Сохранить изменения в пакете «result»?</p><button data-tid="msgbox;tlb;no">Нет</button>';
+              document.body.append(prompt);
+              await new Promise(resolve=>{prompt.querySelector('button').onclick=resolve;});
+              prompt.remove();
+            }
+            map.PackageNodes.Count=0;tab.remove();return true;
+          }};
         window.bg={app:{Version:'7.4.2',Application:{FInstance:{FMainForm:{FMapTree:map}}}}};
         window.__loginomDockPreparationV1={document,id:'own-doc',receipts:new Map([
-          ['prepare',{request:JSON.stringify({session:'own-session'}),packageNode:node,tab}]])};
+          ['prepare',{phase:'verified',request:JSON.stringify({session:'own-session'}),packageNode:node,tab,
+            stepSession:{connection:map.FServerConnection,nativeSession:map.FServerConnection.Session}}]])};
         at('MF;cntMain;tlbMainToolbar;btnAvatar').onclick=()=>{
           gestures.avatar++;
           const xhr=new XMLHttpRequest();xhr.open('GET','/menu',false);xhr.send();
@@ -361,6 +377,7 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
           gestures.logout++;at('MF;AppMenuForm').hidden=true;
           at('MF;cntMain;tlbMainToolbar;btnAvatar').hidden=true;
           at('LoginForm;Login;edtUsername').hidden=false;
+          if(dirty)map.FServerConnection.Connected=false;
         };
       </script>`);
   });
@@ -378,7 +395,8 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   });
   browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,
     headless:true,chromiumSandbox,args:['--no-proxy-server']});
-  const page=await browser.newPage();await page.goto(url);
+  const context=await browser.newContext(),page=await context.newPage();
+  await page.goto(url);
   const f=current={scenario:'opened-clean',events:[],saves:0,path,catalog,page};
   const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
     metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
@@ -390,6 +408,42 @@ if(process.env.LOGINOM_DOCK_TEST_BROWSER)for(const [fault,delay] of [
   const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
   const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:path}});
   assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+  if(fault==='extra-tab'){
+    const inventory=await bridge.packageState(page,false,true);
+    assert.equal(inventory?.modified,true);
+    assert.equal(inventory.path,path);
+    assert.ok(inventory.targetId);
+    const closing=bridge.packageAction(page,{decision:'discard',path,close:true,targetId:inventory.targetId});
+    await page.waitForFunction(()=>typeof window.continueClose==='function');
+    const extra=await context.newPage();
+    await extra.goto(url);
+    await page.evaluate(()=>window.continueClose());
+    assert.equal((await closing).status,'blocked');
+    assert.equal(f.cleanup.status,'SUCCEEDED',JSON.stringify(f.cleanup));
+    assert.equal(f.cleanup.package_closed,true);
+    assert.equal(f.cleanup.logged_out,true);
+    const clean=()=>bridge.packageAction(page,{decision:'clean',path:null,close:true});
+    assert.equal((await bridge.packageState(page,false)).open,null);
+    assert.equal((await clean()).status,'blocked');
+    await extra.close();
+    assert.equal((await bridge.packageState(page,false,true))?.open,false);
+    const snapshot=await bridge.packageState(page,false);
+    assert.deepEqual(snapshot,{open:false,path:null,modified:null,modifiedDetectedAt:null,lastSave:null,staleForSeconds:null,targetId:null});
+
+    // Close must verify the page again after a successful snapshot.
+    const signIn=page.locator('[data-tid="LoginForm;Login;edtUsername"]');
+    await signIn.evaluate(element=>{element.hidden=true;});
+    assert.equal((await bridge.packageState(page,false)).open,null);
+    assert.equal((await clean()).status,'blocked');
+    await signIn.evaluate(element=>{element.hidden=false;});
+    assert.equal((await bridge.packageAction(page,{decision:'clean',path:secondPath,close:true})).status,'blocked');
+    assert.equal((await clean()).status,'closed');
+    const shutdown=await bridge.close({inputLocked:true});
+    assert.equal(shutdown.package_cleanup?.logged_out,true);
+    assert.deepEqual(await page.evaluate(()=>gestures),{close:1,avatar:1,logout:1});
+    assert.equal(f.events.filter(event=>event==='package-cleanup').length,1);
+    return;
+  }
   let ackAt;
   const closing=closeManagedResources({bridge},[]).then(()=>{ackAt=Date.now();return null;},error=>error);
   const error=await closing;
@@ -1672,7 +1726,7 @@ test('verified reopened Save keeps its successful receipt when workspace binding
     assert.equal(busy.lastSave?.path,path);
     assert.ok(Number.isFinite(busy.lastSave?.confirmedAt));
     assert.deepEqual(busy,{open:null,path:null,modified:null,modifiedDetectedAt:null,
-      lastSave:busy.lastSave,staleForSeconds:null});
+      lastSave:busy.lastSave,staleForSeconds:null,targetId:null});
     assert.deepEqual(await snapshot(false),busy);
    }
    f.bindingError=false;f.rebind={};

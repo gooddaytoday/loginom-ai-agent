@@ -19,8 +19,10 @@ export function withSavedPackage<T>(
   read: (archive: {
     xml: (name: string) => Promise<XmlElement | undefined>
     units: (options?: { usePackageIndex?: boolean }) => Promise<string[]>
+    has: (name: string) => boolean
   }) => Promise<T>,
   limitError?: string,
+  signal?: AbortSignal,
 ): Promise<T>
 
 export type SavedNode = { element: XmlElement; guid: string; name: string; display_name: string; label: string }

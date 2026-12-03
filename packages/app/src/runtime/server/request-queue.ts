@@ -1,3 +1,4 @@
+import { LONG_REQUEST_HEADER } from "@opencode/client/promise/api"
 import {
   classifyRequest,
   createRequestQueueState,
@@ -20,8 +21,7 @@ import {
 const requestHeadersTimeoutMs = 60_000
 
 // Creating a worktree runs the project's setup script (dependency installs, fetches) before the
-// server answers, so it needs a budget measured in minutes rather than seconds. Cutting it off
-// kills the script midway and leaves a registered but half-initialised worktree behind.
+// server answers, so it needs a budget measured in minutes. Other long requests can opt in.
 const setupRequestHeadersTimeoutMs = 10 * 60_000
 
 export function createRequestQueue(input: {
@@ -106,6 +106,8 @@ export function createRequestQueue(input: {
   const fetch: typeof globalThis.fetch = Object.assign(
     async (resource: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(resource, init)
+      const longRequest = request.headers.get(LONG_REQUEST_HEADER) === "1"
+      request.headers.delete(LONG_REQUEST_HEADER)
       const kind = classifyRequest(request.method, new URL(request.url))
 
       if (kind.bypass) return base(request)
@@ -139,7 +141,7 @@ export function createRequestQueue(input: {
 
       const timer = setTimeout(
         () => controller.abort(new DOMException("Timed out waiting for the server to respond", "TimeoutError")),
-        kind.setup ? setupHeadersTimeoutMs : headersTimeoutMs,
+        kind.setup || longRequest ? setupHeadersTimeoutMs : headersTimeoutMs,
       )
 
       return base(new Request(request, { signal: controller.signal })).finally(() => {

@@ -125,7 +125,8 @@ test('journal masks browser cookie arrays and URL sessions while keeping its Doc
   const session = 'fixture-browser-session';
   const payload = {
     cookies: [{name:'LGSID', value:cookie}],
-    url: 'https://app.loginom.ai/app/?sessionid=' + session + '&view=tree',
+    url: 'https://app.loginom.ai/app/api/users/42/profile?sessionid=' + session + '&view=tree',
+    message: 'cleared cookies: 3 entries',
   };
   const escaped = JSON.stringify({
     cookies: [{name:'LGSID', value:encodeURIComponent(cookie)}],
@@ -136,7 +137,8 @@ test('journal masks browser cookie arrays and URL sessions while keeping its Doc
   const entry = JSON.parse(bytes);
   assert.equal(entry.session_id,'fixture-dock-id');
   assert.equal(entry.payload.cookies,'[redacted]');
-  assert.equal(entry.payload.url,'https://app.loginom.ai/app/?sessionid=%5Bredacted%5D&view=tree');
+  assert.equal(entry.payload.url,'https://app.loginom.ai/app/api/users/42/profile?sessionid=%5Bredacted%5D&view=tree');
+  assert.equal(entry.payload.message,'cleared cookies: 3 entries');
   assert.deepEqual(JSON.parse(entry.escaped),{
     cookies:'[redacted]', url:'https://app.loginom.ai/app/?%73id=%5Bredacted%5D&view=tree',
   });

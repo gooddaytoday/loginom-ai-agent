@@ -1259,6 +1259,7 @@ export function createData(config: CreateDataInput) {
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),
           type: "idle",
+          metadata: event.metadata,
           outcome:
             event.type === "session.execution.succeeded"
               ? "succeeded"
@@ -1266,6 +1267,9 @@ export function createData(config: CreateDataInput) {
                 ? "failed"
                 : "interrupted",
           ...(event.type === "session.execution.failed" ? { error: event.data.error } : {}),
+          ...(event.type === "session.execution.interrupted"
+            ? { interruption: { reason: event.data.reason, lastKnown: event.data.lastKnown } }
+            : {}),
           time: { created: event.created },
         })
         if (

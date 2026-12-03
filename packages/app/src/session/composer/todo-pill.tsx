@@ -5,7 +5,7 @@ import { createEffect, createMemo, For, Match, on, Show, Switch } from "solid-js
 import { createStore } from "solid-js/store"
 import { useLanguage } from "@/runtime/i18n/language"
 import { composerLanePlacement, useComposerLaneAlignment } from "./composer-lane"
-import { currentTodo, type Todo, type TodoStatus } from "./todos"
+import { currentTodo, type Todo, type TodoStatus } from "@opencode/session-ui/todos"
 import "./todo-pill.css"
 
 // The agent's plan as one capsule in the composer lane, beside the background activity capsule: the todo in hand,

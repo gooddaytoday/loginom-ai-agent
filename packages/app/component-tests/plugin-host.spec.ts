@@ -272,17 +272,21 @@ story("a restored plugin page shows a loader while waiting for settings and whil
   await host.evaluate((host) => host.unmount())
 })
 
-for (const registry of ["page", "question.renderer", "shell-navigation"]) {
+for (const registry of ["page", "question.renderer", "turn.presentation", "shell-navigation"] as const) {
   story(`a third-party plugin cannot register ${registry} with a public registry token`, async ({ page }) => {
     const result = await page.evaluate(async ({ fixture, registry }) => {
       const { mountPluginHost, Registry, until } = await import(fixture)
       const host = mountPluginHost()
 
-      const contribution =
-        registry === "page" ? { id: "overview", title: "Third-party page" } : { matches: () => true, render: () => null }
+      const contributions = {
+        page: { id: "overview", title: "Third-party page" },
+        "question.renderer": { matches: () => true, render: () => null },
+        "turn.presentation": { describe: () => undefined },
+        "shell-navigation": { render: () => null },
+      }
 
       try {
-        host.load((ctx: Context) => ctx.add(Registry.define(registry), contribution))
+        host.load((ctx: Context) => ctx.add(Registry.define(registry), contributions[registry]))
         await until(() => host.status() === "failed" || host.status() === "active")
 
         return { status: host.status(), entries: host.entries(registry) }
@@ -432,6 +436,33 @@ for (const at of ["session.header.mobile", "session.header.below"]) {
     ])
   })
 }
+
+story("only a built-in can register a turn result renderer", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { mountPluginHost, Registry, until } = await import(fixture)
+    const register = (ctx: Context) => ctx.add(Registry.define("session.turn.result"), { render: () => "Turn result" })
+
+    const inspect = async (builtins?: ReadonlySet<string>) => {
+      const host = mountPluginHost({ builtins })
+
+      try {
+        host.load(register)
+        await until(() => host.status() === "failed" || host.status() === "active")
+
+        return { status: host.status(), renderers: host.entries("session.turn.result") }
+      } finally {
+        host.unmount()
+      }
+    }
+
+    return { external: await inspect(), builtin: await inspect(new Set(["fixture"])) }
+  }, fixture)
+
+  expect(result).toEqual({
+    external: { status: "failed", renderers: 0 },
+    builtin: { status: "active", renderers: 1 },
+  })
+})
 
 story("a plugin that finishes loading after the host unmounts is never set up", async ({ page }) => {
   const setups = await page.evaluate(async (fixture) => {

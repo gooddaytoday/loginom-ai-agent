@@ -21,6 +21,7 @@ const readReady = Schema.decodeUnknownSync(
     Schema.Struct({
       origin: Schema.String,
       session: Schema.String,
+      directory: Schema.String,
       title: Schema.String,
       modelName: Schema.String,
     }),
@@ -29,15 +30,20 @@ const readReady = Schema.decodeUnknownSync(
 
 const readStatus = Schema.decodeUnknownSync(
   Schema.Struct({
-    waitingRead: Schema.Boolean,
+    waitingWrite: Schema.Boolean,
+    continuationChecks: Schema.Number,
+    continuations: Schema.Number,
     saveBrowserCalls: Schema.Array(Schema.String),
+    outageModelRequests: Schema.Int,
     calls: Schema.Array(Schema.String),
-    graph: Schema.optional(Schema.Struct({ links: Schema.Array(Schema.String), resultRows: Schema.Number })),
+    graph: Schema.optional(Schema.Struct({ links: Schema.Array(Schema.String), resultRows: Schema.Number, importLabel: Schema.String })),
   }),
 )
 
+const promptAdmission = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))
+
 export async function withLoginomGate(
-  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo; denyOwnSkills?: boolean },
+  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo; denyOwnSkills?: boolean; dashboard?: boolean },
   run: (gate: Awaited<ReturnType<typeof openGate>>) => Promise<void>,
 ) {
   const { page, baseURL, scenario, info } = input
@@ -64,6 +70,8 @@ export async function withLoginomGate(
     const args = [server, scenario, root, appOrigin, "test/gate"]
 
     if (input.denyOwnSkills) args.push("deny-own-skills")
+
+    if (input.dashboard) args.push("dashboard")
 
     const child = spawn("bun", args, {
       cwd: root,
@@ -135,10 +143,13 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   const local = [appOrigin, ready.origin].map((origin) => RegExp.escape(origin)).join("|")
   await page.route(new RegExp(`^(?!(?:${local})/)https?://`), (route) => route.abort("blockedbyclient"))
   await seed(page, {
-    locale: scenario === "7" || scenario === "8" ? "ru" : "en",
+    locale: scenario === "7" || scenario === "7b" || scenario === "8" ? "ru" : "en",
     servers: [ready.origin],
     tabs: [{ session: ready.session, server: ready.origin }],
-    settings: { general: { followUpBehavior: "queue" } },
+    settings: {
+      general: { followUpBehavior: "queue" },
+      notifications: { turnFinished: scenario === "8", errors: scenario === "8" },
+    },
   })
   await page.goto(sessionHref(ready.session, ready.origin))
   await expectSessionTitle(page, ready.title)
@@ -146,20 +157,55 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   const editor = composer.locator('[data-component="composer-editor"]')
   await expect(editor).toBeEditable({ timeout: APP_READY_TIMEOUT })
   const model = composer.locator('[data-action="composer-model"]')
+  const submit = page.locator('[data-action="composer-submit"]:visible')
   await expect(model).toContainText(ready.modelName)
 
   return {
     editor,
     model,
-    submit: page.locator('[data-action="composer-submit"]:visible'),
+    submit,
     async status() {
       const response = await page.request.get(ready.origin + "/__gate")
       await expect(response).toBeOK()
 
       return readStatus(await response.json())
     },
-    async releaseRead() {
+    async waitForHostStep() {
+      await expect(await page.request.get(ready.origin + "/__gate/step", { timeout: 0 })).toBeOK()
+    },
+    async releaseHostStep() {
       await expect(await page.request.post(ready.origin + "/__gate/release")).toBeOK()
+    },
+    async restart() {
+      await expect(await page.request.post(ready.origin + "/__gate/restart")).toBeOK()
+      await page.reload()
+      await expectSessionTitle(page, ready.title)
+    },
+    async submitTurn() {
+      const [admitted] = await Promise.all([
+        page.waitForResponse((response) => {
+          const url = new URL(response.url())
+
+          return url.origin === ready.origin && /^\/api\/session\/[^/]+\/prompt$/.test(url.pathname)
+        }),
+        submit.click(),
+      ])
+
+      expect(admitted.status()).toBe(200)
+      const wait = new URL(admitted.url())
+      wait.pathname = wait.pathname.replace("/api/session/", "/api/experimental/session/").replace(/\/prompt$/, "/wait")
+      await expect(await page.request.post(wait.href, { timeout: 0 })).toBeOK()
+
+      return promptAdmission(admitted.request().postDataJSON()).id
+    },
+    async rpc(method: string, input: { operationId: string } | { promptID: string }) {
+      const url = new URL("/api/rpc/" + method, ready.origin)
+      url.searchParams.set("location[directory]", ready.directory)
+      const response = await page.request.post(url.href, { data: { input: { sessionID: ready.session, ...input } } })
+      await expect(response).toBeOK()
+      const result: unknown = await response.json()
+
+      return result
     },
   }
 }

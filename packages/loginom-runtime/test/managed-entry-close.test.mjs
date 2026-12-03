@@ -18,7 +18,7 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
   const directory = await mkdtemp(join(tmpdir(), "managed-exit-fallback-"))
   // Entry, input validation and resource closure remain byte-identical. Only
   // external browser/MCP boundaries are fixtures, as in managed-work-entry.
-  for (const name of ["managed-entry", "managed-resources-close", "start-input", "call-timeout", "short-login-timeouts", "dashboard-storage", "browser-window", "protected-operation", "package-copy-storage", "package-copy-source"]) {
+  for (const name of ["managed-entry", "managed-resources-close", "start-input", "call-timeout", "short-login-timeouts", "validation-phases", "dashboard-storage", "browser-window", "protected-operation", "package-copy-storage", "package-copy-source"]) {
     await mkdir(join(directory, "src"), { recursive: true })
     await copyFile(new URL(`../src/${name}.mjs`, import.meta.url), join(directory, "src", `${name}.mjs`))
   }

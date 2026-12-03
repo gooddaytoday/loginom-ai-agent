@@ -29,6 +29,8 @@ async function managedFixture() {
   if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
   const directory = await mkdtemp(join(tmpdir(), "managed-work-entry-"))
   const work = join(directory, "work.json")
+  const observeHold = join(directory, "hold-observe")
+  const observeRelease = join(directory, "release-observe")
   const finishSample = join(directory, "finish-sample")
   const cancelledSample = join(directory, "cancelled-sample")
   const lateSampleCleanup = join(directory, "late-sample-cleanup")
@@ -55,6 +57,10 @@ async function managedFixture() {
     ),
     "runtime/src/short-login-timeouts.mjs": await readFile(
       new URL("../../loginom-runtime/src/short-login-timeouts.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/validation-phases.mjs": await readFile(
+      new URL("../../loginom-runtime/src/validation-phases.mjs", import.meta.url),
       "utf8",
     ),
     "runtime/src/call-timeout.mjs": await readFile(
@@ -86,6 +92,14 @@ async function managedFixture() {
     ),
     "runtime/src/package-access.mjs": await readFile(
       new URL("../../loginom-runtime/src/package-access.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/saved-copy-readback.mjs": await readFile(
+      new URL("../../loginom-runtime/src/saved-copy-readback.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/package-folder-path.mjs": await readFile(
+      new URL("../../loginom-runtime/src/package-folder-path.mjs", import.meta.url),
       "utf8",
     ),
     "runtime/src/resources.mjs": `export async function verifyResources() {
@@ -251,6 +265,7 @@ async function managedFixture() {
       const work = () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
       export let protect;
       export let saveReply;
+      export let nodeReply;
       export let markPrepared;
       export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation}) {
         protect = protectOperation;
@@ -271,6 +286,17 @@ async function managedFixture() {
           ? loginomSaveMetadata({operation_id,action_key,status,output:{package_ref:{path,active_identity:path}}}, {...options,savedFile})
           : {operationId:operation_id,state:'settled',status});
        };
+       nodeReply = async reply => {
+          const end = await protectOperation(reply.structuredContent.operation_id);
+          end();
+          return presentNodeReply(
+            withLoginomMetadata(reply, {operationId:reply.structuredContent.operation_id, state:'settled', verificationStale:true,
+              step:{outcome:'completed', retryAvailable:false, persistence:'step_unsaved', save:null}}),
+            options => {
+              if (reply.structuredContent.projectionError) throw Error('Projection error with password: private-password');
+              return loginomFeedMetadata(reply, {...options, tool:'dock_node_apply'});
+            });
+       };
        return {
         server: { connect: async () => {} }, close: async ({ inputLocked }) => ({
           browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
@@ -282,12 +308,12 @@ async function managedFixture() {
         hasActiveWork: () => work().activeWork, hasUnsettledWork: () => work().unsettledWork,
         async packageCopy(action, input, signal) {
           signal.throwIfAborted();
-          if (action === 'save-version' && typeof input.operationId === 'string') {
+          if (action === 'save-version' && (typeof input.operationId === 'string' || typeof input.revision === 'string')) {
             return JSON.parse(await readFile(packageCopy.file, 'utf8'));
           }
           if (action !== 'replace-original' || input.confirmed !== true || input.sourcePath !== '/user/Edit.lgp') throw Error('unexpected copy action');
           if (!await packageCopy.storage.exists('/user/Plan.lgp')) throw Error('wrong Loginom window');
-          const replacement = { path:'/user/Plan.lgp', backupPath:'/user/Plan — до правки.lgp' };
+          const replacement = { path:'/user/Plan.lgp', backupPath:'/user/Plan — до правки.lgp', recordID:'c'.repeat(64) };
           await mkdir(dirname(packageCopy.file), { recursive:true });
           await writeFile(packageCopy.file, JSON.stringify(replacement));
           return replacement;
@@ -327,17 +353,7 @@ async function managedFixture() {
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await setTimeout(5);
           return { staleForSeconds: busy ? 2 : null };
         },
-        applyWithScanReceipt: async reply => {
-          const end = await protectOperation(reply.structuredContent.operation_id);
-          end();
-          return presentNodeReply(
-            withLoginomMetadata(reply, {operationId:reply.structuredContent.operation_id, state:'settled', verificationStale:true,
-              step:{outcome:'completed', retryAvailable:false, persistence:'step_unsaved', save:null}}),
-            options => {
-              if (reply.structuredContent.projectionError) throw Error('Projection error with password: private-password');
-              return loginomFeedMetadata(reply, {...options, tool:'dock_node_apply'});
-            });
-        },
+        applyWithScanReceipt: nodeReply,
         trackedStep: async (name, args, dispatch, signal) => {
           if (name !== 'dock_node_apply' || args.operation_id !== 'export-operation') return dispatch();
           const admitted = retry.admit(name, args);
@@ -395,7 +411,7 @@ async function managedFixture() {
       } }`,
     "runtime/client/node_modules/@modelcontextprotocol/sdk/package.json": JSON.stringify({ type: "commonjs" }),
     "runtime/client/node_modules/@modelcontextprotocol/sdk/client/index.js": `
-      const { readFileSync, writeFileSync } = require('node:fs');
+      const { existsSync, readFileSync, writeFileSync } = require('node:fs');
       let nextObservation = 0;
       exports.Client = class {
         async connect() {} async close() {}
@@ -412,6 +428,10 @@ async function managedFixture() {
           if (input.name === 'dock_action_run') {
             const { saveReply } = await import('../../../../lib/bridge.mjs');
             return saveReply(input.arguments);
+          }
+          if (input.name === 'dock_node_apply' && input.arguments.fixtureNodeReply) {
+            const { nodeReply } = await import('../../../../lib/bridge.mjs');
+            return nodeReply(input.arguments.fixtureNodeReply);
           }
           if (input.name === 'dock_node_apply' && input.arguments.fixtureRename) {
             const state = JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8'));
@@ -431,7 +451,19 @@ async function managedFixture() {
               });
             }
             if (!observe) return { content: [] };
-            const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/bridge.mjs", import.meta.url).href)});
+            if (existsSync(${JSON.stringify(observeHold)})) {
+              const { setTimeout } = await import('node:timers/promises');
+              const { stepPhase } = await import('../../../../lib/step-progress.mjs');
+              const { protect } = await import('../../../../lib/bridge.mjs');
+              const end = await protect('observe-operation');
+              try {
+                stepPhase('reading');
+                while (!existsSync(${JSON.stringify(observeRelease)})) await setTimeout(10, undefined, { signal });
+              } finally {
+                end();
+              }
+            }
+            const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/action-reply.mjs", import.meta.url).href)});
             const { boundedUserToolReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-response-budget.mjs", import.meta.url).href)});
             const reply = actionReply({
               status: mode === 'NOT_APPLIED' || mode === 'FAILED' ? mode : 'SUCCEEDED',
@@ -507,7 +539,7 @@ async function managedFixture() {
     await Bun.write(target, contents)
   }
   await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false }))
-  return { node, directory, work, snapshot, snapshotHold, snapshotRelease, src, finishSample, cancelledSample, lateSampleCleanup }
+  return { node, directory, work, snapshot, snapshotHold, snapshotRelease, src, observeHold, observeRelease, finishSample, cancelledSample, lateSampleCleanup }
 }
 
 async function managedHost(directory: string, node: string, desktopWindow: boolean, desktopWriteOutcomes = false) {
@@ -599,8 +631,10 @@ async function managedDock(
 }
 
 test("actual managed entry relays work, dispatch and Dock tool progress over private IPC", async () => {
-  const { node, directory, work, snapshot, snapshotHold, snapshotRelease, src, finishSample, cancelledSample, lateSampleCleanup } =
-    await managedFixture()
+  const {
+    node, directory, work, snapshot, snapshotHold, snapshotRelease, src,
+    observeHold, observeRelease, finishSample, cancelledSample, lateSampleCleanup,
+  } = await managedFixture()
   const packageObserved = Promise.withResolvers<WindowSnapshot>()
   const startRuntime = (
     chat: string,
@@ -722,8 +756,12 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       activeWork: false,
       writeVerdict: "applied",
     })
-    expect(await runtime.request("packageCopy", { action: "replace-original", confirmed: true, sourcePath: "/user/Edit.lgp" })).toEqual({
-      output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
+    await expect(runtime.request("packageCopy", { action: "replace-original", confirmed: true }))
+      .rejects.toThrow("LOGINOM_REQUEST_INVALID")
+    expect(await runtime.request("packageCopy", {
+      action: "replace-original", confirmed: true, sourcePath: "/user/Edit.lgp", fingerprint: "a".repeat(64),
+    })).toEqual({
+      output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp", recordID: "c".repeat(64) },
     })
     const transfer = {
       operation_id: "delivery",
@@ -1072,9 +1110,11 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     expect(await runtime.exited).toEqual({ code: 0, signal: null })
     const updated = await startRuntime("chat", { desktopWindow: true }, 2, "http://example.test/?testable=true")
     try {
-      expect(await updated.request("packageCopy", { action: "save-version", operationId: crypto.randomUUID() })).toEqual({
-        output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp" },
-      })
+      for (const selection of [{ revision: "a".repeat(64) }, { operationId: crypto.randomUUID() }]) {
+        expect(await updated.request("packageCopy", { action: "save-version", ...selection })).toEqual({
+          output: { path: "/user/Plan.lgp", backupPath: "/user/Plan — до правки.lgp", recordID: "c".repeat(64) },
+        })
+      }
     } finally {
       await updated.close()
     }
@@ -1345,30 +1385,39 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     for (const expired of [false, true]) {
       const checkId = expired ? "expired-check" : state.checkId
       const entered = work + "." + checkId
-      runtime.request = (operation, value, timeout, progress) =>
-        request(operation, value, expired && operation === "checkStepState" ? 1_000 : timeout, progress)
+      const expiry = Promise.withResolvers<never>()
+      let childCheck: Promise<unknown> | undefined
+      if (expired) {
+        runtime.request = (operation, value, timeout, progress) => {
+          const result = request(operation, value, timeout, progress)
+          if (operation !== "checkStepState") return result
+          childCheck = result
+          return Promise.race([result, expiry.promise])
+        }
+      }
       await Bun.write(work, JSON.stringify({ ...state, checkId, holdCheck: true }))
-      const checking = privateHost.request("checkStepState", { sessionID, operationId: checkId }, 5000)
+      const checking = privateHost.request("checkStepState", { sessionID, operationId: checkId })
       try {
         const deadline = Date.now() + 3_000
         while (Date.now() < deadline && !(await stat(entered).catch(() => false))) await Bun.sleep(20)
         expect(await stat(entered)).toBeDefined()
-        if (expired) await expect(checking).resolves.toEqual({ state: "unavailable", retryAvailable: false })
+        if (expired) {
+          // Deliver the parent's timeout only after the actual child owns the browser dispatch.
+          expiry.reject(new Error("LOGINOM_RUNTIME_TIMEOUT"))
+          await expect(checking).resolves.toEqual({ state: "unavailable", retryAvailable: false })
+        }
         await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).rejects.toThrow(
           "LOGINOM_CALL_BUSY",
         )
         expect(journalAdmissions).toBe(0)
         expect(host.journal.pending()).toEqual([])
       } finally {
-        await Bun.write(work, JSON.stringify(state))
-        await Bun.write(entered + ".release", "")
         runtime.request = request
-        if (!expired)
-          expect(await checking).toMatchObject({ state: "observed", resumeAvailable: true, retryAvailable: false })
-        else {
-          const deadline = Date.now() + 3_000
-          while (Date.now() < deadline && (await host.workState(1, chat)).dispatching) await Bun.sleep(20)
-        }
+        await Bun.write(entered + ".release", "")
+        await expect(childCheck ?? checking).resolves.toMatchObject(expired
+          ? { state: "observed", retryAvailable: true }
+          : { state: "observed", resumeAvailable: true, retryAvailable: false })
+        await Bun.write(work, JSON.stringify(state))
       }
     }
     await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).resolves.toEqual({
@@ -1430,29 +1479,124 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         await manualRun.call("dock_prepare", {}, task)
         await dock.refresh(manualSessionID, "loginom-automation", undefined, task)
       }
+      const abort = new AbortController()
+      const progress: unknown[] = []
+      const reading = Promise.withResolvers<void>()
       const call = (id: string) => observe.execute({ scope: "graph" }, {
         sessionID: manualSessionID, messageID: task, agent: Agent.ID.make("fixture"), id: Tool.CallID.make(id),
-        signal: new AbortController().signal, progress: async () => undefined,
+        signal: abort.signal,
+        progress: async (update) => {
+          progress.push(update)
+          if (update.loginomStep?.phase === "reading") reading.resolve()
+        },
       })
-      const observed = await call("first-tool")
-      if (index === 0) expect(observed.metadata).toEqual({ generation: 1 })
+      if (index === 0) expect((await call("first-tool")).metadata).toEqual({ generation: 1 })
       else {
-        expect(observed.content).toContain("Учёл ваши правки в Loginom: переименовали «Импорт» → «Продажи».")
-        expect(observed.metadata).toEqual({
-          generation: 1,
-          loginom: {
-            v: 1, operationId: "runtime-observe-2", state: "settled",
-            manualEdits: {
-              edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }],
-              omitted: 0,
-            },
-            verificationStale: true,
+        const fields = {
+          manualEdits: {
+            edits: [{ kind: "node_renamed", guid: "import", from: "Импорт", to: "Продажи" }],
+            omitted: 0,
           },
-        })
-        expect((await call("second-tool")).metadata).toEqual({ generation: 1 })
+          verificationStale: true,
+        }
+        await Bun.write(observeHold, "")
+        const running = call("first-tool")
+        try {
+          await Promise.race([
+            reading.promise,
+            running.then(() => { throw Error("The observation ended before publishing progress") }),
+            Bun.sleep(6_000).then(() => { throw Error("The observation did not publish reading progress") }),
+          ])
+          const loginom = { v: 1, operationId: "first-tool", state: "running", ...fields }
+          expect(progress[0]).toEqual({ loginom })
+          expect(progress).toContainEqual({
+            loginom: {
+              ...loginom,
+              operationId: "observe-operation",
+              busy: { version: 1, windowId: expect.any(String), operationId: "observe-operation", active: true },
+            },
+            loginomStep: expect.objectContaining({ phase: "reading" }),
+          })
+          await Bun.write(observeRelease, "")
+          const observed = await running
+          expect(observed.content).toContain("Учёл ваши правки в Loginom: переименовали «Импорт» → «Продажи».")
+          expect(observed.metadata).toEqual({
+            generation: 1,
+            loginom: { v: 1, operationId: "runtime-observe-2", state: "settled", ...fields },
+          })
+          expect((await call("second-tool")).metadata).toEqual({ generation: 1 })
+        } finally {
+          abort.abort()
+          await running.catch(() => undefined)
+        }
       }
       await manualRun.release()
     }
+  } finally {
+    await close()
+  }
+}, 30_000)
+
+test("a structured node failure keeps the manual edits published before execution", async () => {
+  const { node, directory, work } = await managedFixture()
+  const { host, close } = await managedHost(directory, node, false)
+  try {
+    await waitForKnowledge(host)
+    const sessionID = Session.ID.make("ses_failed_with_manual_edits")
+    const baseline = SessionMessage.ID.make("msg_baseline")
+    const task = SessionMessage.ID.make("msg_execute")
+    const run = await LoginomHost.acquire(sessionID)
+    if (!run) throw Error("Adapter unavailable")
+    const fixture = await managedDock(directory, async () => run, async () => task)
+    const guid = "fc94c88b-6b37-451b-9d57-a9378122d8a3"
+    const graph = (label: string) => Bun.write(work, JSON.stringify({
+      activeWork: false, unsettledWork: false, prepared: true,
+      graph: {
+        document: "doc", workflow: "wf", links: [],
+        nodes: [{ guid, label, type: "imports.text", position: { x: 0, y: 0 } }],
+      },
+    }))
+    await graph("Импорт")
+    await fixture.dock.refresh(sessionID, "loginom-automation", undefined, baseline)
+    await run.call("dock_prepare", {}, baseline)
+    await fixture.dock.refresh(sessionID, "loginom-automation", undefined, task)
+    await graph("Продажи")
+
+    const apply = fixture.tools().get("loginom_dock_node_apply")
+    if (!apply) throw Error("Apply tool not registered")
+    const operationId = "native-failure"
+    const message = "Loginom не ответил"
+    const receipt = {
+      result_version: "user-v1", operation_id: operationId, state: "settled", status: "FAILED",
+      attempt: 1, execution: { execution_id: "execute-import", status: "failed" },
+      node: { node_id: guid, label: "Продажи", type: "imports.text" },
+      error: {
+        code: "NODE_EXECUTION_FAILED", message,
+        native: { source: "native_group_error_details", message },
+      },
+    }
+    const progress: unknown[] = []
+    const raw = JSON.stringify(receipt)
+    const error = await apply.execute({
+      operation_id: operationId,
+      fixtureNodeReply: { content: [{ type: "text", text: raw }], structuredContent: receipt },
+    }, {
+      sessionID, messageID: task, agent: Agent.ID.make("fixture"), id: Tool.CallID.make("failed-tool"),
+      signal: new AbortController().signal, progress: async (update) => { progress.push(update) },
+    }).catch((cause: unknown) => cause)
+
+    const manualEdits = { edits: [{ kind: "node_renamed", guid, from: "Импорт", to: "Продажи" }], omitted: 0 }
+    expect(progress[0]).toMatchObject({ loginom: { operationId, state: "running", manualEdits, verificationStale: true } })
+    if (!(error instanceof Tool.Error)) throw error
+    expect(error.message).toBe(raw)
+    expect(error.metadata).toMatchObject({
+      generation: 1, isError: true,
+      loginom: {
+        v: 1, operationId, state: "settled", status: "FAILED", attempt: 1, executionId: "execute-import",
+        error: { code: "NODE_EXECUTION_FAILED", message, source: "loginom", attribution: "after_launch" },
+        manualEdits, verificationStale: true,
+      },
+    })
   } finally {
     await close()
   }

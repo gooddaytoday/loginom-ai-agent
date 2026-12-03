@@ -7,6 +7,7 @@ import { hostError, hostException } from "./errors"
 import { runtimeNoProxyKey } from "./system-proxy/environment"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { runtimeExitTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
+import { publishValidationPhases } from "../../loginom-runtime/src/validation-phases.mjs"
 import { recordLocalDiagnostics } from "../../loginom-runtime/client/lib/local-diagnostics.mjs"
 import type { WindowBounds } from "./browser-window"
 import type { UploadInput } from "./package-upload"
@@ -24,9 +25,11 @@ export type Launch = {
   actionManifestSha256?: string
   validation?: boolean
   packageFolder?: string
+  packageScan?: boolean
   packageQuery?: string
   packageUpload?: UploadInput
   packagePath?: string
+  packageDownload?: true
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
@@ -50,7 +53,10 @@ export type Launch = {
 const guardedCloseTimeout = 45_000
 const closeReplyAllowance = 3_000
 
-type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "startupLogDir" | "generation" | "environment"> & { diagnosticSecrets?: string[] }
+type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "startupLogDir" | "generation" | "environment"> & {
+  diagnosticSecrets?: string[]
+  validationChat?: string
+}
 export type KnowledgeLaunch = ProcessLaunch & { helpRoot: string }
 
 export class RuntimeStartupError extends Error {
@@ -166,8 +172,8 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
 // Both use the same private transport and acknowledged cleanup contract.
 export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: (value: unknown) => void) {
   if (!isAbsolute(input.resources)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
-  const picker = input.packageFolder !== undefined
-  if (picker && (!Number.isSafeInteger(input.generation) || input.generation < 1 || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.chat)))
+  const picker = input.packageFolder !== undefined || input.packageScan === true
+  if ((picker || input.validation) && (!Number.isSafeInteger(input.generation) || input.generation < 1 || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.chat)))
     throw Error("LOGINOM_START_INVALID")
   const packageBrowserProfile = picker && process.platform === "win32" ? join(tmpdir(), "lb" + randomUUID()) : undefined
   const pickerProfiles = picker ? [
@@ -176,8 +182,10 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
   ] : []
   // Browser validation follows the separate local Help check in Host.
   const runtime = await superviseProcess(
-    { ...input, diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
-    { ...input, packageBrowserProfile, environment: undefined, protocol: 1, ...(onWindow ? { observeWindow: true } : {}) },
+    { ...input, validationChat: input.validation ? input.chat : undefined,
+      diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
+    { ...input, packageBrowserProfile, environment: undefined, protocol: 1,
+      ...(input.validation ? { validationJournalByHost: true } : {}), ...(onWindow ? { observeWindow: true } : {}) },
     Math.max(1, Math.min(input.validation ? 210_000 : 120_000, (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
     // Both short sessions may have already submitted a login when cancelled.
@@ -188,11 +196,13 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
   )
   const ready = runtime.ready
   if (
-    input.packageFolder !== undefined
-      ? !((input.packagePath ? "packageBytes" : input.packageUpload ? "uploaded" : "listings") in ready)
-      : input.validation
-        ? !("checked" in ready) || ready.checked !== true
-        : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat
+    input.packageScan === true
+      ? !("packageScan" in ready) || ready.packageScan !== true
+      : input.packageFolder !== undefined
+        ? !((input.packagePath ? "packageBytes" : input.packageUpload ? "uploaded" : "listings") in ready)
+        : input.validation
+          ? !("checked" in ready) || ready.checked !== true
+          : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat
   ) {
     const cleanupConfirmed = await runtime.close().then(
       () => true,
@@ -252,6 +262,7 @@ async function superviseProcess(
     { operation: string; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>; progress?(value: unknown): void }
   >()
   const startupFailure: { value?: ReturnType<typeof knowledgeStartupFailure> } = {}
+  let validationChecked = false
   const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }))
     child.on("error", () => {
@@ -357,6 +368,8 @@ async function superviseProcess(
       try {
         const outcome = expired ? await Promise.race([exited, expired]) : await exited
         if (!outcome) kill()
+        if (outcome && input.validationChat)
+          await publishValidationPhases(input.startupLogDir ?? input.stateDir, input.validationChat, validationChecked)
         // Private transport evidence, not a cleanup receipt. Never include the
         // remote reply or exception text; they may contain sensitive values.
         const diagnostic = writeFile(join(input.stateDir, `runtime-close-${child.pid}-${randomUUID()}.json`), JSON.stringify({
@@ -407,6 +420,7 @@ async function superviseProcess(
     ) {
       throw new Error("LOGINOM_HANDSHAKE_INVALID")
     }
+    validationChecked = "checked" in ready && ready.checked === true
     return { ready, request, close, exited }
   } catch (cause) {
     await appendFile(startupFailures, JSON.stringify({ version: 1,

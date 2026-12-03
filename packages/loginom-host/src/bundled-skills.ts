@@ -24,6 +24,7 @@ export async function productSkills(resources: string) {
       location: skill.location,
       digest: skill.digest,
       content: skill.content.slice(header[0].length),
+      references: skill.references,
     }
   })
 }

@@ -19,6 +19,7 @@ import { sessionHref } from "@/shell/routes/session"
 import { sessionTitle } from "@/session/title"
 import { showToast } from "@/shell/notifications/toast"
 import { applyTimelineMessageHandoff, timelineChildTitle, visibleTimelineMessages } from "./controller-projection"
+import { createSessionDeleteGuard } from "@/session/delete-guard"
 import {
   createSessionDeleteState,
   selectSessionDeleteView,
@@ -347,9 +348,13 @@ export function createTimelineController(input: {
       next.effects.forEach(run)
     }
 
+    const guard = createSessionDeleteGuard(dispatch)
+
     function run(effect: SessionDeleteEffect) {
+      if (effect.type === "guard.run") return guard(effect, server.ctx.prepareSessionRemove)
+
       if (effect.type === "delete.run") {
-        void Promise.try(() => data.session.remove(effect.sessionID)).then(
+        void Promise.try(effect.remove).then(
           () => dispatch({ type: "delete.succeeded", attempt: effect.attempt, target: effect.target }),
           (cause: unknown) => dispatch({ type: "delete.failed", attempt: effect.attempt, cause }),
         )
@@ -386,11 +391,10 @@ export function createTimelineController(input: {
       )
     }
 
-    onCleanup(() => dispatch({ type: "disposed" }))
-    const busy = () => selectSessionDeleteView(deleteState()).busy
+    const view = () => selectSessionDeleteView(deleteState())
 
     return (
-      <Dialog fit>
+      <Dialog fit preventEscapeDismiss={view().committing} preventBackdropDismiss={view().committing}>
         <DialogHeader hideClose>
           <DialogTitleGroup
             title={language.t("session.delete.title")}
@@ -398,12 +402,17 @@ export function createTimelineController(input: {
           />
         </DialogHeader>
         <DialogFooter>
-          <Button variant="ghost" autofocus disabled={busy()} onClick={() => dispatch({ type: "cancel.requested" })}>
+          <Button
+            variant="ghost"
+            autofocus
+            disabled={!view().canCancel}
+            onClick={() => dispatch({ type: "cancel.requested" })}
+          >
             {language.t("common.cancel")}
           </Button>
           <Button
             variant="danger"
-            disabled={busy()}
+            disabled={view().busy}
             onClick={() => dispatch({ type: "confirm.requested", target: deleteTarget(props.sessionID) })}
           >
             {language.t("session.delete.button")}
@@ -429,6 +438,7 @@ export function createTimelineController(input: {
       sessionKey: input.session.identity.sessionKey,
       sessionID: input.session.identity.sessionID,
       status: input.session.data.status,
+      pendingInputIDs,
       titleValue,
       titleLabel,
       parentID: input.session.data.parentID,
