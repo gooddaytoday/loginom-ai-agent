@@ -45,7 +45,7 @@ import { TimelineSearchBar } from "./timeline/search-bar"
 import { createTimelineQuote, TimelineQuote } from "./timeline/quote"
 import { createTimelineQuoteHighlight } from "./timeline/quote-highlight"
 import { ActiveSessionComposerRegion, createActiveSessionRegion } from "./composer/region"
-import { SessionIdentityHeader, SessionLocation } from "./session-identity-header"
+import { SessionAncestorTrail, SessionIdentityHeader, SessionLocation } from "./session-identity-header"
 import { SessionHeaderDrag, windowDragEnabled } from "./header/drag-area"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useServer } from "@/runtime/server/current"
@@ -385,12 +385,13 @@ function SessionScreenContent(props: {
       <Show when={!isDesktop() && !!session.identity.params.id && mobileView() === "session"}>
         <div
           data-slot="session-location-bar"
-          class="flex h-9 shrink-0 items-center gap-2 border-b border-v2-border-border-base px-2"
+          class="group/session-location flex h-9 shrink-0 items-center border-b border-v2-border-border-base px-2"
         >
           <SessionLocation
             project={location.project()}
             directory={location.directory()}
-            compact={!!session.data.info()?.parentID}
+            compact={session.data.isChild()}
+            trailing={session.data.isChild()}
             context={{
               get session() {
                 return props.view()
@@ -398,7 +399,17 @@ function SessionScreenContent(props: {
               screen: props.screen,
             }}
           />
-          <div class="ms-auto flex shrink-0 items-center gap-2">
+          <Show when={session.data.parentID()}>
+            {(id) => (
+              <SessionAncestorTrail
+                sessionID={session.identity.sessionID() ?? ""}
+                parentID={id()}
+                parentTitle={session.data.parent()?.title}
+                trailing={false}
+              />
+            )}
+          </Show>
+          <div class="ms-auto flex shrink-0 items-center gap-2 ps-2">
             <PluginSlot at="session.header.mobile" input={mobileHeader} />
           </div>
         </div>
