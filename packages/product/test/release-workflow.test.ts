@@ -84,8 +84,8 @@ describe("loginom-release workflow", () => {
     expect(upload("loginom-linux.yml")).toContain("name: loginom-linux-x64-desktop")
     expect(upload("loginom-linux.yml")).toContain("name: loginom-linux-x64-cli")
     expect(workflow).toContain("pattern: loginom-linux-x64-*")
-    expect(upload("loginom-windows.yml")).toContain("name: loginom-windows-unsigned-${{ github.run_id }}")
-    expect(workflow).toContain("name: loginom-windows-unsigned-${{ github.run_id }}")
+    expect(upload("loginom-windows.yml")).toContain("name: loginom-windows-${{ github.run_id }}")
+    expect(workflow).toContain("name: loginom-windows-${{ github.run_id }}")
     expect(upload("loginom-macos.yml")).toContain("name: loginom-macos15-arm64-${{ github.run_number }}")
     expect(workflow).toContain("name: loginom-macos15-arm64-${{ github.run_number }}")
   })
@@ -173,7 +173,7 @@ describe("loginom-release workflow", () => {
       LOGINOM_UPDATES_S3_READ_ACCESS_KEY: "LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY",
       LOGINOM_UPDATES_S3_READ_SECRET_KEY: "LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY",
     }
-    expect(Object.keys(call.secrets).sort()).toEqual(Object.values(keys))
+    expect(Object.keys(call.secrets).filter((key) => key.startsWith("LOGINOM_RELEASE_UPDATES_")).sort()).toEqual(Object.values(keys))
     for (const secret of Object.values(keys)) {
       expect(call.secrets[secret]).toBe("${{ needs.plan.outputs.feed != '' && secrets." + secret + " || '' }}")
     }
@@ -206,6 +206,39 @@ describe("loginom-release workflow", () => {
     }
     if (platform === "macos")
       expect(build.steps.find((step: { name?: string }) => step.name === desktopStep).run).toContain("unset CSC_LINK")
+  })
+
+  test("only tagged Windows builds and their policy check receive Azure signing credentials", () => {
+    const windows = Bun.YAML.parse(read(".github/workflows/loginom-windows.yml")) as typeof doc
+    const names = [
+      "AZURE_TRUSTED_SIGNING_ENDPOINT",
+      "AZURE_TRUSTED_SIGNING_ACCOUNT_NAME",
+      "AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE",
+      "AZURE_CLIENT_ID",
+      "AZURE_TENANT_ID",
+      "AZURE_CLIENT_SECRET",
+    ]
+    const tag = "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"
+    const call = doc.jobs.windows
+    const declarations = windows.on.workflow_call.secrets
+    const build = windows.jobs["build-package-test"]
+    const buildStep = build.steps.find((step: { name?: string }) => step.name === "Build Desktop and CLI from a clean checkout")
+    const verify = doc.jobs["verify-windows"]
+    const check = verify.steps.find((step: { name?: string }) => step.name === "Check the configured Windows signing policy")
+    expect(Object.keys(call.secrets).filter((name) => name.startsWith("AZURE_")).sort()).toEqual([...names].sort())
+    expect(build.env.LOGINOM_WINDOWS_RELEASE).toBe("${{ " + tag + " && inputs.feed != '' }}")
+    expect(verify.environment).toBe("${{ " + tag + " && 'release' || 'windows-candidate' }}")
+    expect(check.if).toBe(tag)
+    expect(check.run).toContain('windows-signing.ts --verify "$INPUT/windows-signing.json"')
+    expect(stepNames("verify-windows").indexOf(check.name)).toBeLessThan(
+      stepNames("verify-windows").indexOf("Write the manifest and verify every installer against it"),
+    )
+    for (const name of names) {
+      expect(call.secrets[name]).toBe("${{ " + tag + " && secrets." + name + " || '' }}")
+      expect(declarations[name]).toEqual({ required: true })
+      expect(buildStep.env[name]).toBe("${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets." + name + " || '' }}")
+      expect(check.env[name]).toBe("${{ secrets." + name + " }}")
+    }
   })
 
   test("signs only verified tag builds in the release environment", () => {

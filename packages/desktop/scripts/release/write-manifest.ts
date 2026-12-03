@@ -3,14 +3,18 @@ import { dirname, join, resolve } from "node:path"
 import { readdir, writeFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { $ } from "bun"
+import { Schema } from "effect"
 import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-agent/product"
-import { decodeManifest, fileHash, hash } from "./manifest"
+import { decodeManifest, fileHash, hash, WindowsSigning } from "./manifest"
 import pins from "../../../product/loginom-release.json"
 
 const args = parseArgs({
   args: process.argv.slice(2),
   options: Object.fromEntries(
-    ["target", "version", "channel", "dist", "resources", "output"].map((key) => [key, { type: "string" as const }]),
+    ["target", "version", "channel", "dist", "resources", "output", "windows-signing"].map((key) => [
+      key,
+      { type: "string" as const },
+    ]),
   ),
   strict: true,
 }).values
@@ -27,6 +31,11 @@ if (
   )
 const platform = args.target === "darwin-arm64" ? "darwin" : args.target === "linux-x64" ? "linux" : "win32"
 const mac = platform === "darwin"
+const policyFile = args["windows-signing"]
+if ((platform === "win32") !== !!policyFile) throw Error("Windows manifests require --windows-signing <file>")
+const signing = policyFile
+  ? Schema.decodeUnknownSync(WindowsSigning, { onExcessProperty: "error" })(await Bun.file(policyFile).json())
+  : { status: mac ? "ad-hoc" : "unsigned", identity: mac ? "-" : null, notarized: false }
 const channel = args.channel as "dev" | "beta" | "prod"
 const target = args.target as "linux-x64" | "win32-x64" | "darwin-arm64"
 const root = resolve(import.meta.dir, "../../../..")
@@ -184,7 +193,7 @@ const manifest = decodeManifest({
         },
   connection: { schemaVersion: 1, generationProtocol: 1 },
   updater: { feed: Product.updateFeed, channel, previousVersion: null },
-  signing: { status: mac ? "ad-hoc" : "unsigned", identity: mac ? "-" : null, notarized: false },
+  signing,
   installation: {
     scope: target === "linux-x64" ? "machine" : "user",
     uninstallPolicy: mac
@@ -222,4 +231,5 @@ const manifest = decodeManifest({
 const body = JSON.stringify(manifest, null, 2) + "\n"
 await writeFile(args.output, body)
 await writeFile(args.output + ".sha256", hash(body) + "\n")
-console.log(`Wrote ${args.output}: ${artifacts.length} hashed artifacts; ${manifest.signing.status}`)
+const signingNote = manifest.signing.status === "none" ? manifest.signing.note : `signing: ${manifest.signing.status}`
+console.log(`Wrote ${args.output}: ${artifacts.length} hashed artifacts; ${signingNote}`)
