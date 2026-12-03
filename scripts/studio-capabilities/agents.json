@@ -11,7 +11,7 @@
   {
     "name": "Исследователь Studio",
     "provider": "codex",
-    "model": "gpt-6.2-sol",
+    "model": "gpt-6.2-astra",
     "thinking_level": "ultra",
     "service_tier": "default",
     "runtime_name": "Codex (studio-local-work)",

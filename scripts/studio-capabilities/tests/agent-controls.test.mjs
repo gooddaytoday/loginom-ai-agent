@@ -36,7 +36,7 @@ test("dry-run reports service tier drift from a synthetic agent list", (t) => {
 
 const profiles = [
   ["Координатор Studio", "codex", "gpt-6.2-astra", "ultra", "default", ["ponytail"]],
-  ["Исследователь Studio", "codex", "gpt-6.2-sol", "ultra", "default", ["loginom-automation-studio", "ponytail"]],
+  ["Исследователь Studio", "codex", "gpt-6.2-astra", "ultra", "default", ["loginom-automation-studio", "ponytail"]],
   ["Разработчик Studio", "codex", "gpt-6.2-sol", "high", "default", ["ponytail", "tdd"]],
   ["Проверяющий Studio", "codex", "gpt-6.2-sol", "ultra", "default", ["loginom-automation-studio", "ponytail", "ponytail-review"]],
   ["Ревьюер кода Cursor", "cursor", "", "", "", ["review-bugbot", "review-security"]],
