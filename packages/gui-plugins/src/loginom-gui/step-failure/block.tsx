@@ -33,13 +33,14 @@ export default function Block(props: {
   const lifetime = new AbortController()
   const checked = () => checkedOperation(props.failure, props.state)
   const applied = () => checked()?.kind === "applied"
+  const released = () => checked()?.kind === "released"
   const waiting = () => pending(props.state, props.retry)
   let refresh = async () => false
 
   const statusClient = () => {
     const server = props.session.server
 
-    if (props.active && !props.busy && !applied() && server.connected) return server.client
+    if (props.active && !props.busy && !applied() && !released() && server.connected) return server.client
   }
 
   createKeyed(
@@ -100,6 +101,7 @@ export default function Block(props: {
 
   const operation = () => (props.failure.kind === "write" ? props.failure.operationId : undefined)
   const pendingCheck = () => needsCheck(props.failure, props.state, props.retry)
+  const releasedMessage = () => checked()?.step?.reason === "node_removed" ? "failure.nodeRemoved" : "failure.released"
 
   const canCheck = () =>
     pendingCheck() &&
@@ -223,7 +225,15 @@ export default function Block(props: {
             size="small"
             class={applied() ? "text-v2-state-fg-success" : "text-v2-state-fg-danger"}
           />
-          {ctx.t(applied() ? "failure.appliedTitle" : pendingCheck() ? "failure.checkTitle" : "failure.title")}
+          {ctx.t(
+            applied()
+              ? "failure.appliedTitle"
+              : released()
+                ? "failure.releasedTitle"
+                : pendingCheck()
+                  ? "failure.checkTitle"
+                  : "failure.title",
+          )}
         </h2>
         <Show when={props.failure.kind === "read"}>
           <p>{ctx.t(readMessage())}</p>
@@ -233,11 +243,13 @@ export default function Block(props: {
             {ctx.t(
               applied()
                 ? "failure.applied"
-                : checked()?.kind === "not_applied"
-                  ? "failure.notApplied"
-                  : checked()?.kind === "unknown"
-                    ? "failure.unknown"
-                    : "failure.write",
+                : released()
+                  ? releasedMessage()
+                  : checked()?.kind === "not_applied"
+                    ? "failure.notApplied"
+                    : checked()?.kind === "unknown"
+                      ? "failure.unknown"
+                      : "failure.write",
             )}
           </p>
           <p>
@@ -246,7 +258,7 @@ export default function Block(props: {
               : ctx.t(unsaved() ? "failure.unsaved" : "failure.unconfirmed")}
           </p>
         </Show>
-        <Show when={!applied()}>
+        <Show when={!applied() && !released()}>
           <p class="text-v2-text-text-faint">{connectionLabel()}</p>
           <Show when={waiting()}>
             <p>{ctx.t("failure.retryPending")}</p>
