@@ -2,16 +2,16 @@ import { Schema } from "effect"
 import { Ipc } from "./core.js"
 
 const settings = {
-  network: Schema.optionalKey(Schema.Literals(["online", "intranet", "device"])),
+  network: Schema.optionalKey(Schema.Literals(["online", "device"])),
+  managed: Schema.optionalKey(Schema.Boolean),
   delivery: Schema.optionalKey(Schema.Literals(["automatic", "manual"])),
   publicNotes: Schema.optionalKey(Schema.Boolean),
 }
 
 /**
  * The updater's state, the same in every window.
- * Desktop also reports the effective updater network, installer delivery method, and whether it can fetch public notes.
- * - `disabled`: checks and installs are blocked. The reason is the device-only mode, missing intranet source,
- *   administrator setting, invalid policy, or an unavailable updater.
+ * Desktop also reports the effective network, whether the feed is managed, the installer delivery method and access to public notes.
+ * - `disabled`: checks and installs are blocked. The reason is device-only mode, an administrator setting, invalid policy or an unavailable updater.
  * - `idle`: no check has run yet.
  * - `checking`: a check is running.
  * - `downloading`: `version` is downloading.
@@ -25,7 +25,7 @@ export const UpdaterState = Schema.Union([
   Schema.Struct({
     ...settings,
     status: Schema.Literal("disabled"),
-    reason: Schema.optionalKey(Schema.Literals(["device", "intranet", "policy", "invalid", "unavailable"])),
+    reason: Schema.optionalKey(Schema.Literals(["device", "policy", "invalid", "unavailable"])),
   }),
   Schema.Struct({ ...settings, status: Schema.Literal("idle") }),
   Schema.Struct({ ...settings, status: Schema.Literal("checking") }),

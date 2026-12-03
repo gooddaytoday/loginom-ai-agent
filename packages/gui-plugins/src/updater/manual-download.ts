@@ -6,15 +6,17 @@ import { basename, join } from "node:path"
 import { Readable, Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import { Product } from "@loginom-ai-agent/product"
-import { UpdateHttpError } from "../update-feed"
-import type { updateRequest } from "../update-request"
+import { UpdateHttpError, type UpdateSource } from "../update-feed"
+import { updateRequest } from "../update-request"
 
 export async function downloadInstaller(input: {
   directory: string
   url: string
   sha512: string
   signal: AbortSignal
-  request: () => ReturnType<typeof updateRequest>
+  source: UpdateSource
+  session: Electron.Session
+  login: Parameters<typeof updateRequest>[3]
 }) {
   const { directory, url, sha512, signal } = input
   signal.throwIfAborted()
@@ -25,7 +27,7 @@ export async function downloadInstaller(input: {
 
   try {
     signal.throwIfAborted()
-    const request = input.request()
+    const request = updateRequest(url, input.session, input.source, input.login)
     const cancel = addAbortListener(signal, () => request.abort())
     request.once("close", () => cancel[Symbol.dispose]())
 

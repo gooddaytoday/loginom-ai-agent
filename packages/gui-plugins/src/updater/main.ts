@@ -13,6 +13,7 @@ import { systemProxyPreference } from "./proxy-preference"
 const setup: Plugin.MainSetup = async (ctx) => {
   const builtin = builtinMainContext(ctx)
   const build = ctx.app
+  const channel = build.channel
   const lifecycle = builtin.lifecycle
   const proxy = systemProxyPreference(builtin.storage)
   // Holds no resources, so it needs no cleanup.
@@ -36,7 +37,7 @@ const setup: Plugin.MainSetup = async (ctx) => {
   const scope = Scope.makeUnsafe()
   ctx.onCleanup(() => runPromise(Scope.close(scope, Exit.void)))
 
-  const platform = build.packaged && build.channel !== "dev"
+  const platform = build.packaged && (channel === "prod" || channel === "beta")
     ? await (async () => {
         const preference = builtin.storage.store("channel", {
           schema: Schema.NullOr(Schema.Literals(["stable", "unstable"])),
@@ -56,7 +57,7 @@ const setup: Plugin.MainSetup = async (ctx) => {
           const wasInvalid = invalid
 
           try {
-            settings = await readDesktopUpdateSettings({ channel: build.channel, preference: preference.value })
+            settings = await readDesktopUpdateSettings({ channel, preference: preference.value })
             invalid = false
           } catch {
             ctx.log.write("error", "updater administrator policy or product feed rejected")
@@ -65,13 +66,13 @@ const setup: Plugin.MainSetup = async (ctx) => {
           }
 
           if (previous?.blocked !== settings?.blocked || previous?.network !== settings?.network ||
-            previous?.origin !== settings?.origin || wasInvalid !== invalid)
+            managed(previous) !== managed(settings) || wasInvalid !== invalid)
             publish.changed()
 
           return settings
         }
 
-        return runPromise(module.make(read, () => proxy.value).pipe(Scope.provide(scope)))
+        return runPromise(module.make(read, channel, () => proxy.value).pipe(Scope.provide(scope)))
       })()
     : undefined
 
@@ -108,7 +109,8 @@ const setup: Plugin.MainSetup = async (ctx) => {
       ...state,
       network: settings?.network ?? "online",
       delivery: platform?.externalInstall ? "manual" : "automatic",
-      publicNotes: settings?.enabled === true && !settings.origin,
+      managed: managed(settings),
+      publicNotes: settings?.enabled === true && !managed(settings),
     }
   }
 
@@ -194,6 +196,10 @@ const setup: Plugin.MainSetup = async (ctx) => {
       },
     }),
   )
+}
+
+function managed(settings: Awaited<ReturnType<typeof readDesktopUpdateSettings>> | undefined) {
+  return settings?.sources.some((source) => source.kind === "policy") ?? false
 }
 
 function promise<A>(evaluate: () => Promise<A>) {

@@ -5328,7 +5328,7 @@ for (const width of [1440, 390]) {
       await page.getByRole("button", { name: "Проверить сейчас" }).click()
       await expect(notice).toBeVisible()
       await expect(page.getByText(/LOGINOM_UPDATE_/)).toHaveCount(0)
-      await page.screenshot({ path: info.outputPath(`update-feed-error-${width}.png`) })
+      await page.screenshot({ path: info.outputPath(`update-feed-error-${width}.png`), animations: "disabled" })
 
       const manual = url("general", { status: "download-required", version: "0.5.1" })
       await page.goto(manual + "&updater-download-error=LOGINOM_UPDATE_FEED_TIMEOUT")
@@ -5336,7 +5336,7 @@ for (const width of [1440, 390]) {
       await page.getByRole("dialog").getByRole("button", { name: "Скачать установщик" }).click()
       await expect(notice).toBeVisible()
       await expect(page.getByText(/LOGINOM_UPDATE_/)).toHaveCount(0)
-      await page.screenshot({ path: info.outputPath(`update-download-error-${width}.png`) })
+      await page.screenshot({ path: info.outputPath(`update-download-error-${width}.png`), animations: "disabled" })
     })
 
     test("confirms the manual download when the check response arrives before the state event", async ({ page }) => {
@@ -5351,7 +5351,9 @@ for (const width of [1440, 390]) {
 
     for (const [name, state, description] of [
       ["online", { status: "idle", network: "online", delivery: "automatic" }, "Интернет · Новые версии скачиваются автоматически."],
-      ["intranet", { status: "idle", network: "intranet", delivery: "manual" }, "Сеть организации · Установщик можно скачать из источника, заданного администратором."],
+      ["managed", { status: "idle", network: "online", delivery: "manual", managed: true }, "Установщик можно скачать из источника, заданного администратором."],
+      ["managed-automatic", { status: "idle", delivery: "automatic", managed: true }, "Новые версии скачиваются из источника, заданного администратором."],
+      ["policy", { status: "disabled", reason: "policy" }, "Новые версии устанавливает администратор."],
       ["device", { status: "disabled", network: "device", reason: "device" }, "Только этот компьютер · Новые версии устанавливаются вручную."],
     ] satisfies [string, UpdaterState, string][]) {
       test(`explains ${name} updates in Network`, async ({ page }, info) => {
@@ -5359,6 +5361,7 @@ for (const width of [1440, 390]) {
         const row = page.getByText(description, { exact: true })
         await expect(page.getByText("Прокси", { exact: true })).toBeVisible()
         await expect(row).toBeVisible()
+        await expect(page.getByText("Сеть организации", { exact: false })).toHaveCount(0)
         await row.scrollIntoViewIfNeeded()
         await page.screenshot({ path: info.outputPath(`network-${name}-${width}.png`) })
       })

@@ -7,7 +7,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NsisUpdater } from "electron-updater/out/NsisUpdater.js"
 import { checkAutomaticUpdate, loadSignedUpdate } from "./signed-feed"
-import { desktopUpdateNetwork, readUpdateBytes, readUpdateSettings } from "../update-feed"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { desktopUpdateNetwork, readUpdateBytes, readUpdateSettings, updateAssetUrl, updateTargetAllowed } from "../update-feed"
 
 const installedVersion = "0.4.4"
 
@@ -32,8 +33,8 @@ function manifest(target = `releases/${nextVersion}/loginom-ai-agent-win-x64.exe
 }
 
 test.each([
-  { name: "trusted signature offers N+1", path: "/updates/stable", offered: nextVersion },
-  { name: "0.4.5 accepts the signed 0.5.0 feed", installed: "0.4.5", path: "/updates/stable", offered: nextVersion },
+  { name: "trusted signature offers N+1 to 0.4.4", path: "/updates/stable", offered: nextVersion },
+  { name: "trusted signature offers N+1 to 0.4.5", installed: "0.4.5", path: "/updates/stable", offered: nextVersion },
   { name: "foreign signature refuses N+1", path: "/updates/stable", signer: foreign, error: "SIGNATURE_INVALID" },
   { name: "changed bytes refuse N+1", path: "/updates/stable", tamper: true, error: "SIGNATURE_INVALID" },
   {
@@ -67,11 +68,18 @@ test.each([
     target: "releases/0.4.2/loginom-ai-agent-win-x64.exe",
   },
   { name: "updates off makes no requests", policy: { updates: "off" } },
-  { name: "device mode blocks even an explicit feed", policy: { network: "device", feedUrl: override } },
-  { name: "intranet without a managed feed makes no requests", policy: { network: "intranet" } },
-  { name: "intranet checks the managed feed", policy: { network: "intranet", feedUrl: override }, path: "/alternate/stable", offered: nextVersion },
-  { name: "invalid network policy fails closed", policy: { network: "typo", feedUrl: override }, error: "POLICY_INVALID" },
+  { name: "device mode disables even the policy feed", network: "device", policy: { feedUrl: override } },
+  { name: "retired organization value leaves the default feed usable", network: "organization", path: "/updates/stable", offered: nextVersion },
+  {
+    name: "the policy source takes precedence with a retired user config value",
+    network: "intranet",
+    githubStatus: 200,
+    policy: { updates: "on", channel: "unstable", feedUrl: override },
+    path: "/alternate/unstable",
+    offered: nextVersion,
+  },
   { name: "invalid policy fails closed", policy: { updates: "false" }, error: "POLICY_INVALID" },
+  { name: "device mode in policy denies a valid feed", policy: { network: "device", feedUrl: override } },
   { name: "the imported preference is used", preference: "unstable", path: "/updates/unstable", offered: nextVersion },
   {
     name: "policy overrides the imported preference and built-in sources",
@@ -97,12 +105,14 @@ test.each([
   { name: "an absent GitHub release does not fall back", githubStatus: 404 },
 ])(
   "UPDATE-01: $name",
-  async ({ path, offered, signer, tamper, policy, preference, error, target, version, githubStatus, installed = installedVersion }) => {
+  async ({ path, offered, signer, tamper, policy, preference, error, target, version, githubStatus, network, installed = installedVersion }) => {
     const root = mkdtempSync(join(tmpdir(), "loginom-updates-"))
     const policyPath = join(root, "policy.json")
     const s3Path = join(root, "updates-s3.json")
 
     if (policy) writeFileSync(policyPath, JSON.stringify(policy))
+
+    if (network) writeFileSync(join(root, "loginom-ai-agent.jsonc"), JSON.stringify({ network }))
     writeFileSync(
       s3Path,
       JSON.stringify({
@@ -165,6 +175,7 @@ test.each([
     const check = async () => {
       const settings = readUpdateSettings({
         policyPath,
+        network: await NetworkMode.read(root),
         s3Path,
         feed: githubStatus ? null : feed,
         preference,
@@ -198,7 +209,7 @@ test.each([
       else expect(await check()).toBe(offered)
       expect(emitted).toEqual(offered ? [offered] : [])
       expect(observed).toEqual([
-        ...(githubStatus ? ["/releases/latest"] : []),
+        ...(githubStatus && !(policy && "feedUrl" in policy) ? ["/releases/latest"] : []),
         ...(path ? [`${path}/latest.yml`, `${path}/latest.yml.sig`] : []),
       ])
     } finally {
@@ -208,7 +219,93 @@ test.each([
   },
 )
 
-test("the updater uses the saved Desktop service's network config", async () => {
+// Owner decision policy-feed-redirects. The same check guards redirects of metadata and WSL reads (update-request.ts)
+// and every request of the updater session, including electron-updater's installer download (platform.ts).
+const policyFeed = "https://corp.example.test/loginom"
+
+function policySources(policy?: { feedUrl: string }) {
+  const root = mkdtempSync(join(tmpdir(), "loginom-update-sources-"))
+
+  try {
+    if (policy) writeFileSync(join(root, "policy.json"), JSON.stringify(policy))
+    writeFileSync(
+      join(root, "updates-s3.json"),
+      JSON.stringify({
+        endpoint: "https://s3.example.test",
+        region: "fixture",
+        bucket: "updates",
+        accessKeyId: "fixture:reader",
+        secretAccessKey: "fixture-only",
+      }),
+    )
+
+    return readUpdateSettings({
+      policyPath: join(root, "policy.json"),
+      s3Path: join(root, "updates-s3.json"),
+      feed: null,
+      github,
+      preference: null,
+    }).sources
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+const outsidePolicyFeed = [
+  "https://other.example.test/loginom/stable/latest.yml",
+  "https://corp.example.test/elsewhere/latest.yml",
+  "https://corp.example.test/loginom-x/stable/latest.yml",
+  "https://corp.example.test:8443/loginom/stable/latest.yml",
+  "http://corp.example.test/loginom/stable/latest.yml",
+  "https://reader@corp.example.test/loginom/stable/latest.yml",
+]
+
+test("UPDATE-01: a machine-policy feed refuses metadata redirects outside it", () => {
+  const sources = policySources({ feedUrl: policyFeed })
+  expect(sources).toEqual([{ kind: "policy", feed: `${policyFeed}/stable/`, base: `${policyFeed}/` }])
+  const [source] = sources
+
+  expect([
+    updateAssetUrl(source, `${policyFeed}/stable/`, "latest.yml"),
+    updateAssetUrl(source, `${policyFeed}/stable/`, "latest.yml.sig"),
+    `${policyFeed}/mirror/latest.yml`,
+  ].filter((url) => !updateTargetAllowed(url, source))).toEqual([])
+  expect(outsidePolicyFeed.filter((url) => updateTargetAllowed(url, source))).toEqual([])
+})
+
+test("UPDATE-01: a machine-policy feed refuses installer and WSL archive redirects outside it", () => {
+  const [source] = policySources({ feedUrl: policyFeed })
+  const installer = `loginom-ai-agent-${nextVersion}-win-x64.exe`
+
+  expect(
+    [
+      updateAssetUrl(source, `${policyFeed}/stable/`, `releases/${nextVersion}/${installer}`),
+      updateAssetUrl(
+        source,
+        `${policyFeed}/stable/`,
+        `releases/${nextVersion}/loginom-ai-agent-cli-${nextVersion}-linux-x64.tar.gz`,
+      ),
+      `${policyFeed}/blobs/${installer}`,
+    ].filter((url) => !updateTargetAllowed(url, source)),
+  ).toEqual([])
+  expect(
+    [
+      `https://other.example.test/files/${installer}`,
+      `https://corp.example.test/outside/${installer}`,
+      ...outsidePolicyFeed,
+    ].filter((url) => updateTargetAllowed(url, source)),
+  ).toEqual([])
+})
+
+test("UPDATE-01: without a machine policy GitHub may redirect to its CDN", () => {
+  const sources = policySources()
+  const cdn = `https://release-assets.githubusercontent.example.test/1/loginom-ai-agent-${nextVersion}-win-x64.exe?sig=x`
+
+  expect(sources.map((source) => source.kind)).toEqual(["github", "s3"])
+  expect(sources.filter((source) => !updateTargetAllowed(cdn, source))).toEqual([])
+})
+
+test("the updater reads the configured service profile and policy on each operation", async () => {
   const root = mkdtempSync(join(tmpdir(), "loginom-update-profile-"))
 
   try {
@@ -235,12 +332,11 @@ test("the updater uses the saved Desktop service's network config", async () => 
     writeFileSync(file, '{ "network": "device" }')
     expect(await check()).toMatchObject({ blocked: "device", enabled: false, sources: [] })
     writeFileSync(file, '{ "network": "intranet" }')
-    expect(await check()).toMatchObject({ blocked: "intranet", enabled: false, sources: [] })
+    expect((await check()).sources.map((source) => source.kind)).toEqual(["github", "s3"])
     writeFileSync(policyPath, JSON.stringify({ feedUrl: override }))
     expect(await check()).toMatchObject({
       enabled: true,
-      origin: "https://admin.example.test",
-      sources: [{ kind: "generic", feed: override + "stable/" }],
+      sources: [{ kind: "policy", feed: override + "stable/", base: override }],
     })
     writeFileSync(policyPath, JSON.stringify({ network: "device", feedUrl: override }))
     expect(await check()).toMatchObject({ blocked: "device", enabled: false, sources: [] })

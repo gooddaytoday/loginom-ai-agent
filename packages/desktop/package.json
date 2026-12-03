@@ -30,6 +30,7 @@
   "devDependencies": {
     "@brendonovich/vite-plugin-opencode": "0.1.3",
     "@effect/platform-node": "catalog:",
+    "@electron/asar": "3.4.1",
     "@hona/strobe": "catalog:",
     "@loginom-ai-agent/loginom-host": "workspace:*",
     "@loginom-ai-agent/product": "workspace:*",

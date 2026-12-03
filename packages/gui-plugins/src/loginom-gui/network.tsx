@@ -20,7 +20,7 @@ export default function NetworkPage() {
     if (!update || update.status === "disabled")
       return ctx.t(`network.updates.blocked.${update?.reason ?? "unavailable"}`)
 
-    return ctx.t(`network.updates.${update.network === "intranet" ? "intranet" : "online"}.${update.delivery ?? "manual"}`)
+    return ctx.t(`network.updates.${update.managed ? "managed" : "online"}.${update.delivery ?? "manual"}`)
   }
 
   const target = createMemo(() => {

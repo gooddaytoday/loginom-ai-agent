@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { promisify } from "node:util"
+import { isDeepStrictEqual, promisify } from "node:util"
 import { app, autoUpdater, shell, type AuthInfo } from "electron"
 import pkg from "electron-updater"
 import { Effect, Match } from "effect"
@@ -15,7 +15,7 @@ import {
   updateMode,
   updateNotificationLink,
 } from "./signed-feed"
-import { readUpdateBytes, type readDesktopUpdateSettings } from "../update-feed"
+import { readUpdateBytes, updateTargetAllowed, type readDesktopUpdateSettings, type UpdateSource } from "../update-feed"
 import type { Platform } from "./machine"
 import { updateProxy } from "../update-proxy"
 import { updateRequest } from "../update-request"
@@ -31,6 +31,7 @@ const unpackTimeout = 120_000
 
 export const make = Effect.fn("Updater.platform")(function* (
   readSettings: () => Promise<Awaited<ReturnType<typeof readDesktopUpdateSettings>> | undefined>,
+  productChannel: keyof typeof Product.channels,
   systemProxyEnabled: () => boolean,
 ) {
   const currentVersion = app.getVersion()
@@ -78,54 +79,55 @@ export const make = Effect.fn("Updater.platform")(function* (
   updateClient.disableWebInstaller = true
   updateClient.disableDifferentialDownload = true
 
-  let origin: string | undefined
-  let checkedSettings: string | undefined
+  const read = (url: string, timeout: number, source: UpdateSource) =>
+    readUpdateBytes(url, (url) => updateRequest(url, updateClient.netSession, source, login), timeout)
 
+  const failure = (message: string) => Error(redactUpdateMessage(message))
+
+  let selectedSources: readonly UpdateSource[] = []
+
+  // Owner decision policy-feed-redirects: electron-updater follows installer redirects on its own, so the updater
+  // session cancels any request outside a machine-policy feed before it is sent.
   yield* Effect.acquireRelease(
     Effect.sync(() =>
-      updateClient.netSession.webRequest.onBeforeRequest((request, respond) =>
-        respond({ cancel: !!origin && URL.parse(request.url)?.origin !== origin }),
+      updateClient.netSession.webRequest.onBeforeRequest((details, callback) =>
+        callback({ cancel: !selectedSources.every((source) => updateTargetAllowed(details.url, source)) }),
       ),
     ),
     () => Effect.sync(() => updateClient.netSession.webRequest.onBeforeRequest(null)),
   )
 
-  const read = (url: string, timeout?: number) =>
-    readUpdateBytes(url, (url) => updateRequest(url, updateClient.netSession, login, origin), timeout)
-
-  const revalidateSettings = async (signal: AbortSignal) => {
+  const currentSources = async (signal: AbortSignal) => {
     const settings = await readSettings()
     signal.throwIfAborted()
 
-    if (!settings?.enabled || JSON.stringify(settings) !== checkedSettings)
-      throw Error("LOGINOM_UPDATE_SETTINGS_CHANGED")
+    if (!settings?.enabled || !isDeepStrictEqual(settings.sources, selectedSources))
+      throw Error("LOGINOM_UPDATE_SOURCES_CHANGED")
 
     return settings.sources
   }
 
-  const failure = (message: string) => Error(redactUpdateMessage(message))
   let approved: Awaited<ReturnType<typeof checkAutomaticUpdate>>
-  let notification: (ReturnType<typeof updateNotificationLink> & { sha512: string }) | undefined
+  let notification: (ReturnType<typeof updateNotificationLink> & { sha512: string; source: UpdateSource }) | undefined
 
   return {
     checkForUpdate: Effect.tryPromise({
       try: async (signal) => {
         approved = undefined
         notification = undefined
-        checkedSettings = undefined
         const settings = await readSettings()
         signal.throwIfAborted()
 
         if (!settings?.enabled) return { mode: "blocked" } as const
-        checkedSettings = JSON.stringify(settings)
-        origin = settings.origin
+        const { sources } = settings
+        selectedSources = sources
         const proxy = updateProxy(process.env, systemProxyEnabled())
 
         credentials = proxy.credentials
         await updateClient.netSession.setProxy(proxy.config)
         await updateClient.netSession.closeAllConnections()
         signal.throwIfAborted()
-        const selected = await loadSignedUpdate({ sources: settings.sources, file, currentVersion, read })
+        const selected = await loadSignedUpdate({ sources, file, currentVersion, read, productChannel })
         signal.throwIfAborted()
 
         if (
@@ -143,7 +145,7 @@ export const make = Effect.fn("Updater.platform")(function* (
 
           if (!(await updateClient.isUserWithinRollout(selected.signed))) return undefined
           signal.throwIfAborted()
-          notification = { ...updateNotificationLink(selected, installer.url), sha512: installer.sha512 }
+          notification = { ...updateNotificationLink(selected, installer.url), sha512: installer.sha512, source: selected.source }
 
           return { mode: "external", version: selected.signed.version, url: notification.url } as const
         }
@@ -159,22 +161,22 @@ export const make = Effect.fn("Updater.platform")(function* (
     stageUpdate: () =>
       Effect.tryPromise({
         try: async (signal) => {
-          const sources = await revalidateSettings(signal)
-
           if (!approved || downloadTarget(updateClient) !== approved.info)
             throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
           const { selected, info } = approved
           matchUpdateManifest(selected.signed, info)
+          await currentSources(signal)
 
           return downloadSignedUpdate(
             updateClient,
             selected,
-            () =>
+            async () =>
               loadSignedUpdate({
-                sources: sources.filter((source) => source.kind !== "github"),
+                sources: (await currentSources(signal)).filter((source) => source.kind !== "github"),
                 file,
-                currentVersion: selected.signed.version,
+                currentVersion,
                 read,
+                productChannel,
               }),
             preferArm64,
           )
@@ -186,17 +188,18 @@ export const make = Effect.fn("Updater.platform")(function* (
         ? (url: string) =>
             Effect.tryPromise({
               try: async (signal) => {
-                await revalidateSettings(signal)
+                await currentSources(signal)
 
                 if (!notification) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
-                const target = notification.resolve(url)
 
                 const installer = await downloadInstaller({
                   directory: app.getPath("downloads"),
-                  url: target,
+                  url: notification.resolve(url),
                   sha512: notification.sha512,
+                  source: notification.source,
+                  session: updateClient.netSession,
+                  login,
                   signal,
-                  request: () => updateRequest(target, updateClient.netSession, login),
                 })
 
                 shell.showItemInFolder(installer)

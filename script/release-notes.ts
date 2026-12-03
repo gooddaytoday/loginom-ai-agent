@@ -126,7 +126,7 @@ const notes = [
   "- Settings: saved-key indicator, Save closes after success, Check tests the current draft, Close/Escape confirm unsaved changes.",
   "- Desktop updates use signed GitHub Release metadata with a private cloud.ru S3 fallback using read-only SigV4 GET. Build-time endpoints remain disabled until signature acceptance on the exact source SHA; publication and mirror checks are required.",
   ...(version === "0.5.0"
-    ? ["- Desktop 0.4.4 and 0.4.5 use their corresponding update feeds. For earlier 0.4.x versions, install 0.5.0 manually over the existing installation."]
+    ? ["- Updates to 0.5.0 are available from 0.4.4 and 0.4.5 on their update feeds. Users of earlier 0.4.x versions must install 0.5.0 manually over the existing installation."]
     : []),
   ...(version === "0.4.0"
     ? [

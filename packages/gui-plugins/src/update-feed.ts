@@ -1,9 +1,9 @@
-import { Product, productChannel, productSlug } from "@loginom-ai-agent/product"
+import { Product, productSlug } from "@loginom-ai-agent/product"
+import { NetworkMode, type Mode } from "@loginom-ai-agent/product/network-mode"
 import { readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import {
   parseUpdateAdminPolicy,
   parseUpdateFeed,
@@ -26,42 +26,6 @@ export const updateKeys =
     ? [LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY]
     : UPDATE_PUBLIC_KEYS
 
-const serviceConfig = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Schema.Struct({ env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)) })),
-)
-
-/** Match the config used by the bundled CLI, including an override saved for Desktop's service. */
-export async function desktopUpdateNetwork(config: string, state: string) {
-  try {
-    const saved = serviceConfig(await readFile(join(state, "service-desktop.json"), "utf8"))
-
-    return NetworkMode.readPreference(saved.env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? config)
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return NetworkMode.readPreference(config)
-
-    return "device"
-  }
-}
-
-/** Resolve the same channel-specific Desktop profile for updater checks and WSL installs. */
-export async function readDesktopUpdateSettings(input: {
-  channel: Parameters<typeof productChannel>[0]
-  preference: UpdateChannel | null
-}) {
-  const slug = productSlug(productChannel(input.channel))
-  const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), slug)
-  const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), slug)
-
-  return readUpdateSettings({
-    policyPath: updatePolicyPath(process.platform, process.env.ProgramData),
-    s3Path: join(process.resourcesPath, "updates-s3.json"),
-    feed: Product.updateFeed,
-    github: Product.updateGithub,
-    preference: input.preference,
-    network: await desktopUpdateNetwork(config, state),
-  })
-}
-
 function updateSettings(feed: string | null, preference: UpdateChannel | null | undefined, policy: UpdateAdminPolicy = {}) {
   const channel = policy.channel ?? (preference === "unstable" ? "unstable" : "stable")
   const base = policy.feedUrl ?? feed
@@ -76,13 +40,49 @@ function updateSettings(feed: string | null, preference: UpdateChannel | null | 
   }
 }
 
+const serviceConfig = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)) })),
+)
+
+/** Match the config used by the bundled CLI, including an override saved for Desktop's service. */
+export async function desktopUpdateNetwork(config: string, state: string) {
+  try {
+    const saved = serviceConfig(await readFile(join(state, "service-desktop.json"), "utf8"))
+
+    return NetworkMode.read(saved.env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? config)
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return NetworkMode.read(config)
+
+    return "device"
+  }
+}
+
+/** Resolve one channel-specific Desktop profile for updater checks and WSL installs. */
+export async function readDesktopUpdateSettings(input: {
+  channel: keyof typeof Product.channels
+  preference: UpdateChannel | null
+}) {
+  const slug = productSlug(input.channel)
+  const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), slug)
+  const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), slug)
+
+  return readUpdateSettings({
+    policyPath: updatePolicyPath(process.platform, process.env.ProgramData),
+    s3Path: join(process.resourcesPath, "updates-s3.json"),
+    feed: Product.updateFeed,
+    github: Product.updateGithub,
+    preference: input.preference,
+    network: await desktopUpdateNetwork(config, state),
+  })
+}
+
 export function readUpdateSettings(input: {
   policyPath: string
+  network?: Mode
   s3Path: string
   feed: string | null
   github: typeof Product.updateGithub
   preference: UpdateChannel | null | undefined
-  network?: UpdateAdminPolicy["network"]
 }) {
   let policy: UpdateAdminPolicy = {}
 
@@ -93,22 +93,17 @@ export function readUpdateSettings(input: {
       throw Error("LOGINOM_UPDATE_POLICY_INVALID")
   }
 
-  const network: NonNullable<UpdateAdminPolicy["network"]> =
-    input.network === "device" || policy.network === "device"
-      ? "device"
-      : input.network === "intranet" || policy.network === "intranet"
-        ? "intranet"
-        : "online"
+  if (input.network === "device" || policy.network === "device")
+    return {
+      channel: policy.channel ?? input.preference ?? "stable",
+      network: "device" as const,
+      blocked: "device" as const,
+      enabled: false,
+      sources: [],
+    }
 
-  const channel = policy.channel ?? input.preference ?? "stable"
-
-  if (network === "device")
-    return { channel, network, origin: undefined, blocked: "device" as const, enabled: false, sources: [] }
-
-  if (network === "intranet" && !policy.feedUrl)
-    return { channel, network, origin: undefined, blocked: "intranet" as const, enabled: false, sources: [] }
-
-  // LAB-2374: updates=off disables the app updater. User-initiated WSL repair keeps its configured sources.
+  // `updates: "off"` turns off automatic downloads (`enabled`). The configured sources stay for a download the user
+  // asks for, such as installing the CLI into WSL (owner decision, LAB-2374).
   let s3: UpdateS3Config | null = null
 
   if (!policy.feedUrl) {
@@ -120,12 +115,10 @@ export function readUpdateSettings(input: {
   }
 
   const settings = updateSources(input.feed, input.github, input.preference, policy, s3)
-  const origin = policy.feedUrl ? parseUpdateFeed(policy.feedUrl).origin : undefined
 
   return {
     ...settings,
-    network,
-    origin,
+    network: "online" as const,
     blocked: policy.updates === "off" ? "policy" as const : settings.enabled ? undefined : "unavailable" as const,
   }
 }
@@ -141,7 +134,28 @@ export function updatePolicyPath(platform: NodeJS.Platform, programData = "C:\\P
 export type UpdateSource =
   | { kind: "github"; api: string; download: string; channel: UpdateChannel }
   | { kind: "generic"; feed: string }
+  | { kind: "policy"; feed: string; base: string }
   | { kind: "s3"; feed: string; config: UpdateS3Config | null }
+
+/**
+ * Owner decision policy-feed-redirects: a `feedUrl` from the machine policy keeps every update request (metadata,
+ * signature, Desktop installer, WSL archive) inside its origin and directory, in any network mode. Without a machine
+ * policy any HTTPS target is allowed, so GitHub can still redirect to its CDN.
+ */
+export function updateTargetAllowed(url: string, source: UpdateSource) {
+  if (source.kind !== "policy") return true
+
+  const target = URL.parse(url)
+  const base = new URL(source.base)
+
+  return (
+    target?.protocol === "https:" &&
+    target.origin === base.origin &&
+    target.pathname.startsWith(base.pathname) &&
+    !target.username &&
+    !target.password
+  )
+}
 
 function updateSources(
   feed: string | null,
@@ -175,9 +189,11 @@ function updateSources(
       : []),
     ...(settings.feed
       ? [
-          policy.feedUrl !== undefined || s3 === undefined
-            ? { kind: "generic" as const, feed: settings.feed }
-            : { kind: "s3" as const, feed: settings.feed, config: s3 },
+          policy.feedUrl !== undefined
+            ? { kind: "policy" as const, feed: settings.feed, base: parseUpdateFeed(policy.feedUrl).href }
+            : s3 === undefined
+              ? { kind: "generic" as const, feed: settings.feed }
+              : { kind: "s3" as const, feed: settings.feed, config: s3 },
         ]
       : []),
   ]

@@ -26,7 +26,6 @@ export default {
   "check.hash": "The installer checksum did not match. Download it again.",
   "check.changed": "The installer version has changed. Check for updates again before downloading.",
   "check.blocked.device": "In This computer only mode, your administrator downloads updates.",
-  "check.blocked.intranet": "Your administrator must configure an organization update source.",
   "check.blocked.policy": "Updates are disabled by your administrator.",
   "check.blocked.invalid": "Updates are blocked because the policy file is invalid.",
   "check.blocked.unavailable": "Update checks are unavailable in this build.",

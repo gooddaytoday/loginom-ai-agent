@@ -13,23 +13,21 @@
 Выше описан выпуск 0.1.x через `release.yml`; для ветки переноса `oc2-migration` кандидат собирает
 [loginom-release.yml](../../../.github/workflows/loginom-release.yml). `release.yml` upstream выключен и не правится.
 
-- Запуск: `workflow_dispatch` (кандидат любого ref), push в `oc2-migration` при изменении самого workflow, трёх платформенных
-  workflow или `packages/desktop/scripts/release/**`, push тега `v*` (тег обязан быть `v<версия packages/desktop/package.json>`).
-  Выпуск, подпись метаданных обновлятора Desktop, зеркало S3 и draft — этап G, отдельная команда владельца.
-- `plan` читает версию Desktop; `linux`, `windows`, `macos` вызывают `loginom-linux.yml`, `loginom-windows.yml`,
-  `loginom-macos.yml` через `workflow_call` (macOS получает `version`). Отдельный push Linux убран: Linux собирается один раз внутри этого запуска.
-- `verify-linux/-windows/-macos` на своём раннере скачивают артефакты (`loginom-linux-x64-*`, `loginom-windows-unsigned-<run_id>`,
-  `loginom-macos15-arm64-<run_number>`) и запускают `packages/desktop/scripts/release/candidate.ts prepare`: полезная нагрузка
-  берётся из самого установщика (DEB `dpkg-deb`, NSIS `7z`, ZIP `ditto`), `git archive HEAD` даёт `*-source.tar.gz`,
-  `write-manifest.ts` пишет `release-manifest.json` (`windows-`, `macos-`), `verify-artifact.ts` сверяет SHA256 каждого установщика с манифестом.
-- **G5**: `candidate.ts g5` проверяет `cli-manifest.json` распакованного CLI и дерево ресурсов Desktop, затем убирает файл
-  (`host/node-host.mjs` у CLI, управляемый Node у Desktop) и требует красной проверки, возвращает файл и требует зелёной.
-  Шаг «G5 mutation» запускает то же с `--undamaged` и ждёт ненулевой код: контроль умеет краснеть. На Linux дополнительно `cli-resources.test.ts`
-  (на других системах он пропускается, их комплектность проверяет `candidate.ts g5` на настоящем архиве).
-- `collect` скачивает `loginom-release-*`, `sums.ts` сверяет файлы с тремя манифестами и пишет `SHA256SUMS.txt`; итог — артефакт `loginom-candidate-<sha>` (14 дней).
-- `sign-wsl` после `collect` запускается при push тега `v*` в основном репозитории. Задача берёт `LOGINOM_UPDATES_SIGNING_KEY` из Environment `release`, подписывает `.sha256` Linux CLI и заново пишет `SHA256SUMS.txt`. Итоговый артефакт `loginom-signed-<sha>` содержит `.sha256.sig`. Сборки веток и ручной запуск кандидата не используют секрет.
-- Не входит: `.rpm` (манифест его не знает), `latest*.yml` и blockmap (лента — этап G), матрица DEB `linux-matrix.json`
-  (`script/release-notes.ts` вызывает этап G и по-прежнему требует её).
+- `loginom-release.yml` передаёт один номер `0.5.0` в три платформенные сборки Desktop, комплектной службы и самостоятельного CLI. Ручной запуск с `prod=true` и запуск тега `v0.5.0` берут prod identity. Обычная сборка ветки использует dev identity.
+- `candidate.ts prepare` извлекает нагрузку из DEB, NSIS и ZIP. `verify-artifact.ts` проверяет все пять установщиков, включая AppImage и DMG. Проверяются версия и идентичность внутри `app.asar`, версия комплектной службы, данные нативного пакета и инвентарь ресурсов. G5 дополнительно сверяет версию, канал и SHA самостоятельного CLI, а также проверяет отказ при удалении обязательного ресурса.
+- `collect` сверяет состав, размер и SHA-512 установщиков из трёх `latest*.yml`, четыре blockmap и SHA-256 файлов трёх манифестов. Артефакт `loginom-candidate-<sha>` содержит проверенные файлы и `SHA256SUMS.txt`. Linux RPM и `linux-matrix.json` в этот комплект не входят.
+- `sign-feed` берёт `LOGINOM_UPDATES_SIGNING_KEY` из Environment `release`. Он доступен для prod-запуска на `oc2-migration` или при push тега в основном репозитории. Задача подписывает тремя отсоединёнными подписями Ed25519 точные байты Desktop YAML и подписывает контрольную сумму Linux CLI для WSL. Затем повторно проверяет комплект и сохраняет `loginom-signed-<sha>`. Тег, публикация pre-release и перевод в stable требуют отдельных действий владельца.
+- Для первого pre-release применяется схема 0.4.5 — Windows unsigned, macOS ad-hoc. Для отдельной нативно подписанной сборки включают переменную `LOGINOM_NATIVE_SIGNING=true` и предоставляют сертификат с паролем через `WIN_CSC_LINK` и `WIN_CSC_KEY_PASSWORD` на Windows либо `CSC_LINK` и `CSC_KEY_PASSWORD` на macOS. Для notarization macOS принимает `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` и `APPLE_TEAM_ID`. Проверки издателя, Gatekeeper и Installed Upgrade относятся к нативной приёмке.
+- Штатный переход по ленте рассчитан на 0.4.4 и 0.4.5. Для более ранних 0.4.x требуется ручная установка. Для настройки закрытого контура Desktop читает `network` из глобального `loginom-ai-agent.json(c)`: `organization` допускает только `feedUrl` машинной политики, `device` отключает сетевую проверку и загрузку.
+
+Для доказательства доставки нужны артефакт `loginom-signed-<sha>` из защищённого запуска, доступный на чтение GitHub-каталог ассетов и выделенный S3-префикс с `unstable/latest*.yml{,.sig}` и `releases/0.5.0/`. У читателя S3 должен быть отдельный GET-ключ на этот префикс. После размещения комплекта по разрешению владельца сверка выполняется без записи.
+
+```sh
+bun script/update-feed.ts verify-public --assets "$SIGNED_KIT" --version 0.5.0 \
+  --channel unstable --github-base "$GITHUB_ASSETS_URL" --feed-base "$ISOLATED_S3_URL"
+```
+
+Команда сверяет байты YAML и подписи с локальным комплектом, SHA-512 скачанных установщиков и SHA-256 blockmap. Локальный прогон с тестовым ключом воспроизводит эту схему командой `bun test ./scripts/release/candidate.test.ts` из `packages/desktop`.
 
 ## Последний проверенный выпуск
 

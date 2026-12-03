@@ -6,6 +6,23 @@ name: Loginom Linux
 
 on:
   workflow_call:
+    inputs:
+      version:
+        description: Product version (empty uses the standalone candidate default)
+        type: string
+      channel:
+        description: Product identity
+        type: string
+        default: dev
+      feeds:
+        description: Embed owner-accepted update endpoints
+        type: boolean
+        default: false
+    secrets:
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY:
+        required: false
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY:
+        required: false
   workflow_dispatch:
 
 permissions:
@@ -38,7 +55,16 @@ jobs:
       run:
         shell: bash
     env:
-      LOGINOM_AI_AGENT_CHANNEL: dev
+      LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY || '' }}
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY || '' }}
+      LOGINOM_UPDATES_S3_BUCKET: ${{ inputs.feeds && vars.LOGINOM_UPDATES_S3_BUCKET || '' }}
+      LOGINOM_UPDATES_S3_REGION: ${{ inputs.feeds && vars.LOGINOM_UPDATES_S3_REGION || '' }}
+      LOGINOM_UPDATES_S3_ENDPOINT: ${{ inputs.feeds && vars.LOGINOM_UPDATES_S3_ENDPOINT || '' }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD || '' }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API || '' }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_FEED || '' }}
+      LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -152,7 +178,7 @@ jobs:
           mkdir -p "$out/cli" "$out/desktop"
           cp "$RUNNER_TEMP"/cli/loginom-ai-agent-cli-*-linux-x64.tar.gz "$RUNNER_TEMP"/cli/loginom-ai-agent-cli-*-linux-x64.tar.gz.sha256 "$out/cli/"
           cp "$RUNNER_TEMP/cli/loginom-ai-agent-cli-linux-x64/cli-manifest.json" "$out/cli/"
-          cp dist/desktop/*.AppImage dist/desktop/*.deb dist/desktop/*.rpm "$out/desktop/"
+          cp dist/desktop/*.AppImage dist/desktop/*.deb dist/desktop/*.rpm dist/desktop/latest-linux.yml "$out/desktop/"
           for dir in cli desktop; do
             (
               cd "$out/$dir"

@@ -3,7 +3,7 @@ export type UpdateAdminPolicy = {
   updates?: "on" | "off"
   channel?: UpdateChannel
   feedUrl?: string
-  network?: "online" | "intranet" | "device"
+  network?: "online" | "device"
 }
 
 export class UpdateAdminPolicyError extends Error {
@@ -25,7 +25,7 @@ export function parseUpdateAdminPolicy(value: unknown): UpdateAdminPolicy {
   const channel = "channel" in value ? value.channel : undefined
   const feedUrl = "feedUrl" in value ? value.feedUrl : undefined
   const network = "network" in value ? value.network : undefined
-  if (network !== undefined && network !== "online" && network !== "intranet" && network !== "device")
+  if (network !== undefined && network !== "online" && network !== "device")
     throw new UpdateAdminPolicyError("network")
   if (updates !== undefined && updates !== "on" && updates !== "off") throw new UpdateAdminPolicyError("updates")
   if (channel !== undefined && channel !== "stable" && channel !== "unstable") throw new UpdateAdminPolicyError("channel")

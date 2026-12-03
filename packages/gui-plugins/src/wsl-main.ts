@@ -1,3 +1,4 @@
+import { productChannel } from "@loginom-ai-agent/product"
 import type { Plugin } from "@opencode/plugin/gui/main"
 import { setupWsl } from "./wsl/main"
 import { discoverProductCli, installProductCli } from "./loginom-gui/wsl-install"
@@ -19,10 +20,10 @@ export function loginomWslMain(systemProxyEnabled: () => boolean): Plugin.MainSe
             const { fetchWslRelease } = await import("./loginom-gui/wsl-transport")
 
             return fetchWslRelease({
-              channel: ctx.app.channel,
               version,
               destination,
               signal,
+              channel: productChannel(ctx.app.channel),
               systemProxyEnabled: systemProxyEnabled(),
             })
           },
