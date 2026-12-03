@@ -118,7 +118,7 @@ type Info = ConfigV1.Info & {
 type State = {
   config: Info
   directories: string[]
-  deps: Fiber.Fiber<void>[]
+  deps: Effect.Effect<Fiber.Fiber<void>>[]
   consoleState: ConsoleState
 }
 
@@ -433,7 +433,7 @@ const layer = Layer.effect(
           yield* Effect.logDebug("loading config from LOGINOM_AI_AGENT_CONFIG_DIR", { path: Flag.LOGINOM_AI_AGENT_CONFIG_DIR })
         }
 
-        const deps: Fiber.Fiber<void>[] = []
+        const deps: State["deps"] = []
 
         for (const dir of directories) {
           if (dir.endsWith(".loginom-ai-agent") || dir === Flag.LOGINOM_AI_AGENT_CONFIG_DIR) {
@@ -460,7 +460,10 @@ const layer = Layer.effect(
               ),
               Effect.asVoid,
               Effect.forkDetach,
+              Effect.cached,
             )
+          // A clean standalone profile only needs the SDK when a plugin or custom tool loads.
+          if (!process.env.LOGINOM_AI_AGENT_CLI_ROOT || (yield* fs.existsSafe(path.join(dir, "package.json")))) yield* dep
           deps.push(dep)
 
           result.command = mergeDeep(result.command ?? {}, yield* Effect.promise(() => ConfigCommand.load(dir)))
@@ -624,7 +627,7 @@ const layer = Layer.effect(
 
     const waitForDependencies = Effect.fn("Config.waitForDependencies")(function* () {
       yield* InstanceState.useEffect(state, (s) =>
-        Effect.forEach(s.deps, Fiber.join, { concurrency: "unbounded" }).pipe(Effect.asVoid),
+        Effect.forEach(s.deps, (start) => Effect.flatMap(start, Fiber.join), { concurrency: "unbounded", discard: true }),
       )
     })
 
