@@ -20,10 +20,9 @@ import { CopyStatus, type CopyStatusRequest } from "@loginom-ai-agent/loginom-ho
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
-import { ResumeWriteCheck, ResumeWriteResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
-import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
@@ -370,6 +369,11 @@ export async function windowRequest(method: "window.place" | "window.show", inpu
 
 export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type, signal: AbortSignal): Promise<typeof WriteOutcomeResult.Type> {
   const reply = await request("loginom.write-outcome.check", input, undefined, signal)
+  return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
+}
+
+export async function acceptWriteOutcome(input: typeof WriteOutcomeAccept.Type, signal: AbortSignal) {
+  const reply = await request("loginom.write-outcome.accept", input, 38_000, signal)
   return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
 }
 

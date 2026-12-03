@@ -1,4 +1,10 @@
-import { ResumeWriteCheck, ResumeWriteResult, Step, StepOperationId, WriteVerdict } from "@loginom-ai-agent/loginom-host/step-state"
+import {
+  ResumeWriteCheck,
+  ResumeWriteResult,
+  WriteOutcomeAccept,
+  WriteOutcomeResult,
+  StepOperationId,
+} from "@loginom-ai-agent/loginom-host/step-state"
 import { Rpc } from "@opencode/schema/rpc"
 import { Schema } from "effect"
 
@@ -8,16 +14,15 @@ export const WriteOutcomeRpc = Rpc.define({
   id: "loginom.write-outcome",
   methods: {
     check: {
-      input: wire(Schema.Struct({ sessionID: Schema.NonEmptyString, operationId: StepOperationId })),
-      output: wire(
-        Schema.Struct({
-          status: WriteVerdict,
-          operationId: Schema.optional(StepOperationId),
-          step: Schema.optional(Step),
-          readback: Schema.optional(Schema.Literals(["unchanged", "changed", "observed", "unavailable"])),
-        }),
+      input: wire(
+        Schema.Union([
+          Schema.Struct({ sessionID: Schema.NonEmptyString, operationId: StepOperationId }),
+          Schema.Struct({ sessionID: Schema.NonEmptyString, callID: Schema.NonEmptyString }),
+        ]),
       ),
+      output: wire(WriteOutcomeResult),
     },
+    accept: { input: wire(WriteOutcomeAccept), output: wire(WriteOutcomeResult) },
     checkBeforeContinue: { input: wire(ResumeWriteCheck), output: wire(ResumeWriteResult) },
   },
   events: {},

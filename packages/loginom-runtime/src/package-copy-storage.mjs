@@ -3,7 +3,7 @@ import { PackageCopyError, packageCopyPath } from '../client/lib/package-copy.mj
 import { packagePublication } from './package-copy-source.mjs';
 
 const uncertain = () => new PackageCopyError('state_check_required');
-const MAX_PACKAGE_SIZE = 32 * 1024 * 1024;
+export const maxCopyPackageBytes = 32 * 1024 * 1024;
 const PUBLICATION_CHUNK = 512 * 1024;
 
 // This private driver uses the managed browser that already owns the Loginom session.
@@ -25,11 +25,11 @@ export function packageCopyStorage(page, {url, account}) {
   }
   async function read(path, captureLimit = 0, allowEmpty = false) {
     if (!await evaluate('exists', path)) return null;
-    const handle = await page.evaluateHandle(native, {...input, mode:'stream', path, maxSize:MAX_PACKAGE_SIZE});
+    const handle = await page.evaluateHandle(native, {...input, mode:'stream', path, maxSize:maxCopyPackageBytes});
     try {
       const size = await handle.evaluate(value => value?.size);
       if (!Number.isSafeInteger(size) || size < 0 || (size === 0 && !allowEmpty)) throw uncertain();
-      if (size > (captureLimit || MAX_PACKAGE_SIZE)) throw new PackageCopyError('package_too_large');
+      if (size > (captureLimit || maxCopyPackageBytes)) throw new PackageCopyError('package_too_large');
       const hash = createHash('sha256');
       const chunks = captureLimit ? [] : null;
       for (let remaining = size; remaining > 0;) {
@@ -86,11 +86,11 @@ export function packageCopyStorage(page, {url, account}) {
     if (await evaluate('exists', tombstone) || await evaluate('exists', part)) throw uncertain();
   }
   async function publicationBytes(source, expected, recordID) {
-    const current = await read(source, MAX_PACKAGE_SIZE);
+    const current = await read(source, maxCopyPackageBytes);
     if (current?.hash !== expected) throw new PackageCopyError('copy_changed');
     const publication = packagePublication(Buffer.from(current.data, 'base64'), recordID);
     if (!publication) throw new PackageCopyError('not_applied');
-    if (publication.bytes.length > MAX_PACKAGE_SIZE) throw new PackageCopyError('package_too_large');
+    if (publication.bytes.length > maxCopyPackageBytes) throw new PackageCopyError('package_too_large');
     return publication;
   }
   async function publishStaged(target, expected, part, tombstone, signal, stage, verify) {
