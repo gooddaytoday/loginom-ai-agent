@@ -95,7 +95,7 @@ export function registerSteps(
           <Button
             variant="ghost"
             size="small"
-            class="whitespace-nowrap px-1.5 aria-pressed:bg-v2-overlay-simple-overlay-hover aria-pressed:text-v2-text-text-base"
+            class="whitespace-nowrap px-1.5 aria-pressed:bg-v2-overlay-simple-overlay-hover aria-pressed:text-v2-text-text-base max-[26rem]:group-has-[[data-slot=session-title-ancestors]]/session-location:px-1"
             aria-pressed={timeline.detail() === mode}
             onClick={() => timeline.setDetail(mode)}
           >
