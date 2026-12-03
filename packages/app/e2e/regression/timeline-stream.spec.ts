@@ -511,7 +511,9 @@ test.describe("application verification", () => {
 
       const step = page.getByText("Сохранил «Продажи и прибыль.lgp» в /user", { exact: true })
       const card = page.getByRole("region", { name: "Проверено приложением" })
+      const summary = page.getByRole("button", { name: /^Работал / })
 
+      await expect(summary).toHaveAttribute("aria-expanded", "false")
       await expect(card).toBeVisible()
       await expect(step).toHaveCount(0)
       await card.getByRole("button", { name: completedSave, exact: true }).click()
@@ -4755,12 +4757,21 @@ for (const width of [1280, 390]) {
     const sales = file("sales:upload", "sales.csv")
     const north = file("north:upload", "north.tsv")
     const uploads = [sales, sales, north]
+
     await setupTimeline(page, {
       locale: "ru",
       viewport: { width, height: 900 },
       settings: { newTimeline: width === 1280 },
       sessionMessages: [
         userMessage(),
+        assistantMessage(
+          [
+            toolPart("call_0", "loginom_dock_node_read", "completed", {}, {
+              metadata: decodeToolMetadata({ loginom: receipts.readAfterBusy }),
+            }),
+          ],
+          { id: "msg_ordinary_read", created: 1700000000500 },
+        ),
         ...uploads.map((loginom, index) =>
           assistantMessage([
             toolPart("call_0", "loginom_dock_artifact_delivery_status", "completed", {}, {
@@ -4770,6 +4781,10 @@ for (const width of [1280, 390]) {
         ),
       ],
     })
+
+    await expect(page.getByRole("button", { name: /^Работал / })).toHaveAttribute("aria-expanded", "false")
+    const read = page.getByText("Прочитал результат узла «Продажи»", { exact: true })
+    await expect(read).toHaveCount(0)
 
     for (const name of ["sales.csv", "north.tsv"]) {
       const receipt = page.getByText(`Загрузил «${name}» в /user`, { exact: true })
@@ -4822,6 +4837,7 @@ for (const width of [1280, 390]) {
         ]),
       ],
     })
+    await expect(page.getByRole("button", { name: /^Работал / })).toHaveAttribute("aria-expanded", "false")
     await expect(page.getByText("Не удалось подтвердить открытие пакета в Loginom", { exact: true })).toBeVisible()
     await expect(page.getByText("Загрузил «Demo.lgp» в /user", { exact: true })).toBeVisible()
     await expect(page.getByText("Прочитал результат узла «Sales»", { exact: true })).toBeVisible()
