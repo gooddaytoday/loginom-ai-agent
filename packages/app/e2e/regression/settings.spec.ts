@@ -4899,6 +4899,40 @@ test("providers: the connect dialog lists connected providers and manages their 
   await expect(list).toBeVisible()
 })
 
+test("providers: Escape closes Work options first after the open menu loses focus", async ({ page }) => {
+  const account = { type: "credential", id: "cred_work", label: "Work", method: "key" } satisfies ConnectionInfo
+  await mockWorkspace(page, {
+    name: "Settings demo",
+    integrations: [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [account] }],
+  })
+
+  await page.goto("/settings?tab=providers")
+  const settings = page.getByTestId("settings-screen")
+  const showMore = settings.getByRole("button", { name: "Show more providers", exact: true })
+  await showMore.click()
+  await page.getByRole("dialog").locator('[data-provider-id="openai"]').click()
+
+  const dialog = page.getByRole("dialog", { name: "OpenAI", exact: true })
+  const workOptions = dialog.getByRole("button", { name: "Work options", exact: true })
+  await workOptions.click()
+  const menu = page.getByRole("menu")
+  await expect(menu).toBeFocused()
+  await menu.blur()
+  await expect(page.locator("body")).toBeFocused()
+  await expect(menu).toBeVisible()
+
+  await page.keyboard.press("Escape")
+  await expect(menu).toBeHidden()
+  await expect(dialog).toBeVisible()
+  await expect(workOptions).toBeFocused()
+
+  await page.keyboard.press("Escape")
+  await expect(dialog).toBeHidden()
+  await expect(showMore).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(settings).toBeHidden()
+})
+
 test("providers: adding an account starts a lone method once", async ({ page, context }) => {
   await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Sign in" }))
   const attempts: string[] = []

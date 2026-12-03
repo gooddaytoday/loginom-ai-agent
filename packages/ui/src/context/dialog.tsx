@@ -56,7 +56,20 @@ const openStacks = new Set<OpenStack>()
 
 const handledEscapes = new WeakSet<KeyboardEvent>()
 
+const escapeWithOpenOverlay = new WeakMap<KeyboardEvent, Layer>()
+
 const ESCAPE_OVERLAY = '[data-kb-top-layer], [role="dialog"]'
+
+function hasOpenOverlayAbove(layer: Layer, root: HTMLElement) {
+  const dialog = root.querySelector('[role="dialog"]')
+
+  return Array.from(document.querySelectorAll(`:is(${ESCAPE_OVERLAY})[data-expanded]`)).some((overlay) => {
+    if (overlay === dialog || layer.lowerOverlays.has(overlay)) return false
+    const owner = overlay.closest("[data-dialog-layer]")
+
+    return !owner || owner === root
+  })
+}
 
 function topStack() {
   let top: OpenStack | undefined
@@ -80,6 +93,8 @@ function onKeyDown(event: KeyboardEvent) {
   const layer = top?.layer()
 
   if (!top || !layer) return
+
+  if (event.defaultPrevented && escapeWithOpenOverlay.get(event) === layer) return
 
   const path = event.composedPath()
   const ownsEscape = path.some((target) => target instanceof Element && target.hasAttribute("data-owns-escape"))
@@ -226,6 +241,20 @@ function init(container: () => HTMLElement | undefined) {
 
     openStacks.add(stack)
     onCleanup(() => openStacks.delete(stack))
+    // A dismissable popup can close on document and disappear before window sees Escape, even with focus on body.
+    // Remember open overlays here and leave dismissal to the bubbling handlers.
+    makeEventListener(
+      document,
+      "keydown",
+      (event) => {
+        if (event.key !== "Escape" || event.isComposing || topStack() !== stack) return
+        const layer = topLayer()
+        const root = layer?.ref()
+
+        if (layer && root && hasOpenOverlayAbove(layer, root)) escapeWithOpenOverlay.set(event, layer)
+      },
+      { capture: true },
+    )
     makeEventListener(window, "keydown", (event) => onKeyDown(event))
 
     let focusFrame: number | undefined
