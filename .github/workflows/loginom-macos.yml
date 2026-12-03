@@ -9,16 +9,28 @@ on:
   workflow_call:
     inputs:
       version:
-        description: Candidate version (empty uses run number)
+        description: Candidate version (empty uses the Desktop manifest)
+        type: string
+      channel:
+        description: Installation channel (dev, beta or prod)
+        type: string
+        default: dev
+      feed:
+        description: Validated built-in feed URL for a tagged release
         type: string
       browser_recovery:
         description: Bake temporary browser recovery into this candidate (demo and acceptance builds)
         type: boolean
         default: false
+    secrets:
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY:
+        required: false
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY:
+        required: false
   workflow_dispatch:
     inputs:
       version:
-        description: Candidate version (empty uses run number)
+        description: Candidate version (empty uses the Desktop manifest)
         type: string
       browser_recovery:
         description: Bake temporary browser recovery into this candidate (demo and acceptance builds)
@@ -49,8 +61,14 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 120
     env:
-      LOGINOM_AI_AGENT_CHANNEL: dev
-      LOGINOM_AI_AGENT_VERSION: ${{ inputs.version || format('0.1.4-macos.{0}', github.run_number) }}
+      LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
+      LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ inputs.feed }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ inputs.feed != '' && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API || '' }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ inputs.feed != '' && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD || '' }}
+      LOGINOM_UPDATES_S3_ENDPOINT: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_ENDPOINT || '' }}
+      LOGINOM_UPDATES_S3_REGION: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_REGION || '' }}
+      LOGINOM_UPDATES_S3_BUCKET: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_BUCKET || '' }}
       # Independent of the channel: an explicit candidate input bakes browser recovery.
       LOGINOM_AI_AGENT_BROWSER_RECOVERY: ${{ inputs.browser_recovery && '1' || '0' }}
       LOGINOM_AI_AGENT_TARGET: darwin-arm64
@@ -84,6 +102,11 @@ jobs:
           echo "LOGINOM_AI_AGENT_PTY_BIN=$RUNNER_TEMP/pty/loginom-ai-agent-pty" >> "$GITHUB_ENV"
       - name: Read system proxy
         run: bun packages/loginom-host/script/system-proxy-smoke.ts
+      - name: Resolve the candidate version
+        if: env.LOGINOM_AI_AGENT_VERSION == ''
+        run: |
+          version="$(bun script/set-version.ts --check)"
+          echo "LOGINOM_AI_AGENT_VERSION=$version" >> "$GITHUB_ENV"
       - name: Build the product CLI
         env:
           # Bundling the backend exceeds Node's default 2 GiB heap on this runner.
@@ -99,6 +122,8 @@ jobs:
       - name: Build and pack Desktop
         env:
           NODE_OPTIONS: --max-old-space-size=4096
+          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
+          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
         run: |
           bun run --cwd packages/desktop build
           bun run --cwd packages/desktop pack

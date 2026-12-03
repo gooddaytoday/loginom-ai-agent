@@ -103,12 +103,17 @@
         "packages/dashboard/script/build.ts": "LAB-2918: compress the injected Studio script within the existing 17000-byte limit.",
         "patches/vite@8.2.4.patch": "LAB-2586: keep preserved JSX parseable when the dev dependency scan expands import.meta.glob.",
         "packages/desktop/electron-builder.config.ts": "LAB-2814: let AppRun select the Chromium sandbox when launching from the AppImage desktop entry. LAB-2918: set the Windows URI and updater cache per channel, preserving the 0.4 production identity. LAB-3268: select Windows Artifact Signing from release credentials and require the expected updater publisher for signed builds.",
-        "packages/desktop/script/pack.ts": "LAB-3268: carry the configured publisher into the update metadata of prepackaged Windows applications.",
+        "packages/desktop/script/pack.ts": "LAB-3268: carry the configured publisher into the update metadata of prepackaged Windows applications. LAB-3262: allow macOS certificate signing when explicitly configured, with the 0.4 ad-hoc defaults for candidates.",
         "packages/desktop/script/windows-installer.test.ts": "LAB-2918: execute URI cleanup with handlers owned by this executable and by a sibling executable.",
         "packages/cli/script/build.ts": "LAB-2826: exclude the Windows ia32 ffi-rs optional binding from the x64 and arm64 Bun executables. LAB-3107: bake the standalone browser recovery build flag into the CLI.",
-        ".github/workflows/loginom-linux.yml": "LAB-3086: verify the standalone CLI's product name and version.",
-        ".github/workflows/loginom-macos.yml": "LAB-3086: verify the standalone CLI's product name and version.",
-        ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version. LAB-3268: record Windows signing policy and verify the final installer and installed payload."
+        ".github/workflows/loginom-linux.yml": "LAB-3086: verify the standalone CLI's product name and version. LAB-3262: build and check the planned version and channel and provision the built-in feeds for a tagged release.",
+        ".github/workflows/loginom-macos.yml": "LAB-3086: verify the standalone CLI's product name and version. LAB-3262: build and check the planned version and channel and provision the built-in feeds for a tagged release.",
+        ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version. LAB-3262: pass the planned version and channel through the package and installed smoke checks and provision the built-in feeds for a tagged release. LAB-3268: record Windows signing policy and verify the final installer and installed payload.",
+        ".github/workflows/loginom-release.yml": "LAB-3262: validate the tag against the locked Desktop version and require authorized GitHub and S3 feeds before starting the three release builds.",
+        "script/update-feed.ts": "LAB-3262: validate the read-only mirror configuration and derive its public feed URL for tagged builds.",
+        "script/set-version.ts": "LAB-3262: keep the root and Desktop versions and lockfile in sync, and check them before building a release candidate.",
+        "packages/desktop/script/utils.ts": "LAB-3262: compare the bundled service binary and package with the planned release version.",
+        "packages/desktop/scripts/release/**": "LAB-3262: verify the packaged Desktop and bundled service, and verify the standalone CLI against the same manifest version and channel."
       }
     },
     {

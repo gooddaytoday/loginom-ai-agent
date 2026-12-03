@@ -5,12 +5,20 @@ on:
   workflow_call:
     inputs:
       version:
-        description: "Windows kit version (empty uses the Desktop package version)"
+        description: Version selected by the release plan
         type: string
       channel:
-        description: "Windows kit channel (dev, beta or prod)"
+        description: Installation channel (dev, beta or prod)
         type: string
         default: dev
+      feed:
+        description: Validated built-in feed URL for a tagged release
+        type: string
+    secrets:
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY:
+        required: false
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY:
+        required: false
   workflow_dispatch:
     inputs:
       version:
@@ -100,6 +108,12 @@ jobs:
       LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
       LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
       LOGINOM_WINDOWS_RELEASE: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && startsWith(github.ref, 'refs/tags/v') }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ inputs.feed }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ inputs.feed != '' && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API || '' }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ inputs.feed != '' && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD || '' }}
+      LOGINOM_UPDATES_S3_ENDPOINT: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_ENDPOINT || '' }}
+      LOGINOM_UPDATES_S3_REGION: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_REGION || '' }}
+      LOGINOM_UPDATES_S3_BUCKET: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_BUCKET || '' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
@@ -119,6 +133,11 @@ jobs:
           if ((& $node --version) -ne "v24.19.0") { throw "Unexpected Node version" }
           $expectedBunVersion = (Get-Content -Raw -LiteralPath "package.json" | ConvertFrom-Json).packageManager -replace '^bun@', ''
           if ((& $bun --version) -ne $expectedBunVersion) { throw "Expected Bun $expectedBunVersion" }
+          if (-not $env:LOGINOM_AI_AGENT_VERSION) {
+            $version = & $bun script/set-version.ts --check
+            if ($LASTEXITCODE -ne 0) { throw "Cannot resolve the candidate version" }
+            "LOGINOM_AI_AGENT_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
           $browsers = Join-Path $env:RUNNER_TEMP "loginom-browsers"
           New-Item -ItemType Directory -Force -Path $browsers | Out-Null
           "PLAYWRIGHT_BROWSERS_PATH=$browsers" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -165,6 +184,8 @@ jobs:
           AZURE_TENANT_ID: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets.AZURE_TENANT_ID || '' }}
           AZURE_CLIENT_SECRET: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets.AZURE_CLIENT_SECRET || '' }}
           LOGINOM_WINDOWS_PUBLISHER: ${{ vars.LOGINOM_WINDOWS_PUBLISHER }}
+          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
+          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
         run: |
           $output = $env:LOGINOM_WINDOWS_OUTPUT
           $null = New-Item -ItemType Directory -Force -Path $output
@@ -190,7 +211,6 @@ jobs:
           if ($installer.Count -ne 1) { throw "Expected exactly one Desktop installer, found $($installer.Count)" }
           if ($archive.Count -ne 1) { throw "Expected exactly one CLI archive, found $($archive.Count)" }
           $version = $env:LOGINOM_AI_AGENT_VERSION
-          if (-not $version) { $version = (Get-Content -LiteralPath packages/desktop/package.json -Raw | ConvertFrom-Json).version }
           $env:PATH = "$(Join-Path $env:ProgramFiles '7-Zip');$env:PATH"
           & $env:LOGINOM_CI_BUN_PATH packages/desktop/scripts/release/candidate.ts prepare --platform windows --version $version --channel $env:LOGINOM_AI_AGENT_CHANNEL --downloads $output --work (Join-Path $env:RUNNER_TEMP "windows-kit-work") --output (Join-Path $env:RUNNER_TEMP "windows-kit")
           if ($LASTEXITCODE -ne 0) { throw "Packaged Windows kit verification failed" }
@@ -206,6 +226,7 @@ jobs:
             commit = $env:GITHUB_SHA
             runner = "windows-2022"
             channel = $env:LOGINOM_AI_AGENT_CHANNEL
+            version = $env:LOGINOM_AI_AGENT_VERSION
             signing = (Get-Content -LiteralPath (Join-Path $output "windows-signing.json") -Raw | ConvertFrom-Json)
             node = (& $env:LOGINOM_CI_NODE_SOURCE --version)
             bun = (& $env:LOGINOM_CI_BUN_PATH --version)
@@ -266,7 +287,10 @@ jobs:
             $version = & $launcher --version
             if ($LASTEXITCODE -ne 0) { throw "Installed CLI --version failed" }
             $executableName = [IO.Path]::GetFileNameWithoutExtension($launcher)
-            if (($version -join "`n").Trim() -ne "$executableName v$($manifest.metadata.version)") { throw "Installed CLI version does not match manifest" }
+            if ($manifest.metadata.version -cne $env:LOGINOM_AI_AGENT_VERSION -or
+                ($version -join "`n").Trim() -cne "$executableName v$env:LOGINOM_AI_AGENT_VERSION") {
+              throw "Installed CLI or its manifest does not match the candidate version"
+            }
             & $env:LOGINOM_CI_BUN_PATH packages/loginom-host/script/verify-cli-candidate.ts $destination $env:GITHUB_WORKSPACE
             if ($LASTEXITCODE -ne 0) { throw "Installed candidate manifest/source/input verification failed" }
           } finally {
@@ -420,6 +444,7 @@ jobs:
           if ($installer.Count -ne 1) { throw "Expected exactly one Desktop installer" }
           $manifestPath = Join-Path $env:LOGINOM_WINDOWS_OUTPUT "windows-release-manifest.json"
           $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          if ($manifest.version -cne $env:LOGINOM_AI_AGENT_VERSION -or $manifest.channel -cne $env:LOGINOM_AI_AGENT_CHANNEL) { throw "Windows kit manifest does not match the candidate version and channel" }
           Log "installer $($installer[0].Name), version $($manifest.version), user $([Environment]::UserName), session $((Get-Process -Id $PID).SessionId)"
           # Negative control (B4.14c M4): same installer and smoke, one bit of the installed loginom-automation skill
           # flipped in the disposable installation. As in 0.4.2 the smoke runs as the runner account; the ordinary-user

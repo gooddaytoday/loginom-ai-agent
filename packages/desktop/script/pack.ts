@@ -47,9 +47,9 @@ if (!app && os === "linux") {
 }
 
 if (!app && os === "mac") {
-  // Ad-hoc signature as in 0.4: electron-builder signs the app but skips the staged resources (`mac.signIgnore`), so
-  // their resource-manifest hashes stay valid. Developer ID and notarization are stage G. The DMG is not signed itself.
-  await $`bunx electron-builder ${flags} -c.mac.identity=- -c.dmg.sign=false`
+  // With no certificate, keep the 0.4 ad-hoc signature and the unsigned DMG.
+  const signing = process.env.CSC_LINK ? ["-c.forceCodeSigning=true"] : ["-c.mac.identity=-", "-c.dmg.sign=false"]
+  await $`bunx electron-builder ${flags} ${signing}`
   const parent = path.join("dist", cli.cpu === "arm64" ? "mac-arm64" : "mac")
   const bundles = (await readdir(parent)).filter((file) => file.endsWith(".app"))
 

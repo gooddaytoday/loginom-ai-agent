@@ -30,8 +30,9 @@ describe("loginom-linux workflow", () => {
     expect(workflow).toContain("LOGINOM_AI_AGENT_TARGET: linux-x64-baseline")
   })
 
-  test("runs the safeStorage smoke against the codec Host owns, and carries no secrets", () => {
-    expect(workflow).toContain("packages/loginom-host/src/connection/credentials.ts")
-    expect(workflow).not.toContain("secrets.")
+  test("runs the safeStorage smoke against the codec Host owns without secrets", () => {
+    const smoke = doc.jobs.linux.steps.find((step: { name?: string }) => step.name === "Desktop safeStorage smoke")
+    expect(smoke.run).toContain("packages/loginom-host/src/connection/credentials.ts")
+    expect(JSON.stringify(smoke)).not.toContain("secrets.")
   })
 })

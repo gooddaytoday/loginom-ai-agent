@@ -781,6 +781,16 @@ export async function s3Store(
   }
 }
 
+function readS3Config() {
+  return parseUpdateS3Config({
+    endpoint: process.env.LOGINOM_UPDATES_S3_ENDPOINT,
+    region: process.env.LOGINOM_UPDATES_S3_REGION,
+    bucket: process.env.LOGINOM_UPDATES_S3_BUCKET,
+    accessKeyId: process.env.LOGINOM_UPDATES_S3_READ_ACCESS_KEY,
+    secretAccessKey: process.env.LOGINOM_UPDATES_S3_READ_SECRET_KEY,
+  })
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
     args: process.argv.slice(2),
@@ -801,6 +811,7 @@ async function main() {
       assets: { type: "string" },
       "github-base": { type: "string" },
       "allow-rollback": { type: "boolean" },
+      "require-built-in": { type: "boolean" },
       legacy: { type: "boolean" },
       help: { type: "boolean" },
     },
@@ -834,7 +845,15 @@ async function main() {
           throw Error(`Invalid update endpoint: ${name}; a clean HTTPS URL is required`)
       }
     }
-    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `enabled=${enabled}\n`)
+    let output = `enabled=${enabled}\n`
+    if (values["require-built-in"]) {
+      if (!enabled) throw Error("Built-in update feeds are required for a tagged release")
+      const s3 = readS3Config()
+      const configured = process.env.LOGINOM_AI_AGENT_UPDATE_FEED?.trim()
+      const feed = configured ? new URL(configured).href : new URL(presignUpdateGet(s3, "probe")).origin + "/"
+      output += `feed=${feed}\n`
+    }
+    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, output)
     console.log("Update feeds: " + (enabled ? "enabled" : "disabled explicitly or for an unverified candidate"))
     return
   }
@@ -851,16 +870,7 @@ async function main() {
       else await signRelease(dir, values.version, values["min-supported"] ?? values.version, key, keys)
       return
     }
-    const readConfig =
-      command === "verify-public"
-        ? parseUpdateS3Config({
-            endpoint: process.env.LOGINOM_UPDATES_S3_ENDPOINT,
-            region: process.env.LOGINOM_UPDATES_S3_REGION,
-            bucket: process.env.LOGINOM_UPDATES_S3_BUCKET,
-            accessKeyId: process.env.LOGINOM_UPDATES_S3_READ_ACCESS_KEY,
-            secretAccessKey: process.env.LOGINOM_UPDATES_S3_READ_SECRET_KEY,
-          })
-        : undefined
+    const readConfig = command === "verify-public" ? readS3Config() : undefined
     const configuredBase = values["feed-base"] ?? process.env.LOGINOM_AI_AGENT_UPDATE_FEED
     if (!configuredBase && (!process.env.LOGINOM_UPDATES_S3_ENDPOINT || !process.env.LOGINOM_UPDATES_S3_BUCKET))
       throw Error("Missing S3 configuration")
