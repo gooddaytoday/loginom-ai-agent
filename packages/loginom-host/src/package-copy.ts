@@ -46,10 +46,19 @@ export const CopyBusy = Schema.Union([
 ])
 
 export const CopyExists = Schema.Struct({ path: PackagePath })
+export const CopyRollbackPath = Schema.Struct({
+  path: Schema.String.check(
+    Schema.isMaxLength(1100),
+    Schema.isPattern(/^\/(?:[^/\\\x00-\x1f]+\/)*\.agent-copy-[a-f0-9-]{36}\.part$/),
+    Schema.makeFilter((path: string) => !path.split("/").some((part) => part === "." || part === "..")),
+  ),
+})
+export const CopyRollbackBlocked = Schema.Struct({ code: Schema.Literal("rollback_path_occupied"), data: CopyRollbackPath })
 export const CopyEmpty = Schema.Struct({})
 const CopyFailures = Schema.Union([
   Schema.Struct({ code: Schema.Literal("package_busy"), data: CopyBusy }),
   Schema.Struct({ code: Schema.Literal("path_exists"), data: CopyExists }),
+  CopyRollbackBlocked,
   Schema.Struct({ code: Schema.Literals(["access_denied", "copy_missing", "copy_changed", "not_applied", "package_too_large", "state_check_required"]), data: CopyEmpty }),
 ])
 export const CopyReply = Schema.Union([
