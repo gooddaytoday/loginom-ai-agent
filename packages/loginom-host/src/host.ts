@@ -15,7 +15,7 @@ import { connectionService, type RuntimeHandle } from "./connection/connection-s
 import { connectionStore, type ActiveConnection } from "./connection/connection-store"
 import type { CredentialCodec } from "./connection/credentials"
 import { recoveryStore } from "./connection/recovery-store"
-import { readSavedWriteProof, SavedCopyDigest, writeOutcomes, writeStep, type WriteOutcomeResult, type WriteRecord } from "./connection/write-outcomes"
+import { SavedCopyDigest, writeOutcomes, writeStep, type WriteOutcomeResult, type WriteRecord } from "./connection/write-outcomes"
 import { StepCheckResult, StepOperationId } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
@@ -1401,20 +1401,12 @@ export async function createLoginomHost(options: {
         }
         // The step endpoint reports a live window; only the write RPC reads saved storage.
         if (!signal) return unknown
-        const proof = await readSavedWriteProof(runtimeStateDir, entry)
+        // After owner loss, the saved path only provides a byte observation. Matching the baseline
+        // can mean a later restore, and a stream matching a Save receipt may outlive its path.
         const digest = await readSavedWriteTarget(entry, signal)
         signal.throwIfAborted()
         const before = entry.baseline.savedDigest
         const readback = !digest ? "unavailable" : !before ? "observed" : digest === before ? "unchanged" : "changed"
-        if (proof && digest === proof.digest) {
-          await writes.finish(entry, "applied", proof.step)
-          return { status: "applied", step: proof.step, readback, observation }
-        }
-        if (entry.effect === "save" && entry.receipt.fresh && readback === "unchanged") {
-          const step = writeStep("not_applied")
-          await writes.finish(entry, "not_applied", step)
-          return { status: "not_applied", step, readback, observation }
-        }
         return { ...unknown, readback }
       } finally {
         writes.release(entry)

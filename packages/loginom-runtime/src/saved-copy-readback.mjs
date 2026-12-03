@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { savedPackagePath } from '../client/lib/write-outcome.mjs';
 import { maxPackageBytes } from './package-folder-path.mjs';
 
+// A digest describes the opened streams. A replacement with the same size and timestamp
+// can leave those streams readable after their file is no longer at this path.
 export async function savedCopyDigest(context, path, { limit = maxPackageBytes, sizedOnly = false, ...binding } = {}) {
   if (!savedPackagePath(path)) return null;
   const page = context.pages()[0];
@@ -12,8 +14,8 @@ export async function savedCopyDigest(context, path, { limit = maxPackageBytes, 
   return encoded ? createHash('sha256').update(Buffer.from(encoded, 'base64')).digest('hex') : null;
 }
 
-// A confirmed Save may outlive its IPC reply. A file hash can settle it only
-// when the first read also matches every module of the exact Save admission.
+// Retain the operation's evidence even if its IPC reply is lost. Bind the hash
+// to the receipt only when the first read matches every module of that Save.
 export async function recordSavedWriteProof(directory, receipt, reply, verifiedDigest) {
   const proof = receipt?.saveProof;
   const operationId = receipt?.operationID;
