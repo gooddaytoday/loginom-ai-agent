@@ -153,7 +153,14 @@ export type ConversationDraftAttempt = { scope: object; controller: AbortControl
 export type ConversationDraftRequest =
   | { kind: "idle" }
   | { kind: "pending"; attempt: ConversationDraftAttempt }
-  | { kind: "failed" }
+  | { kind: "failed"; attempt: ConversationDraftAttempt }
+
+export function conversationDraftRequestFor(
+  request: ConversationDraftRequest,
+  scope: object | undefined,
+): ConversationDraftRequest {
+  return request.kind === "idle" || request.attempt.scope === scope ? request : { kind: "idle" }
+}
 
 export function acceptsConversationDraft(
   request: ConversationDraftRequest,

@@ -5,11 +5,11 @@ import {
   type ConversationSkillDraft,
 } from "@loginom-ai-agent/loginom-agent/conversation-skill"
 import type { OpenCodeClient, SessionInfo } from "@opencode/client/promise"
-import { usePlugin, type ServerRef } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin, type ServerRef } from "@opencode/plugin/gui"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
-import { acceptsConversationDraft, type ConversationDraftRequest } from "./catalog-machine"
+import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
+import { acceptsConversationDraft, conversationDraftRequestFor, type ConversationDraftRequest } from "./catalog-machine"
 import type definition from "./index"
 import { conversationSkillOutcome } from "./machine"
 
@@ -119,25 +119,23 @@ export function ConversationSkillPicker(props: {
         left?.client === right?.client && left?.server === right?.server && left?.directory === right?.directory,
     },
   )
-  createEffect(
-    on(
-      target,
-      () => {
-        const current = request()
-        if (current.kind === "pending") current.attempt.controller.abort()
-        setRequest({ kind: "idle" })
-      },
-      { defer: true },
-    ),
-  )
+  const currentRequest = () => conversationDraftRequestFor(request(), target())
+
+  createKeyed(target, (scope) => {
+    onCleanup(() => {
+      const current = request()
+      if (current.kind === "pending" && current.attempt.scope === scope) current.attempt.controller.abort()
+    })
+  })
   const [items, { refetch }] = createResource(target, ({ client, directory }) =>
     conversations(client, directory, AbortSignal.any([signal, AbortSignal.timeout(15_000)])).catch(() => undefined),
   )
+  const visibleItems = () => (items.state === "ready" ? items.latest : undefined)
   const formatDate = new Intl.DateTimeFormat(ctx.locale.locale(), { dateStyle: "medium" })
 
   async function pick(session: SessionInfo) {
     const scope = target()
-    if (!scope || request().kind === "pending") return
+    if (!scope || currentRequest().kind === "pending") return
 
     const attempt = { scope, controller: new AbortController() }
     const active = () => !signal.aborted && acceptsConversationDraft(request(), attempt, target())
@@ -155,7 +153,7 @@ export function ConversationSkillPicker(props: {
       setRequest({ kind: "idle" })
       props.openDraft(draft, session.title || t("conversationSkill.untitled"))
     } catch {
-      if (active()) setRequest({ kind: "failed" })
+      if (active()) setRequest({ kind: "failed", attempt })
     }
   }
 
@@ -167,7 +165,7 @@ export function ConversationSkillPicker(props: {
           {t("conversationSkill.loading")}
         </p>
       </Show>
-      <Show when={!items.loading && (!target() || !items())}>
+      <Show when={!items.loading && (!target() || !visibleItems())}>
         <div class="flex flex-wrap items-center gap-2">
           <p role="status" class="text-sm text-v2-text-text-muted">
             {t("conversationSkill.listFailed")}
@@ -175,7 +173,7 @@ export function ConversationSkillPicker(props: {
           <ui.Button onClick={() => void refetch()}>{t("conversationSkill.retry")}</ui.Button>
         </div>
       </Show>
-      <Show when={!items.loading && target() && items()}>
+      <Show when={!items.loading && target() && visibleItems()}>
         {(sessions) => (
           <Show
             when={sessions().length}
@@ -188,7 +186,7 @@ export function ConversationSkillPicker(props: {
                     <button
                       type="button"
                       class="flex w-full items-center justify-between gap-2 rounded-md border border-v2-border-border-muted px-3 py-2 text-start text-sm hover:bg-v2-background-bg-layer-02 disabled:opacity-60"
-                      disabled={request().kind === "pending"}
+                      disabled={currentRequest().kind === "pending"}
                       onClick={() => void pick(session)}
                     >
                       <span class="min-w-0 wrap-anywhere">
@@ -206,12 +204,12 @@ export function ConversationSkillPicker(props: {
           </Show>
         )}
       </Show>
-      <Show when={request().kind === "pending"}>
+      <Show when={currentRequest().kind === "pending"}>
         <p role="status" class="text-sm text-v2-text-text-muted">
           {t("conversationSkill.waiting")}
         </p>
       </Show>
-      <Show when={request().kind === "failed"}>
+      <Show when={currentRequest().kind === "failed"}>
         <p role="alert" class="text-sm text-v2-state-fg-error">
           {t("conversationSkill.failed")}
         </p>
