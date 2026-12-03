@@ -63,8 +63,7 @@ export function readUpdateSettings(input: {
   }
 
   if (input.network === "device" || input.network === "organization") {
-    if (input.network === "organization" && policy.feedUrl)
-      return updateSources(null, null, input.preference, policy, undefined, parseUpdateFeed(policy.feedUrl).href)
+    if (input.network === "organization" && policy.feedUrl) return updateSources(null, null, input.preference, policy)
 
     return updateSources(null, null, input.preference, { updates: "off" })
   }
@@ -98,13 +97,32 @@ export type UpdateSource =
   | { kind: "policy"; feed: string; base: string }
   | { kind: "s3"; feed: string; config: UpdateS3Config | null }
 
+/**
+ * Owner decision policy-feed-redirects: a `feedUrl` from the machine policy keeps every update request (metadata,
+ * signature, Desktop installer, WSL archive) inside its origin and directory, in any network mode. Without a machine
+ * policy any HTTPS target is allowed, so GitHub can still redirect to its CDN.
+ */
+export function updateTargetAllowed(url: string, source: UpdateSource) {
+  if (source.kind !== "policy") return true
+
+  const target = URL.parse(url)
+  const base = new URL(source.base)
+
+  return (
+    target?.protocol === "https:" &&
+    target.origin === base.origin &&
+    target.pathname.startsWith(base.pathname) &&
+    !target.username &&
+    !target.password
+  )
+}
+
 function updateSources(
   feed: string | null,
   github: { api: string; download: string } | null,
   preference: UpdateChannel | null | undefined,
   policy: UpdateAdminPolicy = {},
   s3?: UpdateS3Config | null,
-  policyBase?: string,
 ) {
   const builtIn = feed || (github && s3 ? new URL(presignUpdateGet(s3, "probe")).origin + "/" : null)
   const settings = updateSettings(builtIn, preference, policy)
@@ -131,9 +149,9 @@ function updateSources(
       : []),
     ...(settings.feed
       ? [
-          policyBase
-            ? { kind: "policy" as const, feed: settings.feed, base: policyBase }
-            : policy.feedUrl !== undefined || s3 === undefined
+          policy.feedUrl !== undefined
+            ? { kind: "policy" as const, feed: settings.feed, base: parseUpdateFeed(policy.feedUrl).href }
+            : s3 === undefined
               ? { kind: "generic" as const, feed: settings.feed }
               : { kind: "s3" as const, feed: settings.feed, config: s3 },
         ]

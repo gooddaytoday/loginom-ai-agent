@@ -15,7 +15,7 @@ import {
   updateMode,
   updateNotificationLink,
 } from "./signed-feed"
-import { readUpdateBytes, type UpdateSource } from "../update-feed"
+import { readUpdateBytes, updateTargetAllowed, type UpdateSource } from "../update-feed"
 import type { Platform } from "./machine"
 import { updateProxy } from "../update-proxy"
 import { updateRequest } from "../update-request"
@@ -84,6 +84,17 @@ export const make = Effect.fn("Updater.platform")(function* (
   const failure = (message: string) => Error(redactUpdateMessage(message))
 
   let selectedSources: readonly UpdateSource[] = []
+
+  // Owner decision policy-feed-redirects: electron-updater follows installer redirects on its own, so the updater
+  // session cancels any request outside a machine-policy feed before it is sent.
+  yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      updateClient.netSession.webRequest.onBeforeRequest((details, callback) =>
+        callback({ cancel: !selectedSources.every((source) => updateTargetAllowed(details.url, source)) }),
+      ),
+    ),
+    () => Effect.sync(() => updateClient.netSession.webRequest.onBeforeRequest(null)),
+  )
 
   const currentSources = async () => {
     const sources = await readSources()
