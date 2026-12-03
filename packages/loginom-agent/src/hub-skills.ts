@@ -254,7 +254,14 @@ export function hubSkillsProfile() {
             const ticket = reviewed.length
               ? issueTicket("offline", reviewed, Math.min(preview.expires, preview.currentExpires))
               : undefined
-            return { name: preview.name, expires: preview.expires, currentExpires: preview.currentExpires, older: preview.older, items, ticket }
+            return {
+              name: preview.name,
+              expires: preview.expires,
+              currentExpires: preview.currentExpires,
+              older: preview.older,
+              items,
+              ...(ticket ? { ticket } : {}),
+            }
           })
         } catch (error) {
           return call.error(importError(error), "The Hub bundle could not be verified")
