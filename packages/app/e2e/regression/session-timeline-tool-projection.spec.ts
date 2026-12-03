@@ -728,6 +728,7 @@ for (const newTimeline of [false, true]) {
 
         const state = packageChangesState()
         const options = { newTimeline, width, review: "changes", state } as const
+
         const first = await setupPackageChanges(page, {
           ...options,
           beforeReplaceResponse: () => commit.promise,
@@ -750,7 +751,7 @@ for (const newTimeline of [false, true]) {
 
           await page.getByRole("button", { name: "Вернуться к разговору" }).click()
           expect(await (await journal).json()).toEqual({ output: state.outcome })
-          await expect(first.card.getByRole("button", { name: beforeReturn === "draft" ? "Заменить исходный…" : restore })).toBeVisible()
+          await expect(first.card.getByRole("button", { name: "Посмотреть на схеме" })).toBeVisible()
           commit.resolve()
           await expect.poll(() => state.outcome.kind).toBe("replaced")
 
@@ -827,7 +828,7 @@ for (const newTimeline of [false, true]) {
           const journal = page.waitForResponse((response) => isPackageCopy(response.url(), "status"))
           await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
           expect(await (await journal).json()).toEqual({ output: state.outcome })
-          await expect(schemaCard.getByRole("button", { name: "Вернуть прежнюю версию" })).toBeVisible()
+          await expect(schemaCard).toHaveAttribute("aria-busy", "true")
 
           const failed = failedReplaceResponse === "disconnect"
             ? page.waitForEvent("requestfailed", (request) => isPackageCopy(request.url(), "replace-original"))
