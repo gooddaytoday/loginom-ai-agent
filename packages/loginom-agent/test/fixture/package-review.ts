@@ -19,6 +19,7 @@ export async function reviewPackageFile(nodes: string, links: string) {
 const scenarios = [
   "changes", "setting", "large-setting", "oversize-setting", "replaced-import", "large-replaced-import",
   "oversize-replaced-import", "hidden", "ports", "large-ports", "range", "union", "credentials", "fanout", "encoding",
+  "empty-copy",
 ] as const
 type Scenario = (typeof scenarios)[number]
 const source =
@@ -157,6 +158,9 @@ export async function publishReviewFixture(scenario: Scenario, sessionID: string
     original: run("original-execution", 120),
     copy: run("copy-execution", 108),
     output: { node: "FILTER", port: "{FILTER-OUT}" },
+  } : scenario === "empty-copy" ? {
+    original: run("original-run", 120),
+    copy: run("copy-run", 0),
   } : undefined)
 }
 
@@ -189,7 +193,7 @@ async function editReferencePackage(task: string, before: string, after: string)
 
 export async function publishPackagePair(
   original: string, copy: string, sessionID: string, turnID: string,
-  comparison?: { original: typeof PackageRun.Type; copy: typeof PackageRun.Type; output: { node: string; port: string } },
+  comparison?: { original: typeof PackageRun.Type; copy: typeof PackageRun.Type; output?: { node: string; port: string } },
 ) {
   const review = await projectPackageReview({
     original,

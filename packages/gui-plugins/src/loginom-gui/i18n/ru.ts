@@ -269,6 +269,8 @@ export default {
   "schema.graphBefore": "Схема пакета до изменений",
   "schema.linkAdded": "Новая связь",
   "schema.linkRemoved": "Связь удалённого узла",
+  "schema.linkRows": "Строк на связи {{from}} → {{to}}: {{number}}",
+  "schema.runTime": "по запуску в {{time}}",
   "facts.title": "Настройки и связи",
   "facts.settingsUnavailable": "Изменённые значения настроек недоступны.",
   "facts.component": "Узел Loginom — {{name}}",

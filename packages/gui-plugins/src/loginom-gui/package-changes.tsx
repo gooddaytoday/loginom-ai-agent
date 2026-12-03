@@ -221,18 +221,18 @@ export function PackageChangesCard(props: {
           (current.outcome.kind === "pendingSave" || current.outcome.kind === "pendingUndo" ||
             current.outcome.kind === "pendingDiscard")) return
 
-      if (current.kind === "opening" || (current.kind === "working" &&
-          (current.action !== "replace" && current.action !== "restore" || unchanged && !failed))) return
+      if (current.kind === "working" &&
+          (current.action !== "replace" && current.action !== "restore" || unchanged && !failed)) return
 
       if (current.kind === "confirming") {
         if (unchanged && !failed) return
         closeConfirmation?.()
       }
 
-      if (!check && !failed && unchanged && current.kind === "ready") return
+      if (!check && !failed && unchanged && (current.kind === "ready" || current.kind === "opening")) return
 
       setState({
-        kind: "ready",
+        kind: current.kind === "opening" ? "opening" : "ready",
         outcome: next,
         openFailed: current.openFailed,
         failure: failed || failure === "unconfirmed" ? undefined : failure,

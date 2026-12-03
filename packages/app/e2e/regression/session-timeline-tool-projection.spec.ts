@@ -1308,6 +1308,53 @@ for (const newTimeline of [false, true]) {
         releaseDraft.resolve()
       }
     })
+
+    test(`keeps the other tab's restore while opening a replaced package (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page, context }, testInfo) => {
+      const openReply = Promise.withResolvers<void>()
+      const state = packageChangesState()
+      const options = { newTimeline, width, review: "changes", state } as const
+      const first = await setupPackageChanges(page, { ...options, openPackageReply: openReply.promise })
+      const open = first.card.getByRole("button", { name: "Посмотреть в Loginom" })
+      const restore = "Вернуть прежнюю версию"
+      const restored = "Прежняя версия восстановлена."
+
+      try {
+        await first.card.getByRole("button", { name: "Заменить исходный…" }).click()
+        await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+          .getByRole("button", { name: "Заменить", exact: true }).click()
+        await expect(first.card.getByRole("status")).toContainText(first.backup)
+        await open.click()
+        await expect.poll(() => first.calls.map(({ method }) => method)).toEqual(["replace-original", "open"])
+        await expect(first.card.getByRole("button", { name: restore })).toBeDisabled()
+
+        const other = await context.newPage()
+        const second = await setupPackageChanges(other, options)
+
+        await second.card.getByRole("button", { name: restore }).click()
+        await other.getByRole("dialog", { name: `${restore}?` })
+          .getByRole("button", { name: restore, exact: true }).click()
+        await expect(second.card.getByRole("status")).toHaveText(restored)
+
+        const journal = page.waitForResponse((response) =>
+          new URL(response.url()).pathname.endsWith("/loginom.package-copy/status"))
+
+        await page.bringToFront()
+        // Headless Chromium does not emit a focus event when switching pages.
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+        expect(await (await journal).json()).toEqual({ output: { kind: "restored", path: first.original } })
+        await expect(first.card).toHaveAttribute("aria-busy", "true")
+      } finally {
+        openReply.resolve()
+      }
+
+      await expect(open).toBeEnabled()
+      await expect(first.card.getByRole("alert")).toHaveCount(0)
+      await expect(first.card.getByRole("status")).toHaveText(restored)
+      await expect(first.card.getByRole("button", { name: restore })).toHaveCount(0)
+      expect(first.calls.map(({ method }) => method)).toEqual(["replace-original", "open"])
+      await first.card.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath("restored-during-open.png"), animations: "disabled" })
+    })
   }
 }
 
