@@ -151,6 +151,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const readbackStarted = join(directory, "readback-started")
   const readbackClosed = join(directory, "readback-closed")
   const unsizedReadback = join(directory, "unsized-readback")
+  const replaceDuringReadback = join(directory, "replace-during-readback")
   await Promise.all(Object.values(savedCopies).map(file => writeFile(file, "previous saved copy")))
   await writeFile(entry, `
     import {writeFileSync} from 'node:fs';
@@ -169,7 +170,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   await writeFile(join(resources, "resource-manifest.json"), JSON.stringify({}))
   await writeFile(join(resources, "runtime/src/managed-entry.mjs"), `
     import { createHash, randomUUID } from 'node:crypto';
-    import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+    import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
     import { join } from 'node:path';
     import { runInNewContext } from 'node:vm';
     import { writeIntent } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/write-outcome.mjs")).href)};
@@ -260,11 +261,25 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         }
         const unsized = existsSync(${JSON.stringify(unsizedReadback)}) &&
           input.packagePath === readFileSync(${JSON.stringify(unsizedReadback)}, 'utf8');
+        const replace = input.packagePath === ${JSON.stringify(restartPath)} &&
+          existsSync(${JSON.stringify(replaceDuringReadback)}) &&
+          readFileSync(${JSON.stringify(replaceDuringReadback)}, 'utf8') === 'replace';
+        let opened = 0;
         const storage = {
           GetFileInfo: path => savedCopies[path] ? { Size: readFileSync(savedCopies[path]).length, Time: new Date(1000) } : null,
           OpenFile: path => {
             const bytes = readFileSync(savedCopies[path]);
-            return { ...(unsized ? {} : { Size: bytes.length }), ReadBuffer: buffer => buffer.set(bytes) };
+            const replaceAfterOpen = ++opened === 2 && replace;
+            return { ...(unsized ? {} : { Size: bytes.length }), ReadBuffer: buffer => {
+              if (replaceAfterOpen) {
+                const replacement = Buffer.from(bytes);
+                replacement[0] ^= 0xff;
+                const temporary = savedCopies[path] + '.replacement';
+                writeFileSync(temporary, replacement);
+                renameSync(temporary, savedCopies[path]);
+              }
+              buffer.set(bytes);
+            }};
           },
         };
         const FServerConnection = { Connected: true, UserName: 'fixture', Session: { get_FileStorage: () => storage } };
@@ -607,15 +622,19 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await writeFile(savedCopies[replacedPath], "replacement from another session")
     host = await launch()
     await host.request("connection.ready", {})
-    await writeFile(unsizedReadback, restartPath)
-    expect(await check("restart-save-chat", "restart-save")).toMatchObject({
-      status: "applied", readback: "observed", step: { outcome: "completed", save: { path: restartPath } },
-    })
-    await writeFile(unsizedReadback, "")
-    expect(await checkBeforeContinue("restart-save-chat")).toEqual({ ready: true })
-    expect(await check("restart-save-chat", "restart-save")).toMatchObject({
-      status: "applied", step: { outcome: "completed", save: { path: restartPath } },
-    })
+    const concurrentCopy = Buffer.from(expectedMultiCopy)
+    concurrentCopy.writeUInt8(concurrentCopy.readUInt8(0) ^ 0xff, 0)
+    for (const unsized of [true, false]) {
+      await writeFile(unsizedReadback, unsized ? restartPath : "")
+      await writeFile(replaceDuringReadback, "replace")
+      const raced = await check("restart-save-chat", "restart-save")
+      expect(await readFile(savedCopies[restartPath])).toEqual(concurrentCopy)
+      expect(raced).toMatchObject({ status: "unknown", readback: "observed", step: { retryAvailable: false } })
+      expect(await checkBeforeContinue("restart-save-chat")).toEqual({ ready: false })
+      await writeFile(replaceDuringReadback, "")
+      await writeFile(savedCopies[restartPath], expectedMultiCopy)
+      expect(await check("restart-save-chat", "restart-save")).toMatchObject({ status: "unknown", readback: "observed" })
+    }
     expect(await checkBeforeContinue("restart-replaced-chat")).toEqual({ ready: false })
     expect(await check("restart-replaced-chat", "restart-replaced")).toMatchObject({
       status: "unknown", readback: "changed",
@@ -652,10 +671,15 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     controller.abort(Error("Check cancelled"))
     expect(await pending).toMatchObject({ message: "Check cancelled" })
     await waitForReadbackMarker(readbackClosed)
+    await rm(holdReadback)
+    await writeFile(savedCopies[replacedPath], "previous saved copy")
+    expect(await check("restart-replaced-chat", "restart-replaced"))
+      .toMatchObject({ status: "unknown", readback: "unchanged", step: { retryAvailable: false } })
+    expect(await checkBeforeContinue("restart-replaced-chat")).toEqual({ ready: false })
     await writeFile(unsizedReadback, missingModulePath)
     await writeFile(savedCopies[missingModulePath], "previous saved copy")
     expect(await check("restart-missing-module-chat", "restart-missing-module"))
-      .toMatchObject({ status: "not_applied", readback: "unchanged" })
+      .toMatchObject({ status: "unknown", readback: "unchanged", step: { retryAvailable: false } })
   } finally {
     await host.close()
   }
