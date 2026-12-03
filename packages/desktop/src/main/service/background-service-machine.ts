@@ -2,6 +2,7 @@ export * as BackgroundServiceMachine from "./background-service-machine"
 
 import { Cause, Effect, Exit, FiberSet } from "effect"
 import { Shutdown } from "../lifecycle/shutdown"
+import { LegacyMigrationStartupError } from "./legacy-migration-failure"
 import type { ServiceExit } from "./service-exits"
 import type { SidecarCredentials } from "./sidecar-credentials"
 
@@ -42,8 +43,8 @@ type ConnectionState =
       readonly joiners: readonly Reply[]
     }
   /**
-   * The last attempt failed; the next caller starts a new one instead of receiving `error` again. `last` is the
-   * service reached before it, if any.
+   * The last attempt failed. Migration failures are reported again for the life of this Desktop process.
+   * Other failures let the next caller try again. `last` is the service reached before the failed attempt, if any.
    */
   | { readonly status: "failed"; readonly attempt: number; readonly error: Error; readonly last: Data | undefined }
   /**
@@ -170,6 +171,9 @@ function transitionConnection(state: State, event: Event): Transition {
   if (state.status === "ready") return ready(state, event)
 
   if (event.type !== "connection.requested" && event.type !== "reconnect.requested") return unchanged(state)
+
+  if (state.error instanceof LegacyMigrationStartupError)
+    return { state, commands: [{ type: "reject", replies: [event.reply], error: state.error }] }
 
   const attempt = state.attempt + 1
 

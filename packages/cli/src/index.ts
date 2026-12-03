@@ -2,7 +2,8 @@
 
 import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Cause, Effect } from "effect"
+import { Cause, Effect, Schema } from "effect"
+import { LegacyMigrationFailure } from "@opencode/schema/legacy-migration-failure"
 import { defaultTeardown, getErrorReported } from "effect/Runtime"
 import { Commands } from "./commands/commands"
 import { Runtime } from "./framework/runtime"
@@ -41,6 +42,7 @@ if (process.env.LOGINOM_AI_AGENT_SSH_ASKPASS_PORT) {
 }
 
 let terminated = false
+const isLegacyMigrationFailure = Schema.is(LegacyMigrationFailure)
 
 const Handlers = Runtime.handlers(Commands, {
   $: () => import("./commands/handlers/default"),
@@ -168,8 +170,14 @@ Effect.gen(function* () {
   Effect.tapCause((cause) =>
     Effect.sync(() => {
       if (Cause.hasInterruptsOnly(cause)) return
-      if (!getErrorReported(Cause.squash(cause))) return
+      const error = Cause.squash(cause)
+      if (!getErrorReported(error)) return
       process.stderr.write(Cause.pretty(cause) + "\n")
+      // Service.ensure captures a bounded stderr tail. Keep the machine-readable record last.
+      if (isLegacyMigrationFailure(error))
+        process.stderr.write(
+          JSON.stringify({ code: error.code, source: error.source, state: error.state, files: error.files }) + "\n",
+        )
     }),
   ),
   NodeRuntime.runMain({
