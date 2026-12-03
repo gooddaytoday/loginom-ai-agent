@@ -4,6 +4,7 @@ import type { UpdaterState } from "@opencode/plugin/gui/updater"
 export type UpdateTarget =
   | { readonly mode: "restart"; readonly version: string }
   | { readonly mode: "external"; readonly version: string; readonly url: string }
+  | { readonly mode: "blocked" }
 
 export type Platform = {
   readonly checkForUpdate: Effect.Effect<UpdateTarget | undefined, unknown>
@@ -32,8 +33,6 @@ export type Dependencies = {
 const CHECK_TIMEOUT_MS = 60_000
 
 const STAGE_TIMEOUT_MS = 60 * 60_000
-
-const EXTERNAL_TIMEOUT_MS = 30_000
 
 /** Runs the update machine. Fibers it forks belong to the caller's scope; closing it settles every caller. */
 export const make = Effect.fn("Updater.make")(function* (dependencies: Dependencies) {
@@ -148,8 +147,8 @@ export const make = Effect.fn("Updater.make")(function* (dependencies: Dependenc
       attempt,
       bounded(
         platform.externalInstall?.(effect.url) ?? Effect.fail(failureToError({ kind: "external-unavailable" })),
-        EXTERNAL_TIMEOUT_MS,
-        "External installer did not open",
+        STAGE_TIMEOUT_MS,
+        "Installer download timed out",
       ),
       () => ({ type: "external.succeeded", attempt }),
       (error) => ({ type: "external.failed", attempt, error }),
@@ -172,14 +171,17 @@ export const make = Effect.fn("Updater.make")(function* (dependencies: Dependenc
 
       // A cancelled attempt reports nothing; the machine already moved on.
       if (Cause.hasInterruptsOnly(exit.cause)) return
-      const error = Cause.squash(exit.cause)
-      dispatch(failed(error instanceof Error ? error : new Error(String(error))))
+      const cause = Cause.squash(exit.cause)
+      const error = cause instanceof Error ? cause : new Error(String(cause))
+      runFork(Effect.logWarning("updater operation failed", { message: error.message }))
+      dispatch(failed(error))
     })
   }
 
   const request = <A>(
     waiters: Map<number, Deferred.Deferred<A, Error>>,
     type: "check.requested" | "install.requested",
+    version?: string,
   ) =>
     Effect.suspend(() => {
       issued.waiter += 1
@@ -187,7 +189,7 @@ export const make = Effect.fn("Updater.make")(function* (dependencies: Dependenc
       const deferred = Deferred.makeUnsafe<A, Error>()
       waiters.set(waiter, deferred)
       // Claims the work before returning, so the state is already `installing` on the caller's next line.
-      dispatch({ type, waiter })
+      dispatch(type === "check.requested" ? { type, waiter } : { type, waiter, version })
 
       return Deferred.await(deferred).pipe(
         Effect.onInterrupt(() =>
@@ -200,7 +202,7 @@ export const make = Effect.fn("Updater.make")(function* (dependencies: Dependenc
     })
 
   const check = request<UpdaterState>(checks, "check.requested").pipe(Effect.orDie)
-  const install = request<void>(installs, "install.requested")
+  const install = (version?: string) => request<void>(installs, "install.requested", version)
 
   init.effects.forEach(perform)
   yield* Effect.addFinalizer(() => Effect.sync(() => dispatch({ type: "disposed" })))
@@ -231,6 +233,8 @@ function bounded<A>(work: Effect.Effect<A, unknown>, duration: number, message: 
 
 function failureToError(failure: UpdaterFailure) {
   if (failure.kind === "not-ready") return new Error("Update is not ready to install")
+
+  if (failure.kind === "external-changed") return new Error("LOGINOM_UPDATE_INSTALLER_CHANGED")
 
   if (failure.kind === "external-unavailable") return new Error("External installer is unavailable")
 
@@ -282,7 +286,6 @@ export type InstallingPlan =
   | {
       readonly mode: "external"
       readonly version: string
-      readonly url: string
       readonly step: "checking"
       readonly attempt: number
       readonly checkWaiters: readonly number[]
@@ -314,7 +317,7 @@ type Meta = {
  */
 export type UpdaterMachineState =
   | { readonly status: "disabled" }
-  | (Meta & { readonly status: "idle" })
+  | (Meta & { readonly status: "idle" | "blocked" })
   | (Meta & { readonly status: "checking"; readonly attempt: number; readonly checkWaiters: readonly number[] })
   | (Meta & {
       readonly status: "downloading"
@@ -342,7 +345,7 @@ type Active = Exclude<UpdaterMachineState, { readonly status: "disabled" | "disp
 
 export type UpdaterMachineEvent =
   | { readonly type: "check.requested"; readonly waiter: number }
-  | { readonly type: "install.requested"; readonly waiter: number }
+  | { readonly type: "install.requested"; readonly waiter: number; readonly version?: string }
   | { readonly type: "waiter.cancelled"; readonly waiter: number }
   | { readonly type: "check.succeeded"; readonly attempt: number; readonly target: UpdateTarget | undefined }
   | { readonly type: "check.failed"; readonly attempt: number; readonly message: string }
@@ -359,6 +362,7 @@ type Settled = Extract<UpdaterMachineEvent, { readonly attempt: number }>
 export type UpdaterFailure =
   | { readonly kind: "not-ready" }
   | { readonly kind: "external-unavailable" }
+  | { readonly kind: "external-changed" }
   | { readonly kind: "disposed" }
   | { readonly kind: "error"; readonly error: Error }
 
@@ -417,7 +421,7 @@ export function transitionUpdater(state: UpdaterMachineState, event: UpdaterMach
 
   if (event.type === "check.requested") return checkRequested(state, event.waiter)
 
-  if (event.type === "install.requested") return installRequested(state, event.waiter)
+  if (event.type === "install.requested") return installRequested(state, event.waiter, event.version)
 
   if (event.type === "waiter.cancelled") return waiterCancelled(state, event.waiter)
 
@@ -433,7 +437,10 @@ export function toUpdaterState(state: UpdaterMachineState): UpdaterState {
   if (state.status === "downloading" || state.status === "ready" || state.status === "download-required")
     return { status: state.status, version: state.version }
 
-  if (state.status === "installing") return { status: "installing", version: state.plan.version }
+  if (state.status === "installing")
+    return { status: state.plan.mode === "external" ? "downloading" : "installing", version: state.plan.version }
+
+  if (state.status === "blocked") return { status: "disabled" }
 
   if (state.status === "error") return { status: "error", message: state.message }
 
@@ -477,7 +484,7 @@ function disabled(state: Extract<UpdaterMachineState, { status: "disabled" }>, e
 function checkRequested(state: Active, waiter: number): UpdaterMachineTransition {
   const attempt = state.issued + 1
 
-  if (state.status === "idle" || state.status === "up-to-date" || state.status === "error")
+  if (state.status === "idle" || state.status === "blocked" || state.status === "up-to-date" || state.status === "error")
     return {
       state: { ...meta(state), issued: attempt, status: "checking", attempt, checkWaiters: [waiter] },
       effects: [{ type: "platform.check", attempt }],
@@ -505,7 +512,17 @@ function checkRequested(state: Active, waiter: number): UpdaterMachineTransition
 
 // The installation claims the updater in the same event, so a check that starts meanwhile never runs a second
 // platform check. A silent check or download already running becomes the installation's own.
-function installRequested(state: Active, waiter: number): UpdaterMachineTransition {
+function installRequested(state: Active, waiter: number, version?: string): UpdaterMachineTransition {
+  const offered =
+    state.status === "download-required"
+      ? state.version
+      : state.status === "installing" && state.plan.mode === "external"
+        ? state.plan.version
+        : undefined
+
+  if (version !== offered)
+    return unchanged(state, [rejectInstalls([waiter], { kind: "external-changed" })])
+
   // The app is already quitting into the installer, and nothing settles this step again: answer at once.
   if (state.status === "installing" && state.plan.step === "quitting")
     return unchanged(state, [{ type: "installs.resolve", waiters: [waiter] }])
@@ -538,7 +555,7 @@ function installRequested(state: Active, waiter: number): UpdaterMachineTransiti
   if (state.status !== "download-required") return unchanged(state, [rejectInstalls([waiter], { kind: "not-ready" })])
 
   if (!state.canExternalInstall) return unchanged(state, [rejectInstalls([waiter], { kind: "external-unavailable" })])
-  const plan = { mode: "external", version: state.version, url: state.url, step: "checking" } as const
+  const plan = { mode: "external", version: state.version, step: "checking" } as const
 
   if (state.refresh)
     return unchanged({
@@ -589,6 +606,13 @@ function waiterCancelled(state: Active, waiter: number): UpdaterMachineTransitio
 }
 
 function settled(state: Active, event: Settled): UpdaterMachineTransition {
+  if (event.type === "check.succeeded" && event.target?.mode === "blocked")
+    return withChecks(
+      { ...meta(state), status: "blocked" },
+      checkWaitersOf(state),
+      state.status === "installing" ? [rejectInstalls(state.installWaiters, { kind: "not-ready" })] : [],
+    )
+
   if (state.status === "checking") {
     if (event.type === "check.succeeded") return discovered(state, event.target, state.checkWaiters)
 
@@ -614,9 +638,7 @@ function settled(state: Active, event: Settled): UpdaterMachineTransition {
     if (event.type === "check.succeeded") return discovered(state, event.target, state.refresh.checkWaiters)
 
     if (event.type === "check.failed")
-      return withChecks({ ...state, refresh: undefined }, state.refresh.checkWaiters, [
-        externalRefreshFailed(event.message),
-      ])
+      return withChecks({ ...meta(state), status: "error", message: event.message }, state.refresh.checkWaiters)
   }
 
   if (state.status === "installing" && state.plan.mode === "restart") return restartSettled(state, state.plan, event)
@@ -679,7 +701,7 @@ function restartSettled(
       }
     }
 
-    const nextVersion = event.target?.version ?? plan.version
+    const nextVersion = event.target?.mode === "restart" ? event.target.version : plan.version
     const attempt = state.issued + 1
 
     return {
@@ -726,32 +748,38 @@ function restartSettled(
   return unchanged(state)
 }
 
-// The external installer opens the current download only. Once it opened, or failed to, the download stays offered:
-// the app keeps running, so the user can open it again.
+// A manual download needs a fresh verified offer for the version the user confirmed.
 function externalSettled(
   state: Extract<Active, { status: "installing" }>,
   plan: Extract<InstallingPlan, { mode: "external" }>,
   event: Settled,
 ): UpdaterMachineTransition {
   if (plan.step === "checking" && event.type === "check.succeeded") {
-    if (event.target?.mode === "external") return open(state, event.target.version, event.target.url, plan.checkWaiters)
+    if (event.target?.mode === "external" && event.target.version === plan.version)
+      return open(state, event.target.version, event.target.url, plan.checkWaiters)
     const next = discovered(state, event.target, plan.checkWaiters)
 
     return {
       state: next.state,
-      effects: [...next.effects, rejectInstalls(state.installWaiters, { kind: "external-unavailable" })],
+      effects: [
+        ...next.effects,
+        rejectInstalls(state.installWaiters, { kind: event.target ? "external-changed" : "external-unavailable" }),
+      ],
     }
   }
 
   if (plan.step === "checking" && event.type === "check.failed")
-    return open(state, plan.version, plan.url, plan.checkWaiters, [externalRefreshFailed(event.message)])
+    return withChecks({ ...meta(state), status: "error", message: event.message }, plan.checkWaiters, [
+      rejectInstalls(state.installWaiters, { kind: "error", error: Error(event.message) }),
+    ])
 
+  if (plan.step !== "opening") return unchanged(state)
   const offered = { ...meta(state), status: "download-required" as const, version: plan.version, url: plan.url }
 
-  if (plan.step === "opening" && event.type === "external.succeeded")
+  if (event.type === "external.succeeded")
     return unchanged(offered, [{ type: "installs.resolve", waiters: state.installWaiters }])
 
-  if (plan.step === "opening" && event.type === "external.failed")
+  if (event.type === "external.failed")
     return unchanged(offered, [rejectInstalls(state.installWaiters, { kind: "error", error: event.error })])
 
   return unchanged(state)
@@ -759,6 +787,8 @@ function externalSettled(
 
 // What a fresh check found when no staged update is kept.
 function discovered(state: Active, target: UpdateTarget | undefined, checkWaiters: readonly number[]) {
+  if (target?.mode === "blocked") return withChecks({ ...meta(state), status: "blocked" }, checkWaiters)
+
   if (!target || (target.mode === "restart" && target.version === state.currentVersion))
     return withChecks({ ...meta(state), status: "up-to-date" }, checkWaiters, [{ type: "persistence.clear" }])
 
@@ -880,15 +910,6 @@ function stagedRefreshFailed(staged: string, message: string): UpdaterMachineEff
     level: "warning",
     message: "updater refresh failed, keeping staged update",
     data: { staged, message },
-  }
-}
-
-function externalRefreshFailed(message: string): UpdaterMachineEffect {
-  return {
-    type: "log",
-    level: "warning",
-    message: "external updater refresh failed, keeping download available",
-    data: { message },
   }
 }
 
