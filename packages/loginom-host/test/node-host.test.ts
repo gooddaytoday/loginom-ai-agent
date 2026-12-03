@@ -215,7 +215,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       if (operation === 'write-outcome.prepare') {
         const intent = writeIntent(input, {document_id:'doc',workflow_ref:{workflow_id:'workflow'},package_ref:{path}},
           {owner,knownOperation:operationId=>receipts.has(operationId)});
-        if (intent.effect === 'save') intent.baseline.savedDigest = digest(intent.baseline.packagePath) ?? 'a'.repeat(64);
+        if (intent.effect === 'save' && intent.baseline.packagePath !== ${JSON.stringify(restartPath)})
+          intent.baseline.savedDigest = digest(intent.baseline.packagePath) ?? 'a'.repeat(64);
         reply(intent);
       }
       if (operation === 'checkStepState') {
@@ -608,7 +609,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await host.request("connection.ready", {})
     await writeFile(unsizedReadback, restartPath)
     expect(await check("restart-save-chat", "restart-save")).toMatchObject({
-      status: "applied", readback: "changed", step: { outcome: "completed", save: { path: restartPath } },
+      status: "applied", readback: "observed", step: { outcome: "completed", save: { path: restartPath } },
     })
     await writeFile(unsizedReadback, "")
     expect(await checkBeforeContinue("restart-save-chat")).toEqual({ ready: true })

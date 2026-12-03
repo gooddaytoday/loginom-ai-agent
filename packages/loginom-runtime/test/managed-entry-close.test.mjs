@@ -138,7 +138,9 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
       const [reply] = await pending
       return reply.result
     }
-    assert.equal((await request("write-outcome.prepare"))?.effect, "save")
+    const intent = await request("write-outcome.prepare")
+    assert.equal(intent?.effect, "save")
+    assert.equal(intent.baseline.savedDigest, null)
     assert.deepEqual((await request("call"))?.result.structuredContent, { saved: true })
   }
   const attempts = join(directory, "state/generations/1/chats/fixture/attempts")
