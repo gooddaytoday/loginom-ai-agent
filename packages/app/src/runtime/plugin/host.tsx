@@ -909,6 +909,9 @@ function createHost(input: HostInput) {
           )
             throw new Error("Only built-in plugins can add this session header slot")
 
+          if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "settings.banner")
+            throw new Error("Only built-in plugins can add settings banners")
+
           if (restrictSlot && Predicate.hasProperty(value, "at") && value.at === "composer.above")
             throw new Error("Only built-in plugins can add composer content")
 

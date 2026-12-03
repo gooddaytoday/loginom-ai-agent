@@ -1,3 +1,4 @@
+import { Info, LegacyInfo } from "@loginom-ai-agent/product/service-config"
 import { Global } from "@opencode/util/global"
 import { LOGINOM_AI_AGENT_CHANNEL, LOGINOM_AI_AGENT_VERSION } from "../version"
 import { Hash } from "@opencode/util/hash"
@@ -13,30 +14,14 @@ import { RemoteTunnel } from "./remote-tunnel"
 // points the client package's service operations at this CLI: which
 // registration file (by channel), which version, and how to spawn opencode.
 
-export const Info = Schema.Struct({
-  disabled: Schema.optional(Schema.Boolean),
-  // Present when remote access is on. The route is generated, never user-set: the secret subdomain the service is
-  // served on.
-  remote: Schema.optional(Schema.Struct({ route: Schema.String })),
-  // Set once the user has accepted exposing the service to the internet, or had remote access on before, so turning
-  // remote access off and on again does not ask a second time.
-  remoteAccepted: Schema.optional(Schema.Literal(true)),
-  hostname: Schema.optional(Schema.String),
-  port: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(65_535))),
-  password: Schema.optional(Schema.String),
-  cors: Schema.optional(Schema.Array(Schema.String)),
-  env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-})
-export type Info = typeof Info.Type
+export { Info }
 
 const keys = ["disabled", "remote", "hostname", "port", "password", "cors", "env"] as const
 type Key = (typeof keys)[number]
 
 const decodeInfo = Schema.decodeUnknownEffect(Schema.fromJsonString(Info))
 // Earlier builds stored remote access as a boolean.
-const decodeLegacy = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ ...Info.fields, remote: Schema.Boolean })),
-)
+const decodeLegacy = Schema.decodeUnknownOption(Schema.fromJsonString(LegacyInfo))
 const decodeRegistration = Schema.decodeUnknownEffect(Schema.fromJsonString(Service.Info))
 
 // Fork seam (CAT-13, U5): a launcher that names a service identity gets its own registration and config file,
@@ -158,7 +143,11 @@ const paths = Effect.gen(function* () {
 export function processEnv(env: Info["env"]) {
   if (env === undefined) return undefined
   const { XDG_STATE_HOME: _state, ...rest } = env
-  return rest
+  if (process.platform !== "win32") return rest
+  // Machine policy resolves ProgramData through Windows, outside the profile's environment.
+  return Object.fromEntries(
+    Object.entries(rest).filter(([key]) => !["systemroot", "programdata"].includes(key.toLowerCase())),
+  )
 }
 
 export const options = Effect.fnUntraced(function* (input: { readonly checkVersion?: boolean } = {}) {

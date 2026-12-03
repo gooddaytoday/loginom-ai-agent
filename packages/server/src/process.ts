@@ -25,6 +25,8 @@ import { ServerInfo } from "./server-info"
 import { Status } from "./service-status"
 import type { ServerOptions } from "./options"
 
+export { register as registerHostNetwork } from "@opencode/core/host-network"
+
 export interface Lifecycle<E = never, R = never> {
   readonly onListen: (
     address: NetAddress.SocketAddress,

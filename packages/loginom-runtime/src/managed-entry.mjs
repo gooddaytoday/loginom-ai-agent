@@ -151,12 +151,12 @@ const send = (message, disconnect = false) => {
       stop(error ? 1 : 0)
     })
 }
-function close(deadline) {
+function close(deadline, networkRevoked = false) {
   if (state.closing) return state.closing
   if (Number.isSafeInteger(deadline)) state.closeDeadline = deadline
   state.controller?.abort()
   state.nodeOutput?.controller.abort()
-  state.startupController.abort(Error("LOGINOM_HOST_CLOSED"))
+  state.startupController.abort(Error(networkRevoked ? "LOGINOM_NETWORK_REVOKED" : "LOGINOM_HOST_CLOSED"))
   state.closing = closeManagedResources(state, requests, { deadline })
   return state.closing
 }
@@ -311,7 +311,7 @@ async function handle(message) {
       if (input.validation === true) {
         const journal = validationPhasesPath(state.startupStateDir, input.chat)
         try {
-          await loginBrowser({ ...login, validationLogout, onPhase: event => startupPhase(event, journal) })
+          await loginBrowser({ ...login, validationLogout, allowedOrigins: input.validationOrigins, onPhase: event => startupPhase(event, journal) })
         } catch (error) {
           if (!input.validationJournalByHost) await publishValidationPhases(state.startupStateDir, input.chat)
           throw error
@@ -532,7 +532,7 @@ async function handle(message) {
       return
     }
     if (message.operation === "close") {
-      await close(message.input?.deadline)
+      await close(message.input?.deadline, message.input?.networkRevoked === true)
       send({ id: message.id, result: { closed: true } }, true)
       return
     }

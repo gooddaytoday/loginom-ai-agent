@@ -2,9 +2,40 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { loginBrowser, loginomAddress, loginPage, trackLoginNetwork } from "../src/connection-check.mjs"
 import { EventEmitter } from "node:events"
+import { createServer } from "node:http"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+
+test("a restricted validation browser blocks a redirect outside the admitted origins", {
+  skip: process.platform !== "linux" || !process.env.LOGINOM_DOCK_TEST_BROWSER,
+  timeout: 30_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "login-admission-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let redirected = 0, initial = 0
+  const destination = createServer((_, response) => {
+    redirected++
+    response.setHeader("Content-Type", "text/html")
+    response.end('<input data-tid="LoginForm;Login;edtUsername">')
+  })
+  const login = createServer((_, response) => {
+    initial++
+    response.writeHead(302, { Location: `http://0.0.0.0:${destination.address().port}/` }).end()
+  })
+  for (const [server, hostname] of [[destination, "0.0.0.0"], [login, "127.0.0.1"]]) {
+    await new Promise(resolve => server.listen(0, hostname, resolve))
+    t.after(() => new Promise(resolve => server.close(resolve)))
+  }
+  await assert.rejects(loginBrowser({
+    browserPath: process.env.LOGINOM_DOCK_TEST_BROWSER,
+    profile: join(root, "profile"),
+    candidate: { url: `http://127.0.0.1:${login.address().port}/`, username: "analyst", password: "" },
+    headless: true, deadline: Date.now() + 23_000, validationLogout: true, allowedOrigins: [],
+  }), { message: "LOGINOM_LOGIN_UNAVAILABLE" })
+  assert.ok(initial > 0)
+  assert.equal(redirected, 0)
+})
 
 test("login network diagnostics retain the whole login chain and remain bounded without secrets", async () => {
   const page = new EventEmitter(), trace = await trackLoginNetwork(page)

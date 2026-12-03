@@ -1,5 +1,8 @@
 import { createServer } from "node:net"
-import type { Definition, ProxyStatus, Status } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import type { Definition, Network, Status } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import type { LiveServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Effect, Semaphore } from "effect"
 import { ServiceConfig } from "./service-config"
@@ -8,7 +11,8 @@ export const networkSettings = Effect.fnUntraced(function* (input: {
   editable: boolean
   hostname: string
   maximum: number
-  proxy: ProxyStatus
+  proxy: LiveServiceProxy
+  network: NetworkMode.Live
 }) {
   const readService = ServiceConfig.read()
   const run = Effect.runPromiseWith(yield* Effect.context<Effect.Services<typeof readService>>())
@@ -17,15 +21,35 @@ export const networkSettings = Effect.fnUntraced(function* (input: {
   let listening: { current: number; fallback?: number } | undefined
 
   const status = Effect.gen(function* () {
+    const snapshot = yield* Effect.promise(input.network.snapshot)
+    const { mode, policy } = snapshot
+    const { status: proxy } = yield* Effect.promise(() => input.proxy(snapshot))
+    const locked = NetworkMode.managedMode(policy) !== undefined
+    const admin = policy.kind === "valid" ? policy.fields : {}
+    const network: Network = {
+      mode,
+      locked,
+      ...(policy.kind === "valid" && { policyFile: policy.file }),
+      ...(!locked && { preference: mode }),
+      ...(policy.kind === "invalid" && { policyError: { file: policy.file, reason: policy.reason } }),
+      ...(MachinePolicy.updateManaged(admin) && {
+        updates: {
+          ...(admin.updates && { updates: admin.updates }),
+          ...(admin.channel && { channel: admin.channel }),
+          customFeed: admin.feedUrl !== undefined,
+        },
+      }),
+    }
     const port = listening
-    if (!port) return { proxy: input.proxy }
+    if (!port) return { proxy, network }
     const saved = input.editable ? ((yield* readService).port ?? port.current) : port.current
-    return { proxy: input.proxy, port: { ...port, saved, maximum, editable: input.editable } } satisfies Status
+    return { proxy, network, port: { ...port, saved, maximum, editable: input.editable } } satisfies Status
   })
 
   const handlers: RpcHandlers<typeof Definition> = {
-    // After a lost save response, the status read waits for an atomic write already in progress.
+    // The port gate and live network reader wait for saves whose replies a client may have lost.
     status: (_, { signal }) => run(gate.withPermit(status), { signal }),
+    saveMode: ({ mode }, { signal }) => run(Effect.promise(() => input.network.save(mode)), { signal }),
     savePort: ({ port }, { signal }) => {
       if (port > maximum) return Promise.resolve("invalid")
       return run(
