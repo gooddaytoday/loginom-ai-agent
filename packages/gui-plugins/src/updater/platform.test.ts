@@ -146,7 +146,14 @@ test("UPDATE-01: the updater session refuses requests and redirects outside a ma
 
   const platform = await Effect.runPromise(
     make(
-      async () => ({ channel: "stable", network: "online", blocked: undefined, enabled: true, sources: [...sources] }),
+      async () => ({
+        channel: "stable",
+        network: "online",
+        blocked: undefined,
+        enabled: true,
+        feed: undefined,
+        sources: [...sources],
+      }),
       "prod",
       () => false,
     ).pipe(Scope.provide(scope)),
