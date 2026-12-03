@@ -386,7 +386,7 @@
         "packages/desktop/src/main/service/background-service-machine.test.ts"
       ],
       "notes": {
-        "packages/server/src/process.ts": "LAB-3162: Remove temporary forks when starting the managed server, before requests are accepted.",
+        "packages/server/src/process.ts": "LAB-3162: Remove temporary forks before accepting requests in a managed server or a server that holds the profile writer lock.",
         "packages/cli/src/services/service-registration.ts": "LAB-2976: distinguish a live owner's registration conflict so the contender can recognize an incumbent published during startup.",
         "packages/cli/test/service.test.ts": "LAB-2976: publish a competing registration after the contender's missed probe and check that it leaves the incumbent running.",
         "packages/cli/test/legacy-profile.test.ts": "LAB-2976: verify that a migrated CLI profile creates its export journal next to its Loginom connection."
@@ -800,7 +800,7 @@
         "packages/app/e2e/utils/settings-network.fixture.tsx", "packages/app/e2e/utils/settings-network.html"
       ],
       "notes": {
-        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe.",
+        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe. LAB-3162: Pass profile writer ownership to the server so foreground serve can remove abandoned temporary forks.",
         "packages/cli/test/fixture/service-bind.ts": "LAB-2976: publish a fixture registration after a failed bind and a missed probe."
       }
     },
