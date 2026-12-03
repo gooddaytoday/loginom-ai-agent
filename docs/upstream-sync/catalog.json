@@ -441,6 +441,8 @@
         "packages/app/src/session/session-identity-header.tsx",
         "packages/app/src/session/timeline/cache.ts",
         "packages/app/src/session/timeline/controller.tsx",
+        "packages/app/src/session/timeline/machine.ts",
+        "packages/app/src/session/timeline/machine.test.ts",
         "packages/app/src/session/timeline/message-timeline.tsx",
         "packages/app/e2e/utils/timeline.ts",
         "packages/session-ui/src/timeline-next/row.tsx",
@@ -503,6 +505,8 @@
         "packages/app/src/session/session-identity-header.tsx": "LAB-2764 (В-54): give managed projects a direct header action while keeping location details on the avatar and preserving the worktree label when it fits.",
         "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test. LAB-2685 opens the rename fixture directly, waits for the rename response, and uses the shared app-ready assertion after reload. C3.7b: show unread variables before first save, use the conversation Location, close with the package, and select root and nested nodes without rereading the schema at both viewport sizes. LAB-2764 restores the compact widths now that the switch is below the title row and checks the worktree label in the wide Loginom Desktop header.",
         "packages/app/src/session/timeline/virtualizer.tsx": "LAB-2653: restore the boundaries and direction when reconciliation retargets either end of a live selection range, and keep selected rows between retained endpoints mounted.",
+        "packages/app/src/session/timeline/machine.ts": "LAB-2764: stop following a native jump to the start at a stable scroll range so a row resize cannot pull the reader back to the end.",
+        "packages/app/src/session/timeline/machine.test.ts": "LAB-2764: keep follow mode detached after a native jump to the start followed by a row resize.",
         "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2592 keeps the configuration read for model-stop controls outside the render path so mounting a timeline preserves composer focus after PR #1465. LAB-2708 keeps the step recovery block and the permission footer in the merged timeline.",
         "packages/app/component-tests/plugin-graph.spec.ts": "C2.6, C3.18: mounts the built-ins as built-ins, since provider setup and the narrow session header slot are built-in only."
       }
