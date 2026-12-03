@@ -10,6 +10,7 @@ import { evaluationContractHash, rubricSnapshot } from "./evaluation"
 import { EvalFailure } from "./fail"
 import { createJudgeGate, judgeInfo, type JudgeSettings } from "./judge"
 import { acquireJudgeLease, readLeaseReceipt, writeLeaseReceipt } from "./lease"
+import { checkRunnerAuth, UnverifiedRunnerAuth } from "./runner-auth"
 import { openLoginomAdmin, type AdminConnection } from "./loginom-admin"
 import { requireResourceBudgetScopes, validResourceBound } from "./parallel-resource-budget"
 import { freezeResourceBudget } from "./parallel-resource-evidence"
@@ -181,7 +182,13 @@ export async function runPreparedSlots(config: EvalConfig, nodeEvaluation = fals
       const cleanup = await cleanupSlotStorage(file, environment.server, lease, admin, checked.processCleanup, [])
       await writeSlotCleanup(context, cleanup)
     }
-    if (!config.skipJudge) judgeConfirmed = false
+    if (!config.skipJudge) {
+      await checkRunnerAuth("judge", file.judge.runnerAuthBinding, file.judge.codexHome).catch(error => {
+        if (error instanceof UnverifiedRunnerAuth) judgeConfirmed = false
+        throw error
+      })
+      judgeConfirmed = false
+    }
     metadata = await preflight(contexts[0]!.config, parseArtifactSource("docker", contexts[0]!.config.loginom), controller.signal,
       { file, lease: contexts[0]!.lease, secretFile: path.join(file.controller.stateDir, `prepare-${contexts[0]!.lease.slot.id}.secret.json`) })
     judgeConfirmed = true

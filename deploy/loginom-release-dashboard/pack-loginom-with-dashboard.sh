@@ -5,7 +5,7 @@ umask 022
 [[ $# == 3 ]] || { echo "Usage: $0 <Enterprise archive> <Dashboard archive> <output directory>" >&2; exit 2; }
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 base=loginom-release-7.4.2-6e72ef0f1824.tar
-dashboard=loginom-dashboard-c74c2d1dd4d18dfd.tar.gz
+dashboard=loginom-dashboard-74d224066546bd97.tar.gz
 release=${base%.tar}-dashboard-m7
 
 mkdir -p -- "$3"
@@ -18,7 +18,7 @@ install -m 644 -- "$1" "$stage/$base"
 [[ $(sha256sum < "$stage/$base") == 'c46b25113439a30c719b0e9b52c68d8361922fe6d0980a7c12e6956ade7e04d8  -' ]] ||
   { echo "Unsupported Enterprise archive. Expected $base." >&2; exit 1; }
 install -m 644 -- "$2" "$stage/$dashboard"
-[[ $(sha256sum < "$stage/$dashboard") == '53616f7464b11c5727792ad6f2a67de2a9084647eb8012af8105970a0de4aebe  -' ]] ||
+[[ $(sha256sum < "$stage/$dashboard") == '939438e738e4a2a6cd28f735fb1b5d566fdf36214b1f211c50f6e0a0271962f2  -' ]] ||
   { echo "Unsupported Dashboard archive. Expected $dashboard." >&2; exit 1; }
 install -m 644 -- "$here/README.md" "$here/compose.dashboard.yaml" "$stage/"
 install -m 755 -- "$here/dashboard-742.sh" "$here/normalize-m7-image.sh" "$stage/"
