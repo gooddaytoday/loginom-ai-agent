@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import {prepareLinkHover} from '../lib/node-target-browser.mjs';
 import {samePlacementGraph} from '../lib/node-placement.mjs';
 import {revealNodePlacement,nodePlacementViewport,nodePlacementPoint} from '../lib/node-placement.mjs';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 
 for(const fault of ['none','clipped','foreign_panel','dialog','mask','menu','modal','unbound_panel','duplicate_source','native_cell','changed_graph','expired','cancelled'])test('console resize handle link source: '+fault,{
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:15000,
 },async()=>{
  const {chromium}=await import('playwright-core');
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
  try{
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   await page.setContent(`<style>body{margin:0} #graph{position:absolute;left:324px;top:100px;width:950px;height:494px;overflow:auto}
@@ -51,7 +52,7 @@ for(const fault of ['none','redraw','source_redraw','timeout','owner','tab','dia
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:10000,
 },async()=>{
  const {chromium}=await import('playwright-core');
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
  try{
   const page=await browser.newPage();
   await page.setContent(`<style>body{margin:0} #model,#graph{position:absolute;inset:0}
@@ -106,7 +107,7 @@ test('covered link refusal preserves bounded real DOM blocker identity without a
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER&&'Set LOGINOM_DOCK_TEST_BROWSER to pinned Chromium',timeout:30000,
 },async()=>{
  const {chromium}=await import('playwright-core');
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
  try{
   const page=await browser.newPage({viewport:{width:1280,height:800}});
   await page.setContent(`<style>body{margin:0} #graph{position:absolute;inset:0} #port{position:absolute;left:100px;top:100px;width:15px;height:24px}

@@ -178,9 +178,16 @@ test("mobile changes summarize expanded diffs, stage comments, wrap by setting, 
 
   // A line comment is staged into the composer context without writing anything to the server.
   const writes: string[] = []
+  const backgroundReads = [
+    "POST /api/rpc/loginom.package-state/snapshot",
+    "POST /api/rpc/loginom.work/busy",
+    "POST /api/rpc/loginom.windows/list",
+    "POST /api/rpc/loginom.conversation-skill/available",
+  ]
 
   const recordWrite = (request: Request) => {
-    if (request.method() !== "GET") writes.push(`${request.method()} ${new URL(request.url()).pathname}`)
+    const operation = `${request.method()} ${new URL(request.url()).pathname}`
+    if (request.method() !== "GET" && !backgroundReads.includes(operation)) writes.push(operation)
   }
 
   page.on("request", recordWrite)

@@ -9,13 +9,14 @@ import { cliCredentials } from "./connection/cli-credentials"
 import { hostFailure } from "./errors"
 import { DashboardRead } from "./dashboard"
 import { PackageSchemaSession } from "./package-schema"
-import { ReadFolder } from "./package-folder"
+import { ReadFolder, StoredPackage } from "./package-folder"
+import { ReadReferences } from "./package-references-contract"
 import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
-import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
-import { StepOperationId } from "./step-state"
-
+import { writeStep } from "./connection/write-outcomes"
+import { ResumeWriteCheck, StepOperationId, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult } from "./step-state"
 import { PackageRecheck } from "./package-access"
+import { PackageQuitAttempt, PreparePackageQuit } from "./package-quit"
 
 declare const LOGINOM_AI_AGENT_CON08_TEST_BUILD: boolean | undefined
 
@@ -122,6 +123,10 @@ async function dispatch(message: unknown) {
         ("browserRecovery" in input && typeof input.browserRecovery !== "boolean")
       )
         throw new Error("LOGINOM_HANDSHAKE_INVALID")
+      const fixture =
+        typeof LOGINOM_AI_AGENT_CON08_TEST_BUILD !== "undefined" && LOGINOM_AI_AGENT_CON08_TEST_BUILD
+          ? await import("./connection/con08-fixture")
+          : undefined
       const options: Parameters<typeof createLoginomHost>[0] = {
         root: input.root,
         resources: input.resources,
@@ -141,15 +146,14 @@ async function dispatch(message: unknown) {
           desktop: process.env.LOGINOM_AI_AGENT_SERVICE_IDENTITY === "desktop",
         }),
         environment: process.env,
-        prepareConnectionSwitch:
-          typeof LOGINOM_AI_AGENT_CON08_TEST_BUILD !== "undefined" && LOGINOM_AI_AGENT_CON08_TEST_BUILD
-            ? (await import("./connection/con08-fixture")).connectionSwitchFixture(input.root)
-            : undefined,
+        checkKnowledge: fixture?.knowledgeAuthFixture(input.root),
+        prepareConnectionSwitch: fixture?.connectionSwitchFixture(input.root),
         onConnectionApplication: (outcome, data) => reply({ event: `connection.${outcome}`, data }),
       }
       state.starting = createLoginomHost(options).then(async (host) => {
         state.host = host
         state.port = loginomHostPort(port, host)
+        events.once("close", host.onWindowsChanged(() => reply({ event: "windows.changed" })))
         await host.settled()
       })
       await state.starting
@@ -158,6 +162,16 @@ async function dispatch(message: unknown) {
       return
     }
     if (!state.host) throw new Error("LOGINOM_HOST_NOT_READY")
+    if (message.method === "connection.probe") {
+      const controller = new AbortController()
+      cancellable.set(message.id, controller)
+      try {
+        reply({ id: message.id, result: await state.host.probe(controller.signal) })
+      } finally {
+        cancellable.delete(message.id)
+      }
+      return
+    }
     if (message.method === "package.recheck") {
       const result = await state.host.packageAccess(Schema.decodeUnknownSync(PackageRecheck)(input))
       reply({ id: message.id, result })
@@ -168,7 +182,8 @@ async function dispatch(message: unknown) {
       return
     }
     if (message.method === "window.show") {
-      reply({ id: message.id, result: await state.host.showWindow(Schema.decodeUnknownSync(WindowChat)(input).sessionID) })
+      const target = Schema.decodeUnknownSync(WindowChat)(input)
+      reply({ id: message.id, result: await state.host.showWindow(target.sessionID, target.identity) })
       return
     }
     if (message.method === "dashboard.read") {
@@ -177,8 +192,8 @@ async function dispatch(message: unknown) {
       return
     }
     if (message.method === "package.schema") {
-      const { sessionID } = Schema.decodeUnknownSync(PackageSchemaSession)(input)
-      reply({ id: message.id, result: await state.host.packageSchema(sessionID) })
+      const { sessionID, target } = Schema.decodeUnknownSync(PackageSchemaSession)(input)
+      reply({ id: message.id, result: await state.host.packageSchema(sessionID, target) })
       return
     }
     if (message.method === "package.state") {
@@ -188,11 +203,52 @@ async function dispatch(message: unknown) {
       reply({ id: message.id, result })
       return
     }
-    if (message.method === "packages.list" || message.method === "packages.upload") {
+    if (message.method === "package.inventory") {
+      if (!Array.isArray(input) || !input.every((sessionID): sessionID is string => typeof sessionID === "string"))
+        throw new Error("LOGINOM_INPUT_INVALID")
+      reply({ id: message.id, result: await state.host.packageInventory(input) })
+      return
+    }
+    if (message.method === "package.quit.prepare") {
+      const request = Schema.decodeUnknownSync(Schema.Union([PackageQuitAttempt, PreparePackageQuit]))(input)
+      const prepared = typeof request === "string"
+        ? await state.host.preparePackageQuit(request)
+        : await state.host.preparePackageQuit(request.attempt, request.uncheckedSessions)
+      reply({ id: message.id, result: prepared })
+      return
+    }
+    if (message.method === "package.quit.release") {
+      const attempt = Schema.decodeUnknownSync(PackageQuitAttempt)(input)
+      reply({ id: message.id, result: await state.host.releasePackageQuit(attempt) })
+      return
+    }
+    if (message.method === "package.action") {
+      if (!input || typeof input !== "object" || !("sessionID" in input) || typeof input.sessionID !== "string"
+        || !("path" in input) || (input.path !== null && typeof input.path !== "string")
+        || !("decision" in input) || (input.decision !== "save" && input.decision !== "discard" && input.decision !== "clean")
+        || !("close" in input) || typeof input.close !== "boolean"
+        || ("targetId" in input && input.targetId !== undefined && typeof input.targetId !== "string")) throw new Error("LOGINOM_INPUT_INVALID")
+      reply({ id: message.id, result: await state.host.packageAction({
+        sessionID: input.sessionID, decision: input.decision, path: input.path, close: input.close,
+        targetId: "targetId" in input && typeof input.targetId === "string" ? input.targetId : undefined,
+      }) })
+      return
+    }
+    if (message.method === "packages.list" || message.method === "packages.upload" || message.method === "packages.schema" ||
+        message.method === "packages.download" || message.method === "packages.variables" || message.method === "packages.references") {
       const host = state.host
-      const run = message.method === "packages.list"
+      const method = message.method
+      const run = method === "packages.list"
         ? Schema.is(ReadFolder)(input) && ((signal: AbortSignal) => host.readPackageFolders(input, signal))
-        : Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+        : method === "packages.upload"
+          ? Schema.is(UploadInput)(input) && ((signal: AbortSignal) => host.uploadPackage(input, signal))
+          : method === "packages.references"
+            ? Schema.is(ReadReferences)(input) && ((signal: AbortSignal) => host.readPackageReferences(input, signal))
+            : Schema.is(StoredPackage)(input) && (async (signal: AbortSignal) => {
+                if (method === "packages.schema") return host.storedPackageSchema(input, signal)
+                if (method === "packages.variables") return host.storedPackageVariables(input, signal)
+                return (await host.downloadStoredPackage(input, signal))?.toString("base64") ?? null
+              })
       if (!run) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
       const controller = new AbortController()
       cancellable.set(message.id, controller)
@@ -204,12 +260,41 @@ async function dispatch(message: unknown) {
       }
       return
     }
-    if (message.method === "loginom.write-outcome.check") {
-      reply({ id: message.id, result: await checkWriteOutcome(state.host, Schema.decodeUnknownSync(WriteOutcomeInput)(input)) })
+    if (message.method === "loginom.write-outcome.check" || message.method === "loginom.write-outcome.accept" ||
+        message.method === "loginom.write-outcome.checkBeforeContinue") {
+      const host = state.host
+      const controller = new AbortController()
+      cancellable.set(message.id, controller)
+      try {
+        if (message.method === "loginom.write-outcome.check") {
+          const value = Schema.decodeUnknownSync(WriteOutcomeInput)(input)
+          return reply({ id: message.id, result: await checkWriteOutcome(host, value, controller.signal) })
+        }
+        if (message.method === "loginom.write-outcome.accept") {
+          const value = Schema.decodeUnknownSync(WriteOutcomeAccept)(input)
+          return reply({ id: message.id, result: await checkWriteOutcome(host, value, controller.signal, true) })
+        }
+        const { sessionID } = Schema.decodeUnknownSync(ResumeWriteCheck)(input)
+        const journal = host.writes
+        if (!journal) return reply({ id: message.id, result: { ready: false } })
+        const chat = createHash("sha256").update(sessionID).digest("hex")
+        for (const entry of journal.unsettled(chat)) {
+          await checkWriteOutcome(host, { sessionID, writeID: entry.id }, controller.signal)
+        }
+        controller.signal.throwIfAborted()
+        reply({ id: message.id, result: {
+          ready: journal.unsettled(chat).length === 0,
+          ...(journal.hasAcceptance(chat, "save") && { resolvedByUser: true }),
+          ...(journal.hasAcceptance(chat, "package") && { resolvedCopyByUser: true }),
+        } })
+      } finally {
+        cancellable.delete(message.id)
+      }
       return
     }
     if (!message.method.startsWith("connection.")) {
-      events.emit("message", { data: message })
+      if (message.method === "windows.list") reply({ id: message.id, result: await state.host.listWindows() })
+      else events.emit("message", { data: message })
       return
     }
     if (message.method === "connection.settings.check") {
@@ -232,25 +317,30 @@ async function dispatch(message: unknown) {
   }
 }
 
-async function checkWriteOutcome(host: Awaited<ReturnType<typeof createLoginomHost>>, input: typeof WriteOutcomeInput.Type): Promise<typeof WriteOutcomeResult.Type> {
+async function checkWriteOutcome(
+  host: Awaited<ReturnType<typeof createLoginomHost>>,
+  input: typeof WriteOutcomeInput.Type,
+  signal: AbortSignal,
+  accept = false,
+): Promise<typeof WriteOutcomeResult.Type> {
+  signal.throwIfAborted()
   const journal = host.writes
-  const entry = journal?.find(createHash("sha256").update(input.sessionID).digest("hex"), input.writeID, input.operationId)
+  const entry = journal?.find(createHash("sha256").update(input.sessionID).digest("hex"), input.writeID, input.operationId, input.callID)
   if (!journal || !entry) return { status: "unknown" }
   const operationId = entry.receipt.operationID
   const ref = { writeID: entry.id, ...(Schema.is(StepOperationId)(operationId) ? { operationId } : {}) }
   if (journal.active(entry)) return { ...ref, status: "unknown", step: writeStep("unknown") }
-  if (entry.status !== "unknown") return { ...ref, status: entry.status, step: entry.step ?? writeStep(entry.status) }
-  const result = await host.checkRecordedStep(entry)
-  const status = result.status ?? "unknown"
-  const observed = result.observation.state === "observed" ? result.observation.step : undefined
-  const step = observed && (status !== "unknown" || observed.outcome === "check_required") ? observed : writeStep(status)
-  return { ...ref, status, step,
-    ...(result.ownerLost ? { readback: await host.readSavedWriteTarget(entry) } : {}),
+  if (!accept && entry.status !== "unknown") return {
+    ...ref, status: entry.status, step: entry.step ?? writeStep(entry.status),
+    ...(entry.status === "resolved_by_user" && { acceptAvailable: journal.canReaccept(entry) }),
   }
+  const { observation, ...result } = await host.checkRecordedStep(entry, signal, accept)
+  return { ...ref, ...result }
 }
 
 async function management(method: string, input: unknown, host: Awaited<ReturnType<typeof createLoginomHost>>) {
-  if (method === "connection.status" || method === "connection.read") return host.api.status()
+  if (method === "connection.status") return host.api.status()
+  if (method === "connection.read") return host.api.read()
   if (method === "connection.acknowledge-pending-notice") {
     const notice = Schema.decodeUnknownOption(Loginom.AcknowledgePendingNotice)(input)
     if (Option.isNone(notice)) throw Error("LOGINOM_INPUT_INVALID")

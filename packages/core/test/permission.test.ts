@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Cause, Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -16,7 +16,8 @@ import { Session } from "@opencode/core/session"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { ShellParse } from "@opencode/core/shell/parse"
-import { eq } from "drizzle-orm"
+import { SessionEvent } from "@opencode/schema/session-event"
+import { eq, sql } from "drizzle-orm"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
 
@@ -24,12 +25,8 @@ const current = Layer.succeed(
   Location.Service,
   Location.Service.of(location({ directory: AbsolutePath.make("/project") })),
 )
-const it = testEffect(
-  AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, SessionStore.node, PermissionSaved.node, Agent.node, Permission.node]),
-    [Location.node.replace(current)],
-  ),
-)
+const nodes = LayerNode.group([Database.node, Bus.node, SessionStore.node, PermissionSaved.node, Agent.node, Permission.node])
+const it = testEffect(AppNodeBuilder.build(nodes, [Location.node.replace(current)]))
 
 function setup(rules: Permission.Ruleset = [], sessionID = Session.ID.make("ses_test")) {
   return Effect.gen(function* () {
@@ -96,6 +93,79 @@ function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
     return { service, fiber, request }
   })
 }
+
+test("Permission.site saves the site as written and uses literal scopes for other URLs", () => {
+  expect(Permission.site("https://docs.example.test/manual/start?lang=en#intro")).toEqual([
+    "https://docs.example.test",
+    "https://docs.example.test/*",
+  ])
+  expect(Permission.site("HTTPS://Docs.example.test:8443")).toEqual([
+    "HTTPS://Docs.example.test:8443",
+    "HTTPS://Docs.example.test:8443/*",
+  ])
+  expect(Permission.site("https://docs.example.test\\manual")).toEqual([
+    "https://docs.example.test",
+    "https://docs.example.test/*",
+  ])
+  for (const url of [
+    "https://reader@docs.example.test/manual",
+    "https://docs.example.test\t/manual",
+    "ftp://docs.example.test/manual",
+  ])
+    expect(Permission.site(url)).toEqual([url])
+  for (const url of ["https://*/manual", "https://*.example.test/manual", "ftp://docs.example.test/manual?lang=en"])
+    expect(Permission.site(url)).toEqual([])
+})
+
+describe("Permission.isActionDenied", () => {
+  const rule = (action: string, resource: string, effect: Permission.Rule["effect"]): Permission.Rule => ({
+    action,
+    resource,
+    effect,
+  })
+
+  test("never reports an action as denied when evaluate leaves a resource reachable", () => {
+    const cases = [
+      { action: "skill", witness: "any", rulesets: [[]] },
+      { action: "bash", witness: "abc", rulesets: [[rule("bash", "?", "deny")]] },
+      {
+        action: "skill",
+        witness: "browser",
+        rulesets: [[rule("skill", "*", "deny"), rule("skill", "browser", "ask")]],
+      },
+      {
+        action: "bash",
+        witness: "abcde",
+        rulesets: [[rule("bash", "*", "deny"), rule("bash", "ab*", "allow"), rule("bash", "ab?", "deny")]],
+      },
+      {
+        action: "skill",
+        witness: "browser",
+        rulesets: [[rule("skill", "*", "deny"), rule("skill", "browser", "deny")], [rule("skill", "browser", "allow")]],
+      },
+    ]
+
+    for (const item of cases) {
+      expect(Permission.evaluate(item.action, item.witness, ...item.rulesets).effect).not.toBe("deny")
+      expect(Permission.isActionDenied(item.action, ...item.rulesets)).toBe(false)
+    }
+  })
+
+  test("reports an action as denied when a blanket deny is only followed by narrow denies", () => {
+    const cases = [
+      {
+        action: "skill",
+        rules: [rule("skill", "*", "deny"), rule("browser", "*", "deny"), rule("skill", "browser", "deny")],
+      },
+      { action: "shell", rules: [rule("*", "*", "deny"), rule("shell", "git *", "deny")] },
+      { action: "skill", rules: [rule("skill", "browser", "allow"), rule("skill", "*", "deny")] },
+    ]
+
+    for (const item of cases) {
+      expect(Permission.isActionDenied(item.action, item.rules)).toBe(true)
+    }
+  })
+})
 
 describe("Permission", () => {
   it.effect("returns the evaluated effect and only queues prompts", () =>
@@ -284,6 +354,24 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("an explicitly empty save scope cannot inherit or create a project approval", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "bash", resource: "*", effect: "ask" }])
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "bash", resources: ["*"] })
+      const permission = yield* Permission.Service
+      const request = assertion({ action: "bash", resources: ["pwd"], save: [] })
+      const first = yield* permission.ask(request)
+      expect(first.effect).toBe("ask")
+      yield* permission.reply({ requestID: first.id, reply: "always" })
+      const second = yield* permission.ask(request)
+      expect(second.effect).toBe("ask")
+      yield* permission.reply({ requestID: second.id, reply: "once" })
+      expect(yield* saved.list()).toMatchObject([{ action: "bash", resource: "*" }])
+      expect(yield* permission.ask({ ...request, save: ["pwd"] })).toMatchObject({ effect: "allow" })
+    }),
+  )
+
   it.effect("uses saved bash approvals while preserving configured deny precedence", () =>
     Effect.gen(function* () {
       yield* setup()
@@ -365,6 +453,142 @@ describe("Permission", () => {
     }),
   )
 
+  for (const reply of ["once", "reject"] as const) {
+    it.effect(`settles ${reply} when recording the reply fails`, () =>
+      Effect.gen(function* () {
+        yield* setup()
+        const bus = yield* Bus.Service
+        let attempted = false
+        yield* bus.project(SessionEvent.PermissionReplied, () =>
+          Effect.sync(() => {
+            attempted = true
+          }).pipe(Effect.andThen(Effect.die(new Error("receipt write failed")))),
+        )
+        const { service, fiber, request } = yield* waitForRequest()
+        yield* service.reply({ requestID: request.id, reply, notice: "permission answered" })
+
+        const result = yield* Fiber.await(fiber)
+        expect(attempted).toBe(true)
+        expect(yield* service.get(request.id)).toBeUndefined()
+        if (reply === "once") expect(result._tag).toBe("Success")
+        else {
+          expect(result._tag).toBe("Failure")
+          if (result._tag === "Failure")
+            expect(
+              result.cause.reasons.some(
+                (reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.DeclinedError,
+              ),
+            ).toBe(true)
+        }
+      }),
+    )
+  }
+
+  for (const length of [2000, 2001]) {
+    it.effect(`waits for the claimed reply to prepare a ${length}-character receipt before resuming the tool`, () =>
+      Effect.gen(function* () {
+        yield* setup()
+        const bus = yield* Bus.Service
+        const notices: string[] = []
+        yield* bus.project(SessionEvent.PermissionReplied, ({ data }) =>
+          Effect.sync(() => {
+            notices.push(data.description)
+          }),
+        )
+        const { service, fiber, request } = yield* waitForRequest()
+        const preparing = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const text = "📝".repeat(length)
+        const reply = yield* service
+          .reply(
+            { requestID: request.id, reply: "once", notice: "unused static receipt" },
+            Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Deferred.await(release)), Effect.as(text)),
+          )
+          .pipe(Effect.forkScoped)
+
+        try {
+          yield* Deferred.await(preparing)
+          const competing = yield* service.reply({ requestID: request.id, reply: "reject" }).pipe(Effect.flip)
+          expect(competing).toBeInstanceOf(Permission.ReplyInProgressError)
+          expect((yield* service.list()).map((item) => item.id)).toEqual([request.id])
+          expect(fiber.pollUnsafe()).toBeUndefined()
+          expect(notices).toEqual([])
+        } finally {
+          yield* Deferred.succeed(release, undefined)
+        }
+
+        yield* Fiber.join(fiber)
+        yield* Fiber.join(reply)
+        expect(yield* service.list()).toEqual([])
+        expect(notices).toEqual(length === 2000 ? [text] : [])
+      }),
+    )
+  }
+
+  {
+    const writing = Deferred.makeUnsafe<void>()
+    const release = Deferred.makeUnsafe<void>()
+    const gatedSave = PermissionSaved.node.replace(
+      PermissionSaved.node.mapLayer((base) =>
+        Layer.effect(
+          PermissionSaved.Service,
+          Effect.map(PermissionSaved.Service, (saved) => ({
+            ...saved,
+            add: (input) =>
+              Deferred.succeed(writing, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.andThen(saved.add(input)),
+              ),
+          })),
+        ).pipe(Layer.provide(base)),
+      ),
+    )
+    const withGatedSave = testEffect(AppNodeBuilder.build(nodes, [Location.node.replace(current), gatedSave]))
+
+    withGatedSave.effect("accepts a saved project approval when the tool is cancelled during the write", () =>
+      Effect.gen(function* () {
+        yield* setup()
+        const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
+        const reply = yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.forkScoped)
+
+        try {
+          yield* Deferred.await(writing)
+          yield* Fiber.interrupt(fiber)
+          expect(yield* service.get(request.id)).toBeUndefined()
+        } finally {
+          yield* Deferred.succeed(release, undefined)
+        }
+
+        yield* Fiber.join(reply)
+        expect(yield* service.ask(assertion({ resources: ["src/next.ts"] }))).toMatchObject({ effect: "allow" })
+      }),
+    )
+  }
+
+  it.effect("keeps the tool's request answerable when saving an approval fails", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
+      const { db } = yield* Database.Service
+      yield* Effect.acquireRelease(
+        db.run(sql`CREATE TRIGGER fail_permission BEFORE INSERT ON permission
+          BEGIN SELECT RAISE(ABORT, 'forced approval write failure'); END`),
+        () => db.run(sql`DROP TRIGGER fail_permission`).pipe(Effect.orDie),
+      )
+
+      const failed = yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.exit)
+      expect(Exit.isFailure(failed) && Cause.pretty(failed.cause)).toContain("forced approval write failure")
+      expect(yield* service.list()).toEqual([request])
+      const saved = yield* PermissionSaved.Service
+      expect(yield* saved.list()).toEqual([])
+
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      yield* Fiber.join(fiber)
+      expect(yield* service.list()).toEqual([])
+      expect(yield* saved.list()).toEqual([])
+    }),
+  )
+
   it.effect("stores and removes saved resources for a project", () =>
     Effect.gen(function* () {
       yield* setup()
@@ -394,6 +618,52 @@ describe("Permission", () => {
       yield* service.assert(assertion({ id: Permission.ID.create("per_next"), resources: ["src/next.ts"] }))
       yield* saved.remove(id)
       expect(yield* saved.list()).toEqual([])
+    }),
+  )
+
+  it.effect("limits saved web approvals to one site", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const url = "https://docs.example.test/manual/start"
+      const { service, fiber, request } = yield* waitForRequest({
+        action: "webfetch",
+        resources: [url],
+        save: Permission.site(url),
+      })
+      yield* service.reply({ requestID: request.id, reply: "always" })
+      yield* Fiber.join(fiber)
+
+      expect(
+        yield* service.allows(assertion({ action: "webfetch", resources: ["https://docs.example.test/manual/next"] })),
+      ).toBe(true)
+      expect(
+        yield* service.allows(assertion({ action: "webfetch", resources: ["https://news.example.test/latest"] })),
+      ).toBe(false)
+    }),
+  )
+
+  it.effect("reuses a saved web approval for a root URL with a query and no slash", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const origin = "https://docs.example.test"
+      const url = `${origin}?lang=ru`
+      const web = (resource: string) =>
+        assertion({
+          id: Permission.ID.create(),
+          action: "webfetch",
+          resources: [resource],
+          save: Permission.site(resource),
+        })
+      const { service, fiber, request } = yield* waitForRequest(web(url))
+      yield* service.reply({ requestID: request.id, reply: "always" })
+      yield* Fiber.join(fiber)
+
+      expect((yield* service.ask(web(url))).effect).toBe("allow")
+      expect((yield* service.ask(web("https://docs.example.test.other.test?lang=ru"))).effect).toBe("ask")
+      expect((yield* service.ask(web(`${origin}:8443?lang=ru`))).effect).toBe("ask")
+
+      yield* setRules([{ action: "webfetch", resource: `${origin}/*`, effect: "deny" }])
+      expect((yield* service.ask(web(url))).effect).toBe("deny")
     }),
   )
 

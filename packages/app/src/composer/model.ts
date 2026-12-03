@@ -2,6 +2,7 @@ import { ImagePreview } from "@opencode/ui/image-preview"
 import { useDialog } from "@opencode/ui/context/dialog"
 import type { ReferenceInfo } from "@opencode/client/promise"
 import type { Links, MountedSession } from "@opencode/plugin/gui"
+import { ComposerFileType, ComposerNoteHandler, type ComposerSlotInput } from "@opencode/plugin/gui/builtin"
 import { createComponent, createEffect, createMemo, on, onCleanup } from "solid-js"
 import { Predicate } from "effect"
 import type { ComposerSuggestion } from "./types"
@@ -12,6 +13,7 @@ import { useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { usePluginAttachment } from "@/runtime/plugin/host-apis"
+import { usePluginPageNavigation } from "@/runtime/plugin/pages"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { useData, useServer } from "@/runtime/server/current"
@@ -27,8 +29,8 @@ import { createKnownServerSessions, createServerSessionEntries } from "@/shell/c
 import { rankSessionTitle } from "./session-match"
 import { useTabs } from "@/shell/tabs/tabs"
 import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
-import { isAttachment } from "./prompt-parts"
-import { isCommentItem } from "./state"
+import { appendPrompt, isAttachment, promptLength } from "./prompt-parts"
+import { isCommentItem, type Prompt } from "./state"
 import type { PromptHistoryComment } from "./history/entry"
 import { createComposerHistory } from "./history/store"
 import { createComposerSubmit } from "./submit"
@@ -38,7 +40,12 @@ import { parseClientSlashCommand } from "./client-slash-command"
 
 export type ComposerModel = ComposerEditorModel & {
   readonly draft: object
+  readonly trialSkill?: () => string | undefined
   readonly model: ComposerControls["model"]
+  readonly extension?: {
+    readonly input: ComposerSlotInput
+    customFile(file: { filename: string; mime: string }): boolean
+  }
   readonly modelStatus?: { text: string; changeModel?: true; retry?: () => void }
 }
 
@@ -60,7 +67,13 @@ export function createComposerModel(
     server.conn.type !== "plugin" || !server.conn.managed || server.ctx.sdk.connection.status() === "connected"
 
   const files = useFile()
-  const links = usePluginHost().links
+  const host = usePluginHost()
+  const links = host.links
+  const pages = usePluginPageNavigation()
+
+  const referenceMime = (filename: string) =>
+    host.items(ComposerFileType).find(({ value }) => value.matches(filename))?.value.mime
+
   const plugins = usePluginAttachment()
   const comments = useComments()
   const dialog = useDialog()
@@ -308,6 +321,22 @@ export function createComposerModel(
   const modelLimited = () => !freeModelLimits.canSend(selectedModel())
 
   const submission = createComposerSubmit({
+    async checkNote(note, target, signal) {
+      const mounted = plugins.current()
+
+      const session =
+        mounted && mounted.id === target?.id && mounted.directory === target.directory ? mounted : undefined
+
+      const handler = host.items(ComposerNoteHandler).find((item) => item.plugin === note.origin)?.value
+
+      if (!handler || note.data === undefined) return language.t("common.requestFailed")
+
+      try {
+        return await handler.check(note.data, session, signal)
+      } catch {
+        return language.t("common.requestFailed")
+      }
+    },
     adapter,
     mode,
     modelLimited,
@@ -326,6 +355,7 @@ export function createComposerModel(
       return (alternate ? queue.alternate() : queue.delivery()) ?? "steer"
     },
     queueFirst: (inboxID) => options?.queue?.first(inboxID),
+    recovery: options?.queue?.recovery,
     notify: {
       missingSelection: () =>
         showToast({
@@ -486,6 +516,7 @@ export function createComposerModel(
       return () => command.trigger(selected.id, "slash")
     },
     attachments: {
+      referenceMime,
       picker: platform.openAttachmentPickerDialog,
       directory: () => sdk().directory,
       destination: useAttachmentDestination(adapter.controls),
@@ -567,7 +598,8 @@ export function createComposerModel(
           if (queue?.undoing()) return
 
           if (queue?.editing()) {
-            if (!modelLimited()) queue.confirmEdit()
+            if (!modelLimited() && submitView().canSubmit)
+              queue.confirmEdit(submitOptions?.alternate ? "steer" : "queue", submission.checkEdit)
 
             return
           }
@@ -588,7 +620,55 @@ export function createComposerModel(
     },
   })
 
-  const model = Object.assign(controller, { draft: prompt.identity })
+  const trialSkill = () => {
+    if (adapter.kind !== "new-session") return
+    const part = prompt.current().find((part) => part.type === "skill" && part.trial)
+
+    return part?.type === "skill" ? part.name : undefined
+  }
+
+  const model = Object.assign(controller, { draft: prompt.identity, trialSkill })
+
+  const extension: NonNullable<ComposerModel["extension"]> = {
+    customFile: (file) => referenceMime(file.filename) === file.mime,
+    input: {
+      draft: prompt.identity,
+      isNewSession: adapter.kind === "new-session",
+      server: server.key,
+      get files() {
+        return controller.attachments().filter((part) => part.type === "path")
+      },
+      attach: (file) => (file ? controller.addAttachments([file]) : controller.attach()),
+      removeFile: controller.removeAttachment,
+      hasSkill: (id) => skills().some((entry) => entry.id === id),
+      ...pages,
+      appendSkillPrompt(skill, text) {
+        const entry = skills().find((item) => item.id === skill)
+
+        if (!entry) return
+
+        const current = prompt.current()
+        const content = `@${skill}`
+
+        const request: Prompt = [
+          {
+            type: "skill",
+            id: Skill.ID.make(entry.id),
+            name: Skill.Name.make(entry.name),
+            content,
+            start: 0,
+            end: content.length,
+          },
+          { type: "text", content: ` ${text}`, start: content.length, end: content.length + 1 + text.length },
+        ]
+
+        const next = promptLength(current) ? appendPrompt(current, request) : [...request, ...current.filter(isAttachment)]
+        prompt.set(next, promptLength(next))
+        controller.restoreFocus()
+      },
+    },
+  }
+
   Object.defineProperties(model, {
     model: { get: () => adapter.controls().model },
     modelStatus: {
@@ -659,7 +739,7 @@ export function createComposerModel(
   ])
 
   // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
-  return Object.assign(model as ComposerModel, { modelLimited })
+  return Object.assign(model as ComposerModel, { modelLimited, extension })
 }
 
 function composerErrorMessage(language: ReturnType<typeof useLanguage>, cause: unknown) {

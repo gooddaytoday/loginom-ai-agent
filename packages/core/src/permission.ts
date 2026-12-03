@@ -1,8 +1,10 @@
 export * as Permission from "./permission.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import type { ReplyNotice } from "@opencode/plugin/permission"
 import { Context, Deferred, Effect, Layer, Schema } from "effect"
 import { Permission } from "@opencode/schema/permission"
+import { SessionEvent } from "@opencode/schema/session-event"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
 import { Location } from "./location.js"
@@ -47,7 +49,10 @@ export interface ReplyInput {
   readonly requestID: ID
   readonly reply: Reply
   readonly message?: string
+  readonly notice?: string
 }
+
+const isReplyNotice = Schema.is(Schema.String.check(Schema.isMaxCodePoints(Permission.NoticeMaxLength)))
 
 export interface AskResult {
   readonly id: ID
@@ -89,18 +94,54 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Permissi
   requestID: ID,
 }) {}
 
+export class ReplyInProgressError extends Schema.TaggedError<ReplyInProgressError>()("Permission.ReplyInProgressError", {
+  requestID: ID,
+}) {}
+
 export type Error = BlockedError | CorrectedError
 
+function webOrigin(url: string) {
+  return /^https?:\/\/[^/\\?#@\s*]+(?=[/\\?#]|$)/i.exec(url)?.[0]
+}
+
+/** Save the site's authority as written. An unusual URL can only be saved literally when it has no wildcards. */
+export function site(url: string) {
+  const origin = webOrigin(url)
+  if (origin) return [origin, `${origin}/*`]
+  return /[*?]/.test(url) ? [] : [url]
+}
+
 export function evaluate(action: string, resource: string, ...rulesets: Permission.Ruleset[]): Permission.Rule {
+  const origin = action === "webfetch" ? webOrigin(resource) : undefined
+  // A slashless query requests the same root path. Check both spellings against configured and saved rules.
+  const withRootPath =
+    origin !== undefined && resource[origin.length] === "?" ? `${origin}/${resource.slice(origin.length)}` : undefined
+
   return (
     rulesets
       .flat()
-      .findLast((rule) => Wildcard.match(action, rule.action) && Wildcard.match(resource, rule.resource)) ?? {
+      .findLast(
+        (rule) =>
+          Wildcard.match(action, rule.action) &&
+          (Wildcard.match(resource, rule.resource) ||
+            (withRootPath !== undefined && Wildcard.match(withRootPath, rule.resource))),
+      ) ?? {
       action,
       resource: "*",
       effect: "ask",
     }
   )
+}
+
+/** True when every resource for `action` is denied; trailing narrow denies preserve a blanket deny while any `allow` or `ask` keeps the action reachable. */
+export function isActionDenied(action: string, ...rulesets: Permission.Ruleset[]): boolean {
+  return rulesets
+    .flat()
+    .filter((rule) => Wildcard.match(action, rule.action))
+    .reduce((denied, rule) => {
+      if (rule.resource === "*") return rule.effect === "deny"
+      return rule.effect === "deny" ? denied : false
+    }, false)
 }
 
 export function merge(...rulesets: Permission.Ruleset[]): Permission.Ruleset {
@@ -115,7 +156,7 @@ export interface Interface {
   readonly assertNotDenied: (input: AssertInput) => Effect.Effect<void, BlockedError | SessionErrors.NotFoundError>
   /** True only when the rules already allow the request; never asks the user. */
   readonly allows: (input: AssertInput) => Effect.Effect<boolean, SessionErrors.NotFoundError>
-  readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError>
+  readonly reply: (input: ReplyInput, resolveNotice?: Effect.Effect<ReplyNotice>) => Effect.Effect<void, NotFoundError | ReplyInProgressError>
   readonly get: (id: ID) => Effect.Effect<Request | undefined>
   readonly forSession: (sessionID: SessionSchema.ID) => Effect.Effect<ReadonlyArray<Request>>
   readonly list: () => Effect.Effect<ReadonlyArray<Request>>
@@ -127,6 +168,7 @@ interface Pending {
   readonly request: Request
   readonly agent?: Agent.ID
   readonly deferred: Deferred.Deferred<void, DeclinedError | CorrectedError>
+  claimed: boolean
 }
 
 const layer = Layer.effect(
@@ -184,7 +226,8 @@ const layer = Layer.effect(
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
       const rules = yield* configured(input.sessionID, input.agent)
       if (denied(input, rules)) return { effect: "deny" as const, rules }
-      const all = [...rules, ...(yield* savedRules())]
+      // An explicitly empty save scope is a per-request decision. A wider project grant cannot answer it.
+      const all = input.save?.length === 0 ? rules : [...rules, ...(yield* savedRules())]
       const effects = input.resources.map((resource) => evaluate(input.action, resource, all).effect)
       const effect: Permission.Effect = effects.includes("ask") ? "ask" : "allow"
       const event = yield* hooks.trigger("permission", "evaluate", {
@@ -230,7 +273,7 @@ const layer = Layer.effect(
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CorrectedError>()
-          const item = { request, agent, deferred }
+          const item: Pending = { request, agent, deferred, claimed: false }
           if (closed) {
             yield* Deferred.fail(deferred, new DeclinedError())
             return item
@@ -278,7 +321,7 @@ const layer = Layer.effect(
               Effect.catchTag("Permission.DeclinedError", (error) => Effect.die(error)),
               Effect.ensuring(
                 Effect.sync(() => {
-                  pending.delete(item.request.id)
+                  if (pending.get(item.request.id) === item) pending.delete(item.request.id)
                 }),
               ),
             )
@@ -303,64 +346,105 @@ const layer = Layer.effect(
       return (yield* evaluateInput(input)).effect === "allow"
     })
 
-    const reply = Effect.fn("Permission.reply")((input: ReplyInput) =>
+    const prepareReplyNotice = (request: Request, notice: Effect.Effect<ReplyNotice>) =>
+      Effect.gen(function* () {
+        const resolved = yield* notice
+        const description = typeof resolved === "string" ? resolved : resolved?.notice
+        const persisted = typeof resolved === "object" && resolved?.persisted === true
+        if (description === undefined || isReplyNotice(description)) return { description, persisted }
+        yield* Effect.logWarning(`Permission reply notice exceeds ${Permission.NoticeMaxLength} Unicode code points`, {
+          requestID: request.id,
+        })
+        return { persisted }
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not prepare permission reply notice", { requestID: request.id, cause }).pipe(
+            Effect.as(undefined),
+          ),
+        ),
+      )
+
+    const publishReplyNotice = (request: Request, description?: string) => {
+      if (!description) return Effect.void
+      return Effect.gen(function* () {
+        let sessionID: SessionSchema.ID | undefined = request.sessionID
+        while (sessionID) {
+          const session: SessionSchema.Info | undefined = yield* sessions.get(sessionID)
+          if (!session) break
+          yield* bus.publish(SessionEvent.PermissionReplied, {
+            sessionID,
+            requestID: request.id,
+            description,
+          })
+          sessionID = session.parentID
+        }
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not record permission reply", {
+            sessionID: request.sessionID,
+            requestID: request.id,
+            cause,
+          }),
+        ),
+      )
+    }
+
+    const settle = (item: Pending, reply: Reply, message?: string) =>
+      Effect.gen(function* () {
+        pending.delete(item.request.id)
+        if (reply === "reject")
+          yield* Deferred.fail(item.deferred, message ? new CorrectedError({ feedback: message }) : new DeclinedError())
+        else yield* Deferred.succeed(item.deferred, undefined)
+        yield* bus.publish(Permission.Event.Replied, {
+          sessionID: item.request.sessionID,
+          requestID: item.request.id,
+          reply,
+        })
+      })
+
+    const reply = Effect.fn("Permission.reply")((input: ReplyInput, resolveNotice?: Effect.Effect<ReplyNotice>) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
-          if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
-          yield* bus.publish(Permission.Event.Replied, {
-            sessionID: existing.request.sessionID,
-            requestID: existing.request.id,
-            reply: input.reply,
-          })
+          if (!existing || closed) return yield* new NotFoundError({ requestID: input.requestID })
+          if (existing.claimed) return yield* new ReplyInProgressError({ requestID: input.requestID })
+          existing.claimed = true
+
+          const resources = input.reply === "always" ? existing.request.save : undefined
+          if (resources?.length) {
+            // Keep the prompt available for a retry if writing the approval fails.
+            yield* saved.add({ projectID: location.project.id, action: existing.request.action, resources }).pipe(
+              Effect.onError(() =>
+                Effect.sync(() => {
+                  existing.claimed = false
+                }),
+              ),
+            )
+          }
+          const notice = yield* prepareReplyNotice(existing.request, resolveNotice ?? Effect.succeed(input.notice))
+          if (closed || pending.get(input.requestID) !== existing) {
+            if (resources?.length || notice?.persisted) return
+            return yield* new NotFoundError({ requestID: input.requestID })
+          }
+          yield* settle(existing, input.reply, input.message)
 
           if (input.reply === "reject") {
-            yield* Deferred.fail(
-              existing.deferred,
-              input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
-            )
-            pending.delete(input.requestID)
-            for (const [id, item] of pending) {
-              if (item.request.sessionID !== existing.request.sessionID) continue
-              yield* bus.publish(Permission.Event.Replied, {
-                sessionID: item.request.sessionID,
-                requestID: item.request.id,
-                reply: "reject",
-              })
+            for (const item of pending.values()) {
+              if (item.request.sessionID !== existing.request.sessionID || item.claimed) continue
               // Feedback applies to the whole batch, so parallel asks don't end the step.
-              yield* Deferred.fail(
-                item.deferred,
-                input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
-              )
-              pending.delete(id)
+              yield* settle(item, "reject", input.message)
             }
-            return
+          } else if (resources?.length) {
+            for (const [id, item] of pending) {
+              if (item.claimed) continue
+              const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
+                Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
+              )
+              if (result?.effect !== "allow" || item.claimed || pending.get(id) !== item) continue
+              yield* settle(item, "always")
+            }
           }
-
-          if (input.reply === "always" && existing.request.save?.length) {
-            yield* saved.add({
-              projectID: location.project.id,
-              action: existing.request.action,
-              resources: existing.request.save,
-            })
-          }
-          yield* Deferred.succeed(existing.deferred, undefined)
-          pending.delete(input.requestID)
-          if (input.reply !== "always" || !existing.request.save?.length) return
-
-          for (const [id, item] of pending) {
-            const result = yield* evaluateInput({ ...item.request, agent: item.agent }).pipe(
-              Effect.catchTag("Session.NotFoundError", () => Effect.undefined),
-            )
-            if (result?.effect !== "allow") continue
-            yield* bus.publish(Permission.Event.Replied, {
-              sessionID: item.request.sessionID,
-              requestID: item.request.id,
-              reply: "always",
-            })
-            yield* Deferred.succeed(item.deferred, undefined)
-            pending.delete(id)
-          }
+          yield* publishReplyNotice(existing.request, notice?.description)
         }),
       ),
     )

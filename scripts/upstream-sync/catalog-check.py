@@ -9,7 +9,8 @@ before its commit, staged or not, new files included; the repository's own index
   * an entry matches no divergent file          (stale entry: remove or narrow it), unless it is pending;
   * a pending entry matches a divergent file    (the change has arrived: describe it and drop `pending`);
   * `pending` is not a non-empty string;
-  * an entry id is missing from catalog.md, or catalog.md describes an id that catalog.json does not have.
+  * a JSON object in catalog.json repeats a key;
+  * an entry id is repeated in catalog.json or catalog.md, or is present in only one of them.
 An entry with `pending` names the task or stage that brings a fork change back after the move to OpenCode 2 (for example
 "B2.4" or "stage C"); until then it has no divergent files, and the summary prints the task next to it.
 
@@ -26,6 +27,26 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+
+class ObjectPairs(list):
+    """Keep JSON objects distinct from arrays before checking their keys."""
+
+
+def decode_catalog(value, location):
+    if isinstance(value, ObjectPairs):
+        entry_id = dict(value).get("id")
+        if isinstance(entry_id, str):
+            location = f"{location} ({entry_id})"
+        result = {}
+        for key, item in value:
+            if key in result:
+                raise ValueError(f"{location}: duplicate JSON key {key!r}")
+            result[key] = decode_catalog(item, f"{location}.{key}")
+        return result
+    if isinstance(value, list):
+        return [decode_catalog(item, f"{location}[{index}]") for index, item in enumerate(value)]
+    return value
 
 
 def glob_regex(pattern):
@@ -52,7 +73,11 @@ def main():
     ap.add_argument("--summary", action="store_true")
     a = ap.parse_args()
     repo = a.repo
-    spec = json.load(open(os.path.join(repo, a.catalog), encoding="utf-8"))
+    try:
+        with open(os.path.join(repo, a.catalog), encoding="utf-8") as catalog:
+            spec = decode_catalog(json.load(catalog, object_pairs_hook=ObjectPairs), a.catalog)
+    except ValueError as error:
+        sys.exit(f"PROBLEM: {error}")
     against = a.against or spec["against"]
     env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", LC_ALL="C")
     with tempfile.TemporaryDirectory() as tmp:
@@ -98,8 +123,14 @@ def main():
     if arrived:
         problems.append("pending entries with divergent files (describe the change, drop pending): " + ", ".join(arrived))
     doc = open(os.path.join(repo, os.path.dirname(a.catalog), "catalog.md"), encoding="utf-8").read()
-    ids = {entry_id for entry_id, _ in entries}
-    documented = set(re.findall(r"^##+ (CAT-\d+)\b", doc, re.M))
+    entry_counts = collections.Counter(entry_id for entry_id, _ in entries)
+    heading_counts = collections.Counter(re.findall(r"^##+ (CAT-\d+)\b", doc, re.M))
+    for source, counts in [("catalog.json", entry_counts), ("catalog.md", heading_counts)]:
+        duplicates = sorted(key for key, count in counts.items() if count > 1)
+        if duplicates:
+            problems.append(f"duplicate ids in {source}: " + ", ".join(duplicates))
+    ids = set(entry_counts)
+    documented = set(heading_counts)
     if ids - documented:
         problems.append("ids missing from catalog.md: " + ", ".join(sorted(ids - documented)))
     if documented - ids:

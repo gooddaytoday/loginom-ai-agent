@@ -1,12 +1,22 @@
+import type { SkillCard } from "@loginom-ai-agent/loginom-agent/own-skills"
+import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { usePlugin } from "@opencode/plugin/gui"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import type definition from "./index"
 import { bundledItems, kinds, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
+import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
+import { useCatalogProfile } from "./catalog-profile"
 
 const chip =
   "rounded-md border border-v2-border-border-muted px-2.5 py-1.5 text-sm hover:bg-v2-background-bg-layer-02 aria-pressed:bg-v2-background-bg-layer-02 aria-pressed:font-semibold"
+
+const skillOriginLabels = {
+  scratch: "catalog.kind.skill",
+  file: "catalog.own.file",
+  conversation: "conversationSkill.source",
+} as const
 
 type Copy = {
   title: string
@@ -17,7 +27,7 @@ type Copy = {
 }
 
 export function CatalogDetail(props: {
-  tier: Tier
+  tier: Exclude<Tier, "own">
   kind: Kind
   author?: string
   copy: Copy
@@ -82,10 +92,18 @@ export function CatalogDetail(props: {
 export default function CatalogPage() {
   const ctx = usePlugin<typeof definition>()
   const { t, ui } = ctx
-  const [tab, setTab] = createSignal<Tab>("catalog")
-  const [tier, setTier] = createSignal<Tier>()
-  const [kind, setKind] = createSignal<Kind>()
-  const [query, setQuery] = createSignal("")
+  const router = builtinContext(ctx).router
+  const profile = useCatalogProfile()
+  const mine = new URLSearchParams(router.path().split("?")[1]).get("tab") === "mine"
+  const [filters, setFilters] = createSignal(catalogFilters(mine ? "mine" : "catalog"))
+  const [operation, setOperation] = createSignal<CatalogOperation>({ type: "idle" })
+  const tab = () => filters().tab
+  const kind = () => filters().kind
+  const tier = () => filters().tier
+  const query = () => filters().query
+  const setTier = (tier?: Tier) => setFilters({ ...filters(), tier })
+  const setKind = (kind?: Kind) => setFilters({ ...filters(), kind })
+  const setQuery = (query: string) => setFilters({ ...filters(), query })
 
   const copy = (item: (typeof bundledItems)[number]) => ({
     title: t(`catalog.item.${item.id}.title`),
@@ -95,9 +113,13 @@ export default function CatalogPage() {
     compatibility: t(`catalog.item.${item.id}.compatibility`),
   })
 
-  const source = createMemo(() =>
-    tab() === "installed" ? bundledItems.filter((item) => item.installed) : bundledItems,
-  )
+  const source = createMemo(() => {
+    if (tab() === "mine") return []
+
+    if (tab() === "installed") return bundledItems.filter((item) => item.installed)
+
+    return bundledItems
+  })
 
   const items = createMemo(() => {
     const search = query().trim().toLocaleLowerCase()
@@ -112,16 +134,75 @@ export default function CatalogPage() {
     })
   })
 
-  const reset = () => {
-    setTier(undefined)
-    setKind(undefined)
-    setQuery("")
-  }
+  const own = createMemo(() => {
+    const search = query().trim().toLocaleLowerCase()
+
+    if ((tier() && tier() !== "own") || (kind() && kind() !== "skill")) return []
+
+    return (profile.inventory()?.skills ?? []).filter(
+      (skill) =>
+        (tab() !== "installed" || (skill.status === "enabled" && !skill.blocked)) &&
+        [skill.name, skill.description].some((value) => value.toLocaleLowerCase().includes(search)),
+    )
+  })
+
+  const reset = () => setFilters(catalogFilters(tab()))
 
   const selectTab = (next: Tab) => {
-    if (next === tab()) return
-    setTab(next)
-    reset()
+    if (next !== tab()) setFilters(catalogFilters(next))
+  }
+
+  async function change(skill: SkillCard, action: SkillAction, accept: boolean) {
+    if (operation().type === "pending") return
+    const server = profile.server()
+    setOperation({ type: "pending", id: skill.id })
+
+    try {
+      const updated = await profile.request(server, ({ rpc, options }) =>
+        rpc.use({ id: skill.id, action, accept }, options),
+      )
+
+      if (profile.signal.aborted) return
+      await profile.refresh()
+
+      if (profile.signal.aborted) return
+      setOperation({ type: "idle" })
+
+      if (action === "try") profile.trySkill(server, updated)
+    } catch {
+      if (!profile.signal.aborted) setOperation({ type: "failed", id: skill.id })
+    }
+  }
+
+  function useSkill(skill: SkillCard, action: SkillAction) {
+    if (skill.origin !== "file" || skill.accepted || action === "disable") {
+      void change(skill, action, false)
+
+      return
+    }
+
+    ctx.dialogs.open((dialog) => (
+      <ui.Dialog
+        title={skill.name}
+        description={t("catalog.own.importNotice")}
+        footer={
+          <>
+            <ui.Button onClick={dialog.close}>{t("catalog.close")}</ui.Button>
+            <ui.Button
+              variant="contrast"
+              onClick={() => {
+                dialog.close()
+                void change(skill, action, true)
+              }}
+            >
+              {t("catalog.own.accept")}
+            </ui.Button>
+          </>
+        }
+      >
+        <p class="text-sm">{t("catalog.own.consent")}</p>
+      </ui.Dialog>
+    ))
   }
 
   const open = (item: (typeof bundledItems)[number]) => {
@@ -152,12 +233,9 @@ export default function CatalogPage() {
             </h1>
             <p class="text-sm text-v2-text-text-muted">{t("catalog.description")}</p>
           </div>
-          <div>
-            <ui.Button disabled icon="plus">
-              {t("catalog.create")}
-            </ui.Button>
-            <p class="mt-1 text-xs text-v2-text-text-muted">{t("catalog.createUnavailable")}</p>
-          </div>
+          <ui.Button icon="plus" onClick={() => router.openPage("new-skill")}>
+            {t("catalog.create")}
+          </ui.Button>
         </header>
 
         <div
@@ -216,11 +294,21 @@ export default function CatalogPage() {
         </div>
 
         <Show
-          when={items().length > 0}
+          when={items().length + own().length > 0}
           fallback={
             <div class="flex flex-col items-center gap-3 rounded-lg border border-v2-border-border-muted p-6 text-center">
-              <p role="status">{t(source().length ? "catalog.noResults" : "catalog.empty")}</p>
-              <Show when={source().length > 0}>
+              <p role="status">
+                {t(
+                  tab() === "mine" && profile.loading()
+                    ? "catalog.own.reading"
+                    : tab() === "mine" && !profile.inventory()
+                      ? "catalog.own.unavailable"
+                      : tier() || kind() || query().trim()
+                        ? "catalog.noResults"
+                        : "catalog.empty",
+                )}
+              </p>
+              <Show when={tier() || kind() || query().trim()}>
                 <ui.Button onClick={reset}>{t("catalog.reset")}</ui.Button>
               </Show>
             </div>
@@ -242,8 +330,62 @@ export default function CatalogPage() {
                   <p class="text-xs leading-4 text-v2-text-text-muted">{t("catalog.noEvidence")}</p>
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <ui.Button onClick={() => open(item)}>{t(`catalog.use.${item.kind}`)}</ui.Button>
-                    <span class="text-xs text-v2-text-text-muted">{t("catalog.included")}</span>
+                    <span class="text-xs text-v2-text-text-muted">{t("catalog.available")}</span>
                   </div>
+                </article>
+              )}
+            </For>
+            <For each={own()}>
+              {(skill) => (
+                <article class="flex min-w-0 flex-col gap-3 break-words rounded-lg border border-v2-border-border-muted bg-v2-background-bg-layer-01 p-4">
+                  <div class="flex items-center gap-2 text-xs text-v2-text-text-muted">
+                    <span class="grid size-8 shrink-0 place-items-center rounded-lg bg-v2-background-bg-layer-03">
+                      <Icon name="file-document" />
+                    </span>
+                    {t(skillOriginLabels[skill.origin])}
+                  </div>
+                  <h2 class="text-16-medium text-v2-text-text-base">{skill.name}</h2>
+                  <p class="flex-1 text-sm leading-5 text-v2-text-text-muted">{skill.description}</p>
+                  <div class="flex flex-wrap gap-2 text-xs">
+                    <span class="rounded-md bg-v2-background-bg-layer-02 px-2 py-1">{t("catalog.tier.own")}</span>
+                    <span class="rounded-md bg-v2-background-bg-layer-02 px-2 py-1">
+                      {t(skill.blocked ? "catalog.own.status.blocked" : `catalog.own.status.${skill.status}`)}
+                    </span>
+                    <Show when={skill.origin === "file"}>
+                      <span class="rounded-md bg-v2-background-bg-layer-02 px-2 py-1">
+                        {t("catalog.own.unverified")}
+                      </span>
+                    </Show>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <ui.Button
+                      disabled={operation().type === "pending" || skill.blocked}
+                      onClick={() => useSkill(skill, "try")}
+                    >
+                      {t("catalog.own.try")}
+                    </ui.Button>
+                    <ui.Button
+                      disabled={operation().type === "pending" || (skill.blocked && skill.status !== "enabled")}
+                      onClick={() => useSkill(skill, skill.status === "enabled" ? "disable" : "enable")}
+                    >
+                      {t(skill.status === "enabled" ? "catalog.own.disable" : "catalog.own.enable")}
+                    </ui.Button>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <ui.Button disabled>{t("catalog.own.publish")}</ui.Button>
+                    <span class="text-xs text-v2-text-text-muted">{t("catalog.own.soon")}</span>
+                  </div>
+                  <Show
+                    when={(() => {
+                      const state = operation()
+
+                      return state.type === "failed" && state.id === skill.id
+                    })()}
+                  >
+                    <p role="alert" class="text-sm">
+                      {t("catalog.own.actionFailed")}
+                    </p>
+                  </Show>
                 </article>
               )}
             </For>

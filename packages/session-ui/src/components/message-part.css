@@ -1645,12 +1645,15 @@
 
   [data-slot="permission-footer-actions"] {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
 
     [data-component="button-v2"] {
       padding-left: 12px;
       padding-right: 12px;
+      white-space: nowrap;
     }
   }
 }
@@ -1708,6 +1711,11 @@
     padding-bottom: var(--tool-content-gap);
     background-color: var(--v2-background-bg-base);
   }
+}
+
+[data-component="tool-part-wrapper"] > [data-component="apply-patch-tool"] {
+  /* Keep the title placeholder's space when its first file header mounts. */
+  min-block-size: 36px;
 }
 
 [data-component="accordion"][data-scope="apply-patch"] {

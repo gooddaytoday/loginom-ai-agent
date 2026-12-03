@@ -1,54 +1,64 @@
-import { Option, Schema } from "effect"
+import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
+import { Schema } from "effect"
+import {
+  CopyEmpty,
+  CopyReplacement,
+  CopyRestore,
+  CopyRestoreTarget,
+  CopyRevision,
+  CopySaveCheck,
+  CopyStatus,
+  CopyStatusRequest,
+  CopyUndoTarget,
+  ReviewedReplacementSelection,
+  ReviewedCopyVersion,
+} from "@loginom-ai-agent/loginom-host/package-copy"
 
 const target = { sessionID: Schema.NonEmptyString }
-const revision = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
-const reviewed = { ...target, revision }
-const saved = Schema.Struct({
-  path: Schema.NonEmptyString,
-  name: Schema.NonEmptyString,
-  fingerprint: Schema.optionalKey(revision),
-})
-const replaced = Schema.Struct({ path: Schema.NonEmptyString, backupPath: Schema.NonEmptyString })
-const restored = Schema.Struct({ path: Schema.NonEmptyString })
-const empty = Schema.Struct({})
+
+const reviewed = { ...target, revision: CopyRevision }
+
 const json = (schema: Schema.Constraint) =>
   Schema.toJsonSchemaDocument(schema, { referencePolicy: () => undefined }).schema
 
 export const packageCopy = {
   id: "loginom.package-copy",
   methods: {
-    "save-version": { input: json(Schema.Struct(reviewed)), output: json(saved) },
-    open: { input: json(Schema.Struct({ ...target, path: saved.fields.path })), output: json(restored) },
-    "undo-save": { input: json(Schema.Struct({ ...target, path: saved.fields.path })), output: json(empty) },
+    status: { input: json(CopyStatusRequest), output: json(CopyStatus) },
+    "check-save": { input: json(CopyStatusRequest), output: json(CopySaveCheck) },
+    "save-version": { input: json(Schema.Struct(reviewed)), output: json(ReviewedCopyVersion) },
+    open: { input: json(Schema.Struct({ ...target, path: PackagePath })), output: json(CopyRestore) },
+    "undo-save": { input: json(Schema.Struct({ ...target, ...CopyUndoTarget })), output: json(CopyEmpty) },
     "replace-original": {
-      input: json(
-        Schema.Struct({
-          ...target,
-          sourcePath: saved.fields.path,
-          fingerprint: revision,
-          confirmed: Schema.Literal(true),
-        }),
-      ),
-      output: json(replaced),
+      input: json(Schema.Struct({ ...target, ...ReviewedReplacementSelection, confirmed: Schema.Literal(true) })),
+      output: json(CopyReplacement),
     },
     "restore-previous": {
-      input: json(Schema.Struct({ ...target, backupPath: replaced.fields.backupPath })),
-      output: json(restored),
+      input: json(Schema.Struct({ ...target, ...CopyRestoreTarget })),
+      output: json(CopyRestore),
     },
-    discard: { input: json(Schema.Struct(reviewed)), output: json(empty) },
+    discard: { input: json(Schema.Struct(reviewed)), output: json(CopyEmpty) },
   },
   events: {},
 }
 
-export const decodeSaved = Schema.decodeUnknownSync(saved)
-export const decodeReplaced = Schema.decodeUnknownSync(replaced)
-export const decodeRestored = Schema.decodeUnknownSync(restored)
-export const decodeEmpty = Schema.decodeUnknownSync(empty, { onExcessProperty: "error" })
+export const decodeSaved = Schema.decodeUnknownSync(ReviewedCopyVersion)
 
-const error = Schema.decodeUnknownOption(Schema.Struct({ type: Schema.String }))
+export const decodeSaveCheck = Schema.decodeUnknownSync(CopySaveCheck)
 
-export function rpcFailure(value: unknown) {
-  const failure = Option.getOrUndefined(error(value))
+export const decodeStatus = Schema.decodeUnknownSync(CopyStatus)
+
+export const decodeReplaced = Schema.decodeUnknownSync(CopyReplacement)
+
+export const decodeRestored = Schema.decodeUnknownSync(CopyRestore)
+
+export const decodeEmpty = Schema.decodeUnknownSync(CopyEmpty, { onExcessProperty: "error" })
+
+const RpcError = Schema.Struct({ type: Schema.String })
+
+export const decodeRpcError = Schema.decodeUnknownOption(RpcError)
+
+export function rpcFailure(failure: typeof RpcError.Type | undefined) {
   switch (failure?.type) {
     case "package_busy":
       return "busy"
@@ -56,10 +66,14 @@ export function rpcFailure(value: unknown) {
       return "exists"
     case "access_denied":
       return "forbidden"
-    case "copy_changed":
-      return "stale"
     case "copy_missing":
       return "noCopy"
+    case "copy_changed":
+      return "stale"
+    case "not_applied":
+      return "notApplied"
+    case "package_too_large":
+      return "tooLarge"
     default:
       return "unconfirmed"
   }

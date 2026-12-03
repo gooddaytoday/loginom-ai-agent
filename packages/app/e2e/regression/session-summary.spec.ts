@@ -1,3 +1,4 @@
+import type { ConfigEntry, PluginInfo } from "@opencode/client/promise"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { SERVER, holdRoute, seed, sessionHref } from "../utils/app"
 import { openWithDirection } from "../utils/direction"
@@ -127,6 +128,7 @@ test("the project menu loads changes on demand and opens review", async ({ page 
     "Local repository",
     "main",
     /1 Changed file.*\+7.*-3/,
+    "Conversation diagram",
     "",
     "C:/OpenCode/ProjectChanges",
     "",
@@ -504,7 +506,7 @@ test("summary catalogs load, refresh while cached, and tell errors from empty", 
                     source: { type: "package", target: "opencode-daytona" },
                     features: {},
                     state: { status: "active" },
-                  },
+                  } satisfies PluginInfo,
                 ]
               : []),
           ],
@@ -623,7 +625,7 @@ test("MCP rows toggle once per action and keep sign-in, errors, and management a
   await mockStressTimeline(page, {
     mcp: [
       { name: "figma", status: { status: "connected" } },
-      { name: "linear", status: { status: "needs_auth" }, integrationID: "linear-oauth" },
+      { name: "linear", status: { status: "needs_auth", error: "Sign in required" }, integrationID: "linear-oauth" },
       { name: "playwright", status: { status: "failed", error: "Connection refused" } },
       { name: "waiting", status: { status: "pending" } },
       { name: "off", status: { status: "disabled" } },
@@ -917,7 +919,7 @@ test.describe("remote configuration", () => {
       { type: "document", path: `${home}/skills.jsonc`, info: { skills: [] } },
       { type: "document", path: `${fixture.directory}/loginom-ai-agent.json`, info: {} },
       { type: "document", path: `${fixture.directory}/.loginom-ai-agent/agents/review.md`, info: {} },
-    ]
+    ] satisfies ConfigEntry[]
 
     await mockOpenCodeServer(page, {
       server: remote,

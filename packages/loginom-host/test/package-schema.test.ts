@@ -30,6 +30,20 @@ test("saved schema reads positions, endpoints and filter conditions from evaluat
   ).toContainEqual({ field: "current_ratio", relation: "frtLess", join: "ctAnd", value: "1" })
 })
 
+test("saved schema keeps both bounds of an interval filter condition", async () => {
+  const schema = await saved("tasks/analytic-business/observed-purchase-cohort-retention-business/reference.lgp")
+  const conditions = schema.workflows.flatMap((workflow) => workflow.nodes.flatMap((node) => node.filter_conditions ?? []))
+  expect(conditions).toContainEqual({
+    field: "age_month",
+    relation: "frtBetween",
+    join: "ctAnd",
+    value: null,
+    lower_bound: "0",
+    upper_bound: "2",
+  })
+  expect(conditions).toContainEqual({ field: "invoice_id", relation: "frtNotStartingWith", join: "ctAnd", value: "C" })
+})
+
 test("saved schema reports text-import settings without attributing them to other nodes", async () => {
   const schema = await saved("tasks/filter-active-rows/reference.lgp")
   const nodes = schema.workflows[0].nodes

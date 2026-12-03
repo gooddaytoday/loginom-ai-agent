@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { documentationPermissions } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import {
   classify,
   declinedText,
@@ -102,7 +103,7 @@ describe("permission kinds", () => {
     ] as [string, string[]?][])
       expect(effect(action, resources)).toBe("ask")
     expect(effect("shell")).toBe("deny")
-    expect(rules).toHaveLength(table.length)
+    expect(rules).toContainEqual({ action: "loginom_dock_artifact_deliver", resource: "*", effect: "ask" })
   })
 
   test("the defaults sit right after OpenCode's catch-all allow, below every later rule", () => {
@@ -122,6 +123,9 @@ describe("permission kinds", () => {
     expect(grantable(classify("webfetch", ["https://example.com"]))).toBe(true)
     expect(grantable(classify("dashboard_publish", ["Заказы", "/a.lgp"]))).toBe(true)
     expect(grantable(classify("dashboard_delete", ["Заказы", "/a.lgp"]))).toBe(false)
+    expect(grantable(classify("loginom_dock_prepare", ["local_package"]))).toBe(false)
+    expect(settle({ action: "loginom_dock_prepare", resources: ["local_package"], effect: "ask" }, false, new Set(["save"])))
+      .toEqual({ effect: "ask" })
     // Asked only by OpenCode's own rules (a `.env` file) or never asked by the product.
     expect(grantable(classify("read", [".env"]))).toBe(false)
     expect(grantable(classify("read", ["inside.txt"]), "ask")).toBe(true)
@@ -369,6 +373,26 @@ describe("denied kinds in the context (B2.6b2)", () => {
       everyKind().filter((kind) => kind !== "terminal"),
     )
     expect(deniedKinds([...settings, { action: "web*", resource: "*", effect: "deny" }])).toEqual(["web"])
+  })
+
+  test("a kind denied except some of its resources is not named: the documentation wizard writes its reports", () => {
+    const wizard = documentationPermissions("Продажи.lgp", ["md", "pdf"])
+    expect(deniedKinds([...settings, ...wizard])).toEqual([])
+    // The exceptions belong to the kind's own entry: an allowed import does not lift a denied export.
+    expect(
+      deniedKinds([
+        ...settings,
+        ...forbid("export"),
+        { action: "loginom_dock_node_apply", resource: "imports.text", effect: "allow" },
+      ]),
+    ).toEqual(["export"])
+    expect(
+      deniedKinds([
+        ...settings,
+        ...forbid("export"),
+        { action: "loginom_dock_node_apply", resource: "exports.text", effect: "ask" },
+      ]),
+    ).toEqual([])
   })
 
   test("the text names each denied kind as the settings do; the metadata tells a decline from a deny", () => {

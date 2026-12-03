@@ -15,6 +15,7 @@ test('folder navigation reobserves after a proven no-effect stale epoch with a n
  };
  const result=await f.service.deliver(request);
  assert.equal(result.outcome.status,'SUCCEEDED');assert.equal(f.calls.filter(x=>x==='upload').length,1);
+ assert.equal(result.outcome.reused,undefined);
  assert.equal(attempts.length,3);assert.notEqual(attempts[0].id,attempts[1].id);
  assert.notEqual(attempts[0].observation,attempts[1].observation);assert.notEqual(attempts[0].ref,attempts[1].ref);
 });
@@ -206,8 +207,10 @@ for(const tabs of [[null,null],[null,'tab','tab'],[null,'tab','foreign'],[null,'
  if(!safe)assert.match(result.error.message,/toolbar tab changed/);
 });
 test('delivery navigates exact authorized folders and reuses upload and byte verification once',async()=>{
- const f=fixture(),first=f.service.deliver(request),second=f.service.deliver(request);assert.equal(first,second);assert.equal(f.service.busy,true);
+ const f=fixture();f.artifact.originalName='sales#2025.csv';
+ const first=f.service.deliver(request),second=f.service.deliver(request);assert.equal(first,second);assert.equal(f.service.busy,true);
  const result=await first;assert.equal(result.outcome.status,'SUCCEEDED');assert.equal(result.outcome.destination,'/user/dock-p3/input.csv');
+ assert.equal(result.outcome.source_name,'sales#2025.csv');assert.equal(f.service.status('delivery').outcome.source_name,'sales#2025.csv');
  assert.deepEqual(f.calls,['double_click','double_click','upload','inspect','verify','inspect']);assert.equal(f.service.busy,false);
  assert.equal(f.service.deliver(request),first);assert.equal(f.events.at(-1).phase,'artifact_delivery_completed');
  result.outcome.sha256='forged';assert.equal(f.service.status('delivery').outcome.sha256,'a'.repeat(64));
@@ -364,6 +367,38 @@ test('delivery combines only pages of the same retained observation',async()=>{
  }
 });
 
+test('delivery reaches the authorized upload while a populated Files view settles',async()=>{
+ const vm=await import('node:vm');
+ const {createActionRuntime}=await import('../lib/executor.mjs');
+ const {Page,origin,build}=await import('./support/workspace-ui-fixture.mjs');
+ const page=new Page(),prefix='MF;TF-1';
+ page.add('div',prefix+';FileStorageForm;pnlFileStorage;tbl');
+ for(let i=0;i<40;i++)page.add('table',prefix+';FileStorageForm;list-'+i);
+ const nav=page.add('div',prefix+';NavigationBar;NavigationPanel');
+ for(const [index,name] of ['Файлы','user','devices'].entries()){
+  const button=page.add('div',prefix+';cnrNaviMode;b.s-'+index,'',undefined,nav);
+  page.add('span',null,name,undefined,button).attrs.class='x-btn-inner-default-toolbar-small';
+ }
+ const mask=page.add('div',null,'Загрузка');mask.attrs.class='x-mask-msg';
+ const {artifact}=fixture(),staged=[],revisions=[];
+ artifact.upload={...artifact.upload,directory:'/user/devices',destination:'/user/devices/input.csv',overwrite:'reject'};
+ const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},allowCandidate:true,
+  targetOrigin:origin,targetBuild:build,artifactStore:{getUploadGrant:()=>artifact,stageUpload:async id=>{
+   staged.push(id);throw Error('End of destination probe at local staging');
+  }},onRecord:async event=>{
+   const state=event.outcome?.output;
+   if(event.phase==='observation_completed'&&state?.observation_kind==='roots'&&revisions.length<6){
+    revisions.push(state.dom_epoch.revision);
+    mask.style.display=mask.style.display==='none'?'':'none';
+    page.mutationObserver.pending.push({type:'attributes',attributeName:'style',target:mask});
+   }
+   return event;
+  },execute:code=>vm.runInContext(`(${code})`,page.context)(page)});
+ const result=await runtime.deliverArtifact(request);
+ assert.deepEqual(staged,[artifact.artifact_id],JSON.stringify({result,revisions}));
+ assert.equal(result.phase,'upload');
+});
+
 test('runtime delivery gate blocks competing UI and preparation until the operation settles',async()=>{
  const {createActionRuntime}=await import('../lib/executor.mjs');
  const f=fixture();let release;
@@ -392,6 +427,13 @@ test('delivery returns from a different storage branch before entering the grant
 for(const comparison of ['equal','different','unreadable','uncertain'])test('reject delivery compares the existing file without overwriting: '+comparison,async()=>{
  const f=fixture();f.artifact.upload.overwrite='reject';
  f.runtime.uploadDeliveredArtifact=async()=>{f.calls.push('upload');return {status:'FAILED',cleanup_complete:true,output:{upload_submitted:false,conflict_rejected:true}};};
+ const inspect=f.runtime.inspect;
+ f.runtime.inspect=async options=>{
+  const receipt=await inspect(options);
+  receipt.output.outcome.output.upload_submitted=false;
+  receipt.output.outcome.output.existing_file_reused=true;
+  return receipt;
+ };
  const verify=f.runtime.verifyDeliveredArtifact;
  f.runtime.verifyDeliveredArtifact=async options=>{
   if(comparison==='equal')return verify(options);
@@ -402,7 +444,11 @@ for(const comparison of ['equal','different','unreadable','uncertain'])test('rej
  const first=f.service.deliver(request),result=await first;
  assert.equal(result.state,'settled');assert.equal(f.service.busy,false);assert.equal(f.service.deliver(request),first);
  assert.equal(f.calls.filter(c=>c==='upload').length,1);
- if(comparison==='equal')assert.equal(result.outcome.status,'SUCCEEDED');
+ if(comparison==='equal'){
+  assert.equal(result.outcome.status,'SUCCEEDED');
+  assert.equal(result.outcome.reused,true);
+  assert.equal(f.service.status(request.operation_id).outcome.reused,true);
+ }
  else if(comparison==='uncertain'){assert.equal(result.outcome.status,'AMBIGUOUS');assert.equal(f.service.unsettled,true);}
  else {
   assert.equal(result.phase,'rejected');assert.equal(result.outcome.code,'UPLOAD_PATH_CONFLICT');

@@ -1,87 +1,21 @@
-import { Effect, Option, Schema } from "effect"
-import { SchemaPair } from "./schema-contract"
+import type { PackageReviewSchemas } from "@loginom-ai-agent/loginom-host/package-review"
 import type en from "./i18n/en"
-import { importSourceLabel } from "./import-source-label"
 
-const direction = Schema.Literals(["input", "output"])
+type Snapshot = PackageReviewSchemas["before"]
 
-const guid = Schema.NullOr(Schema.String)
+type SnapshotEntry = Snapshot["nodes"][number]
 
-const port = Schema.Struct({
-  guid,
-  name: Schema.String,
-  direction,
-})
-
-const node = Schema.Struct({
-  guid,
-  label: Schema.String,
-  filter_conditions: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        field: Schema.String,
-        relation: Schema.String,
-        join: guid,
-        value: guid,
-        lower_bound: Schema.optionalKey(Schema.String),
-        upper_bound: Schema.optionalKey(Schema.String),
-      }),
-    ),
-  ),
-  grouping_fields: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ field: Schema.String, role: Schema.Literals(["group", "measure"]), functions: guid })),
-  ),
-  text_import: Schema.optionalKey(
-    Schema.Struct({
-      file_or_url: Schema.optionalKey(Schema.String),
-      hidden_source_changed: Schema.optionalKey(Schema.Boolean),
-      column_separator: Schema.optionalKey(Schema.String),
-    }),
-  ),
-  ports: Schema.Array(port),
-})
-
-const endpoint = Schema.Struct({ node_guid: guid, port_guid: guid })
-
-const link = Schema.Struct({ source: endpoint, target: endpoint })
-
-type Workflow = {
-  readonly nodes: readonly (typeof node.Type)[]
-  readonly links: readonly (typeof link.Type)[]
-  readonly submodels: readonly Workflow[]
-}
-
-const workflow: Schema.Codec<Workflow> = Schema.Struct({
-  nodes: Schema.Array(node),
-  links: Schema.Array(link),
-  submodels: Schema.Array(Schema.suspend((): Schema.Codec<Workflow> => workflow)),
-})
-
-const capturedSchema = Schema.Struct({ ...SchemaPair.fields.before.fields, packagePath: Schema.NonEmptyString })
-const changedNodes = Schema.Struct({ nodes: Schema.Array(node), links: Schema.Array(link) })
-
-export const packageChangeSchemas = Schema.UndefinedOr(
-  Schema.Union([
-    Schema.Struct({ before: capturedSchema, after: capturedSchema }),
-    Schema.Struct({ scope: Schema.Literal("changed_nodes"), before: changedNodes, after: changedNodes }),
-  ]),
-).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined))))
-
-export function diagramSchemas(schemas: typeof packageChangeSchemas.Type): SchemaPair | undefined {
-  if (schemas && !("scope" in schemas)) {
-    return { before: schemas.before, after: schemas.after }
-  }
-}
+type Endpoint = Snapshot["links"][number]["source"]
 
 export type TranslateFacts = (key: keyof typeof en, params?: Record<string, string>) => string
 
-type Fact = { label: string; value: string; identity?: string }
+type Fact = { label: string; value: string; identity?: string; withPorts?: string }
 
 type Facts = Map<string, Fact>
 
 export type FactRow = { label: string; before?: string; after?: string; same: boolean }
 
-export type Direction = typeof direction.Type
+export type Direction = SnapshotEntry["ports"][number]["direction"]
 
 type SettingValueLabels = Readonly<Partial<Record<string, keyof typeof en>>>
 
@@ -115,7 +49,7 @@ function settingValue(value: string, t: TranslateFacts) {
   return key ? t(key) : value
 }
 
-function settings(entry: typeof node.Type, t: TranslateFacts): Facts {
+function settings(entry: SnapshotEntry, t: TranslateFacts): Facts {
   const result: Facts = new Map()
 
   const add = (key: keyof typeof en, value: string | undefined, identity?: string) => {
@@ -126,6 +60,7 @@ function settings(entry: typeof node.Type, t: TranslateFacts): Facts {
     const conditions = entry.filter_conditions.map(
       ({ field, relation, join, value, lower_bound, upper_bound }, index) => {
         const prefix = index ? t(join === "ctOr" ? "facts.or" : "facts.and") + " " : ""
+
         const operand =
           lower_bound !== undefined || upper_bound !== undefined
             ? t("facts.bounds", { lower: lower_bound ?? "—", upper: upper_bound ?? "—" })
@@ -135,7 +70,12 @@ function settings(entry: typeof node.Type, t: TranslateFacts): Facts {
       },
     )
 
-    add("facts.condition", conditions.join(" "), JSON.stringify(entry.filter_conditions))
+    const condition = conditions.join(" ")
+    add(
+      "facts.condition",
+      entry.hidden_filter_changed ? t("facts.hiddenConditionChanged", { condition }) : condition,
+      JSON.stringify(entry.filter_conditions),
+    )
   }
 
   if (entry.grouping_fields) {
@@ -157,7 +97,7 @@ function settings(entry: typeof node.Type, t: TranslateFacts): Facts {
     )
   }
 
-  const file = importSourceLabel(entry.text_import?.file_or_url)
+  const file = entry.text_import?.file_or_url
   add(
     "facts.file",
     entry.text_import?.hidden_source_changed
@@ -170,89 +110,100 @@ function settings(entry: typeof node.Type, t: TranslateFacts): Facts {
   return result
 }
 
-type Peer = { node: string; port: string; label: string }
+type Peer = { node: string; port: string; label: string; portName?: string }
 
-export function portFact(direction: Direction, peers: readonly Peer[], t: TranslateFacts, name?: string): Fact {
-  const ordered = peers.toSorted((a, b) => a.node.localeCompare(b.node) || a.port.localeCompare(b.port))
-
-  const label = name
+export function portLabel(direction: Direction, t: TranslateFacts, name?: string) {
+  return name
     ? t(direction === "input" ? "facts.namedInput" : "facts.namedOutput", { name })
     : t(direction === "input" ? "facts.input" : "facts.output")
+}
+
+export function peerLabel(label: string, t: TranslateFacts, portName?: string) {
+  return portName ? t("facts.connectedPort", { name: label, port: portName }) : t("facts.quoted", { name: label })
+}
+
+function portFact(direction: Direction, peers: readonly Peer[], t: TranslateFacts, name?: string): Fact {
+  const ordered = peers.toSorted((a, b) => a.node.localeCompare(b.node) || a.port.localeCompare(b.port))
+
+  const peersText = (includePorts: boolean) =>
+    t(direction === "input" ? "facts.from" : "facts.to", {
+      nodes: ordered
+        .map(({ label, portName }) => peerLabel(label, t, includePorts ? portName : undefined))
+        .join(", "),
+    })
 
   return {
-    label,
-    value: ordered.length
-      ? t(direction === "input" ? "facts.from" : "facts.to", {
-          nodes: ordered.map((peer) => t("facts.quoted", { name: peer.label })).join(", "),
-        })
-      : t("facts.disconnected"),
+    label: portLabel(direction, t, name),
+    value: ordered.length ? peersText(false) : t("facts.disconnected"),
+    withPorts: ordered.some(({ portName }) => portName) ? peersText(true) : undefined,
     identity: JSON.stringify(ordered.map(({ node, port }) => [node, port])),
   }
 }
 
-type SnapshotNode = { label: string; settings: Facts; ports: Facts }
+const components: Readonly<Partial<Record<string, keyof typeof en>>> = Object.freeze({
+  TBGFilterDataEngine: "facts.component.filter",
+  TBGGroupDataEngine: "facts.component.group",
+  TBGUnionDataEngine: "facts.component.union",
+  TBGImportTextFile: "facts.component.import",
+  TBGExportTextFile: "facts.component.export",
+  TBGCalcData: "facts.component.calculator",
+  TBGModelGenericComponentEngine: "facts.component.submodel",
+})
 
-function snapshot(workflows: readonly Workflow[], t: TranslateFacts) {
+type SnapshotNode = { label: string; component?: string; settings: Facts; ports: Facts }
+
+function snapshot(graph: Snapshot, t: TranslateFacts) {
   const result = new Map<string, SnapshotNode>()
+  const entries = new Map(graph.nodes.map((node) => [node.guid, node]))
+  const connections = new Map<string, Peer[]>()
+  const key = (node: string, direction: Direction, port: string) => JSON.stringify([node, direction, port])
 
-  const visit = (workflow: Workflow) => {
-    const labels = new Map(workflow.nodes.map((node) => [node.guid, node.label]))
-    const connections = new Map<string, Peer[]>()
-    const key = (node: string, direction: Direction, port: string) => JSON.stringify([node, direction, port])
+  const connect = (direction: Direction, own: Endpoint, other: Endpoint) => {
+    const id = key(own.node_guid, direction, own.port_guid)
+    const endpoint = entries.get(other.node_guid)
 
-    const connect = (direction: Direction, own: typeof endpoint.Type, other: typeof endpoint.Type) => {
-      if (!own.node_guid || !own.port_guid || !other.node_guid) return
-      const id = key(own.node_guid, direction, own.port_guid)
-
-      const peer = {
-        node: other.node_guid,
-        port: other.port_guid ?? "",
-        label: labels.get(other.node_guid) || t("facts.node"),
-      }
-
-      const peers = connections.get(id)
-
-      if (peers) peers.push(peer)
-      else connections.set(id, [peer])
+    const peer = {
+      node: other.node_guid,
+      port: other.port_guid,
+      label: endpoint?.label || t("facts.node"),
+      portName: endpoint?.ports.find(({ guid, direction: side }) => guid === other.port_guid && side !== direction)
+        ?.name,
     }
 
-    for (const { source, target } of workflow.links) {
-      connect("output", source, target)
-      connect("input", target, source)
-    }
+    const peers = connections.get(id)
 
-    for (const node of workflow.nodes) {
-      if (!node.guid) continue
-      const ports: Facts = new Map()
-
-      for (const port of node.ports) {
-        if (!port.guid) continue
-        const id = port.guid
-        const peers = connections.get(key(node.guid, port.direction, id)) ?? []
-        ports.set(JSON.stringify([port.direction, id]), portFact(port.direction, peers, t, port.name))
-      }
-
-      result.set(node.guid, { label: node.label, settings: settings(node, t), ports })
-    }
-
-    for (const child of workflow.submodels) visit(child)
+    if (peers) peers.push(peer)
+    else connections.set(id, [peer])
   }
 
-  for (const workflow of workflows) visit(workflow)
+  for (const { source, target } of graph.links) {
+    connect("output", source, target)
+    connect("input", target, source)
+  }
+
+  for (const node of graph.nodes) {
+    const ports: Facts = new Map()
+
+    for (const port of node.ports) {
+      if (!port.guid) continue
+      const peers = connections.get(key(node.guid, port.direction, port.guid)) ?? []
+      ports.set(JSON.stringify([port.direction, port.guid]), portFact(port.direction, peers, t, port.name))
+    }
+
+    const componentKey = node.component && Object.hasOwn(components, node.component) && components[node.component]
+    result.set(node.guid, {
+      label: node.label,
+      component: componentKey ? t(componentKey) : node.component,
+      settings: settings(node, t),
+      ports,
+    })
+  }
 
   return result
 }
 
-export function snapshotFacts(pair: typeof packageChangeSchemas.Type, t: TranslateFacts) {
-  if (!pair) return
-
-  if ("scope" in pair)
-    return {
-      before: snapshot([{ ...pair.before, submodels: [] }], t),
-      after: snapshot([{ ...pair.after, submodels: [] }], t),
-    }
-
-  return { before: snapshot(pair.before.workflows, t), after: snapshot(pair.after.workflows, t) }
+export function snapshotFacts(pair: PackageReviewSchemas | undefined, t: TranslateFacts) {
+  if (pair) return { before: snapshot(pair.before, t), after: snapshot(pair.after, t) }
 }
 
 export function compareFacts(before?: Facts, after?: Facts): FactRow[] {
@@ -264,12 +215,15 @@ export function compareFacts(before?: Facts, after?: Facts): FactRow[] {
 
     if (!left && !right) return []
     const renamed = left && right && left.label !== right.label
+    const rerouted = left && right && left.value === right.value && left.identity !== right.identity
+    const beforeValue = rerouted ? (left.withPorts ?? left.value) : left?.value
+    const afterValue = rerouted ? (right.withPorts ?? right.value) : right?.value
 
     return [
       {
         label: right?.label ?? left?.label ?? "",
-        before: renamed ? `${left.label}: ${left.value}` : left?.value,
-        after: renamed ? `${right.label}: ${right.value}` : right?.value,
+        before: renamed ? `${left.label}: ${beforeValue}` : beforeValue,
+        after: renamed ? `${right.label}: ${afterValue}` : afterValue,
         same: !!left && !!right && !renamed && left.value === right.value && left.identity === right.identity,
       },
     ]

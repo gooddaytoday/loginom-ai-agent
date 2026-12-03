@@ -295,7 +295,7 @@ export function currentSkillName(tool: SessionMessageAssistantTool) {
 }
 
 // Context group labels name each tool once; detailed subtitles belong to the tool rows.
-function toolTitle(tool: SessionMessageAssistantTool, i18n: UiI18n) {
+export function toolTitle(tool: SessionMessageAssistantTool, i18n: UiI18n) {
   switch (tool.name) {
     case "read":
       return i18n.t("ui.tool.read")
@@ -1142,6 +1142,7 @@ function currentContextToolTrigger(tool: SessionMessageAssistantTool, i18n: Retu
 // SAFETY: tool input and metadata are open per-tool records. GenericTool shows arbitrary input keys, and
 // renderers decode the fields they read with `toolInput` and `toolMetadata`.
 export interface ToolProps {
+  id?: string
   // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- see SAFETY above
   input: Record<string, unknown>
   error?: string
@@ -1149,6 +1150,7 @@ export interface ToolProps {
   metadata: Record<string, unknown>
   tool: string
   sessionID?: string
+  call?: { turnID: string; messageID: string; toolCallID: string }
   output?: string
   status?: string
   stopped?: boolean
@@ -1216,6 +1218,7 @@ export function useToolDisplayRenderer(
   return {
     render,
     title: () => item()?.title,
+    renderBeforeError: (props: ToolProps) => item()?.renderBeforeError?.(props, () => undefined),
     standardError: (metadata: ToolProps["metadata"], error: string | undefined) =>
       error && item()?.handlesFailure?.(metadata ?? {}) !== true ? error : undefined,
   }
@@ -1451,30 +1454,33 @@ export function ToolDisplay(
               }
 
               return (
-                <ToolErrorCard
-                  tool={props.tool}
-                  error={error()}
-                  title={
-                    props.tool === "websearch"
-                      ? webSearchProviderLabel(toolMetadata(props.metadata).provider, i18n)
-                      : renderer.title()
-                  }
-                  defaultOpen={props.defaultOpen}
-                  open={props.open}
-                  onOpenChange={props.onOpenChange}
-                  subtitle={taskSubtitle() ?? errorSubtitle()}
-                  href={taskHref()}
-                  onSubtitleClick={(event) => {
-                    if (!data.navigateToSession) return
+                <>
+                  {renderer.renderBeforeError(props)}
+                  <ToolErrorCard
+                    tool={props.tool}
+                    error={error()}
+                    title={
+                      props.tool === "websearch"
+                        ? webSearchProviderLabel(toolMetadata(props.metadata).provider, i18n)
+                        : renderer.title()
+                    }
+                    defaultOpen={props.defaultOpen}
+                    open={props.open}
+                    onOpenChange={props.onOpenChange}
+                    subtitle={taskSubtitle() ?? errorSubtitle()}
+                    href={taskHref()}
+                    onSubtitleClick={(event) => {
+                      if (!data.navigateToSession) return
 
-                    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-                    const id = taskId()
+                      if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                      const id = taskId()
 
-                    if (!id) return
-                    event.preventDefault()
-                    data.navigateToSession(id)
-                  }}
-                />
+                      if (!id) return
+                      event.preventDefault()
+                      data.navigateToSession(id)
+                    }}
+                  />
+                </>
               )
             }}
           </Match>

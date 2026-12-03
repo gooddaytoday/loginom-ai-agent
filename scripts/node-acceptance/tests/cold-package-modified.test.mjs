@@ -47,6 +47,8 @@ test('deferred ports require the version of the file read under the reopened wor
   ['match',null],['mtime','CASE_PORT_OPENED_FILE_VERSION_CHANGED'],['size','CASE_PORT_OPENED_FILE_VERSION_CHANGED'],
   ['hash','CASE_PORT_OPENED_FILE_VERSION_CHANGED'],['absent','CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],
   ['release','CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],['missing reader','CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],
+  ['read error','CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],['release error','CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],
+  ['invalid release','CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'],
  ]){
   const native={fileExists:true,base64:'fixture bytes'};
   const observed={...expected};
@@ -60,17 +62,29 @@ test('deferred ports require the version of the file read under the reopened wor
    return {
     makeSavedPackageGraphCode:options=>{assert.deepEqual(options,owner);return 'read';},
     makeSavedPackageReleaseCode:token=>{assert.equal(token,owner.token);return 'release';},
-    readSavedPackageFacts:async({response})=>{
-     assert.deepEqual(JSON.parse(response.content[0].text),native);
+    parseSavedPackageRead:response=>JSON.parse(response.content[0].text),
+    readSavedPackageFacts:async({file})=>{
+     assert.deepEqual(file,native);
      return mode==='absent'?{}:{evidence:{kind:'savedFileRead',scope:'package',file:observed}};
     },
    };
   };
-  const execute=async code=>{calls.push(code);return code==='read'?native:{released:mode!=='release'};};
+  const execute=async code=>{
+   calls.push(code);
+   if(mode===code+' error')throw Error('PRIVATE_READ_CANARY');
+   if(code==='read')return native;
+   return {state:mode==='release'?'pending':mode==='invalid release'?'PRIVATE_READ_CANARY':'released'};
+  };
   const proof=await verifyColdPackageFile({load,execute,owner,expected});
   assert.deepEqual(calls,mode==='missing reader'?[]:['read','release']);
   assert.equal(proof.reason,reason,mode);
-  assert.deepEqual(proof.file,['absent','release','missing reader'].includes(mode)?undefined:observed,mode);
+  const diagnostic={
+   mtime:['compare','released'],size:['compare','released'],hash:['compare','released'],
+   absent:['parse','released'],release:['release','pending'],'missing reader':['load','not_checked'],
+   'read error':['read','released'],'release error':['release','unavailable'],'invalid release':['release','unavailable'],
+  }[mode];
+  assert.deepEqual(proof.diagnostic,diagnostic&&{stage:diagnostic[0],release_state:diagnostic[1]},mode);
+  assert.deepEqual(proof.file,reason==='CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'?undefined:observed,mode);
  }
 });
 

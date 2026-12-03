@@ -1,7 +1,9 @@
+import { CopyRevision } from "@loginom-ai-agent/loginom-host/package-copy"
 import { ManualEdits } from "@loginom-ai-agent/loginom-host/manual-edits"
+import { LoginomReceiptIdentity } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
-import { Step, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
+import { Step, type StepFields } from "@loginom-ai-agent/loginom-host/step-state"
 import { Option, Schema } from "effect"
 import {
   LOGINOM_METADATA_FIELD_MAX_BYTES,
@@ -12,6 +14,16 @@ import {
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const id = Schema.NonEmptyString
+const stepNodeID = Schema.NonEmptyString.check(Schema.isMaxLength(256))
+const stepNode = Schema.Struct({
+  document_id: stepNodeID,
+  workflow_id: stepNodeID,
+  node_id: stepNodeID,
+  label: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(2048))),
+})
+
+const nodeIdentity = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/))
+const guid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 const manualEditsInput = Schema.Union([
   Schema.Struct({ edits: ManualEdits.fields.edits, omitted: Schema.optional(count) }),
   ManualEdits.fields.edits,
@@ -19,6 +31,7 @@ const manualEditsInput = Schema.Union([
 
 const savedPackageIdentity = { saveOperationId: id, packagePath: Schema.String }
 const savedChange = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("node_added"), nodeId: id }),
   Schema.Struct({ kind: Schema.Literal("node_missing"), nodeId: id, before: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("node_renamed"),
@@ -63,6 +76,34 @@ const cell = Schema.Struct({
   cell_type: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
   non_finite: Schema.optional(Schema.String),
 })
+const column = Schema.Struct({
+  index: count,
+  name: Schema.String,
+  label: Schema.optional(Schema.String),
+  type: Schema.String,
+  data_kind: Schema.optional(Schema.String),
+})
+const outputDetails = Schema.Struct({
+  delivered: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("preview") }),
+    Schema.Struct({ kind: Schema.Literal("rows"), rows: Schema.Array(Schema.Array(Schema.Json)) }),
+    Schema.Struct({
+      kind: Schema.Literal("unavailable"),
+      reason: Schema.Literals(["projection_limit", "rows_redacted"]),
+    }),
+  ]),
+  sampleLimitation: Schema.optional(Schema.Literal("more_rows_not_delivered")),
+  columns: Schema.optional(Schema.Array(column)),
+  columnsLimitation: Schema.optional(Schema.Literal("projection_limit")),
+  nullColumns: Schema.optional(Schema.Array(count)),
+  input: Schema.optional(
+    Schema.Struct({
+      operationId: Schema.NonEmptyString,
+      executionId: Schema.NonEmptyString,
+      portGuid: Schema.NonEmptyString,
+    }),
+  ),
+})
 
 export const LoginomEvidence = Schema.Union([
   Schema.Struct({
@@ -76,6 +117,7 @@ export const LoginomEvidence = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("executed"), executionId: id, scope: graphScope }),
   Schema.Struct({ kind: Schema.Literal("saved"), path: id }),
   Schema.Struct({ kind: Schema.Literal("reopenedGraphRead"), nodeCount: count, scope: graphScope }),
+  Schema.Struct({ kind: Schema.Literal("savedFilePresence"), fileExists: Schema.NullOr(Schema.Boolean) }),
   Schema.Struct({
     kind: Schema.Literal("savedFileRead"),
     nodeCount: count,
@@ -129,7 +171,7 @@ export const LoginomPackageVariables = Schema.Struct({
     }),
   ),
 })
-const agentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath })
+const agentCopy = Schema.Struct({ originalPath: packagePath, path: packagePath, revision: Schema.optionalKey(CopyRevision) })
 
 export const PackageSchemaRef = Schema.Struct({
   source: Schema.Literal("window"),
@@ -138,24 +180,53 @@ export const PackageSchemaRef = Schema.Struct({
   workflow_id: id,
 })
 
-const identity = Schema.Struct({
-  v: Schema.Literal(1),
-  operationId: id,
-  state: Schema.Literals(["running", "settled"]),
+export const ExportMetadata = Schema.Struct({
+  artifactId: id,
+  verificationId: id,
+  name: id,
+  destination: id,
+  bytes: count,
+  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  freshnessBasis: Schema.optionalKey(
+    Schema.Literals(["native_absence_check_and_completed_execution", "explicit_replace_and_completed_native_execution"]),
+  ),
+  node: Schema.Struct({ documentId: id, workflowId: id, nodeId: id }),
 })
+
+const Upload = Schema.Struct({
+  operationId: id,
+  runtimeId: Schema.optional(Schema.String.check(Schema.isUUID())),
+  name: Schema.NonEmptyString,
+  folder: Schema.NonEmptyString,
+  destination: Schema.NonEmptyString,
+  issue: Schema.optional(Schema.Literals(["open_unconfirmed", "response_budget"])),
+}).check(Schema.makeFilter((upload) => loginomMetadataBytes(upload) <= LOGINOM_METADATA_FIELD_MAX_BYTES.upload))
+const isUpload = Schema.is(Upload)
+const readOutputs = Schema.Struct({ ports: Schema.Array(count), variablePorts: Schema.Array(count) })
 const extensionFields = {
-  kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save"]),
+  kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save", "upload"]),
+  upload: Upload,
   busy: Busy,
   step: Step,
+  export: ExportMetadata,
   manualEdits: ManualEdits,
+  stepNode,
   verificationStale: Schema.Boolean,
   savedPackageGraph,
   evidence: Schema.Array(LoginomEvidence),
   receiptWindow,
   verificationRequest,
+  readSelection: Schema.Struct({ ...readOutputs.fields, defaults: Schema.optional(readOutputs) }),
   packageAccess: PackageAccess,
   packageVariables: LoginomPackageVariables,
   agentCopy,
+  outputConfiguration: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("confirmed"), readback: Schema.Json }),
+    Schema.Struct({
+      kind: Schema.Literal("unavailable"),
+      reason: Schema.Literals(["configuration_not_confirmed", "projection_limit"]),
+    }),
+  ]),
   package_schema: PackageSchemaRef,
 }
 const fields = {
@@ -178,19 +249,12 @@ const fields = {
       columnCount: count,
       preview: Schema.optional(
         Schema.Struct({
-          schema: Schema.Array(
-            Schema.Struct({
-              index: count,
-              name: Schema.String,
-              label: Schema.optional(Schema.String),
-              type: Schema.String,
-              data_kind: Schema.optional(Schema.String),
-            }),
-          ),
+          schema: Schema.Array(column),
           sample: Schema.Array(Schema.Array(cell)).check(Schema.isMaxLength(10)),
           sampleComplete: Schema.Boolean,
         }),
       ),
+      details: Schema.optional(outputDetails),
     }),
   ),
   error: Schema.Struct({
@@ -198,7 +262,16 @@ const fields = {
     message: Schema.String,
     source: Schema.Literals(["loginom", "runtime", "host"]),
     attribution: Schema.optional(Schema.Literals(["verified_node", "after_launch"])),
-  }),
+    node: Schema.optional(
+      Schema.Struct({
+        document_id: nodeIdentity,
+        workflow_id: nodeIdentity,
+        node_id: Schema.String.check(Schema.isPattern(new RegExp(`^(?:\\{${guid}\\}|${guid})$`, "i"))),
+      }),
+    ),
+  }).check(
+    Schema.makeFilter((error) => !error.node || (error.source === "loginom" && error.attribution === "verified_node")),
+  ),
   files: Schema.Array(Schema.Struct({ artifactId: Schema.NonEmptyString, name: Schema.String, bytes: count })),
 }
 const omittedPath = Schema.String.check(Schema.isMaxLength(64))
@@ -213,14 +286,14 @@ const optional = Object.fromEntries(
   [K in keyof typeof rawFields]: Schema.optional<(typeof rawFields)[K]>
 }
 
-export const LoginomMetadata = Schema.Struct({ ...identity.fields, ...optional }).check(
+export const LoginomMetadata = Schema.Struct({ ...LoginomReceiptIdentity.fields, ...optional }).check(
   Schema.makeFilter((metadata) => loginomMetadataBytes(metadata) <= LOGINOM_METADATA_MAX_BYTES, {
     expected: "Loginom metadata of at most 16 KiB in UTF-8 JSON",
   }),
   Schema.makeFilter(
     (metadata) =>
       Object.entries(LOGINOM_METADATA_FIELD_MAX_BYTES).every(([key, limit]) => {
-        const value = metadata[key as keyof typeof extensionFields]
+        const value = metadata[key as keyof typeof LOGINOM_METADATA_FIELD_MAX_BYTES]
         return value === undefined || loginomMetadataBytes(value) <= limit
       }),
     { expected: "Loginom metadata fields within their UTF-8 JSON byte budgets" },
@@ -235,9 +308,10 @@ export type LoginomMetadataInput = {
   operation?: Pick<LoginomMetadata, "operationId" | "state">
   host?: unknown
   agent?: LoginomMetadataFields
+  duplicateArtifactId?: string
 }
 
-const decodeIdentity = Schema.decodeUnknownOption(identity)
+const decodeIdentity = Schema.decodeUnknownOption(LoginomReceiptIdentity)
 const decodeBlock = Schema.decodeUnknownOption(LoginomMetadata)
 const fieldDecoders = Object.entries(rawFields).map(([key, schema]) => ({
   key,
@@ -245,17 +319,18 @@ const fieldDecoders = Object.entries(rawFields).map(([key, schema]) => ({
     key === "manualEdits" ? manualEditsInput : schema,
     key === "packageVariables" ? { onExcessProperty: "error" } : undefined,
   ),
-  limit: LOGINOM_METADATA_FIELD_MAX_BYTES[key as Extension],
+  limit: LOGINOM_METADATA_FIELD_MAX_BYTES[key as keyof typeof LOGINOM_METADATA_FIELD_MAX_BYTES],
 }))
 
 const decodeEvidence = Schema.decodeUnknownOption(LoginomEvidence)
 const decodeOmittedEntry = Schema.decodeUnknownOption(Schema.Tuple([omittedPath, count]))
+const decodeError = Schema.decodeUnknownOption(fields.error)
 
 function readFields(value: Record<string, unknown>, extensionOnly = false) {
   const accepted: Record<string, unknown> = {}
   const dropped = Object.keys(value).filter(
     (key) =>
-      !Object.hasOwn(identity.fields, key) &&
+      !Object.hasOwn(LoginomReceiptIdentity.fields, key) &&
       !Object.hasOwn(extensionOnly ? extensionFields : fields, key) &&
       key !== "omitted" &&
       key !== "dropped",
@@ -302,33 +377,62 @@ function readFields(value: Record<string, unknown>, extensionOnly = false) {
 export function decodeLoginomMetadata(
   value: unknown,
   input?: LoginomMetadataInput,
-  writeStep?: typeof StepMetadata.Type,
+  writeStep?: typeof StepFields.Type,
 ): LoginomMetadata | undefined {
   const base = Option.getOrUndefined(decodeIdentity(value))
+  const manualOperationId = input?.operation?.operationId ?? base?.operationId
+  const hostFields: Record<string, unknown> =
+    typeof input?.host === "object" && input.host !== null ? { ...input.host } : {}
+  const { error: runtimeError, ...host } = hostFields
   let result: { _meta?: Record<string, unknown> } = {}
-  // A blocked write names the original operation, which can differ from the current call.
-  if (
-    base &&
-    (!writeStep || writeStep.operationId === base.operationId) &&
-    typeof value === "object" &&
-    value !== null
-  ) {
+  // The pending step's identity owns the feed even when the current call has its own receipt.
+  if (base && (!writeStep || writeStep.operationId === base.operationId) && typeof value === "object" && value !== null) {
     const { accepted, dropped, omitted } = readFields(value as Record<string, unknown>)
-    result = withLoginomMetadata(result, { receipt: { ...base, ...accepted, ...(omitted && { omitted }) }, dropped })
+    if (input?.duplicateArtifactId && Array.isArray(accepted.files)) {
+      const files = accepted.files.filter((file) => file.artifactId !== input.duplicateArtifactId)
+      if (files.length) accepted.files = files
+      else delete accepted.files
+    }
+    const terminalFailure =
+      base.state === "settled" &&
+      (accepted.status === "FAILED" || accepted.status === "AMBIGUOUS" || accepted.status === "NOT_APPLIED")
+    const error = terminalFailure ? Option.getOrUndefined(decodeError(runtimeError)) : undefined
+    const nativeError =
+      error?.source === "loginom" && error.code === "NODE_EXECUTION_FAILED" && error.attribution ? error : undefined
+    if (runtimeError !== undefined && !nativeError) dropped.push("error")
+    result = withLoginomMetadata(result, {
+      receipt: { ...base, ...accepted, ...(omitted && { omitted }) },
+      error: nativeError,
+      dropped,
+    })
   }
   if (writeStep) {
-    result = withLoginomMetadata(result, { receipt: writeStep, step: writeStep.step })
+    result = withLoginomMetadata(result, { ...writeStep })
   }
-  for (const source of [input?.host, input?.agent]) {
+  for (const source of [host, input?.agent]) {
     if (typeof source !== "object" || source === null) continue
-    const { accepted, dropped, omitted } = readFields(source as Record<string, unknown>, true)
-    if (!base && !writeStep && !input?.operation && "manualEdits" in source) {
+    const { accepted, dropped, omitted } = readFields({ ...source }, true)
+    // A blocked write keeps its original step identity. The current call can
+    // show its manual-edit notice in text without attributing it to that step.
+    if ("manualEdits" in source && (!manualOperationId || (writeStep && manualOperationId !== writeStep.operationId))) {
       delete accepted.manualEdits
       delete accepted.verificationStale
     }
+    const upload = isUpload(accepted.upload) ? accepted.upload : undefined
+    const uploadReceipt = upload && ({ operationId: upload.operationId, state: "settled", status: "SUCCEEDED" } as const)
+    // An upload can accompany another receipt. Its identity lives in upload.operationId.
+    if (accepted.kind === "upload") delete accepted.kind
+    const primaryUpload = !input?.operation && !result._meta?.loginom && accepted.kind === undefined
+      ? uploadReceipt
+      : undefined
     result = withLoginomMetadata(result, {
       ...accepted,
-      ...(base || writeStep ? {} : (input?.operation ?? { operationId: input?.toolCallId, state: "settled" })),
+      ...(primaryUpload ? { kind: "upload" } : {}),
+      ...(result._meta?.loginom
+        ? {}
+        : primaryUpload
+          ? { receipt: primaryUpload }
+          : (input?.operation ?? { operationId: input?.toolCallId, state: "settled" })),
       dropped,
       omitted,
     })

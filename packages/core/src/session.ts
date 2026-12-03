@@ -1,7 +1,7 @@
 export * as Session from "./session.js"
 export * from "./session/schema.js"
 
-import { DateTime, Effect, Layer, Context, Option, Stream } from "effect"
+import { DateTime, Effect, Layer, Context, Option, Semaphore, Stream } from "effect"
 import { LLMClient } from "@opencode/ai/effect"
 import { ListAnchor, ListCursor, ListFilter } from "@opencode/schema/session"
 import { and, desc, eq } from "drizzle-orm"
@@ -16,7 +16,6 @@ import { Instance } from "./instance/service.js"
 import { Plugin } from "./plugin/service.js"
 import { PluginHooks } from "./plugin/hooks.js"
 import { PluginProduct } from "./plugin/product.js"
-import { KV } from "./kv.js"
 import { Database } from "./database/database.js"
 import { SessionProjector } from "./session/projector.js"
 import { SessionMessageTable } from "./session/sql.js"
@@ -35,6 +34,7 @@ import {
   AttachmentError,
   BusyError,
   CompactionConflictError,
+  DeleteTreeChangedError,
   ForkEmptyError,
   InboxConflictError,
   InvalidListCursorError,
@@ -111,6 +111,7 @@ export {
   AttachmentError,
   BusyError,
   CompactionConflictError,
+  DeleteTreeChangedError,
   ForkEmptyError,
   InboxConflictError,
   InvalidListCursorError,
@@ -136,6 +137,10 @@ export interface Interface {
     InvalidListCursorError
   >
   readonly create: (input: CreateInput) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  readonly withExistingParent: <A, E, R>(
+    parentID: SessionSchema.ID | undefined,
+    write: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | NotFoundError, R>
   readonly fork: (
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError>
@@ -146,6 +151,11 @@ export interface Interface {
   }) => Effect.Effect<SessionEnvironment.Variables | undefined, NotFoundError>
   readonly view: (input: { sessionID: SessionSchema.ID; idle: number }) => Effect.Effect<void, NotFoundError>
   readonly remove: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
+  readonly treeIDs: (sessionID: SessionSchema.ID) => Effect.Effect<readonly SessionSchema.ID[], NotFoundError>
+  readonly removeTree: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly confirmedSessionIDs: readonly SessionSchema.ID[]
+  }) => Effect.Effect<void, NotFoundError | DeleteTreeChangedError>
   readonly messages: (
     input: SessionStore.MessagesInput,
   ) => Effect.Effect<SessionMessage.Info[], NotFoundError | MessageDecodeError>
@@ -280,7 +290,6 @@ const layer = Layer.effect(
     const app = yield* App.Service
     const database = yield* Database.Service
     const db = database.db
-    const kv = yield* KV.Service
     const bus = yield* Bus.Service
     const projects = yield* Project.Service
     const execution = yield* SessionExecution.Service
@@ -297,6 +306,77 @@ const layer = Layer.effect(
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
 
+    const topology = Semaphore.makeUnsafe(1)
+    const removing = new Set<SessionSchema.ID>()
+
+    function withExistingParent<A, E, R>(parentID: SessionSchema.ID | undefined, write: Effect.Effect<A, E, R>) {
+      if (!parentID) return write
+
+      // Admission and publication must share the reservation lock. Removal releases it before cleanup.
+      return topology.withPermit(
+        Effect.gen(function* () {
+          if (removing.has(parentID) || !(yield* store.get(parentID)))
+            return yield* new NotFoundError({ sessionID: parentID })
+          return yield* write
+        }),
+      )
+    }
+
+    const treeIDs = Effect.fn("Session.treeIDs")(function* (root: SessionSchema.ID) {
+      const ids = yield* store.treeIDs(root)
+      if (!ids.length) return yield* new NotFoundError({ sessionID: root })
+      return ids
+    })
+
+    const removeTree = Effect.fn("Session.removeTree")(function* (
+      root: SessionSchema.ID,
+      confirmedSessionIDs?: readonly SessionSchema.ID[],
+    ) {
+      const claim = topology.withPermit(
+        Effect.gen(function* () {
+          const ids = yield* treeIDs(root)
+
+          const confirmed = confirmedSessionIDs && new Set(confirmedSessionIDs)
+          if (
+            ids.some((id) => removing.has(id)) ||
+            (confirmed && (confirmed.size !== ids.length || ids.some((id) => !confirmed.has(id))))
+          )
+            return yield* new DeleteTreeChangedError({ sessionID: root })
+
+          for (const id of ids) removing.add(id)
+          return ids
+        }),
+      )
+
+      yield* Effect.acquireUseRelease(
+        claim,
+        // Keep the original parent-first order. Interrupting a child can wake its parent via a report.
+        (ids) =>
+          Effect.forEach(
+            ids,
+            (sessionID) =>
+              Effect.gen(function* () {
+                yield* execution.interrupt(sessionID)
+                yield* execution.awaitIdle(sessionID)
+                yield* jobs.cancelSession(sessionID)
+                yield* transport.close(sessionID)
+                // Keep the session available for a retry if its profile journal cannot be cleared.
+                yield* PluginProduct.removeSessionExportReceipts(sessionID).pipe(
+                  Effect.andThen(environments.clear(sessionID)),
+                  Effect.andThen(bus.publish(SessionEvent.Deleted, { sessionID })),
+                  Effect.uninterruptible,
+                )
+                yield* bus.remove(sessionID)
+              }),
+            { discard: true },
+          ),
+        (ids) =>
+          Effect.sync(() => {
+            for (const id of ids) removing.delete(id)
+          }),
+      )
+    })
+
     const result = Service.of({
       create: Effect.fn("Session.create")(function* (input) {
         const sessionID = input.id ?? SessionSchema.ID.create()
@@ -308,11 +388,7 @@ const layer = Layer.effect(
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
         const project = yield* projects.resolve(location.directory)
-        const instructionEntries = yield* PluginProduct.initialInstructions(
-          kv,
-          parent && (yield* InstructionEntry.snapshot(db, parent.id)),
-        )
-        const projected = yield* bus
+        const publish = bus
           .publish(
             SessionEvent.Created,
             {
@@ -330,7 +406,6 @@ const layer = Layer.effect(
               metadata: input.metadata ?? parent?.metadata,
               permissions: input.permissions ?? parent?.permissions,
               model: input.model,
-              instructionEntries,
             },
             { location },
           )
@@ -350,10 +425,12 @@ const layer = Layer.effect(
                 )
             }),
           )
+        const projected = yield* withExistingParent(input.parentID, publish)
         if (projected.type === "existing") return projected.session
         // TODO: Restore recorded sessions onto replacement synchronized workspaces in a future API slice.
         return yield* result.get(sessionID).pipe(Effect.orDie)
       }),
+      withExistingParent,
       fork: Effect.fn("Session.fork")(function* (input) {
         const parent = yield* result.get(input.sessionID)
         const boundary = yield* db
@@ -415,21 +492,12 @@ const layer = Layer.effect(
         return yield* environments.get(input.sessionID)
       }),
       view: (input) => sessions.forSession(input.sessionID).view(input),
-      remove: Effect.fn("Session.remove")(function* (sessionID) {
-        yield* result.get(sessionID)
-        yield* execution.interrupt(sessionID)
-        yield* execution.awaitIdle(sessionID)
-        yield* jobs.cancelSession(sessionID)
-        yield* transport.close(sessionID)
-        const children = yield* store.list({ parentID: sessionID })
-        // Delete the parent before its children: an interrupted child settles through the report
-        // path, and a report admitted just before the parent's deletion wakes an execution whose
-        // lifecycle write then fails on the deleted row.
-        yield* environments.clear(sessionID)
-        yield* bus.publish(SessionEvent.Deleted, { sessionID })
-        yield* bus.remove(sessionID)
-        yield* Effect.forEach(children, (child) => result.remove(child.id), { concurrency: 1, discard: true })
-      }),
+      remove: (sessionID) =>
+        removeTree(sessionID).pipe(
+          Effect.catchTag("Session.DeleteTreeChangedError", () => new NotFoundError({ sessionID })),
+        ),
+      treeIDs,
+      removeTree: ({ sessionID, confirmedSessionIDs }) => removeTree(sessionID, confirmedSessionIDs),
       list: Effect.fn("Session.list")(function* (input = {}) {
         const filter =
           input.cursor === undefined
@@ -438,19 +506,20 @@ const layer = Layer.effect(
         const data = yield* store.list({ ...filter, limit: input.limit ?? DefaultListLimit })
         const first = data[0]
         const last = data.at(-1)
+        const sortBy = filter["experimental.sortBy"] === "created" ? "created" : "updated"
         return {
           data,
           cursor: {
             previous: first
               ? ListCursor.make({
                   ...filter,
-                  anchor: { id: first.id, time: DateTime.toEpochMillis(first.time.updated), direction: "previous" },
+                  anchor: { id: first.id, time: DateTime.toEpochMillis(first.time[sortBy]), direction: "previous" },
                 })
               : undefined,
             next: last
               ? ListCursor.make({
                   ...filter,
-                  anchor: { id: last.id, time: DateTime.toEpochMillis(last.time.updated), direction: "next" },
+                  anchor: { id: last.id, time: DateTime.toEpochMillis(last.time[sortBy]), direction: "next" },
                 })
               : undefined,
           },
@@ -603,7 +672,6 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     Job.node,
     SessionEnvironment.node,
     Database.node,
-    KV.node,
     Bus.node,
     Project.node,
     SessionExecution.node,

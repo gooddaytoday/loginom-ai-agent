@@ -46,13 +46,18 @@ export function SessionGoLimitTray(props: {
   const location = useWorkspaceLocation()
   const [limit, setLimit] = createSignal<GoLimit>()
 
-  const model = createMemo(() => {
-    const current = props.selection()?.current()
+  // A refusal from the chosen model can arrive while its catalog is still loading.
+  const model = createMemo((previous?: string) => {
+    const chosen = props.selection()?.key()
 
-    return current && `${current.provider.id}:${current.id}`
+    return chosen ? `${chosen.providerID}:${chosen.modelID}` : previous
   })
 
-  createEffect(on(model, () => setLimit(undefined), { defer: true }))
+  createEffect(
+    on(model, (_, previous) => {
+      if (previous !== undefined) setLimit(undefined)
+    }),
+  )
 
   onCleanup(
     location().event.on("session.step.failed", (event) => {

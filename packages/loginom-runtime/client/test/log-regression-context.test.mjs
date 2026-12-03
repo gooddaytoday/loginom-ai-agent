@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {readLogRegressionBrowser,readLogRegressionContext} from '../lib/log-regression-context.mjs';
 import {workspaceUiCapability} from '../lib/workspace-ui.mjs';
 import {Page,build,origin,clone} from './support/workspace-ui-fixture.mjs';
 
 test('production DOM observes only the K-fold validation pickers and fold input in the owned partition wizard',async t=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
  t.after(()=>browser.close());const page=await browser.newPage({viewport:{width:1280,height:800}});
  const root='MF;TF-1;WizrdMCF',partition=root+';LearnPartitionWizard',validation=partition+';ValidationSettings';
  const admitted=[partition+';ByColumnMethodForm;pedPartitionColumn;ValueControl;trg_picker',partition+';ByColumnMethodForm;pedPartitionColumn;ValueControl;boundlist;Split',partition+';pedSamplingMethod;ValueControl;trg_picker',validation+';pedLearnValidationMethod;ValueControl;trg_picker',validation+';pedLearnValidationMethod;ValueControl;boundlist;K-fold_кросс-валидация',validation+';pedKFoldsSamplingMethod;ValueControl;trg_picker',validation+';pedKFoldsSamplingMethod;ValueControl;boundlist;Последовательный'];

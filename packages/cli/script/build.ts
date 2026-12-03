@@ -189,7 +189,8 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
       simulationGraphPlugin,
       modelsSnapshot,
     ],
-    external: ["node-gyp"],
+    // Bun follows ffi-rs's static requires, including its ia32 branch on Windows x64.
+    external: ["node-gyp", "@yuuang/ffi-rs-win32-ia32-msvc"],
     format: "esm",
     minify: true,
     bytecode: true,
@@ -220,6 +221,9 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
       LOGINOM_AI_AGENT_CLI_NAME: JSON.stringify(binary),
       LOGINOM_AI_AGENT_CHANNEL: `'${Script.channel}'`,
       LOGINOM_AI_AGENT_ARTIFACT: `'cli'`,
+      LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY: JSON.stringify(
+        standalone && process.env.LOGINOM_AI_AGENT_BROWSER_RECOVERY === "1",
+      ),
       // Loginom AI Agent (B2.7d): `Product.updateFeed`, the only feed the CLI's update notice asks; empty asks none (0.4).
       LOGINOM_AI_AGENT_UPDATE_FEED: JSON.stringify(process.env.LOGINOM_AI_AGENT_UPDATE_FEED?.trim() ?? ""),
       ...(highlights ? { LOGINOM_AI_AGENT_RELEASE_HIGHLIGHTS: JSON.stringify(highlights) } : {}),

@@ -909,60 +909,63 @@ async function configureImport(channel, parameters, owner,fieldsOnly,patch,bound
       requireValue(columns(await read('text_import_format', 'column value applied: ' + i + '/' + property, state =>
         state.wizard.import_columns?.fields?.find(f=>f.index===i)?.[property] === wanted[property])).find(f=>f.index===i)[property] === wanted[property], 'Column readback differs');
     }
-    if(fieldsOnly)for(const property of ['name','label','used']) {
+    if(fieldsOnly) {
       const wanted=parameters.columns[i];
       const ready=s=>s.wizard.import_columns?.page?.status==='complete_definition_page';
-      let s=await read('text_import_format','field metadata ready',ready),c=columns(s).find(f=>f.index===i);
-      if(c[property]===wanted[property])continue;
-      s=await revealPreview(s,ready);c=columns(s).find(f=>f.index===i);
-      const before={name:c.name,label:c.label,type:c.type,data_kind:c.data_kind,used:c.used};
-      const associated=c.label_associated===true;
-      for(let moves=0;moves<200;moves++) {
-        const target=s.ui.elements.find(e=>e.ref===c.cell_refs[property]);
-        if(importFieldHasCompleteLayout(s,target))break;
-        const scroller=one(s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';ImportTextFileParamsWizard;ColumnDefsTuning;grdData;grd-1;tbl'
-          &&e.allowed_actions.includes('scroll_horizontal')),'Import field has no observed horizontal scroller');
-        const delta=importFieldRevealDelta(target,scroller);
-        if(delta===0){requireValue(target?.interaction?.state==='point_observed','Import metadata cell is covered');break;}
-        await scrollField(s,c,scroller,delta);
-        s=await read('text_import_format','metadata cell revealed',ready);c=columns(s).find(f=>f.index===i);
-        requireValue(Object.keys(before).every(k=>c[k]===before[k]),'Import metadata changed while scrolling');
+      let s=await read('text_import_format','field metadata ready',ready);
+      for(const property of ['name','label','used']) {
+        let c=columns(s).find(f=>f.index===i);
+        if(c[property]===wanted[property])continue;
+        s=await revealPreview(s,ready);c=columns(s).find(f=>f.index===i);
+        const before={name:c.name,label:c.label,type:c.type,data_kind:c.data_kind,used:c.used};
+        const associated=c.label_associated===true;
+        for(let moves=0;moves<200;moves++) {
+          const target=s.ui.elements.find(e=>e.ref===c.cell_refs[property]);
+          if(importFieldHasCompleteLayout(s,target))break;
+          const scroller=one(s.ui.elements.filter(e=>e.tid===s.wizard.root_tid+';ImportTextFileParamsWizard;ColumnDefsTuning;grdData;grd-1;tbl'
+            &&e.allowed_actions.includes('scroll_horizontal')),'Import field has no observed horizontal scroller');
+          const delta=importFieldRevealDelta(target,scroller);
+          if(delta===0){requireValue(target?.interaction?.state==='point_observed','Import metadata cell is covered');break;}
+          await scrollField(s,c,scroller,delta);
+          s=await read('text_import_format','metadata cell revealed',ready);c=columns(s).find(f=>f.index===i);
+          requireValue(Object.keys(before).every(k=>c[k]===before[k]),'Import metadata changed while scrolling');
+        }
+        requireValue(s.ui.elements.find(e=>e.ref===c.cell_refs[property])?.interaction?.state==='point_observed','Import metadata reveal budget exceeded');
+        await act(s,{verb:'click',ref:c.cell_refs[property]});
+        if(property!=='used') {
+          const editorReady=state=>{const e=state.wizard.import_column_editor;return e?.status==='observed' && e.index===i
+            && e.property===property && e.name===before.name
+            && (e.label===before.label || property==='name' && associated && e.label_associated===true && e.label===e.value)
+            && e.type===before.type && e.data_kind===before.data_kind && e.used===before.used && e.original_value===before[property];};
+          const editorIdentity=state=>{
+            const e=state.wizard.import_column_editor;
+            return {owner:identity(state.wizard.owner_context),index:e.index,name:e.name,label:e.label,
+              property:e.property,value:e.value,original_value:e.original_value,type:e.type,data_kind:e.data_kind,used:e.used};
+          };
+          s=await read('text_import_format','bound metadata text editor',editorReady);
+          // Native attribute updates can invalidate the snapshot before typing,
+          // too. Refresh only a proved no-effect refusal on this unchanged editor.
+          await channel.perform({condition:'fill bound import metadata: '+i+'/'+property,initialObservation:s,
+            ready:state=>state.wizard?.stage==='text_import_format'&&editorReady(state),
+            identity:editorIdentity,
+            resolve:state=>({verb:'fill',ref:state.wizard.import_column_editor.input_ref,text:wanted[property]})});
+          s=await read('text_import_format','metadata draft text entered',state=>editorReady(state)
+            && state.wizard.import_column_editor.value===wanted[property]);
+          // A native editor may update DOM attributes after typing. Refresh only
+          // a proved pre-gesture refusal, keeping the same owner and draft value.
+          await channel.perform({condition:'commit bound import metadata: '+i+'/'+property,initialObservation:s,
+            ready:state=>state.wizard?.stage==='text_import_format'&&editorReady(state)
+              &&state.wizard.import_column_editor.value===wanted[property],
+            identity:editorIdentity,
+            resolve:state=>({verb:'press',ref:state.wizard.import_column_editor.input_ref,key:'Enter'})});
+        }
+        s=await read('text_import_format','metadata cell committed',state=>ready(state)
+          && state.wizard.import_columns.fields.find(f=>f.index===i)?.[property]===wanted[property]);
+        c=columns(s).find(f=>f.index===i);
+        requireValue(c.type===before.type && c.data_kind===before.data_kind
+          && (property==='used'||c.used===before.used) && (property==='name'||c.name===before.name)
+          && (property==='name'||property==='label'||c.label===before.label),'Metadata editing changed another column property');
       }
-      requireValue(s.ui.elements.find(e=>e.ref===c.cell_refs[property])?.interaction?.state==='point_observed','Import metadata reveal budget exceeded');
-      await act(s,{verb:'click',ref:c.cell_refs[property]});
-      if(property!=='used') {
-        const editorReady=state=>{const e=state.wizard.import_column_editor;return e?.status==='observed' && e.index===i
-          && e.property===property && e.name===before.name
-          && (e.label===before.label || property==='name' && associated && e.label_associated===true && e.label===e.value)
-          && e.type===before.type && e.data_kind===before.data_kind && e.used===before.used && e.original_value===before[property];};
-        const editorIdentity=state=>{
-          const e=state.wizard.import_column_editor;
-          return {owner:identity(state.wizard.owner_context),index:e.index,name:e.name,label:e.label,
-            property:e.property,value:e.value,original_value:e.original_value,type:e.type,data_kind:e.data_kind,used:e.used};
-        };
-        s=await read('text_import_format','bound metadata text editor',editorReady);
-        // Native attribute updates can invalidate the snapshot before typing,
-        // too. Refresh only a proved no-effect refusal on this unchanged editor.
-        await channel.perform({condition:'fill bound import metadata: '+i+'/'+property,initialObservation:s,
-          ready:state=>state.wizard?.stage==='text_import_format'&&editorReady(state),
-          identity:editorIdentity,
-          resolve:state=>({verb:'fill',ref:state.wizard.import_column_editor.input_ref,text:wanted[property]})});
-        s=await read('text_import_format','metadata draft text entered',state=>editorReady(state)
-          && state.wizard.import_column_editor.value===wanted[property]);
-        // A native editor may update DOM attributes after typing. Refresh only
-        // a proved pre-gesture refusal, keeping the same owner and draft value.
-        await channel.perform({condition:'commit bound import metadata: '+i+'/'+property,initialObservation:s,
-          ready:state=>state.wizard?.stage==='text_import_format'&&editorReady(state)
-            &&state.wizard.import_column_editor.value===wanted[property],
-          identity:editorIdentity,
-          resolve:state=>({verb:'press',ref:state.wizard.import_column_editor.input_ref,key:'Enter'})});
-      }
-      s=await read('text_import_format','metadata cell committed',state=>ready(state)
-        && state.wizard.import_columns.fields.find(f=>f.index===i)?.[property]===wanted[property]);
-      c=columns(s).find(f=>f.index===i);
-      requireValue(c.type===before.type && c.data_kind===before.data_kind
-        && (property==='used'||c.used===before.used) && (property==='name'||c.name===before.name)
-        && (property==='name'||property==='label'||c.label===before.label),'Metadata editing changed another column property');
     }
   }
   const formatted = await read('text_import_format');

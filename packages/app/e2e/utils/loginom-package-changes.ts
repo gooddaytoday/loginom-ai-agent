@@ -1,17 +1,21 @@
-import { Predicate } from "effect"
-import type { JsonValue } from "@opencode/client/promise"
+import { execFileSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
+import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import type { Page } from "@playwright/test"
-import { packageSchemaDiffFixture } from "./loginom-schema"
+import { Option, Schema } from "effect"
+import { SchemaPair } from "../../../gui-plugins/src/loginom-gui/package-schema/contract"
 import { MockRpcError } from "./mock-api"
 import {
   assistantID,
   assistantMessage,
   setupTimeline,
   sessionID,
+  executionInterrupted,
   textPart,
   toolPart,
   userMessage,
   userText,
+  validateTimelineMessages,
 } from "./timeline"
 
 const original = "/analyst/Продажи.lgp"
@@ -22,99 +26,71 @@ const version = "/analyst/Продажи — v2.lgp"
 
 const backup = "/analyst/Продажи — до правки.lgp"
 
-const revision = "ab".repeat(32)
+const revision = "9".repeat(64)
 
-const fingerprint = "cd".repeat(32)
+const savedFingerprint = "a".repeat(64)
+
+const savedRecordID = String(1).padStart(64, "0")
+
+const backupRecordID = "b".repeat(64)
 
 const schemaUrl = "https://loginom.example/agent-copy/schema"
+
+export const finalMessageID = "msg_loginom_final"
+
+export const finalPartID = "prt_loginom_final"
+
+const decodeRequest = Schema.decodeUnknownOption(Schema.Struct({ input: Schema.Json }))
+
+const decodeRecord = Schema.decodeUnknownOption(Schema.Struct({ recordID: Schema.String }))
+
+const decodePath = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.String }))
 
 const evidence = (executionId: string, rowCount: number) => ({
   run: { kind: "executed", scope: "workspace", executionId },
   table: { kind: "tableRead", executionId, rowCount },
 })
 
-function changeFacts() {
-  const port = (guid: string, direction: "input" | "output", name: string, index = 0) => ({
-    guid,
-    direction,
-    name,
-    kind: "workflow",
-    index,
-  })
+const reviewFixture = fileURLToPath(new URL("../../../loginom-agent/test/fixture/package-review.ts", import.meta.url))
 
-  const inputName = "Входной источник данных"
-  const outputName = "Соответствуют условию"
+type Case = "changes" | "setting" | "large-setting" | "oversize-setting" | "replaced-import" | "large-replaced-import"
+  | "oversize-replaced-import" | "hidden" | "ports" | "large-ports" | "range" | "union" | "credentials" | "fanout" | "snapshot-only"
+  | "encoding"
 
-  const importer = {
-    guid: "import",
-    label: "Импорт продаж",
-    ports: [port("import-out", "output", "Выходной набор данных")],
-    text_import: { file_or_url: "продажи.csv", column_separator: ";" },
+function publishedReview(scenario: Case) {
+  type Publication = {
+    metadata: {
+      loginomPackageChanges?: {
+        schemas?: { scope: string; before: JsonValue; after: JsonValue }
+        schemaPair?: { revision: string; before: JsonValue; after: JsonValue }
+      }
+    }
   }
 
-  const filter = {
-    guid: "filter",
-    label: "Фильтр по дате",
-    ports: [port("filter-in", "input", inputName), port("filter-out", "output", outputName)],
-  }
+  const fixture = scenario === "snapshot-only" ? "setting" : scenario
 
-  const revenue = {
-    guid: "revenue",
-    label: "Выручка по регионам",
-    ports: [port("revenue-in", "input", inputName)],
-    grouping_fields: [
-      { field: "Регион", role: "group", functions: null },
-      { field: "Выручка", role: "measure", functions: "gdSum" },
-    ],
-  }
+  const publication: Publication = JSON.parse(
+    execFileSync("bun", [reviewFixture, fixture, sessionID, assistantID], { encoding: "utf8" }),
+  )
 
-  const removed = {
-    guid: "old",
-    label: "Промежуточная выгрузка",
-    ports: [port("old-in", "input", inputName)],
-  }
+  const changes = publication.metadata.loginomPackageChanges
 
-  const added = {
-    guid: "missing",
-    label: "Проверка пустых значений",
-    ports: [
-      port("missing-in", "input", inputName),
-      port("missing-out", "output", outputName),
-      port("rejected-out", "output", "Не соответствуют условию", 1),
-    ],
-    filter_conditions: [{ field: "Цена", relation: "frtIsNotNull", join: "ctAnd", value: null }],
-  }
+  if (scenario !== "snapshot-only") return changes
 
-  const toFilter = { source: importer.guid, output: "import-out", target: filter.guid, input: "filter-in" }
-  const oldInput = { source: filter.guid, output: "filter-out", target: revenue.guid, input: "revenue-in" }
-  const newInput = { ...oldInput, source: added.guid, output: "missing-out" }
-  const toAdded = { ...oldInput, target: added.guid, input: "missing-in" }
+  if (!changes?.schemas) throw Error("Expected review snapshots")
 
-  const snapshot = (nodes: JsonValue[], links: (typeof oldInput)[]): JsonValue => ({
-    nodes,
-    links: links.map((link) => ({
-      source: { node_guid: link.source, port_guid: link.output },
-      target: { node_guid: link.target, port_guid: link.input },
-    })),
-  })
+  return { ...changes, edits: [], schemas: { ...changes.schemas, after: changes.schemas.before } }
+}
 
-  return {
-    edits: [
-      { kind: "node_added", node: { guid: added.guid, label: added.label } },
-      { kind: "node_removed", node: { guid: removed.guid, label: removed.label } },
-      { kind: "link_removed", link: oldInput, sourceLabel: filter.label, targetLabel: revenue.label },
-      { kind: "link_added", link: toAdded, sourceLabel: filter.label, targetLabel: added.label },
-      { kind: "link_added", link: newInput, sourceLabel: added.label, targetLabel: revenue.label },
-    ],
-    schemas: {
-      scope: "changed_nodes",
-      before: snapshot([importer, filter, revenue, removed], [toFilter, oldInput]),
-      after: snapshot(
-        [{ ...importer, text_import: { ...importer.text_import, column_separator: "," } }, filter, added, revenue],
-        [toFilter, toAdded, newInput],
-      ),
-    },
-  } satisfies Record<string, JsonValue>
+type CopyOutcome = {
+  kind: string; action?: string; path?: string; name?: string; backupPath?: string
+  fingerprint?: string; sourcePath?: string; recordID?: string
+}
+
+export function packageChangesState() {
+  const outcome: CopyOutcome = { kind: "draft" }
+
+  return { outcome, publications: 0 }
 }
 
 export async function setupPackageChanges(
@@ -123,13 +99,29 @@ export async function setupPackageChanges(
     width?: number
     busy?: boolean
     stale?: boolean
+    stopped?: "idle" | "assistant"
+    running?: boolean
+    changed?: boolean
     schema?: boolean
-    facts?: boolean
-    diagram?: boolean | "unrelated" | "missing-lineage"
+    interrupted?: "saved" | "draft"
+    interruptedDiscard?: boolean
+    interruptedUndo?: boolean
+    interruptedReplace?: boolean
+    interruptedRestore?: boolean
+    truncated?: boolean
+    renames?: number
+    newTimeline?: boolean
+    review?: Case
+    wrongSchemaRevision?: boolean
+    schemaLinkCounts?: boolean
+    state?: ReturnType<typeof packageChangesState>
   } = {},
 ) {
   const calls: { method: string; input: unknown }[] = []
+  let statusReads = 0
+  const state = options.state ?? packageChangesState()
   const oldLink = { source: "import", output: "old", target: "filter", input: "in" }
+  const continuationID = "msg_loginom_new_user"
 
   const edits: JsonValue[] = [
     { kind: "node_added", node: { guid: "missing", label: "Проверка пустых значений" } },
@@ -151,7 +143,7 @@ export async function setupPackageChanges(
     },
   ]
 
-  const changes = {
+  const defaultReview = {
     v: 1,
     sessionID,
     turnID: assistantID,
@@ -159,93 +151,233 @@ export async function setupPackageChanges(
     copyPath: copy,
     originalPath: original,
     revision,
+    edits: options.renames ? Array.from({ length: options.renames }, (_, index) => ({
+      kind: "node_renamed",
+      guid: `node-${index + 1}`,
+      from: `Старое имя ${index + 1} ${"a".repeat(110)}`,
+      to: `Узел ${index + 1} ${"b".repeat(110)}`,
+    })) : edits,
     comparison: { original: evidence("original-run", 120), copy: evidence("copy-run", 120) },
-    edits,
   } satisfies Record<string, JsonValue>
 
-  if (options.facts) Object.assign(changes, changeFacts())
+  if (options.schema) Object.assign(defaultReview, { schemaUrl })
 
-  if (options.diagram) {
-    const { before, after } = packageSchemaDiffFixture()
-    Object.assign(changes, {
-      edits:
-        options.diagram === true
-          ? []
-          : [{ kind: "node_renamed", guid: "manual", from: "Вручную", to: "Ручная правка" }],
-      schemas: {
-        before: { ...before, packagePath: options.diagram === "unrelated" ? "/other/Продажи.lgp" : original },
-        after: { ...after, packagePath: copy },
-      },
+  if (options.truncated) Object.assign(defaultReview, { summary: { added: 1, changed: 148, removed: 1 } })
+  const review = options.review ? publishedReview(options.review) : defaultReview
+
+  if (options.schemaLinkCounts) {
+    const pair = review && "schemaPair" in review ? review.schemaPair : undefined
+
+    if (!pair) throw Error("Expected a complete Save comparison")
+
+    const fixtures = Schema.decodeUnknownSync(SchemaPair)(pair)
+
+    const snapshot = (side: SchemaPair["before"], before: boolean) => ({
+      ...side,
+      workflows: side.workflows.map((workflow) => ({
+        ...workflow,
+        nodes: workflow.nodes.map((node) => ({ ...node, ports: node.ports.map((port) => ({ ...port, kind: "data" })) })),
+        links: workflow.links.map((link) =>
+          before || link.source.node_guid === "import"
+            ? { ...link, last_execution_row_count: before ? 98_765 : 0 }
+            : link,
+        ),
+      })),
     })
+
+    const mutableJson = Schema.decodeUnknownSync(Schema.MutableJson)
+
+    pair.before = mutableJson(snapshot(fixtures.before, true))
+    pair.after = mutableJson(snapshot(fixtures.after, false))
   }
 
-  if (options.schema) Object.assign(changes, { schemaUrl })
-  const metadata = {
-    loginom: {
-      v: 1,
-      operationId: "fixture-package-changes",
-      state: "settled",
-      ...(options.diagram && options.diagram !== "missing-lineage"
-        ? { agentCopy: { originalPath: original, path: copy } }
-        : {}),
-    },
-    loginomPackageChanges: changes,
+  if (options.wrongSchemaRevision) {
+    const pair = review && "schemaPair" in review ? review.schemaPair : undefined
+
+    if (!pair) throw Error("Expected a complete Save comparison")
+    pair.revision = "8".repeat(64)
   }
 
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),
     assistantMessage([
-      textPart("prt_loginom_final", "Внёс изменения в копию пакета."),
       toolPart(
-        "prt_loginom_save",
+        "prt_loginom_package_changes",
         "loginom_dock_action_run",
         "completed",
-        { action_key: "package.save_checkpoint", operation_id: "fixture-package-changes" },
+        { action_key: "package.save_checkpoint", parameters: { path: copy } },
         {
-          output: JSON.stringify({ status: "SUCCEEDED", action_key: "package.save_checkpoint" }),
-          metadata,
+          output: "",
+          metadata: review ? { loginomPackageChanges: review } : {},
         },
       ),
     ]),
-    ...(options.stale ? [userMessage(undefined, { id: "msg_loginom_new_user", created: 1700000005000 })] : []),
+    assistantMessage([textPart(finalPartID, "Внёс изменения в копию пакета.")], {
+      id: finalMessageID,
+      created: 1700000003000,
+    }),
+    ...(options.stale || options.stopped || options.running ? [
+      userMessage([userText("Улучши пакет ещё.", { id: "prt_loginom_continue" })], {
+        id: continuationID, created: 1700000005000,
+      }),
+    ] : []),
+    ...(options.stopped ? [
+      assistantMessage([], {
+        id: "msg_loginom_stopped", parentID: continuationID, created: 1700000006000,
+        error: { type: "aborted", message: "Step interrupted" },
+      }),
+    ] : []),
   ]
 
   await page.context().route("https://loginom.example/**", (route) => route.fulfill({ body: "Пакет Loginom" }))
-  await setupTimeline(page, {
+  const history: SessionMessageInfo[] = validateTimelineMessages(messages)
+
+  const timeline = await setupTimeline(page, {
     locale: "ru",
-    viewport: { width: options.width ?? 1280, height: options.diagram ? (options.width === 390 ? 844 : 1024) : 900 },
+    viewport: { width: options.width ?? 1280, height: 900 },
+    settings: { newTimeline: options.newTimeline ?? false },
     messages,
+    sessionStatus: options.running ? { [sessionID]: { type: "busy" } } : undefined,
+    pageMessages: options.running ? () => ({ items: history }) : undefined,
+    sessionMessages: options.stopped === "idle" ? [
+      ...validateTimelineMessages(messages),
+      {
+        id: "msg_loginom_idle", type: "idle", time: { created: 1700000007500 },
+        outcome: "interrupted", interruption: { reason: "user" },
+      },
+    ] : undefined,
     onRpc({ rpcID, method, body }) {
       if (rpcID !== "loginom.package-copy") return
-      calls.push({ method, input: Predicate.hasProperty(body, "input") ? body.input : undefined })
+      const input = Option.getOrUndefined(decodeRequest(body))?.input
+
+      if (method === "status") {
+        statusReads++
+
+        return { output: state.outcome }
+      }
+
+      calls.push({ method, input })
+      const { outcome } = state
+
+      // Old clients used a path alone. Keep that behavior here so the two-tab regression reaches the stale write.
+      if ((method === "undo-save" || method === "replace-original") &&
+          outcome.recordID && (outcome.kind === "saved" || outcome.action === method)) {
+        const record = Option.getOrUndefined(decodeRecord(input))
+
+        if (record && record.recordID !== outcome.recordID)
+          return new MockRpcError({ type: "copy_changed", message: "Пакет изменился после сверки карточки.", data: {} })
+      }
 
       if (method === "replace-original" && options.busy)
         return new MockRpcError({
           type: "package_busy",
-          message: "Package busy",
-          data: { packagePath: original, kind: "read_only", lockMarker: "unknown" },
+          message: "Пакет занят.",
+          data: { packagePath: original, kind: "other_loginom_session" },
         })
 
-      if (method === "save-version") return { output: { path: version, name: "Продажи — v2.lgp", fingerprint } }
-      if (method === "open") return { output: { path: copy } }
+      if (method === "replace-original" && options.changed)
+        return new MockRpcError({ type: "copy_changed", message: "Пакет изменился после сверки карточки.", data: {} })
 
-      if (method === "replace-original") return { output: { path: original, backupPath: backup } }
+      if (method === "open") {
+        const path = Option.getOrUndefined(decodePath(input))
 
-      if (method === "restore-previous") return { output: { path: original } }
+        if (path) return { output: { path } }
+      }
 
-      if (method === "undo-save" || method === "discard") return { output: {} }
+      if (method === "save-version" && options.interrupted) {
+        state.outcome = { kind: "pending", action: "save-version" }
+
+        return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+      }
+
+      if (method === "check-save" && options.interrupted === "draft") {
+        state.outcome = { kind: "draft" }
+
+        return { output: state.outcome }
+      }
+
+      if (method === "save-version" || method === "check-save") {
+        const output = {
+          path: version, name: "Продажи — v2.lgp", fingerprint: savedFingerprint,
+          recordID: String(++state.publications).padStart(64, "0"),
+        }
+
+        state.outcome = { kind: "saved", ...output }
+
+        return { output: method === "check-save" ? state.outcome : output }
+      }
+
+      if (method === "replace-original") {
+        if (options.interruptedReplace && (outcome.kind === "draft" || outcome.kind === "saved")) {
+          state.outcome = {
+            kind: "pending",
+            action: "replace-original",
+            sourcePath: outcome.path ?? copy,
+            fingerprint: outcome.fingerprint ?? revision,
+            recordID: outcome.recordID,
+          }
+
+          return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+        }
+
+        const output = { path: original, backupPath: backup, recordID: backupRecordID }
+        state.outcome = { kind: "replaced", ...output }
+
+        return { output }
+      }
+
+      if (method === "restore-previous") {
+        if (options.interruptedRestore && outcome.kind === "replaced") {
+          state.outcome = { kind: "pending", action: "restore-previous", backupPath: backup, recordID: backupRecordID }
+
+          return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+        }
+
+        state.outcome = { kind: "restored", path: original }
+
+        return { output: { path: original } }
+      }
+
+      if (method === "discard" && options.interruptedDiscard && outcome.kind === "draft") {
+        state.outcome = { kind: "pending", action: "discard" }
+
+        return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+      }
+
+      if (method === "undo-save" && options.interruptedUndo && outcome.kind === "saved") {
+        state.outcome = { kind: "pending", action: "undo-save", path: version, recordID: outcome.recordID }
+
+        return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+      }
+
+      if (method === "undo-save" || method === "discard") {
+        state.outcome = { kind: method === "undo-save" ? "draft" : "discarded" }
+
+        return { output: {} }
+      }
     },
   })
 
   return {
     card: page.getByRole("region", { name: "Изменения пакета" }),
     calls,
+    statusReads: () => statusReads,
+    timeline,
+    async interruptContinuation() {
+      history.push({
+        id: "msg_loginom_interrupted", type: "idle", time: { created: 1700000007500 },
+        outcome: "interrupted", interruption: { reason: "user" },
+      })
+      await timeline.send(executionInterrupted({ sessionID, reason: "user" }))
+    },
     sessionID,
     version,
     backup,
     copy,
     revision,
-    fingerprint,
+    savedFingerprint,
+    savedRecordID,
+    backupRecordID,
     schemaUrl,
   }
 }

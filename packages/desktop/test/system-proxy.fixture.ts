@@ -88,6 +88,7 @@ const shutdownRuntime = ManagedRuntime.make(Shutdown.layer)
 const shutdown = await shutdownRuntime.runPromise(Shutdown.Service)
 
 const lifecycle = createDriver({
+  confirmExit: async () => true,
   stop: () => shutdownRuntime.runPromise(shutdown.stop),
   resume: () => shutdownRuntime.runPromise(shutdown.resume),
   exit: () => undefined,

@@ -2,24 +2,50 @@ import { Schema } from "effect"
 import { stepOperationIdPattern } from "./step-operation-id"
 
 export const StepOperationId = Schema.String.check(Schema.isPattern(stepOperationIdPattern))
+export const ResumeWriteCheck = Schema.Struct({ sessionID: Schema.NonEmptyString })
+export const ResumeWriteResult = Schema.Struct({
+  ready: Schema.Boolean,
+  resolvedByUser: Schema.optional(Schema.Boolean),
+  resolvedCopyByUser: Schema.optional(Schema.Boolean),
+})
 const Label = Schema.String.check(Schema.isMaxLength(240))
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const StepRef = Schema.Struct({ operationId: StepOperationId, label: Label })
 const Save = Schema.Struct({ operationId: StepOperationId, path: Schema.String, throughStep: StepRef })
 export const Step = Schema.Struct({
-  outcome: Schema.Literals(["completed", "not_applied", "check_required"]),
+  outcome: Schema.Literals(["completed", "not_applied", "released", "check_required"]),
   retryAvailable: Schema.Boolean,
-  reason: Schema.optional(Schema.Literals(["unknown_write", "graph_conflict", "partial_effect"])),
+  reason: Schema.optional(Schema.Literals(["unknown_write", "graph_conflict", "partial_effect", "node_removed"])),
+  manualEditObserved: Schema.optionalKey(Schema.Literal(true)),
   persistence: Schema.Literals(["saved_through", "step_unsaved", "unknown"]),
   save: Schema.NullOr(Save),
 })
 
-export const StepMetadata = Schema.Struct({
-  v: Schema.Literal(1),
+export const WriteOutcomeInput = Schema.Struct({
+  sessionID: Schema.NonEmptyString,
+  writeID: Schema.optional(Schema.String),
+  callID: Schema.optional(Schema.NonEmptyString),
+  operationId: Schema.optional(StepOperationId),
+})
+export const WriteOutcomeAccept = Schema.Struct({ sessionID: Schema.NonEmptyString, writeID: Schema.NonEmptyString })
+export const WriteVerdict = Schema.Literals(["applied", "not_applied", "released", "unknown", "resolved_by_user"])
+export const SavedCopyReadback = Schema.Literals(["unchanged", "changed", "observed", "unavailable"])
+export const WriteOutcomeResult = Schema.Struct({
+  status: WriteVerdict,
+  writeID: Schema.optional(Schema.String),
+  operationId: Schema.optional(StepOperationId),
+  step: Schema.optional(Step),
+  readback: Schema.optional(SavedCopyReadback),
+  acceptAvailable: Schema.optional(Schema.Boolean),
+})
+
+export const StepFields = Schema.Struct({
   operationId: StepOperationId,
   state: Schema.Literal("settled"),
   step: Step,
 })
+
+export const StepMetadata = Schema.Struct({ v: Schema.Literal(1), ...StepFields.fields })
 
 export const StepCheckRequest = Schema.Struct({
   sessionID: Schema.NonEmptyString,
@@ -34,11 +60,13 @@ export const StepCheckResult = Schema.Union([
   Schema.Struct({
     state: Schema.Literal("observed"),
     retryAvailable: Schema.Boolean,
+    resumeAvailable: Schema.optional(Schema.Literal(true)),
     window: Schema.Struct({
       path: Schema.NullOr(Schema.String),
       modified: Schema.NullOr(Schema.Boolean),
-      nodeCount: Count,
-      linkCount: Count,
+      // The bound node can be observed while its graph is hidden.
+      nodeCount: Schema.NullOr(Count),
+      linkCount: Schema.NullOr(Count),
     }),
     lastConfirmedStep: Schema.NullOr(StepRef),
     graphSinceLastConfirmedStep: Schema.Literals(["same", "changed", "unknown"]),

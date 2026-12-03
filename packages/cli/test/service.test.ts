@@ -550,16 +550,10 @@ test.each([
 
 test("the original managed service contender binds when the occupied port is released", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-bind-retry-"))
-  const recognizing = Promise.withResolvers<void>()
-  const requests: string[] = []
   using listener = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(request) {
-      requests.push(new URL(request.url).pathname)
-      if (requests.length === 2) recognizing.resolve()
-      return Response.json({ unrelated: true })
-    },
+    fetch: () => new Response(),
   })
   const port = listener.port
   if (port === undefined) throw new Error("Server did not bind a port")
@@ -573,20 +567,19 @@ test("the original managed service contender binds when the occupied port is rel
       id: "stale",
       version: LOGINOM_AI_AGENT_VERSION,
       url: "http://127.0.0.1:1",
-      pid: process.pid,
+      pid: 2_147_483_647,
       password: "stale",
     }),
   )
-  const contender = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
-    env: isolatedEnv(root),
+  const bind = observeBind(root)
+  const contender = Bun.spawn(bind.command, {
+    env: { ...isolatedEnv(root), ...bind.env },
     stderr: "pipe",
     stdout: "ignore",
   })
   const stderr = new Response(contender.stderr).text()
   try {
-    // The first probe is preflight; the second only happens after start() fails to bind.
-    expect(await Promise.race([recognizing.promise.then(() => true), Bun.sleep(20_000).then(() => false)])).toBe(true)
-    expect(requests).toEqual(["/api/info", "/api/info"])
+    await bind.occupied()
     await listener.stop(true)
 
     const info = await Promise.race([
@@ -621,16 +614,10 @@ test("the original managed service contender binds when the occupied port is rel
 
 test("unresponsive managed port occupancy reports a bounded conflict", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-unresponsive-conflict-"))
-  const recognizing = Promise.withResolvers<void>()
-  const requests = { count: 0 }
   using listener = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch() {
-      requests.count += 1
-      if (requests.count === 2) recognizing.resolve()
-      return new Promise<Response>(() => {})
-    },
+    fetch: () => new Promise<Response>(() => {}),
   })
   const registration = path.join(root, "state", "loginom-ai-agent-dev", "service-local.json")
   await fs.mkdir(path.join(root, "config", "loginom-ai-agent-dev"), { recursive: true })
@@ -643,7 +630,7 @@ test("unresponsive managed port occupancy reports a bounded conflict", async () 
     id: "stale",
     version: LOGINOM_AI_AGENT_VERSION,
     url: "http://127.0.0.1:1",
-    pid: process.pid,
+    pid: 2_147_483_647,
     password: "stale",
   }
   await fs.writeFile(registration, JSON.stringify(stale))
@@ -656,14 +643,15 @@ test("unresponsive managed port occupancy reports a bounded conflict", async () 
     )
     await fs.chmod(path.join(root, "bin", "lsof"), 0o755)
   }
-  const contender = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
-    env: { ...serviceEnv(root), PATH: `${path.join(root, "bin")}${path.delimiter}${process.env.PATH}` },
+  const bind = observeBind(root)
+  const contender = Bun.spawn(bind.command, {
+    env: { ...serviceEnv(root), ...bind.env, PATH: `${path.join(root, "bin")}${path.delimiter}${process.env.PATH}` },
     stderr: "pipe",
     stdout: "pipe",
   })
 
   try {
-    expect(await Promise.race([recognizing.promise.then(() => true), Bun.sleep(20_000).then(() => false)])).toBe(true)
+    await bind.occupied()
     const exitCode = await Promise.race([contender.exited, Bun.sleep(20_000).then(() => undefined)])
     expect(exitCode).toBe(1)
     const output = (await new Response(contender.stdout).text()) + (await new Response(contender.stderr).text())
@@ -683,54 +671,39 @@ test("unresponsive managed port occupancy reports a bounded conflict", async () 
 
 test("port contender recognizes an incumbent registered during the bind race", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-bind-race-"))
-  const recognizing = Promise.withResolvers<void>()
-  const requests = { count: 0 }
   using listener = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch() {
-      requests.count += 1
-      if (requests.count === 2) recognizing.resolve()
-      return Response.json(
+    fetch: () =>
+      Response.json(
         { version: LOGINOM_AI_AGENT_VERSION, pid: process.pid, urls: [], paths: { tmp: "/tmp/opencode" } },
         { status: 503 },
-      )
-    },
+      ),
   })
   const registration = path.join(root, "state", "loginom-ai-agent-dev", "service-local.json")
   const config = path.join(root, "config", "loginom-ai-agent-dev", "service-local.json")
   await fs.mkdir(path.dirname(config), { recursive: true })
   await fs.writeFile(config, JSON.stringify({ port: listener.port }))
   await fs.mkdir(path.dirname(registration), { recursive: true })
-  await fs.writeFile(
-    registration,
-    JSON.stringify({
-      id: "stale",
-      version: "old",
-      url: "http://127.0.0.1:1",
-      pid: process.pid,
-      password: "stale",
-    }),
-  )
-  const contender = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "serve", "--service"], {
-    env: serviceEnv(root),
+  const info = {
+    id: "incumbent",
+    version: LOGINOM_AI_AGENT_VERSION,
+    url: `http://127.0.0.1:${listener.port}`,
+    pid: process.pid,
+    password: "incumbent",
+  }
+  const bind = observeBind(root, { file: registration, info })
+  const contender = Bun.spawn(bind.command, {
+    env: { ...serviceEnv(root), ...bind.env },
     stderr: "pipe",
-    stdout: "ignore",
+    stdout: "pipe",
   })
+  const stdout = new Response(contender.stdout).text()
+  const stderr = new Response(contender.stderr).text()
 
   try {
-    expect(await Promise.race([recognizing.promise.then(() => true), Bun.sleep(20_000).then(() => false)])).toBe(true)
-    await Bun.sleep(8_000)
-    const info = {
-      id: "incumbent",
-      version: LOGINOM_AI_AGENT_VERSION,
-      url: `http://127.0.0.1:${listener.port}`,
-      pid: process.pid,
-      password: "incumbent",
-    }
-    await fs.writeFile(registration, JSON.stringify(info))
-
-    expect(await Promise.race([contender.exited, Bun.sleep(20_000).then(() => undefined)])).toBe(0)
+    const code = await Promise.race([contender.exited, Bun.sleep(20_000).then(() => undefined)])
+    expect(code, code === undefined ? "Timed out waiting for the contender" : (await stdout) + (await stderr)).toBe(0)
     expect(await Bun.file(registration).json()).toEqual(info)
   } finally {
     contender.kill("SIGTERM")
@@ -747,25 +720,58 @@ test("service registration replaces a stale owner with the bound address", async
     registration,
     JSON.stringify({ id: "dead", version: "dead", url: "http://127.0.0.1:4321", pid: 2_147_483_647 }),
   )
-  try {
-    const cleanup = await Effect.runPromise(
+  const publish = (id: string) =>
+    Effect.runPromise(
       ServiceRegistration.register({
         address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 4321),
         password: "secret",
-        id: "owner",
+        id,
         file: registration,
         shutdown: Effect.never,
       }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer)),
     )
+  try {
+    const cleanup = await publish("owner")
+    await expect(publish("contender")).rejects.toThrow(`Managed service PID ${process.pid} still owns its registration`)
     expect(await Bun.file(registration).json()).toEqual({
       id: "owner",
       version: LOGINOM_AI_AGENT_VERSION,
       url: "http://127.0.0.1:4321",
       pid: process.pid,
+      processStart: expect.any(String),
       password: "secret",
     })
     await Effect.runPromise(cleanup.pipe(Effect.provide(NodeFileSystem.layer)))
     expect(await Bun.file(registration).exists()).toBe(false)
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a new live registration survives a prior legacy vacancy check", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-legacy-vacant-"))
+  const file = path.join(root, "service.json")
+  const port = await availablePort()
+  const original = { id: "original", pid: process.pid, url: `http://127.0.0.1:${port}` }
+  const replacement = { ...original, id: "replacement" }
+  const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(NodeFileSystem.layer)))
+
+  try {
+    await fs.writeFile(file, JSON.stringify(original))
+    const vacantLegacyRegistration = await run(ServiceRegistration.prepareStartup(file))
+    await fs.writeFile(file, JSON.stringify(replacement))
+
+    const publish = ServiceRegistration.register({
+      address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", port),
+      password: "fixture-password",
+      id: "contender",
+      file,
+      vacantLegacyRegistration,
+      shutdown: Effect.never,
+    }).pipe(Effect.scoped)
+    await expect(run(publish)).rejects.toThrow("still owns its registration")
+    expect(await Bun.file(file).json()).toEqual(replacement)
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
@@ -847,6 +853,33 @@ test("a failed service stays registered and owns the selected port until stopped
     await fs.rm(root, { recursive: true, force: true })
   }
 }, 30_000)
+
+function observeBind(root: string, publish?: { file: string; info: Info }) {
+  const marker = path.join(root, "bind-occupied")
+  return {
+    command: [
+      process.execPath,
+      "--preload",
+      path.join(import.meta.dir, "fixture/service-bind.ts"),
+      path.join(import.meta.dir, "../src/index.ts"),
+      "serve",
+      "--service",
+    ],
+    env: {
+      LOGINOM_AI_AGENT_TEST_BIND_FAILURE: marker,
+      LOGINOM_AI_AGENT_TEST_BIND_REGISTRATION: publish?.file,
+      LOGINOM_AI_AGENT_TEST_BIND_INCUMBENT: publish && JSON.stringify(publish.info),
+    },
+    async occupied() {
+      const file = Bun.file(marker)
+      for (let attempt = 0; attempt < 400; attempt++) {
+        if (await file.exists()) return
+        await Bun.sleep(50)
+      }
+      throw new Error("Timed out waiting for the service to hit an occupied port")
+    },
+  }
+}
 
 async function waitForInfo(file: string, accept: (info: Info) => boolean = () => true) {
   for (let attempt = 0; attempt < 400; attempt++) {

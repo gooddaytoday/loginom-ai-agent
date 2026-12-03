@@ -8,5 +8,12 @@
     "rootDir": "../..",
     "types": ["node", "bun", "vite/client"]
   },
-  "include": ["./**/*.ts", "./**/*.tsx", "../component-tests/**/*.ts", "../perf/**/*.ts", "../src/types.ts"]
+  "include": [
+    "./**/*.ts",
+    "./**/*.tsx",
+    "../component-tests/**/*.ts",
+    "../perf/**/*.ts",
+    "../playwright*.config.ts",
+    "../src/env.d.ts"
+  ]
 }

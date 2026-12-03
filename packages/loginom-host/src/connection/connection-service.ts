@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto"
 import { addAbortListener } from "node:events"
+import { get as getHttp, type IncomingMessage } from "node:http"
+import { get as getHttps } from "node:https"
 import { Option, Schema } from "effect"
 import { Loginom } from "../loginom"
 import { Address, settingsAddress } from "../settings-rpc"
 import { Product } from "@loginom-ai-agent/product"
-import { connectionStore, type ActiveConnection } from "./connection-store"
+import { connectionStore, type ActiveConnection, type ConnectionIdentity } from "./connection-store"
 import type { recoveryStore } from "./recovery-store"
 
 export type RuntimeHandle = {
   close(): Promise<void>
   reset?(): Promise<void>
   ready?: Promise<void>
+  exited?: Promise<unknown>
   beforeActivate?(): void
 }
 export type ConnectionRuntime = {
@@ -18,6 +21,7 @@ export type ConnectionRuntime = {
   prepare(candidate: ActiveConnection, switchSignal?: AbortSignal): Promise<RuntimeHandle>
 }
 const decodeCandidate = Schema.decodeUnknownOption(Loginom.Candidate)
+const credentialKeyMissing = "LOGINOM_CREDENTIAL_KEY_MISSING"
 
 function runtimeStartFailure(error: unknown) {
   return error instanceof Error && error.message === "LOGINOM_RUNTIME_TIMEOUT"
@@ -35,6 +39,7 @@ export async function connectionService(
   await store.initialize()
   const state: {
     active?: ActiveConnection
+    missingKey?: ConnectionIdentity
     handle?: RuntimeHandle
     revision: number
     generation: number
@@ -76,51 +81,55 @@ export async function connectionService(
     if (state.loading) return state.loading
     state.loading = (async (): Promise<{
       active?: ActiveConnection
+      missingKey?: ConnectionIdentity
       pending?: ActiveConnection
       latest: number
       failure?: string
       cleanupFailure?: Loginom.View["cleanupFailure"]
       pendingNotice?: string
     }> => {
-      await store.protectDesktopCredentials()
-      const active = await store.read()
+      const { active, missingKey } = await store.restore()
       const latest = await store.latestGeneration()
-      const activeGeneration = active?.generation ?? 0
-      const saved = await store.pendingForStartup(activeGeneration).catch(() => "unavailable" as const)
-      if (saved === "unavailable") return { active, latest, failure: "LOGINOM_PENDING_RESUME_FAILED" }
+      const profile = { active, missingKey, latest }
+      const keyFailure = missingKey ? credentialKeyMissing : undefined
+      const activeGeneration = active?.generation ?? missingKey?.generation ?? 0
+      const saved = await store.pendingForStartup(activeGeneration, missingKey !== undefined)
+        .catch(() => "unavailable" as const)
+      if (saved === "unavailable") return { ...profile, failure: keyFailure ?? "LOGINOM_PENDING_RESUME_FAILED" }
       if (saved && "interruptedGeneration" in saved) {
         const notApplied = saved.interruptedGeneration > activeGeneration
         const { pendingNotice, cleanupFailure } = await discardPending(notApplied ? activeGeneration : undefined)
         return {
-          active,
-          latest,
+          ...profile,
           pendingNotice,
-          failure: notApplied ? "LOGINOM_PENDING_NOT_APPLIED" : cleanupFailure,
+          failure: keyFailure ?? (notApplied ? "LOGINOM_PENDING_NOT_APPLIED" : cleanupFailure),
           cleanupFailure: notApplied ? cleanupFailure : undefined,
         }
       }
-      if (saved) return { active, latest, pending: saved }
+      if (saved) return { ...profile, pending: saved }
       return store.pendingDiscarded(activeGeneration).then(
         (pendingNotice) => ({
-          active,
-          latest,
+          ...profile,
           pendingNotice,
-          failure: pendingNotice ? "LOGINOM_PENDING_NOT_APPLIED" : undefined,
+          failure: keyFailure ?? (pendingNotice ? "LOGINOM_PENDING_NOT_APPLIED" : undefined),
         }),
-        () => ({ active, latest, failure: "LOGINOM_PENDING_RESUME_FAILED" }),
+        () => ({ ...profile, failure: keyFailure ?? "LOGINOM_PENDING_RESUME_FAILED" }),
       )
     })()
       .then(
-        ({ active, pending, latest, failure, cleanupFailure, pendingNotice }) => {
+        ({ active, missingKey, pending, latest, failure, cleanupFailure, pendingNotice }) => {
           if (state.closing) return
           state.failure = failure
           state.cleanupFailure = cleanupFailure
           state.pendingNotice = pendingNotice
           state.active = active
+          state.missingKey = missingKey
           state.setupRequired = active ? undefined : true
           state.pending = pending
-          state.revision = state.pending?.revision ?? active?.revision ?? 0
-          state.generation = Math.max(active?.generation ?? 0, pending?.generation ?? 0, latest)
+          state.revision = state.pending?.revision ?? active?.revision ?? missingKey?.revision ?? 0
+          state.generation = Math.max(
+            active?.generation ?? 0, pending?.generation ?? 0, missingKey?.generation ?? 0, latest,
+          )
           state.phase = active ? "starting" : failure ? "recoverable-error" : "unconfigured"
           if (!active) return progress()
           state.applying = runtime
@@ -157,6 +166,7 @@ export async function connectionService(
 
   function requireProfile() {
     if (state.closing) throw Error("LOGINOM_HOST_CLOSED")
+    if (state.loading) throw Error("LOGINOM_APPLICATION_PENDING")
     if (state.failure === "LOGINOM_STORE_READ_FAILED" || state.failure === "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE")
       throw Error(state.failure)
   }
@@ -177,6 +187,12 @@ export async function connectionService(
       else if (state.active)
         onApplication?.("ready", { revision: state.revision, generation: state.active.generation })
     }
+    void handle.exited?.then(() => {
+      if (state.closing || state.handle !== handle || state.readiness !== "ready") return
+      state.readiness = "recoverable-error"
+      state.runtimeFailure = "LOGINOM_RUNTIME_START_FAILED"
+      if (!state.pending) state.phase = "recoverable-error"
+    })
     if (!handle.ready) return ready()
     state.readiness = "starting"
     state.phase = state.pending ? "pending" : "starting"
@@ -208,6 +224,7 @@ export async function connectionService(
   }
   function view(): Loginom.View {
     const current = state.active
+    const identity = current ?? state.missingKey
     const failure = state.failure ?? state.runtimeFailure
     let application: Loginom.View["application"]
     if (state.pending) {
@@ -219,9 +236,9 @@ export async function connectionService(
       revision: state.revision,
       generation: current?.generation ?? 0,
       ...(state.setupRequired ? { setupRequired: state.setupRequired } : {}),
-      url: legacyAddress(current?.url ?? Product.connection.url),
-      username: current?.username ?? Product.connection.username,
-      folder: `/${current?.username ?? Product.connection.username}`,
+      url: legacyAddress(identity?.url ?? Product.connection.url),
+      username: identity?.username ?? Product.connection.username,
+      folder: `/${identity?.username ?? Product.connection.username}`,
       hasPassword: !!current?.password,
       browser: { ...state.browser },
       state: recovery?.pending().length ? "recoverable-error" : state.phase,
@@ -245,8 +262,9 @@ export async function connectionService(
     }
   }
   async function failPending(candidate: ActiveConnection, failure: string) {
-    const { pendingNotice, cleanupFailure } = await discardPending(state.active?.generation ?? 0)
-    state.failure = failure
+    const activeGeneration = state.active?.generation ?? state.missingKey?.generation ?? 0
+    const { pendingNotice, cleanupFailure } = await discardPending(activeGeneration)
+    state.failure = state.missingKey ? credentialKeyMissing : failure
     state.cleanupFailure = cleanupFailure
     state.pendingNotice = pendingNotice
     state.pending = undefined
@@ -333,6 +351,7 @@ export async function connectionService(
       }
       const previous = state.handle
       state.active = candidate
+      state.missingKey = undefined
       state.browser = state.pendingBrowser ?? { state: "unknown" }
       state.pendingBrowser = undefined
       state.handle = next
@@ -385,8 +404,14 @@ export async function connectionService(
     },
     async read() {
       if (state.closing) throw Error("LOGINOM_HOST_CLOSED")
-      if (state.failure === "LOGINOM_STORE_READ_FAILED") await loadProfile()
-      requireProfile()
+      if (
+        !state.writing &&
+        (state.failure === "LOGINOM_STORE_READ_FAILED" ||
+          state.failure === "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE" ||
+          state.failure === credentialKeyMissing)
+      )
+        await loadProfile()
+      if (state.closing) throw Error("LOGINOM_HOST_CLOSED")
       return view()
     },
     async status() {
@@ -402,8 +427,8 @@ export async function connectionService(
         await store.clearPendingDiscard()
         state.pendingNotice = undefined
         state.cleanupFailure = undefined
-        state.failure = undefined
-        if (!state.active) state.phase = "unconfigured"
+        state.failure = state.missingKey ? credentialKeyMissing : undefined
+        if (!state.active) state.phase = state.missingKey ? "recoverable-error" : "unconfigured"
       })()
       try {
         await state.acknowledging
@@ -428,11 +453,10 @@ export async function connectionService(
       const url = settings ? settingsAddress(candidate.url) : legacyAddress(candidate.url)
       const stored = state.pending ?? state.active
       if (
-        settings &&
         candidate.password.operation === "preserve" &&
-        (!stored?.password ||
-          stored.username !== candidate.username ||
-          settingsAddress(stored.url) !== url)
+        (state.missingKey ||
+          (settings &&
+            (!stored?.password || stored.username !== candidate.username || settingsAddress(stored.url) !== url)))
       )
         throw new Error("LOGINOM_PASSWORD_REQUIRED")
       const password =
@@ -511,7 +535,7 @@ export async function connectionService(
       state.writing = true
       const candidate = { ...validation.candidate, generation: state.generation + 1, revision: state.revision + 1 }
       try {
-        await store.savePending(candidate)
+        await store.savePending(candidate, state.missingKey?.generation)
       } finally {
         state.writing = false
       }
@@ -553,14 +577,25 @@ export async function connectionService(
   await loadProfile()
   return {
     beginClose,
-    // Launcher-only update gate. Keep lease activity out of the public settings API.
-    updateWorkState() {
+    // Internal quit and update gate. Keep lease activity out of the public settings API.
+    updateWorkState(uncheckedTasks?: ReadonlySet<string>) {
       return {
-        activeWork: [...leases.values()].some((lease) => lease.active),
+        activeWork: [...leases.values()].some((lease) => lease.active && !uncheckedTasks?.has(lease.task)),
         unsettledWork: [...leases.values()].some((lease) => lease.recovery) || Boolean(recovery?.pending().length),
       }
     },
     api,
+    async probe(signal: AbortSignal) {
+      const current = state.active
+      const ready = () => {
+        const status = view()
+        return !state.closing && status.state === "ready" && !status.failure
+      }
+      if (!current || !ready() || signal.aborted) return { reachable: false }
+      const lifetime = AbortSignal.any([signal, switching.signal, AbortSignal.timeout(3500)])
+      const reachable = await probeLoginom(current.url, lifetime).catch(() => false)
+      return { reachable: reachable && !lifetime.aborted && state.active === current && ready() }
+    },
     turn(id: string, task: string, active: boolean) {
       if (active) turns.set(id, task)
       else {
@@ -629,6 +664,31 @@ export async function connectionService(
       if (state.checkCleanupFailed) throw Error("LOGINOM_RUNTIME_CLEANUP_FAILED")
     },
   }
+}
+
+// Target the saved web entry point without opening a browser, a Loginom session or a package.
+async function probeLoginom(address: string, signal: AbortSignal) {
+  const saved = settingsAddress(address)
+  if (!Schema.is(Address)(saved)) return false
+  let url = new URL(saved)
+  for (let hop = 0; hop < 4; hop++) {
+    const get = url.protocol === "https:" ? getHttps : getHttp
+    // Loginom Chromium connects directly. A per-request agent avoids Node's global proxy.
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      get(url, { agent: false, signal, headers: { "cache-control": "no-cache" } }, resolve).once("error", reject)
+    })
+    const status = response.statusCode ?? 0
+    const location = response.headers.location
+    response.destroy()
+    if (status >= 200 && status < 300) return true
+    if (!location || ![301, 302, 303, 307, 308].includes(status)) return false
+    const next = new URL(location, url)
+    const upgraded = url.protocol === "http:" && next.protocol === "https:" &&
+      url.hostname === next.hostname && !url.port && !next.port
+    if (next.username || next.password || (next.origin !== url.origin && !upgraded)) return false
+    url = next
+  }
+  return false
 }
 
 // The browser adds its automation flag privately; old saved URLs may contain it.

@@ -5,6 +5,7 @@ import { produce } from "solid-js/store"
 import { Persist, persisted, removePersisted, draftPersistedKeys } from "@/runtime/persistence/storage"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { usePluginServers } from "@/runtime/plugin/servers"
+import { useBeforeSessionClose } from "@/runtime/plugin/session-close"
 import { createEffect, createSignal, getOwner, onCleanup, startTransition, untrack, type Accessor } from "solid-js"
 import type { NewSessionStartView } from "@/new-session/machine"
 import { useLocation, useNavigate } from "@solidjs/router"
@@ -26,6 +27,7 @@ import {
   createDraftComposerState,
   createMemoryComposerState,
   type ComposerState,
+  type Prompt,
   type PromptModel,
 } from "@/composer/state"
 import { appendPrompt, promptLength } from "@/composer/prompt-parts"
@@ -107,7 +109,10 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
   init: () => {
     const servers = useServers()
     const pluginServers = usePluginServers()
+    const { prepare: beforeSessionClose } = useBeforeSessionClose()
     const platform = usePlatform()
+    const draftDisposers = new Set<(draft: DraftTab) => void>()
+    const notifyDraftDisposed = (draft: DraftTab) => draftDisposers.forEach((dispose) => dispose(draft))
     const [store, setStore, _, ready] = persisted(Persist.window("tabs"), TabStorage.Tabs, [])
 
     const [recent, setRecent, , recentReady] = persisted(Persist.window("tabs.recent"), TabStorage.Recent, {
@@ -293,6 +298,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
       memory.remove(tabKey(effect.draft))
       removeDraftPersisted(effect.draft.draftID)
+      notifyDraftDisposed(effect.draft)
     }
 
     onCleanup(memory.dispose)
@@ -347,18 +353,19 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       if (next.length !== closed.length) setClosed(() => next)
     })
 
-    const navigateTab = (tab: Tab) => {
+    const navigateTab = (tab: Tab, options?: { messageID?: string }) => {
+      const href = options?.messageID ? `${tabHref(tab)}#message-${options.messageID}` : tabHref(tab)
+
       if (preview.current()) {
         void startTransition(() => {
           preview.clear()
           setRecentKey(tabKey(tab))
-          navigate(tabHref(tab))
+          navigate(href)
         })
 
         return
       }
 
-      const href = tabHref(tab)
       setRecentKey(tabKey(tab))
       navigate(href)
     }
@@ -370,7 +377,10 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       removeInfo(key)
       removeRegions(key)
 
-      if (tab.type === "draft") removeDraftPersisted(tab.draftID)
+      if (tab.type === "draft") {
+        removeDraftPersisted(tab.draftID)
+        notifyDraftDisposed(tab)
+      }
     }
 
     const preview = createSessionPreview({
@@ -430,6 +440,14 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       disposeTab(tab)
     }
 
+    const closeTargets = (tab: Tab) => {
+      if (tab.type === "draft" || pendingPromotion(promotion(), tabKey(tab))) return []
+
+      return [tab.sessionId, tab.routeSessionId].flatMap((sessionID) =>
+        sessionID ? [{ server: tab.server, sessionID }] : [],
+      )
+    }
+
     const actions = {
       preview: preview.current,
       previewSession(tab: Omit<SessionTab, "type">) {
@@ -452,6 +470,12 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
           navigate("/")
         })
+      },
+      async requestClosePreview() {
+        const current = preview.current()
+
+        if (current && (await beforeSessionClose(closeTargets(current))) && current === preview.current())
+          actions.closePreview()
       },
       sessionTab(server: ServerConnection.Key, sessionID: string) {
         const current = preview.current()
@@ -506,10 +530,17 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
 
         return tab
       },
+      onDraftDisposed(dispose: (draft: DraftTab) => void) {
+        draftDisposers.add(dispose)
+
+        return () => {
+          draftDisposers.delete(dispose)
+        }
+      },
       /** Opens a draft tab; pass `draftID` to know it before the draft opens. */
       async newDraft(
         draft: Omit<DraftTab, "type" | "draftID"> & { draftID?: string },
-        prompt?: string,
+        prompt?: string | Prompt,
         model?: PromptModel,
       ) {
         const draftID = draft.draftID ?? uuid()
@@ -529,6 +560,10 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       },
       updateDraft(draftID: string, draft: Partial<Omit<DraftTab, "type" | "draftID">>) {
         void startTransition(() => {
+          const previous = store.find((tab): tab is DraftTab => tab.type === "draft" && tab.draftID === draftID)
+
+          if (previous && draft.directory && draft.directory !== previous.directory) notifyDraftDisposed(previous)
+
           setStore(
             (tab) => tab.type === "draft" && tab.draftID === draftID,
             produce((tab) => Object.assign(tab, draft)),
@@ -608,16 +643,27 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
       // User-initiated close: records the tab so it can be reopened.
       // Cleanup paths (missing sessions, archive, server removal) go through
       // removeTab and friends directly and are not recorded.
-      closeTab(index: number) {
+      async closeTab(index: number) {
         const tab = store[index]
 
         if (!tab) return
+        const targets = closeTargets(tab)
 
-        if (tab.type === "session") updateClosed((stack) => pushClosedTab(stack, tab, index, info[tabKey(tab)]))
-        removeTab(index)
+        if (targets.length && !(await beforeSessionClose(targets))) return
+        const currentIndex = store.indexOf(tab)
+
+        if (currentIndex === -1) return
+
+        if (tab.type === "session") updateClosed((stack) => pushClosedTab(stack, tab, currentIndex, info[tabKey(tab)]))
+        removeTab(currentIndex)
       },
-      closeTabs(keys: string[], keep: Tab) {
+      async closeTabs(keys: string[], keep: Tab) {
         const removed = new Set(keys)
+        const targets = store.filter((tab) => removed.has(tabKey(tab))).flatMap(closeTargets)
+
+        if (targets.length && !(await beforeSessionClose(targets))) return
+
+        if (!store.includes(keep)) return
 
         const entries = store.flatMap((tab, index) => (removed.has(tabKey(tab)) ? [{ tab, index }] : []))
 

@@ -21,6 +21,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 import time
+from uuid import uuid4
 from zipfile import ZipFile
 
 REPO = Path(__file__).resolve().parents[2]
@@ -32,6 +33,7 @@ SCENARIOS = {
 D76_STATUS = 'PASS с ограничением платформы D76'
 EVIDENCE_UNMOVED = 'EVIDENCE_UNMOVED'
 PENDING_PORT_READBACK = 'pending native port readback'
+FINAL_SAVED_PACKAGE_PORT_MATCH = 'FINAL_SAVED_PACKAGE_PORT_MATCH'
 MAX_CASE_TURNS = 8
 # Owner decisions 16.11 logreg-{partition,kfold}-csv-by-name: native warm/reopen order differs.
 CSV_COLUMNS_BY_NAME_SCENARIOS = ('logreg-partition-sequential', 'logreg-partition-column', 'logreg-validation-kfold')
@@ -84,6 +86,44 @@ def saved_file_version(receipt):
     if (isinstance(mtime, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z', mtime)
             and type(size) is int and size > 0 and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)):
         return dict(mtime=mtime, size=size, hash=digest)
+
+
+def case_port_expected(package, targets, expected, *, save_index=None):
+    contract = dict(package_path=package, outputs=[target['output'] for target in targets],
+                    case_port_node_ids=[target['node_id'] for target in targets])
+    if save_index is not None:
+        # Later turns may rename the output or remove unrelated graph nodes.
+        outputs = [{key: value for key, value in output.items() if key != 'output_node_label'}
+                   for output in contract['outputs']]
+        return dict(contract, outputs=outputs, nodes=[], save_index=save_index)
+    return dict(contract, **{key: expected[key] for key in ('nodes', 'n18_javascript_step') if key in expected})
+
+
+def saved_port_settings_unchanged(node_ids, saves):
+    targets = {node_id.strip('{}').lower() for node_id in node_ids}
+    if not targets or len(saves) < 2:
+        return False
+    before = None
+    for save in saves:
+        nodes = {}
+        snapshot = save.get('node_settings')
+        if not isinstance(snapshot, list):
+            return False
+        for node in snapshot:
+            if not isinstance(node, dict) or not isinstance(node.get('node_id'), str):
+                return False
+            node_id = node['node_id'].strip('{}').lower()
+            if node_id not in targets:
+                continue
+            hashes = (node.get('component_sha256'), node.get('engine_sha256'))
+            if node_id in nodes or not all(isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
+                                           for digest in hashes):
+                return False
+            nodes[node_id] = hashes
+        if nodes.keys() != targets or before is not None and nodes != before:
+            return False
+        before = nodes
+    return True
 
 
 @contextmanager
@@ -1753,6 +1793,9 @@ def summary(report):
                         f"профиль: {r.get('profile')}")
         if r.get('status') == EVIDENCE_UNMOVED:
             rows.append(f"\n{EVIDENCE_UNMOVED} {r['scenario']}: {r['live_evidence_error']}; журнал: {r['live_evidence']}")
+        for turn in r.get('turns', ()):
+            if turn.get('readback_reason') == FINAL_SAVED_PACKAGE_PORT_MATCH:
+                rows.append(f"\n{turn['case']}: {FINAL_SAVED_PACKAGE_PORT_MATCH}")
     failed_edits = [(r['scenario'], turn['case'], edit)
                     for r in report['runs'] for turn in r.get('turns', [])
                     if (edit := turn.get('manual_edit')) and edit.get('failure_category')]
@@ -2058,6 +2101,22 @@ def records(path):
     for n, line in enumerate(path.read_text(errors='replace').splitlines(), 1):
         try: yield n, json.loads(line)
         except ValueError: continue
+
+
+def node_journal_refused(path):
+    with path.open(encoding='utf-8', errors='replace') as lines:
+        for line in lines:
+            if 'node_phase_refused' not in line and ('"completed"' not in line or '"node.' not in line):
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get('phase') == 'node_phase_refused' or (
+                    event.get('phase') == 'completed' and (event.get('action_key') or '').startswith('node.')
+                    and (event.get('outcome') or {}).get('status') in ('FAILED', 'NOT_APPLIED', 'AMBIGUOUS')):
+                return True
+    return False
 
 
 def validate_manual_edit(edit, case):
@@ -2483,6 +2542,10 @@ def cli_cleanup_paths(profile):
 
 
 class PackageCloseUnconfirmed(AssertionError):
+    pass
+
+
+class CasePortReadbackMismatch(AssertionError):
     pass
 
 
@@ -3627,21 +3690,29 @@ class Runner:
                     if node and port_path(owner, port) and owner.get('status') == 'SUCCEEDED':
                         candidates.append(dict(node_id=node_id, type=node['type'], label=node['label'], port=port.get('port'), data=port))
             write(folder / 'case-port-evidence.json', candidates)
+            live_turn = live and live.child is not None
+            before_next_turn = live_turn and folder.name != self.current.get('scenario')
+            intermediate = before_next_turn and not spec.get('manual_edit')
             oracle = [build / 'resources/loginom/bin/node', REPO / 'scripts/node-acceptance/case-ports.mjs',
+                      *(['--all'] if intermediate else []),
                       folder / 'expected.json', folder / 'case-port-evidence.json']
             self.phase('case-port-oracle', oracle, folder, timeout=60)
-            readback = read(folder / 'case-port-oracle.stdout')
+            targets = read(folder / 'case-port-oracle.stdout')
+
+            if intermediate:
+                write(folder / 'case-port-final-expected.json', case_port_expected(package, targets, expected,
+                      save_index=len(live.save_history) - 1))
+            readback = [target for target in targets if target.get('partial', True)]
+            check_original = readback or (before_next_turn and expected.get('nodes'))
+            if check_original:
+                write(folder / 'case-port-expected.json', case_port_expected(package, readback, expected))
+            if (check_original or intermediate) and live_turn:
+                self.current['csv'] = PENDING_PORT_READBACK
+                live.port_readbacks.append((folder, package, login, build, saved_file_version(live.turn_saved)))
+                return session, expected, None, None
             if readback:
-                write(folder / 'case-port-expected.json', dict(package_path=package,
-                    outputs=[target['output'] for target in readback],
-                    case_port_node_ids=[target['node_id'] for target in readback],
-                    **{key: expected[key] for key in ('nodes', 'n18_javascript_step') if key in expected}))
                 if live:
                     version = saved_file_version(live.turn_saved)
-                    if live.child is not None:
-                        self.current['csv'] = PENDING_PORT_READBACK
-                        live.port_readbacks.append((folder, package, login, build, version))
-                        return session, expected, None, None
                 else:
                     from run_check_live import package_save_states
                     journals = sorted((event for log in profile.rglob('execution-events.jsonl') for _, event in records(log)
@@ -4012,33 +4083,75 @@ class Runner:
             baseline['moved_node_id'] = result['delta']['changed_nodes'][0]['node_id']
         return baseline
 
-    def case_port_readback(self, folder, package, login, build, *, version):
+    def case_port_readback(self, folder, package, login, build, *, version, final=False):
         if version is None:
             return 'CASE_PORT_SAVE_VERSION_UNKNOWN'
         node = build / 'resources/loginom/bin/node'
-        saved = folder / 'case-port-save-version.json'
+        prefix = 'case-port-final' if final else 'case-port'
+        saved = folder / (prefix + '-save-version.json')
+        expected = folder / (prefix + '-expected.json')
+        output = folder / (prefix + '-readback')
         write(saved, dict(path=package, file_version=version))
         with cold_config(folder, login) as config:
-            self.phase('case-port-readback', [node, REPO / 'scripts/node-acceptance/cold-check.mjs',
+            exit_code = self.phase(prefix + '-readback', [node, REPO / 'scripts/node-acceptance/cold-check.mjs',
                 '--config', config, '--resources', build / 'resources/loginom', '--saved', saved,
-                '--expected', folder / 'case-port-expected.json', '--output', folder / 'case-port-readback'], folder)
-        result = folder / 'case-port-readback/result.json'
+                '--expected', expected, '--output', output], folder, check_exit=False)
+        result = output / 'result.json'
+        if exit_code and not result.is_file():
+            raise AssertionError(f'{prefix}-readback exit={exit_code}: {folder / (prefix + "-readback.stderr")}:1')
         verified = read(result)
         assert verified.get('path') == package and all(verified['cleanup'].get(key) is True
             for key in ('package_closed', 'logged_out')), 'CASE_PORT_READBACK_UNCONFIRMED'
-        if verified['status'] in ('PASS', 'UNKNOWN'):
-            observed = saved_file_version(verified)
-            if observed is None:
-                return 'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'
-            if observed != version:
-                return 'CASE_PORT_OPENED_FILE_VERSION_CHANGED'
+        observed = saved_file_version(verified)
+        if verified['status'] == 'FAIL' and observed == version:
+            error = verified.get('error') or 'CASE_PORT_READBACK_UNCONFIRMED'
+            if error.partition(':')[0] == 'COLD_NODE_TYPE_MISSING' or not read(expected)['case_port_node_ids']:
+                # Graph requirements belong to this Save even if port verification uses a later one.
+                raise AssertionError(error)
+            raise CasePortReadbackMismatch(error)
+        assert not exit_code and verified['status'] in ('PASS', 'UNKNOWN'), 'CASE_PORT_READBACK_UNCONFIRMED'
+        if observed is None:
+            return 'CASE_PORT_OPENED_FILE_VERSION_UNKNOWN'
+        if observed != version:
+            return 'CASE_PORT_OPENED_FILE_VERSION_CHANGED'
         assert verified['status'] == 'PASS', 'CASE_PORT_READBACK_UNCONFIRMED'
-        assert [match['node']['node_id'] for match in verified['correspondence']] == read(
-            folder / 'case-port-expected.json')['case_port_node_ids'], 'CASE_PORT_READBACK_NODE_CHANGED'
-        self.phase('case-port-sample-oracle', [node, REPO / 'scripts/node-acceptance/case-ports.mjs',
-            folder / 'expected.json', folder / 'case-port-evidence.json', result], folder, timeout=60)
+        node_ids = read(expected)['case_port_node_ids']
+        if not node_ids:
+            assert verified['correspondence'] == [], 'CASE_PORT_READBACK_NODE_CHANGED'
+            return
+        if [match['node']['node_id'] for match in verified['correspondence']] != node_ids:
+            raise CasePortReadbackMismatch('CASE_PORT_READBACK_NODE_CHANGED')
+        try:
+            self.phase(prefix + '-sample-oracle', [node, REPO / 'scripts/node-acceptance/case-ports.mjs',
+                *(['--all'] if final else []), folder / 'expected.json', folder / 'case-port-evidence.json', result],
+                folder, timeout=60)
+        except AssertionError as error:
+            raise CasePortReadbackMismatch(str(error)) from error
 
-    def close_live(self, live, *, verify_ports=True):
+    def checkpoint_live_port_readback(self, live):
+        stage, package, login, build, version = live.port_readbacks[-1]
+        if version is not None:
+            self.close_live(live, defer_ports=True)
+        try:
+            outcome = self.case_port_readback(stage, package, login, build, version=version)
+        except InterruptedError:
+            raise
+        except CasePortReadbackMismatch as error:
+            # The reader closed cleanly. Keep its failure in case this version is needed.
+            outcome = error
+        except Exception as error:
+            turn = next(turn for turn in self.current['turns'] if turn['case'] == stage.name)
+            self.fail_live_port_readback(turn, error)
+            self.finish_pending_port_readbacks(self.current, 'CASE_PORT_READBACK_SKIPPED')
+            raise
+        live.port_checkpoints[stage] = outcome
+
+    @staticmethod
+    def fail_live_port_readback(turn, error):
+        turn.update(status='UNKNOWN' if isinstance(error, TimeoutError) else 'FAIL', csv='FAIL',
+                    failure_class=str(error).split(':')[0] or type(error).__name__)
+
+    def close_live(self, live, *, verify_ports=True, defer_ports=False):
         if live.child is None:
             return
         cancellation_pending = getattr(self, 'cancel_requested', False)
@@ -4130,12 +4243,15 @@ class Runner:
             if cancelled and not cancellation_pending:
                 raise InterruptedError('LIVE_CHAIN_CANCELLED')
 
-        self.complete_live_port_readbacks(live)
+        if not defer_ports:
+            self.complete_live_port_readbacks(live)
 
     @staticmethod
-    def finish_port_readback(turn, reason):
+    def finish_port_readback(turn, reason, *, final=False):
         if reason is None:
             turn['csv'] = '— (native outputs PASS)'
+            if final:
+                turn['readback_reason'] = FINAL_SAVED_PACKAGE_PORT_MATCH
             return
         outcome = dict(csv='UNKNOWN', readback_reason=reason)
         if turn['status'] in ('PASS', 'PENDING') or turn.get('failure_class') == 'LIVE_CHAIN_CANCELLED':
@@ -4151,6 +4267,7 @@ class Runner:
 
     def complete_live_port_readbacks(self, live):
         if not live.port_readbacks:
+            live.save_history.clear()
             return
         turns = self.current['turns']
         turns_by_case = {turn['case']: turn for turn in turns}
@@ -4159,20 +4276,40 @@ class Runner:
             final_version = saved_file_version(live.saved)
             for stage, package, login, build, version in live.port_readbacks:
                 turn = turns_by_case[stage.name]
-                if version is None or final_version is None:
-                    reason = 'CASE_PORT_SAVE_VERSION_UNKNOWN'
-                elif version != final_version:
-                    reason = 'CASE_PORT_SAVE_VERSION_CHANGED'
-                else:
-                    try:
+                final = False
+                final_expected = stage / 'case-port-final-expected.json'
+                intermediate = final_expected.is_file()
+                try:
+                    checkpoint = live.port_checkpoints.get(stage)
+                    types_unverified = (isinstance(checkpoint, str)
+                                        and read(stage / 'case-port-expected.json').get('nodes'))
+                    if intermediate and not types_unverified and version is not None and final_version is not None:
+                        evidence = read(final_expected)
+                        start = evidence['save_index']
+                        saves = live.save_history[start:] if start >= 0 else []
+                        final = (len(saves) > 1 and saved_file_version(saves[0]) == version
+                                 and saved_file_version(saves[-1]) == final_version
+                                 and saved_port_settings_unchanged(evidence['case_port_node_ids'], saves))
+                    if final:
+                        reason = self.case_port_readback(stage, package, login, build, version=final_version, final=True)
+                    elif intermediate and stage in live.port_checkpoints:
+                        reason = checkpoint
+                        if isinstance(reason, CasePortReadbackMismatch):
+                            raise reason
+                    elif intermediate and not (stage / 'case-port-expected.json').is_file():
+                        reason = None  # The complete native port already passed on this turn.
+                    elif version is None or final_version is None:
+                        reason = 'CASE_PORT_SAVE_VERSION_UNKNOWN'
+                    elif version != final_version:
+                        reason = 'CASE_PORT_SAVE_VERSION_CHANGED'
+                    else:
                         reason = self.case_port_readback(stage, package, login, build, version=version)
-                    except InterruptedError:
-                        raise
-                    except Exception as error:
-                        turn.update(status='UNKNOWN' if isinstance(error, TimeoutError) else 'FAIL', csv='FAIL',
-                                    failure_class=str(error).split(':')[0] or type(error).__name__)
-                        raise
-                self.finish_port_readback(turn, reason)
+                except InterruptedError:
+                    raise
+                except Exception as error:
+                    self.fail_live_port_readback(turn, error)
+                    raise
+                self.finish_port_readback(turn, reason, final=final)
         finally:
             # A cancelled or failed cold reader may have left a lock on the package.
             reason = 'LIVE_CHAIN_CANCELLED' if getattr(self, 'cancel_requested', False) else 'CASE_PORT_READBACK_SKIPPED'
@@ -4180,13 +4317,25 @@ class Runner:
             if live.port_readbacks[-1][0].name == turns[-1]['case']:
                 self.current['csv'] = turns[-1]['csv']
             live.port_readbacks.clear()
+            live.port_checkpoints.clear()
+            live.save_history.clear()
 
-    def preserve_live_evidence(self, profile, folder):
+    def preserve_live_evidence(self, profile, folder, *, journals_only=False, keep_profile=False):
         runtime = profile / 'loginom/runtime'
-        destination = folder / 'live-evidence'
-        evidence = {path for pattern in ('execution-events.jsonl', '*-cleanup.json', 'runtime-close-*.json')
-                    for path in runtime.rglob(pattern) if not path.is_symlink() and path.is_file()}
-        if not evidence:
+        destination = folder / ('private-receipts' if journals_only else 'live-evidence')
+        key = 'private_receipts' if journals_only else 'live_evidence'
+        patterns = ('execution-events.jsonl',) if journals_only else (
+            'execution-events.jsonl', '*-cleanup.json', 'runtime-close-*.json')
+        evidence = {path for pattern in patterns for path in runtime.rglob(pattern)
+                    if not path.is_symlink() and path.is_file()}
+        if journals_only:
+            if not evidence or (self.current['status'] not in ('FAIL', 'UNKNOWN')
+                                and not any(node_journal_refused(path) for path in evidence)):
+                return
+            if keep_profile:
+                self.current[key] = str(runtime)
+                return
+        elif not evidence:
             destination.rmdir()
             return
         keep_dirs = {parent for path in evidence for parent in path.parents}
@@ -4202,6 +4351,9 @@ class Runner:
                         shutil.rmtree(entry)
 
         try:
+            if journals_only:
+                runtime.chmod(0o700)
+                destination.mkdir(mode=0o700)
             prune(runtime)
             runtime.rename(destination)
         except InterruptedError:
@@ -4212,9 +4364,10 @@ class Runner:
                                 live_evidence=str(runtime), live_evidence_error=str(error))
             self.current.setdefault('failure_class', EVIDENCE_UNMOVED)
             prune(profile)
-            destination.rmdir()
+            if destination.is_dir():
+                destination.rmdir()
         else:
-            self.current['live_evidence'] = str(destination)
+            self.current[key] = str(destination)
 
     def run(self):
         try:
@@ -4240,7 +4393,8 @@ class Runner:
                 profile, workspace = folder / 'profile', folder / 'workspace'
                 auth_path = profile / 'data/auth.json'
                 workspace.mkdir()
-                r.update(profile=str(profile), package=login['package_directory'].rstrip('/') + '/' + self.out.name + '-' + r['scenario'] + '.lgp', model=model_id)
+                package_name = f"{self.out.name}-{r['scenario']}-{uuid4().hex}.lgp"
+                r.update(profile=str(profile), package=login['package_directory'].rstrip('/') + '/' + package_name, model=model_id)
                 if variant: r['variant'] = variant
                 env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile))
                 active_turn = live = None
@@ -4322,6 +4476,9 @@ class Runner:
                                 self.failure(r, error, folder, manual_edit=edit_result)
                                 break
                             edit_result['status'] = 'PASS'
+                        elif (live and (stage / 'case-port-final-expected.json').is_file()
+                              and (stage / 'case-port-expected.json').is_file()):
+                            self.checkpoint_live_port_readback(live)
                         if spec.get('attach_all') and r.get('failure_class'):
                             break
                     if live:
@@ -4407,15 +4564,21 @@ class Runner:
                                 if live.child is not None:
                                     raise  # Do not start another scenario with a live CLI.
                     finally:
-                        if auth:
+                        if live:
+                            reason = ('LIVE_CHAIN_CANCELLED' if getattr(self, 'cancel_requested', False)
+                                      else 'CASE_PORT_READBACK_SKIPPED')
+                            self.finish_pending_port_readbacks(r, reason)
+                        if auth or not live_chain:
                             try:
-                                safe_to_remove_profile = not live_chain
+                                safe_to_remove_profile = False
                                 try:
-                                    if live_chain and (folder / 'live-evidence').is_dir():
+                                    if not live_chain:
+                                        self.preserve_live_evidence(profile, folder, journals_only=True, keep_profile=not auth)
+                                    elif (folder / 'live-evidence').is_dir():
                                         self.preserve_live_evidence(profile, folder)
                                     safe_to_remove_profile = not r.get('live_evidence_error')
                                 finally:
-                                    if profile.exists():
+                                    if auth and profile.exists():
                                         try:
                                             auth_path.unlink(missing_ok=True)
                                         finally:
@@ -4429,7 +4592,7 @@ class Runner:
                                 r['oauth_cleanup_error'] = str(error)
                                 if r['status'] not in ('FAIL', EVIDENCE_UNMOVED): self.failure(r, error, folder)
                             else:
-                                if not r.get('live_evidence_error'):
+                                if auth and not r.get('live_evidence_error'):
                                     r.pop('profile', None)
                     if r.get('dataset'):
                         try: self.cleanup_d87(folder, login, build)
@@ -4472,6 +4635,9 @@ def main():
             report = read(args.directory / 'results.json')
             if report.get('finished'):
                 print(summary(report), end='')
+                for run in report['runs']:
+                    if run.get('private_receipts'):
+                        print(f"Приватный журнал {run['scenario']}: {run['private_receipts']}")
                 return 0 if all(r['status'] in ['PASS', D76_STATUS] or (r['status'] == 'NOT_RUN' and r.get('reason') == 'PREPARE_ONLY' and r.get('preparation_only') is True) for r in report['runs']) else 1
             if time.monotonic() >= end:
                 ready = sum(r['status'] in ['PASS', D76_STATUS, 'FAIL', 'UNKNOWN', EVIDENCE_UNMOVED, 'NOT_RUN'] for r in report['runs'])

@@ -1,16 +1,18 @@
-import type { InputFile } from "./inputs"
+import { PackageUploadTarget, type InputFile } from "./inputs"
 import type { FileReference, ReferenceSnapshot } from "./file-reference"
 export * as LoginomHost from "./adapter"
 
 import { randomUUID } from "node:crypto"
 import { transport, type Port } from "./transport"
+import type { CopyRequest } from "./package-copy"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardDeleteResult, DashboardOperation, DashboardVersionList, PublicationRef, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
 import type { DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { Option, Schema } from "effect"
 import { runtimeCallTimeout } from "../../loginom-runtime/src/call-timeout.mjs"
 import { withLoginomMetadata } from "../../loginom-runtime/client/lib/loginom-feed-metadata.mjs"
-import { Busy, decodeBusy, decodeStepProgress, type DockProgress } from "./step-progress"
+import { BusySnapshot, decodeBusy, decodeManualEditProgress, decodeStepProgress, decodeVerifiedUpload, type DockProgress } from "./step-progress"
+import { NodeOutputSample, type NodeOutputReceipt } from "./node-output"
 
 const state: { connection?: ReturnType<typeof transport> } = {}
 export function connect(port: Port) {
@@ -21,10 +23,15 @@ export function disconnect() {
   state.connection?.close()
   state.connection = undefined
 }
+export async function readNodeOutput(session: string, receipt: NodeOutputReceipt) {
+  if (!state.connection) return null
+  const value = await state.connection.request("nodeOutput", { run: randomUUID(), session, receipt }, 25_000)
+  return Schema.decodeUnknownSync(Schema.NullOr(NodeOutputSample))(value)
+}
 export async function busy(session: string) {
   const connection = state.connection
   if (!connection) return null
-  return Schema.decodeUnknownSync(Schema.NullOr(Busy))(await connection.request("busy", { session }, 6_000))
+  return Schema.decodeUnknownSync(Schema.NullOr(BusySnapshot))(await connection.request("busy", { session }, 6_000))
 }
 export async function acquire(session: string) {
   const connection = state.connection
@@ -127,8 +134,34 @@ export async function acquire(session: string) {
         )
       })
     },
+    async packageCopy(input: CopyRequest, signal?: AbortSignal) {
+      const abort = () => { void connection.request("interrupt", { run }).catch(() => undefined) }
+      return queued(async () => {
+        if (signal?.aborted) return { failure: { code: "not_applied", data: {} } }
+        signal?.addEventListener("abort", abort, { once: true })
+        try {
+          return await connection.request("packageCopy", { run, ...input }, 480_000, observe)
+        } finally {
+          signal?.removeEventListener("abort", abort)
+        }
+      })
+    },
     async tools() {
       return connection.request("tools", { run }, undefined, observe)
+    },
+    async packageUploadTarget(admissionID: string, name: string) {
+      return queued(async () =>
+        Schema.decodeUnknownSync(PackageUploadTarget)(
+          await connection.request("packageUploadTarget", { run, admissionID, name }, undefined, observe),
+        ),
+      )
+    },
+    async artifactUploadTarget(artifactId: string, grantId: string) {
+      return queued(async () =>
+        Schema.decodeUnknownSync(Schema.Struct({ name: Schema.NonEmptyString, destination: Schema.NonEmptyString }))(
+          await connection.request("artifactUploadTarget", { run, artifactId, grantId }, undefined, observe),
+        ),
+      )
     },
     async call(
       name: string,
@@ -136,7 +169,7 @@ export async function acquire(session: string) {
       userMessage: string,
       signal?: AbortSignal,
       admissions?: { userMessage: string; files: InputFile[] }[],
-      packageInput?: { admissionID: string; file: InputFile },
+      packageInput?: { admissionID: string; file: InputFile; target: PackageUploadTarget },
       scanReceipt?: { profile_id: string; records: number; sha256: string; bytes: number; identity: unknown; basis: "backend_exact_scan" },
       progress?: (value: DockProgress) => void,
       invocation?: { turn: string; call: string },
@@ -156,7 +189,13 @@ export async function acquire(session: string) {
             Math.max(180_000, runtimeCallTimeout(name, args) + 30_000),
             observe,
             progress && ((value) => {
-              if (signal?.aborted || queue.released) return
+              if (queue.released) return
+              const upload = decodeVerifiedUpload(value)
+              if (packageInput && Option.isSome(upload)) {
+                progress(upload.value)
+                return
+              }
+              if (signal?.aborted) return
               if (value && typeof value === "object" && "busy" in value) {
                 const busy = decodeBusy(value.busy)
                 if (!busy) return
@@ -166,6 +205,9 @@ export async function acquire(session: string) {
                   busy,
                 })
                 if (_meta?.loginom) progress({ loginom: _meta.loginom })
+              } else if (value && typeof value === "object" && "loginomFields" in value) {
+                const fields = decodeManualEditProgress(value.loginomFields)
+                if (fields._tag === "Some") progress({ loginomFields: fields.value })
               } else {
                 const update = decodeStepProgress(value)
                 if (update) progress({ loginomStep: update })

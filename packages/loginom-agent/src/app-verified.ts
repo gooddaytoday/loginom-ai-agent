@@ -1,53 +1,8 @@
 import { Option, Schema } from "effect"
-import { Session } from "@opencode/schema/session"
-import { SessionMessage } from "@opencode/schema/session-message"
 import { defaultUserNodeReadPorts } from "../../loginom-runtime/client/lib/user-workflow.mjs"
+import type { Report, call, gap, request, summaryFact } from "./app-verified-contract"
 import { decodeLoginomMetadata, LoginomEvidence, type LoginomMetadata } from "./loginom-metadata"
 
-const request = Schema.Struct({ sessionID: Session.ID, promptID: SessionMessage.ID })
-const source = Schema.Struct({
-  operationId: Schema.NonEmptyString,
-  attempt: Schema.optional(Schema.Int),
-  messageID: Schema.String,
-  toolCallID: Schema.String,
-  nodeGuid: Schema.optional(Schema.String),
-})
-const summaryFact = Schema.Struct({
-  evidence: LoginomEvidence,
-  source,
-  relativeToSave: Schema.optional(
-    Schema.Struct({
-      timing: Schema.Literals(["before", "after"]),
-      source,
-    }),
-  ),
-})
-const reason = Schema.Literals([
-  "promptUnavailable",
-  "noTableReadReceipt",
-  "unreadTableRows",
-  "noExecutionReceipt",
-  "noSaveReceipt",
-  "noReopenedGraphReadReceipt",
-  "noSavedVersionExecutionReceipt",
-])
-const call = Schema.Struct({ messageID: Schema.String, toolCallID: Schema.String })
-const gap = Schema.Struct({
-  reason,
-  status: Schema.Literals(["notRequested", "unconfirmed"]),
-  call: Schema.optional(call),
-})
-const report = Schema.Struct({ facts: Schema.Array(summaryFact), notVerified: Schema.Array(gap) })
-
-// Core refuses `pattern` when it imports a plain JSON Schema, and the ID brands publish one. Standard Schema keeps
-// their prefix checks without that import.
-export const appVerifiedRpc = {
-  id: "loginom.appVerified",
-  methods: { summary: { input: Schema.toStandardSchemaV1(request), output: Schema.toStandardSchemaV1(report) } },
-  events: {},
-} as const
-
-const decodeRequest = Schema.decodeUnknownSync(request)
 const decodeReceipt = Schema.decodeUnknownOption(Schema.Struct({ generation: Schema.Int, loginom: Schema.Unknown }))
 const decodeInput = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -66,6 +21,7 @@ const checks = {
   executed: "noExecutionReceipt",
   saved: "noSaveReceipt",
   reopenedGraphRead: "noReopenedGraphReadReceipt",
+  savedFileRead: "noSavedFileReadReceipt",
 } as const
 type Check = keyof typeof checks
 type EvidenceKind = (typeof LoginomEvidence.Type)["kind"]
@@ -94,8 +50,8 @@ function requestedChecks(tool: string, value: unknown, admitted: LoginomMetadata
         ...(input.execution === "execute" ? ["executed" as const] : []),
       ]
     case "loginom_dock_action_run":
-      if (input.action_key === "package.save_as") return ["saved", "reopenedGraphRead"]
-      if (input.action_key === "package.save_checkpoint") return ["saved"]
+      if (input.action_key === "package.save_as") return ["saved", "reopenedGraphRead", "savedFileRead"]
+      if (input.action_key === "package.save_checkpoint") return ["saved", "savedFileRead"]
   }
   return []
 }
@@ -114,13 +70,11 @@ type Message = {
   )[]
 }
 
-type Location = { directory: string; workspaceID?: string }
 type SummarySessions = {
-  get(input: { sessionID: string }): Promise<{ id: string; location: Location }>
   turnMessages(input: typeof request.Type): Promise<readonly Message[]>
 }
 
-const unavailable = (): typeof report.Type => ({
+const unavailable = (): typeof Report.Type => ({
   facts: [],
   notVerified: [{ reason: "promptUnavailable", status: "unconfirmed" }],
 })
@@ -130,21 +84,14 @@ const saveKey = (
   start: Pick<NonNullable<LoginomMetadata["receiptWindow"]>, "runtimeId" | "documentId" | "startSequence">,
 ) => JSON.stringify([operationId, start.runtimeId, start.documentId, start.startSequence])
 
-export function appVerifiedHandler(sessions: SummarySessions, location: Location) {
-  return async (value: unknown) => {
-    const { sessionID, promptID } = decodeRequest(value)
-    const session = await sessions.get({ sessionID })
-    if (
-      session.id !== sessionID ||
-      session.location.directory !== location.directory ||
-      session.location.workspaceID !== location.workspaceID
-    )
-      return unavailable()
+export function appVerifiedHandler(sessions: SummarySessions, ownsSession: (sessionID: string) => Promise<boolean>) {
+  return async ({ sessionID, promptID }: typeof request.Type) => {
+    if (!(await ownsSession(sessionID).catch(() => false))) return unavailable()
     return appVerifiedSummary(await sessions.turnMessages({ sessionID, promptID }), promptID)
   }
 }
 
-export function appVerifiedSummary(messages: readonly Message[], promptID: string): typeof report.Type {
+export function appVerifiedSummary(messages: readonly Message[], promptID: string): typeof Report.Type {
   const start = messages.findIndex((message) => message.type === "user" && message.id === promptID)
   if (start === -1) return unavailable()
 
@@ -199,7 +146,7 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
       const { operationId, attempt, node, status, receiptWindow } = loginom
       for (const evidence of loginom.evidence ?? []) {
         if (evidence.kind !== "executed" && status !== "SUCCEEDED") continue
-        const saveEvidence = evidence.kind === "saved" || evidence.kind === "reopenedGraphRead"
+        const saveEvidence = ["saved", "reopenedGraphRead", "savedFilePresence", "savedFileRead"].includes(evidence.kind)
         if (saveEvidence) {
           if (!saveAdmission || !receiptWindow || saveAdmission !== saveKey(operationId, receiptWindow)) continue
         } else {
@@ -232,18 +179,28 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
     }
   }
 
+  const savesWithExistingFile = new Set<string>()
   const entries = [...facts.values()].filter(({ fact, saveAdmission }) => {
     if (!saveAdmission) return true
     const observed = saveAttempts.get(saveAdmission)
     if (!observed) return false
-    observed.add(fact.evidence.kind)
+    const { evidence } = fact
+    observed.add(evidence.kind)
+    if (evidence.kind === "savedFilePresence" && evidence.fileExists === true) savesWithExistingFile.add(saveAdmission)
     return true
   })
   const saves = entries
     .filter(({ fact, order }) => fact.evidence.kind === "saved" && order !== undefined)
     .sort((left, right) => (right.order?.confirmedSequence ?? 0) - (left.order?.confirmedSequence ?? 0))
-  const linked = entries.map((entry): typeof summaryFact.Type => {
-    const { fact, order } = entry
+  const confirmedSave = (admission: string | undefined) =>
+    admission !== undefined &&
+    savesWithExistingFile.has(admission) &&
+    saveAttempts.get(admission)?.has("reopenedGraphRead") === true
+  const visible = entries.filter(
+    ({ fact, saveAdmission }) => fact.evidence.kind !== "savedFileRead" || confirmedSave(saveAdmission),
+  )
+  const linked = visible.map(({ fact, order, saveAdmission }): typeof summaryFact.Type => {
+    if (fact.evidence.kind === "saved" && confirmedSave(saveAdmission)) return { ...fact, savePathConfirmed: true }
     if (fact.evidence.kind !== "executed" || !order) return fact
     for (const save of saves) {
       if (save.order?.runtimeId !== order.runtimeId || save.order.documentId !== order.documentId) continue
@@ -271,7 +228,8 @@ export function appVerifiedSummary(messages: readonly Message[], promptID: strin
       })
   }
   for (const [check, reason] of Object.entries(checks)) {
-    if (linked.some(({ evidence }) => evidence.kind === check)) continue
+    // A read omitted from the card still counts as an observed receipt.
+    if (entries.some(({ fact }) => fact.evidence.kind === check)) continue
     if (attempts.some((attempt) => attempt.checks.some((wanted) => wanted === check))) continue
     notVerified.push({ reason, status: "notRequested" })
   }

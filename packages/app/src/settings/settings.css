@@ -102,34 +102,35 @@
   initial-value: 0px;
 }
 
-/* Each edge fades in once content is hidden behind it. A list that does not overflow has no scroll timeline, so it keeps both lengths at 0.
-   The same timeline keeps the wheel inside an overflowing list at its edges. Chromium contains even a list that fits,
-   which would stop a wheel over the page list from scrolling the page. */
 @supports (animation-timeline: scroll()) {
   .settings-nav-groups {
     mask-image: linear-gradient(
       to bottom,
       transparent,
-      #000 var(--settings-nav-fade-start),
-      #000 calc(100% - var(--settings-nav-fade-end)),
+      #000 calc(var(--settings-nav-fade-enabled, 0) * var(--settings-nav-fade-start)),
+      #000 calc(100% - var(--settings-nav-fade-enabled, 0) * var(--settings-nav-fade-end)),
       transparent
     );
     animation:
       settings-nav-fade-start linear both,
       settings-nav-fade-end linear both,
-      settings-nav-contain linear both;
-    animation-timeline: scroll(self), scroll(self), scroll(self);
+      settings-nav-overflow linear;
+    animation-duration: auto;
+    /* Share one timeline so Lightning CSS keeps it out of the animation shorthand. */
+    animation-timeline: scroll(self);
+    /* Keep the overflow effect running at the bottom so Chromium releases it when the timeline becomes inactive. */
     animation-range:
       0 24px,
       calc(100% - 24px) 100%,
-      normal;
+      0% calc(100% + 1px);
   }
 }
 
-@keyframes settings-nav-contain {
+@keyframes settings-nav-overflow {
   from,
   to {
     overscroll-behavior: contain;
+    --settings-nav-fade-enabled: 1;
   }
 }
 
@@ -2386,15 +2387,6 @@
 .settings-extension-heading,
 .settings-extension-name {
   color: var(--text-strong);
-}
-
-.settings-extension-link {
-  color: var(--v2-text-text-accent) !important;
-  text-decoration: underline;
-}
-
-.settings-extension-link:hover {
-  color: var(--v2-text-text-accent-hover) !important;
 }
 
 .settings-subtabs[data-component="tabs-v2"][data-variant="pill"] > [data-slot="tabs-v2-list"]::before {

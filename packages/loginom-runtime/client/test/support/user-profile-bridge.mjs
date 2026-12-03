@@ -1,5 +1,6 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm,writeFile } from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {runInContext,runInNewContext} from 'node:vm';
@@ -83,7 +84,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         assert.equal(session.metadata.workspaceReady,false,'open must not reuse the prior READY');
       if(openFailure&&code.includes('async function prepareWorkspace(')&&!code.includes('"identityOnly":true')){
         const failure=openFailure;openFailure=null;
-        return {content:[{type:'text',text:JSON.stringify({status:'NOT_READY',reason:'UI_BLOCKED',authenticated:true,
+        return {content:[{type:'text',text:JSON.stringify({status:'NOT_READY',reason:failure.reason??'UI_BLOCKED',authenticated:true,
           trace:[{blocking_windows:{windows:[{message_box:{title:'Loginom',text:'UNIT-NONSECRET',buttons:[]}}]}}],
           created_draft:false,target:compatibility,effect_possible:failure.effect_possible,operation_id:expectedOperation})}]};
       }
@@ -143,7 +144,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     loginomUrl: 'https://loginom.invalid/?testable=true', mode: 'executor-replay', resultProfile: 'user-v1',
     actionManifestUri: catalog.manifestUri, actionManifestSha256: catalog.manifestSha256,
     storageDirectories:{inputs:'/user',packages:'/user',exports:'/user'} };
-  const bridge = await createBridge(config, session, {reauthenticateReload:async options=>{
+  const bridge = await createBridge(config, session, {browserTransport:new ExternalTransport(),reauthenticateReload:async options=>{
     reloadLogins.push(options);
     return true;
   }});
@@ -274,6 +275,18 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const packageRef={path:'/user/manual-save.lgp',name:'manual-save',persisted:true};
     stepFixture.output={status:'READY',document_id:'fixture-document',workflow_ref:nextRef,package_ref:packageRef};
     const apply=(id,args={})=>client.callTool({name:'dock_node_apply',arguments:{...undescribed,operation_id:id,...args}});
+    const treeCard=await describe({node_types:['trees.to_table'],modes:['selected_nodes']});
+    assert.notEqual(treeCard.isError,true,treeCard.content[0].text);
+    const beforeTree=browserCalls.length;
+    const rejectedTree=await apply('plain-tree-separator',{target:{kind:'new',type:'trees.to_table'},
+      inputs:[{source:{document_id:undescribed.document_id,workflow_id:undescribed.workflow_ref.workflow_id,node_id:'source-tree'},input:0,output:0}],
+      mode:'selected_nodes',parameters:{selected_paths:['/items/id'],repeat_parents:true,
+        composite_names:false,composite_labels:false,label_separator:'_'}});
+    const treeFailure=rejectedTree.structuredContent;
+    assert.equal(treeFailure.status,'NOT_APPLIED',JSON.stringify(treeFailure));
+    assert.equal(treeFailure.effect_possible,false);
+    assert.match(treeFailure.error.message,/drop label_separator or enable composite labels/);
+    assert.equal(browserCalls.length,beforeTree);
     const accepted=await apply('step-apply');
     assert.equal(accepted.isError,undefined,JSON.stringify(accepted));
     assert.equal(stepFixture.reads,1);
@@ -310,6 +323,53 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(stepFixture.admissions.length,1,'native read-only refresh must not start Apply');
     assert.equal(session.metadata.workspacePreparation.state.package_ref.read_only,true);
     session.metadata.workspacePreparation=beforeReadOnlyStep;
+
+    // A pre-write graph conflict can occur without an open wizard.
+    const stopped={operation_id:'edited-step',status:'NOT_APPLIED',effect_possible:false,cleanup_complete:true,
+      error:{code:'NODE_GRAPH_CONFLICT'}};
+    const signal=AbortSignal.timeout(8000);
+    const tracked=(name,dispatch)=>bridge.trackedStep(name,{operation_id:stopped.operation_id},dispatch,signal);
+    const conflict=await tracked('dock_node_apply',async()=>({structuredContent:stopped,content:[]}));
+    assert.equal(conflict._meta.loginomFields.step.outcome,'check_required');
+    const graphConflict=await client.callTool({name:'dock_prepare',arguments:{intent:'new_draft',operation_id:'different-draft'}});
+    assert.equal(graphConflict.isError,true);
+    const graphHelp=JSON.parse(graphConflict.content[0].text);
+    assert.deepEqual(graphHelp.next_step.arguments,{operation_id:stopped.operation_id});
+    assert.equal(graphHelp.next_step.tool,'dock_operation_inspect');
+    assert.doesNotMatch(graphHelp.next_step.instruction,/finish or cancel|wizard/i);
+    assert.equal(graphHelp.code,'OPERATION_STILL_PENDING');
+
+    // Step State separately detects a retained wizard edit.
+    stepFixture.output={status:'NOT_READY',reason:'RETAINED_DRAFT_CHANGED'};
+    await bridge.checkStepState(stopped.operation_id,signal);
+    const beforeBlockedPrepare=browserCalls.length;
+    for(const args of [
+      {intent:'open_package',package_path:'/user/Other.lgp',operation_id:'other-package'},
+      {intent:'open_package',package_path:'/user/Other.lgp',operation_id:priorPrepare.operation_id},
+      {intent:'new_draft',operation_id:'another-draft'},
+      {...priorPrepare,operation_id:'another-preparation',workflow_ref:{...refreshedRef,document_id:'fixture-document'}},
+    ]){
+      const refused=await client.callTool({name:'dock_prepare',arguments:args});
+      assert.equal(refused.isError,true,JSON.stringify(refused));
+      const result=JSON.parse(refused.content[0].text);
+      assert.equal(result.code,'RETAINED_DRAFT_CHANGED');
+      assert.equal(result.status,'NOT_APPLIED');
+      assert.equal(result.effect_possible,false);
+      assert.equal(result.cleanup_complete,true);
+      assert.match(result.next_step.instruction,/finish or cancel.*manual edits/i);
+      assert.deepEqual(result.next_step.arguments,{operation_id:stopped.operation_id});
+    }
+    assert.equal(browserCalls.length,beforeBlockedPrepare,'refused preparation leaves the edited wizard untouched');
+    const repeatedPrepare=await client.callTool({name:'dock_prepare',arguments:priorPrepare});
+    assert.equal(repeatedPrepare.isError,undefined,JSON.stringify(repeatedPrepare));
+    assert.equal(JSON.parse(repeatedPrepare.content[0].text).prepared,true);
+    const resume=await tracked('dock_node_resume',()=>assert.fail('the original step still has manual edits'));
+    assert.equal(resume.isError,true);
+    assert.match(resume.content[0].text,/Keep the manual changes/);
+    assert.equal(resume._meta.loginomFields.operationId,stopped.operation_id);
+    stepFixture.output={status:'READY',document_id:'fixture-document',workflow_ref:stepFixture.prepareRef,package_ref:packageRef,
+      graph:{complete:true,interaction_ready:true,nodes:[],links:[],foreign_links:[]},modified:true};
+    assert.equal((await bridge.checkStepState(stopped.operation_id,signal)).retryAvailable,true);
     stepFixture=null;
     // LAB-450: prepare -> local profile/scan/sample/admit (no browser calls)
     // -> first sample-delivery observation after native connection loss.
@@ -319,6 +379,9 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(restores,1);assert.equal(deliveryReads,1);
     connectionPage=null;
     reloadedPage=new Page();reloadedPage.app.Version=compatibility.loginom_build;
+    const pageEvents = new EventEmitter();
+    reloadedPage.on = pageEvents.on.bind(pageEvents);
+    reloadedPage.off = pageEvents.off.bind(pageEvents);
     Object.assign(reloadedPage.location,{origin:'https://loginom.invalid',pathname:'/'});
     Object.assign(reloadedPage.context,{innerWidth:1000,innerHeight:800,outerWidth:1000,outerHeight:900,screen:{availWidth:1000,availHeight:900}});
     class PackageTreeNode {constructor(path){this.PackageFileName=path;}}
@@ -347,6 +410,10 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const rebound=JSON.parse(reopened.content[0].text);
     assert.equal(rebound.prepared,true,JSON.stringify(rebound.workspace));assert.equal(rebound.workspace.status,'READY');
     assert.equal(rebound.workspace.package_ref.path,'/user/existing.lgp');
+    assert.deepEqual(reopened._meta?.loginom, {
+      v:1, operationId:'server-after-reload', state:'settled', status:'SUCCEEDED', kind:'read',
+    });
+    assert.equal(pageEvents.listenerCount('requestfailed'), 0);
     assert.notEqual(rebound.workspace.document_id,'fixture-document');
     assert.equal(session.metadata.storageBinding.document_id,rebound.workspace.document_id);
     const afterPrepare=await client.callTool({name:'dock_node_apply',arguments:{...undescribed,
@@ -559,5 +626,23 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         assert.equal(packageDeliveries.length,deliveriesBefore);
       }finally{await isolated.close();}
     }
+
+    const outageSession = {...session, metadata:{client:'unit-test', clientRevision:'d'.repeat(64), sessionId:'outage-read'}};
+    const outageBridge = await createBridge(config, outageSession, {browserTransport:new ExternalTransport()});
+    const outageClient = new Client({name:'outage-agent', version:'1'});
+    try {
+      const [agent, server] = InMemoryTransport.createLinkedPair();
+      await Promise.all([outageClient.connect(agent), outageBridge.server.connect(server)]);
+      expectedOperation = 'interrupted-saved-read';
+      openFailure = {reason:'LOGINOM_DISCONNECTED', effect_possible:true};
+      const interrupted = await outageClient.callTool({name:'dock_prepare', arguments:{
+        intent:'open_package', operation_id:expectedOperation, package_path:'/user/existing.lgp',
+      }});
+      assert.equal(interrupted.isError, true);
+      assert.deepEqual(interrupted._meta?.loginom, {
+        v:1, operationId:expectedOperation, state:'settled', status:'FAILED', phase:'open_interrupted', kind:'read',
+      });
+      assert.equal(outageBridge.hasReadCleanupPending(), true);
+    } finally { await outageClient.close(); await outageBridge.close(); }
   } finally { await client.close(); await bridge.close(); }
 });

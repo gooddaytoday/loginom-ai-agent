@@ -1,0 +1,120 @@
+name: Loginom e2e
+
+on:
+  push:
+    branches: [oc2-migration, ci-gate-e2e]
+  pull_request:
+    branches: [oc2-migration]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: ${{ format('{0}-{1}', github.workflow, github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  browser:
+    name: Browser (${{ matrix.suite }})
+    if: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.shard && 35 || 25 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: gate
+          - suite: gate-b
+          - suite: chromium-1
+            shard: 1/2
+          - suite: chromium-2
+            shard: 2/2
+          - suite: chromium-touch-scroll
+    defaults:
+      run:
+        working-directory: packages/app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Setup Loginom pinned inputs
+        if: matrix.suite == 'gate'
+        id: loginom-inputs
+        uses: ./.github/actions/setup-loginom-inputs
+
+      - name: Install Chromium and system dependencies
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/loginom-e2e-chromium"
+          bunx --no-install playwright install --with-deps chromium
+          echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+
+      - name: Allow the Loginom runtime Chromium sandbox
+        if: matrix.suite == 'gate'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Run Loginom gate against the production build
+        if: matrix.suite == 'gate'
+        run: bun run test:e2e:gate --workers=2 --retries=0
+        env:
+          LOGINOM_DOCK_TEST_BROWSER: ${{ steps.loginom-inputs.outputs.browsers }}/chromium-${{ steps.loginom-inputs.outputs.chromium-revision }}/chrome-linux64/chrome
+
+      - name: Run Loginom gate B against the production build
+        if: matrix.suite == 'gate-b'
+        run: bun run test:e2e:gate:b --workers=2 --retries=0 --trace=retain-on-failure
+        env:
+          PLAYWRIGHT_BUILD: '1'
+
+      - name: Run Chromium shard against the production build
+        if: matrix.shard
+        run: >-
+          bun run test:e2e:built --project=chromium --shard=${{ matrix.shard }}
+          --workers=2 --retries=0 --trace=retain-on-failure
+
+      - name: Run Chromium touch scroll against the production build
+        if: matrix.suite == 'chromium-touch-scroll'
+        run: bun run test:e2e:built --project=chromium-touch-scroll --workers=2 --retries=0 --trace=retain-on-failure
+
+      - name: Upload Playwright failure reports
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-${{ matrix.suite }}-${{ github.run_attempt }}
+          retention-days: 7
+          path: |
+            packages/app/e2e/test-results
+            packages/app/e2e/playwright-report
+
+  desktop:
+    name: Desktop (Electron)
+    if: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: packages/desktop
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: ./.github/actions/setup-bun
+
+      - name: Install Electron and display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth dbus-x11 libgtk-3-0t64 libnss3 libgbm1 libasound2t64
+          node node_modules/electron/install.js
+
+      - name: Test Desktop windows under Xvfb
+        run: xvfb-run -a bun run test:electron

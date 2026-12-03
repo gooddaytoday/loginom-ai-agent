@@ -1,6 +1,7 @@
 import type {
   FileDiffInfo,
   SessionInfo,
+  SessionMessageInfo,
   SessionStatus,
   ShellOutputInput,
   ShellOutputOutput,
@@ -66,6 +67,7 @@ export type PeekMediaUrlFn = (uri: string, mime: string) => string | undefined
 export type ToolRenderContribution = {
   readonly title: string
   handlesFailure?(metadata: NonNullable<ToolProps["metadata"]>): boolean
+  renderBeforeError?(props: ToolProps, fallback: () => JSX.Element): JSX.Element
   render(props: ToolProps, fallback: () => JSX.Element): JSX.Element
 }
 
@@ -82,6 +84,7 @@ export type ToolRenderers = {
     stopped?: boolean,
   ): ToolRenderContribution | undefined
   separate(): ToolSeparation | undefined
+  project?(messages: SessionMessageInfo[]): SessionMessageInfo[]
 }
 
 export const {

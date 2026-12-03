@@ -16,22 +16,6 @@ type FixtureInput = { id?: string; name?: string; target?: string; prompt?: stri
 /** A main-side method: SSH `start` answers with the state revision, the others with nothing. */
 type FixtureMethod = (input: FixtureInput) => number | void
 
-const settingsGui = `
-const { Plugin, SettingsPage } = require("@opencode/plugin/gui")
-exports.default = Plugin.define({
-  setup(ctx) {
-    ctx.add(SettingsPage, {
-      id: "fixture-diagnostics", group: "application", order: 40, title: "Диагностика",
-      render() {
-        const heading = document.createElement("h2")
-        heading.textContent = "Диагностика"
-        return heading
-      },
-    })
-  },
-})
-`
-
 // A desktop window. `wsl` is the Ubuntu server's endpoint (default `server`); updating Loginom AI Agent CLI restarts it on `restart`
 // (default `wsl`). `ssh` adds a saved SSH server `box`, ready on that endpoint with password `ssh-1`; each connect
 // brings up a new remote server with the next password (`ssh-2`, ...). `storage=async` stores in localStorage behind
@@ -54,6 +38,7 @@ export function mount(input: {
   /** Enables the updater Ipc; check and install reject with this message, which may be empty. */
   updater?: string | null
   groupedSettings?: boolean
+  loginomWindow?: string | null
 }) {
   const root = document.getElementById("root")
 
@@ -264,6 +249,16 @@ export function mount(input: {
     const bridge: Bridge = {
       packaged: false,
       async call(request) {
+        if (request.ipc === "loginom-gui.window" && input.loginomWindow) {
+          if (request.method === "track") return
+
+          if (request.method === "show") {
+            setStore("calls", (calls) => [...calls, JSON.stringify(request.input)])
+
+            return { focus: input.loginomWindow }
+          }
+        }
+
         if (request.ipc === "updater" && input.updater != null) throw new Error(input.updater)
         const method = methods.get(request.ipc)?.[request.method]
 
@@ -275,6 +270,8 @@ export function mount(input: {
         return result ?? null
       },
       async subscribe(ipc) {
+        if (ipc === "loginom-gui.window" && input.loginomWindow) return { available: true }
+
         if (ipc === "updater" && input.updater != null) return { available: true, state: { status: "idle" } }
 
         if (ipc === "wsl" || ipc === "ssh") return { available: true, state: snapshot(ipc) }
@@ -290,12 +287,7 @@ export function mount(input: {
       capture: async () => undefined,
       runMenubarItem: () => undefined,
       configure: () => undefined,
-      pluginGuis: async () => ({
-        plugins: input.groupedSettings
-          ? [{ id: "fixture-settings", revision: "1", code: settingsGui, options: {} }]
-          : [],
-        reserved: [],
-      }),
+      pluginGuis: async () => ({ plugins: [], reserved: [] }),
       manager: {
         list: async () => [],
         enable: async () => undefined,
@@ -340,9 +332,9 @@ export function mount(input: {
 
     return (
       <PlatformProvider value={platform}>
-        <AppBaseProviders locale={input.groupedSettings ? "ru" : input.locale}>
-          <div hidden={input.groupedSettings}>
-            <output aria-label="WSL actions">{store.calls.join(",")}</output>
+        <AppBaseProviders locale={input.groupedSettings || input.loginomWindow ? "ru" : input.locale}>
+          <div hidden={input.groupedSettings || !!input.loginomWindow}>
+            <output aria-label={input.loginomWindow ? "Loginom actions" : "WSL actions"}>{store.calls.join(",")}</output>
             {/* The WSL plugin's main side going away, as on a reload or failure, and coming back. */}
             <label>
               <input

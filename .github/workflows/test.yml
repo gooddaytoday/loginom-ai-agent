@@ -1,7 +1,6 @@
 name: loginom-checks
 
-# Product tests on Linux (B5.1m). The file keeps the name `test.yml` because
-# packages/loginom-runtime/client/test/bridge.test.mjs reads the client suite budget from this path.
+# Product tests on Linux (B5.1m).
 # check-test.yml leaves these packages out of `turbo test` (guarded by packages/product/test/loginom-checks.test.ts).
 on:
   push:
@@ -86,6 +85,11 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: packages/cli
         run: xvfb-run -a env GITHUB_ACTIONS=false bun run test
+
+      - name: Test app client
+        if: ${{ github.ref == 'refs/heads/oc2-migration' && !cancelled() && steps.ready.outcome == 'success' }}
+        working-directory: packages/client
+        run: bun run test
 
       - name: Verify Loginom workspace address and native link contracts
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}

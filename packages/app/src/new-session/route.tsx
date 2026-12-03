@@ -1,4 +1,4 @@
-import { Navigate, useSearchParams } from "@solidjs/router"
+import { Navigate } from "@solidjs/router"
 import { createMemo, ErrorBoundary, Show, type ParentProps } from "solid-js"
 import { CommentsProvider } from "@/composer/comments"
 import { FileProvider } from "@/workspaces/files/model"
@@ -9,6 +9,7 @@ import { ComposerPersistenceProvider } from "@/composer/persistence"
 import { ServerProvider, useServer } from "@/runtime/server/current"
 import { ServerConnection } from "@/runtime/server/registry"
 import { isServerIncompatible } from "@/runtime/server/health-machine"
+import { useCurrentRoute } from "@/shell/state/layout"
 import { useTabs, type DraftTab } from "@/shell/tabs/tabs"
 import { SessionUIProvider } from "@/shell/routes/session-ui-provider"
 import NewSession from "@/new-session/screen"
@@ -17,15 +18,20 @@ import { ErrorPage } from "@/shell/errors/error"
 import { SessionPanelFrame, SessionRouteFrame } from "@/session/session-frame"
 
 export function DraftRoute() {
-  const [search] = useSearchParams<{ draftId?: string }>()
+  const route = useCurrentRoute()
   const tabs = useTabs()
 
+  const activeDraft = createMemo(() => {
+    // The router's lazy query accessor can still show the previous search on the first render.
+    const current = route()
+
+    if (current.type !== "draft") return
+
+    return tabs.store.find((tab): tab is DraftTab => tab.type === "draft" && tab.draftID === current.draftID)
+  })
+
   return (
-    <Show
-      when={tabs.store.find((tab): tab is DraftTab => tab.type === "draft" && tab.draftID === search.draftId)}
-      keyed
-      fallback={tabs.ready() && <Navigate href="/" />}
-    >
+    <Show when={activeDraft()} keyed fallback={tabs.ready() && <Navigate href="/" />}>
       {(draft) => <ResolvedDraftRoute draft={draft} />}
     </Show>
   )
@@ -90,7 +96,7 @@ function ResolvedDraftContent(props: { draft: DraftTab }) {
       >
         <ModelsProvider directory={props.draft.directory}>
           <LocationProvider directory={props.draft.directory}>
-            <SessionUIProvider directory={props.draft.directory} server={props.draft.server}>
+            <SessionUIProvider directory={props.draft.directory} server={props.draft.server} draftID={props.draft.draftID}>
               <DraftProviders>
                 <NewSession draftId={props.draft.draftID} />
               </DraftProviders>

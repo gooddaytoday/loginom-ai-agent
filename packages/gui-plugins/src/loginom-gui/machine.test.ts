@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { Status } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { initial, transition, view } from "./machine"
+import type { RemotePackageSelection } from "./contract"
+import { initial, initialVariables, transition, transitionVariables, view, type VariablesSnapshot } from "./machine"
 
 const fresh = {
   revision: 0,
@@ -11,9 +12,10 @@ const fresh = {
   state: "unconfigured",
   hasPassword: false,
   failed: false,
+  recoveryPending: false,
 } satisfies Status
 
-function form(status: Status = fresh) {
+function form(status: Status & { reachable?: boolean } = fresh) {
   const loaded = transition(initial, { type: "target", available: true, now: 0 }).state
 
   return transition(loaded, { type: "status", now: 1000, attempt: loaded.attempt, result: { ok: true, value: status } })
@@ -24,7 +26,65 @@ function check(state = form()) {
   return transition(state, { type: "submit", submit: "check", now: 1000 })
 }
 
+test("the connection indicator follows Loginom reachability while the host stays ready", () => {
+  const ready: Status = { ...fresh, state: "ready", generation: 1 }
+  const outage = form({ ...ready, reachable: false })
+
+  expect(view(outage).status?.state).toBe("ready")
+  expect(view(outage)).toMatchObject({ reachable: false })
+
+  const checking = transition(outage, { type: "refresh", now: 2000, background: true }).state
+  const value = { ...ready, reachable: true }
+
+  const late = transition(checking, {
+    type: "status", attempt: outage.attempt, now: 2001, result: { ok: true, value },
+  }).state
+
+  expect(view(late)).toMatchObject({ reachable: false })
+
+  const restored = transition(checking, {
+    type: "status", attempt: checking.attempt, now: 2002, result: { ok: true, value },
+  }).state
+
+  expect(view(restored)).toMatchObject({ reachable: true })
+})
+
 const validation = { ok: true, value: { validationId: "checked", expiresAt: 5000 } } as const
+
+test("closing and reopening package variables discards the previous reply", () => {
+  const entry = {
+    kind: "loginom",
+    package: { name: "Report.lgp", path: "/user/Report.lgp", folder: "/user", size: 12, modified: "2026-11-30" },
+    connection: { server: "local", key: "account", generation: 1 },
+  } satisfies RemotePackageSelection
+
+  const snapshot = {
+    source: "saved",
+    definitionsCoverage: "complete",
+    defaultsCoverage: "complete",
+    usagesCoverage: "partial",
+    definitions: [],
+    defaults: [],
+    usages: [],
+    truncated: false,
+  } satisfies VariablesSnapshot
+
+  const first = new AbortController()
+  const second = new AbortController()
+  const started = transitionVariables(initialVariables, { type: "open", entry, attempt: first })
+  const closed = transitionVariables(started, { type: "close" })
+  const stale = { type: "settled", attempt: first, snapshot } as const
+
+  expect(transitionVariables(closed, stale).kind).toBe("closed")
+  const reopened = transitionVariables(closed, { type: "open", entry, attempt: second })
+
+  expect(transitionVariables(reopened, stale).kind).toBe("loading")
+  expect(transitionVariables(reopened, { type: "settled", attempt: second, snapshot })).toMatchObject({
+    kind: "ready",
+    snapshot,
+  })
+  expect(transitionVariables(reopened, { type: "settled", attempt: second, snapshot: null }).kind).toBe("unavailable")
+})
 
 test("an empty password belongs to the password field unless passwordless was selected", () => {
   const state = form()
@@ -35,6 +95,22 @@ test("an empty password belongs to the password field unless passwordless was se
   expect(view(failed.state).fieldErrors).toMatchObject({ password: "passwordRequired" })
   const passwordless = transition(failed.state, { type: "edit", patch: { noPassword: true } }).state
   expect(check(passwordless).effects).toMatchObject([{ type: "check", input: { password: { operation: "empty" } } }])
+})
+
+test("settings still ask for a new password after activation fails with a lost key", () => {
+  const state = form({
+    ...fresh,
+    revision: 2,
+    state: "recoverable-error",
+    failed: true,
+    secretServiceKeyMissing: true,
+    pendingNotice: "failed-activation",
+  })
+
+  expect(view(state)).toMatchObject({ message: "secretServiceKeyMissing", draft: { password: "", noPassword: false } })
+  const submitted = check(state)
+  expect(submitted.effects).toEqual([])
+  expect(view(submitted.state).fieldErrors.password).toBe("passwordRequired")
 })
 
 test("a rejected password stays on its field and allows another check", () => {
@@ -289,6 +365,39 @@ test("a lost Save reply refreshes the revision before another check", () => {
   expect(check(current).effects).toMatchObject([{ type: "check", input: { revision: 1, username: "next-user" } }])
 })
 
+test("ready cannot continue a recovery after its request failed or its revision changed", () => {
+  const pending = { ...fresh, revision: 1, generation: 1, state: "recoverable-error", failed: true,
+    recoveryPending: true, recoveryToken: "fixture-recovery" } satisfies Status
+
+  const current = form(pending)
+  const ready = { ...fresh, revision: 1, generation: 1, state: "ready" } satisfies Status
+  const start = () => transition(current, { type: "recover", input: { revision: 1, token: "fixture-recovery" } }).state
+  const recovering = start()
+
+  const failed = transition(recovering, {
+    type: "recovered", attempt: recovering.attempt, now: 1000, result: { ok: false, issue: "recoverFailed" },
+  })
+
+  expect(view(failed.state)).toMatchObject({ issue: "recoverFailed", awaitingActivation: false })
+  expect(failed.effects).toEqual([])
+
+  const refreshing = transition(failed.state, { type: "refresh", now: 2000, background: true }).state
+
+  const connected = transition(refreshing, {
+    type: "status", attempt: refreshing.attempt, now: 3000, result: { ok: true, value: ready },
+  })
+
+  expect(view(connected.state).connected).toEqual(ready)
+  expect(connected.effects).toEqual([])
+
+  const superseded = transition(start(), {
+    type: "recovered", attempt: recovering.attempt, now: 1000, result: { ok: true, value: { ...ready, revision: 2 } },
+  })
+
+  expect(view(superseded.state)).toMatchObject({ awaitingActivation: false })
+  expect(superseded.effects).toEqual([])
+})
+
 test("opening settings during connection activation keeps the form and application notice", () => {
   const applying = form({ ...fresh, revision: 1, state: "starting", application: { state: "pending", tasks: 0 } })
 
@@ -353,6 +462,29 @@ test("polling is bounded and keeps edits made while the connection is pending", 
     draft: { username: "next-user" },
   })
   expect(check(paused.state).effects).toMatchObject([{ type: "check", input: { revision: 1, username: "next-user" } }])
+})
+
+test.each([false, true])("a late ready status activates the saved connection unless explicitly reset (%s)", (reset) => {
+  const checking = transition(form(), { type: "submit", submit: "save", now: 1000 }).state
+  const saving = transition(checking, { type: "checked", attempt: checking.attempt, result: validation }).state
+  const pending = { ok: true, value: { ...fresh, revision: 1, state: "pending" } } as const
+  const applying = transition(saving, { type: "saved", attempt: saving.attempt, now: 1000, result: pending }).state
+  const paused = transition(applying, { type: "status", attempt: applying.attempt, now: 16_000, result: pending })
+  expect(view(paused.state)).toMatchObject({ busy: false, awaitingActivation: true })
+  expect(paused.effects).toEqual([])
+
+  const waiting = reset ? transition(paused.state, { type: "reset" }).state : paused.state
+  const refresh = transition(waiting, { type: "refresh", now: 18_000, background: true }).state
+
+  const failed = transition(refresh, {
+    type: "status", attempt: refresh.attempt, now: 19_000, result: { ok: false, issue: "unavailable" },
+  }).state
+
+  const retry = transition(failed, { type: "refresh", now: 21_000, background: true }).state
+  const ready = { ...fresh, revision: 1, generation: 1, state: "ready" } as const
+  const applied = transition(retry, { type: "status", attempt: retry.attempt, now: 22_000, result: { ok: true, value: ready } })
+  expect(view(applied.state)).toMatchObject({ connected: ready, awaitingActivation: false })
+  expect(applied.effects).toEqual(reset ? [] : [{ type: "activated", status: ready }])
 })
 
 test("a temporary status failure retries and refreshes the pending task count", () => {

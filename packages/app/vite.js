@@ -25,7 +25,7 @@ if (tailwindGenerate && typeof tailwindHotUpdate === "function") {
 
 // The markdown worker imports these directly, so they are served unbundled to keep worker startup
 // stable.
-const workerDeps = ["@pierre/highlights", "marked"]
+const workerDeps = ["@pierre/highlights", "katex", "marked"]
 
 // The Office previews load their wasm and fonts through `new URL(..., import.meta.url)`, which a pre-bundle would move
 // away from the files.
@@ -116,7 +116,11 @@ export default [
           format: "es",
         },
         optimizeDeps: {
-          exclude: [...workerDeps, ...officeDeps],
+          include: [
+            "@opencode/gui-plugins > @loginom-ai-agent/loginom-host > @xmldom/xmldom",
+            "@opencode/gui-plugins > @loginom-ai-agent/loginom-host > @zip.js/zip.js",
+          ],
+          exclude: [...workerDeps, ...officeDeps, "@pierre/diffs/worker/worker.js"],
           rolldownOptions: { plugins: [bundleNestedWorkerDeps, skipComponentsLab] },
         },
       }

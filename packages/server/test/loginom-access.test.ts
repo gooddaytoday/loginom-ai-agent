@@ -21,6 +21,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
 import { Location } from "@opencode/schema/location"
 import { Permission } from "@opencode/schema/permission"
+import { table } from "../../loginom-agent/src/permissions"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Skill } from "@opencode/schema/skill"
 import { Global } from "@opencode/util/global"
@@ -32,6 +33,7 @@ import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { skillDraftMarker } from "../../loginom-agent/src/conversation-skill"
 import { Dashboard } from "../../loginom-agent/src/dashboard"
 import { ServiceHost } from "../../loginom-agent/src/host"
 import { temporaryData } from "../../loginom-agent/test/fixture/temporary-data"
@@ -385,6 +387,77 @@ it.live(
       const schema = yield* test.post(`/api/rpc/loginom.package/schema?${at}`, { input: { sessionID } })
       expect(schema.status).toBe(200)
       expect(yield* Effect.promise(() => schema.json())).toEqual({ output: { snapshot: null } })
+    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+  timeout,
+)
+
+it.live(
+  "denying the save permission group refuses package copy RPCs before acquiring a Host",
+  () =>
+    Effect.gen(function* () {
+      const host = scriptedHost()
+      const test = yield* boot(undefined, { catalog: "missing", host })
+      const sessionID = yield* test.create("package copy permissions")
+      yield* test.skills
+      const at = `location[directory]=${encodeURIComponent(test.directory)}`
+      const revision = "a".repeat(64)
+      const operationId = crypto.randomUUID()
+      const requests = [
+        { action: "save-version", revision },
+        { action: "save-version", operationId },
+        { action: "check-save", revision, copyPath: "/user/copy.lgp" },
+      ]
+      const post = ({ action, ...target }: typeof requests[number]) =>
+        test.post(`/api/rpc/loginom.package-copy/${action}?${at}`, { input: { sessionID, ...target } })
+      for (const request of requests) {
+        const response = yield* post(request)
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "RpcError", type: "state_check_required" })
+      }
+      expect(host.requests("packageCopy")).toMatchObject(requests)
+      yield* test.sessions.setPermissions({
+        sessionID,
+        permissions: table.filter(({ kind }) => kind === "save").map(({ action, resource }) => ({
+          action, resource, effect: "deny" as const,
+        })),
+      })
+      for (const request of requests) {
+        const response = yield* post(request)
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "RpcError", type: "access_denied" })
+      }
+      expect(host.requests("packageCopy")).toHaveLength(requests.length)
+    }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+  timeout,
+)
+
+it.live(
+  "package copy undo and discard require an explicit target and forward it to the Host",
+  () =>
+    Effect.gen(function* () {
+      const host = scriptedHost()
+      const test = yield* boot(undefined, { catalog: "missing", host })
+      const sessionID = yield* test.create("package copy targets")
+      yield* test.skills
+      const at = `location[directory]=${encodeURIComponent(test.directory)}`
+      const path = "/user/Продажи — v2.lgp"
+      const recordID = "a".repeat(64)
+      const revision = "b".repeat(64)
+      const undo = (target: { path: string; recordID?: string }) =>
+        test.post(`/api/rpc/loginom.package-copy/undo-save?${at}`, { input: { sessionID, ...target } })
+      const discard = (target: { revision?: string }) =>
+        test.post(`/api/rpc/loginom.package-copy/discard?${at}`, { input: { sessionID, ...target } })
+
+      expect((yield* undo({ path })).status).toBe(400)
+      expect((yield* discard({})).status).toBe(400)
+      expect(host.requests("packageCopy")).toHaveLength(0)
+      const undoReply = yield* undo({ path, recordID })
+      const discardReply = yield* discard({ revision })
+      for (const response of [undoReply, discardReply]) {
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "RpcError", type: "state_check_required" })
+      }
+      expect(host.requests("packageCopy")).toMatchObject([
+        { action: "undo-save", path, recordID },
+        { action: "discard", revision },
+      ])
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   timeout,
 )
@@ -1224,6 +1297,24 @@ const dashboardOptions = (dashboard: boolean, host?: ReturnType<typeof scriptedH
 
 describe("loginom.product dashboard profile (G1, B2.9b)", () => {
   it.live(
+    "a dashboard refuses a skill draft request before the model or the conversation history",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot(undefined, dashboardOptions(true))
+        const sessionID = yield* test.create("dashboard")
+        const exit = yield* test.sessions
+          .prompt({ sessionID, text: script({ text: "end" }), metadata: { [skillDraftMarker]: true } })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) expect(String(Cause.squash(exit.cause))).toContain(denied)
+        expect(yield* test.sessions.messages({ sessionID })).toEqual([])
+        expect(yield* test.requests(sessionID)).toEqual([])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "a dashboard Location offers only its tools before any grant, leases no Host, sees no MCP server; skills, attachments and the wizard keep its base",
     () =>
       Effect.gen(function* () {
@@ -1357,10 +1448,17 @@ describe("loginom.product skill sources (G6) and direct skill activation (U3)", 
       Effect.gen(function* () {
         const test = yield* boot(undefined, { sources: true, files: sources })
         const listed = yield* test.skills
+        // package-docs is served under its virtual URI; the content must still be the packaged file's body.
+        const source = (name: string) =>
+          name === "package-docs" ? "skill://package-docs/SKILL.md" : path.join(test.resources, "skills", name, "SKILL.md")
         expect(listed.filter(product).map((skill) => [skill.id, skill.name, skill.path])).toEqual(
-          expect.arrayContaining(
-            bundled.map((name) => [name, name, path.join(test.resources, "skills", name, "SKILL.md")]),
-          ),
+          expect.arrayContaining(bundled.map((name) => [name, name, source(name)])),
+        )
+        const packaged = yield* Effect.promise(() =>
+          fs.readFile(path.join(test.resources, "skills", "package-docs", "SKILL.md"), "utf8"),
+        )
+        expect(listed.find((skill) => skill.id === "package-docs")?.content).toBe(
+          packaged.slice(packaged.indexOf("\n---\n") + 5),
         )
         expect(listed.filter(product)).toHaveLength(bundled.length)
         expect(JSON.stringify(listed)).not.toContain("IMPOSTOR")

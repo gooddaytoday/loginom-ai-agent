@@ -1,13 +1,69 @@
-import { open } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { lstat, rename, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createRedactor } from './redact.mjs';
+import { discardAuditFiles, writeAuditFile } from './audit-file-writer.mjs';
+
+function redactJournalEvent(redactor,event) {
+  const preparationErrorOwner = event?.event === 'workspace_prepared' ? event
+    : event?.phase === 'cold_package_opened' ? event.prepared
+    : event?.phase === 'cold_open_refused_native' ? event.open_failure : undefined;
+  return redactor.redact(event,{
+    preserveJsonText:true,omitWorkspaceUiText:true,sanitizeNativeErrors:true,preparationErrorOwner,
+  });
+}
 
 // Match the journal representation while retaining the original live refs.
 export function journalCopy(event){
-  const cleaned=createRedactor().redact(event,{preserveJsonText:true});
+  const cleaned=redactJournalEvent(createRedactor(),event);
   if(cleaned?.type==='redaction_failure')throw Error('Node target evidence could not be redacted');
   return cleaned;
+}
+
+// Readers may see an append before fsync. Seal the terminal row in a private
+// copy so a failed or still-pending sync leaves the published journal intact.
+async function sealJournal(path, line, { signal, publish }) {
+  const draft = path + '.' + randomUUID() + '.tmp';
+  const candidate = draft + '.ready';
+  const previous = draft + '.previous';
+  let projecting = false;
+  try {
+    const { identity, hadJournal } = await writeAuditFile({
+      operation: 'stage-journal', paths: publish ? [path, draft, previous] : [path, draft], data: line, signal,
+    });
+    signal?.throwIfAborted();
+    if (!publish) {
+      await rename(draft, path);
+      return;
+    }
+    const owns = async file => {
+      const destination = await lstat(file, { bigint: true });
+      if (identity.ino !== 0n && destination.dev === identity.dev && destination.ino === identity.ino) return true;
+      throw Error('Terminal journal publication is unconfirmed');
+    };
+    // Confirm the private candidate before attempting either public audit write.
+    await publish(() => rename(draft, candidate), () => {
+      return Promise.any([
+        owns(candidate),
+        unlink(draft).then(() => false, error => {
+          if (error.code === 'ENOENT') return true; // Only the rename can consume the exclusive draft.
+          throw error;
+        }),
+      ]);
+    }, finalize => {
+      projecting = true;
+      return finalize(candidate, path, {
+        observe: () => owns(path),
+        restore: () => hadJournal ? rename(previous, path) : unlink(path),
+        release: () => discardAuditFiles(previous),
+      });
+    });
+  } catch (error) {
+    discardAuditFiles(draft);
+    throw error;
+  } finally {
+    if (publish && !projecting) discardAuditFiles(candidate, previous);
+  }
 }
 
 // The caller awaits this record before applying a mutation. This is independent
@@ -15,20 +71,18 @@ export function journalCopy(event){
 export function createExecutionJournal({ directory, metadata, knownSecrets = [], redactor = createRedactor(knownSecrets) }) {
   const path = join(directory, 'execution-events.jsonl');
   let pending = Promise.resolve();
-  return async record => {
+  return async (record, { terminal = false, signal, publish } = {}) => {
     const write = async () => {
-      const cleaned = redactor.redact({
+      const cleaned = redactJournalEvent(redactor,{
         recorded_at: new Date().toISOString(), session_id: metadata.sessionId,
         runtime_revision: metadata.clientRevision,
         manifest_sha256: metadata.actionManifestDigest,
         target: metadata.targetIdentity ?? null, ...record,
-      }, {preserveJsonText:true});
-      const handle = await open(path,
-        constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o600);
-      try {
-        await handle.writeFile(JSON.stringify(cleaned) + '\n');
-        await handle.sync();
-      } finally { await handle.close(); }
+      });
+      const line = JSON.stringify(cleaned) + '\n';
+      if (terminal) {
+        if (cleaned.type !== 'redaction_failure') await sealJournal(path, line, { signal, publish });
+      } else await writeAuditFile({ operation: 'append', paths: [path], data: line, signal });
       if (cleaned.type === 'redaction_failure') throw new Error('Execution evidence could not be redacted');
       return cleaned;
     };

@@ -1,3 +1,5 @@
+import { TimelineInstructionSource } from "@opencode/plugin/gui/builtin"
+import { usePluginHost } from "@/runtime/plugin/host"
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { DialogFooter, DialogHeader, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { Button } from "@opencode/ui/button"
@@ -17,6 +19,7 @@ import { sessionHref } from "@/shell/routes/session"
 import { sessionTitle } from "@/session/title"
 import { showToast } from "@/shell/notifications/toast"
 import { applyTimelineMessageHandoff, timelineChildTitle, visibleTimelineMessages } from "./controller-projection"
+import { createSessionDeleteGuard } from "@/session/delete-guard"
 import {
   createSessionDeleteState,
   selectSessionDeleteView,
@@ -84,6 +87,8 @@ export function createTimelineController(input: {
   const data = server.ctx.data
   const toolRenderers = useData().toolRenderers
   const settings = useSettings()
+  const plugins = usePluginHost()
+  const instructionSources = createMemo(() => new Set(plugins.items(TimelineInstructionSource).map((item) => item.value)))
   const tabs = useTabs()
   const dialog = useDialog()
   const language = useLanguage()
@@ -123,9 +128,10 @@ export function createTimelineController(input: {
   )
 
   // A handoff projects after visibility: its prompt commits any staged revert, so the boundary does not hide it.
-  const projectedMessages = createMemo(() =>
-    applyTimelineMessageHandoff(visibleMessages(), handoffItem()!.value, input.session.data.info()),
-  )
+  const projectedMessages = createMemo(() => {
+    const messages = applyTimelineMessageHandoff(visibleMessages(), handoffItem()!.value, input.session.data.info())
+    return toolRenderers?.project?.(messages) ?? messages
+  })
 
   // Inputs that wait behind the active turn. A starting steer opens the next turn instead, so the turn before it
   // stays finished, as it will once the steer is delivered.
@@ -216,6 +222,7 @@ export function createTimelineController(input: {
     queuedCompactionIDs,
     turnDiffs: settings.general.showTurnDiffs,
     toolSeparate: toolRenderers?.separate,
+    instructionSources,
   }
 
   const projection = input.next
@@ -341,9 +348,13 @@ export function createTimelineController(input: {
       next.effects.forEach(run)
     }
 
+    const guard = createSessionDeleteGuard(dispatch)
+
     function run(effect: SessionDeleteEffect) {
+      if (effect.type === "guard.run") return guard(effect, server.ctx.prepareSessionRemove)
+
       if (effect.type === "delete.run") {
-        void Promise.try(() => data.session.remove(effect.sessionID)).then(
+        void Promise.try(effect.remove).then(
           () => dispatch({ type: "delete.succeeded", attempt: effect.attempt, target: effect.target }),
           (cause: unknown) => dispatch({ type: "delete.failed", attempt: effect.attempt, cause }),
         )
@@ -380,11 +391,10 @@ export function createTimelineController(input: {
       )
     }
 
-    onCleanup(() => dispatch({ type: "disposed" }))
-    const busy = () => selectSessionDeleteView(deleteState()).busy
+    const view = () => selectSessionDeleteView(deleteState())
 
     return (
-      <Dialog fit>
+      <Dialog fit preventEscapeDismiss={view().committing} preventBackdropDismiss={view().committing}>
         <DialogHeader hideClose>
           <DialogTitleGroup
             title={language.t("session.delete.title")}
@@ -392,12 +402,17 @@ export function createTimelineController(input: {
           />
         </DialogHeader>
         <DialogFooter>
-          <Button variant="ghost" autofocus disabled={busy()} onClick={() => dispatch({ type: "cancel.requested" })}>
+          <Button
+            variant="ghost"
+            autofocus
+            disabled={!view().canCancel}
+            onClick={() => dispatch({ type: "cancel.requested" })}
+          >
             {language.t("common.cancel")}
           </Button>
           <Button
             variant="danger"
-            disabled={busy()}
+            disabled={view().busy}
             onClick={() => dispatch({ type: "confirm.requested", target: deleteTarget(props.sessionID) })}
           >
             {language.t("session.delete.button")}
@@ -423,6 +438,7 @@ export function createTimelineController(input: {
       sessionKey: input.session.identity.sessionKey,
       sessionID: input.session.identity.sessionID,
       status: input.session.data.status,
+      pendingInputIDs,
       titleValue,
       titleLabel,
       parentID: input.session.data.parentID,

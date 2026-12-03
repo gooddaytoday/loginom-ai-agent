@@ -105,6 +105,25 @@ for(const kind of ['rejected','foreign','readonly'])test('D56c cold Open keeps t
  assert.equal(state.openFailure?.reason,kind==='rejected'?'PACKAGE_OPEN_REJECTED':kind==='foreign'?'PACKAGE_PATH_MISMATCH':'PACKAGE_READ_ONLY');
 });
 
+test('cold Open writes the interrupted preparation cause to the execution journal and result',async()=>{
+ const error={stage:'packages_menu_click',code:'MENU_UNAVAILABLE',message:'Menu unavailable; [redacted]'};
+ const state={openAttempted:true,openDeadline:Date.now(),prepared:{status:'NOT_READY',reason:'PREPARATION_INTERRUPTED',
+  effect_possible:false,preparation_error:error}};
+ const saved={path},config={loginom_url:'https://loginom.invalid/app/',workflow_profile:{loginom_user:'own'}};
+ assert.throws(()=>{
+  try{classify(state.prepared,saved,state);}catch(refusal){handleFailure(state,config,'',refusal);}
+ },{message:'COLD_PACKAGE_OPEN_NOT_READY'});
+ const records=[],writes=new Map();
+ await run({state,saved,session:'own-session',config,page:{},
+  record:async event=>records.push(event),writeFile:async(name,body)=>writes.set(name,JSON.parse(body)),
+  join:(...p)=>p.join('/'),args:{output:'cold'},context:{close:async()=>{}}});
+ const result=writes.get('cold/result.json');
+ assert.equal(result.error,'COLD_PACKAGE_OPEN_NOT_READY');
+ assert.equal(result.reason,'PREPARATION_INTERRUPTED');
+ assert.deepEqual(result.open_failure.preparation_error,error);
+ assert.deepEqual(records.find(e=>e.phase==='cold_open_refused_native').open_failure.preparation_error,error);
+});
+
 for(const scenario of ['clean writer','dirty writer','no effect','transport lost','journal failure'])test('D56c saved rejected Open runs guarded cleanup before browser: '+scenario,async()=>{
  const {makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode}=await import('../../../packages/loginom-runtime/client/lib/package-cleanup.mjs');
  // Same refusal shape as LAB-138 q5-base cold-execution-events.jsonl:1.
@@ -173,6 +192,35 @@ for(const scenario of ['executed writer','executed readonly','not executed','exe
  assert.equal(result.status,'FAIL');assert.equal(result.error,state.failure);
  assert.equal(result.cleanup.package_closed,discard);assert.equal(result.cleanup.logged_out,discard);
  assert.equal(writes.get('cold/cleanup.json').unsaved_changes_discarded,discard);
+});
+
+test('a cold version refusal waits for the UI without allowing discard and retains cleanup diagnostics',async t=>{
+ const reason='CASE_PORT_OPENED_FILE_VERSION_UNKNOWN';
+ const diagnostic={stage:'release',release_state:'pending'};
+ for(const blocker of [undefined,'mask']) await t.test(blocker??'settled',async()=>{
+  const ready=structuredClone(prepared);
+  ready.workflow_ref.navigation_path[0].label='Saved';
+  const state={prepared:ready,failure:reason,fileVersionFailure:reason,fileVersionDiagnostic:diagnostic};
+  const writes=new Map(),calls=[];
+  await run({state,saved:{path},session:'own-session',config:{loginom_url:'https://loginom.invalid/app/',workflow_profile:{loginom_user:'own'}},
+   makePackageCleanupCode,rawExecute:async code=>{
+    const [options]=JSON.parse('['+code.slice(code.lastIndexOf(')(page,')+7,-1)+']');
+    calls.push(options);
+    return blocker ? {status:'BLOCKED',reason:'DIALOG_OR_OPERATION_OPEN',blocker_kind:blocker,package_closed:false,logged_out:false} :
+     {status:'SUCCEEDED',reason:null,package_closed:true,logged_out:true};
+   },writeFile:async(name,body)=>writes.set(name,JSON.parse(body)),join:(...p)=>p.join('/'),args:{output:'cold'},
+   context:{close:async()=>{}}});
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].diagnosticWaitForIdle,true);
+  assert.equal(calls[0].diagnosticDiscard,false);
+  const result=writes.get('cold/result.json');
+  assert.equal(result.status,blocker?'FAIL':'UNKNOWN');
+  assert.equal(result.error,reason);
+  assert.deepEqual(result.file_version_diagnostic,diagnostic);
+  assert.equal(result.cleanup.blocker_kind,blocker);
+  assert.equal(result.cleanup.package_closed,!blocker);
+  assert.equal(writes.get('cold/cleanup.json').blocker_kind,blocker);
+ });
 });
 
 test('every cold execution entry marks the run as executed before dispatch',()=>{

@@ -8,14 +8,13 @@ import {
 } from "@tanstack/solid-virtual"
 import { isScrollKeyTarget, scrollKey, scrollKeyOwner, ScrollView } from "@opencode/ui/scroll-view"
 import { Predicate } from "effect"
-import { Timeline, TimelineRow } from "@opencode/session-ui/timeline/projection"
+import { Timeline, TimelineRow, type PartRef } from "@opencode/session-ui/timeline/projection"
 import { useLanguage } from "@/runtime/i18n/language"
 import {
   batch,
   createEffect,
   createMemo,
   createSignal,
-  For,
   on,
   onCleanup,
   onMount,
@@ -25,10 +24,13 @@ import {
   type JSX,
 } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
+import { Key } from "@solid-primitives/keyed"
 import { createMediaQuery } from "@solid-primitives/media"
+import { createResizeObserver } from "@solid-primitives/resize-observer"
 import type { createTimelineProjection } from "./projection"
 import { observeElementOffsetReconnectAware } from "./observe-element-offset"
 import { filterVirtualIndexes } from "./virtual-items"
+import { groupWorkedSteps } from "./worked-steps"
 import {
   ACTIVATED,
   CHECK_REQUESTED,
@@ -91,9 +93,11 @@ const cache = new Map<
   }
 >()
 
+type MountedRow = { key: string; row: TimelineRow.TimelineRow; item: VirtualItem }
+
 type Projection = Pick<
   ReturnType<typeof createTimelineProjection>,
-  "activeMessageID" | "messageByID" | "messageLastRowIndex" | "messageRowIndex" | "rowByKey" | "rows"
+  "activeMessageID" | "messageByID" | "rowByKey" | "rows"
 >
 
 type Input = {
@@ -103,7 +107,11 @@ type Input = {
   /** Whether what the user opened or closed survives a change of detail setting, as in the New timeline. */
   keepsDisclosure?: boolean
   projection: Projection
+  revealActivity?: (matches: (ref: PartRef) => boolean) => void
+  working: Accessor<boolean>
+  keepToolVisible?: (turnID: string, toolID: string) => boolean
   showHeader: Accessor<boolean>
+  extraHeaderHeight?: Accessor<number>
   /** Whether the timeline follows the newest content. Drives every anchoring decision. */
   follow: TimelineFollow
   scroll: Accessor<{ overflow: boolean; jump: boolean }>
@@ -137,20 +145,62 @@ export type TimelineRouteReveal = {
 type ViewProps = {
   header: JSX.Element
   bottomSpacer?: JSX.Element
+  bottomContent?: JSX.Element
   deferred: (row: TimelineRow.TimelineRow) => boolean
   renderRow: (row: Accessor<TimelineRow.TimelineRow>, onSizeChange?: () => void) => JSX.Element
+}
+
+function retainSelectedRows(indexes: Set<number>, rowKeys: Accessor<readonly string[]>, layer?: HTMLDivElement) {
+  const selection = layer?.ownerDocument.getSelection()
+
+  if (!layer || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return
+
+  const rowOf = (node: Node) => {
+    const element = node instanceof Element ? node : node.parentElement
+    const row = element?.closest<HTMLElement>("[data-timeline-key]")
+
+    return row?.parentElement === layer ? row : undefined
+  }
+
+  const range = selection.getRangeAt(0)
+  const start = rowOf(range.startContainer)
+  const end = rowOf(range.endContainer)
+
+  if (!start || !end || start === end) return
+
+  const keys = rowKeys()
+  const indexOf = (row: HTMLElement) => keys.indexOf(row.dataset.timelineKey ?? "")
+
+  if (!indexes.has(indexOf(start)) || !indexes.has(indexOf(end))) return
+
+  // An active or anchored row can keep the endpoints mounted while the window drops a row between them.
+  for (let row = start.nextElementSibling; row && row !== end; row = row.nextElementSibling) {
+    if (!(row instanceof HTMLElement)) continue
+    const index = indexOf(row)
+
+    if (index >= 0) indexes.add(index)
+  }
 }
 
 export function createTimelineVirtualizer(input: Input) {
   const language = useLanguage()
   const active = () => input.active?.() !== false
   const isDesktop = createMediaQuery("(min-width: 768px)")
-  const topOffset = () => (input.showHeader() ? 64 : isDesktop() ? 0 : 16)
+  const extraHeaderHeight = input.extraHeaderHeight ?? (() => 0)
+  const topOffset = () => (input.showHeader() ? 64 + extraHeaderHeight() : isDesktop() ? 0 : 16)
   // Reserved below the last row: a 36px lane for the live status row and its background hint, a 14px gap, then the
   // activity pill and its 10px composer gap. Without hover the pill grows from 32px to its 44px touch size
   // (composer-lane.css), and the tail grows with it. Both come and go inside it, so neither moves the rows above.
   const touch = createMediaQuery("(hover: none)")
-  const tailSize = () => (touch() ? 104 : 92)
+  const [tailContent, setTailContent] = createSignal<HTMLDivElement>()
+  const [tailContentSize, setTailContentSize] = createSignal(0)
+  createResizeObserver(tailContent, (_size, element) => {
+    if (active()) setTailContentSize(element.offsetHeight)
+  })
+  createEffect(() => {
+    if (active()) setTailContentSize(tailContent()?.offsetHeight ?? 0)
+  })
+  const tailSize = () => (touch() ? 104 : 92) + tailContentSize()
   const ownerSessionKey = input.sessionKey()
   const entry = cache.get(ownerSessionKey)
   const cached = entry?.presentationKey === input.presentationKey?.() ? entry : undefined
@@ -187,8 +237,18 @@ export function createTimelineVirtualizer(input: Input) {
 
   const [rendering, setRendering] = createStore({ scrollAdjustment: 0 })
 
-  const rows = input.projection.rows
+  const work = createMemo(() =>
+    groupWorkedSteps(
+      input.projection.rows(),
+      input.projection.messageByID(),
+      input.working() ? input.projection.activeMessageID() : undefined,
+      input.keepToolVisible,
+    ),
+  )
+
+  const rows = () => work().rows
   const rowByKey = input.projection.rowByKey
+  const visibleKey = (key: string) => work().parents.get(key) ?? key
 
   const rowKeys = createMemo(() => rows().map(TimelineRow.key), undefined, {
     equals: (previous, next) => previous.length === next.length && previous.every((key, index) => key === next[index]),
@@ -211,10 +271,15 @@ export function createTimelineVirtualizer(input: Input) {
 
   const rangeExtractor = createMemo(() => {
     const id = input.projection.activeMessageID()
-    const active = id ? (input.projection.messageLastRowIndex().get(id) ?? -1) : -1
+    const active = id
+      ? rows().findLastIndex(
+          (row) =>
+            row.userMessageID === id && !(Predicate.isTagged(row, "TurnPresentation") && row.placement === "footer"),
+        )
+      : -1
     const initialTail = coldTailOnly() && input.follow.following()
     const anchor = input.follow.anchor()
-    const anchored = anchor ? rowKeys().indexOf(anchor.key) : -1
+    const anchored = anchor ? rowKeys().indexOf(visibleKey(anchor.key)) : -1
 
     return (range: Range) => {
       // Batch a bounded cheap suffix, but stop before unknown/large content.
@@ -241,8 +306,11 @@ export function createTimelineVirtualizer(input: Input) {
         ? Array.from({ length: range.count - first }, (_, index) => first + index)
         : defaultRangeExtractor({ ...range, overscan: 2 })
 
+      const retained = new Set([...indexes, ...[active, anchored].filter((index) => index >= 0)])
+      retainSelectedRows(retained, rowKeys, rowLayer)
+
       return filterVirtualIndexes(
-        [...new Set([...indexes, ...[active, anchored].filter((index) => index >= 0)])].sort((a, b) => a - b),
+        [...retained].sort((a, b) => a - b),
         range.count,
       )
     }
@@ -398,7 +466,7 @@ export function createTimelineVirtualizer(input: Input) {
     },
     // Revealed prompts sit below the solid header and its 16px fade.
     get scrollPaddingStart() {
-      return input.showHeader() ? headerHeight() + 16 : 0
+      return input.showHeader() ? headerHeight() + extraHeaderHeight() + 16 : 0
     },
     get rangeExtractor() {
       return rangeExtractor()
@@ -497,25 +565,30 @@ export function createTimelineVirtualizer(input: Input) {
     return false
   }
 
-  // Scrolls to a tool call, named by its ID or by the shell ID a backgrounded shell call reports, and expands it and
-  // the collapsed context group that hides it. Returns whether the call is in the list.
-  function revealPart(target: string) {
+  // Scrolls to a tool call and expands it and its context group. Unscoped jumps also accept a background shell ID.
+  function revealPart(target: string, messageID?: string) {
     if (!active()) return false
 
     const matches = (ref: { messageID: string; partID: string }) => {
+      if (messageID !== undefined && ref.messageID !== messageID) return false
+
       const content = Timeline.resolveContent(input.projection.messageByID().get(ref.messageID), ref.partID)
 
       return (
         content?.type === "tool" &&
-        (content.id === target || (content.state.status !== "streaming" && content.state.metadata?.shellID === target))
+        (content.id === target ||
+          (messageID === undefined && content.state.status !== "streaming" && content.state.metadata?.shellID === target))
       )
     }
 
-    const found = rows()
-      .flatMap((row, index) =>
+    input.revealActivity?.(matches)
+
+    const found = input.projection
+      .rows()
+      .flatMap((row) =>
         Predicate.isTagged(row, "AssistantPart")
           ? (row.group.type === "part" ? [row.group.ref] : row.group.refs).flatMap((ref) =>
-              matches(ref) ? [{ group: row.group, index, partID: ref.partID }] : [],
+              matches(ref) ? [{ row, partID: ref.partID }] : [],
             )
           : [],
       )
@@ -523,26 +596,31 @@ export function createTimelineVirtualizer(input: Input) {
 
     if (!found) return false
 
-    const key = found.group.key
+    const key = found.row.group.key
+    const rowKey = TimelineRow.key(found.row)
+    const parent = work().parents.get(rowKey)
+    const index = rowKeys().indexOf(parent ?? rowKey)
 
+    if (index < 0) return false
     prepareNavigation()
     // Opening the group and anchoring its row render the tool synchronously, wherever the row is.
     batch(() => {
+      if (parent) setToolOpen(parent, true)
       setToolOpen(
-        found.group.type === "context"
+        found.row.group.type === "context"
           ? { [`context:${key}`]: true, [`${key}:tool:${found.partID}`]: true }
           : { [key]: true },
       )
       input.follow.dispatch({
         type: "anchor",
-        anchor: { key: TimelineRow.key(rows()[found.index]!), partID: found.partID },
+        anchor: { key: rowKey, partID: found.partID },
       })
     })
     // Until its ResizeObserver delivers, the opened row keeps its collapsed size, so the timeline may not scroll yet
     // or ends above the tool. Commit the real size first.
-    const opened = virtualContent?.querySelector<HTMLElement>(`[data-index="${found.index}"]`)
+    const opened = virtualContent?.querySelector<HTMLElement>(`[data-index="${index}"]`)
 
-    if (opened) resizeItem(found.index, opened.offsetHeight)
+    if (opened) resizeItem(index, opened.offsetHeight)
     pinAnchor()
 
     return true
@@ -557,7 +635,9 @@ export function createTimelineVirtualizer(input: Input) {
     if (!anchor || !root || !active()) return
 
     if (!rowByKey().has(anchor.key)) return input.follow.dispatch({ type: "release" })
-    const row = virtualContent?.querySelector<HTMLElement>(`[data-timeline-key="${CSS.escape(anchor.key)}"]`)
+
+    const key = CSS.escape(visibleKey(anchor.key))
+    const row = virtualContent?.querySelector<HTMLElement>(`[data-timeline-key="${key}"]`)
 
     // A row that has not mounted yet pins once its first measurement lands.
     if (!row) return
@@ -613,11 +693,20 @@ export function createTimelineVirtualizer(input: Input) {
     })
   }
 
-  const virtualItemByKey = createMemo(
-    () => new Map(virtualizer.getVirtualItems().map((item) => [item.key, item] as const)),
-  )
+  const mountedRows = createMemo(() => {
+    const mounted = new Map<string, MountedRow>()
+    const byKey = rowByKey()
 
-  const virtualRowKeys = createMemo(() => virtualizer.getVirtualItems().map((item) => String(item.key)))
+    // TanStack may still list a key the projection has dropped. Duplicate keys share one mounted element.
+    for (const item of virtualizer.getVirtualItems()) {
+      const key = String(item.key)
+      const row = byKey.get(key)
+
+      if (row) mounted.set(key, { key, row, item })
+    }
+
+    return [...mounted.values()]
+  })
 
   createEffect(() => {
     if (!active()) return
@@ -646,21 +735,42 @@ export function createTimelineVirtualizer(input: Input) {
     input.setRevealMessage?.((id, partID) => {
       if (!active()) return
 
-      const partIndex = partID
-        ? rows().findIndex(
-            (row) =>
-              Predicate.isTagged(row, "AssistantPart") && row.group.type === "part" && row.group.ref.partID === partID,
-          )
-        : -1
+      if (partID) input.revealActivity?.((ref) => ref.partID === partID)
 
-      const promptIndex = rows().findIndex((row) => Predicate.isTagged(row, "UserMessage") && row.userMessageID === id)
+      const part = partID
+        ? input.projection
+            .rows()
+            .find(
+              (row) =>
+                Predicate.isTagged(row, "AssistantPart") &&
+                row.group.type === "part" &&
+                row.group.ref.partID === partID,
+            )
+        : undefined
 
-      const index =
-        partIndex >= 0 ? partIndex : promptIndex >= 0 ? promptIndex : input.projection.messageRowIndex().get(id)
+      const partKey = part && TimelineRow.key(part)
+      const parent = partKey && work().parents.get(partKey)
 
-      if (index === undefined) return
+      const index = partKey
+        ? rowKeys().indexOf(parent || partKey)
+        : rows().findIndex((row) => Predicate.isTagged(row, "UserMessage") && row.userMessageID === id)
+
+      const target = index >= 0 || partKey ? index : rows().findIndex((row) => row.userMessageID === id)
+
+      if (target < 0) return
       prepareNavigation()
-      virtualizer.scrollToIndex(index, { align: partIndex >= 0 ? "center" : "start" })
+
+      if (parent && partKey && partID) {
+        batch(() => {
+          setToolOpen(parent, true)
+          input.follow.dispatch({ type: "anchor", anchor: { key: partKey, partID } })
+        })
+        pinAnchor()
+
+        return
+      }
+
+      virtualizer.scrollToIndex(target, { align: part ? "center" : "start" })
     })
     input.setScrollToEnd?.((behavior) => {
       const root = listRoot()
@@ -1056,13 +1166,41 @@ export function createTimelineVirtualizer(input: Input) {
   }
 
   function View(props: ViewProps) {
-    function VirtualRow(rowProps: { rowKey: string }) {
+    const renderRows = () => {
+      const mounted = mountedRows()
+      const layer = rowLayer
+      const selection = layer?.ownerDocument.getSelection()
+
+      if (!layer || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return mounted
+      const range = selection.getRangeAt(0)
+      const { anchorNode, anchorOffset, focusNode, focusOffset } = selection
+
+      if (!anchorNode || !focusNode || anchorNode === layer || focusNode === layer) return mounted
+
+      if (!layer.contains(anchorNode) || !layer.contains(focusNode)) return mounted
+
+      // Moving a retained row can relocate either end of the live range to the row layer.
+      queueMicrotask(() => {
+        if (!layer.isConnected || selection.rangeCount !== 1 || selection.getRangeAt(0) !== range) return
+
+        if (range.startContainer !== layer && range.endContainer !== layer) return
+
+        if (!layer.contains(anchorNode) || !layer.contains(focusNode)) return
+        const length = (node: Node) => (node instanceof CharacterData ? node.length : node.childNodes.length)
+
+        if (anchorOffset > length(anchorNode) || focusOffset > length(focusNode)) return
+        selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
+      })
+
+      return mounted
+    }
+
+    function VirtualRow(rowProps: { mounted: Accessor<MountedRow> }) {
       let element: HTMLDivElement
-      const initialItem = virtualItemByKey().get(rowProps.rowKey)!
-      const initialRow = rowByKey().get(rowProps.rowKey)!
-      const item = createMemo(() => virtualItemByKey().get(rowProps.rowKey) ?? initialItem)
-      const row = createMemo(() => rowByKey().get(rowProps.rowKey) ?? rows()[item().index] ?? initialRow)
-      const [ready, setReady] = createSignal(initialItem.size <= fallbackItemSize || !props.deferred(initialRow))
+      const initial = rowProps.mounted()
+      const item = createMemo(() => rowProps.mounted().item)
+      const row = createMemo(() => rowProps.mounted().row)
+      const [ready, setReady] = createSignal(initial.item.size <= fallbackItemSize || !props.deferred(initial.row))
       let contentMeasureFrame: number | undefined
 
       onMount(() => virtualizer.measureElement(element))
@@ -1075,7 +1213,7 @@ export function createTimelineVirtualizer(input: Input) {
 
       return (
         <div
-          data-timeline-key={rowProps.rowKey}
+          data-timeline-key={initial.key}
           style={{
             position: "absolute",
             top: `${item().start - topOffset() - rendering.scrollAdjustment}px`,
@@ -1092,7 +1230,7 @@ export function createTimelineVirtualizer(input: Input) {
 
               if (
                 !Predicate.isTagged(row(), "UserMessage") ||
-                !addedKeys.has(rowProps.rowKey) ||
+                !addedKeys.has(initial.key) ||
                 !input.follow.following() ||
                 coldHidden()
               )
@@ -1110,7 +1248,7 @@ export function createTimelineVirtualizer(input: Input) {
               })
             }}
             data-index={item().index}
-            style={{ "min-height": ready() ? undefined : `${initialItem.size}px` }}
+            style={{ "min-height": ready() ? undefined : `${initial.item.size}px` }}
           >
             {props.renderRow(row, () => {
               setReady(true)
@@ -1175,7 +1313,11 @@ export function createTimelineVirtualizer(input: Input) {
             if (window.getSelection()?.toString()) input.follow.dispatch({ type: "detach" })
           }}
           class="relative min-w-0 w-full h-full"
-          style={{ "--sticky-accordion-top": input.showHeader() ? "var(--session-header-height, 48px)" : "0px" }}
+          style={{
+            "--sticky-accordion-top": input.showHeader()
+              ? `calc(var(--session-header-height, 48px) + ${extraHeaderHeight()}px)`
+              : "0px",
+          }}
         >
           <Show when={input.showHeader()} fallback={<div aria-hidden="true" class="h-4 md:hidden" />}>
             {props.header}
@@ -1200,7 +1342,9 @@ export function createTimelineVirtualizer(input: Input) {
                 width: "var(--panel-hold-width, 100%)",
               }}
             >
-              <For each={virtualRowKeys()}>{(rowKey) => <VirtualRow rowKey={rowKey} />}</For>
+              <Key each={renderRows()} by={(mounted) => mounted.key}>
+                {(mounted) => <VirtualRow mounted={mounted} />}
+              </Key>
             </div>
             <div
               data-timeline-row="bottom-spacer"
@@ -1210,6 +1354,9 @@ export function createTimelineVirtualizer(input: Input) {
                 transform: `translateY(${virtualizer.getTotalSize() - tailSize() - rendering.scrollAdjustment}px)`,
               }}
             >
+              <div ref={setTailContent} class="flow-root">
+                {props.bottomContent}
+              </div>
               {props.bottomSpacer}
             </div>
           </div>
@@ -1251,10 +1398,12 @@ export function createTimelineVirtualizer(input: Input) {
       value: (key: string) => toolOpen[key],
       set: (key: string, open: boolean) => {
         // Following the end would scroll an opened user message's top away; it stays where it was pressed.
-        if (open && key.startsWith("user-expanded:")) input.follow.dispatch({ type: "detach" })
+        if ((open && key.startsWith("user-expanded:")) || key.startsWith("worked:"))
+          input.follow.dispatch({ type: "detach" })
         setToolOpen(key, open)
       },
     },
+    workedSteps: (turnID: string) => work().turns.get(turnID)?.steps,
     revealPart,
     View,
   }

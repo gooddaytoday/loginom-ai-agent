@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -17,6 +17,7 @@ import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { SessionMessage } from "@opencode/schema/session-message"
+import { Skill } from "@opencode/schema/skill"
 import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Context, Effect, Fiber, Layer } from "effect"
@@ -24,14 +25,18 @@ import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { LanguageModel, LLMClient, type LLMRequest } from "../../ai/src/effect"
 import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
+import { OpenCode } from "../../client/src/promise"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { ServiceHost } from "../../loginom-agent/src/host"
 import { localFiles } from "../../loginom-agent/src/local-file"
 import { packageDocs, Parameters } from "../../loginom-agent/src/package-docs"
+import { documentationPermissions, Runner, waitForRunner } from "../../loginom-host/src/runner-rpc"
 import { deniedText } from "../../loginom-agent/src/permissions"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
 import { productSkillsDirectory } from "../../product/src/skills"
 import { createEmbeddedRoutes } from "../src/routes"
+import { scriptedHost } from "./fixture/loginom-dock-host"
 import { pluginsLoaded } from "./fixture/routes"
 
 // The package documentation tool of the product plugin (B2.5c), ported from 0.4
@@ -233,7 +238,15 @@ const boot = Effect.gen(function* () {
     })
   return {
     dir,
+    llm,
     sessions,
+    model: model.ref,
+    client: OpenCode.make({
+      baseUrl: "http://opencode.local",
+      fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => handler(new Request(input, init)), {
+        preconnect: () => undefined,
+      }),
+    }),
     plugin: harness.plugin,
     tool: harness.tool,
     hooks,
@@ -307,6 +320,386 @@ const withScript = <A, E, R>(content: string | undefined, body: Effect.Effect<A,
 }
 
 describe("package_docs_run (B2.5c)", () => {
+  it.live(
+    "the wizard downloads only with permission and records the confirmed Loginom copy in the conversation",
+    () =>
+      Effect.gen(function* () {
+        const data = (yield* tmpdirScoped("loginom-docs-download-host-")).path
+        const remote = { path: "/user/Качество данных.lgp", generation: 1 }
+        const bytes = yield* Effect.promise(() => fs.readFile(fixture))
+        const downloads: typeof remote[] = []
+        let logoutUnconfirmed = false
+        const host = scriptedHost()
+        yield* Effect.acquireRelease(
+          Effect.promise(() => ServiceHost.start({
+            data,
+            connect: async () => ({
+              ...await host.connect(),
+              request: async (method, input) => {
+                if (method === "connection.status") return { generation: 1, state: "ready", url: "https://loginom.test/" }
+                if (method !== "packages.download") throw Error("Unexpected Host request: " + method)
+                expect(input).toEqual(remote)
+                downloads.push(remote)
+                if (logoutUnconfirmed) throw Error("LOGINOM_LOGOUT_UNCONFIRMED")
+                return bytes.toString("base64")
+              },
+            }),
+          })),
+          () => Effect.promise(() => ServiceHost.close()),
+        )
+        const test = yield* boot
+        const runner = test.client.rpc(Runner)
+        const origin = { location: { directory: test.dir } }
+        const cancelledID = crypto.randomUUID()
+        yield* Effect.promise(() => runner.finishDocumentation({ runID: cancelledID, keep: false }, origin))
+        yield* Effect.promise(async () => {
+          await expect(runner.prepareDocumentation({ loginom: remote, runID: cancelledID }, origin)).rejects.toBeDefined()
+        })
+
+        for (const outcome of ["reload", "denied", "logout", "collision", "report"]) {
+          logoutUnconfirmed = outcome === "logout"
+          const denied = outcome === "denied"
+          const previousDownloads = downloads.length
+          const runID = crypto.randomUUID()
+          const prepared = yield* Effect.promise(() => runner.prepareDocumentation({ loginom: remote, runID }, origin))
+          const location = { directory: prepared.directory }
+          const copy = path.join(prepared.directory, prepared.filename)
+          expect(prepared.filename).toBe("Качество данных.lgp")
+          yield* Effect.promise(async () => { await expect(fs.stat(copy)).rejects.toMatchObject({ code: "ENOENT" }) })
+          yield* Effect.promise(() => waitForRunner(() => runner.ready({}, { location })))
+          const session = yield* Effect.promise(() => test.client.session.create({
+            title: "Документировать пакет",
+            location,
+            agent: "build",
+            model: test.model,
+            permissions: [
+              ...documentationPermissions(prepared.filename, ["md"]),
+              ...(denied ? [{ action: "loginom_docs_download", resource: remote.path, effect: "deny" as const }] : []),
+            ],
+          }))
+          const transfer = () => runner.downloadDocumentation({ runID, sessionID: session.id, language: "ru" }, origin)
+          if (denied) {
+            yield* Effect.promise(async () => { await expect(transfer()).rejects.toBeDefined() })
+            expect(downloads.slice(previousDownloads)).toEqual([])
+            yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: false }, origin))
+            yield* Effect.promise(async () => { await expect(fs.stat(prepared.directory)).rejects.toMatchObject({ code: "ENOENT" }) })
+            continue
+          }
+
+          if (logoutUnconfirmed || outcome === "collision") {
+            const existing = outcome === "collision" ? Buffer.from("existing") : undefined
+            if (existing) yield* Effect.promise(() => fs.writeFile(copy, existing))
+            yield* Effect.promise(async () => { await expect(transfer()).rejects.toBeDefined() })
+            yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: true }, origin))
+            yield* Effect.promise(() => test.client.session.remove({ sessionID: session.id }))
+            expect(yield* Effect.promise(() => fs.readdir(prepared.directory))).toEqual(existing ? [prepared.filename] : [])
+            if (existing) expect(yield* Effect.promise(() => fs.readFile(copy))).toEqual(existing)
+            expect(downloads.slice(previousDownloads)).toEqual([remote])
+            expect(yield* test.llm.requests()).toEqual([])
+            continue
+          }
+
+          yield* Effect.promise(transfer)
+          expect(downloads.slice(previousDownloads)).toEqual([remote])
+          expect(yield* Effect.promise(() => fs.readFile(copy))).toEqual(bytes)
+          expect(yield* test.llm.requests()).toEqual([])
+
+          if (outcome === "reload") {
+            yield* Effect.promise(() => test.client.location.reload())
+            yield* Effect.promise(() => waitForRunner(() => runner.ready({}, origin)))
+            yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: false }, origin))
+            yield* Effect.promise(async () => {
+              await expect(fs.stat(copy)).rejects.toMatchObject({ code: "ENOENT" })
+              await expect(fs.stat(prepared.directory)).rejects.toMatchObject({ code: "ENOENT" })
+            })
+            yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: false }, origin))
+            yield* Effect.promise(() => test.client.session.remove({ sessionID: session.id }))
+            expect(yield* test.llm.requests()).toEqual([])
+            continue
+          }
+
+          yield* Effect.promise(() => runner.start({
+            sessionID: session.id,
+            profile: "package-docs",
+            documentationFile: prepared.filename,
+            text: script({ text: "Готово." }),
+          }, { location }))
+          yield* Effect.promise(() => test.client.experimental.session.wait({ sessionID: session.id }))
+          const messages = yield* Effect.promise(() => test.client.session.context({ sessionID: session.id }))
+          expect(messages).toContainEqual(expect.objectContaining({
+            type: "system",
+            description: "Разрешено один раз скачать «Качество данных.lgp» из Loginom",
+          }))
+          expect(messages).toContainEqual(expect.objectContaining({
+            type: "synthetic",
+            description: "Приложение скачало «Качество данных.lgp» из Loginom",
+            metadata: expect.objectContaining({ noticePlacement: "separate" }),
+          }))
+          yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: true }, origin))
+        }
+      }),
+    timeout,
+  )
+
+
+  it.live(
+    "the documentation wizard publishes reports, discards unused copies and stops admitted runs",
+    () =>
+      Effect.gen(function* () {
+        const home = (yield* tmpdirScoped("loginom-documentation-wizard-")).path
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const previous = {
+              home: process.env.LOGINOM_AI_AGENT_TEST_HOME,
+              resources: process.env.LOGINOM_AI_AGENT_RESOURCES,
+            }
+            process.env.LOGINOM_AI_AGENT_TEST_HOME = home
+            process.env.LOGINOM_AI_AGENT_RESOURCES = resources
+            return previous
+          }),
+          (previous) =>
+            Effect.sync(() => {
+              if (previous.home === undefined) delete process.env.LOGINOM_AI_AGENT_TEST_HOME
+              else process.env.LOGINOM_AI_AGENT_TEST_HOME = previous.home
+              if (previous.resources === undefined) delete process.env.LOGINOM_AI_AGENT_RESOURCES
+              else process.env.LOGINOM_AI_AGENT_RESOURCES = previous.resources
+            }),
+        )
+        const test = yield* boot
+        const runner = test.client.rpc(Runner)
+        const origin = { location: { directory: test.dir } }
+        const runID = crypto.randomUUID()
+        const prepared = yield* Effect.promise(() =>
+          runner.prepareDocumentation({ packagePath: fixture, runID }, origin),
+        )
+        const location = { directory: prepared.directory }
+        yield* Effect.promise(() => waitForRunner(() => test.client.rpc(Runner).ready({}, { location })))
+        const copy = path.join(prepared.directory, prepared.filename)
+        const hash = createHash("sha256").update(copy).digest("hex").slice(0, 8)
+        const externalReference = path.join(resources, "skills/package-docs/references/hierarchy-json.md")
+        const references = ["hierarchy-json.md", "report-template.md"].map(
+          (file) => `skill://package-docs/references/${file}`,
+        )
+        const report = `# Памятка для коллеги\n\nПроверьте входные данные.\n`
+        const session = yield* Effect.promise(() =>
+          test.client.session.create({
+            title: "Документировать пакет",
+            agent: "build",
+            model: test.model,
+            location,
+            permissions: documentationPermissions(prepared.filename, ["md"]),
+          }),
+        )
+        const result = yield* Effect.promise(() =>
+          test.client.rpc(Runner).start(
+            {
+              sessionID: session.id,
+              profile: "package-docs",
+              documentationFile: prepared.filename,
+              customDocumentation: true,
+              text: script(
+                { tool: "skill", input: { id: "package-docs" } },
+                ...references.map((path) => ({ tool: "read", input: { path } })),
+                { tool: "read", input: { path: externalReference } },
+                { tool: "write", input: { path: prepared.filename, content: "no" } },
+                { tool: "package_docs_run", input: { operation: "extract", lgp: prepared.filename } },
+                { tool: "write", input: { path: `.work/package-docs/demo-${hash}/report.md`, content: report } },
+                { tool: "package_docs_run", input: { operation: "emit", lgp: prepared.filename, format: "md" } },
+                { text: "Готово." },
+              ),
+            },
+            { location },
+          ),
+        )
+        expect(result).toEqual({ granted: true })
+        yield* Effect.promise(() => test.client.experimental.session.wait({ sessionID: session.id }))
+        const messages = yield* Effect.promise(() => test.client.session.context({ sessionID: session.id }))
+        expect(messages.at(-1)).toMatchObject({ type: "idle", outcome: "succeeded" })
+        const emitted = messages.flatMap((message) => (message.type === "assistant" ? message.content : []))
+        expect(emitted).toContainEqual(expect.objectContaining({
+          name: "skill",
+          state: expect.objectContaining({
+            status: "completed",
+            metadata: expect.objectContaining({ directory: "skill://package-docs" }),
+            content: expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining(references[0]) })]),
+          }),
+        }))
+        for (const [index, title] of ["Hierarchy JSON", "Report template"].entries()) {
+          expect(emitted).toContainEqual(expect.objectContaining({
+            name: "read",
+            state: expect.objectContaining({
+              status: "completed",
+              input: { path: references[index] },
+              content: expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining(title) })]),
+            }),
+          }))
+        }
+        expect(emitted).toContainEqual(expect.objectContaining({
+          name: "read",
+          state: expect.objectContaining({ status: "error", input: { path: externalReference } }),
+        }))
+        expect(emitted).toContainEqual(
+          expect.objectContaining({
+            name: "package_docs_run",
+            state: expect.objectContaining({
+              status: "completed",
+              input: expect.objectContaining({ operation: "emit" }),
+            }),
+          }),
+        )
+        expect(
+          yield* Effect.promise(() => fs.readFile(path.join(prepared.directory, "demo — описание.md"), "utf8")),
+        ).toBe(report)
+        expect(yield* Effect.promise(() => fs.readFile(copy))).toEqual(
+          yield* Effect.promise(() => fs.readFile(fixture)),
+        )
+        expect((yield* test.llm.requests()).find((request) => request.tools.some((tool) => tool.name === "package_docs_run"))?.tools)
+          .not.toContainEqual(expect.objectContaining({ name: "question" }))
+
+        yield* Effect.promise(() => runner.finishDocumentation({ runID, keep: true }, origin))
+        const unusedID = crypto.randomUUID()
+        const unused = yield* Effect.promise(() =>
+          runner.prepareDocumentation({ packagePath: fixture, runID: unusedID }, origin),
+        )
+        yield* Effect.promise(() => runner.finishDocumentation({ runID: unusedID, keep: false }, origin))
+        yield* Effect.promise(() => runner.finishDocumentation({ runID: unusedID, keep: false }, origin))
+        expect(yield* Effect.promise(() => fs.stat(unused.directory).then(() => true, () => false))).toBe(false)
+        expect(yield* Effect.promise(() => fs.readFile(copy))).toEqual(yield* Effect.promise(() => fs.readFile(fixture)))
+
+        const second = yield* Effect.promise(() =>
+          test.client.session.create({
+            title: "Остановить документирование",
+            agent: "build",
+            model: test.model,
+            location,
+            permissions: documentationPermissions(prepared.filename, ["pdf"]),
+          }),
+        )
+        const gate = yield* test.llm.gate()
+        yield* Effect.promise(() =>
+          test.client.rpc(Runner).start(
+            {
+              sessionID: second.id,
+              profile: "package-docs",
+              documentationFile: prepared.filename,
+              text: script({ tool: "package_docs_run", input: { operation: "emit", lgp: prepared.filename } }),
+            },
+            { location },
+          ),
+        )
+        yield* gate.started
+        const interrupted = yield* Effect.promise(() =>
+          test.client.session.interrupt({ sessionID: second.id, resume: false }),
+        )
+        expect(interrupted.interrupted).toBe(true)
+        yield* gate.release
+        yield* Effect.promise(() => test.client.experimental.session.wait({ sessionID: second.id }))
+        const stopped = yield* Effect.promise(() => test.client.session.context({ sessionID: second.id }))
+        expect(stopped.at(-1)).toMatchObject({ type: "idle", outcome: "interrupted" })
+        expect(yield* Effect.promise(() => fs.readdir(prepared.directory))).not.toContain("demo — описание.pdf")
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+  it.live(
+    "the documentation run belongs to its wizard prompt: a queued @package-docs prompt and a plain grant use none",
+    () =>
+      Effect.gen(function* () {
+        const home = (yield* tmpdirScoped("loginom-documentation-receipt-")).path
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const previous = {
+              home: process.env.LOGINOM_AI_AGENT_TEST_HOME,
+              resources: process.env.LOGINOM_AI_AGENT_RESOURCES,
+            }
+            process.env.LOGINOM_AI_AGENT_TEST_HOME = home
+            process.env.LOGINOM_AI_AGENT_RESOURCES = resources
+            return previous
+          }),
+          (previous) =>
+            Effect.sync(() => {
+              if (previous.home === undefined) delete process.env.LOGINOM_AI_AGENT_TEST_HOME
+              else process.env.LOGINOM_AI_AGENT_TEST_HOME = previous.home
+              if (previous.resources === undefined) delete process.env.LOGINOM_AI_AGENT_RESOURCES
+              else process.env.LOGINOM_AI_AGENT_RESOURCES = previous.resources
+            }),
+        )
+        const test = yield* boot
+        const runner = test.client.rpc(Runner)
+        const origin = { location: { directory: test.dir } }
+        const prepared = yield* Effect.promise(() =>
+          runner.prepareDocumentation({ packagePath: fixture, runID: crypto.randomUUID() }, origin),
+        )
+        const location = { directory: prepared.directory }
+        yield* Effect.promise(() => waitForRunner(() => runner.ready({}, { location })))
+        // A missing package: the wizard's own prompt refuses it before the tool, any other prompt reaches the tool.
+        // Only settled calls count, so each result is final.
+        const other = { tool: "package_docs_run", input: { operation: "extract", lgp: "other.lgp" } }
+        const calls = (sessionID: string) =>
+          Effect.promise(() => test.client.session.context({ sessionID })).pipe(
+            Effect.map((messages) =>
+              messages
+                .flatMap((message) => (message.type === "assistant" ? message.content : []))
+                .filter(
+                  (part) =>
+                    part.type === "tool" &&
+                    part.name === "package_docs_run" &&
+                    (part.state.status === "completed" || part.state.status === "error"),
+                )
+                .map((part) => JSON.stringify(part)),
+            ),
+          )
+        const session = yield* Effect.promise(() =>
+          test.client.session.create({
+            title: "Документировать пакет",
+            agent: "build",
+            model: test.model,
+            location,
+            permissions: documentationPermissions(prepared.filename, ["md"]),
+          }),
+        )
+        const gate = yield* test.llm.gate()
+        yield* Effect.promise(() =>
+          runner.start(
+            {
+              sessionID: session.id,
+              profile: "package-docs",
+              documentationFile: prepared.filename,
+              customDocumentation: true,
+              text: script(other, { text: "wizard done" }),
+            },
+            { location },
+          ),
+        )
+        yield* gate.started
+        yield* test.sessions.prompt({
+          sessionID: Session.ID.make(session.id),
+          text: script(other, { text: "queued done" }),
+          skills: [{ id: Skill.ID.make("package-docs") }],
+          delivery: "queue",
+        })
+        yield* gate.release
+        const [wizardCall, queuedCall] = yield* until(() =>
+          calls(session.id).pipe(Effect.map((found) => (found.length === 2 ? found : undefined))),
+        )
+        expect(wizardCall).toContain("PACKAGE_DOCS_LGP_REQUIRED")
+        expect(queuedCall).not.toContain("PACKAGE_DOCS_LGP_REQUIRED")
+        expect(queuedCall).toContain("LOGINOM_FILE_NOT_FOUND")
+
+        // A wizard grant without a documentation run keeps the generator's own rules.
+        const plain = yield* Effect.promise(() =>
+          test.client.session.create({ title: "Без квитанции", agent: "build", model: test.model, location }),
+        )
+        yield* Effect.promise(() =>
+          runner.start({ sessionID: plain.id, profile: "package-docs", text: script(other, { text: "done" }) }, { location }),
+        )
+        const [plainCall] = yield* until(() =>
+          calls(plain.id).pipe(Effect.map((found) => (found.length === 1 ? found : undefined))),
+        )
+        expect(plainCall).not.toContain("PACKAGE_DOCS_LGP_REQUIRED")
+        expect(plainCall).toContain("LOGINOM_FILE_NOT_FOUND")
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
   it.live(
     "extracts an original user attachment with bundled Node and requests only session writes",
     () =>
@@ -1182,7 +1575,6 @@ describe("package_docs_run (B2.5c)", () => {
           "glob",
           "grep",
           "package_docs_run",
-          "question",
           "read",
           "skill",
           "todowrite",

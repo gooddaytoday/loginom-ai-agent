@@ -122,6 +122,8 @@ createKeyed(ctx.use(Changes), (changes) =>
 
 ### The routed session
 
+Built-in window plugins can register `BeforeSessionClose` to check all conversations in a close or delete request. The guard can return a callback for package changes. The host calls those callbacks after every guard approves, and aborts the request when the owner dismisses the confirmation. The `session.timeline.end` built-in slot shows content below the messages.
+
 ```mermaid
 flowchart LR
   route["route: A → B → A"] --> objects["MountedSession objects: A₁, B₁, A₂"]
@@ -171,6 +173,26 @@ uses a selector as `title` and its localized annotation label as `subtitle`; a c
 These display fields do not change `subject`. Both survive draft storage, sent-message metadata and restoration.
 Only the process-bound `live` reference is dropped when a stored draft or sent message is restored.
 
+A built-in can call `builtinContext(ctx).screen.attachNote(note)` with durable `data` and register a
+`ComposerNoteHandler` from `@opencode/plugin/gui/builtin`. The host sets the note's `origin` to the calling built-in.
+The handler renders the draft chip and checks its data against the receiving session before sending. A rejection or
+unavailable handler blocks sending and leaves the draft in the composer, including when confirming a queued edit.
+The model receives `subject`. The handler's data stays in the draft and message metadata.
+
+Use `BuiltinContract` for actions that access these built-in capabilities across plugin boundaries. The host
+reserves `<plugin>.builtin.<name>` IDs for built-in providers and consumers, including when requested with `Contract`.
+
+When a note action starts outside the conversation, `builtinContext(ctx).tabs.open` can focus the existing session
+and reveal an optional `messageID`. Wait for the matching mounted session before writing to its composer.
+With focus, `onUnavailable` reports a terminal route failure or an open that timed out. Match that result to the
+request that started it so a later visit cannot attach a canceled note. The public composer accepts ordinary notes
+and the public tab API focuses sessions.
+
+When a note depends on state that can change while a prompt waits in the durable inbox, the server must check it
+again at delivery. The Loginom product check reads the current package in the receiving session's Location.
+The optional `deliveryWarning` method translates a server cancellation code the built-in recognizes. The app shows
+a generic send warning when no handler supplies a translation.
+
 ### Quoting selected content
 
 Attach a `type: "quote"` part with a `commentID`, then call `screen.composer.focus(commentID, { anchor })` to open its
@@ -210,12 +232,29 @@ error card if rendering throws and retries rendering at the next call status. An
 namespace prefixes ending in `*`. Use `matches(status, metadata, stopped)` to restrict rendering, labels and separation to
 the calls the contribution can present. When the timeline reports stops, it passes `stopped` to both `matches` and
 the rendering props. A renderer can provide `handlesFailure(metadata)` to render failures with the
-facts it understands. The host keeps the standard error card for other failures.
+facts it understands. For other failures, `renderBeforeError(props)` can display receipt notices above the
+standard error card. The card retains its reason and controls. In a turn, `props.call` carries the user
+message, assistant message and original tool call IDs for a disclosure or a read tied to the recorded call.
+
+On a session timeline, the renderer receives the owning `sessionKey` and the call's transcript `id`. Use both when
+matching its row to a fact derived from session history; neither field is guaranteed outside a session timeline.
 
 Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
 `session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
-compact or detailed preset. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
+compact or detailed preset. A renderer can also contribute `project(calls)` for the
+settled calls that match it in the current session. Return edits keyed by the supplied projection
+keys, which address each call within its message. An edit can omit a redundant display row or add
+display metadata. The app preserves the original transcript and displays it normally
+when the renderer is unavailable. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
 built-in plugins.
+
+Built-ins can also register `TurnPresentation` with `ctx.add(TurnPresentation, { describe })`. The callback
+receives the assistant messages for a turn and either its current todos or elapsed duration. It can return a
+localized plan or summary for both timelines. The window host accepts registrations only from built-in plugins.
+Include the IDs of all foldable tool parts, independently of the summary label. Omit IDs for rows that still present useful data,
+such as confirmed node output and exports. The timeline owns disclosure, detail presets and navigation to hidden activity.
+A summary can also provide a footer for settled turns. Use `createLatest` for footer data and
+`client.experimental.rpc.session.call` for methods that belong to the instance that owns the session.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.
 
@@ -284,9 +323,15 @@ SDK icon fields take an `IconName` from `@opencode/plugin/gui`: the names of the
 | [`Theme`](../plugin/src/gui/registries.ts)           | window  | A color theme in the app's theme file format, listed in Settings › Appearance › Theme                                                                                                                                                |
 | [`MenubarItem`](../plugin/src/gui/main.ts)           | main    | An item of the native app menu                                                                                                                                                                                                       |
 
+A built-in can register a delivered instruction source with `ctx.add(TimelineInstructionSource, "api/team-instructions")`.
+The timeline reads the keys once per plugin change and renders work summaries using recorded source keys.
+
+Only built-ins can add `session.timeline.end` (after the last timeline row) or `session.sidebar.status` (a passive mark beside a conversation in the sidebar or tab strip). Neither slot replaces the timeline or its tool rows.
+
 `BuiltinSlot` has separate draft-screen slots: `session.new.heading`, `session.new.composer.placeholder`,
-`session.new.composer.project`, `session.new.composer.add.menu` and `session.new.below`. Render Add-menu rows with
-`ctx.ui.MenuItem`. In `session.new.below`, `insertPrompt(text, origin)` replaces the draft text without submitting it;
+`session.new.composer.project` and `session.new.below`. Register Add-menu rows in `ComposerAddItem`;
+check `input.isNewSession` in `when` for draft-only rows. In `session.new.below`,
+`insertPrompt(text, origin)` replaces the draft text without submitting it;
 `onStarted` reports the captured origin once the draft becomes a session. Use a plugin-prefixed origin and dispose
 the listener with the contribution.
 
@@ -309,6 +354,11 @@ action.
 session context plus its `label` and `icon`; one contribution owns it. Without a contribution, the host keeps its
 static location row. Use it to attach location actions directly
 to the displayed repository or worktree instead of adding a second menu item.
+
+`TurnResultRenderer` from `@opencode/plugin/gui/builtin` adds content below the last assistant row of a settled
+turn in either timeline. The host accepts registrations from built-ins and runs each renderer in its plugin's
+contribution boundary. Renderers receive the mounted session, prompt ID, associated assistant messages, and
+`revealTool` for navigation to a tool call. Check the turn for relevant tool calls before requesting plugin data.
 
 ### Host APIs
 
@@ -345,7 +395,19 @@ to the displayed repository or worktree instead of adding a second menu item.
 | `ctx.embeds` (main)          | `Embeds`                                                                           | `create(view, window)` places a web page                         |
 | `ctx.cli` (main)             | `Cli`                                                                              | The opencode CLI the app runs                                    |
 
+Use `ctx.desktop?.reveal(path, { checkOnly: true })` to check whether a local path can be revealed without opening it.
+Call `reveal(path)` on the user's action. Use `createLatest` for checks that refresh while the timeline is visible.
+Export cards get the path from the current local session's `loginom.exports.localFile` RPC. The artifact journal
+binds it to the producing session. Transcript metadata supplies the card's display data.
+
 ### Built-in only
+
+`ShellNavigation` replaces the local Desktop sidecar's conversation navigation. Register it with
+`ctx.add(ShellNavigation, navigation)` from `@opencode/plugin/gui/builtin`; the host rejects external registrations.
+Its render input supplies live inventories, on-demand project history, and navigation actions. A cancelled project
+creation can forget its metadata after removing the newly allocated empty folder. The draft policy chooses
+an empty private directory when the user is not in a project, honors the host's timeout signal, and discards that
+directory when a draft is closed or promoted. An explicit project directory is never removed by the policy.
 
 `@opencode/plugin/gui/builtin` holds what only the built-ins use. It is never published and is not in the modules a plugin bundle may require; a public SDK module never imports it.
 
@@ -358,7 +420,8 @@ to the displayed repository or worktree instead of adding a second menu item.
 | `Page`                                                  | Top-level plugin pages with optional navigation entries                                        |
 | `QuestionRenderer`                                      | Renders matching forms through the window host’s form reply and draft controls                |
 | `BuiltinCommand`                                        | `follows`: share another command's shortcut inside `scope`                                     |
-| `ComposerAddItem`                                       | A menu item under the composer `+`, optionally with content above the current draft           |
+| `ComposerAddItem`                                       | A menu item under the composer `+`                                                             |
+| `ComposerFileType`                                      | A file type the composer attaches by path                                                      |
 | `BuiltinStore`, `BuiltinStoreFrom`                      | Window stores imported from parts of the app's own keys                                        |
 | `builtinContext(ctx)`                                   | `ctx.desktop.forceFocus`, `ctx.locale.setDirection`                                            |
 | `builtinMainContext(ctx)`, `MainStoreFrom`, `Lifecycle` | Main stores imported from settings files or other namespaces, and `lifecycle.restart(handoff)` |
@@ -376,7 +439,10 @@ For example, open a contributed page from the composer menu:
 ctx.add(ComposerAddItem, { title: "Open assets", run: ({ openPage }) => openPage("assets") })
 ```
 
-Use `ComposerAddItem` to extend the `+` menu. The opaque `draft` identity passed to `run` and `renderSelection` survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI provides one `PackagePicker` contract for opening the package dialog.
+Only built-in plugins can register `ComposerAddItem`, `ComposerFileType`, or fill `composer.above`.
+Use the shared menu for adding items and the slot above the editor for package cards. The opaque `draft` identity
+passed to both survives editor remounts and can key a `WeakMap` for draft-specific selection. The Loginom GUI
+provides one `PackagePicker` contract for opening the package dialog and listing package actions.
 
 ## Ipc: main ↔ window
 

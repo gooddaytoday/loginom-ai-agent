@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createContext, runInContext } from "node:vm"
-import { readPackageFolders, uploadPackage } from "../src/package-folder.mjs"
+import { readPackageFolders, readStoredPackage, uploadPackage } from "../src/package-folder.mjs"
 
 const origin = "https://stand.example.test"
 const folder = "/user"
@@ -13,6 +13,74 @@ const expected = [
   { kind: "package", name: "Продажи.LGP", path: "/user/Продажи.LGP", sizeBytes: 128, modifiedAt: "2026-02-03T14:30:00.000Z" },
   { kind: "package", name: "Анализ.lgp", path: "/user/Анализ.lgp", sizeBytes: 32, modifiedAt: "2026-01-01T10:00:00.000Z" },
 ]
+
+test("reading a selected storage package opens the exact file read-only and releases both handles", async () => {
+  const fixtureBrowser = fixture()
+  const options = { path: "/user/Архив/Архив.lgp", origin, username, deadline: Date.now() + 20_000 }
+  const bytes = Buffer.from([80, 75, 0, 255])
+  const info = { Size: bytes.length }
+  const stream = { Size: bytes.length, ReadBuffer: (buffer) => buffer.set(bytes) }
+  Object.assign(fixtureBrowser.storage, {
+    GetFileInfo(path) {
+      assert.equal(path, options.path)
+      return info
+    },
+    OpenFile(path, mode) {
+      assert.equal(path, options.path)
+      assert.equal(mode, "read")
+      return stream
+    },
+  })
+
+  assert.equal(await readStoredPackage(fixtureBrowser.page, { ...options, username: "other-account" }), null)
+  await assert.rejects(readStoredPackage(fixtureBrowser.page, { ...options, path: "/user/../Архив.lgp" }))
+  assert.deepEqual(fixtureBrowser.released, [])
+  assert.equal(await readStoredPackage(fixtureBrowser.page, options), bytes.toString("base64"))
+  assert.deepEqual(fixtureBrowser.released, [info, stream])
+})
+
+test("a storage stream without Size reads the file's bytes while its size holds", async () => {
+  // The stand's FileStorage stream reports no Size; its ReadBuffer still returns the file's bytes.
+  const options = { path: "/user/Архив/Архив.lgp", origin, username, deadline: Date.now() + 20_000, unsizedStream: true }
+  const bytes = Buffer.from([80, 75, 3, 4, 0, 255])
+  for (const sizes of [[bytes.length, bytes.length], [bytes.length, bytes.length + 1]]) {
+    const fixtureBrowser = fixture()
+    const infos = sizes.map((Size) => ({ Size }))
+    const stream = { ReadBuffer: (buffer) => buffer.set(bytes.subarray(0, buffer.length)) }
+    Object.assign(fixtureBrowser.storage, {
+      GetFileInfo: () => infos.shift(),
+      OpenFile: () => stream,
+    })
+    const read = await readStoredPackage(fixtureBrowser.page, options)
+    // The file that grew after its size was taken is not read as a prefix.
+    assert.equal(read, sizes[1] === bytes.length ? bytes.toString("base64") : null)
+    assert.equal(infos.length, 0)
+    assert.equal(fixtureBrowser.released.at(-1), stream)
+  }
+})
+
+for (const stage of ["before", "during"]) {
+  test(`rejects a stored package whose open stream disagrees with metadata ${stage} the read`, async () => {
+    const browser = fixture()
+    const info = { Size: stage === "before" ? 5 : 12 }
+    let read = false
+    const stream = {
+      Size: 12,
+      ReadBuffer(chunk) {
+        read = true
+        chunk.fill(1, 0, 5)
+        this.Size = 5
+      },
+    }
+    browser.storage.OpenFile = () => stream
+    browser.storage.GetFileInfo = () => info
+    assert.equal(await readStoredPackage(browser.page, {
+      origin, username, path: "/common/Report.lgp", deadline: Date.now() + 20_000,
+    }), null)
+    assert.equal(read, stage === "during")
+    assert.deepEqual(browser.released, [info, stream])
+  })
+}
 
 test("uploads exact bytes as a copy and never overwrites an existing package", async () => {
   const files = new Map()
@@ -48,6 +116,162 @@ test("uploads exact bytes as a copy and never overwrites an existing package", a
     assert.deepEqual([...files.keys()], [path])
     assert.deepEqual(Buffer.concat(files.get(path)), bytes)
   }
+})
+
+for (const reply of ["throws", "false"]) {
+  test(`a completed MoveFile without a positive reply (${reply}) leaves the copy and reports uncertainty`, async () => {
+    const f = fixture()
+    const files = new Map()
+    const bytes = Buffer.from("demo")
+    Object.assign(f.storage, {
+      CreateFile(name) { return { WriteBuffer: chunk => files.set(name, Buffer.from(chunk)) } },
+      MoveFile(from, to) {
+        files.set(to, files.get(from))
+        files.delete(from)
+        if (reply === "throws") throw Error("move reply lost")
+        return false
+      },
+      GetFileInfo(name) { return files.has(name) ? { Size: files.get(name).length } : null },
+      DeleteFile(name) { return files.delete(name) },
+    })
+    await assert.rejects(uploadPackage(f.page, {
+      origin, username, temporary: "lost-reply", upload: { name: "Copy.lgp", content: bytes.toString("base64") },
+    }), { message: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" })
+    assert.deepEqual([...files], [["/user/Copy.lgp", bytes]])
+  })
+}
+
+for (const { description, occupied, lost, outcome } of [
+  { description: "a refusal with a free destination", occupied: false, outcome: "UNCONFIRMED" },
+  { description: "a refusal with a same-size existing destination", occupied: true, outcome: "NAME_TAKEN" },
+  { description: "a lost reply with both files the same size", occupied: true, lost: true, outcome: "UNCERTAIN" },
+]) {
+  test(`MoveFile handles ${description} with its staged file intact`, async () => {
+    const f = fixture()
+    const path = "/user/Copy.lgp"
+    const staged = "/user/.loginom-agent-existing.part"
+    const existing = Buffer.from("same")
+    const bytes = Buffer.from("demo")
+    const expected = new Map(occupied ? [[path, existing]] : [])
+    const files = new Map(expected)
+    Object.assign(f.storage, {
+      CreateFile(name) { return { WriteBuffer: chunk => files.set(name, Buffer.from(chunk)) } },
+      MoveFile() {
+        if (lost) throw Error("move reply lost")
+        return false
+      },
+      GetFileInfo(name) { return files.has(name) ? { Size: files.get(name).length } : null },
+      DeleteFile(name) { return files.delete(name) },
+    })
+    await assert.rejects(uploadPackage(f.page, {
+      origin, username, temporary: "existing", upload: { name: "Copy.lgp", content: bytes.toString("base64") },
+    }), { message: "LOGINOM_PACKAGE_UPLOAD_" + outcome })
+    if (lost) expected.set(staged, bytes)
+    assert.deepEqual(files, expected)
+  })
+}
+
+test("a failed destination read after MoveFile leaves the staged bytes for inspection", async () => {
+  const f = fixture()
+  const files = new Map()
+  const bytes = Buffer.from("demo")
+  Object.assign(f.storage, {
+    CreateFile(name) { return { WriteBuffer: chunk => files.set(name, Buffer.from(chunk)) } },
+    MoveFile() { throw Error("move reply lost") },
+    GetFileInfo() { throw Error("storage disconnected") },
+    DeleteFile(name) { return files.delete(name) },
+  })
+  await assert.rejects(uploadPackage(f.page, {
+    origin, username, temporary: "no-readback", upload: { name: "Copy.lgp", content: bytes.toString("base64") },
+  }), { message: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" })
+  assert.deepEqual([...files], [["/user/.loginom-agent-no-readback.part", bytes]])
+})
+
+for (const callerAborted of [false, true]) {
+  test(callerAborted
+    ? "caller cancellation still rejects an upload with a late confirmation"
+    : "returns a confirmed upload received after the upload timeout", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const f = fixture()
+    const abort = new AbortController()
+    const reason = Error("picker closed")
+    const reading = Promise.withResolvers()
+    const readback = Promise.withResolvers()
+    const cancelling = Promise.withResolvers()
+    const files = new Map()
+    const bytes = Buffer.from("demo")
+    const path = "/user/Copy.lgp"
+    const date = new Date("2026-11-25T15:11:00Z")
+    Object.assign(f.storage, {
+      CreateFile(name) { return { WriteBuffer: chunk => files.set(name, Buffer.from(chunk)) } },
+      MoveFile(from, to) {
+        files.set(to, files.get(from))
+        files.delete(from)
+        return true
+      },
+      async GetFileInfo(name) {
+        reading.resolve()
+        await readback.promise
+        return { Size: files.get(name).length, Time: date }
+      },
+      DeleteFile(name) { return files.delete(name) },
+    })
+    const evaluate = f.page.evaluate
+    let response
+    f.page.evaluate = (fn, input) => {
+      if (typeof input !== "string") {
+        response = evaluate(fn, input)
+        return response
+      }
+      cancelling.resolve()
+      return response.then(() => evaluate(fn, input))
+    }
+    const upload = uploadPackage(f.page, {
+      origin, username, temporary: "late-move", signal: abort.signal, upload: {
+        name: "Copy.lgp", content: bytes.toString("base64"),
+      },
+    })
+    const result = callerAborted
+      ? assert.rejects(upload, error => error === reason)
+      : upload.then(entry => assert.deepEqual({ ...entry }, {
+        kind: "package", name: "Copy.lgp", path, sizeBytes: bytes.length, modifiedAt: date.toISOString(),
+      }))
+    await reading.promise
+    if (callerAborted) abort.abort(reason)
+    else t.mock.timers.tick(60_000)
+    await cancelling.promise
+    readback.resolve()
+    await result
+    assert.deepEqual([...files], [[path, bytes]])
+  })
+}
+
+test("a move that never replies before the upload deadline leaves the copy and reports uncertainty", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const f = fixture()
+  const moved = Promise.withResolvers()
+  const files = new Map()
+  const bytes = Buffer.from("demo")
+  Object.assign(f.storage, {
+    CreateFile(name) { return { WriteBuffer: chunk => files.set(name, Buffer.from(chunk)) } },
+    MoveFile(from, to) {
+      files.set(to, files.get(from))
+      files.delete(from)
+      moved.resolve()
+      return new Promise(() => {})
+    },
+    GetFileInfo(name) { return files.has(name) ? { Size: files.get(name).length } : null },
+    DeleteFile(name) { return files.delete(name) },
+  })
+  const pending = assert.rejects(uploadPackage(f.page, {
+    origin, username, temporary: "move-timeout", upload: { name: "Copy.lgp", content: bytes.toString("base64") },
+  }), { message: "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN" })
+  await moved.promise
+  t.mock.timers.tick(60_000)
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(6_000)
+  await pending
+  assert.deepEqual([...files], [["/user/Copy.lgp", bytes]])
 })
 
 for (const readback of ["missing", "wrong size", "failed"]) {
@@ -240,11 +464,12 @@ function fixture() {
     },
   }
   const scope = createContext({
-    Date, atob, location: new URL(origin),
+    Date, atob, btoa, location: new URL(origin),
     setTimeout: (...args) => setTimeout(...args),
     clearTimeout: (...args) => clearTimeout(...args),
     ReleaseObject: (value, awaited) => { assert.equal(awaited, true); released.push(value) },
     bg: {
+      TBGFileOpenMode: { fomRead: "read" },
       app: { Application: { FInstance: app } },
       selectAllAsync: async (items, project) => {
         if (!Array.isArray(items)) throw Error("unknown collection")

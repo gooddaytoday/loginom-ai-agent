@@ -1,6 +1,7 @@
 import { Schema } from "effect"
-import { normalizePackageGuid } from "./package-docs/saved-package-reader.mjs"
-import type { PackageStructure } from "./package-docs/extract"
+import { maxPackageBytes } from "../../loginom-runtime/src/package-folder-path.mjs"
+import { normalizePackageGuid } from "../../loginom-runtime/client/lib/saved-package-reader.mjs"
+import type { PackageStructure } from "./package-docs/extract-bytes"
 
 const position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite })
 const port = Schema.Struct({
@@ -47,8 +48,12 @@ const WindowGraph = Schema.Struct({
   links: Schema.Array(WindowLink),
 })
 
-export const PackageSchemaSession = Schema.Struct({ sessionID: Schema.NonEmptyString })
-export const maxPackageBytes = 16 * 1024 * 1024
+export const PackageWorkflow = Schema.Struct({ document_id: Schema.NonEmptyString, workflow_id: Schema.NonEmptyString })
+export const PackageSchemaSession = Schema.Struct({
+  sessionID: Schema.NonEmptyString,
+  target: Schema.optionalKey(PackageWorkflow),
+})
+export { maxPackageBytes }
 const maxSchemaBytes = 512 * 1024
 
 function guid(value: string | null) {
@@ -144,7 +149,7 @@ function savedWorkflow(workflow: Workflow, key: string[], label: string): SavedW
 
 export async function savedPackageSchema(name: string, bytes: Uint8Array) {
   if (bytes.byteLength > maxPackageBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
-  const { extractPackageBytes } = await import("./package-docs/extract")
+  const { extractPackageBytes } = await import("./package-docs/extract-bytes")
   const structure = await extractPackageBytes(name, bytes, { xmlBudget: maxPackageBytes, includeTextImport: true })
   const snapshot = {
     source: "saved" as const,
@@ -156,12 +161,12 @@ export async function savedPackageSchema(name: string, bytes: Uint8Array) {
       savedWorkflow(module, [guid(module.guid) ?? module.id], module.display_name || module.name),
     ),
   }
-  if (Buffer.byteLength(JSON.stringify(snapshot)) > maxSchemaBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
+  if (new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > maxSchemaBytes) throw Error("PACKAGE_SCHEMA_TOO_LARGE")
   return snapshot
 }
 
 export function windowPackageSchema(value: unknown) {
-  if (!Schema.is(WindowGraph)(value) || Buffer.byteLength(JSON.stringify(value)) > maxSchemaBytes) return null
+  if (!Schema.is(WindowGraph)(value) || new TextEncoder().encode(JSON.stringify(value)).byteLength > maxSchemaBytes) return null
   const graph = Schema.decodeUnknownSync(WindowGraph)(value)
   const nodes = new Map(graph.nodes.map((node) => [node.guid, node]))
   const endpoint = (nodeID: string, portID: string, direction: "input" | "output") => {
@@ -204,9 +209,7 @@ export function windowPackageSchema(value: unknown) {
             ...(typeof started === "number" &&
               Number.isSafeInteger(started) &&
               started >= 0 &&
-              started <= 8.64e15 && {
-                last_execution_started_at: started,
-              }),
+              started <= 8.64e15 && { last_execution_started_at: started }),
           }
         }
         return edge

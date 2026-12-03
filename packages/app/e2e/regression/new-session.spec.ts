@@ -3,7 +3,9 @@ import type { OpenCodeEvent, SessionMessageInfo, WorktreeDirectory } from "@open
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { draftHref, expectPath, holdRoute, NO_PROVIDER, project, provider, seed, sessionHref, T0 } from "../utils/app"
 import { openWithDirection } from "../utils/direction"
+import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { mockOpenCodeServer } from "../utils/mock-server"
+import { expectAppVisible } from "../utils/waits"
 import {
   mockWorkspace,
   newSessionBranch,
@@ -65,6 +67,7 @@ for (const product of [true, false]) {
   test(`draft suggestions stay visible with the ${product ? "Loginom" : "stock"} start screen`, async ({ page }) => {
     const name = "DraftSuggestions"
     const files = Array.from({ length: 12 }, (_, index) => `file-${String(index + 1).padStart(2, "0")}.lgp`)
+
     const input = {
       name,
       findFiles: () => files,
@@ -106,14 +109,17 @@ test.describe("touch draft", () => {
 
   test("shows ten full suggestion rows on the narrow Loginom start screen", async ({ page }, testInfo) => {
     const numbers = Array.from({ length: 12 }, (_, index) => String(index + 1).padStart(2, "0"))
+
     const { editor: prompt } = await openDraft(page, {
       name: "NarrowDraftSuggestions",
       findFiles: () => numbers.map((number) => `file-${number}.lgp`),
       commands: numbers.map((number) => ({ name: `review-${number}`, description: "Review a draft" })),
     })
+
     await expect(page.getByRole("region", { name: "Example tasks" })).toBeVisible()
 
     const suggestions = page.locator('[data-component="composer-suggestions"]')
+
     for (const { query, names } of [
       { query: "@file", names: /^file-\d\d\.lgp$/ },
       { query: "/review", names: /^\/review-\d\d / },
@@ -122,15 +128,20 @@ test.describe("touch draft", () => {
       const rows = suggestions.getByRole("button", { name: names })
       await expect(rows).toHaveCount(numbers.length)
       await expect(suggestions).toBeInViewport({ ratio: 0.98 })
+
       const measure = () =>
         suggestions.evaluate((menu) => {
           const bounds = menu.getBoundingClientRect()
+
           const fullRows = Array.from(menu.querySelectorAll("button")).filter((row) => {
             const rect = row.getBoundingClientRect()
+
             return rect.top >= bounds.top && rect.bottom <= bounds.bottom
           }).length
+
           return { fullRows, height: Math.round(bounds.height) }
         })
+
       await expect.poll(async () => (await measure()).fullRows).toBeGreaterThanOrEqual(10)
       const { fullRows, height } = await measure()
       testInfo.annotations.push({ type: "390×844", description: `${query}: ${fullRows} rows / ${height}px` })
@@ -147,7 +158,9 @@ test.describe("touch draft", () => {
 
     await examples.getByRole("button", { name: "Hide example tasks" }).tap()
     await expect(examples).toHaveCount(0)
-    await page.locator('[data-action="composer-attach"]').tap()
+    await expect(page.locator('[data-action="composer-attach"]')).toHaveCount(0)
+    await page.locator('[data-action="composer-attach-file"]').tap()
+    await expect(page.getByRole("menuitem", { name: "Package from Loginom…", exact: true })).toBeVisible()
     await page.getByRole("menuitem", { name: "Example tasks" }).tap()
     await expect(examples).toBeVisible()
     expect(errors).toEqual([])
@@ -158,11 +171,13 @@ test("Loginom examples fill the draft without starting a conversation and can be
   page,
 }) => {
   const creates: unknown[] = []
+
   const draft = await openDraft(page, {
     name: "LoginomExamples",
     seed: { locale: "ru" },
     onSessionCreate: (body) => void creates.push(body),
   })
+
   const examples = page.getByRole("region", { name: "Примеры задач" })
 
   await expect(page.getByText("Опишите задачу: собрать сценарий, разобрать пакет, проверить данные")).toBeVisible()
@@ -188,12 +203,15 @@ test("Loginom examples fill the draft without starting a conversation and can be
 
 test("Loginom examples stay until the third conversation started without a template", async ({ page }) => {
   const creates: string[] = []
+
   const draft = await openDraft(page, {
     name: "LoginomExampleProgress",
     onSessionCreate: (body) => void creates.push(String(body.id)),
     createdSessionTitle: "Started conversation",
   })
+
   const examples = page.getByRole("region", { name: "Example tasks" })
+
   const nextDraft = async (count: number) => {
     await submit(page).click()
     await expect.poll(() => creates).toHaveLength(count)
@@ -217,6 +235,7 @@ test("Loginom examples stay until the third conversation started without a templ
     await draft.editor.fill(`My own task ${count - 1}`)
     await nextDraft(count)
   }
+
   await expect(examples).toHaveCount(0)
   await page.locator('[data-action="composer-attach"]').click()
   await page.getByRole("menuitem", { name: "Example tasks" }).click()
@@ -529,7 +548,6 @@ test("the dialog chooses the base branch for a new worktree", async ({ page }) =
   const screen = page.locator('[data-component="new-session"]')
   const dialog = page.getByRole("dialog")
   const search = dialog.getByRole("combobox", { name: "Search branches", exact: true })
-  const options = dialog.getByRole("option")
 
   await expect(newSessionBranch(page)).toHaveText("timeline-quotes")
   await expect(page.locator('[data-slot="new-session-location-path"]')).toHaveText(view.directory)
@@ -842,10 +860,21 @@ test("a pending worktree session keeps Session as its mobile title until the gen
 })
 
 test("the title and message stay stable through worktree creation", async ({ page }) => {
-  const mock = await openWorktreeDraft(page, pendingDraft)
+  const mock = await openWorktreeDraft(page, {
+    ...pendingDraft,
+    seed: { storage: { "opencode.e2e.loginom-composer": "1" } },
+    onRpc: idleLoginomHeaderRpc,
+  })
   const pending = await submitPending(page, mock)
   await draftFollowUp(page)
   await editor(page).press("ControlOrMeta+Home")
+  const connection = page.getByRole("button", { name: "Loginom connection", exact: true })
+  const composerConnection = page.locator('[data-slot="composer-controls"]').getByRole("button", {
+    name: "Loginom connection",
+    exact: true,
+  })
+  await expect(connection).toHaveCount(1)
+  await expect(composerConnection).toBeVisible()
   const title = page.locator("[data-session-title]").getByRole("heading", { level: 1 })
   const before = await title.boundingBox()
   const messageBefore = await pending.message.boundingBox()
@@ -911,6 +940,8 @@ test("the title and message stay stable through worktree creation", async ({ pag
   expect(after?.y).toBe(before?.y)
   expect(after?.height).toBe(before?.height)
   expect(await pending.message.boundingBox()).toEqual(messageBefore)
+  await expect(connection).toHaveCount(1)
+  await expect(composerConnection).toBeVisible()
   await editor(page).pressSequentially("Also: ")
   await expect(editor(page)).toHaveText(`Also: ${followUp}`)
   await expect.poll(() => mock.calls).toEqual(["worktree", "session", "prompt"])
@@ -1584,6 +1615,8 @@ async function submitPending(page: Page, mock: Awaited<ReturnType<typeof openWor
   const preparing = page.locator('[data-component="session-preparing"]')
   const message = page.locator('[data-component="user-message"]')
   const shimmer = preparing.getByRole("status").locator('[data-component="text-shimmer"]')
+  // The URL can change before the lazy session route mounts.
+  await expectAppVisible(preparing)
   await expect(preparing.getByRole("heading", { level: 1 })).toHaveText("Session")
   await expect(editor(page)).toBeEditable()
   await expect(submit(page)).toBeDisabled()

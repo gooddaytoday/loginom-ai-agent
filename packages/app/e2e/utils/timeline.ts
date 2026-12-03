@@ -116,6 +116,7 @@ type TimelineServerInput = Partial<
     | "permissions"
     | "sessionPermissions"
     | "onPrompt"
+    | "onRpc"
     | "onInboxChange"
     | "beforeMessagesResponse"
     | "onMessages"
@@ -131,6 +132,7 @@ type TimelineServerInput = Partial<
     | "onPermissionReply"
     | "shellCommands"
     | "shellOutput"
+    | "onRpc"
   >
 >
 
@@ -225,6 +227,8 @@ export async function setupTimeline(
     deviceScaleFactor?: number
     seedHistory?: boolean
     focusCard?: boolean
+    desktopReveal?: boolean
+    beforeNavigate?: () => Promise<void>
     // Session IDs to open as titlebar tabs.
     tabs?: string[]
   } & TimelineServerInput = {},
@@ -298,12 +302,16 @@ export async function setupTimeline(
     })
   }
 
+  await input.beforeNavigate?.()
   const route = sessionHref(sessionID)
 
-  if (input.focusCard) {
-    await page.goto(
-      `/e2e/utils/app-direction.html?${new URLSearchParams({ server: SERVER, route, direction: "ltr", "focus-card": "" })}`,
-    )
+  if (input.focusCard || input.desktopReveal) {
+    const query = new URLSearchParams({ server: SERVER, route, direction: "ltr" })
+
+    if (input.focusCard) query.set("focus-card", "")
+
+    if (input.desktopReveal) query.set("desktop-reveal", "")
+    await page.goto(`/e2e/utils/app-direction.html?${query}`)
     await expectSessionTitle(page, title)
   } else {
     await page.goto(route)
@@ -627,6 +635,10 @@ export function status(type: SessionStatus["type"], attempt = 1, id = sessionID)
   })
 }
 
+export function executionInterrupted(data: Extract<OpenCodeEvent, { type: "session.execution.interrupted" }>["data"]) {
+  return makeEvent("session.execution.interrupted", data)
+}
+
 export function stepStarted(message: SessionMessageAssistant) {
   return makeEvent("session.step.started", {
     sessionID,
@@ -730,10 +742,10 @@ export function userText(text: string, input: Partial<Omit<TextSeed, "type" | "t
   return { id: "prt_user_text", type: "text", text, ...input }
 }
 
-export function textPart(id: string, text: string): TextSeed {
-  partRef(id, assistantID, "text")
+export function textPart(id: string, text: string, messageID = assistantID): TextSeed {
+  partRef(id, messageID, "text")
 
-  return { id, type: "text", text }
+  return { id, type: "text", text, messageID }
 }
 
 export function reasoningPart(id: string, text: string): ReasoningSeed {

@@ -10,6 +10,7 @@ import { Menu } from "@opencode/ui/menu"
 import { useSessionModelStopped } from "@/shell/layout/project-avatar-state"
 import { useServerCtx } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
+import { PluginSlot } from "@/runtime/plugin/render"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { displayName, ProjectAvatar } from "@opencode/ui/project-avatar"
 import { SessionTabAvatarView } from "@/shell/layout/session-tab-avatar"
@@ -123,7 +124,7 @@ export function TabNavItem(
     if (current) ctx?.data.session.remember({ ...current, title })
   }
 
-  // A pointer resting on a row usually clicks it next, so its transcript loads during the dwell. Passing over loads nothing.
+  // A pointer resting on the tab link usually selects it next, so its transcript loads during the dwell.
   let intent: number | undefined
 
   const hover = (hovered: boolean) => {
@@ -179,7 +180,7 @@ export function TabNavItem(
   const projectName = createMemo(() => {
     const session = props.session
 
-    if (!session) return
+    if (!session || serverCtx()?.data.project.get(session.projectID)?.experimental?.hidden) return
 
     return displayName(project() ?? { worktree: session.location.directory })
   })
@@ -451,8 +452,6 @@ export function TabNavItem(
       aria-description={stopped() ? language.t("session.modelStop.indicator") : undefined}
       data-dragging={props.dragging}
       data-state={props.active || props.pressed ? "pressed" : undefined}
-      onPointerEnter={() => hover(true)}
-      onPointerLeave={() => hover(false)}
       onMouseDown={(event) => {
         if (event.button !== MIDDLE_MOUSE_BUTTON) return
         event.preventDefault()
@@ -476,6 +475,8 @@ export function TabNavItem(
         aria-current={props.active ? "page" : undefined}
         href={props.href}
         draggable={false}
+        onPointerEnter={() => hover(true)}
+        onPointerLeave={() => hover(false)}
         onDragStart={(event) => {
           event.preventDefault()
           event.stopPropagation()
@@ -521,6 +522,22 @@ export function TabNavItem(
           <Show when={dotted()}>
             <span data-slot="tab-avatar-unread-dot" aria-hidden="true" />
           </Show>
+          <span class="pointer-events-none absolute -end-[3px] -top-[3px] flex">
+            <PluginSlot
+              at="session.sidebar.status"
+              input={{
+                get server() {
+                  return props.server
+                },
+                get sessionID() {
+                  return props.session?.id
+                },
+                get busy() {
+                  return props.loading || props.preparing
+                },
+              }}
+            />
+          </span>
         </span>
         <span
           ref={(el) => {

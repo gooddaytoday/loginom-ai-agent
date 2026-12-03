@@ -1,5 +1,5 @@
 import { InstructionsDefinition, instructionsMaxBytes } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { usePlugin } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { TextField } from "@opencode/ui/text-field"
 import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 import type definition from "./index"
@@ -37,30 +37,53 @@ export default function Instructions() {
 }
 
 function Editor(props: { service: NonNullable<ReturnType<typeof profileService>> }) {
-  const ctx = usePlugin<typeof definition>()
   const rpc = props.service.client.rpc(InstructionsDefinition)
+
+  return (
+    <InstructionsEditor
+      read={async (signal) => {
+        const directory = await profileDirectory(props.service, signal)
+
+        if (directory) return (await rpc.read({}, { location: { directory }, signal })).text
+      }}
+      save={async (text, signal) => {
+        const directory = await profileDirectory(props.service, signal)
+
+        if (directory) return (await rpc.save({ text }, { location: { directory }, signal })).text
+      }}
+    />
+  )
+}
+
+export function InstructionsEditor(props: {
+  read(signal: AbortSignal): Promise<string | undefined>
+  save(text: string, signal: AbortSignal): Promise<string | undefined>
+}) {
+  const ctx = usePlugin<typeof definition>()
   const controller = new AbortController()
   const [state, setState] = createSignal<State>(initialInstructions)
   const view = createMemo(() => instructionsView(state()))
 
   async function request(operation: Request) {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)])
-    const result = await (async () => {
-      const directory = await profileDirectory(props.service, signal)
-      if (!directory) return
-      const options = { location: { directory }, signal }
-      return operation.type === "load" ? rpc.read({}, options) : rpc.save({ text: operation.text }, options)
-    })().catch(() => undefined)
-    dispatch({ type: operation.type === "load" ? "loaded" : "saved", attempt: operation.attempt, text: result?.text })
+    const result = operation.type === "load" ? props.read(signal) : props.save(operation.text, signal)
+    const text = await result.catch(() => undefined)
+
+    dispatch({ type: operation.type === "load" ? "loaded" : "saved", attempt: operation.attempt, text })
   }
 
   function dispatch(event: Event) {
     const next = transitionInstructions(state(), event)
     setState(next.state)
+
     if (next.request) void request(next.request)
   }
 
   onMount(() => void request({ type: "load", attempt: initialInstructions.attempt }))
+  createKeyed(() => view().loadFailed, () => {
+    const retry = setTimeout(() => dispatch({ type: "retry" }), 1000)
+    onCleanup(() => clearTimeout(retry))
+  })
   onCleanup(() => {
     dispatch({ type: "disposed" })
     controller.abort()

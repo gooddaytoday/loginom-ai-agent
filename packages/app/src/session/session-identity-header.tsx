@@ -22,6 +22,7 @@ import {
   type ParentProps,
 } from "solid-js"
 import { createStore } from "solid-js/store"
+import { useOpenNavigationProject } from "@/runtime/plugin/navigation"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { containsDirectory, getFilename } from "@opencode/util/path"
 import { useServer } from "@/runtime/server/current"
@@ -47,7 +48,7 @@ import "./session-identity-header.css"
 
 const SessionHeaderCollapse = createContext<() => number>(() => 0)
 
-export function SessionTitleHeader(props: ParentProps) {
+export function SessionTitleHeader(props: ParentProps<{ extra?: JSX.Element; extraHeight?: number }>) {
   return (
     <>
       {/* The bottom inset reserves room for the fade without covering rows stuck below the bar. */}
@@ -56,11 +57,13 @@ export function SessionTitleHeader(props: ParentProps) {
           <CollapsedSidebarToggleSpace />
           <div class="min-w-0 flex-1">{props.children}</div>
         </div>
+        {props.extra}
       </div>
       {/* Stuck timeline headers stack above this fade, so it only fades content scrolling under the bar. */}
       <div
         aria-hidden="true"
         class="session-header-fade pointer-events-none sticky z-[5] -mt-4 h-4 w-full bg-[linear-gradient(to_bottom,var(--v2-background-bg-base),transparent)]"
+        style={{ top: props.extraHeight ? `${48 + props.extraHeight}px` : undefined }}
       />
     </>
   )
@@ -113,6 +116,7 @@ export function SessionLocation(props: {
   const layout = useLayout()
   const settingsSurface = useSettingsSurface()
   const navigate = useNavigate()
+  const openProjectPage = useOpenNavigationProject()
   const collapse = useContext(SessionHeaderCollapse)
   const [store, setStore] = createStore({ open: false })
 
@@ -184,7 +188,7 @@ export function SessionLocation(props: {
   const openProject = () => {
     const project = props.project
 
-    if (!project) return
+    if (!project || openProjectPage(server.key, project.worktree)) return
     server.ctx.projects.touch(project.worktree)
     layout.home.setSelection({ server: server.key, directory: project.worktree })
     navigate("/")

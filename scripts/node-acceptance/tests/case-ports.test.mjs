@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { checkCasePorts } from '../case-ports.mjs';
-import { matchExpectedOutputs, selectColdOutputReads } from '../expected-outputs.mjs';
+import { matchExpectedOutputs, parseExpectedOutputs, selectColdOutputReads } from '../expected-outputs.mjs';
 
 const output = {
   output_node_type: 'imports.text', output_port: 0, ordered: true,
@@ -47,11 +47,34 @@ test('an independent full read checks rows beyond the model sample', () => {
     /COLD_OUTPUT_NOT_UNIQUELY_MATCHED/);
 });
 
+test('a Regression coefficient port pinned by GUID keeps its node type and port', () => {
+  const coefficients = {
+    output_node_type: 'datamining.lin_regression', output_port: 1,
+    columns: [{name: 'Name', type: 'string'}, {name: 'x_coefficients', type: 'real'}],
+    rows: [{Name: 'x', x_coefficients: 1}],
+  };
+  const contract = {...expected, outputs: [coefficients]};
+  assert.equal(parseExpectedOutputs(contract).outputs[0].output_node_type, 'table_content');
+  assert.deepEqual(parseExpectedOutputs({...contract, case_port_node_ids: ['regression']}).outputs, [coefficients]);
+});
+
 test('complete mismatches and missing reads refuse without a cold fallback', () => {
   const partial = observed([1], false);
   assert.deepEqual(checkCasePorts(expected, [partial, observed([1, 2])]), []);
   assert.throws(() => checkCasePorts(expected, [partial, observed([1, 9])]), /CASE_PORT_OUTPUT_MISMATCH/);
   assert.throws(() => checkCasePorts(expected, [{...partial, port: 1}]), /CASE_PORT_OUTPUT_MISSING/);
+});
+
+test('final-file checks select both complete and partial intermediate ports in oracle order', () => {
+  const secondPort = {...output, output_port: 1};
+  const both = {...expected, outputs: [output, secondPort]};
+  const candidates = [observed([1, 2]), {...observed([1], false), port: 1}];
+  const saved = readback(observed([1, 2]).data);
+  saved.outputs.push({node: {node_id: 'selected-node'}, output: {ports: [{...observed([1, 2]).data, port: 1}]}});
+  assert.deepEqual(checkCasePorts(both, candidates, saved, true), [
+    {node_id: 'selected-node', output, partial: false},
+    {node_id: 'selected-node', output: secondPort, partial: true},
+  ]);
 });
 
 test('a correct saved table cannot hide a different last partial read on an ordered port', () => {

@@ -41,7 +41,7 @@ import { SessionGoLimitTray } from "./go-limit-tray"
 import { SessionActivityChips, type SessionActivityItem } from "./activity-chips"
 import { SessionComposerLane, useComposerLaneAlignment } from "./composer-lane"
 import { SessionTodoPill } from "./todo-pill"
-import { sessionTodos, todoFinished } from "./todos"
+import { sessionTodos, todoFinished } from "@opencode/session-ui/todos"
 import { useOpenSessionRoute } from "../session-identity-header"
 import { resolveSessionComposerSelection } from "./selection"
 import { composerModelLabelKey, composerModelLabels, composerProviderName } from "@/composer/model-label"
@@ -560,6 +560,11 @@ export function ActiveSessionComposerRegion(props: {
   return (
     <SessionComposerRegion
       controller={props.model.region}
+      permission={{
+        client: server.api,
+        directory: location().directory,
+        confirm: props.model.region.state.confirmPermission,
+      }}
       subagent={
         <Show when={props.session.data.info()}>
           {(info) => (

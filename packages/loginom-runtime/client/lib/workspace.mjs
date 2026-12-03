@@ -1,15 +1,38 @@
 import { isDeepStrictEqual } from 'node:util';
+import {readPreparedNodeContext} from './node-context.mjs';
+import {readPackageState} from './package-state.mjs';
+import {createRedactor} from './redact.mjs';
 
 export const packageReadOnlyAdvice = 'The saved package is read-only and the lock owner is unverified. Ask the user for permission to use Save As with a new name before proceeding.';
+
+export const editedDraftAdvice = 'Keep the manual changes in the open Loginom wizard. Decline any close confirmation and finish the wizard yourself in Loginom, then check the original operation and start a new step from the current scenario with a new operation_id.';
+
+export function verifyRetainedDraft(key) {
+  const draft=globalThis.__loginomDockPreparationV1?.retainedDraft;
+  if(draft?.key!==key)return false;
+  return draft.verify(false)===true?true:'RETAINED_DRAFT_CHANGED';
+}
+
+export function verifyRetainedStep(ticket) {
+  const step=globalThis.__loginomDockPreparationV1?.retainedStep;
+  return !!step&&step.ticket===ticket&&step.verify();
+}
+
 // A settled preparation can attest the current contents of the same native
 // scenario in one read. Historical snapshots remain with their operations.
 async function captureWorkspaceStep(page, options) {
   return page.evaluate(async ({origin, pathname, expectedBuild, sessionId, workflowRef, replayId, prepareId,
-    inspectState, operationId, intent, packagePath, reserveActivation})=>{
+    inspectState, operationId, intent, packagePath, reserveActivation, continuation, captureDraft})=>{
     const state=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
     const refused=reason=>({status:'NOT_READY',reason});
     if(location.origin!==origin||location.pathname!==pathname||app?.Version!==expectedBuild
       ||state?.document!==document||workflowRef&&state.id!==workflowRef.document_id) return refused('WORKFLOW_LOST');
+    if(captureDraft){
+      state.retainedDraft?.dispose?.();
+      delete state.retainedDraft;
+      // Remember the opening even if its controls cannot be safely sampled.
+      if(continuation.node.surface==='wizard')state.retainedDraft={key:continuation.observed.key,verify:()=>false};
+    }
     if([...state.receipts.values()].some(r=>r.restore?.pending||r.restore?.replaced))return refused('NATIVE_MESSAGE_BOX_BLOCKED');
     const activation=state.stepActivation;
     const request=JSON.stringify({session:sessionId,intent,packagePath,workflowRef});
@@ -52,7 +75,7 @@ async function captureWorkspaceStep(page, options) {
         &&[...state.receipts.values()].some(r=>r.openDialogElement===picker&&r.openDialog===component));
     };
     const blockers=[...document.querySelectorAll('[role="dialog"],.x-window,.bg-dialog,.x-message-box,.bg-mask-message,.x-mask-msg,.x-form-invalid-under')].filter(activeBlocker);
-    if(blockers.length){
+    if(blockers.length&&!continuation){
       if(activation&&blockers.some(e=>!e.matches('.bg-mask-message,.x-mask-msg')))return refused('NATIVE_MESSAGE_BOX_BLOCKED');
       return operationId&&!activation?refused('UI_BLOCKED'):{status:'UNAVAILABLE'};
     }
@@ -62,6 +85,7 @@ async function captureWorkspaceStep(page, options) {
       ||activation.preserved.some(item=>!tabs.includes(item.tab)||!item.graph.isConnected||item.graph.innerHTML!==item.html)))
       return refused('FOREIGN_WORKFLOW_CHANGED');
     if(!active){
+      if(continuation)return {status:'UNAVAILABLE'};
       if(reserveActivation){
         if(activation)return refused('OPERATION_CONFLICT');
         // Capture a fresh baseline immediately before the one activation.
@@ -77,8 +101,9 @@ async function captureWorkspaceStep(page, options) {
     }
     const card=main.Items?.Workspace?.getActiveTab?.(),model=card?.Controller?.FController;
     const graph=exact(prefix+';ModelForm;cmpDiagram');
-    if(!(model instanceof app.ModelForm)||graph.length!==1||!visible(graph[0])
-      ||model.FDiagram?.FmxGraph?.container!==graph[0])return {status:'UNAVAILABLE'};
+    const graphVisible=model instanceof app.ModelForm&&graph.length===1&&visible(graph[0])
+      &&model.FDiagram?.FmxGraph?.container===graph[0];
+    if(!graphVisible&&!continuation)return {status:'UNAVAILABLE'};
     const activeNode=card.Controller.Node?.data?.node;
     let packageNode,workflowNode;
     for(let node=activeNode,depth=0;node&&depth<32;node=node.ParentNode,depth++){
@@ -90,7 +115,142 @@ async function captureWorkspaceStep(page, options) {
     const crumbs=elements.map(e=>({tid:e.getAttribute('data-tid'),label:e.textContent.trim()}));
     if(crumbs.length<3||crumbs.length>32||crumbs.some(c=>c.tid.length>2048||c.label.length>240))
       return refused('WORKFLOW_CHANGED');
-    if(!samePath(source.crumbs,crumbs)){
+    let surface,verifySurface;
+    if(continuation){
+      // Only a settled gesture of this operation can identify a retained window.
+      const {node,observed}=continuation,ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
+      const inputOpening=observed.inputOpeningId;
+      if(!samePath(source.crumbs,crumbs.slice(0,source.crumbs.length))||ui?.document!==document)return {status:'UNAVAILABLE'};
+      const root=node.surface==='graph'?graph[0]:model?.FView?.el?.dom;
+      if(!root?.isConnected||!visible(root))return {status:'UNAVAILABLE'};
+      if(inputOpening){
+        // A newly opened port has a native receipt before it has an observation ID.
+        const opening=state.inputPortOpenReceipts?.get(inputOpening);
+        if(opening?.phase!=='verified'||opening.wizard!==model||opening.wizardRoot!==root
+          ||opening.workflow!==owner||opening.packageNode!==packageNode)return {status:'UNAVAILABLE'};
+      }else if(ui.epoch!==observed.document||ui.ids.get(source.tab)!==observed.tab
+        ||node.surface==='wizard'&&ui.ids.get(root)!==observed.wizard)return {status:'UNAVAILABLE'};
+      if(node.surface!=='graph'&&root.getAttribute('data-tid')!==node.tid)return {status:'UNAVAILABLE'};
+      const windows=blockers.filter(e=>e.matches('[role="dialog"],.x-window,.bg-dialog,.x-message-box'));
+      const dialogs=windows.filter(e=>!windows.some(parent=>parent!==e&&parent.contains(e)));
+      const dialogRefs=dialogs.map(e=>ui.ids.get(e));
+      if(dialogRefs.length!==observed.dialogs.length||dialogRefs.some(ref=>!observed.dialogs.includes(ref))
+        ||blockers.some(e=>!windows.includes(e)&&!observed.modalMasks.includes(ui.ids.get(e))))
+        return {status:'UNAVAILABLE'};
+      const detail=observed.detail&&ui.refs?.get(observed.detail)?.deref();
+      if((observed.detail&&(!detail?.isConnected||!visible(detail)||!root.contains(detail)&&!dialogs.some(d=>d.contains(detail))))
+        ||node.surface==='views'&&!detail)return {status:'UNAVAILABLE'};
+      // Input properties and editor documents can change without a DOM mutation.
+      // Keep the draft and the native controller in this page, returning only a ticket.
+      const roots=[root,...dialogs], modelNode=model.FModelNode, proxy=packageNode.Package;
+      const diagram=model.FDiagram, view=model.FView, enginePort=model.FModelEnginePort, socket=model.FModelSocket;
+      const file=packageNode.PackageFileName, nodeGuid=activeNode?.FGuid;
+      const watchWizard=captureDraft&&node.surface==='wizard';
+      const editors='.CodeMirror,.monaco-editor,.ace_editor';
+      const fieldSelector='input:not([type="hidden"]),textarea,select,[contenteditable],.x-form-checkbox,.x-form-radio,'+editors
+        +(node.surface==='wizard'?',.x-grid-row,.x-grid-checkcolumn':'');
+      const draft=()=>{
+        const fields=[...new Set(roots.flatMap(root=>[...root.querySelectorAll(fieldSelector)]))].filter(field=>{
+          if(!watchWizard)return visible(field);
+          // A hidden page can contain an edit after the visible page returns to its original state.
+          const editor=field.closest(editors);
+          return !editor||editor===field;
+        });
+        if(fields.length>512)return null;
+        const values=[];let size=0;
+        for(const field of fields){
+          if(field.matches('.monaco-editor,.ace_editor')||field.matches('input[type="file"],input[type="password"]'))return null;
+          let value;
+          // Loginom Ext check state lives on the owner, not in input.value or .checked.
+          if(field.matches('.x-form-checkbox,.x-form-radio'))value=JSON.stringify(['ext',!!field.closest('.x-form-cb-checked')]);
+          else if(field.matches('.x-grid-checkcolumn'))value=JSON.stringify(field.classList.contains('x-grid-checkcolumn-checked'));
+          else if(field.matches('.CodeMirror')){
+            const editor=field.CodeMirror,doc=editor?.getDoc?.();
+            if(editor?.getWrapperElement?.()!==field||!doc||typeof doc.getLine!=='function')return null;
+            const first=doc.firstLine?.(), last=doc.lastLine?.(), count=last-first+1;
+            if(!Number.isSafeInteger(first)||!Number.isSafeInteger(last)||first<0||count<1||count>512
+              ||doc.lineCount?.()!==count)return null;
+            const lines=[];
+            for(let i=first;i<=last;i++){
+              const line=doc.getLine(i);
+              if(typeof line!=='string'||(size+=line.length)>65536)return null;
+              lines.push(line);
+            }
+            value=JSON.stringify(lines);
+          }else if(field.matches('select')){
+            if(field.options.length>512)return null;
+            value=JSON.stringify([...field.options].flatMap((option,index)=>option.selected?[index,option.value]:[]));
+          }else if(field.matches('input,textarea')){
+            if(field.value.length>65536)return null;
+            value=JSON.stringify([field.value,field.checked,field.indeterminate]);
+          }else value=field.textContent;
+          if((size+=value.length)>65536)return null;
+          values.push(value);
+        }
+        return {fields,values,visibleFields:watchWizard?fields.filter(visible):fields,
+          focus:fields.includes(document.activeElement)?document.activeElement:null};
+      };
+      const original=draft();
+      if(!original)return !captureDraft&&node.surface==='wizard'?refused('RETAINED_DRAFT_CHANGED'):{status:'UNAVAILABLE'};
+      ui.captureMutations(ui.observer.takeRecords());
+      surface={node,crumbs,document:ui.epoch,revision:ui.revision,dialogs:dialogRefs,detail:observed.detail};
+      const revision=ui.revision;
+      const originalValues=new Map(original.fields.map((field,i)=>[field,original.values[i]]));
+      const sameFields=(a,b)=>a.length===b.length&&a.every((field,i)=>field===b[i]);
+      let wizardChanged;
+      verifySurface=(exactWindow=true)=>{
+        if(location.origin!==origin||location.pathname!==pathname||app.Version!==expectedBuild
+          ||state!==globalThis.__loginomDockPreparationV1||state.document!==document
+          ||ui!==globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')]
+          ||main.FReconnecting===true||main.FMapTree?.FServerConnection!==connection||connection.Connected!==true
+          ||connection.Session!==session.nativeSession||connection.FRemoteSession!==session.remote
+          ||connection.FSession!==session.local||connection.UserName!==session.account
+          ||main.Items.Workspace.getActiveTab()!==card||card.Controller.FController!==model
+          ||card.Controller.Node?.data?.node!==activeNode||activeNode?.FGuid!==nodeGuid||model.FModelNode!==modelNode
+          ||model.FModelEnginePort!==enginePort||model.FModelSocket!==socket||!source.tab.classList.contains('x-tab-active')
+          ||(node.surface==='graph'
+            ?model.FDiagram!==diagram||diagram?.FmxGraph?.container!==root
+            :model.FView!==view||view?.el?.dom!==root)
+          ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false
+          ||!roots.every(e=>e.isConnected&&visible(e))||detail&&(!detail.isConnected||!visible(detail)))return false;
+        if(wizardChanged?.())return 'RETAINED_DRAFT_CHANGED';
+        ui.captureMutations(ui.observer.takeRecords());
+        const live=draft();
+        // Native inputs can change without a mutation. Compare values only
+        // for the original controls in the same owned window.
+        if(live?.fields.some((field,i)=>originalValues.has(field)&&originalValues.get(field)!==live.values[i]))
+          return 'RETAINED_DRAFT_CHANGED';
+        return !!live&&(!exactWindow||ui.revision===revision&&live.focus===original.focus)
+          &&sameFields(live.fields,original.fields)
+          &&(!watchWizard||sameFields(live.visibleFields,original.visibleFields));
+      };
+      if(captureDraft){
+        const opening={key:observed.key,verify:verifySurface};
+        if(watchWizard){
+          // A rebuilt page can remove the controls carrying an edit before the next snapshot.
+          let changed=false;
+          const parent=root.parentElement,events=new AbortController();
+          const markChanged=()=>{changed=true;opening.dispose();};
+          const containsField=node=>node.nodeType===1
+            &&(originalValues.has(node)||node.matches(fieldSelector)||node.querySelector(fieldSelector));
+          const inspectMutations=records=>{
+            if(records.some(record=>{
+              const moved=[...record.addedNodes,...record.removedNodes];
+              return record.target===parent?moved.includes(root):moved.some(containsField);
+            }))markChanged();
+          };
+          const observer=new MutationObserver(inspectMutations);
+          opening.dispose=()=>{observer.disconnect();events.abort();};
+          observer.observe(root,{subtree:true,childList:true});
+          if(parent)observer.observe(parent,{childList:true});
+          for(const event of ['beforeinput','input','change'])
+            root.addEventListener(event,markChanged,{capture:true,signal:events.signal});
+          wizardChanged=()=>{inspectMutations(observer.takeRecords());return changed;};
+        }
+        state.retainedDraft=opening;
+        return {status:'READY'};
+      }
+    }else if(!samePath(source.crumbs,crumbs)){
       if(activeNode!==owner)return {status:'UNAVAILABLE'};
       const last=elements.at(-1),component=globalThis.Ext?.getCmp?.(last.id);
       if(exact(crumbs.at(-1).tid).length!==1||component?.el?.dom!==last||component?._node?.data?.node!==owner)
@@ -127,10 +287,25 @@ async function captureWorkspaceStep(page, options) {
         ||connection.Session!==session.nativeSession||main.Items.Workspace.getActiveTab()!==card
         ||packageNode.Package!==proxy||packageNode.PackageFileName!==file||packageNode.HasRunningNodes?.()!==false)
         return refused('WORKFLOW_CHANGED');
+      if(surface){
+        const key=continuation.observed.key,previous=state.retainedStep,opening=state.retainedDraft;
+        const hasOpening=opening?.key===key;
+        const openingState=hasOpening&&opening.verify(false);
+        const previousState=previous?.key===key&&previous.verify();
+        const currentState=verifySurface();
+        if(hasOpening&&openingState!==true||[previousState,currentState].includes('RETAINED_DRAFT_CHANGED'))
+          return refused('RETAINED_DRAFT_CHANGED');
+        if(openingState!==true||currentState!==true)return refused('WORKFLOW_CHANGED');
+        if(previousState!==true){
+          state.retainedStepSequence=(state.retainedStepSequence??0)+1;
+          state.retainedStep={key,ticket:surface.document+':'+state.retainedStepSequence,verify:verifySurface};
+        }
+        surface.ticket=state.retainedStep.ticket;
+      }
     }
     const path=typeof file==='string'&&file?'/'+file.replaceAll('\\','/').replace(/^\/+/, ''):null;
     return {status:'READY',document_id:state.id,loginom_account:connection.UserName,...(inspectState?{modified}:{}),refresh_ports:!!source.nodeTargetPortIdentities,
-      workflow_ref:{tab_tid:tabTid,prefix,navigation_path:crumbs,workflow_id:workflowId},
+      ...(surface?{surface}:{}),workflow_ref:{tab_tid:tabTid,prefix,navigation_path:surface?source.crumbs:crumbs,workflow_id:workflowId},
       package_ref:{path,name:packageNode.PackageName??null,persisted:path!==null,
         ...(typeof packageNode.ReadOnly==='boolean'?{read_only:packageNode.ReadOnly}:{})}};
   },options);
@@ -140,6 +315,7 @@ async function captureWorkspaceStep(page, options) {
 async function prepareWorkspace(page, options) {
   const deadline = Date.now() + options.timeoutMs;
   let phase = 'page', createdDraft = false, effectPossible = options.recoverOnly === true, target = null;
+  let stage = phase;
   const trace = [];
   let authenticated = false;
   const remaining = () => {
@@ -149,7 +325,7 @@ async function prepareWorkspace(page, options) {
   };
   const tid = value => page.locator(`[data-tid=${JSON.stringify(value)}]`);
   const wait = async (name, probe) => {
-    phase = name;
+    phase = stage = name;
     while (remaining()) {
       const value = await probe();
       remaining();
@@ -200,6 +376,7 @@ async function prepareWorkspace(page, options) {
   // Cached Loginom getters, plus a read-only existence check before Open.
   // Never execute or mutate a package through native methods here.
   const inspect = async mode => {
+    if (mode !== 'observe' && mode !== 'verify') stage = mode;
     const value = await inspectPage(mode);
     // Each verify sample reports the current restore state; a settled restore
     // leaves no stale diagnostic on a later unrelated refusal.
@@ -207,7 +384,14 @@ async function prepareWorkspace(page, options) {
     else if (value?.connection_restore) connectionRestore = value.connection_restore;
     return value;
   };
-  const inspectPage = async mode => page.evaluate(async ({ mode, options, deadline }) => {
+  let connectionLost = false;
+  let watchingRequestFailures = false;
+  const requestFailed = request => {
+    if (['fetch','xhr'].includes(request.resourceType()) && request.url().startsWith(options.origin + '/')
+        && /^net::ERR_(?:CONNECTION_(?:REFUSED|RESET|CLOSED|ABORTED)|EMPTY_RESPONSE|INCOMPLETE_CHUNKED_ENCODING|INTERNET_DISCONNECTED|NETWORK_CHANGED)$/
+          .test(request.failure()?.errorText)) connectionLost = true;
+  };
+  const inspectPage = async mode => page.evaluate(async ({ mode, options, deadline, connectionLost }) => {
     const key = '__loginomDockPreparationV1';
     let state = globalThis[key];
     if (!state || state.document !== document) state = globalThis[key] = {
@@ -326,7 +510,9 @@ async function prepareWorkspace(page, options) {
       loginom_account:app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName??null};
     const request = JSON.stringify({session:options.sessionId,intent:options.intent,packagePath:options.packagePath,workflowRef:options.workflowRef});
     const knownWorkflow = options.intent==='existing_workflow' ? [...state.receipts.values()].find(r=>r.workflowId===options.workflowRef.workflow_id && r.tab && r.phase==='verified')
-      : options.bindOpenOnly ? [...state.receipts.values()].find(r=>r.phase==='verified'&&r.tab===tab&&r.packageNode===packageNode&&JSON.stringify(r.crumbs)===JSON.stringify(crumbs)) : null;
+      : options.bindOpenOnly ? [...state.receipts.values()].find(r=>r.phase==='verified'&&r.tab===tab&&r.packageNode===packageNode
+        &&JSON.stringify(r.crumbs)===JSON.stringify(crumbs)&&(!options.workflowRef||r.workflowId===options.workflowRef.workflow_id
+          &&r.nodeTargetWorkflowNode===workflowNode&&JSON.parse(r.request).session===options.sessionId)) : null;
     const receipt = state.receipts.get(options.operationId);
     if(options.recoveryAccount&&(location.origin!==options.origin||location.pathname!==options.pathname
       ||app?.Version!==options.expectedBuild||serverConnection?.Connected!==true||mainForm.FReconnecting===true
@@ -515,7 +701,27 @@ async function prepareWorkspace(page, options) {
       if(blockingWindows?.windows.some(w=>w.message_box?.buttons.length>0))return {error:'NATIVE_MESSAGE_BOX_BLOCKED',
         ...(settled==='waiting'?{connection_restore:'attempted'}:{}),blocking_windows:blockingWindows};
       if(settled==='waiting')return {pending:true,connection_restore:'awaiting_original_attempt',blocking_windows:blockingWindows};
+      // Replacing an unprepared browser can only discard the interrupted Open.
+      if(connectionLost && !ready && current?.openSubmitted && current.packageInventoryBefore===0
+          && mainForm?.FMapTree?.PackageNodes?.Count===0 && serverConnection?.UserName===current.openAccount
+          && typeof current.openAccount==='string' && current.openAccount.length>0)
+        return {error:'LOGINOM_DISCONNECTED'};
       if (!ready) return blockingWindows?{pending:true,blocking_windows:blockingWindows}:null;
+      if(options.saveOperationId!==null){
+        const saved=state.savedWorkspaceBinding,ref=options.workflowRef,diagram=form?.FDiagram;
+        // Check the Save owner at bind time. Later turns read their own graph.
+        if(!knownWorkflow||saved?.operationId!==options.saveOperationId||state.id!==ref.document_id
+          ||location.origin!==options.origin||location.pathname!==options.pathname||app?.Version!==options.expectedBuild
+          ||path!==options.packagePath||saved.path!==path||tabTid!==ref.tab_tid||prefix!==ref.prefix||exact(tabTid).length!==1
+          ||saved.tab!==tab||saved.packageNode!==packageNode||saved.workflowNode!==workflowNode
+          ||JSON.stringify(crumbs)!==JSON.stringify(ref.navigation_path)
+          ||serverConnection?.Connected!==true||mainForm.FReconnecting===true||saved.connection!==serverConnection
+          ||!saved.serverSession||saved.serverSession!==serverConnection.Session||saved.account!==serverConnection.UserName
+          ||!(form instanceof app.ModelForm)||diagram?.FmxGraph?.container!==graph[0]||!Array.isArray(diagram.FNodes?.FCollection))
+          return {error:'WORKFLOW_CHANGED'};
+        const nativeNodes=diagram.FNodes.FCollection.map(n=>[n.FGuid,n.FIconCls]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
+        if(JSON.stringify(nativeNodes)!==JSON.stringify(saved.nativeNodes))return {error:'WORKFLOW_CHANGED'};
+      }
       if (current?.tab && (tab!==current.tab || packageNode!==current.packageNode
           || JSON.stringify(crumbs)!==JSON.stringify(current.crumbs))) return {error:'WORKFLOW_CHANGED'};
       if (!current?.tab && options.intent==='new_draft') {
@@ -540,6 +746,17 @@ async function prepareWorkspace(page, options) {
         current.stepWorkflowNode=workflowNode;
         current.stepSession??={connection:serverConnection,nativeSession:serverConnection.Session,
           remote:serverConnection.FRemoteSession,local:serverConnection.FSession,account:serverConnection.UserName};
+        // A replacement may detach the original node before the first poll.
+        // Keep its proxy for ownership checks, without confirming a filename.
+        const bindings=state.packageStateBindings??=new WeakMap();
+        if(!bindings.has(packageNode))try {
+          const nodes=mainForm.FMapTree.PackageNodes,count=nodes?.Count,proxy=packageNode.Package;
+          if(proxy&&Number.isSafeInteger(count)&&count>0&&typeof nodes.Items==='function'){
+            const inventory=Array.from({length:count},(_,index)=>nodes.Items(index));
+            if(inventory.includes(packageNode))
+              bindings.set(packageNode,{proxy,inventory});
+          }
+        } catch { /* Missing optional path evidence does not invalidate the workflow. */ }
       }
       current.workflowId ??= knownWorkflow?.workflowId ?? state.id+'-'+(state.sequence=(state.sequence??0)+1);
       return {document_id:state.id,loginom_account:app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection?.UserName ?? null,
@@ -554,7 +771,7 @@ async function prepareWorkspace(page, options) {
     }
     return {document_id:state.id,requested_tab_present:!!knownWorkflow && tabs.includes(knownWorkflow.tab) && knownWorkflow.tab.getAttribute('data-tid')===options.workflowRef?.tab_tid,blocked:blockers.length>0,hard_blocked:hardBlocked,unsaved,ready,files_ready:filesReady,home_ready:home?.length===1 && visible(home[0]),package_path:path,tab_tid:tabTid,
       ...(blockingWindows?{blocking_windows:blockingWindows}:{})};
-  }, {mode, options, deadline});
+  }, {mode, options, deadline, connectionLost});
   try {
     const current = page.url() === 'about:blank' ? null : await page.evaluate(() => ({origin:location.origin,pathname:location.pathname}));
     if (page.url() !== 'about:blank' && (current.origin !== options.origin || current.pathname !== options.pathname)) {
@@ -562,6 +779,7 @@ async function prepareWorkspace(page, options) {
     }
     if (page.url()==='about:blank') {
       if (options.recoverOnly || options.bindOpenOnly) return result('NOT_READY','DOCUMENT_LOST');
+      stage = 'navigate';
       await page.goto(options.url,{waitUntil:'domcontentloaded',timeout:remaining()});
     }
     const build=await wait('ui_build',()=>page.evaluate(()=>globalThis.bg?.app?.Version??null));
@@ -571,6 +789,7 @@ async function prepareWorkspace(page, options) {
     await wait('login_or_workspace',async()=>await avatar.isVisible() || await login.isVisible());
     if (!(await avatar.isVisible())) {
       if (!options.allowTestLogin || options.identityOnly) return result('LOGIN_REQUIRED','AUTHENTICATION_REQUIRED');
+      stage = 'login';
       await login.locator('input').fill(options.testLoginUser,{timeout:remaining()});
       await tid('LoginForm;Login;edtPassword').locator('input').fill('',{timeout:remaining()});
       await tid('LoginForm;Login;btnLogin').click({timeout:remaining()});
@@ -605,9 +824,11 @@ async function prepareWorkspace(page, options) {
       ||!options.recoverOnly&&!old.exists&&options.intent==='existing_workflow')){
       const step={...options,replayId:old.exists?options.operationId:null,prepareId:old.exists?null:options.operationId};
       if(old.step_activation)effectPossible=true;
+      stage = 'capture_workflow';
       let refreshed=await captureStep(page,{...step,reserveActivation:!old.step_activation});
       if(refreshed.status==='INACTIVE'&&!old.step_activation){
         effectPossible=true;
+        stage = 'activate_workflow';
         await tid(refreshed.tab_tid).click({timeout:remaining()});
       }
       if(refreshed.status==='INACTIVE'||old.step_activation&&refreshed.status==='UNAVAILABLE'){
@@ -637,6 +858,7 @@ async function prepareWorkspace(page, options) {
       if(!old.exists)return result('NOT_READY','RECEIPT_LOST',{authenticated:true});
       effectPossible=packageGesture;
     } else if (old.exists && old.phase!=='reserved') {
+      stage = 'activate_workflow';
       if (old.tab_tid) await tid(old.tab_tid).click({timeout:remaining()});
       effectPossible=true;
     } else {
@@ -658,13 +880,16 @@ async function prepareWorkspace(page, options) {
       }
       if (options.intent==='existing_workflow') {
         const effect=await inspect('effect');if(effect.error)return result('NOT_READY',effect.error,{authenticated:true});effectPossible=true;
+        stage = 'activate_workflow';
         await tid(options.workflowRef.tab_tid).click({timeout:remaining()});
       } else if (!(options.intent==='open_package' && before.ready && before.package_path===options.packagePath)) {
       // Home-page and menu are the two pinned E2E entry points. Do not reuse the active workflow.
+      stage = 'packages_menu_click';
       await tid('MF;cntMain;tlbMainToolbar;btnPackagesMenu').click({timeout:remaining()});
       const button=tid('MF;MainMenuForm;'+(options.intent==='new_draft'?'btnCreateUnsavedPackage':'btnOpenPackage'));
       await wait('package_menu_ready',()=>button.isVisible());
       const effect=await inspect('effect');if(effect.error)return result('NOT_READY',effect.error,{authenticated:true});effectPossible=true;packageGesture=true;
+      stage = 'package_menu_action';
       await button.click({timeout:remaining()});
       if (options.intent==='new_draft') createdDraft=true;
       else {
@@ -672,9 +897,15 @@ async function prepareWorkspace(page, options) {
         await wait('open_package_dialog',()=>field.isVisible());
         const picker=await inspect('open_dialog');
         if(picker.error)return result('NOT_READY',picker.error);
+        stage = 'package_filename_fill';
         await field.fill(options.packagePath,{timeout:remaining()});
         const submitted=await inspect('open_submit');
         if(submitted.error)return result('NOT_READY',submitted.error);
+        stage = 'package_open_click';
+        if (options.recoverInterruptedRead) {
+          page.on('requestfailed', requestFailed);
+          watchingRequestFailures = true;
+        }
         await tid('OpenDialogForm;btnOpen').click({timeout:remaining()});
       }
       }
@@ -717,13 +948,37 @@ async function prepareWorkspace(page, options) {
         ? 'Loginom could not render the opened package (TestableCellRenderer). '
         : 'Loginom reported an error while opening the saved package. ')
         +'The package may already be open; do not repeat Open. Reconcile the SAME operation_id and close the owned package/session before trying a new preparation.'} : {})});
+    // Start observing saves before the first status poll. This read only
+    // registers the observer in the verified page and never confirms a path.
+    if (verified.native_step_owner && Date.now() < deadline)
+      await page.evaluate(observePackageSaves, {
+        origin:options.origin,build:options.expectedBuild,documentId:verified.document_id,
+        operationId:options.operationId,account:verified.loginom_account,sessionId:options.sessionId,
+        trackCopyPath:true,observeSavesOnly:true,
+      }).catch(() => null);
     createdDraft=options.intent==='new_draft';
     return result('READY',null,{authenticated:true,...verified,replayed:old.exists===true});
   } catch (error) {
     if (restorePressed) connectionRestore = restorePressed;
-    return result('NOT_READY',error.message==='DEADLINE'?'DEADLINE':'PREPARATION_INTERRUPTED',
-      {created_draft:createdDraft,verification_required:effectPossible});
+    const message = typeof error?.message === 'string' ? error.message : typeof error === 'string' ? error : '';
+    const extra = {created_draft:createdDraft,verification_required:effectPossible};
+    if (message === 'DEADLINE') return result('NOT_READY','DEADLINE',extra);
+    if (options.captureFailure) {
+      let code = error?.code;
+      if (code === undefined) code = typeof error?.name === 'string' ? error.name : 'Error';
+      // JSON serialization converts non-finite numbers to null.
+      extra.preparation_error = {stage, message,
+        code:typeof code === 'string' || Number.isFinite(code) ? code : '[redacted]'};
+    }
+    return result('NOT_READY','PREPARATION_INTERRUPTED',extra);
+  } finally {
+    if (watchingRequestFailures) page.off('requestfailed', requestFailed);
   }
+}
+
+export function redactPreparationError(error, redactor = createRedactor()) {
+  const owner = {preparation_error:error};
+  return redactor.redact(owner,{preparationErrorOwner:owner}).preparation_error;
 }
 
 // Explicit preparation is the only place that changes the graph scope. A lost
@@ -913,7 +1168,7 @@ async function navigatePreparedGraph(page, options) {
   }
 }
 
-export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null }) {
+export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null, saveOperationId = null, captureFailure = false, recoverInterruptedRead = false }) {
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash
       || [...url.searchParams.keys()].some(key => /token|password|secret|auth|api.?key/i.test(key))) {
@@ -931,7 +1186,9 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   if(recoveryAccount!==null&&(typeof recoveryAccount!=='string'||!recoveryAccount.trim()
     ||intent!=='open_package'||allowTestLogin||identityOnly||bindOpenOnly))
     throw new Error('Reload requires an authenticated account and an exact saved package');
-  if (intent === 'existing_workflow') {
+  if(saveOperationId!==null&&(!bindOpenOnly||typeof saveOperationId!=='string'||!/^[a-zA-Z0-9_.:-]{1,128}$/.test(saveOperationId)))
+    throw new Error('Save rebinding requires a verified Save operation and bind-only preparation');
+  if (intent === 'existing_workflow' || saveOperationId!==null) {
     if (!workflowRef || Object.keys(workflowRef).some(k=>!['document_id','tab_tid','prefix','navigation_path','workflow_id'].includes(k))
         || typeof workflowRef.workflow_id !== 'string' || !workflowRef.workflow_id || workflowRef.workflow_id.length>160
         || typeof workflowRef.document_id !== 'string' || !workflowRef.document_id || workflowRef.document_id.length>128
@@ -950,27 +1207,70 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   }
   if (!compatibility?.loginom_build) throw new Error('An exact Loginom build pin is required');
   const options = { url: url.href, origin: url.origin, pathname: url.pathname,
-    sessionId, operationId, intent, packagePath, workflowRef, graphNavigation, timeoutMs, recoverOnly, refreshVerified, identityOnly, storageBinding, bindOpenOnly, recoveryAccount,
+    sessionId, operationId, intent, packagePath, workflowRef, graphNavigation, timeoutMs, recoverOnly, refreshVerified, identityOnly, storageBinding, bindOpenOnly, recoveryAccount, saveOperationId, captureFailure,
     expectedBuild: compatibility?.loginom_build ?? null, profileId: compatibility?.profile_id,
+    recoverInterruptedRead: recoverInterruptedRead && intent === 'open_package' && !recoveryAccount && !identityOnly && !bindOpenOnly,
     platform: ({ darwin: 'macos', linux: 'linux', win32: 'windows' })[platform] ?? platform,
     allowTestLogin: allowTestLogin === true, testLoginUser: allowTestLogin ? testLoginUser : null };
   if (compatibility?.platform !== options.platform || compatibility?.browser !== 'chromium') {
     throw new Error('The pinned Loginom compatibility profile does not support this platform/browser');
   }
   const implementation=graphNavigation?`(${navigatePreparedGraph.toString()})`
-    :`(captureStep => (${prepareWorkspace.toString()}))(${captureWorkspaceStep.toString()})`;
+    :`((captureStep, observePackageSaves) => (${prepareWorkspace.toString()}))(${captureWorkspaceStep.toString()}, ${readPackageState.toString()})`;
   return `async (page) => ${implementation}(page, ${JSON.stringify(options)})`;
 }
 
-export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,readGraph,types,inspectState=false,includeNativeLinks=false,snapshotDetails=false}) {
+// Capture only evidence from the exact browser action receipt. Values and DOM
+// objects stay in the application page and never enter that receipt.
+function retainedWindowEvidence(receipt,key) {
+  const output=receipt?.output,node=output?.prepared_node_context;
+  if(receipt?.action_key!=='ui.act'||receipt.cleanup_complete!==true||node?.verified!==true||node.locked===true
+    ||!output.dom_epoch?.document||!output.active_tab_ref||!Array.isArray(output.ui?.dialogs)
+    ||!Array.isArray(output.ui?.masks)||output.ui.truncated?.dialogs||output.ui.truncated?.masks)return;
+  return {node,observed:{key,document:output.dom_epoch.document,tab:output.active_tab_ref,wizard:output.wizard?.root_ref,
+    dialogs:output.ui.dialogs.map(d=>d.ref),modalMasks:output.ui.masks.filter(m=>m.kind==='modal_background').map(m=>m.ref),
+    detail:output.observation_root?.ref}};
+}
+
+export function retainedDraftCaptureCode() {
+  return `async (page,options,receipt,key)=>{
+    const inputOpening=receipt?.action_key==='node.input_port.open.internal';
+    const evidence=inputOpening?null:(${retainedWindowEvidence.toString()})(receipt,key);
+    if(inputOpening?!['SUCCEEDED','AMBIGUOUS'].includes(receipt.status):!evidence)return;
+    const node=await (${readPreparedNodeContext.toString()})(page,options.binding);
+    if(inputOpening){
+      if(node?.verified!==true||node.surface!=='wizard'||node.input_port?.opening_operation_id!==receipt.operation_id)return;
+    }else if(JSON.stringify(node)!==JSON.stringify(evidence.node))return;
+    await (${captureWorkspaceStep.toString()})(page,{...options,workflowRef:{...options.binding.workflow_ref,document_id:options.binding.document_id},
+      captureDraft:true,continuation:inputOpening?{node,observed:{key,inputOpeningId:receipt.operation_id,dialogs:[],modalMasks:[]}}:evidence});
+  }`;
+}
+
+export function makeWorkspaceStepCode({loginomUrl,build,sessionId,workflowRef,readGraph,types,inspectState=false,includeNativeLinks=false,snapshotDetails=false,continuation}) {
   const url=new URL(loginomUrl);
   const options={origin:url.origin,pathname:url.pathname,expectedBuild:build,sessionId,workflowRef,inspectState,includeNativeLinks,snapshotDetails};
   const icons=Object.values(types).map(({type,icon_class})=>({type,icon_class}));
   return `async page=>{
     const options=${JSON.stringify(options)};
     const capture=${captureWorkspaceStep.toString()},read=${readGraph.toString()};
-    const state=await capture(page,options);
-    if(state.status==='READY'&&(state.refresh_ports||options.inspectState||options.snapshotDetails)){
+    const continuation=${JSON.stringify(continuation)};
+    let state=await capture(page,options);
+    if(state.status!=='READY'&&continuation&&options.inspectState){
+      const {binding,reference}=continuation;
+      const entry=page[Symbol.for('loginom-dock.operation-receipts.v1')]?.get(reference.key);
+      const receipt=entry?.outcome;
+      const evidence=entry?.state==='completed'&&entry.signature===reference.signature&&receipt?.operation_id===reference.id
+        &&(${retainedWindowEvidence.toString()})(receipt,reference.key);
+      if(evidence){
+        const readNode=${continuation?readPreparedNodeContext.toString():'undefined'};
+        const sameNode=node=>JSON.stringify(node)===JSON.stringify(evidence.node);
+        if(sameNode(await readNode(page,binding))){
+          const window=await capture(page,{...options,continuation:evidence});
+          if(window.reason==='RETAINED_DRAFT_CHANGED'||window.surface&&sameNode(await readNode(page,binding)))state=window;
+        }
+      }
+    }
+    if(state.status==='READY'&&!state.surface&&(state.refresh_ports||options.inspectState||options.snapshotDetails)){
       const graph=await read(page,{request:{document_id:state.document_id,workflow_ref:state.workflow_ref},
         types:${JSON.stringify(icons)},origin:options.origin,build:options.expectedBuild,step_rebaseline:!options.snapshotDetails,
         read_only:options.inspectState||options.snapshotDetails,include_native_links:options.includeNativeLinks,
@@ -1014,7 +1314,7 @@ export function requirePreparedWorkspace(metadata) {
 
 // Called inside the same browser gate as actions. Readiness is not published to
 // another action until evidence and the session manifest have both been saved.
-export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare, assertTarget, record, save, request = null, signal }) {
+export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare, assertTarget, record, save, request = null, signal, redactor }) {
   assertAllowed();
   if (metadata.workspaceReady === true && !request) {
     throw new Error('Workspace is already prepared. Use dock_workspace_observe for the current UI and dock_action_describe to reread input_artifacts. Preparation has not changed the workspace.');
@@ -1080,7 +1380,7 @@ export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare
     }
     // Browser receipts keep the original serialized request. Send the original
     // key order on replay so those receipts can still bind the exact operation.
-    const state = await prepare({ recoverOnly: previous?.effect_possible === true, refreshVerified,
+    const {preparation_error, ...state} = await prepare({ recoverOnly: previous?.effect_possible === true, refreshVerified,
       request: request && previous ? held : request });
     if (request) metadata.workspacePreparation = { ...metadata.workspacePreparation, effect_possible: state.effect_possible, state };
     // The refused navigation's owned-draft cleanup carries to its exit (LAB-2054).
@@ -1097,7 +1397,8 @@ export async function prepareWorkspaceSession({ metadata, assertAllowed, prepare
       metadata.targetIdentity = null;
       metadata.workflowRef = null;
     }
-    await record({ event: 'workspace_prepared', state });
+    await record({ event: 'workspace_prepared', state,
+      ...(preparation_error ? {preparation_error:redactPreparationError(preparation_error, redactor)} : {}) });
     metadata.workspaceReady = state.status === 'READY';
     await save();
     return state;

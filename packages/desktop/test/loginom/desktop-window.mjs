@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -16,14 +18,42 @@ const version = "2.3.0-test"
 const startupFailure = "Test service could not initialize storage"
 
 const timeout = 60_000
+const homeTitle = /^(Create a session to get started|Создайте (сессию|разговор), чтобы начать)$/
+const settingsLabel = /^(Settings|Настройки)$/
+const desktopSidebar = "#vertical-tabs-sidebar"
 
 const expectWindow = expect.configure({ timeout })
 
 const require = createRequire(import.meta.url)
 
+function alive(pid) {
+  try {
+    if (process.platform === "linux") {
+      // Signal 0 still succeeds after the process has exited but before it is reaped.
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+      const state = stat[stat.lastIndexOf(")") + 2]
+
+      return state !== "Z" && state !== "X"
+    }
+
+    process.kill(pid, 0)
+
+    return true
+  } catch (error) {
+    if (error.code !== "ESRCH" && error.code !== "ENOENT") throw error
+
+    return false
+  }
+}
+
 let build
+let modelUrl
+const model = createServer((_request, response) => response.writeHead(204).end())
 
 before(async () => {
+  await new Promise((resolve) => model.listen(0, "127.0.0.1", resolve))
+  modelUrl = `http://127.0.0.1:${model.address().port}/v1`
+  expect((await fetch(`${modelUrl}/models`)).status).toBe(204)
   build = await mkdtemp(join(tmpdir(), "ld-"))
   await symlink(join(desktop, "node_modules"), join(build, "node_modules"), "dir")
   await mkdir(join(build, "cli", "src"), { recursive: true })
@@ -52,6 +82,7 @@ before(async () => {
 })
 
 after(async () => {
+  model.close()
   if (build) await rm(build, { recursive: true, force: true })
 })
 
@@ -96,6 +127,13 @@ async function launch(t, { failStartup = false, missingCli = false } = {}) {
         update: "disable",
         enabled_providers: ["test"],
         model: "test/test-model",
+        provider: {
+          test: {
+            npm: "@ai-sdk/openai-compatible",
+            options: { baseURL: modelUrl },
+            models: { "test-model": { name: "test-model" } },
+          },
+        },
       }),
       DESKTOP_WINDOW_CLI_SOURCE: join(cli, "src/index.ts"),
       DESKTOP_WINDOW_SERVICE_PIDS: servicePids,
@@ -111,75 +149,80 @@ async function launch(t, { failStartup = false, missingCli = false } = {}) {
   return { app, page, home, servicePids }
 }
 
-test(
-  "settings-ux: check and save Loginom settings",
-  {
-    skip: "LAB-2130 (C2.1): the Loginom settings page and connection RPC are still in review",
-  },
-  async (t) => {
-    const { page } = await launch(t)
-    const url = "https://loginom.example.invalid/"
-    const rpc = "**/api/rpc/loginom.connection/*"
-    let username = "user"
-    let revision = 0
+test("settings-ux: open Loginom from the sidebar, check and save settings", async (t) => {
+  const { page } = await launch(t)
+  const url = "https://loginom.example.invalid/"
+  const rpc = "**/api/rpc/loginom.connection/*"
+  let username = "user"
+  let revision = 0
 
-    const status = () => ({
-      url,
-      username,
-      folder: `/${username}`,
-      revision,
-      generation: revision,
-      state: revision ? "ready" : "unconfigured",
-      hasPassword: false,
-      failed: false,
+  const status = () => ({
+    url,
+    username,
+    folder: `/${username}`,
+    revision,
+    generation: revision,
+    state: revision ? "ready" : "unconfigured",
+    hasPassword: false,
+    failed: false,
+  })
+
+  await page.route(rpc, async (route) => {
+    const request = route.request()
+
+    if (request.method() !== "POST") return route.continue()
+    const method = new URL(request.url()).pathname.split("/").at(-1)
+    let value
+
+    if (method === "status") value = status()
+    else if (method === "check") {
+      expect(request.postDataJSON()).toMatchObject({ input: { url, username: "analyst", revision: 0 } })
+      value = { validationId: "checked", expiresAt: Date.now() + timeout }
+    } else if (method === "save") {
+      expect(request.postDataJSON()).toMatchObject({ input: { revision: 0, validationId: "checked" } })
+      username = "analyst"
+      revision = 1
+      value = status()
+    } else return route.abort()
+    await route.fulfill({
+      headers: { "access-control-allow-origin": "*" },
+      json: { output: { ok: true, value } },
     })
+  })
 
-    await page.route(rpc, async (route) => {
-      const request = route.request()
+  const openSettings = async (sidebar) => {
+    const entry = sidebar.getByRole("button", { name: settingsLabel })
+    await expectWindow(entry).toBeVisible()
+    const gap = await entry.evaluate((button) => innerHeight - button.getBoundingClientRect().bottom)
+    expect(gap).toBeLessThan(40)
+    await entry.click()
+  }
 
-      if (request.method() !== "POST") return route.continue()
-      const method = new URL(request.url()).pathname.split("/").at(-1)
-      let value
-
-      if (method === "status") value = status()
-      else if (method === "check") {
-        expect(request.postDataJSON()).toMatchObject({ input: { url, username: "analyst", revision: 0 } })
-        value = { validationId: "checked", expiresAt: Date.now() + timeout }
-      } else if (method === "save") {
-        expect(request.postDataJSON()).toMatchObject({ input: { revision: 0, validationId: "checked" } })
-        username = "analyst"
-        revision = 1
-        value = status()
-      } else return route.abort()
-      await route.fulfill({
-        headers: { "access-control-allow-origin": "*" },
-        json: { output: { ok: true, value } },
-      })
-    })
-
-    const openLoginom = async () => {
-      await page.getByRole("button", { name: "Settings", exact: true }).click()
-      await page.getByRole("tab", { name: "Loginom", exact: true }).click()
-
-      return page.getByRole("tabpanel", { name: "Loginom", exact: true })
-    }
-
-    const settings = await openLoginom()
-    const user = settings.getByRole("textbox", { name: "Username" })
-    await expectWindow(user).toHaveValue("user")
-    await user.fill("analyst")
-    await settings.getByRole("button", { name: "Check", exact: true }).click()
-    await expectWindow(settings.getByText("Checked, not yet saved")).toBeVisible()
-    await settings.getByRole("button", { name: "Save", exact: true }).click()
-    await expectWindow(settings.getByText("Connected as analyst · folder /analyst")).toBeVisible()
-    await page.getByRole("button", { name: "Home", exact: true }).click()
-    await expectWindow((await openLoginom()).getByRole("textbox", { name: "Username" })).toHaveValue("analyst")
-  },
-)
+  await openSettings(page.locator(desktopSidebar))
+  await page.getByRole("tab", { name: "Loginom", exact: true }).click()
+  const settings = page.getByRole("tabpanel", { name: "Loginom", exact: true })
+  const user = settings.getByRole("textbox", { name: /^(Username|Пользователь)$/ })
+  await expectWindow(user).toHaveValue("user")
+  await user.fill("analyst")
+  await settings.getByRole("button", { name: /^(Check|Проверить)$/ }).click()
+  await expectWindow(settings.getByText(/^(Checked, not yet saved|Проверено, ещё не сохранено)$/)).toBeVisible()
+  await settings.getByRole("button", { name: /^(Save|Сохранить)$/ }).click()
+  await expectWindow(
+    settings.getByText(/^(Connected as analyst · folder|Подключён как analyst · папка) \/analyst$/),
+  ).toBeVisible()
+  await page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
+  await page.setViewportSize({ width: 640, height: 800 })
+  const tabsLabel = /^(Tabs|Вкладки)$/
+  await page.getByRole("button", { name: tabsLabel }).click()
+  await openSettings(page.getByRole("dialog", { name: tabsLabel }))
+  await page.getByTestId("settings-screen").getByRole("button", { name: /^(General|Общие)$/ }).click()
+  await page.getByRole("menuitemradio", { name: "Loginom", exact: true }).click()
+  await expectWindow(user).toHaveValue("analyst")
+})
 
 test("recovery-ui: the same window reconnects after the service crashes", async (t) => {
   const { page, servicePids } = await launch(t)
-  const ready = page.getByText(/^(Create a session to get started|Создайте (сессию|разговор), чтобы начать)$/)
+  const ready = page.getByText(homeTitle)
   await expectWindow(ready).toBeVisible()
   const pid = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
   expect(Number.isSafeInteger(pid) && pid > 1).toBe(true)
@@ -200,9 +243,10 @@ test("recovery-ui: the same window reconnects after the service crashes", async 
   )
 
   await Promise.all([reconnected, Promise.resolve().then(() => process.kill(pid, "SIGKILL"))])
-  await page.getByRole("button", { name: /^(Settings|Настройки)$/ }).click({ timeout })
+  const sidebar = page.locator(desktopSidebar)
+  await sidebar.getByRole("button", { name: settingsLabel }).click({ timeout })
   await expectWindow(page.getByTestId("settings-screen")).toBeVisible()
-  await page.getByRole("button", { name: /^(Home|Главная)$/ }).click()
+  await sidebar.getByRole("button", { name: /^(Home|Главная)$/ }).click()
   await expectWindow(ready).toBeVisible()
 })
 
@@ -215,6 +259,97 @@ test("startup-failure: the window explains why the local service did not start",
     new RegExp(startupFailure),
   )
 })
+
+async function checkQuit(t, exercise) {
+  const { app, page, home, servicePids } = await launch(t)
+  const desktop = app.process()
+  try {
+    await expectWindow(page.getByText(homeTitle)).toBeVisible()
+    const service = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
+    expect(Number.isSafeInteger(service) && service > 1 && alive(service)).toBe(true)
+    const window = await app.browserWindow(page)
+    await exercise({ app, page, home, service, close: () => window.evaluate((win) => win.close()) })
+    await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
+    expect(alive(service)).toBe(false)
+  } finally {
+    if (desktop.exitCode === null && desktop.signalCode === null) desktop.kill("SIGTERM")
+  }
+}
+
+test("LIFE-01: closing Desktop without packages also stops its service", (t) =>
+  checkQuit(t, ({ close }) => close()),
+)
+
+test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice when inventory fails", (t) =>
+  checkQuit(t, async ({ app, page, home, service, close }) => {
+    await app.evaluate((_electron, directory) => {
+      const fetchFromMain = globalThis.fetch
+      globalThis.failPackageInventory = false
+      globalThis.fetch = async (input, options) => {
+        if (new URL(input).pathname !== "/api/rpc/loginom.package-state/active") return fetchFromMain(input, options)
+        if (globalThis.failPackageInventory) {
+          return Response.json({ _tag: "RpcInternalError", type: "rpc.internal", message: "Inventory failed" }, { status: 500 })
+        }
+        return Response.json({
+          output: [{
+            sessionID: "ses_fixture",
+            directory,
+            workspaceID: null,
+            title: "Quit fixture",
+            state: { open: true, path: "/user/fixture.lgp", modified: true, targetId: "fixture" },
+          }],
+        })
+      }
+    }, home)
+
+    async function prompt() {
+      const next = app.waitForEvent("window")
+      await close()
+      return next
+    }
+
+    async function choose(dialog, name) {
+      const button = dialog.getByRole("button", { name })
+      await expectWindow(button).toBeEnabled()
+      const box = await button.boundingBox()
+      expect(box).not.toBeNull()
+      const modal = await app.browserWindow(dialog)
+      // The click closes the dialog. Send it from the main process so its reply survives the modal.
+      await Promise.all([
+        dialog.waitForEvent("close", { timeout }),
+        modal.evaluate((win, { x, y, width, height }) => {
+          const click = {
+            x: Math.round(x + width / 2),
+            y: Math.round(y + height / 2),
+            button: "left",
+            clickCount: 1,
+          }
+          win.webContents.sendInputEvent({ ...click, type: "mouseDown" })
+          win.webContents.sendInputEvent({ ...click, type: "mouseUp" })
+        }, box),
+      ])
+    }
+
+    const cancel = /^(Cancel|Отмена)$/
+    const dirty = await prompt()
+    await expectWindow(dirty.getByText(/fixture\.lgp.*Quit fixture/)).toBeVisible()
+    await expectWindow(dirty.getByRole("button")).toHaveText([
+      /^(Save in Loginom|Сохранить в Loginom)$/,
+      /^(Close Without Saving|Закрыть без сохранения)$/,
+      cancel,
+    ])
+    await choose(dirty, cancel)
+    await expectWindow(page.getByText(homeTitle)).toBeVisible()
+    expect(alive(service)).toBe(true)
+
+    await app.evaluate(() => { globalThis.failPackageInventory = true })
+    const unknown = await prompt()
+    const quitUnchecked = /^(Quit Without Checking|Выйти без проверки)$/
+    await expectWindow(unknown.getByRole("button")).toHaveText([quitUnchecked, cancel])
+    await expectWindow(unknown.getByRole("button", { name: cancel })).toBeFocused()
+    await choose(unknown, quitUnchecked)
+  }),
+)
 
 test("the conversation command reaches Loginom through the Desktop window IPC", async (t) => {
   const { app, page, home } = await launch(t)

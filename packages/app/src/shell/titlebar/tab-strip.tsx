@@ -184,6 +184,7 @@ function SessionTabEntry(
   const sdk = createMemo(() => props.serverCtx?.sdk ?? null)
   const persisted = createMemo(() => tabs.info[props.id])
   const session = () => props.view.session
+  const highlighted = () => props.active && props.highlightActive !== false
 
   const status = useSessionTabAvatarState(
     () => props.tab.server,
@@ -202,10 +203,13 @@ function SessionTabEntry(
       dialog.close()
 
       if (!value || !ctx) return
+      const remove = await ctx.prepareSessionRemove(value.id)
+
+      if (!remove) return
       const ids = sessionTreeIDs(ctx.data.session.list(), value.id)
 
       try {
-        await ctx.data.session.remove(value.id)
+        await remove()
         notifySessionTabsRemoved({ server: props.tab.server, directory: value.location.directory, sessionIDs: ids })
       } catch (cause) {
         showToast({
@@ -301,7 +305,7 @@ function SessionTabEntry(
         footer={props.footer}
         label={props.label}
         hideAvatar={props.hideAvatar}
-        active={props.active && props.highlightActive !== false}
+        active={highlighted()}
         orientation={props.orientation}
         session={session()}
         preparing={props.view.phase === "preparing"}
