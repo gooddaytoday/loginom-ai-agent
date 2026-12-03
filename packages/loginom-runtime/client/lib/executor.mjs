@@ -3925,6 +3925,29 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     auxiliary.set(request.operation_id,{signature:'node.'+request.kind+':'+fingerprint('node.'+request.kind,request)});
     return session;
   }});
+  function nodeReadPlan(args) {
+    const {request:read,defaults}=planNodeRead(args,operations.get(args.source_operation_id)??recoveryReceipts.get(args.source_operation_id),{saves:[...operations.values()]});
+    // Completed node receipts retain their original navigation. Follow our
+    // verified Save chain, including a native-identity-verified reopen.
+    for(const save of operations.values()){
+      const outcome=save.outcome;
+      const rebound=outcome?.trace?.find(e=>e.event==='save_continuations_observed'&&e.reopened===true&&e.native_identity_verified===true);
+      const normalized=rebound&&outcome.output?.reopened===true;
+      if(!['package.save_checkpoint','package.save_as'].includes(save.action.action_key)||outcome?.action_key!==save.action.action_key
+        ||outcome.status!=='SUCCEEDED'||outcome.cleanup_complete!==true||save.cleanupConfirmed!==true
+        ||!normalized&&(outcome.output?.save_completed!==true||outcome.output.workflow_preserved!==true||outcome.output.reopened!==false))continue;
+      for(const continuation of outcome.output.workflow_continuations??rebound?.continuations??[]){
+        const previous=continuation.previous_workflow_ref,next=continuation.workflow_ref,current=read.workflow_ref;
+        if(continuation.document_id!==read.document_id||!previous||!next
+          ||previous.workflow_id!==current.workflow_id||next.workflow_id!==current.workflow_id
+          ||!['tab_tid','prefix'].every(key=>previous[key]===current[key]&&(normalized||next[key]===current[key]))
+          ||previous.navigation_path?.length!==current.navigation_path.length
+          ||!previous.navigation_path.every((part,i)=>part.tid===current.navigation_path[i].tid&&part.label===current.navigation_path[i].label))continue;
+        read.workflow_ref=structuredClone(next);
+      }
+    }
+    return {read,defaults};
+  }
   const runtime=Object.freeze({
     serverDownload(request,name,{signal,sourceOperation,deadlineAt,consume,downloadOperation=false,onWorkflowReturn,exportDestination=false}={}) {
       if(!serverDownloads&&!exportDestination)throw Error('Server download cache is unavailable');
@@ -4328,29 +4351,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if(sourceReads.has(request.operation_id))throw Error('Operation ID belongs to a JavaScript read');
       return nodeJobs.start(request,options);
     },
+    nodeReadPlan,
     startNodeRead:async (args,options)=>{
       if(!['source','context'].includes(args.kind)){
         if(sourceReads.busy||sourceReads.unsettled)throw Error('JavaScript source read retains the Dock browser');
         if(sourceReads.has(args.operation_id))throw Error('Operation ID belongs to a JavaScript read');
-        const {request:read,defaults}=planNodeRead(args,operations.get(args.source_operation_id)??recoveryReceipts.get(args.source_operation_id),{saves:[...operations.values()]});
-        // Completed node receipts retain their original navigation. Follow our
-        // verified Save chain, including a native-identity-verified reopen.
-        for(const save of operations.values()){
-          const outcome=save.outcome;
-          const rebound=outcome?.trace?.find(e=>e.event==='save_continuations_observed'&&e.reopened===true&&e.native_identity_verified===true);
-          const normalized=rebound&&outcome.output?.reopened===true;
-          if(!['package.save_checkpoint','package.save_as'].includes(save.action.action_key)||outcome?.action_key!==save.action.action_key
-            ||outcome.status!=='SUCCEEDED'||outcome.cleanup_complete!==true||save.cleanupConfirmed!==true
-            ||!normalized&&(outcome.output?.save_completed!==true||outcome.output.workflow_preserved!==true||outcome.output.reopened!==false))continue;
-          for(const continuation of outcome.output.workflow_continuations??rebound?.continuations??[]){
-            const previous=continuation.previous_workflow_ref,next=continuation.workflow_ref,current=read.workflow_ref;
-            if(continuation.document_id!==read.document_id||!previous||!next
-              ||previous.workflow_id!==current.workflow_id||next.workflow_id!==current.workflow_id
-              ||!['tab_tid','prefix'].every(key=>previous[key]===current[key]&&(normalized||next[key]===current[key]))
-              ||previous.navigation_path?.length!==current.navigation_path.length
-              ||!previous.navigation_path.every((part,i)=>part.tid===current.navigation_path[i].tid&&part.label===current.navigation_path[i].label))continue;
-            read.workflow_ref=structuredClone(next);
-          }
+        const {read,defaults}=nodeReadPlan(args);
+        if(options?.verifyExports){
+          await options.verifyExports(read,options.signal);
+          options.signal?.throwIfAborted();
         }
         return nodeJobs.start(read,{readDefaults:defaults});
       }
@@ -5564,7 +5573,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }});
   // Internal delivery calls retain the original runtime methods. The returned
   // facade prevents a second caller from changing UI between transfer stages.
-  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','saveNodeLabels','waitNodeApply','nodeOutputInput']);
+  const readOnly=new Set(['describe','requestFailure','nodeApplyStatus','nodeApplyWorkflow','savedGraphBefore','nodeReadPlan','saveNodeLabels','waitNodeApply','nodeOutputInput']);
   const nodeControls=new Set([...readOnly,'startNodeApply','startNodeRead','cancelNodeApply','stopNodeApply','deleteNode']);
   const exposed=Object.fromEntries(Object.entries(runtime).map(([name,value])=>[name,typeof value!=='function'||readOnly.has(name)?value:
     (...args)=>{

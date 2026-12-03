@@ -480,6 +480,7 @@ export function createData(config: CreateDataInput) {
   const sync = createSync()
   let activeUpdates: Map<string, DataSessionStatus | undefined> | undefined
   const pendingUpdates = new Map<string, Map<string, PendingUpdate>>()
+  const permissionUpdates = new Map<string, Map<string, PermissionRequest | undefined>>()
 
   function setSessionActive(sessionID: string, status: DataSessionStatus) {
     activeUpdates?.set(sessionID, status)
@@ -499,6 +500,7 @@ export function createData(config: CreateDataInput) {
   }
 
   function removePermission(sessionID: string, requestID: string) {
+    permissionUpdates.get(sessionID)?.set(requestID, undefined)
     const requests = store.session.permission[sessionID]
     if (!requests?.some((request) => request.id === requestID)) return
     setStore(
@@ -1563,6 +1565,7 @@ export function createData(config: CreateDataInput) {
         if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
       case "permission.asked":
+        permissionUpdates.get(event.data.sessionID)?.set(event.data.id, event.data)
         if (store.session.permission[event.data.sessionID]?.some((request) => request.id === event.data.id)) return
         setStore("session", "permission", event.data.sessionID, [
           ...(store.session.permission[event.data.sessionID] ?? []),
@@ -2248,9 +2251,22 @@ export function createData(config: CreateDataInput) {
         sync(sessionID: string) {
           return sync.run(`session.permission:${sessionID}`, async () => {
             const started = deletionEpoch
-            const list = await api().permission.list({ sessionID }).catch(evictMissing)
-            if ((deletedAt.get(sessionID) ?? 0) > started) return
-            setStore("session", "permission", sessionID, list)
+            const updates = new Map<string, PermissionRequest | undefined>()
+            permissionUpdates.set(sessionID, updates)
+            try {
+              const list = await api().permission.list({ sessionID }).catch(evictMissing)
+              if ((deletedAt.get(sessionID) ?? 0) > started) return
+              // An event can arrive before an older HTTP snapshot reaches the client.
+              const current = new Map(list.map((request) => [request.id, request]))
+              updates.forEach((request, id) => {
+                if (request === undefined) current.delete(id)
+                else current.set(id, request)
+              })
+              // Keep mounted controls for requests that are still pending.
+              setStore("session", "permission", sessionID, reconcile([...current.values()]))
+            } finally {
+              if (permissionUpdates.get(sessionID) === updates) permissionUpdates.delete(sessionID)
+            }
           })
         },
         invalidate(sessionID: string) {
