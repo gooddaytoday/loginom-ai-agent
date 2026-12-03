@@ -32,8 +32,7 @@ export async function buildCliInstaller(artifact: string, platform: "linux" | "w
     )
     await chmod(script, 0o755)
   }
-  await Bun.write(
-    join(artifact, "INSTALL.md"),
+  const instructions =
     platform === "win32"
       ? "# Windows user installation\n\nExtract the entire ZIP into a dedicated directory. Run install.cmd from that extracted directory. The installer uses the bundled Node and verifies the complete payload; no downloads occur.\n\nAdd %LOCALAPPDATA%\\Programs\\loginom-ai-agent-cli\\bin to your user PATH explicitly, then open a new terminal and run loginom-ai-agent-cli --version. Existing PATH entries are not edited by the installer.\n\nStop all CLI processes before running uninstall.cmd from the original extracted directory, outside the installed versioned payload. Uninstall preserves profiles, Desktop and PATH. To update, uninstall the old payload, then install the new archive. Existing launchers are never overwritten.\n"
       : platform === "darwin"
@@ -75,6 +74,14 @@ This is an ad-hoc signed test build, without Developer ID, notarization or autom
 
 CLI Loginom credentials use the bundled Keychain helper and an encrypted envelope in the independent CLI profile. A missing helper, a locked or unavailable Keychain, or denied access fails closed without plaintext fallback. The helper disables interactive Keychain prompts, so access requiring user interaction also fails closed. Ad-hoc identity does not guarantee uninterrupted Keychain access after replacement: access may need to be authorized in Keychain Access, or credentials reconfigured. Uninstall deliberately retains profile data and its Keychain key; it is not a credential-erasure operation. Desktop and CLI retain independent backends and profiles.
 `
-        : "# Linux user installation\n\nExtract the archive with tar --same-permissions -xzf <archive.tar.gz> into a dedicated directory. The manifest verifies exact file modes, including when your shell uses umask 077.\n\nRun ./install.sh from this extracted directory. The launcher is ~/.local/bin/loginom-ai-agent-cli; ensure that directory is on your PATH. No downloads occur during installation. On Linux the installer uses sudo to make chrome-sandbox root:root while keeping mode 4755; Chromium will not start without that owner.\n\nStop all CLI processes before running ./uninstall.sh. Uninstall preserves profiles and Desktop. To update, uninstall the old payload after stopping its processes, then install the new payload. Existing launchers are never overwritten.\n",
+        : "# Linux user installation\n\nExtract the archive with tar --same-permissions -xzf <archive.tar.gz> into a dedicated directory. The manifest verifies exact file modes, including when your shell uses umask 077.\n\nRun ./install.sh from this extracted directory. The launcher is ~/.local/bin/loginom-ai-agent-cli; ensure that directory is on your PATH. No downloads occur during installation. On Linux the installer uses sudo to make chrome-sandbox root:root while keeping mode 4755; Chromium will not start without that owner.\n\nStop all CLI processes before running ./uninstall.sh. Uninstall preserves profiles and Desktop. To update, uninstall the old payload after stopping its processes, then install the new payload. Existing launchers are never overwritten.\n"
+  await Bun.write(
+    join(artifact, "INSTALL.md"),
+    instructions +
+      `
+## Move a CLI profile from 0.4.4 or 0.4.5
+
+Stop the old CLI and back up its profile. Use the old archive's uninstaller to remove its payload, then install this archive. Keep the same channel and the same \`LOGINOM_AI_AGENT_CLI_PROFILE\` if you set one. Open a terminal with the new launcher on PATH and run \`loginom-ai-agent-cli migrate\` before using the profile. The migration keeps the original database as \`loginom-ai-agent.v1-backup.db\` in the profile's data directory. Keep that backup if you may need to return to 0.4.x.
+`,
   )
 }
