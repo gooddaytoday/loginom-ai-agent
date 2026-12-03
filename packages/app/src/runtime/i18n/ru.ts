@@ -133,7 +133,7 @@ export const dict = {
 
   "command.project.open": "Открыть проект",
   "command.provider.connect": "Подключить модель…",
-  "command.provider.connect.description": "Подключите модель: по подписке, по ключу API или свой сервер.",
+  "command.provider.connect.description": "Подключите модель по подписке, по ключу API или через свой сервер.",
   "command.settings.open": "Открыть настройки",
 
   "command.config.reload": "Обновить конфигурацию",
@@ -450,7 +450,8 @@ export const dict = {
   "dialog.mcp.signIn.syncFailed": "Вход выполнен, но обновить подключение «{{name}}» не удалось: {{error}}",
   "dialog.mcp.error.details": "Подключение: {{name}}\nСтатус: сбой\nНастройка: mcp.servers.{{name}}\nОшибка: {{error}}",
   "dialog.fork.search.empty": "Сообщения не найдены",
-  "dialog.fork.description": "Выберите сообщение, с которого начнётся новый разговор",
+  "dialog.fork.description":
+    "История до выбранного сообщения перейдёт в новый разговор. Выбранное сообщение станет черновиком.",
   "dialog.fork.empty": "Нет сообщений для ответвления",
 
   "dialog.jump.title": "Перейти к сообщению",
