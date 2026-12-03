@@ -266,7 +266,34 @@ test("startup-failure: the window explains why the local service did not start",
   )
 })
 
-test("legacy migration failure blocks automatic retry and Desktop starts after the documented recovery", async (t) => {
+for (const copy of [
+  {
+    locale: "ru",
+    heading: "Не удалось перенести данные из прежней версии",
+    preserved: "Данные прежней версии не изменены.",
+    guide: "Как вернуться на 0.4.x",
+    anchor: "если-нужно-вернуться-на-04x",
+    buttons: ["Выгрузить диагностику", "Открыть папку данных", "Закрыть"],
+    exported: "Диагностика сохранена",
+    recent: "Недавние разговоры",
+  },
+  {
+    locale: "en",
+    heading: "Could not transfer data from the previous version",
+    preserved: "The data from the previous version is unchanged.",
+    guide: "Guide to returning to version 0.4.x",
+    anchor: "how-to-return-to-version-04x",
+    buttons: ["Export diagnostics", "Open data folder", "Close"],
+    exported: "Diagnostics saved to",
+    recent: "Recent sessions",
+  },
+]) {
+  test(`legacy migration recovery opens the ${copy.locale} guide and allows a deliberate retry`, (t) =>
+    checkLegacyMigrationRecovery(t, copy),
+  )
+}
+
+async function checkLegacyMigrationRecovery(t, copy) {
   let directory
   let source
   let original
@@ -274,6 +301,10 @@ test("legacy migration failure blocks automatic retry and Desktop starts after t
 
   const { app, page, home, servicePids, profile } = await launch(t, {
     async prepareProfile(profile) {
+      await writeFile(
+        join(profile, "desktop", "opencode.global.dat"),
+        JSON.stringify({ language: { locale: copy.locale } }),
+      )
       directory = join(profile, "data", "loginom-ai-agent-dev")
       source = join(directory, "loginom-ai-agent.db")
       await mkdir(directory, { recursive: true })
@@ -298,16 +329,17 @@ test("legacy migration failure blocks automatic retry and Desktop starts after t
     },
   })
 
-  const heading = page.getByRole("heading", { name: "Не удалось перенести данные из прежней версии" })
+  const heading = page.getByRole("heading", { name: copy.heading })
   await expectWindow(heading).toBeVisible()
-  await expectWindow(page.getByText("Данные прежней версии не изменены.")).toBeVisible()
+  await expectWindow(page.getByText(copy.preserved)).toBeVisible()
   await expectWindow(page.getByText(source, { exact: true })).toBeVisible()
-  await expectWindow(page.getByRole("link", { name: "Как вернуться на 0.4.x" })).toHaveAttribute(
-    "href",
-    /\/docs\/release\/upgrade-from-0\.4\.md#/,
-  )
+  const guide = page.getByRole("link", { name: copy.guide })
+  await expectWindow(guide).toBeVisible()
+  const guideUrl = new URL(await guide.getAttribute("href"))
+  expect(guideUrl.pathname).toMatch(/\/docs\/release\/upgrade-from-0\.4\.md$/)
+  expect(decodeURIComponent(guideUrl.hash)).toBe(`#${copy.anchor}`)
   const buttons = page.getByRole("button")
-  await expectWindow(buttons).toHaveText(["Выгрузить диагностику", "Открыть папку данных", "Закрыть"])
+  await expectWindow(buttons).toHaveText(copy.buttons)
 
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 800 })
@@ -315,9 +347,13 @@ test("legacy migration failure blocks automatic retry and Desktop starts after t
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
   }
 
+  const [exportLabel, openLabel, closeLabel] = copy.buttons
   await app.evaluate(({ app, shell }, home) => {
     app.setPath("downloads", home)
-    // The test display has no file manager. Observe the actual OS handoff.
+    // Observe the OS handoff on the test display.
+    shell.openExternal = async (target) => {
+      globalThis.migrationOpenedGuide = target
+    }
     shell.openPath = async (target) => {
       globalThis.migrationOpenedFolder = target
 
@@ -329,11 +365,14 @@ test("legacy migration failure blocks automatic retry and Desktop starts after t
     }
   }, home)
 
-  await page.getByRole("button", { name: "Открыть папку данных" }).click()
+  await guide.click()
+  await expect.poll(() => app.evaluate(() => globalThis.migrationOpenedGuide)).toBe(guideUrl.href)
+
+  await page.getByRole("button", { name: openLabel }).click()
   await expect.poll(() => app.evaluate(() => globalThis.migrationOpenedFolder)).toBe(directory)
 
-  await page.getByRole("button", { name: "Выгрузить диагностику" }).click()
-  await expectWindow(page.getByRole("status")).toContainText("Диагностика сохранена")
+  await page.getByRole("button", { name: exportLabel }).click()
+  await expectWindow(page.getByRole("status")).toContainText(copy.exported)
   const archive = await app.evaluate(() => globalThis.migrationExportedArchive)
   const zip = new ZipReader(new Uint8ArrayReader(Uint8Array.from(await readFile(archive))))
 
@@ -351,12 +390,12 @@ test("legacy migration failure blocks automatic retry and Desktop starts after t
   expect((await readFile(servicePids, "utf8")).trim().split("\n")).toHaveLength(1)
   expect(await readFile(source)).toEqual(original)
   const desktop = app.process()
-  await page.getByRole("button", { name: "Закрыть", exact: true }).click()
+  await page.getByRole("button", { name: closeLabel, exact: true }).click()
   await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
 
   const { app: restartedApp, page: restarted } = await launch(t, { existingProfile: profile })
-  await expectWindow(restarted.getByRole("heading", { name: "Не удалось перенести данные из прежней версии" })).toBeVisible()
-  await expectWindow(restarted.getByText("Данные прежней версии не изменены.")).toBeVisible()
+  await expectWindow(restarted.getByRole("heading", { name: copy.heading })).toBeVisible()
+  await expectWindow(restarted.getByText(copy.preserved)).toBeVisible()
   expect((await readFile(servicePids, "utf8")).trim().split("\n")).toHaveLength(2)
   expect(await readFile(source)).toEqual(original)
   const crashes = []
@@ -384,8 +423,8 @@ test("legacy migration failure blocks automatic retry and Desktop starts after t
   const backup = join(directory, "loginom-ai-agent.v1-backup.db")
   const attempt = source + ".migration-attempt.json"
   const { app: blockedApp, page: blocked } = await launch(t, { existingProfile: profile })
-  await expectWindow(blocked.getByRole("heading", { name: "Не удалось перенести данные из прежней версии" })).toBeVisible()
-  await expectWindow(blocked.getByText("Данные прежней версии не изменены.")).toHaveCount(0)
+  await expectWindow(blocked.getByRole("heading", { name: copy.heading })).toBeVisible()
+  await expectWindow(blocked.getByText(copy.preserved)).toHaveCount(0)
   await expect(readFile(backup)).rejects.toMatchObject({ code: "ENOENT" })
   await blockedApp.close()
 
@@ -393,7 +432,7 @@ test("legacy migration failure blocks automatic retry and Desktop starts after t
   await cp(directory, beforeRetry, { recursive: true })
   await rename(attempt, join(failed, "archived-migration-attempt.json"))
   const { page: recovered } = await launch(t, { existingProfile: profile })
-  const recent = recovered.getByRole("region", { name: "Недавние разговоры" })
+  const recent = recovered.getByRole("region", { name: copy.recent })
   for (const { title } of conversations) {
     await expectWindow(recent.getByText(title, { exact: true })).toBeVisible()
   }
@@ -406,7 +445,7 @@ test("legacy migration failure blocks automatic retry and Desktop starts after t
   }
   expect(await readFile(backup)).toEqual(await readFile(join(beforeRetry, "loginom-ai-agent.db")))
   await expect(readFile(attempt)).rejects.toMatchObject({ code: "ENOENT" })
-})
+}
 
 test("legacy migration failure lists split SQLite files and asks to save the profile", async (t) => {
   const { page } = await launch(t, {

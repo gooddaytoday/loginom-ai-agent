@@ -588,7 +588,7 @@
         "packages/desktop/src/main/lifecycle/index.ts": "LAB-2869: close the renderer windows before stopping the service on quit so they release their event streams and pending requests.",
         "packages/desktop/src/main/loginom/quit-packages.ts": "LAB-2856: retry inventory while the Location RPC registers. After approval of incomplete inventory, keep the final quit barrier for every Runtime outside the unreadable conversations.",
         "packages/app/src/runtime/i18n/desktop-native.ts": "LAB-2856: add the quit-without-checking label, with Russian copy in CAT-25.",
-        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection. LAB-3236: distinguish a running service from an exited process awaiting reaping on Linux. LAB-3292: exercise the recovery actions, complete Desktop restart, a documented retry after restoring 0.4, split database files and unreadable SQLite in a built app."
+        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection. LAB-3236: distinguish a running service from an exited process awaiting reaping on Linux. LAB-3292: exercise the recovery actions, both localized guide links, complete Desktop restart, a documented retry after restoring 0.4, split database files and unreadable SQLite in a built app."
       }
     },
     {
@@ -600,7 +600,7 @@
         "packages/desktop/src/main/ipc-handlers/app.ts": "LAB-3292: send the typed migration failure and its data folder to the renderer.",
         "packages/desktop/src/shared/ipc-rpc/app.ts": "LAB-3292: describe the migration failure in the startup RPC.",
         "packages/desktop/src/renderer/desktop-app.tsx": "LAB-3292: show the migration recovery screen for the reported startup failure.",
-        "packages/desktop/src/renderer/startup/legacy-migration-recovery.tsx": "LAB-3292: explain the verified, split or unreadable database state and link to the guide for safe rollback and retry.",
+        "packages/desktop/src/renderer/startup/legacy-migration-recovery.tsx": "LAB-3292: explain the verified, split or unreadable database state and link to the localized guide for safe rollback and retry.",
         "packages/desktop/src/main/constants.ts": "LAB-2918: select the URI scheme for the desktop channel and platform.",
         "packages/desktop/src/main/lifecycle/environment.ts": "LAB-2918: register the desktop channel URI scheme.",
         "packages/desktop/src/main/lifecycle/deep-link.ts": "LAB-2918: accept the channel URI from the command line on Windows at both cold and warm starts.",

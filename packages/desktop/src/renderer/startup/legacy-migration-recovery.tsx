@@ -5,8 +5,8 @@ import { createSignal, For, Show } from "solid-js"
 import { DesktopLegacyMigrationFailure } from "../../shared/ipc-rpc/app"
 import type { ElectronAPI } from "../api-types"
 
-const guide =
-  "https://github.com/gooddaytoday/loginom-ai-agent/blob/f48a0ca30145ea805473c081f2d4cccecbaab355/docs/release/upgrade-from-0.4.md#если-нужно-вернуться-на-04x"
+const guideUrl =
+  "https://github.com/gooddaytoday/loginom-ai-agent/blob/da5de1302b7089c016ea503ba07b99a5d6cc4be0/docs/release/upgrade-from-0.4.md"
 
 export const isLegacyMigrationFailure = Schema.is(DesktopLegacyMigrationFailure)
 
@@ -14,7 +14,8 @@ export function LegacyMigrationRecovery(props: {
   failure: typeof DesktopLegacyMigrationFailure.Type
   api: Pick<ElectronAPI, "exportDebugLogs" | "openBrowser" | "openPath" | "runDesktopMenuAction">
 }) {
-  const { t } = useLanguage()
+  const { locale, t } = useLanguage()
+  const guide = () => `${guideUrl}#${locale() === "ru" ? "если-нужно-вернуться-на-04x" : "how-to-return-to-version-04x"}`
   const [exporting, setExporting] = createSignal(false)
   const [feedback, setFeedback] = createSignal("")
 
@@ -85,11 +86,11 @@ export function LegacyMigrationRecovery(props: {
         </p>
         <Show when={props.failure.state !== "unreadable"}>
           <a
-            href={guide}
+            href={guide()}
             class="w-fit underline"
             onClick={(event) => {
               event.preventDefault()
-              void props.api.openBrowser(guide).then(
+              void props.api.openBrowser(guide()).then(
                 (opened) => {
                   if (!opened) setFeedback(t("desktop.migrationFailure.guideFailed"))
                 },
