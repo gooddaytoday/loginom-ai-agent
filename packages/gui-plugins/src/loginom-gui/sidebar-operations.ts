@@ -140,6 +140,7 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
     if (roots.size) {
       const removed = await input.removeSessions([...roots.keys()], (id) => {
         const item = roots.get(id)
+
         if (item) input.sessionDeleted(id, item.location.directory)
       })
 
@@ -325,9 +326,11 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
         if (action.type === "move") return move(item, action.target)
 
         await validateCascade([item], item.projectID, { idle: false })
+
         const removed = await input.removeSessions([item.id], () =>
           input.sessionDeleted(item.id, item.location.directory),
         )
+
         if (!removed) return
 
         if (action.files && privateFolder(item)) await folders.removeConversation(item.location.directory)

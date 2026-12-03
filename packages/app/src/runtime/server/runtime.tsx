@@ -455,8 +455,10 @@ function createServerController(
         const target = { server: connKey, sessionID }
 
         if (!(await beforeSessionClose.requiresTree(target, request.signal))) continue
+
         if (!connected()) return false
         const { sessionIDs: confirmed } = await api.experimental.session.tree.get({ sessionID }, request)
+
         if (!connected()) return false
         trees.set(sessionID, confirmed)
       }
@@ -464,6 +466,7 @@ function createServerController(
       if (!trees.size) return beginCommit() ? remove : false
 
       const guarded = new Set([...trees.values()].flat())
+
       const prepared = await beforeSessionClose.prepare(
         [...guarded].map((sessionID) => ({ server: connKey, sessionID })),
         {
