@@ -24,7 +24,7 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
   appState: () => State,
   preference: ReturnType<typeof desktopProxyPreference>,
   network: NetworkMode.Snapshot,
-  resolve = resolveProxy,
+  resolve = desktopServiceProxy,
 ) {
   const shutdown = yield* Shutdown.Service
   const stopped = () => new Error("Background service proxy setup stopped")
@@ -40,15 +40,19 @@ export const startSystemProxy = Effect.fn("Desktop.startSystemProxy")(function* 
 
     const pending = Promise.try(() =>
       network.mode === "device"
-        ? desktopServiceProxy({ enabled: false, environment: process.env, signal: controller.signal })
-        : resolve(
+        ? resolve({ enabled: false, environment: process.env, signal: controller.signal, systemOnly: true })
+        : resolve(proxyOptions(
             network.mode === "intranet" || preference.value,
             controller.signal,
             network.mode === "intranet" ? organizationProxyTargets(network.policy) : undefined,
-          ),
+          )),
     )
       .catch(async (): Promise<Detection> => {
-        const fallback = await desktopServiceProxy({ enabled: false, environment: process.env })
+        const fallback = await desktopServiceProxy({
+          enabled: false,
+          environment: process.env,
+          systemOnly: network.mode !== "online",
+        })
 
         return { ...fallback, state: "failed", notices: ["internal"] }
       })
@@ -164,18 +168,19 @@ function organizationProxyTargets(policy: NetworkMode.Snapshot["policy"]) {
   return urls.filter((value) => !NetworkMode.isLoopback(new URL(value)))
 }
 
-function resolveProxy(enabled: boolean, signal: AbortSignal, destinations?: string[]) {
+function proxyOptions(enabled: boolean, signal: AbortSignal, destinations?: string[]) {
   const urls = [...MODEL_PROXY_URLS]
   const catalog = process.env.LOGINOM_AI_AGENT_MODELS_URL || "https://models.opencode.ai"
 
   for (const url of [catalog, Product.updateFeed]) if (url && URL.canParse(url)) urls.push(url)
 
-  return desktopServiceProxy({
+  return {
     enabled,
     environment: process.env,
     signal,
-    chromium: (url) => session.defaultSession.resolveProxy(url),
+    systemOnly: destinations !== undefined,
+    chromium: (url: string) => session.defaultSession.resolveProxy(url),
     urls: destinations ?? urls,
-    probe: (url, abort) => probeProxyUrl(url, 1000, abort),
-  })
+    probe: (url: string, abort?: AbortSignal) => probeProxyUrl(url, 1000, abort),
+  }
 }

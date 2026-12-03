@@ -143,11 +143,14 @@ export interface MockServerConfig {
   // Replaces the `/api/project` inventory, which defaults to `[project]`. A location inside a listed project
   // resolves to that project; any other location resolves to `project`.
   projects?: Resolvable<readonly MockProject[]>
+  forgetProjects?: boolean
   // Runs on GET /api/location for a named directory before it answers, as the server registers the project of a
   // directory it resolves.
   onLocationGet?: (directory: string) => void
   sessions: MockSession[]
   checkedDeletion?: boolean
+  // When supplied, checked deletion changes the inventory. Returning false simulates a service failure.
+  onSessionTreeRemove?: (sessionID: string) => boolean
   pageMessages: (
     sessionId: string,
     limit: number,
@@ -714,6 +717,9 @@ function mockHandlers(
     attempts: Map<string, number>
   },
 ) {
+  const forgottenProjects = new Set<string>()
+  const listedProjects = () => projectInventory(config).filter((project) => !forgottenProjects.has(project.id))
+
   const sessionTree = (root: string) => {
     const ids = new Set([root])
 
@@ -1087,9 +1093,13 @@ function mockHandlers(
                   data: { resources: [], templates: [] },
                 }),
           ),
-        projectList: () => Effect.sync(() => projectInventory(config)),
-        // The built-in desktop navigation also reads hidden projects; the mock seeds none.
-        experimentalProjectList: () => Effect.sync(() => projectInventory(config)),
+        projectList: () => Effect.sync(listedProjects),
+        experimentalProjectList: () => Effect.sync(listedProjects),
+        experimentalProjectForget: ({ params }) => {
+          if (!config.forgetProjects) return unsupported("forget projects", "forgetProjects")
+
+          return Effect.sync(() => forgottenProjects.add(params.projectID)).pipe(Effect.andThen(noContent))
+        },
         projectUpdate: (ctx) =>
           Effect.succeed({
             ...currentProject(config.project, config.directory),
@@ -1421,16 +1431,25 @@ function mockHandlers(
           config.checkedDeletion === false
             ? Effect.fail(new MockNotFound({ message: "Not Found" }))
             : Effect.succeed({ sessionIDs: [...sessionTree(ctx.params.sessionID)] }),
-        sessionRemoveTree: (ctx) => {
-          if (config.checkedDeletion === false) return Effect.fail(new MockNotFound({ message: "Not Found" }))
+        sessionRemoveTree: (ctx) =>
+          Effect.suspend((): Effect.Effect<void, MockInboxConflict | MockNotFound | MockServiceUnavailable> => {
+            if (config.checkedDeletion === false) return Effect.fail(new MockNotFound({ message: "Not Found" }))
 
-          const ids = sessionTree(ctx.params.sessionID)
-          const confirmed = new Set(ctx.payload.confirmedSessionIDs)
+            const ids = sessionTree(ctx.params.sessionID)
+            const confirmed = new Set(ctx.payload.confirmedSessionIDs)
 
-          return ids.size === confirmed.size && [...ids].every((id) => confirmed.has(id))
-            ? noContent
-            : Effect.fail(new MockInboxConflict({ resource: ctx.params.sessionID, message: "The session tree changed" }))
-        },
+            if (ids.size !== confirmed.size || [...ids].some((id) => !confirmed.has(id)))
+              return Effect.fail(new MockInboxConflict({ resource: ctx.params.sessionID, message: "The session tree changed" }))
+
+            if (!config.onSessionTreeRemove) return noContent
+
+            if (!config.onSessionTreeRemove(ctx.params.sessionID))
+              return Effect.fail(new MockServiceUnavailable({ message: "Session deletion failed" }))
+
+            config.sessions.splice(0, config.sessions.length, ...config.sessions.filter((session) => !ids.has(session.id)))
+
+            return noContent
+          }),
         sessionShell: () => noContent,
         sessionView: (ctx) =>
           Effect.sync(() => {

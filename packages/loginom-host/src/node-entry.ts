@@ -41,6 +41,7 @@ const port: HostPort = {
   },
   start() {},
 }
+const probeInput = Schema.decodeUnknownSync(Schema.Struct({ allowedOrigins: Schema.optionalKey(Schema.Array(Schema.String)) }))
 const candidate = Schema.decodeUnknownOption(Loginom.Candidate)
 const save = Schema.decodeUnknownOption(Loginom.Save)
 const turn = Schema.decodeUnknownOption(
@@ -163,10 +164,11 @@ async function dispatch(message: unknown) {
     }
     if (!state.host) throw new Error("LOGINOM_HOST_NOT_READY")
     if (message.method === "connection.probe") {
+      const probe = probeInput(input)
       const controller = new AbortController()
       cancellable.set(message.id, controller)
       try {
-        reply({ id: message.id, result: await state.host.probe(controller.signal) })
+        reply({ id: message.id, result: await state.host.probe(controller.signal, probe.allowedOrigins) })
       } finally {
         cancellable.delete(message.id)
       }
