@@ -21,6 +21,7 @@ import { savedPackageFixture } from "../utils/loginom-schema"
 import { holdRoute } from "../utils/app"
 import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
 import outputEdge from "../fixtures/loginom-node-output-edge.json" with { type: "json" }
+import exportReceipts from "./fixtures/loginom-export-receipts.json" with { type: "json" }
 import {
   assistantID,
   assistantMessage,
@@ -1583,6 +1584,79 @@ test.describe("Working", () => {
     )
     await expect(working).toHaveCount(0)
   })
+})
+
+test("refreshes the file summary for each new export receipt in the same completed turn", async ({ page }) => {
+  const request = { operation_id: "sales", finish: "execute", target: { kind: "existing", type: "exports.text" } }
+  const report = exportReceipts.first.loginom.export.name
+  const details = exportReceipts.second.loginom.export.name
+
+  const first = toolPart("prt_export_first", "loginom_dock_node_wait", "completed", { operation_id: "sales" }, {
+    metadata: exportReceipts.first,
+  })
+
+  const second = toolPart(
+    "prt_export_second",
+    "loginom_dock_node_apply",
+    "completed",
+    { ...request, operation_id: "regions" },
+    { metadata: exportReceipts.second },
+  )
+
+  const prompt = userMessage([userText("Выгрузи продажи.")])
+
+  const settled = {
+    id: "msg_1002_timeline_idle",
+    type: "idle",
+    outcome: "succeeded",
+    time: { created: 1700000002000 },
+    metadata: { executionStartedAt: prompt.time.created },
+  } satisfies SessionMessageInfo
+
+  const pending = toolPart("prt_export_pending", "loginom_dock_node_apply", "running", request)
+  const reply = (text: string) => textPart("prt_export_answer", text)
+  // Keep a pending tool in the cached snapshot so the idle event refreshes the transcript in place.
+  let answer = assistantMessage([pending, reply("Готово.")])
+  let output: typeof exportReceipts.double = exportReceipts.empty
+  let reads = 0
+
+  const timeline = await setupTimeline(page, {
+    viewport: page.viewportSize() ?? undefined,
+    locale: "ru",
+    pageMessages: () => ({ items: [prompt, answer, settled] }),
+    onRpc({ rpcID, method }) {
+      if (rpcID !== "loginom.exports" || method !== "turn") return
+
+      reads += 1
+
+      return { output }
+    },
+  })
+
+  await expect(page.getByText("Файлы не создавались", { exact: true })).toBeVisible()
+  expect(reads).toBe(1)
+
+  output = exportReceipts.single
+  answer = assistantMessage([pending, first, reply("Готово.")])
+  await timeline.send(status("idle"))
+  await expect(page.getByRole("group", { name: report, exact: true })).toBeVisible()
+  await expect.poll(() => reads).toBe(2)
+  await expect(page.getByText(`Файлы этого хода: ${report}`, { exact: true })).toBeVisible()
+
+  output = exportReceipts.double
+  answer = assistantMessage([pending, first, second, reply("Готово.")])
+  await timeline.send(status("idle"))
+  await expect(page.getByRole("group", { name: details, exact: true })).toBeVisible()
+  await expect.poll(() => reads).toBe(3)
+
+  const footer = page.getByText(`Файлы этого хода: ${report} и ${details}`, { exact: true })
+  await expect(footer).toBeVisible()
+
+  answer = assistantMessage([first, second, reply("Оба файла готовы.")])
+  await timeline.send(status("idle"))
+  await expect(page.getByText("Оба файла готовы.", { exact: true })).toBeVisible()
+  await expect(footer).toBeVisible()
+  expect(reads).toBe(3)
 })
 
 test("keeps earlier file summaries without rereading them during a later stream", async ({ page }) => {

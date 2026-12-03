@@ -37,17 +37,13 @@ function transient(error: Error | RpcError | RpcInternalError) {
   )
 }
 
-function carriesExport(call: SessionMessageAssistantTool) {
-  return call.state.status === "completed" && !!confirmedExport(call.name, call.state.status, call.state.metadata)
-}
-
 function showsResult(call: SessionMessageAssistantTool) {
   if (call.state.status !== "completed") return false
 
   const metadata = call.state.metadata
   const facts = Option.getOrUndefined(decodeFacts(metadata?.loginom))
 
-  if (carriesExport(call) || completedUpload(facts)) return true
+  if (confirmedExport(call.name, call.state.status, metadata) || completedUpload(facts)) return true
 
   if (call.name === "loginom_dock_operation_inspect" && facts?.state === "settled" && facts.status === "SUCCEEDED")
     return true
@@ -77,11 +73,23 @@ function setup(
       ),
     )
 
-    const useExportLane = createMemo(
-      () =>
-        requested() ||
-        props.messages.some((message) => message.content.some((part) => part.type === "tool" && carriesExport(part))),
-    )
+    const receiptsKey = createMemo(() => {
+      const artifacts = new Set<string>()
+
+      for (const message of props.messages) {
+        for (const part of message.content) {
+          if (part.type !== "tool" || part.state.status !== "completed") continue
+
+          const receipt = confirmedExport(part.name, part.state.status, part.state.metadata)
+
+          if (receipt) artifacts.add(receipt.artifactId)
+        }
+      }
+
+      if (artifacts.size) return JSON.stringify([...artifacts].sort())
+    })
+
+    const useExportLane = createMemo(() => requested() || receiptsKey() !== undefined)
 
     const promptsKey = createMemo(() => props.promptIDs.join("\n"))
 
@@ -99,6 +107,7 @@ function setup(
           messageID: props.messageID,
           promptIDs: props.promptIDs,
           promptsKey: promptsKey(),
+          receiptsKey: receiptsKey(),
           reads: useExportLane() ? exportReads : backgroundReads,
         }
       },
@@ -113,6 +122,7 @@ function setup(
             left.sessionID === right.sessionID &&
             left.messageID === right.messageID &&
             left.promptsKey === right.promptsKey &&
+            left.receiptsKey === right.receiptsKey &&
             left.reads === right.reads),
       },
     )
