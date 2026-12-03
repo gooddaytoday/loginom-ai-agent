@@ -60,7 +60,7 @@ export function schemaRowCountEvent(event) {
   const upstream=new Set([node]),edges=new Map();
   for(const target of upstream)for(const link of incoming.get(target)??[]){
    const output=link.FSourcePort,input=link.FTargetPort,source=output?.parent;
-   if(!source?.FGuid||!output.FGuid||!input.FGuid)return;
+   if(!source?.FGuid||!source.data||!output.FGuid||!input.FGuid)return;
    upstream.add(source);
    edges.set(link,[link.FCell,link.FGuid,source,source.FGuid,source.FCell,source.data,
     output,output.FGuid,output.FCell,output.data,input,input.FGuid,input.FCell,input.data]);
@@ -89,7 +89,9 @@ export function schemaRowCountEvent(event) {
   });
   return !stale;
  };
- launches.set(id,{node,diagram,workflow:record.nodeTargetWorkflowNode,current,outputs,operationId:event.operationId,
+ const dependencies=new Set([...before.upstream].map(source=>source.data));
+ launches.set(id,{node,diagram,workflow:record.nodeTargetWorkflowNode,current,outputs,dependencies,
+  invalidate:()=>{stale=true;},operationId:event.operationId,
   startedAt:event.startedAt,rootId:event.rootId,previousIds:event.previousIds,confirmed:false});
  // Manual Done and connection edits use the same rendered controls as Dock.
  const observer=Symbol.for('loginom-dock.schema-settings.v1');

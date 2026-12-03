@@ -67,6 +67,22 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
   d.FLinks.FCollection.push(link);
   return link;
  };
+ const run=(request,options,ownerBinding=binding)=>vm.runInNewContext('('+makeNodePortOutputCode(ownerBinding,request,{
+  origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000,...options,
+ })+')')(page);
+ const addTableOutput=(owner,guid)=>{
+  Object.assign(owner,{FStatus:1,FRunning:false});
+  owner.data.$S=session;
+  const nativePort={...port,FGuid:guid,parent:owner,FCell:{parent:owner.FCell}};
+  owner.FPorts[0].FCollection.push(nativePort);
+  const body=el(binding.workflow_ref.prefix+';Graph;'+owner.FGuid),portDom=el(body.id+';Output_Data-0');
+  portDom.querySelectorAll=()=>[{getAttribute:()=>'/output_table_active.svg'}];
+  graph.children.push(body,portDom);
+  shapes.set(owner.FCell,body);
+  shapes.set(nativePort.FCell,portDom);
+  const ownerBinding={...binding,node:{...binding.node,node_id:owner.FGuid}};
+  return {port:nativePort,binding:ownerBinding,run:(request,options)=>run(request,options,ownerBinding)};
+ };
  const schema=()=>readGraph(page,{request:binding,types:[],origin:'http://example.test',build:'7.4.2',read_only:true,snapshot_details:true});
  const confirmSettings=owner=>{
   active=Object.assign(new ModelNodeTreeNode(),{ParentNode:workflow,FGuid:owner.FGuid});
@@ -75,8 +91,8 @@ function fixture({rows=[[{constructor:{name:'Int64'},toString:()=> '900719925474
   owner.data.setting='changed';
   active=workflow;
  };
- return {page,binding,diagram:d,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,addLink,schema,confirmSettings,
-  run:(request,options)=>vm.runInNewContext('('+makeNodePortOutputCode(binding,request,{origin:'http://example.test',build:'7.4.2',deadline:Date.now()+10000,...options})+')')(page)};
+ return {page,binding,diagram:d,columnItems,columns,node,port,portDom,integerColumn,dataSource,helper,child,group,root,store,output,disposed,rpcCalls,uiCalls,
+  addLink,addTableOutput,schema,confirmSettings,run};
 }
 
 test('cancellation stops a live receipt read at the next native checkpoint and waits for disposal',async()=>{
@@ -199,6 +215,60 @@ function addSchemaInput(f){
  donor.FTargetPort=input;
  return {donor,upstream};
 }
+
+test('a native F9 run of a source clears counts through the whole chain',async()=>{
+ const f=fixture();
+ const firstEdge=f.addLink('second-transform');
+ const second=f.addTableOutput(firstEdge.FTargetPort.parent,'22222222-2222-2222-2222-222222222222');
+ f.addLink('result',second.port);
+ const {donor,upstream}=addSchemaInput(f);
+ upstream.FPorts[0].FCollection.length=0;
+ const source=f.addTableOutput(upstream,'44444444-4444-4444-4444-444444444444');
+ donor.FSourcePort=source.port;
+ const unrelated=f.addLink('unrelated');
+ f.diagram.FLinks.FCollection.pop();
+ const independent=f.addTableOutput(unrelated.FTargetPort.parent,'33333333-3333-3333-3333-333333333333');
+ f.addLink('independent-result',independent.port);
+ const unlabelled=(await f.schema()).links;
+ const labels=async()=>(await f.schema()).links.map(edge=>edge.row_count_receipt?.row_count);
+ const process=(number,node)=>({
+  ...f.group,internalId:'group-'+number,data:{...f.group.data,id:String(number)},childNodes:[
+   {...f.child,internalId:'child-'+number,data:{...f.child.data,id:number+'.1',ModelNode:node.data}},
+  ],
+ });
+ async function executeAndRead(number,node,reader){
+  await observeSchemaLaunch({page:f.page,binding:reader.binding},'launch-'+number,f.root.childNodes.map(group=>group.data.id));
+  f.root.childNodes.push(process(number,node));
+  const request={...schemaPortRequest,execution:{...execution,execution_id:'doc:root:'+number,group_id:String(number),
+   process_id:number+'.1',process_record_id:'child-'+number}};
+  assert.equal((await reader.run(request)).output.row_count,1);
+  return request;
+ }
+ f.root.childNodes.length=0;
+ await executeAndRead(1,upstream,source);
+ const firstRead=await executeAndRead(2,f.node,f);
+ await executeAndRead(3,second.port.parent,second);
+ await executeAndRead(4,independent.port.parent,independent);
+ assert.deepEqual(await labels(),[1,1,1,1]);
+ const independentEdge=(await f.schema()).links[3];
+
+ // F9 adds a native process group without a Dock receipt or a toolbar click.
+ const sourceRun=process(5,upstream);
+ sourceRun.data.Status=1;
+ sourceRun.childNodes[0].data.Status=1;
+ f.root.childNodes.push(sourceRun);
+ assert.deepEqual((await f.schema()).links,[...unlabelled.slice(0,3),independentEdge]);
+ assert.equal((await f.run(firstRead)).output.row_count,1);
+ assert.deepEqual(await labels(),[undefined,undefined,undefined,1]);
+
+ f.root.childNodes.pop();
+ assert.deepEqual(await labels(),[undefined,undefined,undefined,1]);
+ sourceRun.data.Status=3;
+ sourceRun.childNodes[0].data.Status=3;
+ f.root.childNodes.push(sourceRun);
+ await executeAndRead(6,f.node,f);
+ assert.deepEqual(await labels(),[1,undefined,undefined,1]);
+});
 
 test('a first read after disconnect cannot label the output from an earlier launch',async()=>{
  const f=fixture(),outgoing=f.addLink('filter');

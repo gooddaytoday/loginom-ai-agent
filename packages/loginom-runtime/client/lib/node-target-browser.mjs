@@ -130,9 +130,11 @@ export async function readGraph(page, task) {
         if(!verifiedExecutions.has(receipt)){
           let current=false;
           try {
-            receipt.inspect({documentId:request.document_id,execution:receipt.execution,nodeData:source.data},
-              ok=>{if(!ok)fail('Execution receipt changed');},receipt.process);
-            current=preparation.schemaLaunches?.get(source.FGuid)===receipt.launch&&receipt.launch.current();
+            if(preparation.schemaLaunches?.get(source.FGuid)===receipt.launch&&receipt.launch.current()){
+              receipt.inspect({documentId:request.document_id,execution:receipt.execution,nodeData:source.data,schemaLaunch:receipt.launch},
+                ok=>{if(!ok)fail('Execution receipt changed');},receipt.process);
+              current=true;
+            }
           }catch{}
           verifiedExecutions.set(receipt,current);
         }
