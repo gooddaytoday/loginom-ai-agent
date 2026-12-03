@@ -141,6 +141,7 @@ const loginomStep = {
   methods: {
     checkState: {
       input: Schema.toStandardSchemaV1(StepCheckRequest),
+      errors: { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({})) },
       output: Schema.toStandardSchemaV1(StepCheckResult),
     },
   },
@@ -174,6 +175,7 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
   return (
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
+    (rpcID === loginomStep.id && method === "checkState") ||
     (rpcID === LoginomWorkRpc.id && method === "busy")
   )
 }
@@ -1016,8 +1018,9 @@ export default (
     })
     await ctx.rpc.register(loginomStep, {
       checkState: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
         await bound(input.sessionID)
-        await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
         return ServiceHost.checkStepState(input)
       },

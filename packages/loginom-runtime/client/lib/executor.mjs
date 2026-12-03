@@ -2492,7 +2492,10 @@ function browserReceipt(page, task, perform, verifyRetained, captureDraft) {
   return (async () => {
     const guardKey=Symbol.for('loginom-dock.retained-step-gesture.v1');
     const proof=task.retained_step??task.release_draft;
-    const guard=proof&&(()=>page.evaluate(verifyRetained,proof.ticket).catch(()=>false));
+    const guard=proof&&(async()=>{
+      const checked=await page.evaluate(verifyRetained,proof.ticket).catch(()=>false);
+      return task.release_draft&&checked!==true?'RETAINED_DRAFT_CHANGED':checked;
+    });
     try {
       const checked=guard?await guard():true;
       if(checked!==true){
@@ -3332,7 +3335,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       const checked=await readRetainedDraft(key,signal);
       if(checked?.status==='SUCCEEDED'&&checked.output?.draft==='RETAINED_DRAFT_CHANGED')markEditedDraft(operation.id);
       signal?.throwIfAborted();
-      if(checked?.output?.draft===true)return key;
+      if(checked?.status!=='SUCCEEDED')throw Error('The retained Loginom draft could not be checked before release');
+      if(checked.output?.draft===true&&!operation.retainedDraftChanged)return key;
     }
     if(operation.retainedDraftChanged)throw Error(editedDraftAdvice);
   };
@@ -3340,25 +3344,30 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   // Never run the normal release driver here: it can dismiss the wizard.
   const settleEditedDraft=async(id,graph,signal,verifyWindow)=>{
     const operation=pending,state=operation?.nodeApply,node=state?.node;
-    if(operation?.id!==id||!operation.retainedDraftChanged||!node||!state.pending||running||leased||nodeJobs.busy
-      ||operation.transportUncertain||!graph.nodes.some(n=>n.ref.document_id===node.document_id
-        &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id))return false;
+    if(operation?.id!==id||!node||!state.pending||running||leased||nodeJobs.busy
+      ||operation.transportUncertain||operation.releaseRefused?.identityChanged
+      ||graph.document_id!==node.document_id||graph.workflow_ref?.workflow_id!==node.workflow_id)return false;
+    const nodeRemoved=!graph.nodes.some(n=>n.ref.document_id===node.document_id
+      &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id);
+    if(!nodeRemoved&&!operation.retainedDraftChanged)return false;
     running=true;
     try{
       const browser=await readReceipt(operation);
       if(browser?.state!=='completed'||browser.receipt.cleanup_complete!==true||!await verifyWindow()||signal.aborted)return false;
       const releasePending=operation.inputOpeningRelease||isRecoverableInputOpening(operation)
         ?operation.nodeApplyDrivers?.recoveryReleasePending
-        :()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{}});
+        :()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{},
+          ...(nodeRemoved?{node_removed:true}:{})});
       if(!releasePending)return false;
       const result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,editedDraft:true,
-        failure:{code:'RETAINED_DRAFT_CHANGED',message:'The original step stopped and the edited Loginom window was resolved by the user.'},
+        failure:{code:'RETAINED_DRAFT_CHANGED',message:nodeRemoved?'The original step stopped and its node is absent from the current Loginom scenario.'
+          :'The original step stopped and the edited Loginom window was resolved by the user.'},
         drivers:{releasePending}});
       operation.outcome=nodeApplyOutcome(operation,result);
       operation.cleanupConfirmed=true;
       settlePending(operation);
       nodeJobs.settle(id,operation.outcome);
-      return true;
+      return result.node===null?'node_removed':'partial_effect';
     }finally{running=false;}
   };
   const releaseApply=async(operation,{strategy,recoveryOperationId,signature,signal})=>{
@@ -3837,10 +3846,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         phase:'observed',effect_possible:false,error:null,trace:[],output:{
           unchanged:await page.evaluate(${verifyRetainedStep.toString()},${JSON.stringify(continuation.ticket)})}})`;
       const checked=await execute(code,{timeout:6000,signal:options.signal}).catch(()=>null);
-      if(checked?.status==='SUCCEEDED'&&checked.output?.unchanged==='RETAINED_DRAFT_CHANGED')continuation.refuseDraft();
+      const changed=checked?.status==='SUCCEEDED'&&checked.output?.unchanged!==true;
+      if(changed)continuation.refuseDraft();
       options.signal.throwIfAborted();
-      if(now()>=continuation.expiresAt||checked?.status!=='SUCCEEDED'||checked.output?.unchanged!==true)
+      if(changed)
         throw Error('The checked Loginom window or draft changed before continuation');
+      if(now()>=continuation.expiresAt||checked?.status!=='SUCCEEDED')
+        throw Error('The checked Loginom continuation is no longer available');
       operation.retainedContinuation=continuation;
       try{return await runtime.runNodeApply(request,options);}
       finally{delete operation.retainedContinuation;}
@@ -5220,6 +5232,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           }
           // Private attestation of the existing session gate, including cleanup.
           operation.exclusiveNodeExecution=()=>running===true&&pending===operation;
+          if(retainedWorkspace)operation.requireReleaseDraft=()=>{
+            if(operation.releaseDraftKey&&!operation.retainedDraftChanged)return;
+            markEditedDraft(operation.id);
+            throw Error(editedDraftAdvice);
+          };
           operation.nodeTargetAdapter=targetAdapter(operation);
           // Only trusted host code supplies drivers, never a tool request.
           // Internal node readers return both typed action outcomes and plain
@@ -5241,7 +5258,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
             const result=response.output.value;
             if(result?.operation_id===reference?.id&&result?.action_key===reference?.action_key){
-              if(result?.error?.code==='RETAINED_DRAFT_CHANGED'){
+              if(['RETAINED_DRAFT_CHANGED','RETAINED_STEP_CHANGED'].includes(result?.error?.code)){
                 if(operation.releaseDraftKey)markEditedDraft(operation.id);
                 operation.retainedContinuation?.refuseDraft();
               }else if(result?.effect_possible===true)delete operation.retainedContinuation;

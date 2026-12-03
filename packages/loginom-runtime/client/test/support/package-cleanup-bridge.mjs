@@ -150,11 +150,20 @@ class ExternalClient {
 class ExternalTransport{}
 const lstatFile=fsPromises.lstat, unlinkFile=fsPromises.unlink;
 mock.module('node:fs/promises',{exports:{...fsPromises,default:fsPromises,
-  writeFile:(file,data,options)=>current?.writeCleanupReceipt?.(file,data)??writeFile(file,data,options),
   rename:(from,to)=>current?.renameCleanupReceipt?.(from,to)??renameFile(from,to),
   lstat:(file,options)=>current?.observeCleanupJournal?.(file)??lstatFile(file,options),
   unlink:file=>current?.revokeCleanupDraft?.(file)??unlinkFile(file),
 }});
+const auditWriter=await import('../../lib/audit-file-writer.mjs');
+mock.module(new URL('../../lib/audit-file-writer.mjs',import.meta.url).href,{exports:{...auditWriter,writeAuditFile:options=>{
+  const {operation,paths,data}=options;
+  if(operation==='stage-receipt'){
+    const fault=current?.writeCleanupReceipt?.(paths[1],data,options);
+    if(fault)return fault;
+  }
+  const fault=operation==='stage-journal'&&current?.beforeStageJournal?.(paths[0],data);
+  return fault?Promise.resolve(fault).then(()=>auditWriter.writeAuditFile(options)):auditWriter.writeAuditFile(options);
+}}});
 mock.module('@modelcontextprotocol/sdk/client/index.js',{namedExports:{Client:ExternalClient}});
 mock.module('@modelcontextprotocol/sdk/client/stdio.js',{namedExports:{StdioClientTransport:ExternalTransport,getDefaultEnvironment:()=>({})}});
 mock.module('@modelcontextprotocol/sdk/client/streamableHttp.js',{namedExports:{StreamableHTTPClientTransport:ExternalTransport}});
@@ -940,6 +949,44 @@ test('unknown prepared workflow advises only the last confirmed Save of its own 
   }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
+test('CLI shutdown publishes the receipt for an already confirmed user close',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'quit-close-evidence-'));
+  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const f=current={scenario:'opened-clean',events:[],busy:false,saves:0,path,receipts:new Map(),catalog};
+  const session={directory,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+    metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},
+    artifactStore:{list:()=>[],async releaseUploads(){}}};
+  const bridge=await createBridge({resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',
+    loginomUrl:'http://loginom.invalid/app',stateDir:directory,replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true},session);
+  const client=new AgentClient({name:'quit-close-evidence',version:'1'});
+  t.after(async()=>{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});});
+  const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+  const prepared=await client.callTool({name:'dock_prepare',arguments:{intent:'open_package',package_path:path}});
+  assert.notEqual(prepared.isError,true,JSON.stringify(prepared));
+  const observed={open:true,path,modified:false,packageId:1,packageCount:1};
+  const page={url:()=> 'http://loginom.invalid/app',isClosed:()=>false,context:()=>({pages:()=>[page]}),evaluate:async()=>observed};
+  const {targetId}=await bridge.packageState(page,false,true);
+  assert.ok(targetId);
+  assert.equal((await bridge.packageAction(page,{decision:'clean',path,close:true,targetId})).status,'closed');
+
+  const result=await bridge.close();
+  assert.equal(result.browser_transport_closed,true);
+  const receipt=JSON.parse(await readFile(join(directory,'saved-package-cleanup.json'),'utf8'));
+  assert.deepEqual(receipt,result.package_cleanup);
+  assert.equal(receipt.status,'SUCCEEDED');
+  assert.equal(receipt.package_closed,true);
+  assert.equal(receipt.logged_out,true);
+  assert.equal(receipt.unsaved_changes_discarded,false);
+  assert.equal(receipt.package_path,path);
+  assert.equal(receipt.save_operation_id,null);
+  assert.equal(receipt.policy,'user_confirmed_close');
+  const terminal=(await readFile(join(directory,'execution-events.jsonl'),'utf8')).trimEnd().split('\n').map(JSON.parse).at(-1);
+  assert.equal(terminal.event,'managed_saved_package_cleanup');
+  assert.deepEqual(terminal.cleanup,receipt);
+  assert.equal(f.events.filter(event=>event==='package-cleanup').length,1);
+});
+
 // The Desktop quit Save goes through the same executor and projection as a
 // model Save, so its receipt carries the same saved-file facts.
 test('quit Save from the package state RPC reads file evidence like a model Save',async t=>{
@@ -1191,7 +1238,7 @@ const productCases=['product-success','product-unsettled','product-gate-unsettle
 for(const mode of ['isolated','product','normal'])for(const scenario of mode==='isolated'?cases:mode==='product'?productCases:[...cases,
   'latest-same-path','older-save-retry','inspected-older-save','failed-new-save','mutated-after-save',
   'foreign-path','foreign-account','discard-receipt','changed-document','normal-evidence-directory','normal-journal-directory','normal-slow-receipt',
-  'normal-receipt-rename-error','normal-receipt-rename-stalled','probe-terminal-sync-error','probe-terminal-sync-stalled',
+  'normal-receipt-rename-error','normal-receipt-rename-stalled','probe-terminal-stage-error','probe-terminal-stage-stalled',
   'terminal-rename-ack-delayed','terminal-rename-ack-failed','terminal-rename-stalled','terminal-rename-error',
   'terminal-rename-witness-eio','terminal-rename-witness-stalled','terminal-rename-both-witnesses-stalled','terminal-rename-ack-after-deadline','terminal-rename-commit-after-deadline',
   'terminal-final-journal-eio','terminal-final-receipt-eio','terminal-final-files-stalled',
@@ -1456,34 +1503,29 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
       assert.equal(JSON.parse(await readFile(receiptPath,'utf8')).status,'BLOCKED','late rename changed the receipt after the reply');
       return;
     }
-    if(scenario.startsWith('probe-terminal-sync-')){
+    if(scenario.startsWith('probe-terminal-stage-')){
       const stalled=scenario.endsWith('-stalled'), release=Promise.withResolvers();
       const journalPath=join(directory,'execution-events.jsonl');
       const original=await readFile(journalPath,'utf8');
-      const source=await openFile(journalPath,'r');
-      const fileHandle=Object.getPrototypeOf(source);
-      await source.close();
-      const writeFileMethod=fileHandle.writeFile, syncMethod=fileHandle.sync;
-      const terminal=new WeakSet();
-      let observed, lateSync;
-      t.mock.method(fileHandle,'writeFile',function(data,...args){
-        if(typeof data==='string'&&data.includes('"event":"managed_saved_package_cleanup"'))terminal.add(this);
-        return writeFileMethod.call(this,data,...args);
-      });
-      t.mock.method(fileHandle,'sync',async function(...args){
-        const sync=()=>syncMethod.apply(this,args);
-        if(!terminal.has(this))return sync();
+      let observed, lateStage;
+      f.beforeStageJournal=async file=>{
+        assert.equal(file,journalPath);
         observed=await readFile(journalPath,'utf8');
-        if(!stalled)throw Object.assign(Error('Terminal journal sync failed'),{code:'EIO'});
-        lateSync=release.promise.then(sync);
-        return lateSync;
-      });
+        if(!stalled)throw Object.assign(Error('Terminal journal staging failed'),{code:'EIO'});
+        lateStage=release.promise;
+        return lateStage;
+      };
+      if(stalled)f.writeCleanupReceipt=(_file,data,options)=>{
+        if(JSON.parse(data).audit_error?.code!=='CLEANUP_AUDIT_DEADLINE')return;
+        // Reserve time for starting the separate writer even under load.
+        return new Promise(resolve=>setTimeout(resolve,150)).then(()=>auditWriter.writeAuditFile(options));
+      };
       const started=performance.now();
       const closing=bridge.close({deadline:Date.now()+1000});
       let timer;
       try{
         const result=await Promise.race([closing,new Promise((_,reject)=>{
-          timer=setTimeout(()=>reject(Error('Close waits for journal sync after its deadline')),2000);
+          timer=setTimeout(()=>reject(Error('Close waits for journal staging after its deadline')),2000);
         })]);
         const code=stalled?'CLEANUP_AUDIT_DEADLINE':'CLEANUP_AUDIT_WRITE_FAILED';
         assert.equal(result.browser_transport_closed,true);
@@ -1492,14 +1534,14 @@ for(const mode of ['isolated','product','normal'])for(const scenario of mode==='
         assert.deepEqual(JSON.parse(await readFile(receiptPath,'utf8')),result.package_cleanup);
         t.diagnostic('Close refused after '+Math.round(performance.now()-started)+' ms');
         assert.equal(await readFile(journalPath,'utf8'),original,'a refused terminal event changed the journal');
-        assert.equal(observed,original,'terminal success was visible before sync completed');
+        assert.equal(observed,original,'terminal success was visible before staging completed');
       }finally{
         clearTimeout(timer);
         release.resolve();
-        await lateSync;
+        await lateStage;
         await closing;
       }
-      assert.equal(await readFile(journalPath,'utf8'),original,'a late sync published a refused terminal event');
+      assert.equal(await readFile(journalPath,'utf8'),original,'late journal staging published a refused terminal event');
       return;
     }
     if(scenario.startsWith('normal-receipt-rename-')){

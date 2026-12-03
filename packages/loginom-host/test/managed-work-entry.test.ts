@@ -193,6 +193,10 @@ async function managedFixture() {
       };
       export const reauthenticateReloadedPage = async () => { throw Error('work state fixture does not log in again'); };`,
     "runtime/client/package.json": JSON.stringify({ type: "module" }),
+    "runtime/client/lib/audit-file-writer.mjs": await readFile(
+      new URL("../../loginom-runtime/client/lib/audit-file-writer.mjs", import.meta.url),
+      "utf8",
+    ),
     "runtime/client/lib/execution-journal.mjs": await readFile(
       new URL("../../loginom-runtime/client/lib/execution-journal.mjs", import.meta.url),
       "utf8",
