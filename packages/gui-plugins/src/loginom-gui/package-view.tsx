@@ -7,7 +7,7 @@ import { createMemo, createSignal, Match, onCleanup, Show, Switch } from "solid-
 import type definition from "./index"
 import { profileDirectory } from "./profile-service"
 
-export type PackageViewConnection = (serverID: string) => { generation: number; username: string } | undefined
+export type PackageViewConnection = (serverID: string) => { generation: number; url: string; username: string } | undefined
 
 export function PackageViewButton(props: {
   path?: string
@@ -30,7 +30,7 @@ export function PackageViewButton(props: {
   return (
     <Show when={target()} keyed>
       {({ input, server, client }) => {
-        const [status, setStatus] = createSignal<"loading" | typeof PackageViewStatus.Type>()
+        const [status, setStatus] = createSignal<"loading" | Exclude<typeof PackageViewStatus.Type, "opened">>()
         const controller = new AbortController()
         onCleanup(() => controller.abort())
 
@@ -46,7 +46,7 @@ export function PackageViewButton(props: {
             signal.throwIfAborted()
             const result = await client.rpc(packageViewRpc).openPackage(input, { location: { directory }, signal })
 
-            if (!controller.signal.aborted) setStatus(result)
+            if (!controller.signal.aborted) setStatus(result === "opened" ? undefined : result)
           } catch {
             if (!controller.signal.aborted) setStatus("unavailable")
           }

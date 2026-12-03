@@ -329,6 +329,7 @@ async function handle(message) {
           onWindowPage: page => showPackageViewProgress(page, input.connection.url, path),
         })
         state.browser = context
+        state.windowPage = page
         context.once("close", () => { if (!state.closing) stop(1) })
         state.packageView = packageView(page, {
           ...input, path, deadline, manifestUri: input.actionManifestUri, manifestSha256: input.actionManifestSha256,
@@ -568,6 +569,10 @@ async function handle(message) {
     }
     if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     if (state.packageView) {
+      if (message.operation === "showWindow") {
+        send({ id: message.id, result: await showBrowserWindow(state.windowPage, process.platform, state.startupController.signal) })
+        return
+      }
       const result = message.operation === "closePackageView" ? await state.packageView.close()
         : message.operation === "readPackageViewReview" ? await state.packageView.readReview(message.input) : undefined
       if (result === undefined) throw Error("LOGINOM_REQUEST_INVALID")

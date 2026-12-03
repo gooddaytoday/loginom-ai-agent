@@ -98,7 +98,7 @@ for (const width of [1440, 390]) {
           requests.push(request.body)
           await release.promise
 
-          return { output: "session-limit" }
+          return { output: requests.length === 2 ? "opened" : "session-limit" }
         }
 
         if (request.rpcID === "loginom.package" && request.method === "storedSchema")
@@ -112,10 +112,10 @@ for (const width of [1440, 390]) {
     await expect(open).toBeVisible()
     await open.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath("view-card.png") })
+    const progress = card.getByText("Открываем окно Loginom…", { exact: false })
     await open.click()
 
     try {
-      const progress = card.getByText("Открываем окно Loginom…", { exact: false })
       await expect(progress).toBeVisible()
       await expect.poll(() => requests).toEqual([{ input: { path: copy, generation: 4 } }])
       const observed = statusReads
@@ -132,6 +132,11 @@ for (const width of [1440, 390]) {
     await expect(busy).toContainText(copy)
     await busy.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath("view-session-limit.png") })
+    await open.click()
+    await expect.poll(() => requests).toHaveLength(2)
+    await expect(busy).toHaveCount(0)
+    await expect(progress).toHaveCount(0)
+    await expect(open).toBeEnabled()
     await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
     await expect(page.getByRole("button", { name: "Фильтр продаж" })).toBeVisible()
     const scheme = page.getByRole("button", { name: "Посмотреть в Loginom" })
@@ -140,6 +145,7 @@ for (const width of [1440, 390]) {
     await scheme.click()
     await expect(page.getByRole("alert")).toContainText(copy)
     expect(requests).toEqual([
+      { input: { path: copy, generation: 4 } },
       { input: { path: copy, generation: 4 } },
       { input: { path: copy, generation: 4 } },
     ])
@@ -223,13 +229,83 @@ test("D4c saves the confirmed draft if the separate review cannot be refreshed",
   await expect(card.getByText("Продажи — v2.lgp", { exact: true })).toBeVisible()
 })
 
+test("D4c saves an open draft after reconnecting the same account", async ({ page }) => {
+  const connection = loginomSettingsFixture()
+  let generation = 4
+
+  const { card, calls, revision } = await setupPackageChanges(page, {
+    onRpc(request) {
+      if (request.rpcID === "loginom.connection" && request.method === "status")
+        return { output: { ok: true, value: { ...connection.status, generation } } }
+
+      return connection.onRpc?.(request)
+    },
+  })
+
+  const viewer = card.getByRole("button", { name: "Посмотреть в Loginom" })
+  const save = card.getByRole("button", { name: "Сохранить новой версией" })
+  await expect(viewer).toBeVisible()
+
+  generation = 5
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await expect(viewer).toHaveCount(0)
+
+  await save.click()
+  await expect.poll(() => calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
+  await expect(card.getByText("Продажи — v2.lgp", { exact: true })).toBeVisible()
+  await expect(viewer).toHaveCount(0)
+})
+
+for (const width of [1440, 390]) {
+  test(`D4c explains an unconfirmed draft after reconnecting and checks the next connection at ${width}px`, async ({ page }, testInfo) => {
+    const connection = loginomSettingsFixture()
+    const atGeneration = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Literal(5) }) }))
+    let generation = 4
+
+    const { card, calls, revision } = await setupPackageChanges(page, {
+      width,
+      onRpc(request) {
+        if (request.rpcID === "loginom.connection" && request.method === "status")
+          return { output: { ok: true, value: { ...connection.status, generation } } }
+
+        if (request.rpcID === "loginom.package-copy" && request.method === "status" && atGeneration(request.body))
+          return { output: { kind: "stale" } }
+
+        return connection.onRpc?.(request)
+      },
+    })
+
+    const viewer = card.getByRole("button", { name: "Посмотреть в Loginom" })
+    const save = card.getByRole("button", { name: "Сохранить новой версией" })
+    await expect(viewer).toBeVisible()
+    await expect(save).toBeEnabled()
+
+    generation = 5
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    const reason = card.getByRole("alert").getByText("Не удалось подтвердить, что черновик принадлежит текущему подключению Loginom.")
+    await expect(reason).toBeVisible()
+    await expect(save).toBeDisabled()
+    await expect(viewer).toHaveCount(0)
+    expect(calls).toEqual([])
+    await reason.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`draft-unconfirmed-${width}.png`) })
+
+    generation = 6
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await expect(reason).toHaveCount(0)
+    await save.click()
+    await expect.poll(() => calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
+    await expect(viewer).toHaveCount(0)
+  })
+}
+
 test("D4c never pairs a rendered card with a replacement connection", async ({ page }) => {
   const connection = loginomSettingsFixture()
   let generation = 4
   let observed = 0
   const calls: unknown[] = []
 
-  const { card } = await setupPackageChanges(page, {
+  const { card, calls: writes } = await setupPackageChanges(page, {
     onRpc(request) {
       if (request.rpcID === "loginom.connection" && request.method === "status") {
         observed = generation
@@ -252,7 +328,10 @@ test("D4c never pairs a rendered card with a replacement connection", async ({ p
   await expect.poll(() => observed).toBe(5)
   await expect(viewer).toHaveCount(0)
   await expect(scheme).toHaveCount(0)
+  await expect(card.getByRole("alert")).toContainText("Подключитесь к серверу Loginom под учётной записью, в которой создан черновик.")
+  await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeDisabled()
   expect(calls).toEqual([])
+  expect(writes).toEqual([])
 })
 
 test("keeps shell and question failures in their Used group", async ({ page }) => {

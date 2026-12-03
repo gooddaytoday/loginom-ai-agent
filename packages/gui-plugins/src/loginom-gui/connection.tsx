@@ -466,7 +466,7 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
       const status = page().status
 
       if (server()?.id === serverID && page().connected && status)
-        return { generation: status.generation, username: status.username }
+        return { generation: status.generation, url: status.url, username: status.username }
     },
     refreshFromPicker() {
       if (!settingsOpen && !confirmingRecovery)

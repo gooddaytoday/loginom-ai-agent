@@ -32,7 +32,7 @@ import { readReferenceTarget, scanPackageReferences } from "./package-references
 import { ReadReferences, referencesNotChecked } from "./package-references-contract"
 import { packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 import { UploadInput, validUpload } from "./package-upload"
-import { startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
+import { BrowserPID, startupWindowBounds, type WindowBounds, type WindowChat, type WindowPlacement } from "./browser-window"
 import { maxPackageBytes, type PackageWorkflow, savedPackageSchema, windowPackageSchema } from "./package-schema"
 import { chatId } from "./host-port"
 import type { WindowIdentity } from "./window-identity"
@@ -1858,10 +1858,12 @@ export async function createLoginomHost(options: {
         const views = owner.packageViews
         const canonical = path.startsWith("/user/") ? `/${owner.connection.username}/${path.slice(6)}` : path
         const existing = views.get(canonical)
-        if (existing?.closing) return "unavailable"
         if (existing) {
-          await existing.runtime
-          return "opened"
+          const runtime = await existing.runtime
+          if (existing.closing || views.get(canonical) !== existing) return "unavailable"
+          const focus = await runtime.request("showWindow", undefined, 2700)
+          if (existing.closing || views.get(canonical) !== existing) return "unavailable"
+          return focus === "focused" || Schema.is(BrowserPID)(focus) ? "opened" : "unavailable"
         }
         const view: PackageView = {
           runtime: launch(owner.connection, chat, { packageView: canonical }, undefined, undefined, false, false, value => {

@@ -24,8 +24,6 @@ import {
   rpcFailure,
 } from "./package-changes-rpc"
 
-type SavedReview = Extract<ReturnType<typeof decodeStatus>, { kind: "draft" }>["review"]
-
 async function latestReview(client: MountedSession["server"]["client"], sessionID: string, signal: AbortSignal) {
   let cursor: string | undefined
   let interrupted: boolean | undefined
@@ -135,37 +133,46 @@ export function PackageChangesCard(props: {
 
   createKeyed(() => replacementRequest()?.result(), applyReplacement)
 
-  const [previewOwner, setPreviewOwner] = createSignal<{
-    generation: number
-    username: string
-    client: MountedSession["server"]["client"]
-  }>()
-
-  let statusRead: Promise<Outcome> | undefined
-  const currentStatus = () => statusRead ??= readCopyOutcome(props.session, card(), controller.signal)
-    .finally(() => { statusRead = undefined })
-
-  const sameConnection = (owner: NonNullable<ReturnType<typeof previewOwner>>) => {
+  const connection = createMemo(() => {
     const server = props.session.server
     const current = props.connection?.(server.id)
 
-    return current?.generation === owner.generation && current.username === owner.username && server.client === owner.client
-  }
+    if (current) return { ...current, client: server.client }
+  }, undefined, {
+    equals: (prior, next) => prior?.generation === next?.generation && prior?.url === next?.url &&
+      prior?.username === next?.username && prior?.client === next?.client,
+  })
 
-  let previewChecked = false
-  createKeyed(() => props.connection?.(props.session.server.id), (connection) => {
-    if (previewChecked) return
-    const owner = props.session
-    previewChecked = true
-    // The card may have loaded before the connection status. Bind a fresh journal read once.
-    const bound = { ...connection, client: owner.server.client }
-    void Promise.all([currentStatus(), readCopyOutcome(owner, card(), controller.signal, bound.client)]).then(([initial, outcome]) => {
-      if (!controller.signal.aborted && sameConnection(bound) &&
+  type Connection = NonNullable<ReturnType<typeof connection>>
+
+  const [originalConnection, setOriginalConnection] = createSignal<Connection>()
+  const [previewOwner, setPreviewOwner] = createSignal<Connection>()
+
+  let statusRead: Promise<Outcome> | undefined
+
+  const currentStatus = () => statusRead ??= readCopyOutcome(props.session, card(), controller.signal)
+    .finally(() => { statusRead = undefined })
+
+  createKeyed(connection, (bound) => {
+    if (originalConnection()) return
+    setOriginalConnection(bound)
+    // Keep this card's viewer on the original connection.
+    void Promise.all([currentStatus(), readCopyOutcome(props.session, card(), controller.signal, bound.client)]).then(([initial, outcome]) => {
+      if (!controller.signal.aborted && connection() === bound &&
           initial.kind === outcome.kind && (!("path" in initial) || "path" in outcome && initial.path === outcome.path) &&
           outcome.kind !== "unavailable" && outcome.kind !== "stale" && outcome.kind !== "discarded")
         setPreviewOwner(bound)
     }).catch(() => undefined)
   })
+
+  const draftOwner = createMemo(() => {
+    const original = originalConnection()
+    const current = connection()
+
+    if (current && original && current.client === original.client &&
+        current.url === original.url && current.username === original.username) return current
+  })
+
   async function reconcileStatus() {
     const observedReplacement = replacementRequest()
 
@@ -191,7 +198,19 @@ export function PackageChangesCard(props: {
     createKeyed(() => state().kind === "loading", () => void reconcileStatus())
   })
 
-  const [savedReview, setSavedReview] = createSignal<SavedReview>()
+  const [draftStatus, setDraftStatus] = createSignal<{ owner: Connection; value: ReturnType<typeof decodeStatus> }>()
+
+  const checkedDraft = () => {
+    const status = draftStatus()
+
+    if (status && status.owner === draftOwner()) return status.value
+  }
+
+  const savedReview = () => {
+    const status = checkedDraft()
+
+    if (status?.kind === "draft") return status.review
+  }
 
   const display = () => {
     const review = savedReview()
@@ -217,11 +236,11 @@ export function PackageChangesCard(props: {
   const connected = () => {
     const owner = previewOwner()
 
-    if (owner && sameConnection(owner)) return owner
+    if (owner && connection() === owner) return owner
   }
 
   const conversationPath = () => {
-    if (saved() || (!previewOwner() && !props.connection?.(props.session.server.id))) return viewPath()
+    if (saved() || (!originalConnection() && !connection())) return viewPath()
   }
 
   const saved = () => {
@@ -241,6 +260,15 @@ export function PackageChangesCard(props: {
 
   const ready = () => state().kind === "ready" && !pendingReplacement()
 
+  const draftIssue = () => {
+    if (outcome().kind !== "draft" || !originalConnection()) return
+
+    if (!draftOwner()) return "changes.draftConnectionChanged"
+    const checked = checkedDraft()
+
+    if (checked && checked.kind !== "draft") return "changes.draftNotConfirmed"
+  }
+
   const disabled = (action?: Action) => {
     const value = state()
 
@@ -250,6 +278,7 @@ export function PackageChangesCard(props: {
     if (value.kind === "confirming") return action !== value.action
 
     return !session() || editing() || !ready() || failure() === "stale" ||
+      (outcome().kind === "draft" && !!originalConnection() && checkedDraft()?.kind !== "draft") ||
       (failure() === "unconfirmed" && !canRecover(outcome(), action))
   }
 
@@ -271,28 +300,31 @@ export function PackageChangesCard(props: {
     }
   }
 
-  let reviewRead: Promise<SavedReview> | undefined
+  let reviewRead: { owner: Connection; result: Promise<ReturnType<typeof decodeStatus>> } | undefined
 
-  function refreshReview(owner: NonNullable<ReturnType<typeof connected>>) {
-    if (reviewRead) return reviewRead
+  function refreshReview(owner: Connection) {
+    if (reviewRead?.owner === owner) return reviewRead.result
 
     const { copyPath, revision } = card()
     const current = props.session
 
-    return reviewRead = owner.client.rpc(packageCopy).status({ sessionID: current.id, copyPath, revision, generation: owner.generation }, {
+    const result = owner.client.rpc(packageCopy).status({ sessionID: current.id, copyPath, revision, generation: owner.generation }, {
       signal: controller.signal, location: { directory: current.directory },
-    }).then((reply): SavedReview => {
-      const status = decodeStatus(reply)
+    }).then(decodeStatus).catch(() => ({ kind: "unavailable" } as const)).then((status) => {
+      if (!controller.signal.aborted && draftOwner() === owner && card().revision === revision)
+        setDraftStatus({ owner, value: status })
 
-      return status.kind === "draft" ? status.review : { kind: "unavailable" }
-    }).catch((): SavedReview => ({ kind: "unavailable" })).then((review) => {
-      if (!controller.signal.aborted && sameConnection(owner) && card().revision === revision) setSavedReview(review)
+      return status
+    }).finally(() => {
+      if (reviewRead?.result === result) reviewRead = undefined
+    })
 
-      return review
-    }).finally(() => { reviewRead = undefined })
+    reviewRead = { owner, result }
+
+    return result
   }
 
-  createKeyed(() => outcome().kind === "draft" && connected(), (owner) => {
+  createKeyed(() => outcome().kind === "draft" && draftOwner(), (owner) => {
     const refresh = () => {
       if (!document.hidden) void refreshReview(owner)
     }
@@ -343,17 +375,24 @@ export function PackageChangesCard(props: {
 
       if (actionState.kind !== "working") return
 
-      const owner = connected()
+      const draft = actionState.outcome.kind === "draft"
+      const owner = draft ? draftOwner() : connected()
       const previous = display().revision
-      const refreshed = owner && actionState.outcome.kind === "draft" ? await refreshReview(owner) : undefined
+      const checked = owner && draft ? await refreshReview(owner) : undefined
+      const refreshed = checked?.kind === "draft" ? checked.review : undefined
       // Runtime checks these exact bytes again before publishing, even if the separate review read failed.
       const saveWithExistingReview = action === "save" && refreshed?.kind === "unavailable"
+
       const fingerprint = refreshed?.kind === "changed" ? refreshed.value.revision
         : saveWithExistingReview && previous !== card().revision ? previous : undefined
 
-      if ((!owner && previewOwner() && actionState.outcome.kind === "draft") ||
-          (owner && (!sameConnection(owner) || (!saveWithExistingReview &&
-            (refreshed?.kind === "unavailable" || previous !== display().revision))))) {
+      if (draft && originalConnection() && (!owner || connection() !== owner || checked?.kind !== "draft")) {
+        send({ kind: "failure", failure: "preflight" })
+
+        return
+      }
+
+      if (owner && !saveWithExistingReview && (refreshed?.kind === "unavailable" || previous !== display().revision)) {
         send({ kind: "cancel" })
 
         return
@@ -383,7 +422,7 @@ export function PackageChangesCard(props: {
       if (
         session()?.visit !== current.visit ||
         current.server.client !== client ||
-        (owner && !sameConnection(owner)) ||
+        (owner && connection() !== owner) ||
         (mutatesCopy && latest !== card().turnID)
       ) {
         send({ kind: "failure", failure: "stale" })
@@ -603,7 +642,10 @@ export function PackageChangesCard(props: {
       <Show when={state().openFailed}>
         <p role="alert" class="text-text-danger-base">{ctx.t("changes.openFailed")}</p>
       </Show>
-      <Show when={recoveryWarning() ? undefined : failure()}>
+      <Show when={draftIssue()}>
+        {(issue) => <p role="alert" class="text-text-danger-base">{ctx.t(issue())}</p>}
+      </Show>
+      <Show when={recoveryWarning() || draftIssue() ? undefined : failure()}>
         {(issue) => (
           <p role="alert" class="text-text-danger-base">
             {ctx.t(`changes.error.${issue()}`, {

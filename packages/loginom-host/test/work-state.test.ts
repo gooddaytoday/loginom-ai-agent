@@ -176,6 +176,21 @@ test("review readback accepts a cold package reader that becomes ready after 31 
   }
 }, 65_000)
 
+test("reopening the same saved package focuses the existing viewer", async () => {
+  const f = await fixture()
+  try {
+    expect(await f.host.openPackageView(1, "/user/package.lgp")).toBe("opened")
+    const launch = JSON.parse((await readFile(f.launches, "utf8")).trim())
+
+    expect(await f.host.openPackageView(1, "/user/package.lgp")).toBe("opened")
+    expect((await readFile(f.launches, "utf8")).trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+      launch, { shown: launch.chat },
+    ])
+  } finally {
+    await f.close()
+  }
+}, 20_000)
+
 test("a dirty viewer blocks app quit and connection retirement until its changes are saved", async () => {
   const f = await fixture()
   const path = "/user/package.lgp"
@@ -199,7 +214,6 @@ test("a dirty viewer blocks app quit and connection retirement until its changes
     expect(await f.host.api.status()).toMatchObject({ generation: 1, username: "user" })
     await expect(access(f.viewerEvents)).rejects.toMatchObject({ code: "ENOENT" })
     expect(await f.host.openPackageView(1, path)).toBe("opened")
-    expect((await readFile(f.launches, "utf8")).trim().split("\n")).toHaveLength(1)
 
     await rm(f.dirtyViewer)
     await switchConnection()

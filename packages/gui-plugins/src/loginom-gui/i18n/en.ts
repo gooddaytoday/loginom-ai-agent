@@ -1109,6 +1109,8 @@ export default {
   "changes.rowsCaveat": "Equal row counts do not prove that the values match.",
   "changes.verificationStale": "The copy was saved after the agent’s check. The settings and links have been compared again. The earlier execution check is out of date.",
   "changes.reviewUnavailable": "The saved copy could not be checked. The comparison below is from the agent’s earlier review.",
+  "changes.draftConnectionChanged": "Connect to the Loginom server with the account that created this draft.",
+  "changes.draftNotConfirmed": "Could not confirm that this draft belongs to the current Loginom connection.",
   "changes.save": "Save as new version",
   "changes.schema": "View diagram",
   "changes.replace": "Replace original…",
