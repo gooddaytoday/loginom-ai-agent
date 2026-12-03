@@ -63,8 +63,10 @@ Desktop для цели `linux-x64` берёт уже собранный CLI и�
 фактические версии из корня репозитория.
 
 ```sh
-test "$(dpkg-deb -f packages/desktop/dist/loginom-ai-agent-linux-amd64.deb Version)" = "$LOGINOM_AI_AGENT_VERSION"
-test "$(packages/cli/dist/cli-linux-x64-baseline/bin/opencode --version)" = "$LOGINOM_AI_AGENT_VERSION"
+desktop_version=$(dpkg-deb -f packages/desktop/dist/loginom-ai-agent-linux-amd64.deb Version) &&
+cli_version=$(packages/cli/dist/cli-linux-x64-baseline/bin/opencode --version) &&
+test "$desktop_version" = "$LOGINOM_AI_AGENT_VERSION" &&
+test "${cli_version##* v}" = "$LOGINOM_AI_AGENT_VERSION"
 ```
 Чтобы получить все Linux-форматы (AppImage, DEB и RPM), из `packages/desktop`
 вместо прямого вызова `electron-builder` выполните `bun run pack`, как в CI.

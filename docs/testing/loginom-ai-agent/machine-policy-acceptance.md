@@ -12,7 +12,7 @@ Node, Chromium и pty выполните из корня репозитория
 `bun packages/loginom-host/script/build-cli.ts <новый абсолютный каталог>` для
 самостоятельного CLI и возьмите созданный рядом архив. Извлеките версию Desktop
 через `dpkg-deb -f "$DEB" Version`, а версию самостоятельного CLI — командой
-`loginom-ai-agent --version` после установки. Сверьте каждую с
+`loginom-ai-agent-cli --version` после установки. Сверьте число после `v` и версию DEB с
 `LOGINOM_AI_AGENT_VERSION` её комплекта. Сохраните DEB и архив под разными именами
 для N и N+1 до повторной сборки в том же checkout. Для Windows используйте
 [runbook](windows.md) и сохраните две пары фактических версий Desktop и CLI.
