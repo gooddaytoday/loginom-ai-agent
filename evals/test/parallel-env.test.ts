@@ -71,6 +71,21 @@ test("prepare, verify and run admit only the registered builder profile of their
   }
 })
 
+test("a registered builder map refuses a leased slot that has no binding", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-unbound-builder-")), fixture = await parallelFixture(root)
+  const file = { ...fixture.slots, runnerAuthBuilders: { b: "fixture-builder" } }
+  const identity = { containerId: "a".repeat(64), startedAt: "fixture", serverEpoch: "b".repeat(64),
+    studioContainerId: "c".repeat(64), studioStartedAt: "fixture", configurationHash: "d".repeat(64) }
+  const lease = await acquireFixtureSlot(fixture.slots, file.slots[0]!, identity, fixture.lockRoot)
+  try {
+    await stageUserPreparation(fixture.slots, lease, "e".repeat(64))
+    await expect(scopedSlotConfig(loadConfig(["--dry-run"], {}), file, lease)).rejects.toThrow("SLOT_RUNNER_AUTH_BINDING")
+  } finally {
+    await lease.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("preparation rejects an invalid slot count before controller or runtime side effects", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "evals-prepare-count-")), fixture = await parallelFixture(root)
   const slotsFile = path.join(root, "slots.json")
