@@ -89,6 +89,9 @@ async function openConversation(
   const snapshots: string[] = []
   const decisions: string[] = []
   const closedSessions: string[] = []
+  const preparedDiscards: string[] = []
+  const discardTickets = new Map<string, CloseFixtureSession>()
+  const confirmedRemovals = new Set<string>()
   const releaseSave = Promise.withResolvers<void>()
   const releaseClose = Promise.withResolvers<void>()
   const releaseSnapshot = Promise.withResolvers<void>()
@@ -111,6 +114,13 @@ async function openConversation(
       (pathname.startsWith("/api/session/") || pathname.startsWith("/api/experimental/session/"))
     )
       removeRequests.push(pathname)
+  })
+
+  page.on("response", (response) => {
+    if (response.status() === 204 && response.request().method() === "DELETE") {
+      const body = response.request().postDataJSON()
+      for (const id of body?.confirmedSessionIDs ?? []) confirmedRemovals.add(id)
+    }
   })
 
   await page.route(
@@ -140,10 +150,30 @@ async function openConversation(
       const location = new URL(request.url()).searchParams.get("location[directory]")
       expect(location).toBe(directory)
       const body = request.postDataJSON()
-      const record = sessions.find((item) => item.id === body.input?.sessionID)
+      const record =
+        method === "discardRemoved"
+          ? discardTickets.get(body.input?.ticket)
+          : sessions.find((item) => item.id === body.input?.sessionID)
       const headers = { "access-control-allow-origin": "*" }
 
       if (!record) throw new Error("Missing fixture conversation")
+
+      if (method === "prepareDiscard") {
+        expect(body).toEqual({ input: { sessionID: record.id, path: packagePath, targetId: target(record.id) } })
+        preparedDiscards.push(record.id)
+        await releaseClose.promise
+        const ticket = crypto.randomUUID()
+        discardTickets.set(ticket, record)
+        return route.fulfill({ headers, json: { output: ticket } })
+      }
+
+      if (method === "discardRemoved") {
+        expect(confirmedRemovals.has(record.id)).toBe(true)
+        expect(discardTickets.delete(body.input?.ticket)).toBe(true)
+        decisions.push("discard")
+        closedSessions.push(record.id)
+        return route.fulfill({ headers, json: { output: { status: "closed" } } })
+      }
 
       if (method === "snapshot") {
         expect(body).toEqual({ input: { sessionID: record.id } })
@@ -230,6 +260,7 @@ async function openConversation(
     snapshots,
     decisions,
     closedSessions,
+    preparedDiscards,
     releaseSave,
     releaseClose,
     releaseSnapshot,
@@ -481,11 +512,14 @@ test("deletes a conversation only after accepting the unsaved package decision",
   await page.getByRole("dialog", { name: "Удалить разговор" }).getByRole("button", { name: "Удалить разговор" }).click()
   await dialog(page).getByRole("button", { name: "Закрыть без сохранения" }).click()
   await expect.poll(() => fixture.removeRequests.length).toBe(1)
-  expect(fixture.decisions).toEqual(["discard"])
+  await expect.poll(() => fixture.decisions).toEqual(["discard"])
   await expect(tab(page)).toHaveCount(0)
 })
 
-for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+]) {
   test(`deletes the active conversation from the sidebar after the package decision at ${viewport.width}px`, async ({
     page,
   }) => {
@@ -524,7 +558,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await remove()
     await discard(page).click()
     await expect.poll(() => fixture.removeRequests).toEqual([treePath(conversation.id)])
-    expect(fixture.decisions).toEqual(["discard"])
+    await expect.poll(() => fixture.decisions).toEqual(["discard"])
     await expect(actions).toHaveCount(0)
     await expectSessionTitle(page, other.title)
   })
@@ -565,52 +599,62 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     })
   })
 
-  test(`project deletion preserves later packages after a server failure at ${viewport.width}px`, async ({ page }) => {
-    await page.setViewportSize(viewport)
-    const narrow = viewport.width === 390
+  for (const [index, failedItem] of [child, other, conversation].entries()) {
+    test(`project deletion preserves remaining packages after failure ${index + 1} at ${viewport.width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport)
+      const narrow = viewport.width === 390
 
-    const fixture = await openConversation(page, "dirty", "saved", false, {
-      batch: "tabs",
-      sidebar: "project",
-      projectDeletion: { failsOn: other.id },
+      const fixture = await openConversation(page, "dirty", "saved", false, {
+        batch: "tabs",
+        sidebar: "project",
+        projectDeletion: { failsOn: failedItem.id },
+      })
+
+      const navigation = projectSidebar(page, narrow)
+
+      const failed = page.waitForResponse(
+        (response) =>
+          response.request().method() === "DELETE" && new URL(response.url()).pathname === treePath(failedItem.id),
+      )
+
+      await navigation.remove()
+
+      for (const item of [child, other, conversation]) {
+        await expect(dialog(page)).toContainText(item.title)
+        expect(fixture.removeRequests).toEqual([])
+        expect(fixture.closedSessions).toEqual([])
+        await discard(page).click()
+      }
+
+      expect((await failed).status()).toBe(503)
+      const items = [child, other, conversation]
+      const alert = navigation.confirmation.getByRole("alert")
+      await expect(alert).toBeVisible()
+      expect(fixture.removeRequests).toEqual(items.slice(0, index + 1).map((item) => treePath(item.id)))
+      expect(fixture.closedSessions).toEqual(items.slice(0, index).map((item) => item.id))
+      expect(fixture.decisions).toEqual(items.slice(0, index).map(() => "discard"))
+      if (index) {
+        await expect(alert).toContainText(`Удалено разговоров: ${index}. Осталось в проекте: ${items.length - index}.`)
+      } else await expect(alert).toHaveText("Не удалось выполнить действие. Попробуйте снова.")
+      await navigation.cancel.click()
+      await expect(navigation.confirmation).toBeHidden()
+      await navigation.expand()
+      for (const item of items.slice(0, index)) await expect(navigation.row(item.title)).toHaveCount(0)
+      for (const item of items.slice(index)) await expect(navigation.row(item.title)).toBeVisible()
+
+      if (narrow) {
+        const drawer = page.locator('[data-slot="mobile-drawer-content"][data-side="left"]')
+        await expect(drawer).toBeInViewport({ ratio: 1 })
+      }
+
+      await page.screenshot({
+        path: test.info().outputPath(`project-delete-${index + 1}-${viewport.width}.png`),
+        animations: "disabled",
+      })
     })
-
-    const navigation = projectSidebar(page, narrow)
-
-    const failed = page.waitForResponse(
-      (response) => response.request().method() === "DELETE" && new URL(response.url()).pathname === treePath(other.id),
-    )
-
-    await navigation.remove()
-
-    for (const item of [child, other, conversation]) {
-      await expect(dialog(page)).toContainText(item.title)
-      expect(fixture.removeRequests).toEqual([])
-      expect(fixture.closedSessions).toEqual([])
-      await discard(page).click()
-    }
-
-    expect((await failed).status()).toBe(503)
-    await expect(navigation.confirmation.getByRole("alert")).toHaveText("Не удалось выполнить действие. Попробуйте снова.")
-    expect(fixture.removeRequests).toEqual([treePath(child.id), treePath(other.id)])
-    expect(fixture.closedSessions).toEqual([child.id, other.id])
-    await navigation.cancel.click()
-    await expect(navigation.confirmation).toBeHidden()
-    await navigation.expand()
-    await expect(navigation.row(child.title)).toHaveCount(0)
-    await expect(navigation.row(other.title)).toBeVisible()
-    await expect(navigation.row(conversation.title)).toBeVisible()
-
-    if (narrow) {
-      const drawer = page.locator('[data-slot="mobile-drawer-content"][data-side="left"]')
-      await expect(drawer).toBeInViewport({ ratio: 1 })
-    }
-
-    await page.screenshot({
-      path: test.info().outputPath(`project-delete-partial-${viewport.width}.png`),
-      animations: "disabled",
-    })
-  })
+  }
 
   test(`project deletion keeps a conversation that starts running during confirmation at ${viewport.width}px`, async ({
     page,
@@ -632,7 +676,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await discard(page).click()
 
     await expect(navigation.confirmation.getByRole("alert")).toHaveText(
-      "Дождитесь завершения работы агента или остановите его, затем попробуйте снова.",
+      "Удалено разговоров: 1. Осталось в проекте: 1. Дождитесь завершения работы агента или остановите его, затем попробуйте снова.",
     )
     expect(fixture.removeRequests).toEqual([treePath(other.id)])
     expect(fixture.closedSessions).toEqual([other.id])
@@ -784,7 +828,7 @@ for (const outcome of ["cancel", "confirm"] as const) {
       await discard(page).click()
       await expect(tab(page)).toHaveCount(0)
       await expect(tab(page, child.id)).toHaveCount(0)
-      expect(fixture.closedSessions).toEqual([conversation.id, child.id])
+      await expect.poll(() => fixture.closedSessions).toEqual([conversation.id, child.id])
     }
 
     await expect(tab(page, other.id)).toBeVisible()
@@ -856,7 +900,7 @@ for (const entry of ["timeline", "Home"] as const) {
       expect(fixture.removeRequests).toEqual([])
     } else {
       await expect(tab(page)).toHaveCount(0)
-      expect(fixture.closedSessions).toEqual([conversation.id, child.id, grandchild.id])
+      await expect.poll(() => fixture.closedSessions).toEqual([conversation.id, child.id, grandchild.id])
       expect(fixture.removeRequests).toEqual([treePath(conversation.id)])
     }
   })
@@ -882,7 +926,9 @@ test("a new descendant during package confirmation stops the cascade before chan
 })
 
 for (const phase of ["snapshot", "discard"] as const) {
-  test(`a new descendant during the ${phase} RPC requires another confirmation`, async ({ page }) => {
+  test(`a new descendant during ${phase === "discard" ? "discard preparation" : "snapshot"} requires another confirmation`, async ({
+    page,
+  }) => {
     const fixture = await openConversation(
       page,
       phase === "snapshot" ? "absent" : "dirty",
@@ -904,7 +950,7 @@ for (const phase of ["snapshot", "discard"] as const) {
 
       if (phase === "discard") {
         await discard(page).click()
-        await expect.poll(() => fixture.closedSessions).toEqual([root.id])
+        await expect.poll(() => fixture.preparedDiscards).toEqual([root.id])
       } else await expect.poll(() => fixture.snapshots).toEqual([root.id])
 
       fixture.sessions.push({ ...root, ...child, parentID: root.id, time: { ...root.time, archived: 101 } })
@@ -920,13 +966,18 @@ for (const phase of ["snapshot", "discard"] as const) {
     await expect(tab(page)).toBeVisible()
     await expect(page.getByText("Список дочерних разговоров изменился. Повторите удаление.")).toBeVisible()
     expect(fixture.snapshots).toEqual([root.id])
-    expect(fixture.closedSessions).toEqual(phase === "discard" ? [root.id] : [])
+    expect(fixture.closedSessions).toEqual([])
 
     await deleteDialog(page).getByRole("button", { name: "Удалить разговор" }).click()
+    if (phase === "discard") {
+      await expect(dialog(page)).toContainText(root.title)
+      await discard(page).click()
+    }
     await expect(dialog(page)).toContainText(child.title)
     await cancel(page).click()
     await expect(deleteDialog(page)).toBeVisible()
     expect(fixture.snapshots).toEqual([root.id, root.id, child.id])
+    expect(fixture.closedSessions).toEqual([])
     expect(fixture.removeRequests).toHaveLength(1)
   })
 }

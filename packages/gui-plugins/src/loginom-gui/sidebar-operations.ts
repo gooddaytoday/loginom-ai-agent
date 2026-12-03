@@ -38,7 +38,7 @@ type SidebarOperationsInput = {
   forgetLoose(directory: string): Promise<boolean>
   forgetNewProject(directory: string): Promise<boolean>
   observe?(session: SessionInfo): void
-  removeSessions: ShellNavigationInput["removeSessions"]
+  removeSessions: NonNullable<ShellNavigationInput["removeSessions"]>
   sessionDeleted(id: string, directory: string): void
   projectDeleted(id: string, directory: string): Promise<void>
 }
@@ -48,7 +48,7 @@ export class SidebarActionError extends Error {
     readonly issue: SidebarActionIssue,
     options?: ErrorOptions,
   ) {
-    super(issue, options)
+    super(typeof issue === "string" ? issue : issue.reason, options)
   }
 }
 
@@ -146,10 +146,12 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
       roots.push(current.id)
     }
 
-    if (roots.length) {
+    let deleted = 0
+
+    async function removeRoots() {
       let checked = new Map<string, SessionInfo>()
 
-      const removed = await input.removeSessions(roots, {
+      return input.removeSessions(roots, {
         async beforeRemove(sessionID) {
           const current = await session.get({ sessionID })
 
@@ -158,19 +160,42 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
           checked = await validateCascade([current], id, { idle: true })
         },
         onRemoved() {
+          deleted += checked.size
           for (const item of checked.values()) input.sessionDeleted(item.id, item.location.directory)
         },
       })
-
-      if (!removed) return
     }
 
-    const remaining = await session.list({ project: id, limit: 1 })
+    try {
+      if (roots.length && !(await removeRoots())) {
+        if (!deleted) return
+        throw new SidebarActionError("actionFailed")
+      }
 
-    if (remaining.data.length) throw new SidebarActionError("actionBusy")
+      const remaining = await session.list({ project: id, limit: 1 })
 
-    await folders.removeProject(selected.directory)
-    await input.projectDeleted(id, selected.directory)
+      if (remaining.data.length) throw new SidebarActionError("actionBusy")
+
+      await folders.removeProject(selected.directory)
+      await input.projectDeleted(id, selected.directory)
+    } catch (cause) {
+      if (!deleted) throw cause
+
+      const issue = cause instanceof SidebarActionError ? cause.issue : "actionFailed"
+      const remaining = await listAll({ project: id }).then(
+        (items) => items.length,
+        () => undefined,
+      )
+      throw new SidebarActionError(
+        {
+          type: "projectPartial",
+          reason: typeof issue === "string" ? issue : issue.reason,
+          removed: deleted,
+          remaining,
+        },
+        { cause },
+      )
+    }
   }
 
   async function sendMove(id: string, directory: string) {

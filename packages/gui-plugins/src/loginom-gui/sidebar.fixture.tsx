@@ -52,7 +52,7 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" | "acti
         },
       },
       notify(issue) {
-        host.dataset.actionIssue = issue
+        host.dataset.actionIssue = typeof issue === "string" ? issue : issue.reason
       },
       moved() {},
     })
@@ -68,6 +68,7 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" | "acti
       },
       canManage: () => true,
       confirmText: (key, name) => `${key} ${name}`,
+      issueText: (issue) => (typeof issue === "string" ? issue : issue.reason),
       locale: () => "ru-RU",
       filesLabel: (key, count) => `${key} ${count}`,
     }

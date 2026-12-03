@@ -4,6 +4,7 @@ import type { ShellNavigationInput } from "@opencode/plugin/gui/builtin"
 import { createSignal, onCleanup } from "solid-js"
 import { isManagedProject, type ManagedFolders } from "./folders"
 import type definition from "./index"
+import type { SidebarActionIssue } from "./machine"
 import { createSidebarActionController } from "./sidebar-action-controller"
 import type { SidebarActions } from "./sidebar-actions"
 import { createSidebarOperations, SidebarActionError } from "./sidebar-operations"
@@ -84,16 +85,29 @@ export function createNavigationActions(
       forgetNewProject: input.forgetProject,
       forgetLoose: (directory) => input.forgetProject(directory, { hiddenOnly: true }),
       observe: (item) => server.data.session.remember(item),
-      removeSessions: input.removeSessions,
+      removeSessions(ids, callbacks) {
+        if (!input.removeSessions) throw new SidebarActionError("actionUnavailable")
+        return input.removeSessions(ids, callbacks)
+      },
       sessionDeleted(id, directory) {
         pins.remove([sessionPin(id)])
-        input.sessionRemoved(id, directory)
+        input.sessionRemoved?.(id, directory)
       },
       async projectDeleted(_id, directory) {
-        if (!(await input.forgetProject(directory))) throw new SidebarActionError("actionFailed")
+        if (!(await input.forgetProject(directory, { withdraw: true }))) throw new SidebarActionError("actionFailed")
         pins.remove([projectPin(directory)])
       },
     })
+  }
+
+  function issueText(issue: SidebarActionIssue) {
+    if (typeof issue === "string") return ctx.t(issue)
+
+    const progress =
+      issue.remaining === undefined
+        ? ctx.t("projectDeletePartialUnknown", { removed: issue.removed })
+        : ctx.t("projectDeletePartial", { removed: issue.removed, remaining: issue.remaining })
+    return `${progress} ${ctx.t(issue.reason)}`
   }
 
   const controller = createSidebarActionController({
@@ -105,7 +119,7 @@ export function createNavigationActions(
         return operations().execute(action)
       },
     },
-    notify: (issue) => ctx.toast.show({ variant: "error", title: ctx.t("actions"), description: ctx.t(issue) }),
+    notify: (issue) => ctx.toast.show({ variant: "error", title: ctx.t("actions"), description: issueText(issue) }),
     moved(outcome) {
       if (outcome.type === "detached") {
         ctx.toast.show({ title: ctx.t("detach"), description: ctx.t("detached") })
@@ -131,6 +145,7 @@ export function createNavigationActions(
     openSettings: input.openProjectSettings,
     canManage: isManagedProject,
     confirmText: (key, name) => ctx.t(key, { name }),
+    issueText,
     locale: () => ctx.locale.locale(),
     filesLabel: (key, count) => ctx.t(key, { count }),
   }

@@ -733,7 +733,7 @@ export function permissionTransition(
   }
 }
 
-export type SidebarActionIssue =
+type SidebarActionMessage =
   | "actionCrossProject"
   | "actionProjectMovePending"
   | "actionUnavailable"
@@ -742,6 +742,10 @@ export type SidebarActionIssue =
   | "actionFilesRestoreFailed"
   | "actionMoveUncertain"
   | "actionFailed"
+
+export type SidebarActionIssue =
+  | SidebarActionMessage
+  | { type: "projectPartial"; reason: SidebarActionMessage; removed: number; remaining?: number }
 
 export type SidebarActionPrompt =
   | { type: "rename" | "moveNew" | "deleteConversation"; id: string; title: string }

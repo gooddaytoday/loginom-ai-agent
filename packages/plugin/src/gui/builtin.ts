@@ -587,13 +587,15 @@ export interface ShellNavigationInput {
   forgetProject(directory: string, options?: {
     /** Restrict forgetting to hidden projects, such as private conversation workspaces. */
     hiddenOnly?: boolean
+    /** Also withdraw the project from the visible project inventory. */
+    withdraw?: boolean
   }): Promise<boolean>
   /**
    * Open the shell's settings for this project.
    *
    * @param directory - The project's canonical directory.
    */
-  openProjectSettings(directory: string): void
+  openProjectSettings?(directory: string): void
   /**
    * Remove sessions after the shell's close checks for the entire list.
    *
@@ -601,7 +603,7 @@ export interface ShellNavigationInput {
    * @param callbacks - Validate each root before committing and report successful removals.
    * @returns Whether removal went ahead after the checks.
    */
-  removeSessions(ids: readonly string[], callbacks: {
+  removeSessions?(ids: readonly string[], callbacks: {
     /**
      * Recheck a root and its descendants after the user has made their decisions.
      * @param id - The root about to be removed.
@@ -619,7 +621,7 @@ export interface ShellNavigationInput {
    * @param id - The removed session's ID.
    * @param directory - The location of the removed session.
    */
-  sessionRemoved(id: string, directory: string): void
+  sessionRemoved?(id: string, directory: string): void
   /**
    * Open an existing project's page.
    *
@@ -918,6 +920,13 @@ export interface SessionCloseTarget {
   readonly sessionID: string
 }
 
+export interface SessionRemovalDecisions {
+  /** Applies decisions that must succeed before deleting this tree. */
+  beforeRemove?(targets: readonly SessionCloseTarget[]): Promise<boolean>
+  /** Applies decisions after confirmed deletion, independently of the confirmation dialog's lifetime. */
+  afterRemove?(targets: readonly SessionCloseTarget[]): Promise<boolean>
+}
+
 /** Lets a built-in plugin ask for a decision before the shell closes or deletes a conversation. */
 export interface BeforeSessionClose {
   /**
@@ -930,7 +939,7 @@ export interface BeforeSessionClose {
 
   /**
    * Collects decisions without changing the conversations. False vetoes the whole action. A returned function runs
-   * only after every guard approves. It applies the decisions for the supplied subset and can report failure with false.
+   * only after every guard approves, and can report failure with false.
    * @param input - The conversations and the lifetime of the close attempt.
    */
   prepare(input: {
@@ -938,7 +947,10 @@ export interface BeforeSessionClose {
     readonly targets: readonly SessionCloseTarget[]
     /** Aborts when the user cancels or after the attempt settles. */
     readonly signal: AbortSignal
-  }): Promise<false | void | ((targets: readonly SessionCloseTarget[]) => Promise<boolean>)>
+  }): Promise<false | void | (() => Promise<boolean>)>
+
+  /** Collects all decisions for a deletion, then applies them to each tree in the indicated phase. */
+  prepareRemoval?(input: Parameters<BeforeSessionClose["prepare"]>[0]): Promise<false | void | SessionRemovalDecisions>
 }
 
 /**

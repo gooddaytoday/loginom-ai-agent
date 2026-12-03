@@ -221,6 +221,8 @@ export default {
   actionCrossProject: "A child conversation is in another project. Move it into this project before deleting.",
   actionProjectMovePending: "This project has an unfinished move. Check the files and the conversation location before deleting.",
   actionFailed: "The action failed. Try again.",
+  projectDeletePartial: "Conversations deleted: {{removed}}. Remaining in the project: {{remaining}}.",
+  projectDeletePartialUnknown: "Conversations deleted: {{removed}}. The project was not deleted; the remaining count is unavailable.",
   "conversationSkill.create": "Save as skill",
   "conversationSkill.source": "From conversation",
   "conversationSkill.request": "Prepare a skill from this conversation.",

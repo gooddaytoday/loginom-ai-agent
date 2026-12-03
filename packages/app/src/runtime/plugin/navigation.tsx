@@ -78,8 +78,6 @@ export async function forgetNavigationWorkspace(ctx: ServerCtx, directory: strin
 
   if (cached) ctx.data.project.forget(cached.id)
 
-  if (!hiddenOnly) await ctx.sync.project.forget(directory)
-
   return true
 }
 
@@ -335,7 +333,11 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
               async forgetProject(directory, options) {
                 const current = ctx()
 
-                return current ? forgetNavigationWorkspace(current, directory, options?.hiddenOnly ?? false) : false
+                if (!current || !(await forgetNavigationWorkspace(current, directory, options?.hiddenOnly ?? false)))
+                  return false
+
+                if (options?.withdraw) await current.sync.project.forget(directory)
+                return true
               },
               openProject,
               openProjectSettings(directory) {

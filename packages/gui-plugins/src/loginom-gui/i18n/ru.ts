@@ -226,6 +226,8 @@ export default {
   actionCrossProject: "У разговора есть дочерний разговор в другом проекте. Сначала перенесите его в этот проект.",
   actionProjectMovePending: "В проекте есть незавершённый перенос. Проверьте файлы и расположение разговора перед удалением.",
   actionFailed: "Не удалось выполнить действие. Попробуйте снова.",
+  projectDeletePartial: "Удалено разговоров: {{removed}}. Осталось в проекте: {{remaining}}.",
+  projectDeletePartialUnknown: "Удалено разговоров: {{removed}}. Проект не удалён; число оставшихся разговоров неизвестно.",
   "conversationSkill.create": "Сохранить как навык",
   "conversationSkill.source": "Из разговора",
   "conversationSkill.request": "Подготовь навык по этому разговору.",

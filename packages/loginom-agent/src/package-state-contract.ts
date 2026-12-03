@@ -14,6 +14,7 @@ const sessionID = { type: "string", minLength: 1 } as const
 const path = { type: ["string", "null"] } as const
 const targetId = { type: "string", minLength: 1, maxLength: 512 } as const
 const workspaceID = { type: "string", minLength: 1 } as const
+const uuid = { type: "string", format: "uuid" } as const
 const closeInput = {
   type: "object",
   required: ["sessionID", "path", "decision"],
@@ -21,7 +22,7 @@ const closeInput = {
 } as const
 const quitRequest = {
   type: "object",
-  properties: { attempt: { type: "string", format: "uuid" } },
+  properties: { attempt: uuid },
   required: ["attempt"],
   additionalProperties: false,
 } as const
@@ -136,6 +137,20 @@ export const packageStateRpc = Rpc.define({
         required: ["sessionID", "path", "targetId"],
         additionalProperties: false,
       },
+    },
+    prepareDiscard: {
+      errors: action.errors,
+      input: {
+        type: "object",
+        properties: { sessionID, path, targetId, workspaceID },
+        required: ["sessionID", "path", "targetId"],
+        additionalProperties: false,
+      },
+      output: uuid,
+    },
+    discardRemoved: {
+      ...action,
+      input: { type: "object", properties: { ticket: uuid }, required: ["ticket"], additionalProperties: false },
     },
     close: {
       ...action,

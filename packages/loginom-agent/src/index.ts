@@ -1050,9 +1050,12 @@ export default (
         targetId: Schema.optional(targetId),
       }),
     ])
-    const actOnPackage = async (session: PackageConversation,
-      path: string | null, decision: "clean" | "save" | "discard", close: boolean, targetId?: string) => {
-      const result = await ServiceHost.packageAction({ sessionID: session.id, path, decision, close, targetId })
+    const actOnPackage = async ({
+      record = true,
+      ...input
+    }: Parameters<typeof ServiceHost.packageAction>[0] & { record?: boolean }) => {
+      const { sessionID, decision, close } = input
+      const result = await ServiceHost.packageAction(input)
         .then(Schema.decodeUnknownPromise(PackageActionReply))
         .catch((error: unknown): typeof PackageActionReply.Type => {
           if (decision !== "save") return { status: "blocked" }
@@ -1061,15 +1064,15 @@ export default (
         })
       const saved = decision === "save" && result.lastSave ? { decision, path: result.lastSave.path } : undefined
       const lastClose = close && result.status === "closed" ? saved ?? (decision === "discard" ? { decision } : undefined) : undefined
-      if (close && (result.lastSave || lastClose)) {
-        const current = await ctx.session.get({ sessionID: session.id })
+      if (record && close && (result.lastSave || lastClose)) {
+        const current = await ctx.session.get({ sessionID })
         const loginom = current.metadata?.loginom
-        await ctx.session.update({ sessionID: session.id, metadata: {
+        await ctx.session.update({ sessionID, metadata: {
           ...current.metadata,
           loginom: {
             ...(loginom && typeof loginom === "object" && !Array.isArray(loginom) ? loginom : {}),
             ...(result.lastSave ? { lastSave: result.lastSave } : {}),
-            ...(lastClose ? { lastClose: { ...lastClose, sessionID: session.id } } : {}),
+            ...(lastClose ? { lastClose: { ...lastClose, sessionID } } : {}),
           },
         } })
       }
@@ -1080,6 +1083,12 @@ export default (
         ...(loginom && { metadata: { loginom } }),
       }
     }
+    const pendingDiscards = new Map<string, {
+      sessionID: string
+      path: string | null
+      targetId: string
+      expiresAt: number
+    }>()
     await ctx.rpc.register(packageStateRpc, {
       snapshot: async ({ sessionID }, call) => {
         if (!(await ownsSession(sessionID).catch(() => false)))
@@ -1112,14 +1121,45 @@ export default (
         const input = Schema.decodeUnknownSync(savePackageInput)(value)
         const session = await packageConversation(input.sessionID, input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
-        return actOnPackage(session, input.path, "save", false, input.targetId)
+        return actOnPackage({
+          sessionID: session.id, path: input.path, decision: "save", close: false, targetId: input.targetId,
+        })
+      },
+      prepareDiscard: async (value, call) => {
+        const input = Schema.decodeUnknownSync(savePackageInput)(value)
+        const session = await packageConversation(input.sessionID, input.workspaceID)
+        if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        call.signal.throwIfAborted()
+
+        const now = Date.now()
+        for (const [ticket, pending] of pendingDiscards) {
+          if (pending.expiresAt > now) break
+          pendingDiscards.delete(ticket)
+        }
+        if (pendingDiscards.size >= 1024) throw new Error("Too many pending package discards")
+
+        const ticket = crypto.randomUUID()
+        pendingDiscards.set(ticket, { sessionID: session.id, path: input.path, targetId: input.targetId, expiresAt: now + 300_000 })
+        return ticket
+      },
+      discardRemoved: async ({ ticket }, call) => {
+        const pending = pendingDiscards.get(ticket)
+        if (!pending || pending.expiresAt <= Date.now()) return { status: "blocked" }
+        if (await readSession(pending.sessionID)) return { status: "blocked" }
+        call.signal.throwIfAborted()
+        if (pending.expiresAt <= Date.now() || !pendingDiscards.delete(ticket)) return { status: "blocked" }
+
+        const { sessionID, path, targetId } = pending
+        return actOnPackage({ sessionID, path, targetId, decision: "discard", close: true, record: false })
       },
       close: async (value, call) => {
         const input = Schema.decodeUnknownSync(closePackageInput)(value)
         const session = await packageConversation(input.sessionID, input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         if (input.decision === "cancel") return { status: "cancelled" }
-        return actOnPackage(session, input.path, input.decision, true, input.targetId)
+        return actOnPackage({
+          sessionID: session.id, path: input.path, decision: input.decision, close: true, targetId: input.targetId,
+        })
       },
     })
     await ctx.rpc.register(permission, {

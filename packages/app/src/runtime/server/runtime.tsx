@@ -430,7 +430,8 @@ function createServerController(
     sessionIDs: readonly string[],
     options: SessionCloseOptions | undefined,
     commit: (plan: {
-      apply(sessionID: string): Promise<boolean>
+      beforeRemove(sessionID: string): Promise<boolean>
+      afterRemove(sessionID: string): Promise<boolean>
       remove(sessionID: string): Promise<void>
     }) => Promise<T>,
   ): Promise<T | false> {
@@ -485,11 +486,15 @@ function createServerController(
       return failed(formatServerError(error, language.t))
     }
 
-    if (!trees.size) return beginCommit() ? commit({ remove, apply: async () => connected() }) : false
+    if (!trees.size) {
+      return beginCommit()
+        ? commit({ remove, beforeRemove: async () => connected(), afterRemove: async () => true })
+        : false
+    }
 
     const guarded = new Set([...trees.values()].flat())
 
-    return beforeSessionClose.withDecisions(
+    return beforeSessionClose.withRemovalDecisions(
       targets([...guarded]),
       {
         ...options,
@@ -519,29 +524,39 @@ function createServerController(
         },
         beginCommit,
       },
-      (apply) => commit({ remove, apply: (sessionID) => apply(targets(trees.get(sessionID) ?? [])) }),
+      (apply) =>
+        commit({
+          remove,
+          beforeRemove: (sessionID) => apply.beforeRemove(targets(trees.get(sessionID) ?? [])),
+          afterRemove: (sessionID) => apply.afterRemove(targets(trees.get(sessionID) ?? [])),
+        }),
     )
   }
 
   return {
     prepareSessionRemove(sessionID: string, options?: SessionCloseOptions) {
-      return withSessionRemoval([sessionID], options, async ({ apply, remove }) => {
-        if (!(await apply(sessionID))) return false
+      return withSessionRemoval([sessionID], options, async ({ beforeRemove, afterRemove, remove }) => {
+        if (!(await beforeRemove(sessionID))) return false
 
-        return () => remove(sessionID)
+        return async () => {
+          await remove(sessionID)
+          void afterRemove(sessionID)
+        }
       })
     },
-    removeSessions(ids: readonly string[], callbacks: Parameters<ShellNavigationInput["removeSessions"]>[1]) {
-      return withSessionRemoval(ids, undefined, async ({ apply, remove }) => {
+    removeSessions(ids: readonly string[], callbacks: Parameters<NonNullable<ShellNavigationInput["removeSessions"]>>[1]) {
+      return withSessionRemoval(ids, undefined, async ({ beforeRemove, afterRemove, remove }) => {
         for (const id of ids) {
           await callbacks.beforeRemove?.(id)
 
-          if (!(await apply(id))) return false
+          if (!(await beforeRemove(id))) return false
 
           // A package RPC can take long enough for the conversation to start working again.
           await callbacks.beforeRemove?.(id)
           await remove(id)
+          const cleaned = await afterRemove(id)
           callbacks.onRemoved(id)
+          if (!cleaned) return false
         }
 
         return true

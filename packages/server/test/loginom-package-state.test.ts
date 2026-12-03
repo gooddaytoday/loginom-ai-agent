@@ -125,7 +125,7 @@ it.live("serves package state only for a conversation in the requested Location"
       return { status: response.status, body: await response.json() }
     })
     const directoryQuery = new URLSearchParams({ "location[directory]": project })
-    const request = (method: "active" | "snapshot" | "save" | "close" | "prepareQuit" | "releaseQuit", input: unknown) =>
+    const request = (method: keyof typeof packageStateRpc.methods, input: unknown) =>
       call(`/api/rpc/loginom.package-state/${method}?${directoryQuery}`, input)
     expect(yield* request("snapshot", { sessionID: own.id })).toEqual({ status: 200, body: { output: snapshot } })
     for (const id of [foreign.id, workspaceSession.id, "ses_missing"])
@@ -273,6 +273,31 @@ it.live("serves package state only for a conversation in the requested Location"
       { method: "package.action", input: { sessionID: own.id, path: null, decision: "clean", close: true, targetId: undefined } },
       { method: "package.quit.prepare", input: partial },
       { method: "package.quit.release", input: attempt },
+    ])
+
+    const removed = yield* create(otherWorkspace)
+    const ticketRequest = { sessionID: removed.id, path: snapshot.path, targetId: snapshot.targetId }
+    expect((yield* request("prepareDiscard", ticketRequest)).body).toMatchObject({ type: "invalid_session" })
+    const issued = yield* request("prepareDiscard", { ...ticketRequest, workspaceID: otherWorkspace.workspaceID })
+    expect(issued).toEqual({ status: 200, body: { output: expect.any(String) } })
+    const ticket = { ticket: issued.body.output }
+    expect(yield* request("discardRemoved", ticket)).toEqual({ status: 200, body: { output: { status: "blocked" } } })
+    expect(calls.splice(0)).toEqual([])
+
+    const deletion = yield* Effect.promise(() => routes.fetch(`http://opencode.local/api/experimental/session/${removed.id}/tree`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirmedSessionIDs: [removed.id] }),
+    }))
+    expect(deletion.status).toBe(204)
+    yield* routes.pluginsLoaded(otherProject)
+    const wrongDirectory = new URLSearchParams({ "location[directory]": otherProject })
+    expect(yield* call(`/api/rpc/loginom.package-state/discardRemoved?${wrongDirectory}`, ticket))
+      .toEqual({ status: 200, body: { output: { status: "blocked" } } })
+    expect(yield* request("discardRemoved", ticket)).toEqual({ status: 200, body: { output: { status: "closed" } } })
+    expect(yield* request("discardRemoved", ticket)).toEqual({ status: 200, body: { output: { status: "blocked" } } })
+    expect(calls.splice(0)).toEqual([
+      { method: "package.action", input: { ...ticketRequest, decision: "discard", close: true } },
     ])
 
     response = snapshot

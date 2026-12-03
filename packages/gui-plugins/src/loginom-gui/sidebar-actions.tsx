@@ -3,7 +3,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { createSignal, For, Show, type JSX } from "solid-js"
-import type { SidebarActionEvent, SidebarActionPrompt, SidebarActionState } from "./machine"
+import type { SidebarActionEvent, SidebarActionIssue, SidebarActionPrompt, SidebarActionState } from "./machine"
 import type { SidebarConversation, SidebarProject, SidebarText } from "./sidebar"
 import { projectPin, sessionPin } from "./sidebar-pins"
 import { fileCountKey } from "./sidebar-text"
@@ -14,9 +14,10 @@ export type SidebarActions = {
   dispatch(event: SidebarActionEvent): void
   pinned(id: string): boolean
   togglePin(id: string): void
-  openSettings(directory: string): void
+  openSettings?(directory: string): void
   canManage(directory: string): boolean
   confirmText(key: "confirmProject" | "confirmConversation", name: string): string
+  issueText(issue: SidebarActionIssue): string
   locale(): string
   filesLabel(key: ReturnType<typeof fileCountKey>, count: number): string
 }
@@ -168,10 +169,14 @@ export function ProjectMenu(props: { project: SidebarProject; actions: SidebarAc
   return (
     <ActionsMenu label={`${props.text("actions")} — ${props.project.title}`}>
       <PinItem id={projectPin(props.project.directory)} actions={props.actions} text={props.text} />
-      <Menu.Item onSelect={() => props.actions.openSettings(props.project.directory)}>
-        <Icon name="settings-gear" size="small" />
-        {props.text("projectSettings")}
-      </Menu.Item>
+      <Show when={props.actions.openSettings}>
+        {(openSettings) => (
+          <Menu.Item onSelect={() => openSettings()(props.project.directory)}>
+            <Icon name="settings-gear" size="small" />
+            {props.text("projectSettings")}
+          </Menu.Item>
+        )}
+      </Show>
       <Show when={props.actions.canManage(props.project.directory)}>
         <Menu.Item
           class="!text-v2-state-fg-danger"
@@ -283,7 +288,7 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
               <Show when={issue()}>
                 {(message) => (
                   <p role="alert" class="text-v2-state-fg-danger">
-                    {props.text(message())}
+                    {props.actions.issueText(message())}
                   </p>
                 )}
               </Show>
