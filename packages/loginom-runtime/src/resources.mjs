@@ -1,6 +1,6 @@
 import { mkdir, readFile, readlink, lstat, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, lstatSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 
 // The Host may verify with its bundled Node identity (Electron/Bun is not that
@@ -9,12 +9,13 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 // lab1548-resource-cache: the profile cache is explicitly authorized to trust
 // unchanged metadata. It is not protection against an attacker forging that metadata.
 export async function verifyResources(root, { nodeVersion = process.versions.node, nodePath = process.execPath,
-  manifestHash, signal, cachePath, cacheVersion = '', forceHash = false, requireCache = false } = {}) {
+  manifestHash, inventory, signal, cachePath, cacheVersion = '', forceHash = false, requireCache = false } = {}) {
   signal?.throwIfAborted();
   if (!isAbsolute(root)) throw Error('LOGINOM_RESOURCES_INVALID');
   if (requireCache && !cachePath) throw Error('LOGINOM_RESOURCES_INVALID');
   const directory = await realpath(root);
-  const metadata = value => Object.fromEntries(['dev','ino','size','mtimeNs','ctimeNs','birthtimeNs']
+  const metadataKeys = ['dev','ino','size','mtimeNs','ctimeNs','birthtimeNs'];
+  const metadata = value => Object.fromEntries(metadataKeys
     .map(key => [key === 'mtimeNs' ? 'mtime' : key === 'ctimeNs' ? 'ctime' : key === 'birthtimeNs' ? 'birthtime' : key, String(value[key]) ]));
   const same = (a,b) => a && b && ['dev','ino','size','mtime','ctime','birthtime'].every(key => typeof a[key] === 'string' && a[key] === b[key]);
   const manifestPath = join(directory, 'resource-manifest.json');
@@ -52,17 +53,31 @@ export async function verifyResources(root, { nodeVersion = process.versions.nod
     while (!failure && next < manifest.files.length) {
       const item = manifest.files[next++];
       try {
-        const file = await realpath(join(directory, item.path));
+        const path = join(directory, item.path);
+        const inventoried = !forceHash && inventory?.get(item.path);
+        // The CLI already resolved and hashed this path. Check that it is still the same regular file.
+        if (inventoried?.direct && item.link === undefined && item.directory === undefined) {
+          const current = lstatSync(path, { bigint: true });
+          if (current.isFile() && current.ino !== 0n && metadataKeys.every(key =>
+            typeof current[key] === 'bigint' && current[key] === inventoried.stats[key])) {
+            if (inventoried.sha256 !== item.sha256) throw Error('LOGINOM_RESOURCE_HASH_MISMATCH');
+            if (cachePath) files[item.path] = { ...metadata(current), sha256: item.sha256 };
+            verification.cachedFiles++;
+            continue;
+          }
+        }
+        const file = await realpath(path);
         const local = relative(directory, file);
         if (local === '..' || local.startsWith('..' + sep) || isAbsolute(local)) throw Error('LOGINOM_RESOURCES_INVALID');
-        if (item.link !== undefined && (typeof item.link !== 'string' || !(await lstat(join(directory, item.path))).isSymbolicLink()
-          || await readlink(join(directory, item.path)) !== item.link)) throw Error('LOGINOM_RESOURCES_INVALID');
+        if (item.link !== undefined && (typeof item.link !== 'string' || !(await lstat(path)).isSymbolicLink()
+          || await readlink(path) !== item.link)) throw Error('LOGINOM_RESOURCES_INVALID');
         if (item.directory !== undefined && item.directory !== true) throw Error('LOGINOM_RESOURCES_INVALID');
         const before = await stat(file, { bigint: true });
         if (item.directory === true ? typeof item.link !== 'string' || !before.isDirectory() : !before.isFile())
           throw Error('LOGINOM_RESOURCES_INVALID');
         const fingerprint = metadata(before);
-        const previous = cached && Object.hasOwn(cached, item.path) ? cached[item.path] : undefined;
+        const previous = inventoried ? { ...metadata(inventoried.stats), sha256: inventoried.sha256 }
+          : cached && Object.hasOwn(cached, item.path) ? cached[item.path] : undefined;
         // Node's bigint ino is the Windows file index / POSIX inode. If the
         // platform cannot provide it or nanosecond metadata, hash instead.
         if (fingerprint.ino !== '0' && !Object.values(fingerprint).includes('undefined')

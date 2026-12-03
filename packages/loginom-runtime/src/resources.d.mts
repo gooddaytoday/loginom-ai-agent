@@ -1,9 +1,14 @@
+import type { BigIntStats } from "node:fs"
+
+export type InventoriedResource = { sha256: string; stats: BigIntStats; direct: boolean }
+
 export function verifyResources(
   root: string,
   options?: {
     nodeVersion?: string
     nodePath?: string
     manifestHash?: string
+    inventory?: ReadonlyMap<string, InventoriedResource>
     signal?: AbortSignal
     cachePath?: string
     cacheVersion?: string
