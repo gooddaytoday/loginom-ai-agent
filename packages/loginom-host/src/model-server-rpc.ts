@@ -35,13 +35,24 @@ export const Issue = Schema.Literals([
   "modelServerRemoveProfileFailed",
 ])
 const failure = Schema.Struct({ ok: Schema.Literal(false), issue: Issue })
+const result = <S extends Schema.ConstraintDecoder<unknown>>(success: S) =>
+  Schema.toStandardSchemaV1(Schema.Union([success, failure]))
 const output = <S extends Schema.ConstraintDecoder<unknown>>(value: S) =>
-  Schema.toStandardSchemaV1(Schema.Union([Schema.Struct({ ok: Schema.Literal(true), value }), failure]))
+  result(Schema.Struct({ ok: Schema.Literal(true), value }))
 
 export const ModelServerRpc = Rpc.define({
   id: "loginom.model-server",
   methods: {
-    catalogAvailable: { input: input(Schema.Struct({})), output: output(Schema.Boolean) },
+    catalogAvailable: {
+      input: input(Schema.Struct({})),
+      output: result(
+        Schema.Struct({
+          ok: Schema.Literal(true),
+          value: Schema.Boolean,
+          connectAllowed: Schema.optional(Schema.Boolean),
+        }),
+      ),
+    },
     discover: { input: input(Schema.Struct(fields)), output: output(Models) },
     save: {
       input: input(Schema.Struct({ ...fields, models: Models })),

@@ -54,11 +54,15 @@ const reviewFixture = fileURLToPath(new URL("../../../loginom-agent/test/fixture
 
 type Case = "changes" | "setting" | "large-setting" | "oversize-setting" | "replaced-import" | "large-replaced-import"
   | "oversize-replaced-import" | "hidden" | "ports" | "large-ports" | "range" | "union" | "credentials" | "fanout" | "snapshot-only"
+  | "encoding"
 
 function publishedReview(scenario: Case) {
   type Publication = {
     metadata: {
-      loginomPackageChanges?: { schemas?: { scope: string; before: JsonValue; after: JsonValue } }
+      loginomPackageChanges?: {
+        schemas?: { scope: string; before: JsonValue; after: JsonValue }
+        schemaPair?: { revision: string; before: JsonValue; after: JsonValue }
+      }
     }
   }
 
@@ -107,6 +111,7 @@ export async function setupPackageChanges(
     renames?: number
     newTimeline?: boolean
     review?: Case
+    wrongSchemaRevision?: boolean
     state?: ReturnType<typeof packageChangesState>
   } = {},
 ) {
@@ -157,6 +162,12 @@ export async function setupPackageChanges(
 
   if (options.truncated) Object.assign(defaultReview, { summary: { added: 1, changed: 148, removed: 1 } })
   const review = options.review ? publishedReview(options.review) : defaultReview
+  if (options.wrongSchemaRevision) {
+    const pair = review && "schemaPair" in review ? review.schemaPair : undefined
+
+    if (!pair) throw Error("Expected a complete Save comparison")
+    pair.revision = "8".repeat(64)
+  }
 
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),

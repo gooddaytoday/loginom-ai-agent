@@ -2,6 +2,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   For,
   Index,
   Match,
@@ -389,6 +390,7 @@ export function CurrentUserMessageDisplay(props: {
   )
 
   const [action, setAction] = createSignal(createMessageActionState())
+  const forkDescription = createUniqueId()
 
   const capabilities = createMemo<MessageActionCapabilities>(() => ({
     pending: pending(),
@@ -471,9 +473,21 @@ export function CurrentUserMessageDisplay(props: {
               </Show>
               {/* A pending steer has no history to fork from yet. */}
               <Show when={!pending()}>
-                <Menu.Item disabled={actionView().disabled.fork} onSelect={() => request("fork")}>
+                <Menu.Item
+                  class="!h-auto min-h-7 !py-1"
+                  aria-label={i18n.t("ui.message.forkMessage")}
+                  aria-describedby={forkDescription}
+                  textValue={i18n.t("ui.message.forkMessage")}
+                  disabled={actionView().disabled.fork}
+                  onSelect={() => request("fork")}
+                >
                   <Icon name="fork" size="small" />
-                  {i18n.t("ui.message.forkMessage")}
+                  <span class="min-w-0">
+                    <span class="block">{i18n.t("ui.message.forkMessage")}</span>
+                    <span id={forkDescription} class="block text-11-regular text-v2-text-text-muted">
+                      {i18n.t("ui.message.forkMessage.description")}
+                    </span>
+                  </span>
                 </Menu.Item>
               </Show>
               {/* A pending steer is withdrawn rather than reverted; a sent message reverts only where the host allows it. */}

@@ -393,6 +393,8 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
   }
   if(mode==='finish') {
    if(!['open_issued','deactivation_issued','verified'].includes(r.phase))fail('Port wizard was not opened by this operation');
+   // The node and port can outlive a manually closed and reopened draft.
+   if(task.reconcile_only&&(!r.wizard||!r.wizardRoot))fail('Original input wizard instance was not witnessed');
    const wizardTree=card.Controller.Node?.data?.node,portTree=wizardTree?.ParentNode,group=portTree?.ParentNode,nodeTree=group?.ParentNode;
    const roots=exact(b.workflow_ref.prefix+';WizrdMCF');
    // CollectionItem.FIndex is a lazy cache: SetCollection/Index can leave it
@@ -420,10 +422,11 @@ export async function openPreparedOutputPort(page,task,readNode=readPreparedNode
      node:nodeTree?.FGuid===r.node_id&&nodeTree?.FModelNode===r.nodeData,port:portTree?.FModelNodePort===r.portData,
      workflow:nodeTree?.ParentNode===r.workflow,socket:!!(input||variables?model?.FModelSocket:model?.FModelEnginePort),model_node:!!model?.FModelNode,
      wizard:model?.constructor?.name==='WizardModelComponentForm',root:roots.length===1&&model?.FView?.el?.dom===roots[0]}));
-   if(r.wizard&&(r.wizard!==model||r.enginePort!==(input||variables?model.FModelSocket:model.FModelEnginePort)
+   if(r.wizard&&(r.wizard!==model||r.wizardRoot&&r.wizardRoot!==roots[0]||r.enginePort!==(input||variables?model.FModelSocket:model.FModelEnginePort)
     ||r.portTree!==portTree||r.nodeTree!==nodeTree||r.phase==='verified'&&(r.wizardIndex??r.nativeIndex)!==wizardIndex
     ||r.portCollection!==(collectionInput?portCollection:undefined)))fail('Port wizard receipt became stale');
    r.wizard=model;r.enginePort=input||variables?model.FModelSocket:model.FModelEnginePort;r.portTree=portTree;r.nodeTree=nodeTree;
+   if(input)r.wizardRoot=roots[0];
    if(collectionInput)r.portCollection=portCollection;
    r.wizardIndex=wizardIndex;r.phase='verified';
    return {phase:r.phase,verified:true,document_id:r.document_id,workflow_id:r.workflow_id,node_id:r.node_id,
