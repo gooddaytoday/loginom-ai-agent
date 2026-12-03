@@ -35,7 +35,7 @@ export default function SessionMobileFiles(props: { session: MountedSession; scr
 
   return (
     <div data-slot="session-mobile-files" data-browsing={browsing()} class="flex h-full min-h-0 flex-col">
-      <div data-slot="session-mobile-files-header" class="relative flex h-10 shrink-0 items-center">
+      <div data-slot="session-mobile-files-header" class="relative flex min-h-10 shrink-0 items-center">
         <Button
           size="normal"
           variant="ghost"
@@ -57,14 +57,14 @@ export default function SessionMobileFiles(props: { session: MountedSession; scr
           variant="line"
           class="min-w-0 flex-1 !h-auto"
         >
-          <Tabs.List aria-label={ctx.t("mobile.openTabs")} class="!h-10 !px-0 overflow-x-auto">
+          <Tabs.List aria-label={ctx.t("mobile.openTabs")} class="!h-auto min-h-10 !px-0 overflow-x-auto">
             <For each={opened()}>
               {(id) => (
                 <Tabs.Trigger
                   value={id}
                   onClick={() => open(fileTabPath(file, id))}
                   class="shrink-0 max-w-48"
-                  classes={{ button: "min-w-0" }}
+                  classes={{ button: "min-w-0 text-start [&>[data-slot=tabs-v2-trigger-content]]:min-w-0" }}
                   closeButton={
                     <Tabs.CloseButton
                       aria-label={ctx.t("common.closeTab")}
@@ -72,7 +72,7 @@ export default function SessionMobileFiles(props: { session: MountedSession; scr
                     />
                   }
                 >
-                  <span dir="ltr" class="truncate">
+                  <span dir="ltr" class="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
                     {getFilename(fileTabPath(file, id))}
                   </span>
                 </Tabs.Trigger>

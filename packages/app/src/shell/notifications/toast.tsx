@@ -1,6 +1,6 @@
 import { Icon, type IconProps } from "@opencode/ui/icon"
 import { Toast, showToast, type ToastOptions } from "@opencode/ui/toast"
-import { createEffect, type JSX } from "solid-js"
+import { createContext, createEffect, createSignal, onCleanup, type JSX } from "solid-js"
 import { Predicate } from "effect"
 import { useLanguage } from "@/runtime/i18n/language"
 import { acknowledgeLocalStorageNotice, localStorageNoticePending } from "@/runtime/persistence/storage"
@@ -9,8 +9,48 @@ type AppToastOptions = Omit<ToastOptions, "icon"> & {
   icon?: IconProps["name"]
 }
 
-export function ToastRegion(props: { settingsOpen: boolean }) {
+export const ToastHeaderContext = createContext<(element: HTMLElement) => void>()
+
+export function createToastHeaderClearance() {
+  const headers = new Set<HTMLElement>()
+  const [bottom, setBottom] = createSignal(0)
+  const measure = () => {
+    let edge = 0
+
+    for (const header of headers) {
+      if (!header.isConnected) continue
+      const bounds = header.getBoundingClientRect()
+
+      if (bounds.height) edge = Math.max(edge, bounds.bottom)
+    }
+
+    setBottom(edge)
+  }
+
+  const observer = new ResizeObserver(measure)
+  window.addEventListener("resize", measure)
+  onCleanup(() => {
+    window.removeEventListener("resize", measure)
+    observer.disconnect()
+  })
+
+  return {
+    bottom,
+    observe(element: HTMLElement) {
+      headers.add(element)
+      observer.observe(element, { box: "border-box" })
+      onCleanup(() => {
+        headers.delete(element)
+        observer.unobserve(element)
+        measure()
+      })
+    },
+  }
+}
+
+export function ToastRegion(props: { settingsOpen: boolean; headerBottom: number }) {
   const language = useLanguage()
+  const top = () => Math.max(64, props.headerBottom + 8)
 
   // A write can fail before this region mounts, so the notice waits in storage state until shown once.
   createEffect(() => {
@@ -26,8 +66,8 @@ export function ToastRegion(props: { settingsOpen: boolean }) {
   return (
     <Toast.Region
       position={language.direction() === "rtl" ? "top-left" : "top-right"}
-      offset={{ top: 64, left: 32, right: 32 }}
-      mobileOffset={{ top: props.settingsOpen ? 96 : 64, left: 16, right: 16 }}
+      offset={{ top: top(), left: 32, right: 32 }}
+      mobileOffset={{ top: Math.max(props.settingsOpen ? 96 : 64, top()), left: 16, right: 16 }}
       swipeDirections={["top"]}
     />
   )
