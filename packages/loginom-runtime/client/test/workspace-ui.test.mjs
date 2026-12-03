@@ -8979,11 +8979,31 @@ test('graph launch remains observable when inspection is scoped to the graph con
  const e=r.output.ui.elements.find(e=>e.tid===f.button.attrs['data-tid']);assert.ok(e);assert.deepEqual(clone(e.allowed_actions),['execute_graph_node']);
 });
 
+test('a prepared import wizard can be observed on a large page with matching definitions outside it',async()=>{
+ const page=new Page({clock:fixtureClock().Date}),c=importCoverageFixture(page);
+ const binding={node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}};
+ const read=options=>vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+  {expected_build:build,expected_origin:origin,prepared_node_context:binding,mode:'observe',import_column_page:{offset:0,limit:8},...options},
+  async()=>({verified:true,surface:'wizard',node_id:'node'}));
+ const initial=await read({discover_roots:true});
+ assert.equal(initial.status,'SUCCEEDED');
+ const root=initial.output.wizard.root_ref;
+ const background=page.add('div','Background');
+ for(let i=100;i<6101;i++)page.add('div',c.base+';normalHeaderCt;'+i,'',undefined,background);
+ assert.equal((await read({})).error.code,'UI_SCAN_LIMIT');
+ const scoped=await read({root_ref:root});
+ assert.equal(scoped.status,'SUCCEEDED',scoped.error?.message);
+ assert.equal(scoped.output.observation_root.ref,root);
+ assert.equal(scoped.output.wizard.import_columns.page.status,'complete_definition_page');
+ assert.equal(scoped.output.wizard.import_columns.page.total_columns,3);
+ assert.deepEqual(clone(scoped.output.wizard.import_columns.fields.map(f=>f.name)),['Field0','Field1','Field2']);
+});
+
 test('prepared 1000-column import keeps page refs and rejects hidden or sensitive offscreen definitions',async()=>{
  const page=new Page({clock:fixtureClock().Date}),c=importCoverageFixture(page,1000);
  const binding={node:{node_id:'node'},workflow_ref:{prefix:'MF;TF-1',navigation_path:[]}};
- const read=async offset=>clone(await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
-  {expected_build:build,expected_origin:origin,prepared_node_context:binding,mode:'observe',discover_roots:true,import_column_page:{offset,limit:8}},
+ const read=async (offset,scope={discover_roots:true})=>clone(await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
+  {expected_build:build,expected_origin:origin,prepared_node_context:binding,mode:'observe',import_column_page:{offset,limit:8},...scope},
   async()=>({verified:true,surface:'wizard',node_id:'node'})));
  const first=await read(0),last=await read(992);
  assert.equal(first.status,'SUCCEEDED');assert.equal(last.status,'SUCCEEDED');
@@ -8993,18 +9013,18 @@ test('prepared 1000-column import keeps page refs and rejects hidden or sensitiv
  assert.deepEqual(last.output.wizard.import_columns.fields.map(f=>f.index),[992,993,994,995,996,997,998,999]);
  assert.ok(last.output.scan.visited_elements<6000);
  const root=last.output.wizard.root_ref;
- const sameRoot=await vm.runInContext('('+workspaceUiCapability.toString()+')',page.context)(page,
-  {expected_build:build,expected_origin:origin,prepared_node_context:binding,mode:'observe',root_ref:root,import_column_page:{offset:992,limit:8}},
-  async()=>({verified:true,surface:'wizard',node_id:'node'}));
+ const sameRoot=await read(992,{root_ref:root});
  assert.equal(sameRoot.status,'SUCCEEDED','full definition identities must not evict the actionable root');
  c.cols[999].cells[1].style.display='none';assert.equal((await read(0)).output.wizard.import_columns.page.status,'unverified');
  c.cols[999].cells[1].style.display='block';c.cols[999].cells[1].attrs['aria-label']='password';
  assert.equal((await read(0)).output.wizard.import_columns.page.status,'unverified');
+ delete c.cols[999].cells[1].attrs['aria-label'];
  page.add('div',c.base+';normalHeaderCt;1000','',undefined,c.header);
- const overflow=await read(0);
+ const overflow=await read(0,{root_ref:root});
  assert.equal(overflow.status,'NOT_APPLIED');assert.equal(overflow.effect_possible,false);
  assert.equal(overflow.error.code,'UI_SCAN_LIMIT');
  assert.match(overflow.error.message,/limit: elements, stage: import_definitions/);
+ assert.match(overflow.error.message,/reduce the number of source columns before retrying/);
  assert.ok(overflow.trace.some(entry=>entry.event==='ui_scan_limit'&&entry.limit_kind==='elements'&&entry.scan_stage==='import_definitions'));
 });
 
