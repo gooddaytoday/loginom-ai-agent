@@ -38,7 +38,11 @@ const sameCard = Schema.toEquivalence(Card)
 const validID = Schema.is(itemID)
 type Snapshot = typeof Snapshot.Type
 type Event = typeof Event.Type
-type SkillState = Omit<typeof Journal.Type, "format"> & { active?: Snapshot; damaged: boolean }
+type SkillState = Omit<typeof Journal.Type, "format"> & {
+  active?: Snapshot
+  damaged: boolean
+  repairTier?: "verified"
+}
 
 export const isHubItemID = validID
 
@@ -119,26 +123,29 @@ export function hubSkillState(profile: string) {
       const skillID = hubSkillID({ tier, id })
       const path = legacyPath(skillID)
       try {
-        lstatSync(path)
-        return [readRecord(path, skillID)]
+        const regular = lstatSync(path).isFile()
+        return [{ tier, regular, record: readRecord(path, skillID) }]
       } catch {
         return []
       }
     })
     if (records.length === 2) {
       // E2 wrote both roles separately when a user installed a promoted release.
-      const verified = records.find((record) => record?.card.tier === "verified")
-      const community = records.find((record) => record?.card.tier === "community")
-      if (verified && community)
+      const verified = records.find(({ tier }) => tier === "verified")
+      const community = records.find(({ tier }) => tier === "community")?.record
+      if (verified?.record && community)
         return {
           events: [],
-          active: { card: verified.card },
+          active: { card: verified.record.card },
           // Keep the link provenance while the verified files await repair.
           ...(community.valid && { legacyPromotion: true }),
           damaged: false,
         }
+      // The old link survives even when the verified snapshot cannot be read.
+      if (verified?.regular && community?.valid)
+        return { events: [], damaged: true, legacyPromotion: true, repairTier: "verified" }
     }
-    const record = records[0]
+    const record = records[0]?.record
     if (records.length !== 0 && (records.length !== 1 || !record)) return { events: [], damaged: true }
     return { events: [], ...(record && { active: { card: record.card } }), damaged: false }
   }

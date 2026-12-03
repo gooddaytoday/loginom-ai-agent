@@ -352,7 +352,7 @@ function legacyRecord({ card, item, files }: OnlineSkill) {
   return JSON.stringify({ format: 1, tier: card.tier, size: card.size, item, accepted: card.tier === "community", files })
 }
 
-test("a profile promoted in E2 keeps community links after reinstalling its damaged verified copy", async () => {
+test.each(["changed files", "truncated record"] as const)("E2 promotion repair restores the community link after %s", async (damage) => {
   await using hub = await fixture()
   const community = hub.build.entries.find(({ item }) => item.id === "clean-data")
   const reviewed = hub.build.entries.find(({ item }) => item.id === "review-columns")
@@ -372,13 +372,18 @@ test("a profile promoted in E2 keeps community links after reinstalling its dama
   const promoted = await hub.preview(selection)
   if (!promoted) throw new Error("Missing signed promotion")
   const verifiedPath = join(hub.profile, "installed", "verified.clean-data.json")
-  await writeFile(verifiedPath, legacyRecord({ ...promoted, files: [{ path: "SKILL.md", text: "Modified on disk" }] }))
+  const damaged = damage === "truncated record"
+    ? legacyRecord(promoted).slice(0, 40)
+    : legacyRecord({ ...promoted, files: [{ path: "SKILL.md", text: "Modified on disk" }] })
+  await writeFile(verifiedPath, damaged)
 
   const bind = () => hubSkillsProfile()(hub, async () => true, () => true)
   expect(bind().canInvoke("verified.clean-data")).toBe(false)
   expect(bind().canInvoke("community.clean-data")).toBe(false)
   const service = bind()
   expect(await service.handlers.history({}, rpcCall())).toEqual({ events: [] })
+  if (damage === "truncated record")
+    expect(await service.handlers.installed({}, rpcCall())).toEqual({ damaged: true, skills: [] })
   const repair = await service.handlers.preview(selection, rpcCall())
   if (!("ticket" in repair)) throw new Error("Missing signed repair preview")
   const installed = await service.handlers.install({ ticket: repair.ticket, accepted: false }, rpcCall())

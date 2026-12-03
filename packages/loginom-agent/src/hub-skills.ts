@@ -38,6 +38,10 @@ function hasPromotion(journal: SkillState) {
   )
 }
 
+function canInstallInto(journal: SkillState, card: HubCard) {
+  return !journal.damaged || journal.repairTier === card.tier
+}
+
 function restoresAbsence(event: JournalEvent) {
   return event.kind === "install" && !!event.after && !event.before
 }
@@ -191,7 +195,7 @@ export function hubSkillsProfile() {
           allowed,
           (skill): HubPreview | undefined => {
             const journal = state.read(skill.card.id)
-            if (journal.damaged) return
+            if (!canInstallInto(journal, skill.card)) return
             const previous = journal.active && state.load(journal.active)
             let update: HubPreview["update"]
             if (journal.active && !sameSelection(journal.active.card, skill.card)) {
@@ -245,7 +249,7 @@ export function hubSkillsProfile() {
               return call.error("invalid", "The reviewed skill is no longer in the catalog")
             if (!allowed(target.card)) return call.error("blocked", "The skill is disabled")
             const journal = state.read(card.id)
-            if (journal.damaged) return call.error("invalid", "The installed skill history could not be read")
+            if (!canInstallInto(journal, card)) return call.error("invalid", "The installed skill history could not be read")
             let revision = journal.events.at(-1)?.id
             const active = journal.active
             const previous = active && state.load(active)
