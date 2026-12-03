@@ -8,14 +8,13 @@ import {
 } from "@tanstack/solid-virtual"
 import { isScrollKeyTarget, scrollKey, scrollKeyOwner, ScrollView } from "@opencode/ui/scroll-view"
 import { Predicate } from "effect"
-import { Timeline, TimelineRow } from "@opencode/session-ui/timeline/projection"
+import { Timeline, TimelineRow, type PartRef } from "@opencode/session-ui/timeline/projection"
 import { useLanguage } from "@/runtime/i18n/language"
 import {
   batch,
   createEffect,
   createMemo,
   createSignal,
-  For,
   on,
   onCleanup,
   onMount,
@@ -25,6 +24,7 @@ import {
   type JSX,
 } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
+import { Key } from "@solid-primitives/keyed"
 import { createMediaQuery } from "@solid-primitives/media"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import type { createTimelineProjection } from "./projection"
@@ -93,6 +93,8 @@ const cache = new Map<
   }
 >()
 
+type MountedRow = { key: string; row: TimelineRow.TimelineRow; item: VirtualItem }
+
 type Projection = Pick<
   ReturnType<typeof createTimelineProjection>,
   "activeMessageID" | "messageByID" | "rowByKey" | "rows"
@@ -105,6 +107,7 @@ type Input = {
   /** Whether what the user opened or closed survives a change of detail setting, as in the New timeline. */
   keepsDisclosure?: boolean
   projection: Projection
+  revealActivity?: (matches: (ref: PartRef) => boolean) => void
   working: Accessor<boolean>
   showHeader: Accessor<boolean>
   extraHeaderHeight?: Accessor<number>
@@ -555,19 +558,23 @@ export function createTimelineVirtualizer(input: Input) {
     return false
   }
 
-  // Scrolls to a tool call, named by its ID or by the shell ID a backgrounded shell call reports, and expands it and
-  // the collapsed context group that hides it. Returns whether the call is in the list.
-  function revealPart(target: string) {
+  // Scrolls to a tool call and expands it and its context group. Unscoped jumps also accept a background shell ID.
+  function revealPart(target: string, messageID?: string) {
     if (!active()) return false
 
     const matches = (ref: { messageID: string; partID: string }) => {
+      if (messageID !== undefined && ref.messageID !== messageID) return false
+
       const content = Timeline.resolveContent(input.projection.messageByID().get(ref.messageID), ref.partID)
 
       return (
         content?.type === "tool" &&
-        (content.id === target || (content.state.status !== "streaming" && content.state.metadata?.shellID === target))
+        (content.id === target ||
+          (messageID === undefined && content.state.status !== "streaming" && content.state.metadata?.shellID === target))
       )
     }
+
+    input.revealActivity?.(matches)
 
     const found = input.projection
       .rows()
@@ -679,11 +686,20 @@ export function createTimelineVirtualizer(input: Input) {
     })
   }
 
-  const virtualItemByKey = createMemo(
-    () => new Map(virtualizer.getVirtualItems().map((item) => [item.key, item] as const)),
-  )
+  const mountedRows = createMemo(() => {
+    const mounted = new Map<string, MountedRow>()
+    const byKey = rowByKey()
 
-  const virtualRowKeys = createMemo(() => virtualizer.getVirtualItems().map((item) => String(item.key)))
+    // TanStack may still list a key the projection has dropped. Duplicate keys share one mounted element.
+    for (const item of virtualizer.getVirtualItems()) {
+      const key = String(item.key)
+      const row = byKey.get(key)
+
+      if (row) mounted.set(key, { key, row, item })
+    }
+
+    return [...mounted.values()]
+  })
 
   createEffect(() => {
     if (!active()) return
@@ -711,6 +727,8 @@ export function createTimelineVirtualizer(input: Input) {
     })
     input.setRevealMessage?.((id, partID) => {
       if (!active()) return
+
+      if (partID) input.revealActivity?.((ref) => ref.partID === partID)
 
       const part = partID
         ? input.projection
@@ -1141,18 +1159,18 @@ export function createTimelineVirtualizer(input: Input) {
   }
 
   function View(props: ViewProps) {
-    const renderKeys = () => {
-      const keys = virtualRowKeys()
+    const renderRows = () => {
+      const mounted = mountedRows()
       const layer = rowLayer
       const selection = layer?.ownerDocument.getSelection()
 
-      if (!layer || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return keys
+      if (!layer || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return mounted
       const range = selection.getRangeAt(0)
       const { anchorNode, anchorOffset, focusNode, focusOffset } = selection
 
-      if (!anchorNode || !focusNode || anchorNode === layer || focusNode === layer) return keys
+      if (!anchorNode || !focusNode || anchorNode === layer || focusNode === layer) return mounted
 
-      if (!layer.contains(anchorNode) || !layer.contains(focusNode)) return keys
+      if (!layer.contains(anchorNode) || !layer.contains(focusNode)) return mounted
 
       // Moving a retained row can relocate either end of the live range to the row layer.
       queueMicrotask(() => {
@@ -1167,16 +1185,15 @@ export function createTimelineVirtualizer(input: Input) {
         selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset)
       })
 
-      return keys
+      return mounted
     }
 
-    function VirtualRow(rowProps: { rowKey: string }) {
+    function VirtualRow(rowProps: { mounted: Accessor<MountedRow> }) {
       let element: HTMLDivElement
-      const initialItem = virtualItemByKey().get(rowProps.rowKey)!
-      const initialRow = rowByKey().get(rowProps.rowKey)!
-      const item = createMemo(() => virtualItemByKey().get(rowProps.rowKey) ?? initialItem)
-      const row = createMemo(() => rowByKey().get(rowProps.rowKey) ?? rows()[item().index] ?? initialRow)
-      const [ready, setReady] = createSignal(initialItem.size <= fallbackItemSize || !props.deferred(initialRow))
+      const initial = rowProps.mounted()
+      const item = createMemo(() => rowProps.mounted().item)
+      const row = createMemo(() => rowProps.mounted().row)
+      const [ready, setReady] = createSignal(initial.item.size <= fallbackItemSize || !props.deferred(initial.row))
       let contentMeasureFrame: number | undefined
 
       onMount(() => virtualizer.measureElement(element))
@@ -1189,7 +1206,7 @@ export function createTimelineVirtualizer(input: Input) {
 
       return (
         <div
-          data-timeline-key={rowProps.rowKey}
+          data-timeline-key={initial.key}
           style={{
             position: "absolute",
             top: `${item().start - topOffset() - rendering.scrollAdjustment}px`,
@@ -1206,7 +1223,7 @@ export function createTimelineVirtualizer(input: Input) {
 
               if (
                 !Predicate.isTagged(row(), "UserMessage") ||
-                !addedKeys.has(rowProps.rowKey) ||
+                !addedKeys.has(initial.key) ||
                 !input.follow.following() ||
                 coldHidden()
               )
@@ -1224,7 +1241,7 @@ export function createTimelineVirtualizer(input: Input) {
               })
             }}
             data-index={item().index}
-            style={{ "min-height": ready() ? undefined : `${initialItem.size}px` }}
+            style={{ "min-height": ready() ? undefined : `${initial.item.size}px` }}
           >
             {props.renderRow(row, () => {
               setReady(true)
@@ -1318,7 +1335,9 @@ export function createTimelineVirtualizer(input: Input) {
                 width: "var(--panel-hold-width, 100%)",
               }}
             >
-              <For each={renderKeys()}>{(rowKey) => <VirtualRow rowKey={rowKey} />}</For>
+              <Key each={renderRows()} by={(mounted) => mounted.key}>
+                {(mounted) => <VirtualRow mounted={mounted} />}
+              </Key>
             </div>
             <div
               data-timeline-row="bottom-spacer"

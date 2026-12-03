@@ -1,9 +1,11 @@
-import type { Page } from "@playwright/test"
+import { expect, type Page } from "@playwright/test"
 import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import { pageMessagesFrom, T0 } from "./app"
 import { openSession } from "./workspace"
 
 const id = (number: number) => `fca4ee21-7521-4b4b-b99f-${number.toString().padStart(12, "0")}`
+
+export const packageNodeGuids = { filter: id(4), nested: id(8) }
 
 const port = (number: number, direction: "input" | "output", index: number, name: string) => ({
   guid: id(number),
@@ -50,7 +52,7 @@ const root = {
       text_import: { file_or_url: "sales.csv", column_separator: ";" },
     },
     {
-      guid: id(4),
+      guid: packageNodeGuids.filter,
       label: "Фильтр продаж",
       type: "TBGFilterDataEngine",
       position: point(305, 110),
@@ -77,7 +79,7 @@ const root = {
       label: "Контроль качества",
       nodes: [
         {
-          guid: id(8),
+          guid: packageNodeGuids.nested,
           label: "Внутренняя проверка",
           type: "TBGFilterDataEngine",
           position: point(140, 100),
@@ -297,6 +299,15 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
       }
     },
   })
+
+  // A completed turn with Loginom facts starts collapsed into its summary (C3.19); step actions belong to the
+  // expanded steps. A legacy step without those facts gets no summary and shows its actions directly.
+  const summary = page.getByRole("button", { name: /^Работал / })
+  await expect(summary.or(page.getByRole("button", { name: "Действия шага" }))).toBeVisible()
+  if (await summary.isVisible()) {
+    await summary.click()
+    await expect(summary).toHaveAttribute("aria-expanded", "true")
+  }
 
   return {
     ...conversation,

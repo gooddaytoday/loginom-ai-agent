@@ -173,7 +173,12 @@ export const layer = Layer.effect(
             // Claim the Job generation before cancelling it so the settlement commit owns its outbox row.
             const settlement = yield* subagentReport.prepare(sessionID, outcome)
             if (outcome.type === "interrupted") yield* jobs.cancel(sessionID)
-            yield* publishTerminal(bus, sessionID, outcome, settlement.commit)
+            const startedAt = yield* SessionHistory.executionStartedAt(db, sessionID)
+            yield* publishTerminal(bus, sessionID, outcome, {
+              commit: settlement.commit,
+              // The first idle marker needs its own start to separate older markerless history after reload.
+              metadata: startedAt === undefined ? undefined : { executionStartedAt: startedAt },
+            })
             // Post-commit delivery is best effort: a retained outbox marker is recovered on the
             // next restart, and a delivery defect must not fail the settled hook.
             yield* settlement.deliver.pipe(
@@ -229,13 +234,13 @@ function publishTerminal(
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
   outcome: ReturnType<typeof terminal>,
-  commit: (seq: number) => Effect.Effect<void>,
+  options: Bus.PublishOptions,
 ) {
-  if (outcome.type === "succeeded") return bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, { commit })
+  if (outcome.type === "succeeded") return bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, options)
   if (outcome.type === "interrupted") {
-    return bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: outcome.reason }, { commit })
+    return bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: outcome.reason }, options)
   }
-  return bus.publish(SessionEvent.Execution.Failed, { sessionID, error: outcome.error }, { commit })
+  return bus.publish(SessionEvent.Execution.Failed, { sessionID, error: outcome.error }, options)
 }
 
 export const node = makeGlobalNode({

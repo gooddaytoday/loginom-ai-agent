@@ -16,10 +16,11 @@ import type { PackageWorkflow } from "@loginom-ai-agent/loginom-host/package-sch
 import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
 import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
+import { CopyStatus, type CopyStatusRequest } from "@loginom-ai-agent/loginom-host/package-copy"
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
-import { StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { ResumeWriteCheck, ResumeWriteResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
@@ -36,7 +37,7 @@ export type Connection = {
 }
 
 type Started = {
-  readonly directory: string
+  readonly root: string
   readonly network?: NetworkMode.Mode
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
@@ -102,7 +103,7 @@ export async function start(input: {
   ).then((sessions) => sessions.flat())
   const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
   const current: Started = {
-    directory,
+    root,
     network: input.network,
     networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
@@ -138,6 +139,11 @@ export async function start(input: {
   )
   state.current = current
   return { recovered, close }
+}
+
+export function storageRoot() {
+  const current = state.current
+  if (current && !current.closing) return current.root
 }
 
 export async function networkMode(config: string) {
@@ -208,6 +214,12 @@ export async function packageState(sessionID: string, signal: AbortSignal) {
   return result == null
     ? { open: null, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null }
     : decodePackageSnapshot(result)
+}
+
+export function packageCopyStatus(input: typeof CopyStatusRequest.Type, signal: AbortSignal) {
+  return request("package-copy.status", input, 5_000, signal)
+    .then(Schema.decodeUnknownSync(CopyStatus))
+    .catch(() => ({ kind: "unavailable" } as const))
 }
 
 export async function packageInventory() {
@@ -311,7 +323,11 @@ export async function uploadPackage(input: UploadInput, signal: AbortSignal) {
   return request("packages.upload", input, 145_000, signal)
 }
 
-async function readStoredPackage(method: "packages.schema" | "packages.download", input: StoredPackage, signal: AbortSignal) {
+async function readStoredPackage(
+  method: "packages.schema" | "packages.download" | "packages.variables",
+  input: StoredPackage,
+  signal: AbortSignal,
+) {
   signal.throwIfAborted()
   const view = await connectionView()
   if (view.generation !== input.generation) return null
@@ -319,6 +335,7 @@ async function readStoredPackage(method: "packages.schema" | "packages.download"
   const snapshot = await request(method, input, 145_000, signal)
   signal.throwIfAborted()
   const after = await connectionView()
+  signal.throwIfAborted()
   if (after.generation !== input.generation) return null
   if (after.state !== "ready") throw Error("LOGINOM_CONNECTION_NOT_READY")
   return snapshot
@@ -327,6 +344,8 @@ async function readStoredPackage(method: "packages.schema" | "packages.download"
 export const storedPackageSchema = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.schema", input, signal)
 
 export const downloadPackage = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.download", input, signal)
+
+export const storedPackageVariables = (input: StoredPackage, signal: AbortSignal) => readStoredPackage("packages.variables", input, signal)
 
 async function request(method: string, input: unknown, timeout?: number, signal?: AbortSignal) {
   const current = state.current
@@ -340,9 +359,14 @@ export async function windowRequest(method: "window.place" | "window.show", inpu
   return request(method, input).catch(() => undefined)
 }
 
-export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type): Promise<typeof WriteOutcomeResult.Type> {
-  const reply = await request("loginom.write-outcome.check", input)
+export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type, signal: AbortSignal): Promise<typeof WriteOutcomeResult.Type> {
+  const reply = await request("loginom.write-outcome.check", input, undefined, signal)
   return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
+}
+
+export async function checkBeforeContinue(input: typeof ResumeWriteCheck.Type, signal: AbortSignal) {
+  const reply = await request("loginom.write-outcome.checkBeforeContinue", input, 40_000, signal)
+  return Schema.decodeUnknownSync(ResumeWriteResult)(reply)
 }
 
 /** Releases every lease still held, disconnects and closes the Host. Idempotent: soft stop (B2.3b) may call it first. */
@@ -367,7 +391,7 @@ export async function acquire(session: string) {
   if (!current || current.closing || current.packageQuit) return undefined
   if (!(await current.ready) || current.closing || current.packageQuit) return undefined
   // Recorded before the Host run exists, so a process killed at any point after this leaves the record behind.
-  const file = join(current.directory, randomUUID() + ".json")
+  const file = join(current.root, "leases", randomUUID() + ".json")
   await writeFile(file + ".tmp", JSON.stringify({ session, pid: process.pid }), { mode: 0o600 })
   await rename(file + ".tmp", file)
   const lease = await LoginomHost.acquire(session).catch(async (error) => {

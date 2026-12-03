@@ -137,8 +137,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   })
 }
 
-test("a rejected Loginom download explains how to retry once the unused run is removed", async ({ page }, info) => {
-  await page.setViewportSize({ width: 390, height: 844 })
+for (const width of [1440, 390]) test(`a rejected Loginom download keeps the run folder and explains how to retry at ${width}px`, async ({ page }, info) => {
+  await page.setViewportSize({ width, height: 844 })
   const fixture = await open(page, "loginom")
   await loginomAccess(page)
   await page.getByRole("button", { name: "Разрешить и запустить" }).click()
@@ -147,19 +147,19 @@ test("a rejected Loginom download explains how to retry once the unused run is r
   await expect(page.getByRole("heading", { name: "Не удалось скачать пакет" })).toBeVisible()
   await expect(page.getByText("Агент не запущен. Проверьте подключение к Loginom и доступ к пакету перед повтором.")).toBeVisible()
   await fixture.removed
-  expect(await fixture.copyFinished).toMatchObject({ input: { keep: false } })
+  expect(await fixture.copyFinished).toMatchObject({ input: { keep: true } })
   expect(fixture.requests).toEqual(["download"])
 
   const again = page.getByRole("button", { name: "Запустить ещё раз" })
   await expect(again).toBeEnabled()
-  await page.screenshot({ path: info.outputPath("loginom-download-failed-390.png") })
+  await page.screenshot({ path: info.outputPath(`loginom-download-failed-${width}.png`) })
   await again.click()
   await expect(page.getByText(`«${loginomFilename}» · Loginom · /user`)).toBeVisible()
   await expect(page.getByRole("checkbox", { name: "Word" })).toBeChecked()
   expect(fixture.requests).toEqual(["download"])
 })
 
-test("an interrupted Loginom download can finish cleanup after reconnecting", async ({ page }, info) => {
+test("a disconnected Loginom download can keep its folder after reconnecting", async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const fixture = await open(page, "loginom")
   await loginomAccess(page)
@@ -175,7 +175,7 @@ test("an interrupted Loginom download can finish cleanup after reconnecting", as
   await expect(page.getByRole("button", { name: "Открыть полный разговор" })).toHaveCount(0)
   const retry = page.getByRole("button", { name: "Повторить очистку" })
   await expect(retry).toBeEnabled()
-  expect(fixture.discards).toHaveLength(1)
+  expect(fixture.discards).toEqual([{ input: { runID: expect.any(String), keep: true } }])
   expect(fixture.deletes).toEqual([`/api/session/${sessionID}`])
   expect(fixture.requests).toEqual(["download"])
   await page.screenshot({ path: info.outputPath("loginom-offline-390.png") })

@@ -79,6 +79,13 @@ describe("SessionExecution lifecycle", () => {
       yield* Scope.close(scope, Exit.void)
       expect((yield* claims(database))[child]).toBe(true)
 
+      const claim = yield* database.db
+        .select({ startedAt: SessionTable.time_suspended })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, child))
+        .get()
+      expect(claim?.startedAt).toEqual(expect.any(Number))
+
       const drained: Session.ID[] = []
       const resumed = yield* Deferred.make<void>()
       const after = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
@@ -92,6 +99,9 @@ describe("SessionExecution lifecycle", () => {
       yield* Deferred.await(resumed)
       yield* Context.get(after, SessionExecution.Service).awaitIdle(child)
       yield* restart.resumeSuspendedSessions
+      expect((yield* store.messages({ sessionID: child })).filter((message) => message.type === "idle")).toMatchObject([
+        { outcome: "succeeded", metadata: { executionStartedAt: claim?.startedAt } },
+      ])
       expect(drained).toEqual([child])
       expect(yield* claims(database)).toEqual({ [parent]: false, [child]: false, [idle]: false })
     }),
