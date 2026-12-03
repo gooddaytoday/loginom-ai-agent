@@ -920,10 +920,17 @@ export interface SessionCloseTarget {
   readonly sessionID: string
 }
 
+/** Decisions that apply before and after each checked conversation tree is removed. */
 export interface SessionRemovalDecisions {
-  /** Applies decisions that must succeed before deleting this tree. */
+  /**
+   * Applies decisions that must succeed before deleting this tree.
+   * @param targets - The conversations in the tree about to be deleted.
+   */
   beforeRemove?(targets: readonly SessionCloseTarget[]): Promise<boolean>
-  /** Applies decisions after confirmed deletion, independently of the confirmation dialog's lifetime. */
+  /**
+   * Applies decisions after confirmed deletion, independently of the confirmation dialog's lifetime.
+   * @param targets - The conversations in the deleted tree.
+   */
   afterRemove?(targets: readonly SessionCloseTarget[]): Promise<boolean>
 }
 
@@ -949,7 +956,10 @@ export interface BeforeSessionClose {
     readonly signal: AbortSignal
   }): Promise<false | void | (() => Promise<boolean>)>
 
-  /** Collects all decisions for a deletion, then applies them to each tree in the indicated phase. */
+  /**
+   * Collects all decisions for a deletion, then applies them to each tree in the indicated phase.
+   * @param input - The conversations and the lifetime of the confirmation and pre-removal checks.
+   */
   prepareRemoval?(input: Parameters<BeforeSessionClose["prepare"]>[0]): Promise<false | void | SessionRemovalDecisions>
 }
 
