@@ -429,7 +429,14 @@ export function createData(config: CreateDataInput) {
 
   function refreshTranscript(sessionID: string) {
     sync.invalidate(`session.message:${sessionID}`)
-    return result.session.message.sync(sessionID)
+    return result.session.message.sync(sessionID).catch((error: unknown) => {
+      pendingFragmentDeltas.get(sessionID)?.forEach((_, id) => {
+        const assistant = result.session.message.get(sessionID, id)
+        if (assistant?.type === "assistant" && assistant.time.completed !== undefined)
+          discardSettledFragmentDeltas({ sessionID, assistantMessageID: id })
+      })
+      throw error
+    })
   }
 
   const [store, setStore] = createStore<Store>({
@@ -465,6 +472,13 @@ export function createData(config: CreateDataInput) {
     const pending = pendingFragmentDeltas.get(sessionID)
     pending?.delete(messageID)
     if (pending?.size === 0) pendingFragmentDeltas.delete(sessionID)
+  }
+
+  function discardSettledFragmentDeltas(ref: { sessionID: string; assistantMessageID: string }) {
+    const key = `session.message:${ref.sessionID}`
+    // An open snapshot can still need these deltas after the step closes.
+    if (settling.has(key) || sync.pending(key)) return
+    discardFragmentDeltas(ref.sessionID, ref.assistantMessageID)
   }
 
   const omitFiles = () =>
@@ -1245,7 +1259,7 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.step.ended": {
-        discardFragmentDeltas(event.data.sessionID, event.data.assistantMessageID)
+        discardSettledFragmentDeltas(event.data)
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.time.completed = event.created
           assistant.finish = event.data.finish
@@ -1258,7 +1272,7 @@ export function createData(config: CreateDataInput) {
         return
       }
       case "session.step.failed":
-        discardFragmentDeltas(event.data.sessionID, event.data.assistantMessageID)
+        discardSettledFragmentDeltas(event.data)
         // A budget refusal means the cached usage limits are out of date, which is what the refusal sends people to.
         if (
           event.location &&
