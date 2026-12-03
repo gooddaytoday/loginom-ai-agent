@@ -344,7 +344,6 @@ export interface ClientOptions {
 
 export interface RequestOptions {
   readonly signal?: AbortSignal
-  readonly cache?: RequestInit["cache"]
   readonly headers?: RequestInit["headers"]
   /** Reports every chunk a streaming response receives, including keepalive comments that yield no event. */
   readonly onActivity?: () => void
@@ -386,7 +385,6 @@ export function make(options: ClientOptions) {
       init: {
         method: descriptor.method,
         signal: requestOptions?.signal,
-        cache: requestOptions?.cache,
         headers,
         body:
           descriptor.body === undefined

@@ -318,13 +318,49 @@ for (const viewport of [
     await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Калькулятор", exact: true })).toBeVisible()
     await unlink(file)
 
-    await page.reload()
+    const restore = await holdRoute(page, /\/api\/fs\/read\/demo\.lgp\?/)
 
-    await expect(page.getByText("Локальный пакет недоступен. Выберите файл заново.")).toBeVisible()
+    try {
+      await page.reload()
+      await restore.arrived
+      await expect(page.getByText("Открываем пакет с компьютера…", { exact: true })).toBeVisible()
+    } finally {
+      restore.release()
+    }
+
+    await expect(page.getByText("Не удалось открыть пакет с компьютера. Выберите файл ещё раз.", { exact: true })).toBeVisible()
     await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toHaveCount(0)
     await expect(page.getByRole("region", { name: "Схема пакета" })).toHaveCount(0)
     await expect(page.getByRole("alert")).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath("missing-package.png") })
+  })
+
+  test(`reload distinguishes same-name packages when a folder contains a literal backslash at ${viewport.width}px`, async ({ page, baseURL }, testInfo) => {
+    test.skip(process.platform === "win32", "A literal backslash in a folder name requires a POSIX filesystem")
+
+    if (!baseURL) throw new Error("Missing package test renderer URL")
+    await page.setViewportSize(viewport)
+
+    const root = testInfo.outputPath("profile")
+    await makeLocalPackage(testInfo.outputPath("profile", "Sales", "West"), "reference.lgp", "demo.lgp")
+    await withLocalPackageServer(
+      { page, renderer: baseURL, root, directoryName: "Sales\\West" },
+      async ({ directory }) => {
+        const file = await makeLocalPackage(directory, "demo.lgp")
+        const graph = page.getByRole("region", { name: "Схема пакета" })
+
+        await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
+        await page.getByRole("dialog", { name: "Из Loginom" }).locator('input[accept=".lgp"]').setInputFiles(file)
+        const calculator = graph.getByRole("button", { name: "Калькулятор", exact: true })
+        await expect(calculator).toBeVisible()
+
+        await page.reload()
+        await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()
+        await expect(calculator).toBeVisible()
+        await expect(graph.getByRole("button", { name: "Export", exact: true })).toHaveCount(0)
+        await page.screenshot({ path: testInfo.outputPath(`literal-backslash-${viewport.width}.png`) })
+      },
+    )
   })
 
   test(`reload keeps the local package selection in each window at ${viewport.width}px`, async ({ page, context }, testInfo) => {

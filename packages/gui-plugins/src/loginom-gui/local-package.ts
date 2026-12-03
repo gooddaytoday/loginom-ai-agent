@@ -1,5 +1,4 @@
 import { createKeyed, type ServerRef } from "@opencode/plugin/gui"
-import { getDirectory, getFilename } from "@opencode/util/path"
 import { createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
 import {
   initialPackageRestore,
@@ -12,6 +11,8 @@ import {
 const storageKey = "loginom-gui.packages.local-path"
 
 const localPackagePath = /^(?:\/|[a-z]:[\\/]|\\\\).+\.lgp$/i
+
+const windowsAbsolutePath = /^(?:[a-z]:[\\/]|\\\\)/i
 
 export function savedLocalPackagePath() {
   try {
@@ -65,12 +66,16 @@ export async function readPackageFile(
   input: { path: string; name?: string },
   lifetime: AbortSignal,
 ) {
-  const filename = getFilename(input.path)
+  // The path belongs to the file server, whose filesystem may differ from the renderer's.
+  const slash = input.path.lastIndexOf("/")
+  const separator = windowsAbsolutePath.test(input.path) ? Math.max(slash, input.path.lastIndexOf("\\")) : slash
+  const filename = input.path.slice(separator + 1)
+  const directory = input.path.slice(0, separator + 1) || "/"
 
   const bytes = await client.file.read(
-    { path: filename, location: { directory: getDirectory(input.path) } },
+    { path: filename, location: { directory } },
     // Replacing a file can preserve both attributes used by the server's ETag.
-    { signal: AbortSignal.any([lifetime, AbortSignal.timeout(30_000)]), cache: "no-store" },
+    { signal: AbortSignal.any([lifetime, AbortSignal.timeout(30_000)]), headers: { "cache-control": "no-store" } },
   ).catch(() => undefined)
 
   if (!lifetime.aborted && bytes) return new File([new Uint8Array(bytes)], input.name ?? filename)

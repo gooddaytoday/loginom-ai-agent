@@ -55,13 +55,13 @@ export function transitionPackageRestore(state: PackageRestoreState, event: Pack
 
 type PackageRestoreView = {
   selection?: LocalPackageSelection
-  emptyHint: "schemaLoading" | "packages.localUnavailable" | "packages.noSelection"
+  emptyHint: "packages.localOpening" | "packages.localUnavailable" | "packages.noSelection"
 }
 
 export function packageRestoreView(state: PackageRestoreState): PackageRestoreView {
   switch (state.kind) {
     case "restoring":
-      return { emptyHint: "schemaLoading" }
+      return { emptyHint: "packages.localOpening" }
     case "unavailable":
       return { emptyHint: "packages.localUnavailable" }
     case "restored":

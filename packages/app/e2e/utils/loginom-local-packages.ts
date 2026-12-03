@@ -16,9 +16,9 @@ const fixtures = {
 
 const readServerURL = Schema.decodeUnknownSync(Schema.URLFromString)
 
-export async function makeLocalPackage(directory: string, name: keyof typeof fixtures) {
+export async function makeLocalPackage(directory: string, name: keyof typeof fixtures, filename = name) {
   await mkdir(directory, { recursive: true })
-  const file = join(directory, name)
+  const file = join(directory, filename)
   await copyFile(fixtures[name], file)
 
   return file
@@ -51,10 +51,10 @@ export async function makeLocalPackageReplacement(directory: string) {
 }
 
 export async function withLocalPackageServer(
-  input: { page: Page; root: string; renderer: string },
+  input: { page: Page; root: string; renderer: string; directoryName?: string },
   run: (input: { directory: string; origin: string }) => Promise<void>,
 ) {
-  const directory = join(input.root, "Локальные пакеты")
+  const directory = join(input.root, input.directoryName ?? "Локальные пакеты")
   const runtime = join(input.root, "run")
   await mkdir(directory, { recursive: true })
   await mkdir(runtime, { mode: 0o700 })
@@ -94,7 +94,7 @@ function localPackagesUrl(server: string, directory: string, route = "/page/logi
   const query = new URLSearchParams({
     server,
     direction: "ltr",
-    "desktop-files": directory.replaceAll("\\", "/"),
+    "desktop-files": process.platform === "win32" ? directory.replaceAll("\\", "/") : directory,
   })
 
   return new URL(`/e2e/utils/app-direction.html?${query}#${route}`, server).href

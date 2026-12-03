@@ -68,7 +68,7 @@ test("local package restoration only publishes the current read", () => {
   const second = new AbortController()
   const file = new File(["package"], "current.lgp")
   const restoring = transitionPackageRestore(initialPackageRestore, { type: "start", attempt: first })
-  expect(packageRestoreView(restoring)).toEqual({ emptyHint: "schemaLoading" })
+  expect(packageRestoreView(restoring)).toEqual({ emptyHint: "packages.localOpening" })
 
   const restarted = transitionPackageRestore(restoring, { type: "start", attempt: second })
   const stale = { type: "settled", attempt: first, file } as const
