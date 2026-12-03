@@ -133,8 +133,9 @@ export function HubScenario(props: {
       const folder = await connection.list("/user", signal)
       if (!(await connection.verify(signal)) || props.server() !== server) return send({ type: "checkFailed", attempt })
       signal.throwIfAborted()
-      if (!forgetCopy(key, pending)) return send({ type: "checkFailed", attempt })
-      send({ type: "checked", attempt, occupied: folder.packages.some((entry) => entry.path === "/user/" + name) })
+      const occupied = folder.packages.some((entry) => entry.path === "/user/" + name)
+      if (!occupied && !forgetCopy(key, pending)) return send({ type: "checkFailed", attempt })
+      send({ type: "checked", attempt, occupied })
     } catch {
       send({ type: "checkFailed", attempt })
     }

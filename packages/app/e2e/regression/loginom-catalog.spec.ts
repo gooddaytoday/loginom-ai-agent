@@ -84,7 +84,7 @@ for (const width of [1440, 390]) {
   })
 }
 
-test("checks My folder before recovering an uncertain Hub scenario upload", async ({ page }, info) => {
+test("keeps a found Hub scenario blocked after closing and reopening the card", async ({ page }, info) => {
   await withHubCatalog(async (hub) => {
     const calls: string[] = []
     await openDraft(page, {
@@ -94,6 +94,10 @@ test("checks My folder before recovering an uncertain Hub scenario upload", asyn
         if (request.rpcID === "loginom.hub-catalog" && request.method === "openScenario") calls.push("open")
         if (request.rpcID === "loginom.packages" && request.method === "list") {
           expect(request.body).toMatchObject({ input: { folder: "/user" } })
+          if (!calls.includes("failed check")) {
+            calls.push("failed check")
+            return new MockRpcError({ type: "unavailable", message: "Folder unavailable" })
+          }
           calls.push("check")
         }
         return hub.onRpc(request)
@@ -104,13 +108,12 @@ test("checks My folder before recovering an uncertain Hub scenario upload", asyn
     const consent = dialog.getByText(`Copy “${scenarioName}” to My folder in Loginom`, { exact: true })
     const retry = dialog.getByRole("button", { name: "Retry", exact: true })
     const check = dialog.getByRole("button", { name: "Check state", exact: true })
-    const seeScenario = async () => {
-      await page.goto("/page/loginom-gui/catalog")
-      await page.getByRole("article").filter({ has: page.getByRole("heading", { name: scenarioTitle, exact: true }) })
-        .getByRole("button", { name: "Open", exact: true }).click()
-    }
+    const open = page.getByRole("article")
+      .filter({ has: page.getByRole("heading", { name: scenarioTitle, exact: true }) })
+      .getByRole("button", { name: "Open", exact: true })
 
-    await seeScenario()
+    await page.goto("/page/loginom-gui/catalog")
+    await open.click()
     await consent.click()
     await hub.loseUploadReply()
     await copy.click()
@@ -121,14 +124,26 @@ test("checks My folder before recovering an uncertain Hub scenario upload", asyn
 
     await expect(retry).toHaveCount(0)
     await expect(copy).toHaveCount(0)
+    await check.click()
+    await expect(dialog.getByRole("alert")).toContainText("Could not check My folder")
+    await page.reload()
+    await open.click()
     await expect(check).toBeEnabled()
-    await seeScenario()
-    await expect(check).toBeEnabled()
-    expect(calls).toEqual(["open"])
+    expect(calls).toEqual(["open", "failed check"])
     await check.click()
     await expect(dialog.getByRole("alert")).toContainText("A package with this name is in My folder")
     await expect(retry).toHaveCount(0)
-    expect(calls).toEqual(["open", "check"])
+    expect(calls).toEqual(["open", "failed check", "check"])
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
+    await expect(dialog).toBeHidden()
+    await open.click()
+    await expect(dialog.getByText("The connected Loginom 7.4.2 is compatible.")).toBeVisible()
+    await expect(consent).toHaveCount(0)
+    await expect(copy).toHaveCount(0)
+    await expect(retry).toHaveCount(0)
+    await check.click()
+    await expect(dialog.getByRole("alert")).toContainText("A package with this name is in My folder")
+    expect(calls).toEqual(["open", "failed check", "check", "check"])
     expect(Buffer.from(await (await hub.scenarioCopy()).arrayBuffer())).toEqual(saved)
     await gateScreenshot(page, info, "scenario-recovery-found")
   }, true)
