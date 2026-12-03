@@ -321,7 +321,7 @@ function MessageTimelineView(
   const title = props.title.view
 
   command.register(() =>
-    props.active === false || props.hideHeader
+    props.active === false
       ? []
       : [
           {
@@ -329,7 +329,7 @@ function MessageTimelineView(
             category: language.t("command.category.session"),
             title: language.t("command.session.rename"),
             keybind: "ctrl+r",
-            disabled: !sessionID() || !!parentID() || title().editing,
+            disabled: !!props.hideHeader || !sessionID() || !!parentID() || title().editing,
             skip: (event) => pluginScoped(event.target),
             onSelect: props.title.edit,
           },
