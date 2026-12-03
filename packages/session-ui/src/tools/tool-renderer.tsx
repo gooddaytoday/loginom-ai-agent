@@ -423,7 +423,6 @@ export type ContextGroupPart =
 
 export function CurrentContextToolGroup(props: {
   parts: ContextGroupPart[]
-  hideNonToolContent?: boolean
   busy: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -689,24 +688,12 @@ export function CurrentContextToolGroup(props: {
                       when={reasoning()}
                       fallback={
                         <Show when={callback()}>
-                          {(part) => (
-                            <div
-                              data-slot="context-tool-group-item"
-                              inert={props.hideNonToolContent}
-                              aria-hidden={props.hideNonToolContent || undefined}
-                            >
-                              {part().render()}
-                            </div>
-                          )}
+                          {(part) => <div data-slot="context-tool-group-item">{part().render()}</div>}
                         </Show>
                       }
                     >
                       {(part) => (
-                        <div
-                          data-slot="context-tool-group-item"
-                          inert={props.hideNonToolContent}
-                          aria-hidden={props.hideNonToolContent || undefined}
-                        >
+                        <div data-slot="context-tool-group-item">
                           <AssistantReasoningContent
                             id={part().id}
                             content={part()}

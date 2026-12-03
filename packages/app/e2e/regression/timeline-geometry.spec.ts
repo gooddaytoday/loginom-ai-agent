@@ -198,52 +198,77 @@ test("keeps a grouped tool summary stable as its calls complete", async ({ page 
 for (const newTimeline of [false, true]) {
   const timeline = newTimeline ? "new timeline" : "original timeline"
 
-  test(`keeps live commentary out of the accessibility tree and tab order (${timeline})`, async ({ page }) => {
-    const groupedText = "Grouped commentary link"
-    const separateText = "Streaming reply link"
-    await setupTimeline(page, {
-      settings: { newTimeline, timelineDetail: { ...timelinePresets[2].value, commentary: { placement: "grouped" } } },
-      messages: [
-        userMessage(),
-        assistantMessage(
-          [
-            toolPart("prt_live_glob", "glob", "running", { pattern: "**/*.ts" }),
-            textPart("prt_live_grouped", `[${groupedText}](https://example.test/grouped)`),
-            toolPart("prt_live_grep", "grep", "running", { pattern: "test" }),
-            textPart("prt_live_separate", `[${separateText}](https://example.test/separate)`),
-          ],
-          { completed: false },
-        ),
-      ],
-    })
-
-    const label = newTimeline ? "Explored 2 searches" : "Used 2 Glob, Grep"
-    const trigger = page.getByRole("button", { name: label, exact: true })
-    const focusedLink = () =>
-      page.evaluate(() =>
-        document.activeElement instanceof HTMLAnchorElement ? document.activeElement.textContent : null,
+  for (const width of [1440, 390]) {
+    test(`opens live commentary links by mouse and keyboard (${timeline}, ${width}px)`, async ({ page }, testInfo) => {
+      const grouped = { label: "Grouped commentary link", url: "https://example.test/grouped" }
+      const separate = { label: "Streaming reply link", url: "https://example.test/separate" }
+      await page.context().route("https://example.test/**", (route) =>
+        route.fulfill({ contentType: "text/html", body: "<h1>Link destination</h1>" }),
       )
+      await setupTimeline(page, {
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        settings: { newTimeline, timelineDetail: { ...timelinePresets[2].value, commentary: { placement: "grouped" } } },
+        messages: [
+          userMessage(),
+          assistantMessage(
+            [
+              toolPart("prt_live_glob", "glob", "running", { pattern: "**/*.ts" }),
+              textPart("prt_live_grouped", `[${grouped.label}](${grouped.url})`),
+              toolPart("prt_live_grep", "grep", "running", { pattern: "test" }),
+              textPart("prt_live_separate", `[${separate.label}](${separate.url})`),
+            ],
+            { completed: false },
+          ),
+        ],
+      })
 
-    await expect(trigger).toHaveAttribute("aria-expanded", "false")
-    await expect(trigger).toHaveAccessibleName(label)
-    await expect(page.getByText(separateText, { exact: true })).toBeVisible()
-    await trigger.press("Tab")
-    const afterCollapsedGroup = await focusedLink()
+      const label = newTimeline ? "Explored 2 searches" : "Used 2 Glob, Grep"
+      const trigger = page.getByRole("button", { name: label, exact: true })
+      const groupedLink = page.getByRole("link", { name: grouped.label, exact: true })
+      const separateLink = page.getByRole("link", { name: separate.label, exact: true })
 
-    await trigger.click()
-    await expect(trigger).toHaveAttribute("aria-expanded", "true")
-    await expect(trigger).toHaveAccessibleName(label)
-    await expect(page.getByText(groupedText, { exact: true })).toBeVisible()
-    await trigger.press("Tab")
-    const afterExpandedGroup = await focusedLink()
+      await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible()
+      await expect(trigger).toHaveAttribute("aria-expanded", "false")
+      await expect(trigger).toHaveAccessibleName(label)
+      await expect(groupedLink).toHaveCount(0)
+      await trigger.click()
+      await expect(trigger).toHaveAttribute("aria-expanded", "true")
+      await expect(trigger).toHaveAccessibleName(label)
 
-    const accessibleLinks = await page.getByRole("link", { name: /^(Grouped commentary|Streaming reply) link$/ }).count()
-    expect({ accessibleLinks, afterCollapsedGroup, afterExpandedGroup }).toEqual({
-      accessibleLinks: 0,
-      afterCollapsedGroup: null,
-      afterExpandedGroup: null,
+      const opensDestination = async (url: string, activate: () => Promise<void>) => {
+        const [popup] = await Promise.all([page.waitForEvent("popup"), activate()])
+        await expect(popup).toHaveURL(url)
+        await expect(popup.getByRole("heading", { name: "Link destination" })).toBeVisible()
+        await popup.close()
+      }
+
+      for (const link of [grouped, separate]) {
+        await opensDestination(link.url, () => page.getByText(link.label, { exact: true }).click())
+      }
+
+      const devtools = await page.context().newCDPSession(page)
+      const { nodes } = await devtools.send("Accessibility.getFullAXTree")
+      const commentaryLinks = nodes
+        .filter((node) => !node.ignored && node.role?.value === "link")
+        .map((node) => node.name?.value)
+        .filter((name) => name === grouped.label || name === separate.label)
+      expect(commentaryLinks.sort()).toEqual([grouped.label, separate.label])
+
+      await trigger.focus()
+      const tabOrder: string[] = []
+      for (let step = 0; step < 12 && tabOrder.length < 2; step++) {
+        await page.keyboard.press("Tab")
+        const focusedLink = await page.evaluate(() =>
+          document.activeElement instanceof HTMLAnchorElement ? document.activeElement.href : undefined,
+        )
+        if (focusedLink === grouped.url || focusedLink === separate.url) tabOrder.push(focusedLink)
+      }
+      expect(tabOrder).toEqual([grouped.url, separate.url])
+      await expect(separateLink).toBeFocused()
+      await page.screenshot({ path: testInfo.outputPath("live-links.png"), animations: "disabled" })
+      await opensDestination(separate.url, () => page.keyboard.press("Enter"))
     })
-  })
+  }
 }
 
 test("keeps a file diff anchored while it expands and collapses", async ({ page }) => {

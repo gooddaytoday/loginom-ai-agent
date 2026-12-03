@@ -38,7 +38,6 @@ import { ToolDisplay } from "./tool-display"
  */
 export function ContextGroup(props: {
   parts: ContextGroupPart[]
-  hideNonToolContent?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
   onSizeChange?: () => void
@@ -205,24 +204,12 @@ export function ContextGroup(props: {
                         when={reasoning()}
                         fallback={
                           <Show when={callback()}>
-                            {(part) => (
-                              <div
-                                data-slot="context-tool-group-item"
-                                inert={props.hideNonToolContent}
-                                aria-hidden={props.hideNonToolContent || undefined}
-                              >
-                                {part().render()}
-                              </div>
-                            )}
+                            {(part) => <div data-slot="context-tool-group-item">{part().render()}</div>}
                           </Show>
                         }
                       >
                         {(part) => (
-                          <div
-                            data-slot="context-tool-group-item"
-                            inert={props.hideNonToolContent}
-                            aria-hidden={props.hideNonToolContent || undefined}
-                          >
+                          <div data-slot="context-tool-group-item">
                             <AssistantReasoningContent
                               id={part().id}
                               content={part()}
