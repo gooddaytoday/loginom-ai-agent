@@ -107,6 +107,7 @@
         "packages/desktop/script/windows-installer.test.ts": "LAB-2918: execute URI cleanup with handlers owned by this executable and by a sibling executable.",
         "packages/cli/script/build.ts": "LAB-2826: exclude the Windows ia32 ffi-rs optional binding from the x64 and arm64 Bun executables. LAB-3107: bake the standalone browser recovery build flag into the CLI.",
         ".github/workflows/loginom-linux.yml": "LAB-3086: verify the standalone CLI's product name and version.",
+        ".github/workflows/loginom-release.yml": "LAB-3341: run macOS G12 against the verified release artifacts.",
         ".github/workflows/loginom-macos.yml": "LAB-3086: verify the standalone CLI's product name and version.",
         ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version."
       }
@@ -1079,6 +1080,7 @@
         "packages/core/test/database.test.ts": "LAB-3028: verify startup reads committed WAL data without backfilling the main file and keep the Loginom database names in the permission tests.",
         "packages/client/src/shared-events.ts": "LAB-3028, upstream #65441: check subscriber cancellation before buffered events or source completion.",
         "packages/client/test/shared-events.test.ts": "LAB-3028, upstream #65441: cover cancellation after EOF and source error, including delivery to an uncancelled subscriber.",
+        "packages/cli/src/commands/handlers/migrate.ts": "LAB-3266: take the standalone profile writer latch while explicitly migrating its database.",
         "packages/cli/src/commands/commands.ts": "LAB-3086: use Product.cliExecutable for the executable installed by Desktop and keep the build name for upstream.",
         "packages/cli/src/standalone.ts": "LAB-3086: print the product executable name and version before opening the CLI profile.",
         "packages/cli/test/cli-standalone.test.ts": "LAB-3086: cover version, help and flag errors for the Desktop name and the standalone version format."

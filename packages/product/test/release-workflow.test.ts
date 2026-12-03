@@ -76,6 +76,13 @@ describe("loginom-release workflow", () => {
     expect(Object.keys((Bun as any).YAML.parse(read(".github/workflows/loginom-macos.yml")).on)).not.toContain("push")
   })
 
+  test("macOS G12 reads the verified release directory", () => {
+    const step = doc.jobs["verify-macos"].steps.find((step: { run?: string }) =>
+      step.run?.includes("candidate.ts g12 --platform macos"),
+    )
+    expect(step?.run).toContain('--output "$RELEASE" --downloads "$RELEASE"')
+  })
+
   test("the Linux job also runs cli-resources.test.ts", () => {
     expect(workflow).toContain("bun test --timeout 60000 test/cli-resources.test.ts")
   })
