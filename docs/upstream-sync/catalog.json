@@ -373,7 +373,7 @@
     {
       "id": "CAT-13",
       "title": "Product storage root and own background service (U5)",
-      "note": "C5.4: Desktop initialization starts the fork's proxy detection; background-service.ts consumes its environment at spawn. LAB-2276: Service discovery and stop distinguish an unreaped Linux process from a live service. Registration publication and conditional removal serialize through the same per-registration filesystem lock.",
+      "note": "C5.4: Desktop initialization starts the fork's proxy detection; background-service.ts consumes its environment at spawn. LAB-2276: Service discovery and stop distinguish an unreaped Linux process from a live service. Registration publication and conditional removal serialize through the same per-registration filesystem lock. LAB-3296: service.ts, effect/service.ts, promise/service.ts and service-contender.ts deliver startup stderr lines to interested callers.",
       "paths": [
         "packages/util/src/global.ts", "packages/client/src/service-probe.ts", "packages/client/src/service.ts",
         "packages/cli/src/services/service-config.ts",
@@ -398,7 +398,8 @@
         "packages/client/package.json": "LAB-3228: run client tests with both the default and browser Solid store conditions.",
         "packages/cli/src/services/service-registration.ts": "LAB-2976: distinguish a live owner's registration conflict so the contender can recognize an incumbent published during startup.",
         "packages/cli/test/service.test.ts": "LAB-2976: publish a competing registration after the contender's missed probe and check that it leaves the incumbent running.",
-        "packages/cli/test/legacy-profile.test.ts": "LAB-2976: verify that a migrated CLI profile creates its export journal next to its Loginom connection."
+        "packages/cli/test/legacy-profile.test.ts": "LAB-2976: verify that a migrated CLI profile creates its export journal next to its Loginom connection.",
+        "packages/cli/src/services/service-config.ts": "LAB-3296: forward migration lock wait notices to managed CLI clients."
       }
     },
     {
@@ -831,7 +832,7 @@
       ],
       "notes": {
         "packages/gui-plugins/src/loginom-gui/network.tsx": "LAB-2986: show the port status at 12 pixels.",
-        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe. LAB-3107: forward the verified CLI browser recovery capability to the Host. LAB-3292: preserve older standalone recovery when there is no recorded automatic attempt.",
+        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe. LAB-3107: forward the verified CLI browser recovery capability to the Host. LAB-3292: preserve older standalone recovery when there is no recorded automatic attempt. LAB-3296: announce migration lock waits during server startup.",
         "packages/cli/src/resources.ts": "LAB-3107: verify the bundled Chromium when granting the baked CLI browser recovery capability.",
         "packages/cli/test/cli-resources.test.ts": "LAB-3107: verify capability forwarding and refuse missing or changed Chromium files before the CLI starts the Host, even when the outer inventory matches disk.",
         "packages/cli/test/fixture/service-bind.ts": "LAB-2976: publish a fixture registration after a failed bind and a missed probe."
@@ -1066,14 +1067,16 @@
         "packages/client/test/shared-events.test.ts": "LAB-3028, upstream #65441: cover cancellation after EOF and source error, including delivery to an uncancelled subscriber.",
         "packages/cli/src/commands/commands.ts": "LAB-3086: use Product.cliExecutable for the executable installed by Desktop and keep the build name for upstream.",
         "packages/cli/src/commands/handlers/migrate.ts": "LAB-3266: take the standalone profile writer latch while explicitly migrating its database. LAB-3296: report contention on the migration lock.",
-        "packages/cli/src/profile.ts": "LAB-3296: require proof of local machine and process cleanup before reclaiming a 0.4.x latch, and diagnose latches without an owner.",
+        "packages/cli/src/profile.ts": "LAB-3296: require proof of the local machine and reject any same-user process associated with the profile before reclaiming a 0.4.x latch. Explain missing or unverifiable owners.",
         "packages/cli/src/standalone.ts": "LAB-3086: print the product executable name and version before opening the CLI profile.",
-        "packages/cli/src/services/standalone.ts": "LAB-3296: relay the typed startup failure across the standalone server subprocess so packages/cli/src/index.ts can report the JSON record as the final stderr line.",
-        "packages/cli/test/cli-standalone.test.ts": "LAB-3086: cover version, help and flag errors for the Desktop name and the standalone version format. LAB-3296: check writer exclusion and recovery of all conversations across interrupted copies and handoffs.",
-        "packages/server/src/legacy-migrate.ts": "LAB-3296: recover a split SQLite file set or an interrupted handoff. LAB-3292: record automatic attempts under the migration lock, verify the original file set before giving a preservation assurance, and leave repeat recovery to explicit migration.",
-        "packages/server/test/legacy-migrate.test.ts": "LAB-3292: verify database and WAL integrity in all three layouts, and distinguish automatic starts from explicit recovery.",
+        "packages/cli/src/services/standalone.ts": "LAB-3296: forward migration lock wait notices immediately and relay the typed startup failure to packages/cli/src/index.ts for the final JSON line.",
+        "packages/cli/test/cli-standalone.test.ts": "LAB-3086: cover version, help and flag errors for the Desktop name and the standalone version format. LAB-3296: check writer exclusion, late SQLite writes, recovery of all conversations across interrupted handoffs, and lock wait notices.",
+        "packages/server/src/legacy-migrate.ts": "LAB-3296: recover a split SQLite file set or an interrupted handoff, report lock waits and explain how to handle a lone attempt record. LAB-3292: record automatic attempts under the migration lock, verify the original file set before giving a preservation assurance, and leave repeat recovery to explicit migration.",
+        "packages/server/test/legacy-migrate.test.ts": "LAB-3292: verify database and WAL integrity in all three layouts, and distinguish automatic starts from explicit recovery. LAB-3296: cover a lone attempt record.",
         "packages/schema/src/legacy-migration-failure.ts": "LAB-3292: share the startup failure code, verified file state and the SQLite filenames with CLI and Desktop.",
-        "packages/cli/test/legacy-guard.test.ts": "LAB-3292: keep the original migration error through a full service restart without running the migration again."
+        "packages/cli/test/legacy-guard.test.ts": "LAB-3292: keep the original migration error through a full service restart without running the migration again.",
+        "packages/cli/src/migration-wait.ts": "LAB-3296: share the migration lock wait notice between explicit migration and startup.",
+        "packages/cli/test/cli-profile.test.ts": "LAB-3296: cover manual recovery instructions for empty, truncated, and nonce-only writer owner files."
       }
     }
   ]

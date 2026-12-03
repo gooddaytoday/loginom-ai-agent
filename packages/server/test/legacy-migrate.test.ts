@@ -280,6 +280,31 @@ describe("LegacyMigrate", () => {
     expect(Exit.isSuccess(await guard(source))).toBe(true)
   })
 
+  test("an attempt without SQLite files tells startup and explicit migration how to recover", async () => {
+    await using dir = await tmpdir("loginom-migrate-")
+    const source = path.join(dir.path, "loginom-ai-agent.db")
+    const attempt = source + ".migration-attempt.json"
+    const record = '{"original":[]}'
+    await fs.writeFile(attempt, record)
+
+    const startup = await guard(source)
+    expect(Exit.isFailure(startup) && Cause.squash(startup.cause)).toMatchObject({
+      code: "LEGACY_MIGRATION_FAILED",
+      source,
+      state: "uncertain",
+      files: [],
+    })
+    const explicit = await migrate({ source, target: source, backup: LegacyMigrate.backupPath(source) })
+    for (const result of [explicit, startup]) {
+      const message = failure(result)
+      expect(message).toContain(attempt)
+      expect(message).toContain('step 2 of "Retry the upgrade after restoring your data"')
+      expect(message).toContain("confirming the history in 0.4.x and saving a copy of the entire data folder")
+    }
+    expect(await fs.readFile(attempt, "utf8")).toBe(record)
+    expect(await fs.readdir(dir.path)).toEqual([path.basename(attempt)])
+  })
+
   test("a session that cannot be copied rolls the whole migration back", async () => {
     await using dir = await tmpdir("loginom-migrate-")
     const source = path.join(dir.path, "loginom-ai-agent.db")

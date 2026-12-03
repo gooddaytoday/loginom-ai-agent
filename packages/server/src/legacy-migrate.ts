@@ -106,7 +106,7 @@ export function backupPath(source: string) {
  * schema migrations would drop its sessions and report success (spike S4), and a failed migration stops the start.
  * A missing database passes through only when there is no evidence of an interrupted migration.
  */
-export function guard(file: string, recoverUnrecorded = false) {
+export function guard(file: string, recoverUnrecorded = false, onWait?: Flock.Wait) {
   if (file === ":memory:") return Effect.void
   return Effect.gen(function* () {
     // A configured directory with no migration artifacts uses the ordinary failed-start lifecycle.
@@ -122,7 +122,7 @@ export function guard(file: string, recoverUnrecorded = false) {
       if (existsSync(file) && (existsSync(backup) || !hasSidecars(backup))) return
       return yield* Effect.fail(startupFailure(file, backup, incomplete(file, backup)))
     }
-    const result = yield* migrate({ source: file, target: file, backup }, { startup: { recoverUnrecorded } })
+    const result = yield* migrate({ source: file, target: file, backup }, { startup: { recoverUnrecorded }, onWait })
     if (result.status === "migrated")
       yield* Effect.logWarning("migrated a Loginom AI Agent 0.3.9/0.4 database before opening it", result.summary)
   }).pipe(
@@ -187,6 +187,8 @@ function migrate(input: Input, options: { startup?: { recoverUnrecorded: boolean
         return Effect.fail(original ? startupFailure(target, backup, error, original) : error)
       }),
     )
+    if (result.status === "missing" && existsSync(recorded))
+      return yield* Effect.fail(new MigrateError(recordedProblem(target, backupPath(target), recorded)))
     if (result.status !== "missing") rmSync(recorded, { force: true })
     return result
   }).pipe(Effect.scoped, Effect.catchCause(failWith("migrate failed")))
@@ -698,12 +700,15 @@ function recordedFailure(target: string, backup: string, file: string) {
     saved = Option.getOrUndefined(decodeAttempt(readFileSync(file, "utf8")))
   } catch {}
 
-  return startupFailure(
-    target,
-    backup,
-    new MigrateError(`The previous migration did not finish. ${incomplete(target, backup).message}`),
-    saved?.original,
-  )
+  return startupFailure(target, backup, new MigrateError(recordedProblem(target, backup, file)), saved?.original)
+}
+
+function recordedProblem(target: string, backup: string, file: string) {
+  const detail =
+    !existsSync(target) && !interrupted(target, backup)
+      ? `Only the migration attempt record remains at ${file}. Follow step 2 of "Retry the upgrade after restoring your data" in docs/release/upgrade-from-0.4.md. Move the record to a separate secure folder only after confirming the history in 0.4.x and saving a copy of the entire data folder.`
+      : incomplete(target, backup).message
+  return `The previous migration did not finish. ${detail}`
 }
 
 function startupFailure(target: string, backup: string, error: MigrateError, original?: Attempt["original"]) {

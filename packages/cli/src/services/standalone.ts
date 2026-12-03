@@ -6,6 +6,7 @@ import { Deferred, Effect, Fiber, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { selfCommand } from "../util/process"
+import { forwardMigrationWait } from "../migration-wait"
 
 const Ready = Schema.Struct({ url: Schema.String })
 const decodeReady = Schema.decodeUnknownPromise(Schema.fromJsonString(Ready))
@@ -52,9 +53,10 @@ const makeEndpoint = Effect.fn("cli.standalone.endpoint")(
     // The end of the server's stderr, drained for its whole life: a server that fails to start says why there.
     const stderr = yield* proc.stderr.pipe(
       Stream.decodeText(),
+      Stream.splitLines,
       Stream.runFold(
         () => "",
-        (tail, text) => (tail + text).slice(-4096),
+        (tail, line) => (forwardMigrationWait(line) ? tail : (tail + line + "\n").slice(-4096)),
       ),
       Effect.forkScoped,
     )

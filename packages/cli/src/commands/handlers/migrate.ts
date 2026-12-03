@@ -9,6 +9,7 @@ import { Runtime } from "../../framework/runtime"
 import { CliProfile } from "../../profile"
 import { databasePath } from "../../database-path"
 import { errorMessage } from "../../util/error"
+import { announceMigrationWait } from "../../migration-wait"
 
 // Loginom AI Agent: 0.3.9 and 0.4.x kept the backend database of each channel in that channel's data directory, the
 // one this version uses (`a080f7725c:packages/core/src/database/database.ts`), so a release build finds it at its own
@@ -25,12 +26,7 @@ export default Runtime.handler(
       const { LegacyMigrate } = yield* Effect.promise(() => import("@opencode/server/legacy-migrate"))
       const result = yield* LegacyMigrate.run(
         { source, target: databasePath(global.data), backup: LegacyMigrate.backupPath(source) },
-        ({ key, attempt }) => {
-          if (attempt === 1)
-            process.stderr.write(
-              `Waiting for the migration lock for ${key}. A stale lock is reclaimed after 60 seconds without a heartbeat.${EOL}`,
-            )
-        },
+        announceMigrationWait,
       )
       const lines =
         result.status === "missing"

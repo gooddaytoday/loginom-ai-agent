@@ -139,7 +139,13 @@ export async function take(root: string, service: boolean, retry = true): Promis
   if (text === undefined)
     throw new Busy(root, undefined, `The writer latch has no owner file. Wait for any startup to finish, or ${manual}`)
   const owner = Option.getOrUndefined(Option.orElse(decodeOwner(text), () => decodeLegacyOwner(text)))
-  if (!retry || !owner) throw new Busy(root, owner)
+  if (!owner)
+    throw new Busy(
+      root,
+      undefined,
+      `The writer latch owner cannot be verified. Wait for any startup to finish, or ${manual}`,
+    )
+  if (!retry) throw new Busy(root, owner)
   if ("host" in owner) {
     const problem = await legacyRecoveryProblem(root, owner).catch(() => "The 0.4.x processes could not be checked.")
     if (problem) throw new Busy(root, owner, `${problem} Stop remaining processes, then retry. If needed, ${manual}`)
@@ -208,43 +214,47 @@ async function legacyRecoveryProblem(root: string, owner: typeof LegacyOwner.Typ
   const previous = await linuxProcess(owner.pid)
   if (previous?.ticks === owner.linux.ticks && owner.linux.boot === boot.trim() && !previous.exited)
     return "The 0.4.x owner is still running."
+  const uid = process.getuid?.()
+  if (uid === undefined) return unverified
+  const ancestors = new Set([process.pid])
+  for (let pid = process.ppid; pid > 1 && !ancestors.has(pid); ) {
+    ancestors.add(pid)
+    pid = (await linuxProcess(pid))?.parent ?? 0
+  }
+
   const inside = (value: string) => value === root || value.startsWith(root + path.sep)
+  const survivors: string[] = []
   for (const entry of await fsp.readdir("/proc")) {
     if (!/^\d+$/.test(entry)) continue
     const pid = Number(entry)
-    if (pid === process.pid || pid <= 1) continue
+    if (pid <= 1 || ancestors.has(pid)) continue
     const proc = `/proc/${pid}`
     try {
-      if ((await fsp.stat(proc)).uid !== process.getuid?.()) continue
+      if ((await fsp.stat(proc)).uid !== uid) continue
       const stat = await linuxProcess(pid)
       if (!stat || stat.exited) continue
-      const args = (await fsp.readFile(`${proc}/cmdline`, "utf8")).split("\0")
-      const browser = args.find((arg) => arg.startsWith("--user-data-dir="))?.slice("--user-data-dir=".length)
-      const runtime = args.slice(1).some((arg) => arg.endsWith("-entry.mjs") || path.basename(arg) === "node-host.mjs")
-      if (browser && inside(browser)) return `A browser still uses the profile (pid ${pid}).`
-      if (
-        !runtime &&
-        !browser &&
-        !/^(?:chrome|chromium|chrome-headless-shell|headless_shell)$/.test(path.basename(args[0] ?? ""))
-      )
-        continue
-      const [cwd, environment] = await Promise.all([
-        fsp.readlink(`${proc}/cwd`),
-        fsp.readFile(`${proc}/environ`, "utf8"),
+      const [cmdline, cwd, environment] = await Promise.all([
+        readableProcessField(fsp.readFile(`${proc}/cmdline`, "utf8")),
+        readableProcessField(fsp.readlink(`${proc}/cwd`)),
+        readableProcessField(fsp.readFile(`${proc}/environ`, "utf8")),
       ])
-      const directories = environment
-        .split("\0")
+      const args = cmdline?.split("\0") ?? []
+      const named = args.some((arg) => inside(arg) || arg.includes(root + path.sep) || arg.endsWith(`=${root}`))
+      const directory = cwd !== undefined && inside(cwd)
+      const tempPaths = (environment?.split("\0") ?? [])
         .map((arg) => /^(?:LOGINOM_AI_AGENT_CLI_ROOT|TMPDIR|TMP|TEMP)=(\/.*)$/.exec(arg)?.[1])
-        .filter((directory) => directory !== undefined)
-      if (browser && path.isAbsolute(browser)) directories.push(browser)
-      if (inside(cwd) || directories.some(inside)) return `A process still uses the profile (pid ${pid}).`
+        .filter((value) => value !== undefined)
       // The old CLI could give Node a symlink to its temporary directory.
-      for (const directory of directories) {
-        const resolved = await fsp.realpath(directory).catch((error: unknown) => {
-          if (code(error) === "ENOENT") return undefined
-          throw error
-        })
-        if (resolved && inside(resolved)) return `A process still uses the profile (pid ${pid}).`
+      const resolved = await Promise.all(tempPaths.map((value) => readableProcessField(fsp.realpath(value))))
+      if (
+        named ||
+        directory ||
+        tempPaths.some(inside) ||
+        resolved.some((value) => value !== undefined && inside(value))
+      ) {
+        // Report the executable name only: arguments and the environment can contain credentials.
+        const command = path.basename(args[0] || stat.command).replaceAll(/[^\p{L}\p{N}_.+-]/gu, "?")
+        survivors.push(`pid ${pid} (${command})`)
       }
     } catch (error) {
       if (code(error) !== "ENOENT" && code(error) !== "ESRCH") throw error
@@ -252,6 +262,22 @@ async function legacyRecoveryProblem(root: string, owner: typeof LegacyOwner.Typ
       if (current && !current.exited) throw error
     }
   }
+  if (survivors.length) return `Processes still use the profile: ${survivors.join(", ")}.`
+}
+
+function readableProcessField<T>(field: Promise<T>) {
+  return field.catch((error: unknown) => {
+    switch (code(error)) {
+      case "EACCES":
+      case "EPERM":
+      case "ENOENT":
+      case "ESRCH":
+      case "ENOTDIR":
+        return undefined
+      default:
+        throw error
+    }
+  })
 }
 
 async function linuxProcess(pid: number) {
@@ -260,10 +286,18 @@ async function linuxProcess(pid: number) {
     throw error
   })
   if (stat === undefined) return
-  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+  const end = stat.lastIndexOf(")")
+  const fields = stat.slice(end + 2).split(" ")
+  const parent = Number(fields[1])
   const ticks = fields[19]
-  if (!fields[0] || !ticks || !/^\d+$/.test(ticks)) throw new Error("PROFILE_OWNER_UNREADABLE")
-  return { ticks, exited: fields[0] === "Z" || fields[0] === "X" }
+  if (!fields[0] || !Number.isSafeInteger(parent) || !ticks || !/^\d+$/.test(ticks))
+    throw new Error("PROFILE_OWNER_UNREADABLE")
+  return {
+    parent,
+    ticks,
+    exited: fields[0] === "Z" || fields[0] === "X",
+    command: stat.slice(stat.indexOf("(") + 1, end),
+  }
 }
 
 function gone(pid: number) {

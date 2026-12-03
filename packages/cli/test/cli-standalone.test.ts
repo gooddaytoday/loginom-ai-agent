@@ -4,6 +4,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Product } from "@loginom-ai-agent/product"
+import { Flock } from "@opencode/util/flock"
 import { restoreLegacy } from "../../server/test/fixture/legacy/restore"
 import { CliProfile } from "../src/profile"
 import { isolatedEnv } from "./fixture/environment"
@@ -181,6 +182,90 @@ test.skipIf(process.platform !== "linux")(
 )
 
 test.skipIf(process.platform !== "linux")(
+  "migrate preserves a late write by a process that holds the legacy database",
+  async () => {
+    const { root, database, backup, staged, ids, oldWriter, deadPid } = await migrationProfile()
+    const owner = await oldWriter(deadPid)
+    const entry = path.join(root, "sqlite-holder.mjs")
+    await Bun.write(
+      entry,
+      `
+    import { Database } from "bun:sqlite"
+    using db = new Database(process.argv[2])
+    db.run("PRAGMA wal_autocheckpoint = 0")
+    db.run("CREATE TEMP TABLE extra AS SELECT * FROM session ORDER BY id LIMIT 1")
+    db.run("UPDATE extra SET id = 'ses_latewrite'")
+    console.log("ready")
+    await new Response(Bun.stdin.stream()).text()
+    db.run("INSERT INTO session SELECT * FROM extra")
+  `,
+    )
+    const child = Bun.spawn([process.execPath, entry, database], {
+      env: environment(root),
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    })
+    const reader = child.stdout.getReader()
+    try {
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain("ready")
+      const before = await Promise.all(["", "-wal"].map((suffix) => fs.readFile(database + suffix)))
+      const result = await product(root, ["migrate"])
+      expect(result).toMatchObject({ code: 3, stdout: "" })
+      expect(result.stderr).toContain("PROFILE_BUSY")
+      expect(result.stderr).toContain(`pid ${child.pid}`)
+      expect(result.stderr).toContain(path.basename(process.execPath))
+      expect(await fs.readFile(owner.file, "utf8")).toBe(owner.text)
+      expect(await Promise.all(["", "-wal"].map((suffix) => fs.readFile(database + suffix)))).toEqual(before)
+      expect(await Bun.file(backup).exists()).toBe(false)
+      expect(await Bun.file(staged).exists()).toBe(false)
+      child.stdin.end()
+      expect(await child.exited).toBe(0)
+    } finally {
+      reader.releaseLock()
+      if (child.exitCode === null) child.kill("SIGKILL")
+      await child.exited
+    }
+
+    expect((await product(root, ["migrate"])).code).toBe(0)
+    const expected = [...ids, "ses_latewrite"].sort()
+    expect(sessionIds(database, "session_v2")).toEqual(expected)
+    expect(sessionIds(backup, "session")).toEqual(expected)
+    expect((await product(root, ["migrate"])).stdout).toContain("Already migrated")
+    expect(sessionIds(database, "session_v2")).toEqual(expected)
+  },
+  60_000,
+)
+
+test.skipIf(process.platform !== "linux").each(["cwd", "TMPDIR"])(
+  "migrate keeps a legacy lock while bash uses the profile through %s",
+  async (via) => {
+    const { root, profile, oldWriter, deadPid } = await migrationProfile()
+    const owner = await oldWriter(deadPid)
+    const child = Bun.spawn(["/bin/bash", "-c", "echo ready; read -r line"], {
+      cwd: via === "cwd" ? profile.data : root,
+      env: environment(root, { TMPDIR: via === "TMPDIR" ? profile.tmp : root }),
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "inherit",
+    })
+    const reader = child.stdout.getReader()
+    try {
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain("ready")
+      const result = await product(root, ["migrate"])
+      expect(result.code).toBe(3)
+      expect(result.stderr).toContain(`pid ${child.pid} (bash)`)
+      expect(await fs.readFile(owner.file, "utf8")).toBe(owner.text)
+    } finally {
+      reader.releaseLock()
+      child.kill("SIGKILL")
+      await child.exited
+    }
+  },
+  60_000,
+)
+
+test.skipIf(process.platform !== "linux")(
   "migrate leaves a dead PID's latch when machine identity is unverified",
   async () => {
     const fixture = await migrationProfile()
@@ -236,6 +321,54 @@ test("standalone startup recovers a missing database from its backup before open
   expect(sessionIds(database, "session_v2")).toEqual(ids)
   expect(sessionIds(backup, "session")).toEqual(ids)
 }, 60_000)
+
+test.each(["standalone", "managed"])(
+  "%s startup announces a held migration lock before recovery",
+  async (mode) => {
+    const { root, profile, database, backup, ids } = await migrationProfile()
+    // Standalone can automatically recover the backup. A managed service of the CLI uses the same profile.
+    for (const suffix of ["-wal", "-shm", ""]) await fs.rename(database + suffix, backup + suffix)
+    await Bun.write(path.join(profile.config, "loginom-ai-agent.json"), JSON.stringify(provider("test")))
+    const lock = await Flock.acquire(database, { dir: profile.data })
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        path.join(cli, "src/loginom-cli.ts"),
+        "models",
+        ...(mode === "standalone" ? ["--standalone"] : []),
+      ],
+      { cwd: cli, env: environment(root), stdout: "pipe", stderr: "pipe", timeout: 45_000 },
+    )
+    const stdout = new Response(child.stdout).text()
+    const notice = Promise.withResolvers<string>()
+    const expectedNotice = `Waiting for the migration lock for ${database}`
+    const stderr = (async () => {
+      let text = ""
+      for await (const chunk of child.stderr.pipeThrough(new TextDecoderStream())) {
+        text += chunk
+        if (text.includes(expectedNotice) && text.includes("60 seconds without a heartbeat")) notice.resolve(text)
+      }
+      return text
+    })()
+    const timer = setTimeout(() => notice.resolve(""), 15_000)
+    try {
+      const printedWhileLocked = await Promise.race([notice.promise, child.exited.then(() => "")]).finally(() =>
+        lock.release(),
+      )
+      expect(await child.exited, await stderr).toBe(0)
+      expect(await stdout).toContain("test/test-model")
+      expect(printedWhileLocked).toContain(expectedNotice)
+      expect(printedWhileLocked).toContain("60 seconds without a heartbeat")
+      expect(sessionIds(database, "session_v2")).toEqual(ids)
+    } finally {
+      clearTimeout(timer)
+      if (child.exitCode === null) child.kill("SIGKILL")
+      await child.exited
+      if (mode === "managed") await product(root, ["service", "stop"])
+    }
+  },
+  60_000,
+)
 
 test("standalone startup leaves the database path free for recovery when only a partial copy exists", async () => {
   const { root, database, staged, ids } = await migrationProfile()
