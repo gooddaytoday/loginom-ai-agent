@@ -170,8 +170,9 @@ async function managedFixture() {
           isClosed: () => JSON.parse(readFileSync(${JSON.stringify(work)}, 'utf8')).closedWindow === true,
           context: () => context,
           evaluate: async (_fn, { mode, packagePath, path }) => {
+            if (mode === "exists") return path === "/user/Plan.lgp";
             if (path !== undefined) return null;
-            return mode === "exists" ? true : ({ packages: [{ path: packagePath, readOnly: true }] });
+            return { packages: [{ path: packagePath, readOnly: true }] };
           },
           waitForFunction: async () => ({ async dispose() {} }),
         });
