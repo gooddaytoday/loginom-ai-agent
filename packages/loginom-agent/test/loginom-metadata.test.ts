@@ -517,6 +517,31 @@ test.each(["operation", "next-operation"])("Dock attributes manual edits to thei
   })
 })
 
+test("Dock reports manual edits from a successful reply without attributing them to a different write step", async () => {
+  const step = {
+    outcome: "check_required",
+    retryAvailable: false,
+    reason: "unknown_write",
+    persistence: "unknown",
+    save: null,
+  }
+  const manualEdits = { edits: [{ kind: "node_renamed", guid: node.guid, from: node.label, to: "Продажи" }], omitted: 0 }
+  const value = reply({ ...receipt, operation_id: "next-operation" }, { ...feed, operationId: "next-operation" })
+  const loginomFields = { operationId: feed.operationId, state: "settled", step, manualEdits, verificationStale: true }
+  const result = await dockToolResult(
+    { ...value, _meta: { ...value._meta, loginomFields } },
+    4,
+    { toolCallId: "call" },
+  )
+  expect(result).toEqual({
+    content: `Учёл ваши правки в Loginom: переименовали «Фильтр» → «Продажи».\n\n${value.content[0].text}`,
+    metadata: {
+      generation: 4,
+      loginom: { v: 1, operationId: feed.operationId, state: "settled", step },
+    },
+  })
+})
+
 test("Dock keeps valid evidence and producer omissions and reports unknown metadata", async () => {
   const saved = { kind: "saved", path: "/package.lgp" }
   const executed = { kind: "executed", scope: "activeWorkflow", executionId: "exec" }
