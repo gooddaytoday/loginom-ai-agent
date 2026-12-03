@@ -207,8 +207,11 @@ const runtime = Layer.effect(
 
     const openUrl = (event: Event, url: string) => {
       event.preventDefault()
+      const urls = protocolUrls([url], APP_SCHEME)
+      if (!urls.length) return
+
       runFork(Effect.logInfo("deep link received via open-url", { url }))
-      receive([url])
+      receive(urls)
     }
 
     const beforeQuit = (event: Event) => {

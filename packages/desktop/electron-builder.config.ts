@@ -89,10 +89,8 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
     // The package name keeps the 0.4 per-user install directory discoverable during migration.
     extraMetadata: {
       name: `${Product.namespace}/desktop`,
-      ...(target.os === "win32" && {
-        // Prod still uses the cache that 0.4 installed. The preview installers share the name only for migration.
-        updaterCacheDirName: channel === "prod" ? "@loginom-ai-agentdesktop-updater" : `${productSlug(channel)}-updater`,
-      }),
+      // Keep the 0.4 prod cache and give preview packages their own download directories.
+      updaterCacheDirName: channel === "prod" ? "@loginom-ai-agentdesktop-updater" : `${productSlug(channel)}-updater`,
       productName: productName(channel),
       desktopName,
       // Release builds take their version from LOGINOM_AI_AGENT_VERSION instead of rewriting package.json;
@@ -248,7 +246,7 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
         { target: "zip", arch: ["arm64"] },
       ],
     },
-    protocols: { name: Product.name, schemes: [desktopScheme(channel, target.os)] },
+    protocols: { name: Product.name, schemes: [desktopScheme(channel)] },
     win: {
       icon: `resources/icons/icon.ico`,
       executableName: productSlug(channel),

@@ -17,9 +17,9 @@ const shell = await Bun.build({
   naming: "shell.js",
   define: {
     DESKTOP_SCHEMES: JSON.stringify({
-      prod: desktopScheme("prod", "win32"),
-      beta: desktopScheme("beta", "win32"),
-      dev: desktopScheme("dev", "win32"),
+      prod: desktopScheme("prod"),
+      beta: desktopScheme("beta"),
+      dev: desktopScheme("dev"),
     }),
   },
   target: "browser",
