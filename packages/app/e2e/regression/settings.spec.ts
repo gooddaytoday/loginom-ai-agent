@@ -1104,6 +1104,58 @@ test("opening settings from a conversation focuses its first field", async ({ pa
   await expect(layout.getByRole("radio", { checked: true })).toBeFocused()
 })
 
+test("Escape clears a section search and closes each settings tab when there is no query", async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.route("https://api.github.com/**", (route) => route.fulfill({ json: [] }))
+  const { session } = await openSession(page, { name: "Settings shortcut session" })
+  const settings = page.getByTestId("settings-screen")
+  const tabs = settings.locator(".settings-nav-groups").getByRole("tab")
+
+  await page.keyboard.press("Control+,")
+  await expect(settings.getByRole("tab", { name: "Diagnostics", exact: true })).toBeVisible()
+  const tabNames = (await tabs.allTextContents()).map((name) => name.trim())
+
+  for (const name of tabNames) {
+    await test.step(name, async () => {
+      await tabs.and(settings.getByRole("tab", { name, exact: true })).click()
+      const panel = settings.getByRole("tabpanel", { name, exact: true })
+      await expect(panel).toBeVisible()
+
+      if (name === "Models" || name === "Shortcuts") {
+        const search = panel.getByRole("searchbox", { name: name === "Models" ? "Search models" : "Search shortcuts" })
+        await search.fill("missing")
+        await page.keyboard.press("Escape")
+        await expect(search).toHaveValue("")
+        await expect(search).toBeFocused()
+      }
+
+      await page.keyboard.press("Escape")
+      await expect(settings).toBeHidden()
+
+      if (name === "Models") await page.screenshot({ path: testInfo.outputPath("models-after-empty-escape.png") })
+
+      await expect(page.getByRole("heading", { name: session.title, exact: true })).toBeVisible()
+      await page.keyboard.press("Control+,")
+    })
+  }
+})
+
+test("Escape closes Models from its empty search at narrow widths", async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openSession(page, { name: "Settings shortcut session" })
+  await page.keyboard.press("Control+,")
+  const settings = page.getByTestId("settings-screen")
+  await settings.getByRole("button", { name: "General", exact: true }).click()
+  await page.getByRole("menuitemradio", { name: "Models", exact: true }).click()
+  const search = settings.getByRole("searchbox", { name: "Search models", exact: true })
+  await expect(search).toHaveValue("")
+  await search.press("Escape")
+  await expect(settings).toBeHidden()
+  await page.screenshot({ path: testInfo.outputPath("models-narrow-after-empty-escape.png") })
+})
+
 test("profile instructions retain an unsaved draft after a failed save and enforce the UTF-8 limit", async ({ page }, testInfo) => {
   const draft = "Новые инструкции"
   const serviceDirectory = "/service"

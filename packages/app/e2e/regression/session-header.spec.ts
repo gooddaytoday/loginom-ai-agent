@@ -458,6 +458,96 @@ test.describe("location", () => {
     await page.screenshot({ path: test.info().outputPath("worktree-desktop-1920.png") })
   })
 
+  for (const platform of ["web", "desktop"] as const) {
+    test(`keeps the nested conversation project visible beside Files and steps on ${platform}`, async ({ page }, testInfo) => {
+      await page.emulateMedia({ reducedMotion: "reduce" })
+      await page.setViewportSize({ width: 1200, height: 900 })
+      const name = "Quarterly sales and operations reports"
+      const title = "Reconcile the imported account totals for the quarterly report"
+      const id = "ses_nested_analysis"
+
+      const workspace = {
+        name,
+        sessions: [
+          { id: "ses_root_analysis", title: "Investigate the differences in the quarterly sales numbers" },
+          { id: "ses_child_analysis", parentID: "ses_root_analysis", title: "Verify the imported regional transactions" },
+          { id, parentID: "ses_child_analysis", title },
+        ],
+        onRpc: idleLoginomHeaderRpc,
+        seed: {
+          tabs: ["ses_root_analysis"],
+          settings: { appearance: { sidebarOpen: true } },
+          storage: { "opencode.e2e.loginom-navigation": "1" },
+        },
+      }
+
+      await mockWorkspace(page, workspace)
+
+      if (platform === "desktop") {
+        const desktop = new URLSearchParams({
+          server: SERVER,
+          mode: "stopped",
+          path: sessionHref(id, "sidecar"),
+          loginomWindow: "taskbar",
+        })
+
+        await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+      } else {
+        await page.goto(sessionHref(id))
+      }
+
+      const header = page.locator("[data-session-title]")
+      const project = header.locator('[data-slot="session-location-project"]')
+      const trigger = header.getByRole("button", { name: "Files and steps", exact: true })
+      await expect(header.getByRole("heading", { name: title, exact: true })).toBeVisible()
+      await expect(header.getByRole("button", { name: "Verify the imported regional transactions" })).toBeVisible()
+      await expect(trigger).toHaveAttribute("aria-expanded", "false")
+
+      for (const width of [1200, 1024, 1280, 1440]) {
+        await page.setViewportSize({ width, height: 900 })
+
+        for (const expanded of [false, true]) {
+          await test.step(`${width}px, panel ${expanded ? "open" : "closed"}`, async () => {
+            if (expanded) {
+              await trigger.click()
+              await expect(page.getByRole("region", { name: "Files and steps", exact: true })).toBeVisible()
+            }
+
+            await expect(trigger).toHaveAttribute("aria-expanded", String(expanded))
+            await page.screenshot({
+              path: testInfo.outputPath(`nested-header-${width}-${expanded ? "open" : "closed"}.png`),
+            })
+            await expect(project).toHaveText(name)
+            await expect(project).toBeVisible()
+            await expect(project).toBeInViewport({ ratio: 1 })
+            // A positive box can still show only padding or an ellipsis.
+            await expect
+              .poll(() =>
+                project.evaluate((element) => {
+                  const style = getComputedStyle(element)
+
+                  return element.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd)
+                }),
+              )
+              .toBeGreaterThanOrEqual(24)
+
+            if (await project.evaluate((element) => element.scrollWidth > element.clientWidth)) {
+              if (platform === "desktop") {
+                await expect(project).toHaveAttribute("title", name)
+              } else {
+                await header.locator('[data-slot="session-location-trigger"]').hover()
+                await expect(page.getByRole("tooltip")).toHaveText(name)
+                await page.mouse.move(0, 0)
+              }
+            }
+
+            if (expanded) await trigger.click()
+          })
+        }
+      }
+    })
+  }
+
   test("names another server only in the card, not the breadcrumb", async ({ page }) => {
     await mockWorkspace(page, { name: "Location", sessions: [] })
     await mockRemoteServer(page, {

@@ -235,7 +235,7 @@ export function SessionLocation(props: {
           placement="bottom"
           value={<bdi dir="auto">{label()}</bdi>}
           class="session-location-tooltip flex min-w-0 max-w-full"
-          forceOpen={collapse() === 0 ? false : undefined}
+          forceOpen={collapse() === 0 && !(props.compact && !projectPage()) ? false : undefined}
         >
           <Menu.Trigger
             data-slot="session-location-trigger"
@@ -251,7 +251,12 @@ export function SessionLocation(props: {
               generated={getProjectAvatarGenerated(props.project)}
             />
             <Show when={!projectPage()}>
-              <bdi dir="auto" data-slot="session-location-project" class="session-location-label min-w-0 truncate">
+              <bdi
+                dir="auto"
+                data-slot="session-location-project"
+                class="min-w-0 truncate"
+                classList={{ "session-location-label": !props.compact }}
+              >
                 {projectName()}
               </bdi>
               <Show when={inlineWorktree()}>{worktreeLabel}</Show>
