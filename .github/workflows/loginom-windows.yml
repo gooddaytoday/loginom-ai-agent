@@ -15,9 +15,9 @@ on:
         description: Validated built-in feed URL for a tagged release
         type: string
     secrets:
-      LOGINOM_UPDATES_S3_READ_ACCESS_KEY:
+      LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY:
         required: false
-      LOGINOM_UPDATES_S3_READ_SECRET_KEY:
+      LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY:
         required: false
   workflow_dispatch:
     inputs:
@@ -92,17 +92,13 @@ jobs:
     if: ${{ !inputs.updater-fixtures && !inputs.con08-fixture && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'v040-batch-') || contains(fromJSON('["dev","loginom"]'), github.base_ref)) }}
     runs-on: windows-2022
     timeout-minutes: 120
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed && 'release' || '' }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
       LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
       LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
-      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ inputs.feed }}
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ inputs.feed != '' && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API || '' }}
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ inputs.feed != '' && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD || '' }}
-      LOGINOM_UPDATES_S3_ENDPOINT: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_ENDPOINT || '' }}
-      LOGINOM_UPDATES_S3_REGION: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_REGION || '' }}
-      LOGINOM_UPDATES_S3_BUCKET: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_BUCKET || '' }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed || '' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
@@ -166,8 +162,13 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }} # read-only; raises the rate limit for the Bun runtime download
-          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
-          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_API || '' }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_DOWNLOAD || '' }}
+          LOGINOM_UPDATES_S3_ENDPOINT: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_ENDPOINT || '' }}
+          LOGINOM_UPDATES_S3_REGION: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_REGION || '' }}
+          LOGINOM_UPDATES_S3_BUCKET: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_BUCKET || '' }}
+          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
+          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
         run: |
           $env:LOGINOM_AI_AGENT_PTY_BIN = Join-Path $env:RUNNER_TEMP "pty\loginom-ai-agent-pty.exe"
           & .\script\build-windows.ps1 `
@@ -512,11 +513,6 @@ jobs:
       LOGINOM_AI_AGENT_UPDATE_FEED: "https://updates-loginom.s3.cloud.ru/dryrun-040/"
       LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ""
       LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ""
-      LOGINOM_UPDATES_S3_ENDPOINT: ${{ vars.LOGINOM_UPDATES_S3_ENDPOINT }}
-      LOGINOM_UPDATES_S3_REGION: ${{ vars.LOGINOM_UPDATES_S3_REGION }}
-      LOGINOM_UPDATES_S3_BUCKET: ${{ vars.LOGINOM_UPDATES_S3_BUCKET }}
-      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
-      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020

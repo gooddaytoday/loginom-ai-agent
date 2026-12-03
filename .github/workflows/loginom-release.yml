@@ -47,6 +47,7 @@ env:
 
 jobs:
   plan:
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -73,14 +74,15 @@ jobs:
         env:
           LOGINOM_UPDATES_VERIFIED_SHA: ${{ vars.LOGINOM_UPDATES_VERIFIED_SHA }}
           LOGINOM_UPDATES_FEEDS_OFF: ${{ vars.LOGINOM_UPDATES_FEEDS_OFF }}
-          LOGINOM_AI_AGENT_UPDATE_FEED: ${{ vars.LOGINOM_AI_AGENT_UPDATE_FEED }}
-          LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API }}
-          LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD }}
-          LOGINOM_UPDATES_S3_ENDPOINT: ${{ vars.LOGINOM_UPDATES_S3_ENDPOINT }}
-          LOGINOM_UPDATES_S3_REGION: ${{ vars.LOGINOM_UPDATES_S3_REGION }}
-          LOGINOM_UPDATES_S3_BUCKET: ${{ vars.LOGINOM_UPDATES_S3_BUCKET }}
-          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
-          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
+          # Keep these names in the release environment so tag builds cannot use the 0.4 repository settings.
+          LOGINOM_AI_AGENT_UPDATE_FEED: ${{ vars.LOGINOM_RELEASE_UPDATE_FEED }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ vars.LOGINOM_RELEASE_UPDATE_GITHUB_API }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ vars.LOGINOM_RELEASE_UPDATE_GITHUB_DOWNLOAD }}
+          LOGINOM_UPDATES_S3_ENDPOINT: ${{ vars.LOGINOM_RELEASE_UPDATES_S3_ENDPOINT }}
+          LOGINOM_UPDATES_S3_REGION: ${{ vars.LOGINOM_RELEASE_UPDATES_S3_REGION }}
+          LOGINOM_UPDATES_S3_BUCKET: ${{ vars.LOGINOM_RELEASE_UPDATES_S3_BUCKET }}
+          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY }}
+          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY }}
         run: bun script/update-feed.ts release-config --require-built-in
 
   linux:
@@ -91,8 +93,8 @@ jobs:
       channel: ${{ needs.plan.outputs.channel }}
       feed: ${{ needs.plan.outputs.feed }}
     secrets:
-      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY || '' }}
-      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY || '' }}
+      LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
+      LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
 
   windows:
     needs: plan
@@ -102,8 +104,8 @@ jobs:
       channel: ${{ needs.plan.outputs.channel }}
       feed: ${{ needs.plan.outputs.feed }}
     secrets:
-      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY || '' }}
-      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY || '' }}
+      LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
+      LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
 
   macos:
     needs: plan
@@ -113,8 +115,8 @@ jobs:
       channel: ${{ needs.plan.outputs.channel }}
       feed: ${{ needs.plan.outputs.feed }}
     secrets:
-      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY || '' }}
-      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY || '' }}
+      LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
+      LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
 
   verify-linux:
     name: verify linux
