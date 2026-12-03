@@ -107,6 +107,7 @@ export async function setupPackageChanges(
     changed?: boolean
     schema?: boolean
     replaceReply?: Promise<void>
+    openPackageReply?: Promise<void>
     interrupted?: "saved" | "draft"
     interruptedDiscard?: boolean
     interruptedUndo?: boolean
@@ -275,7 +276,11 @@ export async function setupPackageChanges(
       if (method === "open") {
         const path = Option.getOrUndefined(decodePath(input))
 
-        if (path) return { output: { path } }
+        if (path) {
+          await options.openPackageReply
+
+          return { output: { path } }
+        }
       }
 
       if (method === "save-version" && options.interrupted) {
