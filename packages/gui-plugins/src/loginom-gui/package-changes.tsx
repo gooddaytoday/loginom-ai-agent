@@ -158,8 +158,10 @@ export function PackageChangesCard(props: {
   createKeyed(connection, (bound) => {
     if (originalConnection()) return
     setOriginalConnection(bound)
-    // Keep this card's viewer on the original connection.
-    void Promise.all([currentStatus().result, readCopyOutcome(props.session, card(), controller.signal, bound.client)]).then(([{ outcome: initial }, outcome]) => {
+    // A viewer read only verifies the connection and cannot supersede a journal check.
+    const initialStatus = statusRead?.result.then(({ outcome }) => outcome) ??
+      readCopyOutcome(props.session, card(), controller.signal)
+    void Promise.all([initialStatus, readCopyOutcome(props.session, card(), controller.signal, bound.client)]).then(([initial, outcome]) => {
       if (!controller.signal.aborted && connection() === bound &&
           initial.kind === outcome.kind && (!("path" in initial) || "path" in outcome && initial.path === outcome.path) &&
           outcome.kind !== "unavailable" && outcome.kind !== "stale" && outcome.kind !== "discarded")

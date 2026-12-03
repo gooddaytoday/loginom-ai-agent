@@ -12,8 +12,7 @@ import type { PackageChangeActions } from "../package-changes-model"
 import type { PackageViewConnection } from "../package-view"
 import type { PackageSelection } from "../contract"
 import type { PackageCopy } from "../copy"
-import { profileDirectory } from "../profile-service"
-import { guid, PackageSchema, type Node, type Port } from "./contract"
+import { guid, type Node, type Port } from "./contract"
 import {
   buildDiagram,
   cardHeight,
