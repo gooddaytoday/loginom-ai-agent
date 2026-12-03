@@ -453,6 +453,10 @@ describe("experimental_image_generate", () => {
         ["experimental_image_generate", ["test/painter"]],
         ["webfetch", ["https://example.invalid/cat.png"]],
       ])
+      expect(fixture.assertions.find((item) => item.action === "webfetch")?.save).toEqual([
+        "https://example.invalid",
+        "https://example.invalid/*",
+      ])
       expect(fixture.requests).toEqual([])
     }),
   )

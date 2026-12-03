@@ -15,17 +15,65 @@ const browser =
 export const hasConnectionFixture = process.platform === "linux" && process.arch === "x64" && Boolean(browser)
 
 export async function loginomConnectionFixture(
-  options: {
-    packages?: Readonly<Record<string, { file: string; name: string }>>
-    onOpen?: (path: string) => void
-    beforeLoginReply?: (username: string) => Promise<void>
-  } = {},
+  options: Parameters<typeof serveLoginomConnection>[0] = {},
 ) {
   const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
   if (!node || !browser) throw Error("Set the pinned Loginom test Node and Chromium paths")
   const directory = await mkdtemp(join(tmpdir(), "con-gate-"))
   const resources = join(directory, "resources")
   const browserFile = join("browsers", basename(browser))
+  try {
+    await mkdir(join(resources, "bin"), { recursive: true })
+    const copy = { mode: constants.COPYFILE_FICLONE }
+    await cp(node, join(resources, "bin/node"), { ...copy, dereference: true })
+    await cp(dirname(browser), join(resources, "browsers"), { ...copy, recursive: true })
+    await symlink(resolve(import.meta.dir, "../../../loginom-runtime"), join(resources, "runtime"))
+    await writeHelp(join(resources, "help"))
+    await writeFile(
+      join(resources, "resource-manifest.json"),
+      JSON.stringify({
+        protocol: 1,
+        nodeVersion: release.nodeVersion,
+        node: "bin/node",
+        browser: browserFile,
+        actionManifestUri: release.actionManifestUri,
+        actionManifestSha256: release.actionManifestSha256,
+        files: [
+          { path: "bin/node", sha256: release.nodeSha256 },
+          { path: browserFile, sha256: release.browserSha256 },
+        ],
+      }),
+    )
+    const fixture = await serveLoginomConnection(options)
+    return {
+      ...fixture,
+      directory,
+      root: join(directory, "profile"),
+      resources,
+      node,
+      async close() {
+        await fixture.close()
+        await rm(directory, { recursive: true, force: true })
+      },
+    }
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true })
+    throw error
+  }
+}
+
+export async function serveLoginomConnection(options: {
+  packages?: Readonly<Record<string, { file: string; name: string }>>
+  onOpen?: (path: string) => void
+  beforeNavigationReply?: () => Promise<void>
+  beforeLoginReply?: (username: string) => Promise<void>
+} = {}) {
+  const packages = options.packages && new Map(Object.entries(options.packages))
+  const directories = new Set(["/common", "/first-user", "/second-user", ...Array.from(packages?.keys() ?? [], posix.dirname)])
+  const moves: { source: string; target: string; response: "sent" | "dropped" }[] = []
+  const mutations: ("copy" | "move")[] = []
+  let dropNextMoveReply = false
+  let unreadable: string | undefined
   const requests: { method: string | undefined; path: string; cookie: string }[] = []
   const logins: {
     username: string
@@ -41,9 +89,14 @@ export async function loginomConnectionFixture(
     if (path === "/favicon.ico") return response.writeHead(204).end()
     requests.push({ method: request.method, path, cookie })
     if (request.method === "GET" && path === "/app/") {
-      return response
+      const reply = () => response
         .writeHead(200, { "Content-Type": "text/html" })
-        .end(loginPage.replace("/* package support */", options.packages ? packagesScript : ""))
+        .end(loginPage.replace("/* package support */", packages ? packagesScript : ""))
+      if (options.beforeNavigationReply) {
+        void options.beforeNavigationReply().then(reply, () => response.destroy())
+        return
+      }
+      return reply()
     }
     if (request.method === "POST" && path === "/login") {
       void text(request).then(
@@ -81,34 +134,60 @@ export async function loginomConnectionFixture(
     if (request.method === "POST" && path === "/logout") {
       return response.writeHead(204, { "Set-Cookie": "fixture-auth=; Path=/; Max-Age=0" }).end()
     }
-    if (request.method === "GET" && path === "/package-list" && options.packages) {
+    if (packages && (path === "/package-list" || path === "/package" || path === "/package-directory")) {
       const owner = logins.find((login) => login.cookie === cookie)?.username
       if (!owner) return response.writeHead(403).end()
-      const folder = searchParams.get("folder") === "/user/" ? `/${owner}` : "/common"
-      const files = Object.entries(options.packages).filter(([file]) => posix.dirname(file) === folder)
-      void Promise.all(
-        files.map(async ([file, pkg]) => {
-          const { size } = await stat(pkg.file)
-          return { FileName: posix.basename(file), Size: size, Time: "2026-01-01T00:00:00.000Z" }
-        }),
-      ).then(
-        (rows) => response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(rows)),
-        () => response.writeHead(500).end(),
-      )
-      return
-    }
-    const download = searchParams.get("download") === "1"
-    if (
-      path === "/package" &&
-      options.packages &&
-      (request.method === "GET" || (request.method === "HEAD" && download))
-    ) {
-      const owner = logins.find((login) => login.cookie === cookie)?.username
-      if (!owner) return response.writeHead(404).end()
-      const requested = searchParams.get("path") ?? ""
-      const file = download ? requested.replace(/^\/user\//, `/${owner}/`) : requested
-      const pkg = Object.hasOwn(options.packages, file) ? options.packages[file] : undefined
-      if (!file.startsWith(`/${owner}/`) || !pkg) return response.writeHead(404).end()
+      const ownerPath = (value: string | null) => {
+        const file = (value ?? "").replace(/^\/user(?=\/|$)/, `/${owner}`).replace(/\/$/, "")
+        return posix.normalize(file) === file && (file === `/${owner}` || file.startsWith(`/${owner}/`)) ? file : undefined
+      }
+      if (path === "/package-directory") {
+        const directory = ownerPath(searchParams.get("path"))
+        if (!directory) return response.writeHead(404).end()
+        if (request.method === "POST") directories.add(directory)
+        return response.writeHead(directories.has(directory) ? 204 : 404).end()
+      }
+      if (path === "/package-list" && request.method === "GET") {
+        const folder = ownerPath(searchParams.get("folder")) ?? "/common"
+        const files = [...packages].filter(([file]) => posix.dirname(file) === folder && file.endsWith(".lgp"))
+        void Promise.all(
+          files.map(async ([file, pkg]) => {
+            const { size } = await stat(pkg.file)
+            return { FileName: posix.basename(file), Size: size, Time: "2026-01-01T00:00:00.000Z" }
+          }),
+        ).then(
+          (rows) => response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(rows)),
+          () => response.writeHead(500).end(),
+        )
+        return
+      }
+      const operation = searchParams.get("operation")
+      if (request.method === "POST" && (operation === "copy" || operation === "move")) mutations.push(operation)
+      const file = ownerPath(searchParams.get("path"))
+      if (file && file === unreadable && request.method !== "POST") return response.writeHead(503).end()
+      const pkg = file && packages.get(file)
+      if (!file || !pkg) return response.writeHead(404).end()
+      if (request.method === "POST") {
+        const target = ownerPath(searchParams.get("target"))
+        if (
+          !target || !directories.has(posix.dirname(target)) || packages.has(target) ||
+          (operation !== "copy" && operation !== "move")
+        ) return response.writeHead(409).end()
+        packages.set(target, { ...pkg, name: posix.basename(target, ".lgp") })
+        if (operation === "move") {
+          packages.delete(file)
+          moves.push({ source: file, target, response: dropNextMoveReply ? "dropped" : "sent" })
+          if (dropNextMoveReply) {
+            dropNextMoveReply = false
+            unreadable = target
+            response.writeHead(200, { "Content-Length": 2, Connection: "close" })
+            response.write("o", () => response.destroy())
+            return
+          }
+        }
+        return response.writeHead(204).end()
+      }
+      const download = searchParams.get("download") === "1"
       if (request.method === "HEAD") {
         void stat(pkg.file).then(
           ({ size }) => response.writeHead(200, { "Content-Length": size }).end(),
@@ -140,43 +219,25 @@ export async function loginomConnectionFixture(
       server.closeAllConnections()
       await closed
     }
-    await rm(directory, { recursive: true, force: true })
   }
   try {
-    await mkdir(join(resources, "bin"), { recursive: true })
-    const copy = { mode: constants.COPYFILE_FICLONE }
-    await cp(node, join(resources, "bin/node"), { ...copy, dereference: true })
-    await cp(dirname(browser), join(resources, "browsers"), { ...copy, recursive: true })
-    await symlink(resolve(import.meta.dir, "../../../loginom-runtime"), join(resources, "runtime"))
-    await writeHelp(join(resources, "help"))
-    await writeFile(
-      join(resources, "resource-manifest.json"),
-      JSON.stringify({
-        protocol: 1,
-        nodeVersion: release.nodeVersion,
-        node: "bin/node",
-        browser: browserFile,
-        actionManifestUri: release.actionManifestUri,
-        actionManifestSha256: release.actionManifestSha256,
-        files: [
-          { path: "bin/node", sha256: release.nodeSha256 },
-          { path: browserFile, sha256: release.browserSha256 },
-        ],
-      }),
-    )
     server.listen(0, "127.0.0.1")
     await once(server, "listening")
     const address = server.address()
     if (!address || typeof address === "string") throw Error("Missing fixture server address")
     return {
-      directory,
-      root: join(directory, "profile"),
-      resources,
-      node,
       url: `http://127.0.0.1:${address.port}/app/`,
       requests,
       logins,
       sessions,
+      moves,
+      mutations,
+      disconnectNextMove() {
+        dropNextMoveReply = true
+      },
+      restoreFileReads() {
+        unreadable = undefined
+      },
       close,
     }
   } catch (error) {
@@ -188,7 +249,7 @@ export async function loginomConnectionFixture(
 const loginPage = `<!doctype html>
 <form id="login">
   <label data-tid="LoginForm;Login;edtUsername">Username <input name="username"></label>
-  <label data-tid="LoginForm;Login;edtPassword">Password <input name="password" type="password"></label>
+  <label id="password-field" data-tid="LoginForm;Login;edtPassword">Password <input name="password" type="password"></label>
   <button data-tid="LoginForm;Login;btnLogin">Login</button>
 </form>
 <div id="workspace" hidden>
@@ -198,13 +259,19 @@ const loginPage = `<!doctype html>
 <script>
   const ownerKey = "fixture-owner";
   let live;
+  let rejected = false;
+  window.Ext = { getCmp: (id) => id === "password-field" ? {
+    isVisible: () => !login.hidden,
+    getActiveErrors: () => rejected ? ["Invalid credentials"] : [],
+  } : undefined };
   login.onsubmit = async (event) => {
     event.preventDefault();
+    rejected = false;
     const fields = new FormData(login);
     fields.set("localOwner", localStorage.getItem(ownerKey) ?? "");
     fields.set("sessionOwner", sessionStorage.getItem(ownerKey) ?? "");
     const response = await fetch("/login", { method: "POST", body: new URLSearchParams(fields) });
-    if (!response.ok) return;
+    if (!response.ok) { rejected = true; return; }
     const username = fields.get("username");
     localStorage.setItem(ownerKey, username);
     sessionStorage.setItem(ownerKey, username);
@@ -259,7 +326,8 @@ const packagesScript = `
     picker.id = "package-picker";
     picker.hidden = true;
     const dialog = { $className: "bg.filedialog.view.OpenDialogForm", el: { dom: picker }, hidden: true };
-    window.Ext = { getCmp: (id) => id === picker.id ? dialog : undefined };
+    const loginComponent = window.Ext.getCmp;
+    window.Ext.getCmp = (id) => id === picker.id ? dialog : loginComponent(id);
     open.onclick = () => { picker.hidden = dialog.hidden = false; };
     class PackageTreeNode {}
     const active = { Controller: { Node: { data: {} } } };
@@ -274,8 +342,23 @@ const packagesScript = `
       },
     };
     const downloadURL = (path) => "/package?" + new URLSearchParams({ path, download: "1" });
+    const directory = (path, method) => fetch("/package-directory?" + new URLSearchParams({ path }), { method }).then(response => response.ok);
+    const mutate = async (operation, path, target) => {
+      const response = await fetch("/package?" + new URLSearchParams({ operation, path, target }), { method: "POST" });
+      await response.text();
+      return response.ok;
+    };
     const storage = {
       FileInfoList: fileInfoList,
+      async FileExists(path) {
+        const response = await fetch(downloadURL(path), { method: "HEAD" });
+        if (!response.ok && response.status !== 404) throw Error("File state unavailable");
+        return response.ok;
+      },
+      DirectoryExists: (path) => directory(path, "GET"),
+      CreateDirectory: (path) => directory(path, "POST"),
+      CopyFile: (path, target) => mutate("copy", path, target),
+      MoveFile: (path, target) => mutate("move", path, target),
       async GetFileInfo(path) {
         const response = await fetch(downloadURL(path), { method: "HEAD" });
         return response.ok ? { Size: Number(response.headers.get("Content-Length")) } : null;
@@ -290,6 +373,7 @@ const packagesScript = `
     };
     Object.assign(window.bg, {
       TBGFileOpenMode: { fomRead: "read" },
+      TBGFileInfoAttributes: { fiaNormalFilesOnly: "files" },
       selectAllAsync: async (rows) => (receive) => receive(rows),
       forEach: (rows, receive) => rows.forEach(receive),
     });

@@ -57,6 +57,7 @@ export namespace TimelineRow {
     group: PartGroup
     previousAssistantPart: boolean
     spacing?: "tool" | "content"
+    resultOnly?: true
   }> {}
 
   export class Thinking extends Data.TaggedClass("Thinking")<{
@@ -108,6 +109,7 @@ export namespace TimelineRow {
   export class Worked extends Data.TaggedClass("Worked")<{
     userMessageID: string
     instructions?: true
+    summarized?: true
   }> {}
 
   /** Where the host shows the active turn's live status when undelivered input waits below it. */
@@ -167,6 +169,7 @@ export namespace TimelineRow {
       Predicate.isTagged(other, "AssistantPart") &&
       other.previousAssistantPart === row.previousAssistantPart &&
       other.spacing === row.spacing &&
+      other.resultOnly === row.resultOnly &&
       sameGroup(other.group, row.group),
     Thinking: (row) => (other: TimelineRow) => Predicate.isTagged(other, "Thinking") && sameRef(other.ref, row.ref),
     Error: (row) => (other: TimelineRow) =>
@@ -188,7 +191,9 @@ export namespace TimelineRow {
       other.files.length === row.files.length &&
       other.files.every((file, index) => file === row.files[index]),
     Worked: (row) => (other: TimelineRow) =>
-      Predicate.isTagged(other, "Worked") && other.instructions === row.instructions,
+      Predicate.isTagged(other, "Worked") &&
+      other.instructions === row.instructions &&
+      other.summarized === row.summarized,
     Activity: () => (other: TimelineRow) => Predicate.isTagged(other, "Activity"),
   })
 

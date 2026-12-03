@@ -39,8 +39,14 @@ $userData = Join-Path $env:APPDATA $appId
 $logs = Join-Path $userData 'logs'
 $serviceData = Join-Path $env:USERPROFILE ".local\share\$slug"
 $registration = Join-Path $env:USERPROFILE ".local\state\$slug\service-desktop.json"
-$updaterCache = Join-Path $env:LOCALAPPDATA '@loginom-ai-agentdesktop-updater'
-$uriKey = 'HKCU:\Software\Classes\loginom-ai-agent\shell\open\command'
+function Get-ChannelResources([string]$Slug, [string]$LocalAppData) {
+    $cacheName = if ($Slug -eq 'loginom-ai-agent') { '@loginom-ai-agentdesktop-updater' } else { "$Slug-updater" }
+    $uriRoot = "HKCU:\Software\Classes\$Slug"
+    return @{ updaterCache=(Join-Path $LocalAppData $cacheName); uriRoot=$uriRoot; uriKey="$uriRoot\shell\open\command" }
+}
+$channelResources = Get-ChannelResources $slug $env:LOCALAPPDATA
+$updaterCache = $channelResources.updaterCache
+$uriKey = $channelResources.uriKey
 $marker = Join-Path $userData ('installed-smoke-' + [guid]::NewGuid().ToString('N') + '.txt')
 $token = [guid]::NewGuid().ToString()
 $installAttempted = $false
@@ -111,14 +117,14 @@ function Test-RetiredEndpoint([string]$Directory, [string]$Ripgrep) {
     if ($code -gt 1) { throw "Installed-file scan failed: ripgrep exit $code" }
     return ($code -eq 0)
 }
-function Test-InstalledUriScheme([string]$Command, [string]$Directory) {
+function Test-InstalledUriScheme([string]$Command, [string]$Executable) {
     $target = [regex]::Match($Command.TrimStart(), '^(?:"([^"]+)"|(\S+))(?:\s|$)')
     if (-not $target.Success) { return $false }
     $path = if ($target.Groups[1].Success) { $target.Groups[1].Value } else { $target.Groups[2].Value }
     if (-not [IO.Path]::IsPathRooted($path)) { return $false }
     try {
-        return [IO.Path]::GetFullPath($path).StartsWith(
-            [IO.Path]::GetFullPath($Directory).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
+        return [string]::Equals([IO.Path]::GetFullPath($path),
+            [IO.Path]::GetFullPath($Executable), [StringComparison]::OrdinalIgnoreCase)
     } catch { return $false }
 }
 # `netsh int ipv4 show excludedportrange protocol=tcp`: Hyper-V, WinNAT, WSL and Docker reserve ranges a service
@@ -549,7 +555,7 @@ try {
                 Set-ItemProperty -LiteralPath $uriKey -Name '(default)' -Value ('"' + $env:SystemRoot + '\System32\notepad.exe" "%1"')
             }
             $report.uriAfterLaunch = (Get-ItemProperty -LiteralPath $uriKey -ErrorAction SilentlyContinue).'(default)'
-            $uriRegistered = Test-InstalledUriScheme ([string]$report.uriAfterLaunch) $install
+            $uriRegistered = Test-InstalledUriScheme ([string]$report.uriAfterLaunch) $exe
             Check 'uri-scheme-registered' $uriRegistered ([string]$report.uriAfterLaunch)
             $images = @($firstLaunch.before | ForEach-Object {
                 $description = if ($_.path) { (Get-Item -LiteralPath $_.path).VersionInfo.FileDescription }
@@ -595,7 +601,7 @@ try {
             Check 'silent-uninstall' ([bool]$removed) "/S /currentuser in $seconds s; installation directory and installed-app entry removed"
             if ($cacheLock) { $cacheLock.Dispose() }
             $report.uriAfterUninstall = (Get-ItemProperty -LiteralPath $uriKey -ErrorAction SilentlyContinue).'(default)'
-            Check 'uri-scheme-removed' ($uriRegistered -and -not (Test-Path -LiteralPath 'HKCU:\Software\Classes\loginom-ai-agent')) ([string]$report.uriAfterUninstall)
+            Check 'uri-scheme-removed' ($uriRegistered -and -not (Test-Path -LiteralPath $channelResources.uriRoot)) ([string]$report.uriAfterUninstall)
             # Decision B-97 p. 2: the installer's own copy in the updater cache (hundreds of MB) goes with the app.
             Check 'updater-cache-removed' (-not (Test-Path -LiteralPath $updaterCache)) $updaterCache
             if ($Mutation -eq 'LockedUpdaterCache') { Remove-Item -LiteralPath $updaterCache -Recurse -Force -ErrorAction SilentlyContinue }

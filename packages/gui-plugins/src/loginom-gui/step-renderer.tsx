@@ -6,6 +6,7 @@ import { Option } from "effect"
 import { createMemo, createResource, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
+import { GraphNotices, readManualEdits } from "./graph-notices"
 import { copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
 import { ExportCard } from "./export-card"
 import { confirmedExport } from "./export-receipt"
@@ -123,6 +124,15 @@ export function registerSteps(
         Boolean(completedUpload(facts) || failureReason(ctx, facts))
       )
     },
+    renderBeforeError: (props) => (
+      <GraphNotices
+        ctx={ctx}
+        metadata={props.metadata}
+        detailed={timeline.detail() === "detailed"}
+        canInspect
+        schema={packageSchema}
+      />
+    ),
     render: (props) => (
       <Step
         {...props}
@@ -347,7 +357,7 @@ function Step(
   const shownPorts = createMemo(() => new Set(ports().map((port) => port.guid)))
 
   const details = createMemo(() => {
-    const values = stepDetails(ctx, facts(), shownPorts())
+    const values = stepDetails(ctx, facts(), shownPorts(), Boolean(readManualEdits(props.metadata.loginom)))
     const substep = progress()?.substep
 
     return substep ? [...values, ctx.t("phase.fields", substep)] : values
@@ -366,6 +376,13 @@ function Step(
 
   return (
     <div class="min-w-0 text-13-regular text-v2-text-text-muted">
+      <GraphNotices
+        ctx={ctx}
+        metadata={props.metadata}
+        detailed={detailed()}
+        canInspect={!running()}
+        schema={props.packageSchema}
+      />
       <Show
         when={props.metadata.loginomUploadRepeated !== true && (running() || props.stopped || failed() || !uploadIsPrimary())
           ? upload()

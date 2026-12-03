@@ -7,13 +7,7 @@ function isStep(
   messages: ReadonlyMap<string, SessionMessageInfo>,
   keepToolVisible?: (turnID: string, toolID: string) => boolean,
 ) {
-  if (Predicate.isTagged(row, "Notice")) {
-    const message = messages.get(row.messageID)
-
-    return (
-      message?.type === "skill" || (message?.type === "system" && message.metadata?.notice === "permission-replied")
-    )
-  }
+  if (Predicate.isTagged(row, "Notice")) return messages.get(row.messageID)?.type === "skill"
 
   if (!Predicate.isTagged(row, "AssistantPart")) return false
 
@@ -31,17 +25,21 @@ export function groupWorkedSteps(
   messages: ReadonlyMap<string, SessionMessageInfo>,
   liveTurn: string | undefined,
   keepToolVisible?: (turnID: string, toolID: string) => boolean,
-  workedTurn?: (turnID: string) => string,
 ) {
   const turns = new Map<string, { key: string; steps: TimelineRow.TimelineRow[] }>()
   const parents = new Map<string, string>()
 
   const visible = rows.filter((row) => {
-    if (Predicate.isTagged(row, "Worked") && row.instructions && row.userMessageID !== liveTurn) {
+    if (
+      Predicate.isTagged(row, "Worked") &&
+      row.instructions &&
+      row.userMessageID !== liveTurn &&
+      !row.summarized
+    ) {
       turns.set(row.userMessageID, { key: TimelineRow.key(row), steps: [] })
     }
 
-    const group = turns.get(workedTurn?.(row.userMessageID) ?? row.userMessageID)
+    const group = turns.get(row.userMessageID)
 
     if (!group || !isStep(row, messages, keepToolVisible)) return true
     group.steps.push(row)

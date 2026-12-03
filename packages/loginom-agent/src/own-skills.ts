@@ -148,7 +148,7 @@ export function ownSkillsProfile() {
             return call.error("blocked", "The skill source is disabled")
           if (input.origin === "file" && input.use && !input.use.accept)
             return call.error("consent", "The user must accept the imported skill")
-          if (input.origin === "scratch" && input.draft.files.length)
+          if (input.origin !== "file" && input.draft.files.length)
             return call.error("invalid", "Only imported skills have references")
           const draft = (() => {
             try {

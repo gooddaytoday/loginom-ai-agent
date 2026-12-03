@@ -11,9 +11,10 @@ import { createLatest, type Plugin } from "@opencode/plugin/gui"
 import { TurnPresentation, type TurnPresentationFooterProps } from "@opencode/plugin/gui/builtin"
 import { createMemo, Show } from "solid-js"
 import { confirmedExport, isExportRequest } from "./export-receipt"
+import { hasGraphNotices } from "./graph-notices"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
-import { completedUpload, decodeFacts, loginomStepPhrase } from "./step-phrase"
+import { completedUpload, decodeFacts, loginomSummaryPhrase } from "./step-phrase"
 import type { StepConfirmation } from "./step-renderer"
 
 const decodeTurnFiles = Schema.decodeUnknownOption(
@@ -186,15 +187,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
 
   ctx.add(TurnPresentation, {
     describe(input) {
-      const calls = input.messages.flatMap((message) =>
-        message.content.filter(
-          (part): part is SessionMessageAssistantTool => part.type === "tool" && part.name.startsWith("loginom_"),
-        ),
-      )
-
       if (input.phase === "working") {
-        if (!calls.length) return
-
         const todos = input.todos.flatMap(({ content, status }) =>
           status === "cancelled" ? [] : [{ content, status }],
         )
@@ -216,28 +209,37 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
         }
       }
 
-      const locale = ctx.locale.locale()
+      const actions = new Set<string>()
+      const visibleToolIDs: string[] = []
+      const summarizedParts: { messageID: string; partID: string }[] = []
 
-      const actions = [
-        ...new Set(
-          calls.flatMap((call) => {
-            if (call.state.status !== "completed" || call.state.metadata?.loginomPending === true) return []
+      for (const message of input.messages) {
+        for (const part of message.content) {
+          if (part.type !== "tool" || !part.name.startsWith("loginom_") || part.state.status !== "completed")
+            continue
 
-            const decoded = decodeFacts(call.state.metadata?.loginom)
-            const facts = Option.getOrUndefined(decoded)
+          const metadata = part.state.metadata
 
-            if (facts && (facts.state !== "settled" || (facts.status && facts.status !== "SUCCEEDED"))) return []
+          if (metadata?.loginomPending === true || metadata?.isError === true) continue
 
-            return [loginomStepPhrase(ctx, decoded, { lowercase: true })]
-          }),
-        ),
-      ]
+          const receipt = decodeFacts(metadata?.loginom)
+          const staysVisible =
+            showsResult(part) || hasGraphNotices(metadata?.loginom) || confirmed(input.sessionKey, part.id)
 
-      // A loaded turn can be missing the tool calls that created its files.
-      if (!actions.length) return { kind: "summary", footer: ExportFooter }
+          if (staysVisible) visibleToolIDs.push(part.id)
+
+          const phrase = loginomSummaryPhrase(ctx, receipt)
+          if (!phrase) continue
+
+          actions.add(phrase)
+          if (!staysVisible) summarizedParts.push({ messageID: message.id, partID: part.id })
+        }
+      }
+
+      if (!actions.size) return { kind: "summary", summarizedParts, footer: ExportFooter, visibleToolIDs }
 
       const seconds = Math.round(input.durationMs / 1000)
-      const number = new Intl.NumberFormat(locale)
+      const number = new Intl.NumberFormat(ctx.locale.locale())
 
       const duration =
         seconds < 60
@@ -247,17 +249,14 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
               seconds: number.format(seconds % 60),
             })
 
-      const displayed = actions.slice(0, 4)
+      const phrases = [...actions].slice(0, 4)
 
-      if (actions.length > displayed.length) displayed.push("…")
-
-      const visibleToolIDs = calls
-        .filter((call) => showsResult(call) || confirmed(input.sessionKey, call.id))
-        .map((call) => call.id)
+      if (actions.size > phrases.length) phrases.push("…")
 
       return {
         kind: "summary",
-        label: ctx.t("turn.worked", { duration, actions: displayed.join(", ") }),
+        label: ctx.t("turn.worked", { duration, actions: phrases.join(", ") }),
+        summarizedParts,
         footer: ExportFooter,
         visibleToolIDs,
       }

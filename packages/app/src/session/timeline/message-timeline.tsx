@@ -4,7 +4,7 @@ import { ModelRetry, ModelStop, readModelContinuation, stopReason } from "./mode
 import { MODEL_STOP_ACTION_TIMEOUT_MS } from "./model-stop-machine"
 import { sameModel } from "../free-limit-reset"
 import { modelConnectionRestricted, useSessionConfig } from "../config"
-import { createEffect, createMemo, createSignal, onCleanup, For, Show, type Accessor, type JSX } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, For, Match, Show, Switch, type Accessor, type JSX } from "solid-js"
 import { Predicate, Schema } from "effect"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { abort } from "@opencode/util/abort"
@@ -19,14 +19,16 @@ import { InlineInput } from "@opencode/ui/inline-input"
 import { Keybind } from "@opencode/ui/keybind"
 import { TextShimmer } from "@opencode/ui/text-shimmer"
 import type { BackgroundTask, MountedSession, SessionScreen } from "@opencode/plugin/gui"
-import { PluginSlot } from "@/runtime/plugin/render"
+import { TurnResultRenderer } from "@opencode/plugin/gui/builtin"
+import { usePluginHost } from "@/runtime/plugin/host"
+import { Contribution, PluginSlot } from "@/runtime/plugin/render"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useSettings } from "@/settings/model"
 import { useServer } from "@/runtime/server/current"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import { useWorkspaceLocation } from "@/workspaces/location"
-import { Timeline } from "@opencode/session-ui/timeline/projection"
+import { Timeline, type TimelineRow } from "@opencode/session-ui/timeline/projection"
 import { createSessionTimelineRowRenderer } from "@opencode/session-ui/timeline/row"
 import { createNextTimelineRowRenderer, laneGap, StatusLane, timelineStatus } from "@opencode/session-ui/timeline-next"
 import { getReadyMarkdown, preloadMarkdown } from "@opencode/session-ui/markdown-cache"
@@ -188,14 +190,16 @@ function MessageTimelineView(
   const parentID = props.data.parentID
   const parentTitle = props.data.parentTitle
   const childTitle = props.data.childTitle
+
   const turns = createTurnPresentation(
     props.data.projection,
     props.turnDisclosure,
     props.data.timelineDetail,
+    props.session.data,
     () => props.view.key,
-    () => sessionStatus().type !== "idle",
     props.data.pendingInputIDs,
   )
+
   const projection = turns.projection
   const sessionDirectory = createMemo(() => props.session.data.info()?.location.directory ?? sdk().directory)
 
@@ -235,7 +239,7 @@ function MessageTimelineView(
 
   const virtualized = createTimelineVirtualizer({
     active: () => props.active !== false,
-    sessionKey: () => `${server.key}/${props.data.sessionID()}`,
+    sessionKey: () => `${server.key}/${sessionID()}`,
     // Each timeline measures and opens its own rows, so they keep separate caches.
     presentationKey: () => `${props.next ? "next:" : ""}${JSON.stringify(props.data.timelineDetail())}`,
     keepsDisclosure: props.next,
@@ -243,7 +247,6 @@ function MessageTimelineView(
     revealActivity: projection.revealActivity,
     working: () => sessionStatus().type !== "idle",
     keepToolVisible: turns.keepToolVisible,
-    workedTurn: turns.opener,
     showHeader,
     extraHeaderHeight,
     follow: props.follow,
@@ -346,6 +349,8 @@ function MessageTimelineView(
 
   const settings = useSettings()
 
+  const pluginHost = usePluginHost()
+
   const models = useModels()
   const api = useServerSDK().api
   const history = props.session.history.messages
@@ -385,6 +390,23 @@ function MessageTimelineView(
       model,
       resetAt: row.resetAt,
     }
+  }
+
+  const turnResultPrompt = (row: TimelineRow.AssistantPart | TimelineRow.Worked, settled: boolean) => {
+    const promptID = row.userMessageID
+
+    if (!settled || !promptID) return
+
+    const lastGroup = projection.lastAssistantGroupKey().get(promptID)
+    const assistant = Predicate.isTagged(row, "AssistantPart")
+
+    if (!lastGroup || (assistant && row.group.key !== lastGroup)) return
+
+    const grouped = virtualized.workedSteps(promptID)?.some(
+      (step) => Predicate.isTagged(step, "AssistantPart") && step.group.key === lastGroup,
+    )
+
+    if (assistant ? !grouped : grouped) return promptID
   }
 
   const rowInput = {
@@ -497,14 +519,37 @@ function MessageTimelineView(
     },
     timelineDetail: props.data.timelineDetail,
     disclosure: virtualized.disclosure,
-    activityOpen: (id: string) => (turns.description(id)?.kind === "summary" && turns.open(id) ? true : undefined),
+    activityOpen: (id: string) => (turns.hasSummary(id) && turns.open(turns.summaryOwner(id)) ? true : undefined),
     centered: () => props.centered,
     padding: turnPadding,
     anchor: props.anchor,
     revealPart: virtualized.revealPart,
+    renderTurnResult: (row: Accessor<TimelineRow.AssistantPart | TimelineRow.Worked>, settled: Accessor<boolean>) => (
+      <Show when={turnResultPrompt(row(), settled())} keyed>
+        {(promptID) => (
+          <For each={pluginHost.items(TurnResultRenderer)}>
+            {(item) => (
+              <Contribution plugin={item.plugin}>
+                {() =>
+                  item.value.render({
+                    get session() {
+                      return props.view
+                    },
+                    promptID,
+                    get messages() {
+                      return projection.assistantMessagesByParent().get(promptID) ?? []
+                    },
+                    revealTool: (call) => virtualized.revealPart(call.toolCallID, call.messageID),
+                  })
+                }
+              </Contribution>
+            )}
+          </For>
+        )}
+      </Show>
+    ),
     work: {
       grouped: (turnID: string) => virtualized.workedSteps(turnID) !== undefined,
-      messages: turns.messages,
       render: (turnID: string, onSizeChange?: () => void): JSX.Element => (
         <For each={virtualized.workedSteps(turnID)}>
           {(step) => (
@@ -769,60 +814,69 @@ function MessageTimelineView(
 
         return content?.type === "tool" && ["edit", "write"].includes(content.name)
       }}
-      renderRow={(row, onSizeChange) => (
-        <Show
-          when={Predicate.isTagged(row(), "Activity")}
-          fallback={(() => {
-            const current = row()
+      renderRow={(row, onSizeChange) => {
+        const summary = () => {
+          const current = row()
 
-            if (Predicate.isTagged(current, "TurnPresentation"))
-              return (
-                <Show when={turns.description(current.userMessageID)}>
-                  {(value) => (
-                    <TurnPresentationRow
-                      row={current}
-                      value={value()}
-                      turn={{
-                        serverID: server.key,
-                        get sessionID() {
-                          return sessionID() ?? ""
-                        },
-                        messageID: current.userMessageID,
-                        get promptIDs() {
-                          return turns.prompts(current.userMessageID)
-                        },
-                        get messages() {
-                          return turns.messages(current.userMessageID)
-                        },
-                      }}
-                      open={turns.open(current.userMessageID)}
-                      forcedOpen={turns.forcedOpen()}
-                      toggle={() =>
-                        props.turnDisclosure.setOpen(
-                          current.userMessageID,
-                          !props.turnDisclosure.open(current.userMessageID),
-                        )
-                      }
-                      padding={turnPadding}
-                      centered={props.centered}
-                    />
-                  )}
-                </Show>
-              )
+          return Predicate.isTagged(current, "TurnPresentation") ? current : undefined
+        }
 
-            return <rowRenderer.Row row={row} onSizeChange={onSizeChange} />
-          })()}
-        >
-          {(_) => {
-            // This row sits above input still waiting for delivery. Until live status first shows, it takes no room,
-            // so the waiting input keeps the place delivery leaves it. Once shown, the lane stays for the life of the
-            // row: Working hides and returns several times in one step, and each change would move that input 36px.
-            const shown = createMemo((was) => was || working() || backgroundHintPresence.present(), false)
+        // Keep ordinary rows mounted when their projection data changes without changing their key.
+        return (
+          <Switch fallback={<rowRenderer.Row row={row} onSizeChange={onSizeChange} />}>
+            <Match when={summary()}>
+              {(current) => {
+                const id = () => current().userMessageID
 
-            return <Show when={shown()}>{activity(() => true)}</Show>
-          }}
-        </Show>
-      )}
+                const footer = () => current().placement === "footer" ? turns.footer(id()) : undefined
+
+                return (
+                  <Show when={footer()?.value ?? turns.description(id())}>
+                    {(value) => (
+                      <TurnPresentationRow
+                        row={current()}
+                        value={value()}
+                        turn={{
+                          get serverID() {
+                            return server.key
+                          },
+                          get sessionID() {
+                            return sessionID() ?? ""
+                          },
+                          get messageID() {
+                            return id()
+                          },
+                          get promptIDs() {
+                            return footer()?.prompts ?? []
+                          },
+                          get messages() {
+                            return footer()?.messages ?? []
+                          },
+                        }}
+                        open={turns.open(id())}
+                        forcedOpen={turns.forcedOpen()}
+                        toggle={() => props.turnDisclosure.setOpen(id(), !props.turnDisclosure.open(id()))}
+                        padding={turnPadding}
+                        centered={props.centered}
+                      />
+                    )}
+                  </Show>
+                )
+              }}
+            </Match>
+            <Match when={Predicate.isTagged(row(), "Activity")}>
+              {(_) => {
+                // This row sits above input still waiting for delivery. Until live status first shows, it takes no room,
+                // so the waiting input keeps the place delivery leaves it. Once shown, the lane stays for the life of the
+                // row: Working hides and returns several times in one step, and each change would move that input 36px.
+                const shown = createMemo((was) => was || working() || backgroundHintPresence.present(), false)
+
+                return <Show when={shown()}>{activity(() => true)}</Show>
+              }}
+            </Match>
+          </Switch>
+        )
+      }}
       header={
         <Show when={!props.hideHeader}>
           <SessionTitleHeader

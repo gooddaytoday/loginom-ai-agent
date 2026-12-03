@@ -7,6 +7,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Global } from "@opencode/util/global"
 import { Effect, Option, Schema } from "effect"
+import { ServiceHost } from "./host"
 import { decodeLoginomMetadata, type ExportMetadata } from "./loginom-metadata"
 
 const node = Schema.Struct({
@@ -145,7 +146,14 @@ export const exportReceiptsRpc = {
 }
 
 export function profileExportReceipts() {
-  const root = join(Global.Path.data, "loginom")
+  const previous = join(Global.Path.data, "loginom")
+  let root = ServiceHost.storageRoot() ?? previous
+  // Keep the entire journal together for CLI profiles that already wrote to the old location.
+  if (
+    root !== previous &&
+    (existsSync(join(previous, "export-receipts")) || existsSync(join(previous, confirmationsFile)))
+  )
+    root = previous
   return exportReceipts(join(root, "export-receipts"), join(root, confirmationsFile))
 }
 

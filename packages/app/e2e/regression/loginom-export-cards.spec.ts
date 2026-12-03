@@ -7,6 +7,7 @@ import {
   messageUpdated,
   partUpdated,
   reasoningPart,
+  session,
   sessionID,
   setupTimeline,
   status,
@@ -164,15 +165,16 @@ test("keeps the export card visible under a collapsed profile-instructions summa
     messages: [userMessage([userText("Выгрузи CSV.")]), reply],
   })
 
-  const summary = page.getByRole("button", { name: /^Работал .*учёл ваши инструкции$/ })
+  const summary = page.getByRole("button", { name: /^Работал .*выгрузил / })
   const card = page.getByRole("group", { name: report.name })
   await expect(page.getByRole("button", { name: /^Работал / })).toHaveCount(1)
   await expect(summary).toHaveAttribute("aria-expanded", "false")
+  await expect(page.getByText("Учёл ваши инструкции", { exact: true })).toBeVisible()
   await expect(card).toBeVisible()
   await expect(page.getByText(`Файлы этого хода: ${report.name}`, { exact: true })).toBeVisible()
 
   await summary.click()
-  await expect(page.getByText("Учёл ваши инструкции", { exact: true })).toBeVisible()
+  await expect(summary).toHaveAttribute("aria-expanded", "true")
   await expect(card).toBeVisible()
 })
 
@@ -353,6 +355,7 @@ for (const newTimeline of [false, true]) {
       locale: "ru",
       settings: { newTimeline },
       sessionStatus: { [sessionID]: { type: "busy" } },
+      sessions: [session({ time: { ...session().time, busy: 1700000000000 } })],
       messages: [userMessage(), assistantMessage([confirmed("prt_export_before_correction"), answer()])],
       turnExports: new Map([[correctionID, {
         files: receipts.double.files.filter((file) => file.artifact_id === detailReport.artifactId),
@@ -381,7 +384,7 @@ for (const newTimeline of [false, true]) {
     await expect(page.getByRole("group", { name: report.name })).toBeVisible()
     expect(journalReads).toEqual([])
 
-    await timeline.send(status("idle"))
+    await timeline.send([messageUpdated(step), status("idle")])
     await expect(summary).toHaveCount(1)
     await expect(files).toHaveText(`Файлы этого хода: ${report.name} и ${detailReport.name}`)
     expect(journalReads).toContain(userID)

@@ -24,7 +24,7 @@ import {createProtectedOperation} from '../../src/protected-operation.mjs';
 import {createStepRetry} from '../lib/step-retry.mjs';
 import {makeWorkspacePrepareCode,makeWorkspaceStepCode} from '../lib/workspace.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
-import {savedCopyDigest} from '../../src/saved-copy-readback.mjs';
+import {readSavedBytes,savedCopyDigest} from '../../src/saved-copy-readback.mjs';
 
 for (const platform of ['linux','macos','windows'])
 test('private Save As admits only the verified common package destination: '+platform, async () => {
@@ -65,6 +65,28 @@ test('an independent readback opens only the exact saved package, in read mode',
  assert.equal(await savedCopyDigest(browser,target),createHash('sha256').update(saved).digest('hex'));
  assert.equal(await savedCopyDigest(browser,'/fixture/packages/other.lgp'),null);
  assert.deepEqual(opened,[[target,'read']]);
+});
+
+test('a Save readback through a stream without Size is unavailable: a same-size replacement is not unchanged',async()=>{
+ // The stand's FileStorage stream reports no Size. The stream opened before a same-size replacement still returns the
+ // old bytes, and the file's size cannot tell them apart; only a plain read may go on without the stream's size.
+ const saved=Buffer.from('PK\u0003\u0004 saved package A'),replaced=Buffer.from('PK\u0003\u0004 saved package B');
+ const target='/fixture/packages/target.lgp';
+ const streams=[{Size:saved.length,ReadBuffer:async bytes=>bytes.set(saved)}];
+ const storage={
+  GetFileInfo:async path=>path===target?{Size:replaced.length}:null,
+  OpenFile:async()=>streams.shift()??{ReadBuffer:async bytes=>bytes.set(saved)},
+ };
+ const connection={Connected:true,UserName:'fixture',Session:{get_FileStorage:async()=>storage}};
+ const page={evaluate:(read,input)=>runInNewContext(`(${read})(input)`,{input,btoa,ReleaseObject:async()=>{},bg:{
+  TBGFileOpenMode:{fomRead:'read'},app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}},
+ }})};
+ const baseline=await savedCopyDigest({pages:()=>[page]},target);
+ assert.equal(baseline,createHash('sha256').update(saved).digest('hex'));
+ const digest=await savedCopyDigest({pages:()=>[page]},target);
+ assert.notEqual(digest,baseline);
+ assert.equal(digest,null);
+ assert.equal(await readSavedBytes(page,{path:target,limit:1_048_576,unsizedStream:true}),saved.toString('base64'));
 });
 
 test('a lost Save response still reconciles within the inspect wire budget at 200 nodes', async()=>{
@@ -1265,6 +1287,31 @@ async function restSavePage(modified, restReference = true) {
  page.click=async item=>{if(item.symbol==='native-save'){page.events.push('native_save');page.save();page.menu=false;return;}return click(item);};
  return page;
 }
+
+for(const state of ['draft','rest','collision','replacement'])
+test('bound draft Save only writes its new destination: '+state,async()=>{
+ const page=await restSavePage([false],state==='rest');
+ const preparation=page.context.__loginomDockPreparationV1;
+ const {packageNode}=preparation.receipts.get('prepared');
+ preparation.packageStateIdentity={id:1,node:state==='replacement'?{}:packageNode};
+ page.packagePath=null;
+ const path='/user/data/packages/first-save.lgp',existing={nodes:[],edges:[]};
+ if(state==='collision')page.storage.set(path,existing);
+ const engine=runtime(page,{getStorageBinding:()=>page.storageBinding});
+ const quitPackage={documentId:'doc',packageId:1,path:null};
+ await assert.rejects(engine.run('package.save_checkpoint',{path,conflict_policy:'replace'},{quitPackage}),/Invalid quit Save target/);
+ const outcome=await engine.run('package.save_checkpoint',{path,conflict_policy:'fail'},{quitPackage});
+ if(state==='draft'||state==='rest'){
+  assert.equal(outcome.status,'SUCCEEDED',JSON.stringify(outcome));
+  assert.equal(outcome.output.package_ref.path,path);
+  assert.equal(outcome.output.reopened,state==='rest');
+  assert.equal(page.saveWrites,1);
+ }else{
+  assert.notEqual(outcome.status,'SUCCEEDED');
+  assert.equal(page.saveWrites,0);
+  assert.deepEqual(page.storage.get(path),state==='collision'?existing:undefined);
+ }
+});
 
 const saveJournalSecret='fixture-save-journal-value-2604';
 
