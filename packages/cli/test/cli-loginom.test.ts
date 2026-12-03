@@ -398,6 +398,42 @@ describe.skipIf(process.platform !== "linux")("loginom commands with the real No
     expect(await fs.readdir(fixture.profile)).not.toContain(".writer")
   }, 120_000)
 
+  test.each(["check", "setup"])("loginom %s reports policy revocation during validation", async (action) => {
+    const fixture = await setupFixture(undefined, false, true)
+    expect(await loginom(fixture, ["status", "--format=json"])).toMatchObject({ code: 0 })
+    const config = path.join(fixture.profile, "config", "network.json")
+    await fs.writeFile(config, JSON.stringify({ network: "online" }))
+    const release = Promise.withResolvers<void>()
+    using stand = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch() {
+        await fs.writeFile(config, JSON.stringify({ network: "device" }))
+        await release.promise
+        return new Response(null, { status: 204 })
+      },
+    })
+    // Linux routes this address to the loopback listener. Product policy requires explicit admission for it.
+    const candidate = { ...login, url: `http://0.0.0.0:${stand.port}/app/` }
+    const root = path.join(fixture.profile, "loginom")
+    const store = connectionStore(path.join(root, "connection"), cliCredentials("linux", { root, resources: fixture.resources }))
+    await store.stage({ ...candidate, revision: 1, generation: 1, apiKey: "" })
+    await store.activate(1)
+    try {
+      const args = [action, "--headless", "--format=json"]
+      if (action === "setup") args.push("--stdin-json")
+      const result = await loginom(fixture, args, JSON.stringify(candidate), { NO_PROXY: "*", no_proxy: "*" })
+      expect(result).toMatchObject({
+        code: 1,
+        json: { ok: false, code: "LOGINOM_NETWORK_REVOKED" },
+      })
+      expect(result.stderr).toContain("Сетевая политика отозвала доступ к Loginom.")
+      expect(await loginom(fixture, ["status", "--format=json"])).toMatchObject({ json: { generation: 1 } })
+    } finally {
+      release.resolve()
+    }
+  }, 30_000)
+
   test.skipIf(process.env.LOGINOM_AI_AGENT_TEST_DESTINATION_TMPFS !== "1")(
     "standalone loginom commands obey the protected network policy",
     async () => {

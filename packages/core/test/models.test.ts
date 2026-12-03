@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent"
-import * as HostNetwork from "@opencode/core/host-network"
+import { HostNetwork } from "@opencode/core/host-network"
 import { Money } from "@opencode/schema/money"
 import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"

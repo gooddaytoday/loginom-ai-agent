@@ -103,6 +103,19 @@ export LOGINOM_DOCK_TEST_BROWSER="$("$node" -p 'require("./packages/loginom-runt
 
 If Chromium reports `No usable sandbox!`, check whether the host permits user namespaces for that binary. On a host with a compatible administrator-installed SUID sandbox helper, copy the pinned Chromium directory to a temporary directory, add a `chrome-sandbox` symlink beside `chrome` pointing to the root-owned helper, and set `LOGINOM_DOCK_TEST_BROWSER` to that copy of `chrome`. Keep `LOGINOM_AI_AGENT_TEST_BROWSERS` on the original browser cache for the separate resource-staging test.
 
+Run the destination policy regressions (M5 and M7) with the pinned inputs above. The network namespace keeps the fixture address local, and the nested user namespace runs Chromium with the caller's nonzero UID.
+
+```sh
+cd packages/loginom-host
+test -x "$LOGINOM_DOCK_TEST_BROWSER" &&
+LOGINOM_AI_AGENT_TEST_DESTINATION_TMPFS=1 GITHUB_ACTIONS=false unshare --map-root-user --net bash -euc '
+  ip link set lo up
+  ip address add 192.0.2.2/32 dev lo
+  exec unshare --map-user "$1" --map-group "$2" "${@:3}"
+' bash "$(id -u)" "$(id -g)" bun run test test/connection-validation.test.ts \
+  --test-name-pattern 'admitted origins reach Chromium|revoking an admitted origin'
+```
+
 Run `bun run typecheck` from `packages/loginom-host`.
 
 ## Уточнение области ветки node-javascript (2026-10-14)

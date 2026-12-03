@@ -1,4 +1,4 @@
-import * as HostNetwork from "../host-network.js"
+import { HostNetwork } from "../host-network.js"
 import { LLMClient, RequestExecutor } from "@opencode/ai/route"
 import { Effect, Layer, Option } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http"
