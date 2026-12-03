@@ -474,10 +474,16 @@ export function PackageChangesCard(props: {
       if (
         session()?.visit !== current.visit ||
         current.server.client !== client ||
-        (owner && connection() !== owner) ||
         (mutatesCopy && latest !== card().turnID)
       ) {
         send({ kind: "failure", failure: "stale" })
+
+        return
+      }
+
+      if (owner && connection() !== owner) {
+        // Draft actions already wait for the journal to confirm the new generation.
+        send(draft ? { kind: "cancel" } : { kind: "failure", failure: "stale" })
 
         return
       }

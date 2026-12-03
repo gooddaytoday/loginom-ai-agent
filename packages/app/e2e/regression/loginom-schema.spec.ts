@@ -282,7 +282,7 @@ for (const width of [1440, 390]) {
     await replace.click()
     await interruptReplacementReply()
     await confirm.click()
-    await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+    await expect(card.getByRole("alert")).toHaveText("Замена исходного пакета не подтверждена.")
     expect(calls).toEqual([{
       method: "replace-original",
       input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true },

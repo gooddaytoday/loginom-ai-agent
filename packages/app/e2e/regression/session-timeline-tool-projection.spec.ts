@@ -256,6 +256,90 @@ test("D4c saves an open draft after reconnecting the same account", async ({ pag
   await expect(viewer).toHaveCount(0)
 })
 
+for (const newTimeline of [false, true]) {
+  const timeline = newTimeline ? "new timeline" : "original timeline"
+
+  for (const width of [1440, 390]) {
+    const connections = [
+      { name: "same account and server", changes: {} },
+      { name: "different account", changes: { username: "another-user" } },
+      { name: "different server", changes: { url: "https://another-loginom.example/app/" } },
+    ]
+
+    for (const { name, changes } of connections) {
+      test(`D4c reconnects during the save check (${name}, ${timeline}, ${width}px)`, async ({ page }, testInfo) => {
+        const connection = loginomSettingsFixture()
+        const atNewGeneration = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Literal(5) }) }))
+        const releaseMessages = Promise.withResolvers<void>()
+        let connected = connection.status
+        let checkingMessages = false
+
+        const { card, calls, revision, sessionID, version } = await setupPackageChanges(page, {
+          width,
+          newTimeline,
+          onRpc(request) {
+            if (request.rpcID === "loginom.connection" && request.method === "status")
+              return { output: { ok: true, value: connected } }
+
+            return connection.onRpc?.(request)
+          },
+        })
+
+        const viewer = card.getByRole("button", { name: "Посмотреть в Loginom" })
+        const save = card.getByRole("button", { name: "Сохранить новой версией" })
+        const wrongConnection = changes.username !== undefined || changes.url !== undefined
+        const reason = card.getByRole("alert").getByText("Подключитесь к серверу Loginom под учётной записью, в которой создан черновик.")
+        await expect(viewer).toBeVisible()
+        await expect(save).toBeEnabled()
+        await page.route(
+          (url) => url.pathname === `/api/session/${sessionID}/message` &&
+            url.searchParams.get("limit") === "20" && url.searchParams.get("order") === "desc",
+          async (route) => {
+            checkingMessages = true
+            await releaseMessages.promise
+            await route.fallback()
+          },
+          { times: 1 },
+        )
+
+        try {
+          await save.click()
+          await expect.poll(() => checkingMessages).toBe(true)
+          const status = wrongConnection ? undefined : page.waitForResponse((response) =>
+            new URL(response.url()).pathname.endsWith("/loginom.package-copy/status") &&
+            atNewGeneration(response.request().postDataJSON()),
+          )
+          connected = { ...connected, ...changes, generation: 5 }
+          await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+          if (status) expect((await status).ok()).toBe(true)
+          else await expect(reason).toBeVisible()
+          await expect(viewer).toHaveCount(0)
+        } finally {
+          releaseMessages.resolve()
+        }
+
+        await expect(card).toHaveAttribute("aria-busy", "false")
+        expect(calls).toEqual([])
+
+        if (wrongConnection) {
+          await expect(reason).toBeVisible()
+          await expect(save).toBeDisabled()
+
+          return
+        }
+
+        await expect(save).toBeEnabled()
+        await expect(card.getByRole("alert")).toHaveCount(0)
+        await save.click()
+        await expect(card.getByRole("status")).toHaveText(`Сохранено новой версией: Продажи — v2.lgp ${version}`)
+        expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
+        await card.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath("saved-after-reconnect.png"), animations: "disabled" })
+      })
+    }
+  }
+}
+
 for (const width of [1440, 390]) {
   test(`D4c explains an unconfirmed draft after reconnecting and checks the next connection at ${width}px`, async ({ page }, testInfo) => {
     const connection = loginomSettingsFixture()
@@ -1392,12 +1476,12 @@ for (const newTimeline of [false, true]) {
           response.resolve()
         }
 
-        await expect(card.getByRole("status")).toHaveText("Не удалось проверить состояние пакета в Loginom.")
+        await expect(card.getByRole("status")).toHaveText("Не удалось подтвердить состояние пакета в Loginom.")
         await expect(resume).toHaveCount(0)
         await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
         expect(calls).toEqual([request])
         await card.getByRole("button", { name: "Повторить проверку" }).click()
-        await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+        await expect(card.getByRole("alert")).toHaveText("Замена исходного пакета не подтверждена.")
         await expect(resume).toBeEnabled()
         const readsBeforeSchema = statusReads()
 
@@ -1409,7 +1493,7 @@ for (const newTimeline of [false, true]) {
         await returnToConversation.click()
         await expect.poll(statusReads).toBeGreaterThan(readsOnSchema)
         await expect(resume).toBeEnabled()
-        await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+        await expect(card.getByRole("alert")).toHaveText("Замена исходного пакета не подтверждена.")
         await expect(replace).toHaveCount(0)
         expect(calls).toEqual([request])
 
