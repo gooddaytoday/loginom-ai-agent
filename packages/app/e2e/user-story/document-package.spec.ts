@@ -264,9 +264,19 @@ for (const viewport of [
     await page.getByLabel("Локальный пакет (.lgp)").fill(`/fixture/${filename}`)
     await expect(page.getByRole("button", { name: "Далее" })).toBeDisabled()
     await page.getByRole("checkbox", { name: "PDF" }).check()
-    await page.getByRole("radio", { name: "Своё" }).check()
+    await expect(page.getByRole("radio", { name: "Кратко", exact: true })).toHaveAccessibleDescription(
+      "Назначение и основные шаги",
+    )
+    await expect(page.getByRole("radio", { name: "Подробно", exact: true })).toHaveAccessibleDescription(
+      "Каждый узел и поток данных",
+    )
+    const custom = page.getByRole("radio", { name: "Своё", exact: true })
+    await expect(custom).toHaveAccessibleDescription("Агент напишет документ по вашему описанию")
+    await custom.check()
     await expect(page.getByRole("button", { name: "Далее" })).toBeDisabled()
-    await page.getByLabel("Какая документация нужна").fill("Укажите, какие данные нужны на входе.")
+    const description = page.getByLabel("Какая документация нужна")
+    await expect(description).toHaveAttribute("placeholder", /инструкцию для бизнес-пользователя/)
+    await description.fill("Укажите, какие данные нужны на входе.")
     await page.getByRole("checkbox", { name: "Word" }).check()
     await page.getByRole("checkbox", { name: "Markdown" }).check()
     await page.screenshot({ path: info.outputPath(`formats-${viewport.width}.png`) })

@@ -14,18 +14,25 @@ The verification command opens the reports from disk.
     python3 documentation-oracle.py verify before.json <scope> <run> \
       <original-before.lgp> <original-after.lgp> --package demo.lgp \
       --formats pdf docx md --node 'Источник' --node 'Калькулятор' \
-      --link 'Источник[.]DataSet\s*→\s*Калькулятор[.]DataSource'
+      --link 'Источник.DataSet → Калькулятор.DataSource'
 
-Choose the node names and directed link patterns from the source graph before the
-run. Repeat --node and --link for each expected node and link. The inventory
-compares persistent entries inside scope. It allows the retained package copy,
-selected reports, and the generator's structure and draft in the run folder.
+Record exact node names and directed port-to-port links from the source graph
+before the run. Repeat --node and --link for each record. Omit --link when the
+graph has no links. Use the wizard's custom content field to ask for this
+graph-only format, with one short plain-text paragraph per record.
+
+    Опиши граф пакета. Для каждого узла выведи «Узел: <имя>».
+    Для каждой связи выведи «Связь: <узел>.<выход> → <узел>.<вход>».
+    Разделяй записи пустой строкой. Выведи только записи графа.
+
+The inventory compares persistent entries inside scope. It allows the retained
+package copy, selected reports, and the generator's structure and draft in the
+run folder.
 """
 
 import argparse
 import hashlib
 import json
-import re
 import subprocess
 from pathlib import Path
 from xml.etree import ElementTree
@@ -62,6 +69,30 @@ def text(path):
             for paragraph in document.findall(".//w:p", ns)
         )
     return path.read_text(encoding="utf-8")
+
+
+def directed_link(line):
+    source, separator, target = line.partition("→")
+    if not separator or not source.strip() or not target.strip() or "→" in target:
+        raise ValueError(f"expected a directed link, got {line!r}")
+    return f"{source.strip()} → {target.strip()}"
+
+
+def graph(contents):
+    nodes, links = set(), set()
+    for line in contents.splitlines():
+        line = " ".join(line.split())
+        if not line:
+            continue
+        prefix, _, value = line.partition(":")
+        value = value.strip()
+        if prefix == "Узел" and value:
+            nodes.add(value)
+        elif prefix == "Связь":
+            links.add(directed_link(value))
+        else:
+            raise ValueError(f"unrecognized graph record {line!r}")
+    return nodes, links
 
 
 def verify(args, scope):
@@ -101,12 +132,19 @@ def verify(args, scope):
     if any(not (scope / path).is_file() for path in expected):
         raise ValueError("Expected the package, reports, structure and draft to be regular files")
 
+    expected_nodes = {" ".join(node.split()) for node in args.node}
+    expected_links = {directed_link(" ".join(link.split())) for link in args.link}
     for report in reports:
-        contents = " ".join(text(scope / report).split())
-        missing_nodes = [node for node in args.node if node not in contents]
-        missing_links = [link for link in args.link if not re.search(link, contents)]
-        if missing_nodes or missing_links:
-            raise ValueError(f"{report.name}: missing nodes {missing_nodes} or links {missing_links}")
+        try:
+            nodes, links = graph(text(scope / report))
+        except ValueError as error:
+            raise ValueError(f"{report.name}: {error}") from error
+        if nodes != expected_nodes or links != expected_links:
+            raise ValueError(
+                f"{report.name}: missing nodes {sorted(expected_nodes - nodes)}, "
+                f"extra nodes {sorted(nodes - expected_nodes)}, missing links {sorted(expected_links - links)}, "
+                f"extra links {sorted(links - expected_links)}"
+            )
     print(json.dumps({"sha256": original, "reports": [report.name for report in reports]}, ensure_ascii=False))
 
 
@@ -121,7 +159,7 @@ def main():
     check.add_argument("--package", required=True)
     check.add_argument("--formats", nargs="+", required=True, choices=["pdf", "docx", "md"])
     check.add_argument("--node", action="append", required=True)
-    check.add_argument("--link", action="append", required=True)
+    check.add_argument("--link", action="append", default=[])
     args = parser.parse_args()
     try:
         scope = args.scope.resolve(strict=True)
@@ -131,7 +169,7 @@ def main():
             print(json.dumps(inventory(scope), ensure_ascii=False))
         else:
             verify(args, scope)
-    except (OSError, ValueError, re.error, KeyError, BadZipFile, ElementTree.ParseError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, BadZipFile, ElementTree.ParseError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
 
 

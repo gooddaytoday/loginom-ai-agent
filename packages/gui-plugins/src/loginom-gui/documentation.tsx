@@ -1,7 +1,7 @@
 import { documentName, type Format } from "@loginom-ai-agent/loginom-host/runner-rpc"
 import { createKeyed, createLatest, usePlugin } from "@opencode/plugin/gui"
 import { getFilename } from "@opencode/util/path"
-import { createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+import { createMemo, createSignal, createUniqueId, For, Match, onCleanup, Show, Switch } from "solid-js"
 import { PackagePicker, type PackageInput } from "./contract"
 import { formats, type ChatAction } from "./documentation-run"
 import { documentationDriver } from "./documentation-driver"
@@ -18,6 +18,7 @@ const contents = ["brief", "detailed", "custom"] as const
 export default function Documentation(props: { source?: PackageInput; onChatAction: (action: ChatAction) => void }) {
   const ctx = usePlugin<typeof definition>()
   const Button = ctx.ui.Button
+  const contentHint = createUniqueId()
   const [state, write] = createSignal<State>(initial)
   const wizard = createMemo(() => view(state()))
   const { dispatch, start, stop, check, dispose } = documentationDriver(state, write)
@@ -223,17 +224,25 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
               <fieldset class="flex flex-wrap gap-4">
                 <legend class="mb-2 font-semibold">{ctx.t("docs.content")}</legend>
                 <For each={contents}>
-                  {(item) => (
-                    <label class="flex items-center gap-2">
-                      <input
-                        type="radio"
-                        name="documentation-content"
-                        checked={wizard().form.content === item}
-                        onChange={() => dispatch({ type: "edit", form: { content: item } })}
-                      />
-                      {ctx.t(`docs.${item}`)}
-                    </label>
-                  )}
+                  {(item) => {
+                    const hint = `${contentHint}-${item}`
+
+                    return (
+                      <div class="flex flex-col gap-1">
+                        <label class="flex items-center gap-2">
+                          <input
+                            type="radio"
+                            name="documentation-content"
+                            aria-describedby={hint}
+                            checked={wizard().form.content === item}
+                            onChange={() => dispatch({ type: "edit", form: { content: item } })}
+                          />
+                          {ctx.t(`docs.${item}`)}
+                        </label>
+                        <small class="text-text-weak" id={hint}>{ctx.t(`docs.${item}Hint`)}</small>
+                      </div>
+                    )
+                  }}
                 </For>
               </fieldset>
               <Show when={wizard().form.content === "custom"}>
@@ -242,6 +251,7 @@ export default function Documentation(props: { source?: PackageInput; onChatActi
                   <textarea
                     class="rounded border border-border-base bg-background-base p-2"
                     rows="3"
+                    placeholder={ctx.t("docs.customExample")}
                     value={wizard().form.description}
                     onInput={(event) => dispatch({ type: "edit", form: { description: event.currentTarget.value } })}
                   />
