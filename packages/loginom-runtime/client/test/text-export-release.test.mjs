@@ -397,7 +397,7 @@ test('public export review still requires the original input proof when checking
  assert.equal(f.runtime.hasUnsettledWork(),true);
  assert.throws(()=>f.runtime.assertPreparationAllowed());
  f.state.portChanged=false;
- assert.equal(await check(),true);
+ assert.equal(await check(),'partial_effect');
  assert.equal(f.runtime.hasUnsettledWork(),false);
  assert.deepEqual(f.calls,['open_input_port','click']);
 });
