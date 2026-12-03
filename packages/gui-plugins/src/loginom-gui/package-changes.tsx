@@ -423,7 +423,7 @@ export function PackageChangesCard(props: {
             <Button
               id={`loginom-changes-schema-${card().turnID}`}
               size="small"
-              onClick={(event) => {
+              onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
                 const current = session()
                 const schemaDiff = diagram()
 
