@@ -2,9 +2,12 @@ import { DialogProvider } from "@opencode/ui/context/dialog"
 import { Predicate } from "effect"
 import { render } from "solid-js/web"
 import { createSignal, onCleanup } from "solid-js"
+import { createSidebarActionController } from "./sidebar-action-controller"
+import type { SidebarActions } from "./sidebar-actions"
+import { SidebarActionError } from "./sidebar-operations"
 import { ConversationSidebar, type SidebarConversation } from "./sidebar"
 
-export function mountSidebar(mode: "retry" | "timeout" | "history-error" = "retry") {
+export function mountSidebar(mode: "retry" | "timeout" | "history-error" | "actions" = "retry") {
   const host = document.createElement("div")
   host.className = "p-3 bg-v2-background-bg-deep text-v2-text-text-base"
   host.style.width = "min(280px, 100vw)"
@@ -24,6 +27,51 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" = "retr
   function SidebarFixture() {
     const [refresh, setRefresh] = createSignal(false)
     const [loaded, setLoaded] = createSignal(items.slice(-1))
+    const [pins, setPins] = createSignal<string[]>([])
+    const controller = createSidebarActionController({
+      operations: {
+        async count(id) {
+          return id === "loose" ? 1 : undefined
+        },
+        async execute(action) {
+          switch (action.type) {
+            case "rename":
+              host.dataset.renamed = action.title
+              break
+            case "move":
+              if (action.target.type === "new") throw new SidebarActionError("actionUnavailable")
+              host.dataset.moved = action.target.type
+              break
+            case "deleteConversation":
+              host.dataset.removeFiles = String(action.files)
+              break
+            case "deleteProject":
+              host.dataset.removedProject = action.id
+              break
+          }
+        },
+      },
+      notify(issue) {
+        host.dataset.actionIssue = typeof issue === "string" ? issue : issue.reason
+      },
+      moved() {},
+    })
+    const actions: SidebarActions = {
+      ...controller,
+      movedProject: () => undefined,
+      pinned: (id) => pins().includes(id),
+      togglePin(id) {
+        setPins((previous) => (previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id]))
+      },
+      openSettings(directory) {
+        host.dataset.settings = directory
+      },
+      canManage: () => true,
+      confirmText: (key, name) => `${key} ${name}`,
+      issueText: (issue) => (typeof issue === "string" ? issue : issue.reason),
+      locale: () => "ru-RU",
+      filesLabel: (key, count) => `${key} ${count}`,
+    }
     const [active, setActive] = createSignal<string>()
     const [draftID, setDraftID] = createSignal<string>()
     const refreshRows = () => setRefresh(true)
@@ -47,6 +95,7 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" = "retr
     return (
       <ConversationSidebar
         text={(key) => key}
+        actions={mode === "actions" ? actions : undefined}
         projects={[
           {
             id: "reports",
@@ -58,7 +107,15 @@ export function mountSidebar(mode: "retry" | "timeout" | "history-error" = "retr
           },
           { id: "other", directory: "/other", title: "Другой проект", conversations: [] },
         ]}
-        conversations={[{ id: "loose", title: "Разговор без проекта", created: 0, active: false, activity: "running" }]}
+        conversations={[
+          {
+            id: "loose",
+            title: "Разговор без проекта",
+            created: 0,
+            active: false,
+            activity: mode === "actions" ? "idle" : "running",
+          },
+        ]}
         onLoadProjectSessions={async (id, limit) => {
           if (id !== "reports") return false
 

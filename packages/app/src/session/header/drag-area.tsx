@@ -38,15 +38,14 @@ export function SessionHeaderDrag(props: { pane?: HTMLElement; gap?: HTMLElement
 
     if (!pane || !gap || !row) return
 
-    // The gap spans the row's width between the title and the actions; the area takes the row's full height.
+    // The gap tracks the space left by the title, including when actions share a separate track.
     const measure = () => {
       const box = gap.getBoundingClientRect()
-      const bounds = row.getBoundingClientRect()
       const origin = pane.getBoundingClientRect()
       setRect(
         box.width < minWidth
           ? undefined
-          : { x: box.left - origin.left, y: bounds.top - origin.top, width: box.width, height: bounds.height },
+          : { x: box.left - origin.left, y: box.top - origin.top, width: box.width, height: box.height },
       )
     }
 
