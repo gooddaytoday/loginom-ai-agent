@@ -270,6 +270,12 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
           window:{path,modified:false,nodeCount:0,linkCount:0},lastConfirmedStep:null,graphSinceLastConfirmedStep:'unknown'});
       }
       if (operation === 'packageCopy') {
+        if (input.action === 'restore-previous') {
+          let changedPath;
+          void copiesFor().execute(input.action, input, undefined, undefined, path => { changedPath = path; })
+            .then(output => reply({output, changedPath}), error => reply({failure:{code:error.code,data:error.data}}));
+          return;
+        }
         const first = !existsSync(${JSON.stringify(copyEffects)});
         appendFileSync(${JSON.stringify(copyEffects)}, input.action + '\\n');
         if (input.action === 'save-version' && input.revision.startsWith('c')) interruptedSave = true;
@@ -824,12 +830,35 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         size: expectedCopy.length, time: Date.parse("2026-12-02T00:00:00.000Z") },
     })))
     expect(await checkBeforeContinue(q3Session)).toEqual({ ready: true, resolvedCopyByUser: true, acceptedCalls })
+    const q3Journal = packageCopyJournal(join(root, "runtime"), connection, createHash("sha256").update(q3Session).digest("hex"))
+    const oldBackup = "/fixture/old-rollback-backup.lgp"
+    const backupID = "7".repeat(64)
+    const journal = JSON.parse(await readFile(q3Journal, "utf8"))
+    await writeFile(q3Journal, JSON.stringify({
+      ...journal,
+      backups: { [oldBackup]: { original: q3.copy, recordID: backupID, restored: true } },
+    }))
+    const beforeReplay = await readFile(q3.copyFile)
+    expect(await host.request("packageCopy", {
+      run: "q3", action: "restore-previous", backupPath: oldBackup, recordID: backupID,
+    })).toEqual({ output: { path: q3.copy } })
+    expect(await readFile(q3.copyFile)).toEqual(beforeReplay)
     await host.request("release", { run: "q3" })
     await host.close()
     host = await launch()
     await host.request("connection.ready", {})
     expect(await check(q3Session, "second-copy")).toMatchObject({ status: "resolved_by_user" })
     await prepare("q3", q3Session, q3.copy)
+    await writeFile(q3.copyFile, "external edit after replay and restart")
+    const afterReplay = await write("accepted-next-copy-after-replayed-restore", "q3").catch((error: unknown) => error)
+    expect({ afterReplay, contents: await readFile(q3.copyFile, "utf8") }).toMatchObject({
+      afterReplay: {
+        message: "LOGINOM_ACCEPTED_FILE_CHANGED",
+        details: { fileConflict: { writeID: q3Outcome.writeID, contents: "copy" } },
+      },
+      contents: "external edit after replay and restart",
+    })
+    await writeFile(q3.copyFile, beforeReplay)
     expect(await call("q3", "dock_node_apply", { operation_id: "edit-accepted-copy" })).toMatchObject({
       state: "settled", _meta: { loginomFields: { step: { persistence: "step_unsaved" } } },
     })
@@ -897,7 +926,9 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         expect(await readFile(item.copyFile)).not.toEqual(before)
       }
       const effectsBefore = await readFile(effects)
-      await expect(write("accepted-next-publication-changed", run)).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
+      const foreignConflict = await write("accepted-next-publication-changed", run).catch((error: unknown) => error)
+      expect(foreignConflict).toMatchObject({ message: "LOGINOM_ACCEPTED_FILE_CHANGED" })
+      expect(foreignConflict).not.toHaveProperty("details.fileConflict")
       expect(await readFile(effects)).toEqual(effectsBefore)
       if (pending) {
         await rm(item.sourceFile)

@@ -10,16 +10,18 @@ import {
   succeeded,
   unresolvedWrite,
   type Attempt as StepAttempt,
-  type Failure,
+  type Failure as StepFailure,
   type OriginCall as StepOrigin,
-  type WriteFailure,
+  type WriteFailure as StepWriteFailure,
 } from "@loginom-ai-agent/loginom-agent/step-attempts"
-import { AcceptedWriteCall, type Step } from "@loginom-ai-agent/loginom-host/step-state"
+import { AcceptedFileConflict, AcceptedWriteCall, type Step } from "@loginom-ai-agent/loginom-host/step-state"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Option, Schema } from "effect"
 
-export type { Failure }
+type WriteFailure = StepWriteFailure & { reaccept?: string }
+
+export type Failure = Extract<StepFailure, { kind: "read" }> | WriteFailure
 
 export type Retry = { id: string; status: "pending" | "failed" }
 
@@ -52,9 +54,35 @@ type History = {
 
 const retrySource = Schema.decodeUnknownOption(Schema.NonEmptyString)
 const acceptedCalls = Schema.decodeUnknownOption(Schema.Array(AcceptedWriteCall))
+const fileConflict = Schema.decodeUnknownOption(AcceptedFileConflict)
+
+function conflictFailure({ result, messageID }: Attempt): WriteFailure | undefined {
+  if (result.state.status !== "error" || result.state.metadata?.loginomHostError !== "LOGINOM_ACCEPTED_FILE_CHANGED")
+    return
+
+  const conflict = Option.getOrUndefined(fileConflict(result.state.metadata.loginomFileConflict))
+
+  if (!conflict) return
+
+  return {
+    kind: "write",
+    id: result.id,
+    messageID,
+    tool: result.name,
+    operationId: result.id,
+    contents: conflict.contents,
+    reaccept: conflict.writeID,
+  }
+}
 
 function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failure?: WriteFailure) {
   if (failure) {
+    if (failure.reaccept) {
+      for (const [operationId, previous] of writes) {
+        if (previous.reaccept === failure.reaccept) writes.delete(operationId)
+      }
+    }
+
     writes.set(failure.operationId, failure)
 
     return
@@ -87,7 +115,7 @@ function recoverTurn(
   const restarted = turn.some((message) => message.type === "idle" && message.interruption?.reason === "restart")
 
   for (const attempt of attempts) {
-    write = unresolvedWrite(attempt) ?? (restarted ? interruptedWriteWithContents(attempt) : undefined)
+    write = conflictFailure(attempt) ?? unresolvedWrite(attempt) ?? (restarted ? interruptedWriteWithContents(attempt) : undefined)
 
     if (write) sources.set(write.id, { failure: write, messageID: attempt.messageID, call: attempt.call })
 
@@ -332,6 +360,7 @@ export function needsCheck(failure: Failure, state: State, retry?: Retry) {
   const check = checkedOperation(failure, state)?.kind
   return (
     failure.kind === "write" &&
+    !failure.reaccept &&
     check !== "released" &&
     check !== "resolved_by_user" &&
     retry?.status !== "failed" &&

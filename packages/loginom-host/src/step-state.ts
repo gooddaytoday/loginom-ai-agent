@@ -2,6 +2,10 @@ import { Schema } from "effect"
 import { stepOperationIdPattern } from "./step-operation-id"
 
 export const StepOperationId = Schema.String.check(Schema.isPattern(stepOperationIdPattern))
+export const AcceptedFileConflict = Schema.Struct({
+  writeID: Schema.String.check(Schema.isUUID()),
+  contents: Schema.Literals(["save", "copy"]),
+})
 export const ResumeWriteCheck = Schema.Struct({ sessionID: Schema.NonEmptyString })
 export const AcceptedWriteCall = Schema.Struct({ messageID: Schema.NonEmptyString, callID: Schema.NonEmptyString })
 export const ResumeWriteResult = Schema.Struct({

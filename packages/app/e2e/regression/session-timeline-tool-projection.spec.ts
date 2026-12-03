@@ -3008,6 +3008,7 @@ for (const { width, copy, saveAs = false } of [
       let accepted = false
       let savedAs = false
       let checks = 0
+      let acceptRequests = 0
       const messageID = "msg_interrupted_save"
       const acceptedCalls = [{ callID: "prt_interrupted_save", messageID }]
 
@@ -3095,6 +3096,7 @@ for (const { width, copy, saveAs = false } of [
 
           if (method === "accept") {
             expect(body).toMatchObject({ input: { sessionID, writeID } })
+            acceptRequests++
             accepted = true
           } else if (method === "check") {
             checks++
@@ -3236,6 +3238,29 @@ for (const { width, copy, saveAs = false } of [
         path: testInfo.outputPath((copy ? "copy" : "save") + "-continued-" + width + ".png"),
         animations: "disabled",
       })
+
+      if (saveAs) {
+        history.push(assistantMessage([
+          toolPart("prt_new_save_conflict", "loginom_dock_action_run", "error", {
+            action_key: "package.save_checkpoint", operation_id: "new-save-conflict",
+          }, {
+            error: "LOGINOM_ACCEPTED_FILE_CHANGED",
+            metadata: {
+              loginomHostError: "LOGINOM_ACCEPTED_FILE_CHANGED",
+              loginomFileConflict: { writeID, contents: "save" },
+            },
+          }),
+        ], { id: "msg_new_save_conflict", parentID: id, created: 1700000013000 }))
+        await page.reload()
+        await expect(check).toHaveCount(0)
+        await expect(acceptAgain).toBeEnabled()
+        await expect(page.getByRole("heading", { name: "Файл изменился после принятия" })).toBeVisible()
+        await page.screenshot({ path: testInfo.outputPath("save-conflict-" + width + ".png"), animations: "disabled" })
+        await acceptAgain.click()
+        await expect(acceptedHeading).toBeVisible()
+        expect(acceptRequests).toBe(2)
+        expect(checks).toBe(1)
+      }
     },
   )
 }

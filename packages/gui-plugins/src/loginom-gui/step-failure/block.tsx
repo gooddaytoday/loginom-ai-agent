@@ -37,9 +37,13 @@ export default function Block(props: {
   const accepted = () => checked()?.kind === "resolved_by_user"
   const resolved = () => applied() || accepted()
   const copy = () => props.failure.kind === "write" && props.failure.contents === "copy"
+  const reaccept = () => props.failure.kind === "write" ? props.failure.reaccept : undefined
 
   const acceptWriteID = () => {
     const value = checked()
+    const conflict = reaccept()
+
+    if (conflict) return value?.kind === "resolved_by_user" ? undefined : conflict
 
     if (value?.kind === "unknown" || value?.kind === "resolved_by_user") return value.acceptWriteID
   }
@@ -143,6 +147,7 @@ export default function Block(props: {
     const options = { signal, location: props.session.location, headers: { "x-opencode-session": sessionID } }
     const previous = checked()
     const byCall = props.failure.kind === "write" && props.failure.byCall
+    const conflict = reaccept()
     let result: Check = previous ?? { kind: "unknown", operationId }
 
     const rpc = props.session.server.client.rpc(WriteOutcomeRpc)
@@ -155,7 +160,8 @@ export default function Block(props: {
 
     const decoded = await WriteOutcomeRpc.methods.check.output["~standard"].validate(response)
 
-    if (!decoded.issues && (byCall || decoded.value.operationId === operationId) && operation() === operationId) {
+    if (!decoded.issues && operation() === operationId &&
+        (conflict ? decoded.value.writeID === conflict : byCall || decoded.value.operationId === operationId)) {
       const { status, step, acceptAvailable } = decoded.value
       const acceptWriteID = acceptAvailable ? decoded.value.writeID : undefined
       result =
@@ -223,8 +229,9 @@ export default function Block(props: {
 
   const copyError = async () => {
     const failure = props.failure
-    const code = failure.kind === "read" ? "LOGINOM_READ_FAILED" : "LOGINOM_WRITE_OUTCOME_CHECK_REQUIRED"
-    const text = ctx.t(failure.kind === "read" ? readMessage() : "failure.write")
+    const code = failure.kind === "read" ? "LOGINOM_READ_FAILED"
+      : reaccept() ? "LOGINOM_ACCEPTED_FILE_CHANGED" : "LOGINOM_WRITE_OUTCOME_CHECK_REQUIRED"
+    const text = ctx.t(failure.kind === "read" ? readMessage() : reaccept() ? "failure.fileChanged" : "failure.write")
 
     const ok = await ctx.system.copy(`${code}: ${text}`).then(
       () => true,
@@ -267,9 +274,11 @@ export default function Block(props: {
                 ? "failure.releasedTitle"
                 : accepted()
                   ? "failure.acceptedTitle"
-                  : pendingCheck()
-                    ? "failure.checkTitle"
-                    : "failure.title",
+                  : reaccept()
+                    ? "failure.fileChangedTitle"
+                    : pendingCheck()
+                      ? "failure.checkTitle"
+                      : "failure.title",
           )}
         </h2>
         <Show when={props.failure.kind === "read"}>
@@ -286,15 +295,17 @@ export default function Block(props: {
                     ? copy()
                       ? "failure.copyAccepted"
                       : "failure.accepted"
-                    : acceptWriteID()
-                      ? copy()
-                        ? "failure.copyAcceptExplanation"
-                        : "failure.acceptExplanation"
-                      : checked()?.kind === "not_applied"
-                        ? "failure.notApplied"
-                        : checked()?.kind === "unknown"
-                          ? "failure.unknown"
-                          : "failure.write",
+                    : reaccept()
+                      ? "failure.fileChanged"
+                      : acceptWriteID()
+                        ? copy()
+                          ? "failure.copyAcceptExplanation"
+                          : "failure.acceptExplanation"
+                        : checked()?.kind === "not_applied"
+                          ? "failure.notApplied"
+                          : checked()?.kind === "unknown"
+                            ? "failure.unknown"
+                            : "failure.write",
             )}
           </p>
           <Show when={!accepted() && !acceptWriteID()}>
@@ -325,7 +336,7 @@ export default function Block(props: {
                   disabled={!canAccept()}
                   onClick={() => void check(writeID())}
                 >
-                  {ctx.t(accepted() ? "failure.acceptAgain" : "failure.accept")}
+                  {ctx.t(accepted() || reaccept() ? "failure.acceptAgain" : "failure.accept")}
                 </Button>
               )}
             </Show>

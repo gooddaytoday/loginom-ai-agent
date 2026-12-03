@@ -345,6 +345,8 @@ export default {
   "failure.copyAcceptExplanation": "The copy preparation outcome is unknown. The current copy and the original if present will be the starting point for further changes.",
   "failure.acceptExplanation": "The Save outcome is unknown. The current file contents will be the starting point for further changes.",
   "failure.accept": "Accept current contents",
+  "failure.fileChangedTitle": "File changed after acceptance",
+  "failure.fileChanged": "Review and accept the current contents before writing again.",
   "failure.acceptAgain": "Accept current contents again",
   "failure.copyAccepted": "The copy preparation outcome is unknown. The copy and the original if present were accepted for further changes.",
   "failure.acceptedTitle": "File contents accepted",

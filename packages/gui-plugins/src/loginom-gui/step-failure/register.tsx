@@ -200,7 +200,7 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
       const history = histories[sessionKey]?.()
 
       return history?.writes.find((failure) => {
-        if (!failure.contents || failure.step?.outcome === "not_applied") return false
+        if (!failure.contents || failure.reaccept || failure.step?.outcome === "not_applied") return false
         const check = checkedOperation(failure, stateFor(sessionKey, failure))
 
         return check === undefined || check.kind === "unknown"

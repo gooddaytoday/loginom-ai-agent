@@ -54,7 +54,7 @@ const Record = Schema.Struct({
   createdAt: Schema.Number,
   settledAt: Schema.optional(Schema.Number),
   dispatchedAt: Schema.optional(Schema.Number),
-  persistedPath: Schema.optional(path),
+  changedPath: Schema.optional(path),
 })
 export type WriteRecord = typeof Record.Type
 const retentionMs = 24 * 60 * 60 * 1000
@@ -162,9 +162,9 @@ export async function writeOutcomes(
   }
   function confirmedFile(entry: WriteRecord) {
     if (entry.status !== "applied") return
-    if (entry.effect !== "save") return entry.persistedPath
+    // Older Package Copy records kept the receipt's path, including on replay.
+    if (entry.effect !== "save") return entry.changedPath
     if (entry.receipt.fresh && entry.step?.persistence === "saved_through") return entry.step.save?.path
-    if (!entry.step && entry.priorAcceptance) return entry.baseline.packagePath
   }
   function acceptanceFor(server: string, packagePath: string) {
     const key = pathKey(packagePath)
@@ -190,7 +190,7 @@ export async function writeOutcomes(
   }
   await prune(Date.now())
   return {
-    async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance" | "acceptedTargets" | "acceptedPublication" | "checkedTargets" | "dispatchedAt" | "persistedPath">) {
+    async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance" | "acceptedTargets" | "acceptedPublication" | "checkedTargets" | "dispatchedAt" | "changedPath">) {
       await prune(Date.now())
       // Package Copy can explicitly resume its own durable runtime journal.
       // Every other active or unknown write still participates in admission.
@@ -259,8 +259,10 @@ export async function writeOutcomes(
       const target = accepted && (accepted.settledAt ?? accepted.createdAt) === acceptedAt
         ? acceptedTargets(accepted).find((target) => pathKey(target.path) === pathKey(path))
         : undefined
-      if (!target) throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
-      return { path, file: target.file }
+      if (!target || !accepted) throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
+      const contents = accepted.effect === "save" ? "save" as const : "copy" as const
+      const fileConflict = accepted.chat === entry.chat ? { writeID: accepted.id, contents } : undefined
+      return { path, file: target.file, fileConflict }
     }),
     resumeAcceptances(chat: string) {
       const accepted = [...entries.values()].filter((entry) => entry.chat === chat && entry.status === "resolved_by_user")
