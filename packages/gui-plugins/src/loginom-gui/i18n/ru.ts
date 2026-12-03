@@ -518,6 +518,7 @@ export default {
   "diagnostics.policyIssue.syntax": "В файле политики ошибка синтаксиса JSON.",
   "diagnostics.policyIssue.unreadable": "Не удалось прочитать файл политики.",
   "diagnostics.policyIssue.document": "Политика должна быть объектом JSON.",
+  "diagnostics.policyIssue.unsupported": "В политике есть неподдерживаемый параметр или значение.",
   "diagnostics.policyIssue.updates": "Укажите в updates значение on или off.",
   "diagnostics.policyIssue.channel": "Укажите в channel значение stable или unstable.",
   "diagnostics.policyIssue.feedUrl": "Укажите в feedUrl адрес HTTPS без данных для входа, запроса и фрагмента.",

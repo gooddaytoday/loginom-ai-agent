@@ -63,7 +63,7 @@ export async function diagnostics(
     const policyFile = network?.policy.file ?? policyPath()
     const issue = network?.policy.kind === "invalid" ? network.policy.reason : undefined
     const policy: DiagnosticsStatus["policy"] = issue
-      ? { state: "invalid", issue: issue === "format" ? "syntax" : issue === "read" ? "unreadable" : issue === "unsupported" ? "document" : issue }
+      ? { state: "invalid", issue: issue === "format" ? "syntax" : issue === "read" ? "unreadable" : issue }
       : network
         ? { state: network.policy.kind === "valid" ? "present" : "absent" }
         : await policyStatus(policyFile)
