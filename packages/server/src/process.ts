@@ -260,5 +260,6 @@ function unavailable(status: Status.State) {
  * graceful restarts and unclean deaths alike — no shutdown hook participates.
  */
 const installRestartContinuity = Effect.fnUntraced(function* (restart: SessionRestart.Interface) {
+  yield* restart.removeTemporaryForks
   yield* Effect.forkScoped(restart.resumeSuspendedSessions)
 })

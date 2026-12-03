@@ -8,6 +8,10 @@ export const skillDraftMarker = "loginomOwnSkillDraft"
 export const ConversationSkillRpc = Rpc.define({
   id: "loginom.conversation-skill",
   methods: {
+    fork: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.String })),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: Schema.String })),
+    },
     available: {
       input: Schema.toStandardSchemaV1(Schema.Struct({})),
       output: Schema.toStandardSchemaV1(Schema.Struct({ available: Schema.Boolean })),

@@ -8,7 +8,8 @@ import type { OpenCodeClient, SessionInfo } from "@opencode/client/promise"
 import { usePlugin, type ServerRef } from "@opencode/plugin/gui"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { createResource, createSignal, For, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { acceptsConversationDraft, type ConversationDraftRequest } from "./catalog-machine"
 import type definition from "./index"
 import { conversationSkillOutcome } from "./machine"
 
@@ -60,11 +61,16 @@ async function prepareDraft(client: OpenCodeClient, source: SessionInfo, display
     throw new Error("Conversation is no longer available for drafting")
 
   // Once a copy is requested, keep the request alive across navigation so we can remove it.
-  const copy = await client.session.fork({ sessionID: source.id }, { signal: AbortSignal.timeout(30_000) })
-  const sessionID = copy.id
+  const { sessionID } = await client.rpc(ConversationSkillRpc).fork(
+    { sessionID: source.id },
+    {
+      location: current.location,
+      headers: { "x-opencode-session": source.id },
+      signal: AbortSignal.timeout(30_000),
+    },
+  )
 
   try {
-    await client.session.update({ sessionID, archived: true }, { signal: AbortSignal.timeout(15_000) })
     const id = SessionMessage.ID.create()
     await client.session.prompt(
       {
@@ -97,36 +103,59 @@ export function ConversationSkillPicker(props: {
   const lifetime = new AbortController()
   onCleanup(() => lifetime.abort())
   const signal = AbortSignal.any([lifetime.signal, ctx.signal])
-  const [picked, setPicked] = createSignal<string>()
-  const [failed, setFailed] = createSignal(false)
-  const target = () => {
-    const workspace = router.workspace()
-    const server = workspace ? ctx.servers.get(workspace.server) : props.profileServer
-    if (server?.connected) return { client: server.client, directory: workspace?.directory }
-  }
+  const [request, setRequest] = createSignal<ConversationDraftRequest>({ kind: "idle" })
+  const target = createMemo(
+    () => {
+      const workspace = router.workspace()
+      const server = workspace ? ctx.servers.get(workspace.server) : props.profileServer
+      if (!server?.connected) return
+
+      const directory = workspace?.directory || server.data.location.default().directory || undefined
+      return { client: server.client, server: server.id, directory }
+    },
+    undefined,
+    {
+      equals: (left, right) =>
+        left?.client === right?.client && left?.server === right?.server && left?.directory === right?.directory,
+    },
+  )
+  createEffect(
+    on(
+      target,
+      () => {
+        const current = request()
+        if (current.kind === "pending") current.attempt.controller.abort()
+        setRequest({ kind: "idle" })
+      },
+      { defer: true },
+    ),
+  )
   const [items, { refetch }] = createResource(target, ({ client, directory }) =>
     conversations(client, directory, AbortSignal.any([signal, AbortSignal.timeout(15_000)])).catch(() => undefined),
   )
   const formatDate = new Intl.DateTimeFormat(ctx.locale.locale(), { dateStyle: "medium" })
 
   async function pick(session: SessionInfo) {
-    const current = target()
-    if (!current || picked()) return
+    const scope = target()
+    if (!scope || request().kind === "pending") return
 
-    setPicked(session.id)
-    setFailed(false)
+    const attempt = { scope, controller: new AbortController() }
+    const active = () => !signal.aborted && acceptsConversationDraft(request(), attempt, target())
+    setRequest({ kind: "pending", attempt })
+
     try {
       const draft = await prepareDraft(
-        current.client,
+        scope.client,
         session,
         t("conversationSkill.request"),
-        AbortSignal.any([signal, AbortSignal.timeout(180_000)]),
+        AbortSignal.any([signal, attempt.controller.signal, AbortSignal.timeout(180_000)]),
       )
-      if (!signal.aborted) props.openDraft(draft, session.title || t("conversationSkill.untitled"))
+      if (!active()) return
+
+      setRequest({ kind: "idle" })
+      props.openDraft(draft, session.title || t("conversationSkill.untitled"))
     } catch {
-      if (!signal.aborted) setFailed(true)
-    } finally {
-      setPicked(undefined)
+      if (active()) setRequest({ kind: "failed" })
     }
   }
 
@@ -138,7 +167,7 @@ export function ConversationSkillPicker(props: {
           {t("conversationSkill.loading")}
         </p>
       </Show>
-      <Show when={!items.loading && !items()}>
+      <Show when={!items.loading && (!target() || !items())}>
         <div class="flex flex-wrap items-center gap-2">
           <p role="status" class="text-sm text-v2-text-text-muted">
             {t("conversationSkill.listFailed")}
@@ -146,7 +175,7 @@ export function ConversationSkillPicker(props: {
           <ui.Button onClick={() => void refetch()}>{t("conversationSkill.retry")}</ui.Button>
         </div>
       </Show>
-      <Show when={!items.loading && items()}>
+      <Show when={!items.loading && target() && items()}>
         {(sessions) => (
           <Show
             when={sessions().length}
@@ -159,7 +188,7 @@ export function ConversationSkillPicker(props: {
                     <button
                       type="button"
                       class="flex w-full items-center justify-between gap-2 rounded-md border border-v2-border-border-muted px-3 py-2 text-start text-sm hover:bg-v2-background-bg-layer-02 disabled:opacity-60"
-                      disabled={!!picked()}
+                      disabled={request().kind === "pending"}
                       onClick={() => void pick(session)}
                     >
                       <span class="min-w-0 wrap-anywhere">
@@ -177,12 +206,12 @@ export function ConversationSkillPicker(props: {
           </Show>
         )}
       </Show>
-      <Show when={picked()}>
+      <Show when={request().kind === "pending"}>
         <p role="status" class="text-sm text-v2-text-text-muted">
           {t("conversationSkill.waiting")}
         </p>
       </Show>
-      <Show when={failed()}>
+      <Show when={request().kind === "failed"}>
         <p role="alert" class="text-sm text-v2-state-fg-error">
           {t("conversationSkill.failed")}
         </p>

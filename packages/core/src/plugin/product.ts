@@ -144,6 +144,10 @@ export const plugins: readonly InternalPlugin[] = [
         }
         const product = createLoginomAgent(readSession, {
           terminalDisabled: policy.terminalDisabled,
+          createSkillDraftFork: (id) => Effect.runPromise(decodeSessionID(id).pipe(
+            Effect.flatMap((sessionID) => sessions.fork({ sessionID, temporary: true })),
+            Effect.map((copy) => copy.id),
+          )),
           readMessage: (input) => Effect.runPromise(sessions.message(input)),
           bindOwnSkills: policy.ownSkills,
           registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),

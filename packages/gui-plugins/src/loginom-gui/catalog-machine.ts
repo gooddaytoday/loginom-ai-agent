@@ -149,6 +149,21 @@ export async function readSkillSelection(input: readonly File[], directory: bool
   }
 }
 
+export type ConversationDraftAttempt = { scope: object; controller: AbortController }
+export type ConversationDraftRequest =
+  | { kind: "idle" }
+  | { kind: "pending"; attempt: ConversationDraftAttempt }
+  | { kind: "failed" }
+
+export function acceptsConversationDraft(
+  request: ConversationDraftRequest,
+  attempt: ConversationDraftAttempt,
+  scope: object | undefined,
+) {
+  return request.kind === "pending" && request.attempt === attempt && attempt.scope === scope &&
+    !attempt.controller.signal.aborted
+}
+
 export type SkillAction = "try" | "enable" | "disable"
 
 export type CatalogOperation =

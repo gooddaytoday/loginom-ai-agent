@@ -164,6 +164,7 @@ export const pluginID = "loginom.product"
 
 export function usesSessionRpcLocation(rpcID: string, method: string) {
   return (
+    (rpcID === ConversationSkillRpc.id && method === "fork") ||
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
     (rpcID === LoginomWorkRpc.id && method === "busy")
@@ -180,6 +181,7 @@ export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
   options: {
     terminalDisabled: boolean
+    createSkillDraftFork: (sessionID: string) => Promise<string>
     readMessage: ReadNodeOutputMessage
     bindOwnSkills: ReturnType<typeof ownSkillsProfile>
     registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
@@ -1197,6 +1199,12 @@ export default (
     await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
     await ctx.rpc.register(ConversationSkillRpc, {
       available: async () => ({ available: skillDraftAvailable() }),
+      async fork({ sessionID }) {
+        if (!skillDraftAvailable() || !(await ownsSession(sessionID)))
+          throw new Error("Conversation is unavailable for skill drafting")
+
+        return { sessionID: await options.createSkillDraftFork(sessionID) }
+      },
     })
     const unsubscribeSkills = ownSkills.watch(() => ctx.skill.reload())
     await ctx.skill.reload()
