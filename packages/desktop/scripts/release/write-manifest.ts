@@ -155,7 +155,7 @@ const manifest = decodeManifest({
     name: productName(channel),
     appId: Product.channels[channel],
     executable: productSlug(channel),
-    uriScheme: desktopScheme(channel, platform),
+    uriScheme: desktopScheme(channel),
   },
   paths: mac
     ? {
