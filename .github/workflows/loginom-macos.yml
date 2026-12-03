@@ -23,9 +23,9 @@ on:
         type: boolean
         default: false
     secrets:
-      LOGINOM_UPDATES_S3_READ_ACCESS_KEY:
+      LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY:
         required: false
-      LOGINOM_UPDATES_S3_READ_SECRET_KEY:
+      LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY:
         required: false
   workflow_dispatch:
     inputs:
@@ -60,15 +60,11 @@ jobs:
     needs: pty
     runs-on: macos-15
     timeout-minutes: 120
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed && 'release' || '' }}
     env:
       LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
       LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
-      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ inputs.feed }}
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ inputs.feed != '' && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API || '' }}
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ inputs.feed != '' && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD || '' }}
-      LOGINOM_UPDATES_S3_ENDPOINT: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_ENDPOINT || '' }}
-      LOGINOM_UPDATES_S3_REGION: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_REGION || '' }}
-      LOGINOM_UPDATES_S3_BUCKET: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_BUCKET || '' }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed || '' }}
       # Independent of the channel: an explicit candidate input bakes browser recovery.
       LOGINOM_AI_AGENT_BROWSER_RECOVERY: ${{ inputs.browser_recovery && '1' || '0' }}
       LOGINOM_AI_AGENT_TARGET: darwin-arm64
@@ -122,9 +118,16 @@ jobs:
       - name: Build and pack Desktop
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
-          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_API || '' }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_DOWNLOAD || '' }}
+          LOGINOM_UPDATES_S3_ENDPOINT: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_ENDPOINT || '' }}
+          LOGINOM_UPDATES_S3_REGION: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_REGION || '' }}
+          LOGINOM_UPDATES_S3_BUCKET: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_BUCKET || '' }}
+          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
+          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
         run: |
+          # G01 candidates use the same ad-hoc signature as 0.4.5.
+          unset CSC_LINK
           bun run --cwd packages/desktop build
           bun run --cwd packages/desktop pack
       - name: Check the signature

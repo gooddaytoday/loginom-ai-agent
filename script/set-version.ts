@@ -3,6 +3,9 @@
 import { parseArgs } from "node:util"
 import { appendFile } from "node:fs/promises"
 import path from "node:path"
+import type semver from "semver"
+
+type Semver = typeof semver
 
 const args = parseArgs({
   args: process.argv.slice(2),
@@ -51,7 +54,7 @@ async function writeOutput(version: string) {
   if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `version=${version}\n`)
 }
 
-function requireVersion(input: string, semver: typeof import("semver")) {
+function requireVersion(input: string, semver: Semver) {
   const parsed = semver.parse(input)
   if (!parsed) throw new Error(`Invalid version ${JSON.stringify(input)}; expected X.Y.Z[-pre.N]`)
   // Build metadata is not part of a release identity and breaks tag and artifact names.
@@ -59,7 +62,7 @@ function requireVersion(input: string, semver: typeof import("semver")) {
   return parsed.version
 }
 
-function bumpVersion(version: string, bump: string | undefined, semver: typeof import("semver")) {
+function bumpVersion(version: string, bump: string | undefined, semver: Semver) {
   if (bump !== "patch" && bump !== "minor" && bump !== "major") throw new Error(`Unknown bump ${JSON.stringify(bump)}`)
   const next = semver.inc(version, bump)
   if (!next) throw new Error(`Cannot bump ${JSON.stringify(version)} from package.json`)
