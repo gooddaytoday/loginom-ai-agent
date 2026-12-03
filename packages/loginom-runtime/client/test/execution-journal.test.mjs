@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createExecutionJournal, journalCopy } from '../lib/execution-journal.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 
@@ -178,6 +178,29 @@ test('a cancelled append to a stalled journal does not hold the process exit', a
   assert.deepEqual(outcome, [1, null], 'the exit must not wait for a stalled journal request');
 });
 
+test('a stalled journal does not delay a write to another journal', { skip: process.platform === 'win32' }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-concurrent-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const blockedDirectory = join(directory, 'blocked');
+  await mkdir(blockedDirectory);
+  assert.equal(spawnSync('mkfifo', [join(blockedDirectory, 'execution-events.jsonl')]).status, 0);
+  const blocked = createExecutionJournal({ directory: blockedDirectory, metadata: {} });
+  const healthy = createExecutionJournal({ directory, metadata: {} });
+  const controller = new AbortController();
+  const deadline = AbortSignal.timeout(5000);
+  await healthy({ phase: 'before' }, { signal: deadline });
+  const refused = assert.rejects(blocked({ phase: 'blocked' }, { signal: controller.signal }), { name: 'AbortError' });
+  try {
+    await healthy({ phase: 'during' }, { signal: deadline });
+  } finally {
+    controller.abort();
+    await refused;
+  }
+  await healthy({ phase: 'after' }, { signal: deadline, terminal: true });
+  const contents = await readFile(join(directory, 'execution-events.jsonl'), 'utf8');
+  assert.deepEqual(contents.trim().split('\n').map(line => JSON.parse(line).phase), ['before', 'during', 'after']);
+});
+
 async function fifoOpenPending(pid) {
   const task = `/proc/${pid}/task`;
   const threads = await readdir(task);
@@ -198,10 +221,11 @@ for (const duringStartup of [false, true]) test(
   const env = { ...process.env };
   if (duringStartup) {
     const preload = join(directory, 'wait-for-disconnect.mjs');
+    const writerEntry = fileURLToPath(new URL('../lib/audit-file-writer.mjs', import.meta.url));
     await writeFile(preload, `
       import { once } from 'node:events';
       import { writeFileSync } from 'node:fs';
-      if (process.argv.includes(${JSON.stringify(journal)})) {
+      if (process.argv[1] === ${JSON.stringify(writerEntry)}) {
         const disconnected = once(process, 'disconnect');
         writeFileSync(${JSON.stringify(marker)}, '');
         await disconnected;
