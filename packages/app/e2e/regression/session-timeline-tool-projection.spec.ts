@@ -3559,8 +3559,18 @@ test("Loginom: checks an uncertain Save by its operation ID", async ({ page }) =
   expect(checks).toBe(1)
 })
 
-for (const scope of ["workspace", "local"] as const) {
-  test(`Loginom: checks and continues writes through the session RPC (${scope})`, async ({ page }, testInfo) => {
+for (const [scope, width, newTimeline] of [
+  ["local", 1440, false],
+  ["local", 390, false],
+  ["local", 1440, true],
+  ["local", 390, true],
+  ["workspace", 1440, false],
+  ["workspace", 390, false],
+  ["workspace", 1440, true],
+  ["workspace", 390, true],
+] as const) {
+  const layout = newTimeline ? "new timeline" : "classic timeline"
+  test(`Loginom: checks, accepts and continues writes through the session RPC (${scope}, ${layout}, ${width}px)`, async ({ page }, testInfo) => {
     const root = await mkdtemp(join(tmpdir(), "loginom-write-recovery-"))
     const entry = fileURLToPath(new URL("../utils/loginom-write-recovery-backend.ts", import.meta.url))
     const backend = spawn("bun", [entry, sessionID, scope], {
@@ -3575,25 +3585,32 @@ for (const scope of ["workspace", "local"] as const) {
           throw Error(`Loginom RPC fixture exited during startup (${code})`)
         }),
       ])
-      const { directory, url } = Schema.decodeUnknownSync(
-        Schema.Struct({ directory: Schema.String, url: Schema.String }),
+      const { directory, url, writeID, otherDirectorySessionID, otherWorkspaceSessionID } = Schema.decodeUnknownSync(
+        Schema.Struct({
+          directory: Schema.String,
+          url: Schema.String,
+          writeID: Schema.String,
+          otherDirectorySessionID: Schema.String,
+          otherWorkspaceSessionID: Schema.String,
+        }),
       )(message)
       const responses: { method: string; status: number; sessionHeader: string | undefined }[] = []
       const prompts: unknown[] = []
       await setupTimeline(page, {
         locale: "ru",
-        viewport: { width: 1440, height: 900 },
+        viewport: { width, height: 900 },
+        settings: { newTimeline },
         sessionMessages: [
           userMessage(),
           assistantMessage([
             toolPart(
               "prt_browser_recovery",
-              writeTool,
+              "loginom_dock_action_run",
               "error",
-              {},
+              { action_key: "package.save_checkpoint", operation_id: "browser-recovery" },
               {
                 error: "LOGINOM_CALL_UNCERTAIN",
-                metadata: { loginom: { v: 1, operationId: "browser-recovery", state: "settled", status: "AMBIGUOUS" } },
+                metadata: { loginom: { v: 1, operationId: "browser-recovery", state: "settled", step: unknownWriteStep } },
               },
             ),
           ]),
@@ -3640,21 +3657,42 @@ for (const scope of ["workspace", "local"] as const) {
         onPrompt: ({ body }) => void prompts.push(body),
       })
 
+      const accept = page.getByRole("button", { name: "Принять текущее содержимое", exact: true })
+      await expect(accept).toHaveCount(0)
       await page.getByRole("button", { name: "Проверить состояние", exact: true }).click()
-      const applied = page.getByRole("heading", { name: "Шаг применён" })
-      await expect(applied).toBeVisible()
-      await applied.scrollIntoViewIfNeeded()
+      await expect(accept).toBeEnabled()
+      await accept.click()
+      const accepted = page.getByRole("heading", { name: "Содержимое файла принято" })
+      await expect(accepted).toBeVisible()
+      await accepted.scrollIntoViewIfNeeded()
       expect(prompts).toEqual([])
-      await page.screenshot({ path: testInfo.outputPath(`write-check-${scope}-1440.png`), animations: "disabled" })
+      await page.screenshot({ path: testInfo.outputPath(`write-accept-${scope}-${width}.png`), animations: "disabled" })
+
+      const callsURL = new URL("/fixture/accept-calls", url).href
+      const hostCalls = async () => {
+        const response = await page.request.get(callsURL)
+        expect(response.status()).toBe(200)
+        return response.json()
+      }
+      const acceptedInput = { sessionID, writeID }
+      expect(await hostCalls()).toEqual([acceptedInput])
+      const sessionRpc = new URL(`/api/experimental/rpc/session/${sessionID}/loginom.write-outcome/accept`, url)
+      for (const foreignSession of [otherDirectorySessionID, otherWorkspaceSessionID]) {
+        const denied = await page.request.post(sessionRpc.href, { data: { input: { sessionID: foreignSession, writeID } } })
+        expect(denied.status()).toBe(400)
+        expect(await denied.json()).toMatchObject({ type: "invalid_session" })
+      }
+      expect(await hostCalls()).toEqual([acceptedInput])
 
       await expect(page.getByRole("heading", { name: "Ход прерван" })).toBeVisible()
       const resume = page.getByRole("button", { name: "Продолжить", exact: true })
       await resume.click()
       await expect.poll(() => prompts).toMatchObject([{ metadata: { displayText: "Продолжить прерванный ход" } }])
       await expect(resume).toBeDisabled()
-      await page.screenshot({ path: testInfo.outputPath(`write-continue-${scope}-1440.png`), animations: "disabled" })
+      await page.screenshot({ path: testInfo.outputPath(`write-continue-${scope}-${width}.png`), animations: "disabled" })
       expect(responses).toEqual([
         { method: "check", status: 200, sessionHeader: sessionID },
+        { method: "accept", status: 200, sessionHeader: sessionID },
         { method: "checkBeforeContinue", status: 200, sessionHeader: sessionID },
       ])
     } finally {
