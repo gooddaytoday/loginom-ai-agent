@@ -140,6 +140,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   const knownSecrets = [config.apiKey, ...browserSecrets];
   const maskSavedGraph = createSaveTextMask(knownSecrets);
   let savedFileRead;
+  let interruptedOpen = false;
   const savedFileReleased = async () => {
     if (!savedFileRead) return true;
     try {
@@ -681,6 +682,9 @@ export async function createBridge(config, session, { browserTransport: managedB
                     throw Error('Prepare the existing agent copy for this conversation');
                 }
               }
+              const recoverInterruptedRead = userProfile && managedBrowserTransport && readOnly && !copyAction
+                && preparationRequest.intent === 'open_package' && !actionRuntime.hasUnsettledWork()
+                && !clipboardUncertain && heldLeases.size === 0;
               const state = await prepareWorkspaceSession({ metadata: session.metadata,
               request: preparationRequest, signal: extra.signal, redactor,
               assertAllowed() {
@@ -689,7 +693,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               },
               async prepare({ recoverOnly, refreshVerified, request: originalRequest }) {
                 if (!config.loginomUrl) throw new Error('Workspace preparation requires the configured Loginom URL');
-                const options = {...workspaceOptions(originalRequest),captureFailure:true};
+                const options = {...workspaceOptions(originalRequest),captureFailure:true,recoverInterruptedRead};
                 if(privatePackage){
                   if(recoverOnly)throw Error('Reconcile the original package preparation using its server package_path; do not upload again');
                   extra.signal.throwIfAborted();
@@ -777,6 +781,12 @@ export async function createBridge(config, session, { browserTransport: managedB
             });
             if (preparation.refusal) return preparation.refusal;
             workspace = preparation.workspace;
+            if (workspace.reason === 'LOGINOM_DISCONNECTED') {
+              interruptedOpen = true;
+              return withLoginomMetadata({isError:true,content:[{type:'text',
+                text:'Loginom lost its connection while opening the saved package. Retry the read after Loginom becomes reachable.'}]},
+              {kind:'read',receipt:{operationId:workspace.operation_id,state:'settled',status:'FAILED',phase:'open_interrupted'}});
+            }
             if(localPackageUpload&&workspace.status!=='READY')throw Error('Local package opening was not verified: '+workspace.reason);
           }
           if (!actionRuntime) await session.save(catalog);
@@ -831,7 +841,10 @@ export async function createBridge(config, session, { browserTransport: managedB
               const fields = meta.loginomFields ??= {};
               fields.agentCopy = agentCopy;
             }
-            return reply;
+            return ready && !reply.isError && preparationRequest.intent === 'open_package'
+              && isReadCall({name:'dock_prepare',arguments:args,packageArtifact:privatePackage}) && !copyAction
+              ? withLoginomMetadata(reply, {kind:'read',receipt:{operationId:workspace.operation_id,state:'settled',status:'SUCCEEDED'}})
+              : reply;
           }
           return { content: [{ type: 'text', text: JSON.stringify({
             prepared: !actionRuntime || session.metadata.workspaceReady === true, sessionId: session.metadata.sessionId,
@@ -1634,7 +1647,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       },
       hasActiveWork: () => !clipboardUncertain && (!!actionRuntime?.hasActiveWork() || recovery.unsettled()),
       cancelArtifactDeliveries: () => actionRuntime?.cancelArtifactDeliveries(),
-      hasReadCleanupPending: () => !!savedFileRead,
+      hasReadCleanupPending: () => !!savedFileRead || interruptedOpen,
       hasUnsettledWork: () => !!actionRuntime?.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain || heldLeases.size > 0, close({deadline, closeOuterBrowser, inputLocked = false}={}) {
       shutdownStarted = true;
       closing ??= (async () => {

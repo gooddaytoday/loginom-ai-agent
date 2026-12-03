@@ -416,6 +416,7 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
         if (failed) repeated.add(attempt)
       }
       if (failed) {
+        if (facts(attempt.result)?.phase === "open_interrupted") repeated.add(attempt)
         prior.push(attempt)
         byTarget.set(key, prior)
       }
