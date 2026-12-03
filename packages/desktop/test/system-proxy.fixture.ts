@@ -128,7 +128,10 @@ const proxyAddress = cold
     })
   : undefined
 const policy = MachinePolicy.parse(
-  scenario.includes("broken") ? "{" : JSON.stringify({ network: scenario.split(" ")[1] }),
+  scenario.includes("broken") ? "{" : JSON.stringify({
+    network: scenario.split(" ")[1],
+    allowedDestinations: ["https://model.example.invalid/"],
+  }),
   join(profile, "policy.json"),
 )
 const network = cold ? await NetworkMode.readService(profile, "service-desktop.json", policy) : "online"
@@ -145,11 +148,12 @@ try {
         const proxy = yield* startSystemProxy(
           lifecycle.state,
           preference,
-          network,
-          (enabled: boolean, signal: AbortSignal) => {
+          { mode: network, policy },
+          (enabled: boolean, signal: AbortSignal, destinations?: string[]) => {
             attempts.push(signal)
 
             if (proxyAddress) {
+              if (network === "intranet") expect(destinations).toEqual(["https://model.example.invalid"])
               const chromium = scenario.endsWith("pac")
                 ? async () => {
                     const pac = await fetch(`http://${proxyAddress}/proxy.pac`)
@@ -164,7 +168,7 @@ try {
                 environment: {},
                 windows: { ...windows, proxy: chromium ? "" : proxyAddress },
                 chromium,
-                urls: ["https://model.example.invalid/"],
+                urls: destinations ?? ["https://model.example.invalid/"],
                 probe: (url, abort) => probeProxyUrl(url, 1000, abort),
               })
             }
@@ -200,7 +204,7 @@ try {
 
         if (cold) {
           const env = yield* proxy.environment({})
-          const permitted = network === "online"
+          const permitted = network !== "device"
           const pac = permitted && scenario.endsWith("pac") ? 1 : 0
           const connect = permitted ? 1 : 0
           const source = pac ? "chromium" : permitted ? "windows" : "disabled"
