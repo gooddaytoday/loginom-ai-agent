@@ -429,7 +429,7 @@ export async function dockTools(input: {
           toolCallId: call.id,
           operation: { operationId, state: "settled" },
           host: fields,
-        })
+        }, name === "dock_prepare" && forwarded.copy_for_edit === true ? operationId : undefined)
       })
     const fields: Readonly<Record<string, unknown>> = Option.getOrUndefined(decodeHostFields(result._meta?.loginomFields)) ?? {}
     const { export: candidate, ...host } = fields
@@ -486,15 +486,22 @@ export function prepareOperationId(callId: string) {
   return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
 }
 
-export function dockHostFailure(cause: unknown, generation?: Lease["generation"], feed?: LoginomMetadataInput) {
+export function dockHostFailure(
+  cause: unknown,
+  generation?: Lease["generation"],
+  feed?: LoginomMetadataInput,
+  copyOperationId?: string,
+) {
   const message = hostErrorText(cause)
   const { error: code, details } = hostFailure(cause)
   const metadata = { ...(generation === undefined ? {} : { generation }), isError: true }
 
-  if (details && "operationId" in details && details.operationId) {
-    const loginom = decodeLoginomMetadata(uncertainStep(details.operationId), feed && {
+  const reportedId = details && "operationId" in details ? details.operationId : undefined
+  const operationId = reportedId ?? (code === "LOGINOM_CALL_UNCERTAIN" ? copyOperationId : undefined)
+  if (operationId) {
+    const loginom = decodeLoginomMetadata(uncertainStep(operationId), feed && {
       ...feed,
-      operation: { operationId: details.operationId, state: "settled" },
+      operation: { operationId, state: "settled" },
     })
 
     return new Tool.Error({ message, metadata: { ...metadata, loginom } })

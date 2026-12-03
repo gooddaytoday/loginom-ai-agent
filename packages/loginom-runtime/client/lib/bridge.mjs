@@ -702,7 +702,7 @@ export async function createBridge(config, session, { browserTransport: managedB
                     edit = await copies.execute('begin', {
                       originalPath:requestedPreparation.package_path,
                       checkedSHA256:extra.checkedCopySHA256,operationId:args.operation_id ?? null,
-                    }, extra.signal);
+                    }, extra.signal, packageCopy.copyWriteID?.());
                   }
                   copyOpened = true;
                   preparationRequest = {...preparationRequest, package_path:edit.path};
@@ -1653,6 +1653,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         }
         if (closing) forgetCopyPreparation();
         return result;
+      },
+      acceptPackageCopyPublication(input, signal) {
+        return copies ? copies.acceptPublication(input, signal) : false;
       },
       rollbackPackageCopy(input, signal) {
         if (!copies || !actionRuntime || shutdownStarted || recovery.unsettled() || actionRuntime.hasUnsettledWork())
