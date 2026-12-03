@@ -257,12 +257,12 @@
         "packages/server/test/loginom-permissions.test.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list. LAB-2987: save a replacement Loginom account after a slow check and ignore a superseded check. LAB-3125: Verify custom server setup under connection policy and after cold plugin activation in settings and the provider picker. LAB-2985: open Appearance and check its theme selector and links at 1440 and 390 pixels. LAB-2986: verify model server terminology, toast placement, status size, and focus on the first field when opening Settings from a conversation. LAB-3325: Verify Escape on each visible settings tab and query clearing in Models and Shortcuts. Verify that Escape from the Providers dialog restores the original Connect button after a catalog refresh and verify both Escapes after Console OAuth at wide and narrow widths in Web and Desktop.",
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list. LAB-2987: save a replacement Loginom account after a slow check and ignore a superseded check. LAB-3125: Verify custom server setup under connection policy and after cold plugin activation in settings and the provider picker. LAB-2985: open Appearance and check its theme selector and links at 1440 and 390 pixels. LAB-2986: verify model server terminology, toast placement, status size, and focus on the first field when opening Settings from a conversation. LAB-3325: Verify Escape on each visible settings tab and query clearing in Models and Shortcuts. Verify that Escape from the Providers dialog restores the original Connect button after a catalog refresh and verify both Escapes after Console OAuth at wide and narrow widths in Web and Desktop. Cover cancelling, denying and waiting on Console OAuth with lost focus, and verify focus transfer after API-key connections with delayed or empty model catalogs.",
         "packages/core/src/managed-policy.ts": "LAB-3125: Evaluate one representative of each equivalent fixed-length resource class with the existing ordered policy decision.",
         "packages/util/src/wildcard.ts": "LAB-3125: Share wildcard normalization and optional trailing wildcard syntax with policy resource enumeration.",
-        "packages/app/src/settings/shell.tsx": "LAB-2986: focus the first visible enabled field when entering Settings from a conversation.",
+        "packages/app/src/settings/shell.tsx": "LAB-2986: focus the first visible enabled field when entering Settings from a conversation. LAB-3325: register Settings as the dialog focus fallback and handle Escape when its controls lose focus.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin. LAB-2676: Match mock JSON responses to the protocol by HTTP method and path.",
-        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types. LAB-2945: Report the requested page size to message list observers. LAB-2838: answer conversation-skill availability as the server does in a dashboard chat.",
+        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types. LAB-2945: Report the requested page size to message list observers. LAB-2838: answer conversation-skill availability as the server does in a dashboard chat. LAB-3325: allow the OAuth fixture to return failed attempts with a reason.",
         "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission."
       }
     },
@@ -727,7 +727,12 @@
         "packages/app/src/runtime/platform/pwa.ts", "packages/app/test-browser/pwa-route.test.ts",
         "packages/app/src/runtime/plugin/pages.tsx",
         "packages/app/component-tests/plugin-host.fixture.tsx", "packages/app/component-tests/plugin-host.spec.ts"
-      ]
+      ],
+      "notes": {
+        "packages/ui/src/context/dialog.tsx": "LAB-3325: route Escape to the top open dialog and restore focus to its opener or a registered surface fallback.",
+        "packages/app/component-tests/dialog-focus.fixture.tsx": "LAB-3325: exercise the contained dialog stack with an outside focus target and a removable opener.",
+        "packages/app/component-tests/focus-ring.spec.ts": "LAB-3325: verify Escape outside the dialog container and focus fallback after removal."
+      }
     },
     {
       "id": "CAT-16",
@@ -954,7 +959,7 @@
         "packages/app/e2e/regression/session-header.spec.ts": "LAB-3325: Check the nested project name beside Files and steps with the panel open and closed at four widths, including accessible tooltips on Tab focus.",
         "packages/ui/src/overlays/tooltip/tooltip.tsx": "LAB-3325: allow tooltips to follow keyboard focus inside their wrapper and expose a content ID for the focused control.",
         "packages/app/e2e/regression/timeline-cache.spec.ts": "LAB-3233: Exercise cached and verified paths from valid live replies and keep the inactive timeline responsive to a new fragment.",
-        "packages/app/src/settings/providers/providers.tsx": "LAB-3125: List only available built-in setup actions in provider settings. LAB-3325: retain popular provider controls by provider ID when refreshing their records and focus the connected row when its original Connect button disappears.",
+        "packages/app/src/settings/providers/providers.tsx": "LAB-3125: List only available built-in setup actions in provider settings. LAB-3325: retain popular provider controls by provider ID when refreshing their records and focus the connected row when its original Connect button disappears. Transfer focus by provider ID after the connected catalog settles.",
         "packages/app/src/providers/connect/setups.ts": "LAB-3125: Observe policy-backed setup placement in Settings and in the connection dialog, with the original preferFirst hook for other built-in forms.",
         "packages/gui-plugins/src/loginom-gui/model-server-setup.ts": "LAB-3125: Refresh the custom setup verdict after plugin activation and policy or catalog changes.",
         "packages/app/component-tests/timeline-virtualizer.spec.ts": "LAB-3029 (#64565): verify rows keep their identities through removals and repeated keys.",

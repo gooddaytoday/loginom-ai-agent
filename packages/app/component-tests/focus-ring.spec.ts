@@ -1,4 +1,4 @@
-import { expect, story } from "../../stories/playwright/story"
+import { expect, sourceURL, story } from "../../stories/playwright/story"
 
 story("returns focus to a menu trigger without a ring after a pointer open", async ({ mount, page }) => {
   await mount("ui-menu--basic")
@@ -85,6 +85,51 @@ story("keeps the ring on a dialog's trigger after a keyboard open", async ({ mou
   await page.keyboard.press("Escape")
   await expect(trigger).toBeFocused()
   await expect(trigger).toHaveCSS("outline-style", "solid")
+})
+
+for (const target of ["body", "outside control"] as const) {
+  story(`Escape on the ${target} closes only the top dialog and restores its opener`, async ({ mount, page }) => {
+    await mount("ui-dialog--opened-from-button")
+    const fixture = sourceURL(new URL("./dialog-focus.fixture.tsx", import.meta.url))
+    await page.evaluate(async (url) => (await import(url)).mountDialogFocus(), fixture)
+    const open = page.getByRole("button", { name: "Open first" })
+    const first = page.getByRole("dialog", { name: "First" })
+    const second = page.getByRole("dialog", { name: "Second" })
+
+    await open.click()
+    const openSecond = first.getByRole("button", { name: "Open second" })
+    await openSecond.click()
+    await expect(second.getByRole("textbox")).toBeFocused()
+
+    if (target === "body") {
+      await second.getByRole("textbox").blur()
+      await expect(page.locator("body")).toBeFocused()
+    } else {
+      const outside = page.getByRole("button", { name: "Outside" })
+      await outside.focus()
+      await expect(outside).toBeFocused()
+    }
+
+    await page.keyboard.press("Escape")
+    await expect(second).toBeHidden()
+    await expect(first).toBeVisible()
+    await expect(openSecond).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(first).toBeHidden()
+    await expect(open).toBeFocused()
+  })
+}
+
+story("returns focus to the dialog container if its opener was removed", async ({ mount, page }) => {
+  await mount("ui-dialog--opened-from-button")
+  const fixture = sourceURL(new URL("./dialog-focus.fixture.tsx", import.meta.url))
+  await page.evaluate(async (url) => (await import(url)).mountDialogFocus(), fixture)
+  await page.getByRole("button", { name: "Open first" }).click()
+  const first = page.getByRole("dialog", { name: "First" })
+  await first.getByRole("button", { name: "Remove opener" }).click()
+  await page.keyboard.press("Escape")
+  await expect(first).toBeHidden()
+  await expect(page.getByRole("region", { name: "Dialog container" })).toBeFocused()
 })
 
 story("keeps queue rings inside controls under the list fade", async ({ mount, page }) => {

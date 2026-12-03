@@ -39,6 +39,7 @@ type DialogRequest = { element: DialogElement; owner: Owner; onClose?: () => voi
 
 type Layer = {
   attempt: number
+  order: number
   node: JSX.Element
   owner: Owner
   onClose?: () => void
@@ -47,6 +48,10 @@ type Layer = {
 }
 
 const Context = createContext<ReturnType<typeof init>>()
+
+const openStacks = new Set<() => number>()
+
+let layerOrder = 0
 
 // Lets the dialog rendered in a layer opt out of closing on a backdrop click, or ask for a longer exit animation. A
 // contained layer also says which element holds it, so presses outside that element leave the dialog open.
@@ -70,6 +75,7 @@ function init(container: () => HTMLElement | undefined) {
   const [machine, setMachine] = createSignal(createDialogStackState<FocusReturn>())
   const [layers, setLayers] = createSignal<Layer[]>([])
   const timers = new Map<number, ReturnType<typeof setTimeout>>()
+  let focusFallback: HTMLElement | undefined
   // Events an effect raises synchronously (a dialog closing as it renders or disposes) wait behind it.
   const queue: DialogStackEvent<FocusReturn, DialogRequest>[] = []
 
@@ -87,18 +93,30 @@ function init(container: () => HTMLElement | undefined) {
     try {
       const prev = machine()
       const next = transitionDialogStack(prev, event)
+      const escapeFocus = event.type === "escape" ? document.activeElement : undefined
 
       // Committed before the effects, so a closing layer's Kobalte dialog has closed by the time focus returns. A reader
       // of the state or an effect that throws must not stop the queue or skip the other effects.
       if (next.state !== prev) isolate(() => setMachine(next.state))
-      next.effects.forEach((effect) => isolate(() => run(effect)))
+      next.effects.forEach((effect) => isolate(() => run(effect, escapeFocus)))
     } finally {
       queue.shift()
       drain()
     }
   }
 
-  const run = (effect: DialogStackEffect<FocusReturn, DialogRequest>) => {
+  const topLayer = () => layers().find((layer) => layer.attempt === selectTopDialog(machine())?.attempt)
+  const topOrder = () => topLayer()?.order ?? 0
+
+  const isTopStack = () => {
+    const order = topOrder()
+
+    return order > 0 && !Array.from(openStacks).some((top) => top() > order)
+  }
+
+  const topDialogElement = () => topLayer()?.ref()?.querySelector<HTMLElement>('[role="dialog"]')
+
+  const run = (effect: DialogStackEffect<FocusReturn, DialogRequest>, escapeFocus?: Element | null) => {
     if (effect.type === "mount") return mount(effect)
 
     if (effect.type === "discard") return void (effect.notify && effect.request.onClose?.())
@@ -126,11 +144,13 @@ function init(container: () => HTMLElement | undefined) {
 
     if (effect.type === "focus.return") {
       const ref = layer?.ref()
+      const fallback = focusFallback ?? container()
+      const restore = () => returnFocus(effect.focus, ref, topDialogElement() ?? fallback, escapeFocus)
 
       // A close inside a reactive update unmounts the dialog, and its focus trap, only when the update ends.
-      if (ref?.contains(document.activeElement)) return queueMicrotask(() => returnFocus(effect.focus, ref))
+      if (ref?.contains(document.activeElement)) return queueMicrotask(restore)
 
-      return returnFocus(effect.focus, ref)
+      return restore()
     }
 
     timers.delete(effect.attempt)
@@ -146,28 +166,49 @@ function init(container: () => HTMLElement | undefined) {
   const open = createMemo(() => !!selectTopDialog(machine()))
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Escape") return
-
-    // Escape in the page around a contained stack belongs to the page.
-    const within = container()
-
-    if (within && event.target instanceof Node && !within.contains(event.target)) return
+    if (event.key !== "Escape" || event.defaultPrevented || !isTopStack()) return
 
     // A control that cancels its own edit on Escape, such as an inline rename, keeps the dialog open.
     if (event.target instanceof Element && event.target.closest("[data-owns-escape]")) return
-    dispatch({ type: "escape" })
     event.preventDefault()
     event.stopPropagation()
+    dispatch({ type: "escape" })
   }
 
   createEffect(() => {
     if (!open()) return
 
+    openStacks.add(topOrder)
+    onCleanup(() => openStacks.delete(topOrder))
     makeEventListener(window, "keydown", onKeyDown, { capture: true })
+
+    let focusFrame: number | undefined
+
+    const restoreModalFocus = () => {
+      if (focusFrame !== undefined) return
+
+      // Let the browser and portaled controls finish moving focus before repairing a lost focus.
+      focusFrame = requestAnimationFrame(() => {
+        focusFrame = undefined
+
+        if (container() || document.activeElement !== document.body || !document.hasFocus() || !isTopStack()) return
+
+        topDialogElement()?.focus({ preventScroll: true })
+      })
+    }
+
+    makeEventListener(window, "focus", restoreModalFocus)
+    makeEventListener(document, "focusout", (event) => {
+      if (!event.relatedTarget) restoreModalFocus()
+    })
+    onCleanup(() => {
+      if (focusFrame !== undefined) cancelAnimationFrame(focusFrame)
+    })
   })
 
   const mount = (effect: Extract<DialogStackEffect<FocusReturn, DialogRequest>, { type: "mount" }>) => {
     const attempt = effect.attempt
+    const order = ++layerOrder
     const zIndex = () => String(50 + selectLayerIndex(machine(), attempt) * 10)
     // A function, not an inline `&&`: the compiler wraps an inline condition in a memo on every read of the prop, and
     // Kobalte reads it outside any owner, from outside-pointer handlers and while the closing dialog unmounts.
@@ -231,6 +272,7 @@ function init(container: () => HTMLElement | undefined) {
       ...items,
       {
         attempt,
+        order,
         node,
         owner: effect.request.owner,
         onClose: effect.request.onClose,
@@ -242,6 +284,13 @@ function init(container: () => HTMLElement | undefined) {
 
   return {
     dispatch,
+    setFocusFallback(element: HTMLElement) {
+      focusFallback = element
+
+      return () => {
+        if (focusFallback === element) focusFallback = undefined
+      }
+    },
     active: () => selectTopDialog(machine()),
     /** Stacked dialogs inherit context from the top open dialog. Closing layers only animate out. */
     base: () => layers().find((layer) => layer.attempt === selectTopDialog(machine())?.attempt)?.owner,
@@ -273,16 +322,29 @@ function captureFocus(): FocusReturn | undefined {
 }
 
 /** Kobalte only returns focus to a dialog trigger, and these dialogs open without one. */
-function returnFocus(focus: FocusReturn | undefined, layer: HTMLElement | undefined) {
+function returnFocus(
+  focus: FocusReturn | undefined,
+  layer: HTMLElement | undefined,
+  fallback: HTMLElement | undefined,
+  escapeFocus?: Element | null,
+) {
   const active = document.activeElement
+  const opener = focus?.element
 
-  if (!focus?.element.isConnected) return
+  // An onClose callback can intentionally move focus away from the closed dialog.
+  if (active && active !== opener && active !== document.body && active !== escapeFocus && !layer?.contains(active))
+    return
 
-  // Something outside the closed dialog already has focus, for example because the dialog's onClose moved it.
-  if (active && active !== document.body && !layer?.contains(active)) return
-  focus.element.focus({ preventScroll: true, focusVisible: focus.visible })
+  if (focus && opener?.isConnected) opener.focus({ preventScroll: true, focusVisible: focus.visible })
 
-  if (!focus.range || !focus.element.contains(focus.range.commonAncestorContainer)) return
+  if (!opener || document.activeElement !== opener) {
+    if (fallback?.isConnected) fallback.focus({ preventScroll: true })
+
+    return
+  }
+
+  if (!focus?.range || !opener.contains(focus.range.commonAncestorContainer)) return
+
   const selection = document.getSelection()
   selection?.removeAllRanges()
   selection?.addRange(focus.range)
@@ -319,6 +381,8 @@ export function useDialog() {
   }
 
   return {
+    /** Fallback when no focused opener can be restored. Register it for the lifetime of the surface. */
+    setFocusFallback: ctx.setFocusFallback,
     /** The top dialog that is open. One that has started closing no longer counts, though it waits to be disposed. */
     get active() {
       return ctx.active()

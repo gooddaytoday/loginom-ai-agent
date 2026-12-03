@@ -3990,6 +3990,127 @@ test("providers: OpenCode Console signs in from its method list", async ({ page,
   await expect(signIn.getByRole("button", { name: "Copy sign-in link", exact: true })).toBeVisible()
 })
 
+for (const outcome of ["cancelled", "denied", "pending"] as const) {
+  test(`providers: Escape closes Console OAuth and Settings after ${outcome} and lost focus`, async ({
+    page,
+    context,
+  }) => {
+    const url = "https://auth.example.test/device?user_code=ABCD-EFGH"
+    const error = outcome === "denied" ? "access_denied" : "Authorization cancelled"
+    let returned = false
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Device sign-in" }))
+
+    const { settings } = await open(page, {
+      integrations: consoleIntegrations,
+      onIntegrationOAuth: () => ({ url }),
+      onIntegrationOAuthStatus: () =>
+        returned && outcome !== "pending" ? { status: "failed", message: error } : "pending",
+    })
+
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+
+    const connect = settings
+      .locator(".settings-provider-row", { hasText: "OpenCode Console" })
+      .getByRole("button", { name: "Connect", exact: true })
+
+    await connect.click()
+    const popup = context.waitForEvent("page")
+    await page.getByRole("button", { name: "OpenCode Console account", exact: true }).click()
+    const signInPage = await popup
+    await expect(signInPage).toHaveURL(url)
+    const dialog = page.getByRole("dialog")
+    await expect(dialog.getByRole("group", { name: "Device code: ABCD-EFGH", exact: true })).toBeVisible()
+    await signInPage.close()
+    await page.bringToFront()
+    returned = true
+
+    if (outcome !== "pending") {
+      const message =
+        outcome === "denied" ? "Access was denied in Console. Try again when you're ready to connect." : error
+
+      await expect(dialog.getByText(message, { exact: true })).toBeVisible()
+    }
+
+    // Returning from an external browser can leave the app without an active control.
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    })
+    await expect(dialog).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+    await expect(settings).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(settings).toBeHidden()
+  })
+}
+
+for (const catalog of ["delayed", "empty"] as const) {
+  test(`providers: Escape closes Settings after connecting an OpenRouter key when the catalog is ${catalog}`, async ({
+    page,
+  }) => {
+    let saved = false
+    let published = catalog === "empty"
+
+    const { settings } = await open(page, {
+      provider: () =>
+        saved
+          ? {
+              all: [
+                {
+                  id: "openrouter",
+                  name: "OpenRouter",
+                  models: catalog === "empty" ? {} : { test: { id: "test", name: "Test model" } },
+                },
+              ],
+              connected: published ? ["openrouter"] : [],
+              default: {},
+            }
+          : NO_PROVIDER,
+      integrations: [{ id: "openrouter", name: "OpenRouter", methods: [{ type: "key" }], connections: [] }],
+      onConnectKey: () => {
+        saved = true
+      },
+    })
+
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+
+    const connect = settings
+      .locator(".settings-provider-row", { hasText: "OpenRouter" })
+      .getByRole("button", { name: "Connect", exact: true })
+
+    await connect.click()
+    const dialog = page.getByRole("dialog")
+    await dialog.getByPlaceholder("API key").fill("sk-fixture")
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click()
+
+    if (catalog === "delayed") {
+      await expect(dialog.getByText("Test model", { exact: true })).toBeVisible()
+      const refresh = await holdRoute(page, /\/api\/provider(\?|$)/, { method: "GET" })
+
+      try {
+        await page.keyboard.press("Escape")
+        await expect(dialog).toBeHidden()
+        await refresh.arrived
+        await expect(connect).toBeFocused()
+        published = true
+      } finally {
+        refresh.release()
+      }
+    } else {
+      await expect(page.getByText("OpenRouter connected", { exact: true })).toBeVisible()
+      await expect(dialog).toBeHidden()
+    }
+
+    const row = settings.getByRole("group", { name: "OpenRouter", exact: true })
+    await expect(row).toBeVisible()
+    await expect(connect).toHaveCount(0)
+    await expect(row).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(settings).toBeHidden()
+  })
+}
+
 for (const platform of ["Web", "Desktop"] as const) {
   for (const width of [1440, 390]) {
     test(`providers: two Escapes close Console OAuth and Settings in ${platform} (${width}px)`, async ({
@@ -4033,6 +4154,7 @@ for (const platform of ["Web", "Desktop"] as const) {
           ? `/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: workspace.server, mode: "ready", path: "/" })}`
           : "/",
       )
+
       if (width === 390) await page.getByRole("button", { name: "Tabs", exact: true }).click()
       await page.getByRole("button", { name: "Settings", exact: true }).click()
 
@@ -4048,6 +4170,7 @@ for (const platform of ["Web", "Desktop"] as const) {
       const connect = settings
         .locator(".settings-provider-row", { hasText: "OpenCode Console" })
         .getByRole("button", { name: "Connect", exact: true })
+
       await connect.click()
       const methods = page.getByRole("dialog", { name: "Connect OpenCode Console", exact: true })
       const popup = context.waitForEvent("page")
@@ -4550,6 +4673,25 @@ test("providers: the Russian dialog lists other providers and warns when saving 
   await expect.poll(() => notice.evaluate((element) => element.getBoundingClientRect().top)).toBeLessThan(160)
 })
 
+test("providers: Escape cancels custom server removal before closing Settings", async ({ page }) => {
+  const providerID = `loginom-model-server-${"1".repeat(64)}`
+
+  const { settings } = await open(page, {
+    provider: { all: [{ id: providerID, name: "Local server", models: {} }], connected: [providerID], default: {} },
+  })
+
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  const row = settings.locator(".settings-provider-row", { hasText: "Local server" })
+  await row.getByRole("button", { name: "Remove server", exact: true }).click()
+  const confirmation = page.getByRole("dialog", { name: "Remove server", exact: true })
+  await expect(confirmation).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(confirmation).toBeHidden()
+  await expect(row).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(settings).toBeHidden()
+})
+
 test("providers: a partial custom server removal explains the failure and can be retried", async ({ page }) => {
   const providerID = `loginom-model-server-${"1".repeat(64)}`
   let attempts = 0
@@ -4907,6 +5049,35 @@ test("providers: the account options rename and remove the active account", asyn
   await settings.getByRole("button", { name: "Shared options", exact: true }).click()
   await page.getByRole("menuitem", { name: "Remove", exact: true }).click()
   await expect.poll(() => removed).toEqual(["cred_work"])
+})
+
+test("providers: Escape closes Settings after removing the last OpenRouter account", async ({ page }) => {
+  const account = { type: "credential", id: "cred_openrouter", label: "Work", method: "key" } satisfies ConnectionInfo
+  let removed = false
+
+  const { settings } = await open(page, {
+    provider: () =>
+      removed
+        ? NO_PROVIDER
+        : { all: [{ id: "openrouter", name: "OpenRouter", models: {} }], connected: ["openrouter"], default: {} },
+    integrations: () => [
+      { id: "openrouter", name: "OpenRouter", methods: [{ type: "key" }], connections: removed ? [] : [account] },
+    ],
+  })
+
+  page.on("request", (request) => {
+    if (request.method() === "DELETE" && new URL(request.url()).pathname === "/api/credential/cred_openrouter")
+      removed = true
+  })
+
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  const row = settings.getByRole("group", { name: "OpenRouter", exact: true })
+  await row.getByRole("button", { name: "Work options", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Remove", exact: true }).click()
+  await expect(row).toHaveCount(0)
+  expect(removed).toBe(true)
+  await page.keyboard.press("Escape")
+  await expect(settings).toBeHidden()
 })
 
 test("providers: a disconnect that finds no stored credentials keeps the provider connected", async ({ page }) => {

@@ -76,7 +76,7 @@ export const SettingsProviders: Component<{
   const accountActions = useProviderAccountActions(() => props.directory)
 
   let connectedSection: HTMLDivElement | undefined
-  const [focusProvider, setFocusProvider] = createSignal<string>()
+  const [focusProvider, setFocusProvider] = createSignal<{ id: string; opener: Element | null }>()
   const [consoleExpanded, setConsoleExpanded] = createSignal(false)
   const [removalState, setRemovalState] = createSignal<RemovalState>({ status: "idle" })
   const dispatchRemoval = (event: RemovalEvent) => setRemovalState((state) => transitionRemoval(state, event))
@@ -99,6 +99,7 @@ export const SettingsProviders: Component<{
   // Results that arrive after Settings closes still report through a toast, as the user asked for the change.
   const run = (effect: SettingsProvidersEffect) => {
     if (effect.type === "dialog.open") {
+      setFocusProvider(undefined)
       const opener = document.activeElement
       let connectedProvider: string | undefined
       const setup = setups().find((entry) => entry.id === effect.provider)?.id
@@ -118,16 +119,8 @@ export const SettingsProviders: Component<{
         ),
         () => {
           dispatch({ type: "dialog.closed", attempt: effect.attempt })
-          const providerID = connectedProvider
 
-          if (!providerID || opener?.isConnected) return
-
-          // The old Connect button was removed. Keep Escape in Settings while the connected row is loading.
-          queueMicrotask(() => {
-            if (dialog.active || document.activeElement !== document.body || !connectedSection?.isConnected) return
-            connectedSection.focus({ preventScroll: true })
-            setFocusProvider(providerID)
-          })
+          if (connectedProvider) setFocusProvider({ id: connectedProvider, opener })
         },
       )
 
@@ -276,10 +269,24 @@ export const SettingsProviders: Component<{
   )
 
   createEffect(() => {
-    const id = focusProvider()
-    if (!id || !displayed().some((item) => item.id === id)) return
+    const handoff = focusProvider()
 
-    connectedSection?.querySelector<HTMLElement>(`[data-provider-id="${CSS.escape(id)}"]`)?.focus()
+    if (!handoff || !displayed().some((item) => item.id === handoff.id)) return
+
+    // Let the catalog update mount the row and remove the old Connect button before transferring focus.
+    queueMicrotask(() => {
+      if (focusProvider() !== handoff) return
+      setFocusProvider(undefined)
+
+      if (dialog.active || handoff.opener?.isConnected || !connectedSection?.isConnected) return
+      const active = document.activeElement
+
+      if (active !== document.body && active !== connectedSection.closest(".settings-screen")) return
+
+      connectedSection
+        .querySelector<HTMLElement>(`[data-provider-id="${CSS.escape(handoff.id)}"]`)
+        ?.focus({ preventScroll: true })
+    })
   })
 
   const popular = createMemo(() => {
@@ -534,7 +541,6 @@ export const SettingsProviders: Component<{
           role="group"
           aria-label={language.t("settings.providers.section.connected")}
           tabIndex={-1}
-          onBlur={() => setFocusProvider(undefined)}
         >
           <h3 class="settings-section-title">{language.t("settings.providers.section.connected")}</h3>
           <SettingsList variant="catalog">
