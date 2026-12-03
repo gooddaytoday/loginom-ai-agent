@@ -1,16 +1,24 @@
 import { Option, Schema } from "effect"
-import { createMemo, For, type Accessor } from "solid-js"
+import { createMemo, For, Match, Switch, type Accessor } from "solid-js"
+import { Dynamic } from "solid-js/web"
 import type { SessionMessageAssistant } from "@opencode/client/promise"
 import { timelinePreset, type TimelineDetail } from "@opencode/session-ui/timeline/detail"
 import { TimelineRow } from "@opencode/session-ui/timeline/projection"
 import { createTurnPresentationProjection } from "@opencode/session-ui/timeline/turn-presentation"
-import { TurnPresentation, type TurnPresentationInput, type TurnPresentationValue } from "@opencode/plugin/gui/builtin"
+import {
+  TurnPresentation,
+  type TurnPresentationFooterProps,
+  type TurnPresentationInput,
+  type TurnPresentationValue,
+} from "@opencode/plugin/gui/builtin"
 import { Icon } from "@opencode/ui/icon"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { usePluginHost } from "@/runtime/plugin/host"
 import { sessionTodos } from "../composer/todos"
 import type { TimelineSessionSource } from "./controller"
 import type { createTimelineProjection } from "./projection"
+
+type Summary = Extract<TurnPresentationValue, { kind: "summary" }>
 
 const decodeExecutionStart = Schema.decodeUnknownOption(Schema.Number.check(Schema.isFinite()))
 
@@ -25,6 +33,7 @@ export function createTurnPresentation(
   detail: Accessor<TimelineDetail>,
   session: Pick<TimelineSessionSource["data"], "status" | "info">,
   sessionKey: Accessor<string>,
+  pending: Accessor<ReadonlySet<string>>,
 ) {
   const host = usePluginHost()
 
@@ -40,26 +49,58 @@ export function createTurnPresentation(
     const entries = host.items(TurnPresentation)
     const views = new Map<string, TurnPresentationValue>()
     const summaryOwners = new Map<string, string>()
+    const footers = new Map<string, {
+      value: Summary
+      prompts: readonly string[]
+      messages: readonly SessionMessageAssistant[]
+    }>()
+    const completedByPrompt = new Map<string, Summary>()
 
-    if (!entries.length) return { views, summaryOwners }
+    if (!entries.length) return { views, summaryOwners, footers, completedByPrompt }
 
     const key = sessionKey()
 
-    const describe = (id: string, input: TurnPresentationInput) => {
+    const describe = (input: TurnPresentationInput) => {
       for (const entry of entries) {
         try {
           const value = entry.value.describe(input)
 
-          if (!value) continue
-          views.set(id, value)
-
-          return value
+          if (value) return value
         } catch (error) {
           queueMicrotask(() => host.fail(entry.plugin, error))
         }
       }
     }
 
+    const complete = (
+      prompts: readonly string[],
+      messages: readonly SessionMessageAssistant[],
+      durationMs: number,
+      succeeded: boolean,
+    ) => {
+      const first = prompts[0]
+      const last = prompts.at(-1)
+
+      if (!first || !last) return
+
+      const value = describe({ sessionKey: key, phase: "completed", messages, durationMs })
+      if (value?.kind !== "summary") return
+
+      if (value.footer) footers.set(last, { value, prompts, messages })
+      for (const id of prompts) completedByPrompt.set(id, value)
+
+      if (!succeeded || !value.label) return
+
+      views.set(first, value)
+      for (const id of prompts) summaryOwners.set(id, first)
+    }
+
+    const plan = (id: string, messages: readonly SessionMessageAssistant[]) => {
+      const value = describe({ sessionKey: key, phase: "working", messages, todos: sessionTodos(messages) })
+      if (value) views.set(id, value)
+    }
+
+    const waiting = pending()
     const transcript = [...base.messageByID().values()]
     const idleIndex = transcript.findIndex((message) => message.type === "idle")
     const firstIdle = transcript[idleIndex]
@@ -85,7 +126,7 @@ export function createTurnPresentation(
     }
 
     for (const [id, messages] of base.assistantMessagesByParent()) {
-      if (base.messageByID().get(id)?.type !== "user") continue
+      if (base.messageByID().get(id)?.type !== "user" || waiting.has(id)) continue
 
       const last = messages.at(-1)
       const index = last && legacySteps.get(last.id)
@@ -93,20 +134,19 @@ export function createTurnPresentation(
       if (index === undefined) continue
 
       if (!firstIdle && start === undefined && working(id)) {
-        describe(id, { sessionKey: key, phase: "working", messages, todos: sessionTodos(messages) })
+        plan(id, messages)
         continue
       }
 
-      if (phases.get(id)?.status !== "idle" || last?.time.completed === undefined) continue
+      const phase = phases.get(id)?.status
 
       if (start === undefined && !firstIdle && session.status().type !== "idle") continue
 
-      describe(id, {
-        sessionKey: key,
-        phase: "completed",
-        messages,
-        durationMs: SessionTurn.duration(transcript, last, { legacy: true, index }),
-      })
+      if (phase === "idle" && last?.time.completed !== undefined) {
+        complete([id], messages, SessionTurn.duration(transcript, last, { legacy: true, index }), true)
+      } else if (phase === "failed" || phase === "interrupted") {
+        complete([id], messages, 0, false)
+      }
     }
 
     // Display segments are still anchored to their own prompts. A successful idle settles all segments since
@@ -116,6 +156,8 @@ export function createTurnPresentation(
     let messages: SessionMessageAssistant[] = []
 
     for (const message of transcript.slice(executionStart)) {
+      if (message.type === "user" && waiting.has(message.id)) continue
+
       if (message.type === "user" || message.type === "synthetic") inputTime ??= message.time.created
 
       if (message.type === "user") users.push(message.id)
@@ -124,18 +166,15 @@ export function createTurnPresentation(
 
       if (message.type !== "idle") continue
 
-      const owner = users[0]
       const completed = messages.at(-1)?.time.completed
 
-      if (message.outcome === "succeeded" && owner && inputTime !== undefined && completed !== undefined) {
-        const value = describe(owner, {
-          sessionKey: key,
-          phase: "completed",
+      if (inputTime !== undefined && messages.length) {
+        complete(
+          users,
           messages,
-          durationMs: Math.max(0, completed - inputTime),
-        })
-
-        if (value?.kind === "summary") for (const id of users) summaryOwners.set(id, owner)
+          Math.max(0, (completed ?? message.time.created) - inputTime),
+          message.outcome === "succeeded" && completed !== undefined,
+        )
       }
 
       inputTime = undefined
@@ -145,17 +184,22 @@ export function createTurnPresentation(
 
     const active = users.findLast(working)
 
-    if (active) describe(active, { sessionKey: key, phase: "working", messages, todos: sessionTodos(messages) })
+    if (active) plan(active, messages)
 
-    return { views, summaryOwners }
+    return { views, summaryOwners, footers, completedByPrompt }
   })
 
   const description = (id: string) => descriptions().views.get(id)
   const summaryOwner = (id: string) => descriptions().summaryOwners.get(id) ?? id
 
+  const footer = (id: string) => descriptions().footers.get(id)
+
   return {
     description,
     summaryOwner,
+    footer,
+    keepToolVisible: (id: string, toolID: string) =>
+      descriptions().completedByPrompt.get(id)?.visibleToolIDs?.includes(toolID) === true,
     hasSummary: (id: string) => description(summaryOwner(id))?.kind === "summary",
     open,
     forcedOpen,
@@ -163,6 +207,7 @@ export function createTurnPresentation(
       base,
       presentation: description,
       summaryOwner,
+      footer: (id) => footer(id) !== undefined,
       open,
       setOpen: disclosure.setOpen,
     }),
@@ -174,6 +219,7 @@ const marker = { completed: "✓", in_progress: "●", pending: "○" }
 export function TurnPresentationRow(props: {
   row: TimelineRow.TurnPresentation
   value: TurnPresentationValue
+  turn?: TurnPresentationFooterProps
   open: boolean
   forcedOpen: boolean
   toggle: () => void
@@ -184,16 +230,17 @@ export function TurnPresentationRow(props: {
     <div
       data-message-id={props.row.userMessageID}
       data-timeline-row={props.row._tag}
-      class={`w-full min-w-0 pt-2 text-13-regular leading-text-compact text-v2-text-text-muted ${props.padding()}`}
+      class={`w-full min-w-0 pt-2 empty:hidden text-13-regular leading-text-compact text-v2-text-text-muted ${props.padding()}`}
       classList={{ "md:max-w-session md:mx-auto": props.centered }}
     >
-      {(() => {
-        const value = props.value
-
-        if (value.kind === "plan")
-          return (
-            <ol aria-label={value.label} class="grid gap-1 pb-2">
-              <For each={value.items}>
+      <Switch>
+        <Match when={props.row.placement === "footer" && props.value.kind === "summary" && props.value.footer}>
+          {(footer) => <Dynamic component={footer()} {...props.turn!} />}
+        </Match>
+        <Match when={props.value.kind === "plan" && props.value}>
+          {(value) => (
+            <ol aria-label={value().label} class="grid gap-1 pb-2">
+              <For each={value().items}>
                 {(item) => (
                   <li class="flex items-baseline gap-2">
                     <span aria-hidden="true" class="w-4 shrink-0 text-center">
@@ -210,25 +257,27 @@ export function TurnPresentationRow(props: {
                 )}
               </For>
             </ol>
-          )
-
-        return (
-          <button
-            type="button"
-            aria-expanded={props.open}
-            disabled={props.forcedOpen}
-            class="flex min-w-0 max-w-full items-baseline gap-1.5 rounded py-1 text-start enabled:cursor-pointer enabled:hover:text-text-strong"
-            onClick={props.toggle}
-          >
-            <Icon
-              name={props.open ? "outline-chevron-down" : "outline-chevron-right"}
-              size="small"
-              class="relative top-0.5 shrink-0 self-start"
-            />
-            <span class="min-w-0 wrap-break-word">{value.label}</span>
-          </button>
-        )
-      })()}
+          )}
+        </Match>
+        <Match when={props.value.label}>
+          {(label) => (
+            <button
+              type="button"
+              aria-expanded={props.open}
+              disabled={props.forcedOpen}
+              class="flex min-w-0 max-w-full items-baseline gap-1.5 rounded py-1 text-start enabled:cursor-pointer enabled:hover:text-text-strong"
+              onClick={props.toggle}
+            >
+              <Icon
+                name={props.open ? "outline-chevron-down" : "outline-chevron-right"}
+                size="small"
+                class="relative top-0.5 shrink-0 self-start"
+              />
+              <span class="min-w-0 wrap-break-word">{label()}</span>
+            </button>
+          )}
+        </Match>
+      </Switch>
     </div>
   )
 }
