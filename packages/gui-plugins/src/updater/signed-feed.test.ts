@@ -32,6 +32,27 @@ function manifest(target = `releases/${nextVersion}/loginom-ai-agent-win-x64.exe
   return `version: ${version}\nminSupportedVersion: ${installedVersion}\nfiles:\n  - url: ${target}\n    sha512: ${hash}\npath: ${target}\nsha512: ${hash}\n`
 }
 
+test("the organization network enables only its approved update feed", () => {
+  const policyFile = "policy.json"
+  const policy = MachinePolicy.parse('{"network":"intranet","updates":"on","feedUrl":"https://updates.example.test/feed"}', policyFile)
+  const input = {
+    policy,
+    s3Path: "unused.json",
+    feed: "https://public.example.test/",
+    github: { api: "https://api.example.test/", download: "https://assets.example.test/" },
+    preference: null,
+  }
+  const sources = [{ kind: "generic", feed: "https://updates.example.test/feed/stable/" }]
+  expect(readUpdateSettings({ ...input, network: "intranet" })).toMatchObject({ enabled: true, sources })
+  expect(readUpdateSettings({ ...input, network: "online" })).toMatchObject({ enabled: true, sources })
+  expect(readUpdateSettings({ ...input, network: "device" })).toMatchObject({ enabled: false, sources: [] })
+  expect(readUpdateSettings({
+    ...input,
+    network: "intranet",
+    policy: MachinePolicy.parse('{"network":"intranet","updates":"on"}', policyFile),
+  })).toMatchObject({ enabled: false, sources: [] })
+})
+
 test.each([
   { name: "trusted signature offers N+1", path: "/updates/stable", offered: nextVersion },
   { name: "foreign signature refuses N+1", path: "/updates/stable", signer: foreign, error: "SIGNATURE_INVALID" },

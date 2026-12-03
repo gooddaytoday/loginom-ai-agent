@@ -11,7 +11,7 @@ import { OpenCode } from "@opencode/client/promise"
 import { NetworkMode } from "../src/network-mode"
 import { ServiceConfig } from "../src/services/service-config"
 import { isolatedEnv } from "./fixture/environment"
-import { scriptedModel } from "./fixture/product-run"
+import { product, productRoot, scriptedModel } from "./fixture/product-run"
 
 // Loginom AI Agent (B2.8, U4): the product's defaults reach the server the CLI starts without Desktop's environment.
 // Each case starts `serve` without the product's switches in the environment (no `LOGINOM_AI_AGENT_DISABLE_*`, no
@@ -46,6 +46,37 @@ describe("network mode in the global config", () => {
     expect(await NetworkMode.read(config, absent)).toBe("device")
   })
 })
+
+test.skipIf(process.platform !== "linux")("CLI run sends its model request only to an admitted destination", async () => {
+  const external = scriptedModel([{ text: "External reply" }], "0.0.0.0")
+  const local = scriptedModel([{ text: "Local reply" }])
+  using _externalServer = external.server
+  using _localServer = local.server
+  for (const [mode, url, allowed] of [
+    ["device", external.url, false],
+    ["intranet", external.url, false],
+    ["device", local.url, true],
+    ["online", external.url, true],
+  ] as const) {
+    const { root, project } = await productRoot(url, { network: mode })
+    roots.push(root)
+    const result = await product(root, ["run", "--model", "test/test-model", "--dir", project, "--format", "json", "Policy probe"], {
+      LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+      LOGINOM_AI_AGENT_NO_UPDATE_NOTIFIER: "1",
+      NO_PROXY: "*",
+      no_proxy: "*",
+    })
+    if (allowed) {
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain(mode === "online" ? "External reply" : "Local reply")
+    } else {
+      expect(result.code).toBe(1)
+      expect(result.stdout + result.stderr).toContain("Model destination is blocked by the network mode")
+      expect(external.hits.count).toBe(0)
+    }
+  }
+  expect(external.hits.count).toBeGreaterThan(0)
+}, 60_000)
 
 test("settings RPC strips proxy credentials and keeps the active port until restart", async () => {
   const root = await temporary("cli-network-settings-")

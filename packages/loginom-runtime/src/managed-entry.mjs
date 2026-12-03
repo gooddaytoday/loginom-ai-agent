@@ -1,5 +1,5 @@
 import { packageCopyJournal } from "./package-copy-source.mjs"
-import { packageCopyStorage } from './package-copy-storage.mjs'
+import { maxCopyPackageBytes, packageCopyStorage } from './package-copy-storage.mjs'
 import { PackageCopyError } from '../client/lib/package-copy.mjs'
 import { createRequire } from "node:module"
 import { randomUUID } from "node:crypto"
@@ -446,10 +446,11 @@ async function handle(message) {
           file: packageCopyJournal(input.stateDir, input.connection, input.chat),
           root: state.uploadDirectory,
           storage: packageCopyStorage(state.windowPage, {url:config.loginomUrl, account:input.connection.username}),
+          copyWriteID: () => toolInvocation.getStore()?.copyWriteID,
         },
         browserSecrets: knownSecrets,
         nodeOutputPages: () => authenticated.context.pages(),
-        protectOperation: operationId => state.protectedOperation.begin(operationId, toolInvocation.getStore()),
+        protectOperation: operationId => state.protectedOperation.begin(operationId, toolInvocation.getStore()?.invocation),
         presentCopyReview: review => { state.packageCopyReview = review },
         reauthenticateReload: binding => reauthenticateReloadedPage(authenticated.context, input.connection, binding),
         presentNodeReply: async (reply, project) => {
@@ -601,7 +602,7 @@ async function handle(message) {
       await state.placingWindow
       if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     }
-    if (message.operation === "packageCopy.rollback") {
+    if (message.operation === "packageCopy.rollback" || message.operation === "packageCopy.acceptPublication") {
       if (state.controller || state.nodeOutput || state.packageAction || state.packageReleased) throw Error("LOGINOM_CALL_BUSY")
       const { controller } = reserveBrowserCall()
       try {
@@ -609,7 +610,10 @@ async function handle(message) {
         controller.signal.throwIfAborted()
         if (state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup())
           throw Error("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
-        send({ id:message.id, result:await state.bridge.rollbackPackageCopy(message.input, controller.signal) })
+        const result = message.operation === "packageCopy.acceptPublication"
+          ? await state.bridge.acceptPackageCopyPublication(message.input, controller.signal)
+          : await state.bridge.rollbackPackageCopy(message.input, controller.signal)
+        send({ id:message.id, result })
       } catch (error) {
         if (!(error instanceof PackageCopyError) || error.code !== "rollback_path_occupied") throw error
         send({ id:message.id, result:{ failure:{code:error.code, data:error.data} } })
@@ -663,11 +667,6 @@ async function handle(message) {
         const intent = writeIntent(message.input, workspace, {
           owner: state.owner.attempt, uploadPath, knownOperation: state.bridge.knowsWriteOperation,
         })
-        if (intent.effect === "save") {
-          const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
-          intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath,
-            { origin: state.owner.origin, username: state.owner.account })
-        }
         controller.signal.throwIfAborted()
         send({ id: message.id, result: intent })
       } finally {
@@ -676,7 +675,7 @@ async function handle(message) {
       return
     }
     if (message.operation === "write-outcome.readback") {
-      const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
+      const { savedCopyDigest, savedCopySnapshot } = await import("./saved-copy-readback.mjs")
       const { maxPackageBytes } = await import("./package-folder-path.mjs")
       const { controller, schemaRead } = reserveBrowserCall()
       const cancel = () => { void state.browser.close().catch(() => undefined) }
@@ -684,10 +683,17 @@ async function handle(message) {
       try {
         await schemaRead
         controller.signal.throwIfAborted()
-        const digest = await savedCopyDigest(state.browser, message.input.packagePath,
-          { origin: state.owner.origin, username: state.owner.account, limit: maxPackageBytes })
+        const { packagePath, copy, snapshot } = message.input
+        const read = snapshot === true ? savedCopySnapshot : savedCopyDigest
+        const result = await read(state.browser, packagePath, {
+          origin: state.owner.origin,
+          username: state.owner.account,
+          ...(snapshot ? {} : { limit: copy ? maxCopyPackageBytes : maxPackageBytes }),
+          ...(copy || snapshot ? { pathname: state.owner.pathname } : {}),
+          ...(copy && { copy }),
+        })
         controller.signal.throwIfAborted()
-        send({ id: message.id, result: digest })
+        send({ id: message.id, result })
       } finally {
         controller.signal.removeEventListener("abort", cancel)
         state.controller = undefined
@@ -990,7 +996,8 @@ async function handle(message) {
       if (graphBefore) send({ id: message.id, progress: { graphBefore } })
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
-      const reply = await toolInvocation.run(message.input.invocation, () => withStepProgress({
+      const copyWriteID = writeReceipt?.owner === state.owner.attempt ? writeReceipt.copyWriteID : undefined
+      const reply = await toolInvocation.run({ invocation: message.input.invocation, copyWriteID }, () => withStepProgress({
         name,
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,

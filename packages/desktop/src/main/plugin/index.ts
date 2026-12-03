@@ -1,3 +1,4 @@
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { serviceNetworkSnapshot } from "../service/service-identity"
 export * as Plugins from "./index"
 
@@ -53,7 +54,7 @@ export const layer = Layer.effect(
           module.createHost({
             db: storage.db,
             state: storage.state,
-            builtins: withSystemProxy(registry.withUpdaterNetwork(serviceNetworkSnapshot), systemProxy),
+            builtins: withSystemProxy(registry.withUpdaterNetwork(async (signal) => serviceNetworkSnapshot(await MachinePolicy.read(signal))), systemProxy),
             cli: () =>
               runPromise(desktopCli.resolve).then((cli) => ({
                 ...cli,

@@ -14,6 +14,21 @@ export interface Snapshot {
   readonly policy: MachinePolicy.Result
 }
 
+export function isLoopback(url: URL) {
+  return url.hostname === "localhost" || url.hostname === "[::1]" || url.hostname.startsWith("127.") &&
+    /^127(?:\.\d{1,3}){3}$/.test(url.hostname)
+}
+
+export function destinations(policy: MachinePolicy.Result) {
+  return policy.kind === "valid" ? (policy.fields.allowedDestinations ?? []).map((value) => new URL(value).origin) : []
+}
+
+export function allows({ mode, policy }: Snapshot, url: URL) {
+  if (mode === "online") return true
+  const origin = url.origin.replace(/^ws(s?):/, "http$1:")
+  return isLoopback(url) || (mode === "intranet" && destinations(policy).includes(origin))
+}
+
 // The settings use a separate profile file so they cannot overwrite concurrent edits to permissions and providers.
 // Existing global JSON(C) network values still apply until a user chooses a mode in Settings.
 const preferenceFile = "network.json"
@@ -34,13 +49,21 @@ const serviceConfig = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Un
 export function live(config: string, readPolicy = MachinePolicy.read) {
   const gate = Semaphore.makeUnsafe(1)
   let online = new AbortController()
+  let outbound = new AbortController()
+  let admission: string | undefined
 
   const refresh = async (signal: AbortSignal) => {
     const policy = await readPolicy(signal)
     const mode = await read(config, policy)
     if (mode !== "online") online.abort()
     else if (online.signal.aborted) online = new AbortController()
-    return { mode, policy, online: online.signal }
+    const key = JSON.stringify([mode, mode === "intranet" ? [...new Set(destinations(policy))].sort() : []])
+    if (admission !== undefined && key !== admission) {
+      outbound.abort()
+      outbound = new AbortController()
+    }
+    admission = key
+    return { mode, policy, online: online.signal, outbound: outbound.signal }
   }
 
   return {
