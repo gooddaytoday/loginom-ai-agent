@@ -247,6 +247,7 @@ export default {
   "failure.checkTitle": "Check the package state",
   "failure.appliedTitle": "Step applied",
   "failure.readTwice": "Loginom did not complete the read after two attempts.",
+  "failure.openInterrupted": "The connection to Loginom was lost while opening the package.",
   "failure.write": "Loginom may have changed the package. Check its state before trying again.",
   "failure.notApplied": "The check found that the step was not applied.",
   "failure.unknown": "The check could not confirm what happened. Do not repeat the step yet.",

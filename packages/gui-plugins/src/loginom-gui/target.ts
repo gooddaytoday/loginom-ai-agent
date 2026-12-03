@@ -104,11 +104,31 @@ export function profileService(
             : plugin === "starting" ? { ok: true as const, state: "starting" as const }
             : await rpc?.status(effect.retryProfile ? { retryProfile: true } : {}, options).catch(() => undefined)
 
+          if (canceled.aborted) return
+
+          const value = result?.ok && "value" in result ? result.value : undefined
+
+          const probe = value?.state === "ready" && options
+            ? await rpc?.probe({}, options).catch(() => undefined)
+            : undefined
+
+          const confirmed = probe?.reachable && options && !signal.aborted
+            ? await rpc?.status({}, options).catch(() => undefined)
+            : undefined
+
+          const latest = confirmed ?? result
+
+          const status = latest?.ok && "value" in latest ? latest.value : undefined
+
+          const reachable = confirmed !== undefined && !signal.aborted
+            && status?.state === "ready" && status.generation === value?.generation
+
+          if (canceled.aborted) return
           dispatch({
             type: "status",
             attempt: effect.attempt,
             now: Date.now(),
-            result,
+            result: status ? { ok: true, value: { ...status, reachable } } : latest,
           })
           break
         }
