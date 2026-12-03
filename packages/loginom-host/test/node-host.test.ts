@@ -149,7 +149,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const changedModuleCopy = await packageBytes(nodeId, "Source", "Renamed in inactive module")
   const holdReadback = join(directory, "hold-readback")
   const readbackStarted = join(directory, "readback-started")
-  const readbackClosed = join(directory, "readback-closed")
+  const readbackClosing = join(directory, "readback-closing")
+  const finishReadbackClose = join(directory, "finish-readback-close")
   await Promise.all(Object.values(savedCopies).map(file => writeFile(file, "previous saved copy")))
   await writeFile(entry, `
     import {writeFileSync} from 'node:fs';
@@ -193,6 +194,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     const digest = packagePath => savedCopies[packagePath]
       ? createHash('sha256').update(readFileSync(savedCopies[packagePath])).digest('hex') : undefined;
     let path, directory, validation, blockedReadback, interruptedSave = false, interruptedBegin = false, discardRequested = false, readCleanupPending = false;
+    let closingReadback = false;
     const step = (operationId, outcome, reason) => ({outcome, ...(reason ? {reason} : {}),
       retryAvailable:outcome === 'not_applied', persistence:outcome === 'completed' ? 'saved_through' : 'unknown',
       save:outcome === 'completed' ? {operationId,path,throughStep:{operationId,label:'Test save'}} : null});
@@ -205,9 +207,18 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         reply({protocol:1, generation:input.generation, chat:input.chat, ready:true, checked:validation === true});
       }
       if (operation === 'close') {
-        if (blockedReadback) writeFileSync(${JSON.stringify(readbackClosed)}, '');
-        return process.send({id,result:{closed:true}},()=>process.disconnect());
+        const acknowledge = () => process.send({id,result:{closed:true}},()=>process.disconnect());
+        if (!blockedReadback) return acknowledge();
+        closingReadback = true;
+        writeFileSync(${JSON.stringify(readbackClosing)}, '');
+        const wait = setInterval(() => {
+          if (!existsSync(${JSON.stringify(finishReadbackClose)})) return;
+          clearInterval(wait);
+          acknowledge();
+        }, 10);
+        return;
       }
+      if (operation === 'interrupt' && closingReadback) return process.send({id,error:'LOGINOM_RUNTIME_CLOSING'});
       if (operation === 'interrupt') reply({interrupted:true});
       if (operation === 'list') reply({prepared:true,tools:['dock_action_run','dock_workspace_observe','dock_node_apply','dock_node_wait','dock_node_stop','dock_node_cancel'].map(name=>({name,inputSchema:{type:'object'}}))});
       if (operation === 'write-outcome.prepare') {
@@ -630,10 +641,15 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await waitForReadbackMarker(readbackStarted)
     controller.abort(Error("Check cancelled"))
     expect(await pending).toMatchObject({ message: "Check cancelled" })
-    await waitForReadbackMarker(readbackClosed)
+    await waitForReadbackMarker(readbackClosing)
+    // Keep the Runtime's Close in flight until the Host has begun its own shutdown.
+    void host.close()
+    await expect(host.request("connection.status", {})).rejects.toThrow("LOGINOM_HOST_CLOSED")
   } finally {
+    await writeFile(finishReadbackClose, "")
     await host.close()
   }
+  expect(await host.exited).toEqual({ code: 0, signal: null })
 }, 30_000)
 
 test.each(["rejected", "invalid"])(

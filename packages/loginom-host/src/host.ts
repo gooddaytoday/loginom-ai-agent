@@ -369,13 +369,13 @@ export async function createLoginomHost(options: {
   type Runtime = Awaited<ReturnType<typeof supervise>>
   const decodeWindow = Schema.decodeUnknownOption(Schema.NullOr(WindowSnapshot))
   const readyRuntimes = new WeakMap<Promise<Runtime>, Runtime>()
+  const closingRuntimes = new WeakMap<Runtime, Promise<void>>()
   const exitedRuntimes = new WeakSet<Runtime>()
   function retain(generation: { connection: ActiveConnection; children: Map<string, Promise<Runtime>> }, chat: string, child: Promise<Runtime>) {
     const tracked = child.then((runtime) => {
-      const closing: { requested: boolean; promise?: Promise<void> } = { requested: false }
       void runtime.exited.then(() => {
         exitedRuntimes.add(ready)
-        if (options.closeSavedPackageOnShutdown === true && !closing.requested) shutdown.failed = true
+        if (options.closeSavedPackageOnShutdown === true && !closingRuntimes.has(ready)) shutdown.failed = true
         if (generation.children.get(chat) !== tracked) return
         lost.add(chat)
         generation.children.delete(chat)
@@ -385,12 +385,14 @@ export async function createLoginomHost(options: {
       const ready = {
         ...runtime,
         close() {
-          closing.requested = true
-          closing.promise ??= runtime.close().catch((error: unknown) => {
+          const pending = closingRuntimes.get(ready)
+          if (pending) return pending
+          const closing = runtime.close().catch((error: unknown) => {
             if (options.closeSavedPackageOnShutdown === true) shutdown.failed = true
             throw error
           })
-          return closing.promise
+          closingRuntimes.set(ready, closing)
+          return closing
         },
       }
       readyRuntimes.set(tracked, ready)
@@ -1424,7 +1426,15 @@ export async function createLoginomHost(options: {
       const results = await Promise.allSettled(
         [...generations.values()].flatMap((generation) => [
           generation.knowledge.request("interrupt", { all: true }),
-          ...[...generation.children.values()].map(async (child) => (await child).request("interrupt")),
+          ...[...generation.children.values()].map(async (child) => {
+            const runtime = await child
+            // Close already cancels active work and rejects new IPC requests.
+            return closingRuntimes.get(runtime) ?? runtime.request("interrupt").catch((error: unknown) => {
+              const closing = closingRuntimes.get(runtime)
+              if (closing) return closing
+              throw error
+            })
+          }),
         ]),
       )
       if (results.some((result) => result.status === "rejected")) throw new Error("LOGINOM_RUNTIME_INTERRUPT_FAILED")

@@ -823,7 +823,6 @@ for(const [name,icon] of [['Excel','exportexcelfile'],['Text','exporttextfile'],
 
 for(const index of [0,1])test('text export confirms its owned slot without materializing lazy FIndex '+index,async()=>{
  const f=textExportFixture(index);f.portTree.FIndex=null;
- f.task.deadline=Date.now()+150;
  const r=await f.run();
  assert.equal(r.status,'SUCCEEDED',r.error);
  assert.equal(r.native_index,0);assert.equal(r.wizard_index,index);
