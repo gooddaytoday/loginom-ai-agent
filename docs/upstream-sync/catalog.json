@@ -713,7 +713,7 @@
         "packages/app/src/runtime/plugin/session-close.ts": "LAB-3214: dispatch optional per-tree removal phases while preserving the original close guard (file classified in CAT-36).",
         "packages/app/src/runtime/server/runtime.tsx": "LAB-3214: gather close decisions for all requested session trees and distinguish a successful checked DELETE from an idempotent 404 before running post-removal decisions (file classified in CAT-22).",
         "packages/app/src/runtime/server/sync.tsx": "LAB-3214: evict a forgotten project from the visible project inventory and its query cache.",
-        "packages/app/e2e/regression/session-header.spec.ts": "C1.4b and LAB-2986: exercise sidebar menus, pinning and the full title on both window widths.",
+        "packages/app/e2e/regression/session-header.spec.ts": "C1.4b and LAB-2986: exercise sidebar menus, pinning and the full title on both window widths. LAB-3325: cancel a delete confirmation while its source menu still has focus.",
         "packages/app/e2e/regression/loginom-close-conversation.spec.ts": "C1.4b and S10-11: verify that cancelling the unsaved package decision from the sidebar keeps the session (file classified in CAT-36). LAB-3214: verify that a failed DELETE keeps clean and unsaved packages open, that partial progress is shown, and that package cleanup failures after DELETE can be dismissed before the project dialog returns. LAB-3319: wait for the mobile drawer to finish closing before reopening it after cancellation.",
         "packages/app/e2e/utils/settings-wsl.fixture.tsx": "C1.4b: simulate the sidebar change lock for desktop browser tests (file classified in CAT-14). LAB-3214: simulate project folder checks and removal.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-3214: model checked session removal returning 503 and successful project forgetting.",
@@ -748,7 +748,7 @@
         "packages/app/component-tests/plugin-host.fixture.tsx", "packages/app/component-tests/plugin-host.spec.ts"
       ],
       "notes": {
-        "packages/ui/src/context/dialog.tsx": "LAB-3325: route unhandled, non-composing Escape to the top open dialog in bubbling order. Restore focus to its opener or the registered useDialog().setFocusFallback surface. Let nested focus scopes restore their trigger.",
+        "packages/ui/src/context/dialog.tsx": "LAB-3325: route non-composing Escape to the top open dialog in bubbling order. Honor cancellation within it or from an overlay opened above it. Restore focus to its opener or the registered useDialog().setFocusFallback surface. Let nested focus scopes restore their trigger.",
         "packages/ui/src/components/diagram-preview.tsx": "LAB-3325: preserve the first Escape to reset zoom and then let the dialog stack dismiss the preview. Ignore Escape during IME composition.",
         "packages/ui/src/components/image-preview.tsx": "LAB-3325: preserve the first Escape to reset zoom and then let the dialog stack dismiss the preview. Ignore Escape during IME composition.",
         "packages/app/component-tests/dialog-focus.fixture.tsx": "LAB-3325: exercise modal and contained dialog stacks with nested overlays, an outside focus target and a removable opener.",

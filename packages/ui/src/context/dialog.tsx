@@ -40,6 +40,7 @@ type DialogRequest = { element: DialogElement; owner: Owner; onClose?: () => voi
 type Layer = {
   attempt: number
   order: number
+  lowerOverlays: WeakSet<Element>
   node: JSX.Element
   owner: Owner
   onClose?: () => void
@@ -49,16 +50,18 @@ type Layer = {
 
 const Context = createContext<ReturnType<typeof init>>()
 
-type OpenStack = { order: () => number; escape: () => void }
+type OpenStack = { layer: () => Layer | undefined; escape: () => void }
 
 const openStacks = new Set<OpenStack>()
+const handledEscapes = new WeakSet<KeyboardEvent>()
+const ESCAPE_OVERLAY = '[data-kb-top-layer], [role="dialog"]'
 
 function topStack() {
   let top: OpenStack | undefined
   let order = 0
 
   for (const stack of openStacks) {
-    const candidate = stack.order()
+    const candidate = stack.layer()?.order ?? 0
 
     if (candidate <= order) continue
     top = stack
@@ -69,14 +72,32 @@ function topStack() {
 }
 
 function onKeyDown(event: KeyboardEvent) {
-  if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return
-
-  // A control that cancels its own edit on Escape, such as an inline rename, keeps the dialog open.
-  if (event.target instanceof Element && event.target.closest("[data-owns-escape]")) return
+  if (event.key !== "Escape" || event.isComposing || handledEscapes.has(event)) return
 
   const top = topStack()
+  const layer = top?.layer()
 
-  if (!top) return
+  if (!top || !layer) return
+
+  const path = event.composedPath()
+  const ownsEscape = path.some((target) => target instanceof Element && target.hasAttribute("data-owns-escape"))
+
+  if (event.defaultPrevented || ownsEscape) {
+    const root = layer.ref()
+    if (root && path.includes(root)) return
+
+    // A portal opened above the dialog gets first refusal. An older portal can still hold focus during autofocus.
+    const insideAnotherDialog = path.some(
+      (target) => target instanceof Element && target.hasAttribute("data-dialog-layer"),
+    )
+    const above = path.some(
+      (target) => target instanceof Element && target.matches(ESCAPE_OVERLAY) && !layer.lowerOverlays.has(target),
+    )
+
+    if (!insideAnotherDialog && above) return
+  }
+
+  handledEscapes.add(event)
   event.preventDefault()
   top.escape()
 }
@@ -144,9 +165,7 @@ function init(container: () => HTMLElement | undefined) {
   }
 
   const topLayer = () => layers().find((layer) => layer.attempt === selectTopDialog(machine())?.attempt)
-  const topOrder = () => topLayer()?.order ?? 0
-
-  const stack: OpenStack = { order: topOrder, escape: () => dispatch({ type: "escape" }) }
+  const stack: OpenStack = { layer: topLayer, escape: () => dispatch({ type: "escape" }) }
 
   const topDialogElement = () => topLayer()?.ref()?.querySelector<HTMLElement>('[role="dialog"]')
 
@@ -240,6 +259,7 @@ function init(container: () => HTMLElement | undefined) {
   const mount = (effect: Extract<DialogStackEffect<FocusReturn, DialogRequest>, { type: "mount" }>) => {
     const attempt = effect.attempt
     const order = ++layerOrder
+    const lowerOverlays = new WeakSet(document.querySelectorAll(ESCAPE_OVERLAY))
     const zIndex = () => String(50 + selectLayerIndex(machine(), attempt) * 10)
     // A function, not an inline `&&`: the compiler wraps an inline condition in a memo on every read of the prop, and
     // Kobalte reads it outside any owner, from outside-pointer handlers and while the closing dialog unmounts.
@@ -305,6 +325,7 @@ function init(container: () => HTMLElement | undefined) {
       {
         attempt,
         order,
+        lowerOverlays,
         node,
         owner: effect.request.owner,
         onClose: effect.request.onClose,

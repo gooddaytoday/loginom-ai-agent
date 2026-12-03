@@ -1,7 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { idleLoginomHeaderRpc, openLoginomWindowFixture } from "../utils/loginom-windows"
 import { expect, test, type Page } from "@playwright/test"
-import { REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
+import { NO_PROVIDER, REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
 import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
@@ -9,6 +9,54 @@ import { expectAppVisible, expectSessionTitle } from "../utils/waits"
 import { mockRemoteServer, mockWorkspace, openSession } from "../utils/workspace"
 
 const tabs = (page: Page) => page.locator('[data-slot="titlebar-tabs"] a')
+
+test("Escape closes Delete session while the source menu still has focus", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const workspace = await mockWorkspace(page, { name: "Delete confirmation", provider: NO_PROVIDER })
+  const [session] = workspace.sessions
+  const desktop = new URLSearchParams({
+    server: workspace.server,
+    mode: "ready",
+    path: sessionHref(session.id, "sidecar"),
+  })
+  await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+  await expectSessionTitle(page, session.title)
+  const editor = page.locator('[data-component="composer-editor"]')
+  await expect(editor).toBeEditable()
+  await editor.focus()
+  await page.keyboard.press("ControlOrMeta+Shift+P")
+  const palette = page.getByRole("dialog").filter({ has: page.getByRole("combobox") })
+  await expect(palette.getByRole("combobox")).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(palette).toBeHidden()
+  await expect(editor).toBeFocused()
+
+  await page.getByRole("button", { name: "More options", exact: true }).click()
+  const menu = page.getByRole("menu")
+  await expect(menu).toBeFocused()
+
+  // Send Escape at mount, before deferred autofocus can move it to Cancel.
+  const menuHadFocus = await menu.getByRole("menuitem", { name: "Delete…", exact: true }).evaluate((item) => {
+    const menu = item.closest('[role="menu"]')
+
+    return new Promise<boolean>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const dialog = document.querySelector('[role="dialog"]')
+        if (!dialog || dialog.textContent?.includes("Delete session") !== true) return
+        observer.disconnect()
+        const active = document.activeElement
+        if (!active || !menu?.contains(active)) return resolve(false)
+        active.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+        resolve(true)
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+      item.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerType: "mouse" }))
+    })
+  })
+  expect(menuHadFocus).toBe(true)
+  await expect(page.getByRole("dialog", { name: "Delete session", exact: true })).toBeHidden()
+  await expectSessionTitle(page, session.title)
+})
 
 for (const direction of ["ltr", "rtl"] as const) {
   test(`session header groups controls and exposes session details in ${direction}`, async ({ page }) => {
