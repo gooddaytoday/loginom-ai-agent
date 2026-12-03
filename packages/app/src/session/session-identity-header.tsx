@@ -15,6 +15,7 @@ import {
   createContext,
   createMemo,
   For,
+  onCleanup,
   Show,
   useContext,
   type ComponentProps,
@@ -120,16 +121,39 @@ export function SessionLocation(props: {
   const navigation = useShellNavigation()
   const collapse = useContext(SessionHeaderCollapse)
   const [store, setStore] = createStore({ open: false })
+  let menuTrigger: HTMLButtonElement | undefined
+  const menuContents = new Set<HTMLElement>()
+
+  const rememberMenuContent = (element: HTMLElement) => {
+    menuContents.add(element)
+    onCleanup(() => menuContents.delete(element))
+  }
 
   const projectName = createMemo(() => displayName(props.project ?? { worktree: props.directory ?? "" }))
 
-  const projectPage = createMemo(
-    () =>
+  const projectPage = createMemo((previous?: boolean) => {
+    const available =
       !!props.project?.id &&
       !props.project.experimental?.hidden &&
       server.conn.type === "sidecar" &&
-      !!navigation()?.value.projectPage,
-  )
+      !!navigation()?.value.projectPage
+
+    if (previous === undefined || previous === available || !menuTrigger) return available
+
+    // Sample focus before Show disposes the old menu and its portaled submenus.
+    const oldTrigger = menuTrigger
+    const document = oldTrigger.ownerDocument
+    const active = document.activeElement
+
+    if (active === oldTrigger || [...menuContents].some((content) => content.contains(active))) {
+      queueMicrotask(() => {
+        if (menuTrigger?.isConnected && menuTrigger !== oldTrigger && document.activeElement === document.body)
+          menuTrigger.focus({ preventScroll: true })
+      })
+    }
+
+    return available
+  })
 
   const worktree = createMemo(() => {
     const directory = props.directory
@@ -238,6 +262,9 @@ export function SessionLocation(props: {
           forceOpen={collapse() === 0 ? false : undefined}
         >
           <Menu.Trigger
+            ref={(element) => {
+              menuTrigger = element
+            }}
             data-slot="session-location-trigger"
             aria-label={label()}
             class="relative flex h-7 min-w-0 max-w-full shrink items-center gap-2 overflow-hidden rounded-[6px] px-1.5 text-start text-[13px] font-normal leading-[var(--line-height-compact)] tracking-[-0.04px] text-v2-text-text-muted transition-colors hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:text-v2-text-text-base focus-visible:outline-none data-[expanded]:bg-v2-overlay-simple-overlay-hover data-[expanded]:text-v2-text-text-base"
@@ -260,6 +287,7 @@ export function SessionLocation(props: {
         </Tooltip>
         <Menu.Portal>
           <Menu.Content
+            ref={rememberMenuContent}
             data-slot="session-location-card"
             class="w-[320px] max-w-[calc(100vw-16px)]"
             aria-label={projectName()}
@@ -334,7 +362,11 @@ export function SessionLocation(props: {
                       </bdi>
                     </Menu.SubTrigger>
                     <Menu.Portal>
-                      <Menu.SubContent class="w-max min-w-[172px] max-w-[calc(100vw-32px)]" aria-label={name()}>
+                      <Menu.SubContent
+                        ref={rememberMenuContent}
+                        class="w-max min-w-[172px] max-w-[calc(100vw-32px)]"
+                        aria-label={name()}
+                      >
                         <Menu.Item onSelect={() => void copyText(name())}>
                           <Icon name="outline-copy" class="text-v2-icon-icon-muted" />
                           {language.t("session.location.copyBranch")}
@@ -405,7 +437,11 @@ export function SessionLocation(props: {
                     </bdi>
                   </Menu.SubTrigger>
                   <Menu.Portal>
-                    <Menu.SubContent class="w-max max-w-[calc(100vw-32px)]" aria-label={directory()}>
+                    <Menu.SubContent
+                      ref={rememberMenuContent}
+                      class="w-max max-w-[calc(100vw-32px)]"
+                      aria-label={directory()}
+                    >
                       <Menu.Item onSelect={() => void copyText(directory())}>
                         <Icon name="outline-copy" class="text-v2-icon-icon-muted" />
                         {language.t("session.location.copyPath")}
