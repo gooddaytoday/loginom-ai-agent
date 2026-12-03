@@ -2,7 +2,7 @@ import { CodeBlock, Slot, Style, createKeyed, createLatest, type MountedSession,
 import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { uuid } from "@opencode/util/uuid"
-import { Option } from "effect"
+import { Option, Schema } from "effect"
 import { createMemo, createResource, lazy, Suspense, untrack } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
@@ -18,6 +18,7 @@ const pageID = "package-schema"
 const SchemaPage = lazy(() => import("./page"))
 
 type SchemaPreview = { client: ServerRef["client"]; snapshot: Extract<Snapshot, { source: "saved" }> }
+
 type ComparisonVisit = { session: MountedSession; client: ServerRef["client"]; changes: ChangesWithSchema }
 
 function packageWorkflow(state: State) {
@@ -65,19 +66,23 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
 
   function readSchema(request: SessionRequest, signal: AbortSignal) {
     const key = JSON.stringify([request.serverID, request.sessionID])
+
     const start = () => {
       signal.throwIfAborted()
+
       return fetchSchema(request, signal)
     }
 
     // The managed window accepts one schema read at a time, including reads from a previous revision.
     const result = Promise.resolve(pending.get(key)).then(start, start)
+
     const done = () => {
       if (pending.get(key) === result) pending.delete(key)
     }
 
     pending.set(key, result)
     void result.then(done, done)
+
     return result
   }
 
@@ -373,7 +378,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
     openChanges: (session: MountedSession, changes: ChangesWithSchema) =>
       open(session, {}, undefined, { session, client: session.server.client, changes }),
     openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview) =>
-      open(session, typeof node === "string" ? { targetGuid: node } : { node }, preview),
+      open(session, Schema.is(Schema.String)(node) ? { targetGuid: node } : { node }, preview),
     canOpen(sessionKey: string | undefined, node: StepNode) {
       const target = availabilityTarget()
       const value = availability.latest

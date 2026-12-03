@@ -101,6 +101,7 @@ export function transition(state: State, event: Event): State {
         comparison: { changes: event.changes, overlay, mode: "after" },
       }
     }
+
     case "mode": {
       if (state.status !== "ready" || !state.comparison || state.comparison.mode === event.mode) return state
       const snapshot = event.mode === "before" ? state.comparison.changes.schemaDiff.before : state.comparison.overlay
@@ -116,6 +117,7 @@ export function transition(state: State, event: Event): State {
         comparison: { ...state.comparison, mode: event.mode },
       }
     }
+
     case "open":
       return { status: "loading", request: event.request }
     case "close":

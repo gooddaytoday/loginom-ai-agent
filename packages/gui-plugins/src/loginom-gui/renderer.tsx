@@ -36,6 +36,7 @@ import {
 } from "./contract"
 import { registerConversationSkill } from "./conversation-skill"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
+import { transitionImproveRequests, type ImproveRequest } from "./machine"
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import type definition from "./index"
@@ -146,7 +147,21 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const [checked, setChecked] = createSignal<PackageInput>()
   const router = builtinContext(ctx).router
 
-  const sending = new Set<string>()
+  const [improveRequests, setImproveRequests] = createSignal<readonly ImproveRequest[]>([])
+
+  function beginImproveRequest(request: ImproveRequest) {
+    const pending = improveRequests()
+    const next = transitionImproveRequests(pending, { type: "started", request })
+
+    if (pending === next) return
+    setImproveRequests(next)
+
+    return () => {
+      if (!ctx.signal.aborted) {
+        setImproveRequests((current) => transitionImproveRequests(current, { type: "finished", request }))
+      }
+    }
+  }
 
   const improve = async (conversation: CheckConversation, report: CheckReport) => {
     const { id, server } = conversation
@@ -164,10 +179,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return
     }
 
-    const key = JSON.stringify([server.id, id])
+    const finish = beginImproveRequest({ kind: "send", server: server.id, sessionID: id })
 
-    if (sending.has(key)) return
-    sending.add(key)
+    if (!finish) return
 
     try {
       await server.client.session.prompt(
@@ -184,17 +198,17 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     } catch {
       if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
     } finally {
-      sending.delete(key)
+      finish()
     }
   }
-
-  let opening = false
 
   const openImprove = async (selection: RemotePackageSelection) => {
     const server = ctx.servers.get(selection.connection.server)
 
-    if (!server || opening) return
-    opening = true
+    if (!server) return
+    const finish = beginImproveRequest({ kind: "open" })
+
+    if (!finish) return
 
     const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)])
     const path = router.path()
@@ -230,7 +244,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     } catch {
       if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
     } finally {
-      opening = false
+      finish()
     }
   }
 
