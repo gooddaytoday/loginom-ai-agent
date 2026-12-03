@@ -1,3 +1,7 @@
+import { request as AppVerifiedRequest } from "@loginom-ai-agent/loginom-agent/app-verified-contract"
+import type { OwnSkillsRpc } from "@loginom-ai-agent/loginom-agent/own-skills"
+import type { LoginomWorkRpc } from "@loginom-ai-agent/loginom-agent/work-contract"
+import { Product } from "@loginom-ai-agent/product"
 import type { Page } from "@playwright/test"
 import type {
   LocationNotFoundError,
@@ -14,6 +18,16 @@ import { Permission } from "@opencode/schema/permission"
 import type { Patch as ConfigPatch } from "@opencode/schema/config"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { Worktree } from "@opencode/schema/worktree"
+import { appVerifiedSummary } from "../../../loginom-agent/src/app-verified"
+import type { ModelServerRpc } from "../../../loginom-host/src/model-server-rpc"
+import { PackageRecheck, type PackageAccess } from "../../../loginom-host/src/package-access"
+import {
+  settingsAddress,
+  type ConnectionSettingsRpc,
+  type InstructionsDefinition,
+  type StatusResult,
+} from "../../../loginom-host/src/settings-rpc"
+import type { WindowList } from "../../../loginom-host/src/windows"
 import { Effect, Layer, Option, Predicate, Schema } from "effect"
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
@@ -44,7 +58,12 @@ type Resolvable<T> = T | (() => T)
 // A hook's replacement response.
 export type MockAnswer = { status: number; body: unknown }
 
-type MockRpcAnswer = Required<MockResponse<"rpcCall">> | { unavailable: true | "rpc" } | undefined | MockRpcError
+type MockRpcAnswer =
+  | Required<MockResponse<"rpcCall">>
+  | { unavailable: true | "rpc" }
+  | MockRpcError
+  | MockUnsupported
+  | undefined
 
 type ProviderInfo = MockResponse<"provider">["data"][number]
 
@@ -791,7 +810,7 @@ function mockHandlers(
         }),
       )
 
-      if (response instanceof MockRpcError) return yield* Effect.fail(response)
+      if (response instanceof MockRpcError || response instanceof MockUnsupported) return yield* Effect.fail(response)
       if (response && "unavailable" in response) {
         if (response.unavailable === "rpc")
           return yield* Effect.fail(new MockRpcError({ type: "rpc.unavailable", message: "RPC unavailable" }))
@@ -810,6 +829,83 @@ function mockHandlers(
 
       if (ctx.params.rpcID === "loginom.package-state")
         return yield* Effect.fail(new MockRpcError({ type: "rpc.unavailable", message: "RPC unavailable" }))
+
+      const { rpcID, method } = ctx.params
+
+      if (rpcID === "loginom.windows" && method === "list") {
+        // An empty list still shows the menu. A server without the product plugin has no windows RPC.
+        const registered = resolve(config.plugins ?? []).some(
+          (plugin) => plugin.id === "loginom.product" && plugin.state.status === "active",
+        )
+
+        if (!registered)
+          return yield* Effect.fail(new MockRpcError({ type: "rpc.unavailable", message: `RPC is unavailable: ${rpcID}` }))
+
+        return { output: [] satisfies typeof WindowList.Type }
+      }
+
+      if (rpcID === "loginom.work" && method === "busy")
+        return { output: { busy: null } satisfies typeof LoginomWorkRpc.methods.busy.output.Type }
+
+      if (rpcID === "loginom.package-access" && method === "recheck") {
+        const request = decodePackageRecheck(ctx.payload)
+
+        if (Option.isSome(request))
+          return { output: { packagePath: request.value.input.packagePath, kind: "unavailable" } satisfies PackageAccess }
+      }
+
+      if (rpcID === "loginom.appVerified" && method === "summary") {
+        const request = decodeAppVerifiedRequest(ctx.payload)
+
+        if (Option.isSome(request)) {
+          const { sessionID, promptID } = request.value.input
+          const { items } = config.pageMessages(sessionID, Number.MAX_SAFE_INTEGER)
+
+          return { output: appVerifiedSummary(items, promptID) }
+        }
+      }
+
+      if (rpcID === "loginom.connection" && method === "status")
+        return {
+          output: {
+            ok: true,
+            value: {
+              revision: 0,
+              generation: 0,
+              url: settingsAddress(Product.connection.url),
+              username: Product.connection.username,
+              folder: `/${Product.connection.username}`,
+              hasPassword: false,
+              state: "unconfigured",
+              failed: false,
+              recoveryPending: false,
+            },
+          } satisfies StatusResult,
+        }
+
+      if (rpcID === "loginom.connection" && method === "probe")
+        return { output: { reachable: false } satisfies typeof ConnectionSettingsRpc.methods.probe.output.Type }
+
+      if (rpcID === "loginom.own-skills" && method === "list")
+        return {
+          output: {
+            skills: [],
+            importAvailable: true,
+            scratchAvailable: true,
+          } satisfies typeof OwnSkillsRpc.methods.list.output.Type,
+        }
+
+      // The mock already serves a model catalog independently of the Loginom connection.
+      if (rpcID === "loginom.model-server" && method === "catalogAvailable")
+        return {
+          output: { ok: true, value: true } satisfies typeof ModelServerRpc.methods.catalogAvailable.output.Type,
+        }
+
+      if (rpcID === "loginom.instructions" && method === "read")
+        return { output: { text: "" } satisfies typeof InstructionsDefinition.methods.read.output.Type }
+
+      if (rpcID === "loginom.package" && (method === "schema" || method === "storedSchema"))
+        return { output: { snapshot: null } }
 
       return yield* Effect.fail(
         new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
@@ -1804,6 +1900,10 @@ const decodeSessionUpdate = Schema.decodeUnknownOption(
 const decodeRevertStage = Schema.decodeUnknownOption(Schema.Struct({ messageID: Schema.String }))
 
 const decodePermissionReply = Schema.decodeUnknownOption(Schema.Struct({ decision: Permission.Reply }))
+
+const decodePackageRecheck = Schema.decodeUnknownOption(Schema.Struct({ input: PackageRecheck }))
+
+const decodeAppVerifiedRequest = Schema.decodeUnknownOption(Schema.Struct({ input: AppVerifiedRequest }))
 
 const decodePromptRequest = Schema.decodeUnknownOption(
   Schema.Struct({ id: lenient(Schema.String), delivery: lenient(Schema.Literal("queue")) }),
