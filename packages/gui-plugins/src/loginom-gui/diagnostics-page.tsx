@@ -159,7 +159,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
       case "network": {
         if (!item?.network) return ctx.t("diagnostics.unknown")
 
-        return ctx.t(item.network === "device" ? "diagnostics.device" : "diagnostics.online")
+        return ctx.t(`network.mode.${item.network}`)
       }
 
       case "service":

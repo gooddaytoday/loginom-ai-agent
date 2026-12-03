@@ -1,3 +1,6 @@
+import { requestProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
+import { ServiceHost } from "./host"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { modelServerSecretMinLength } from "@loginom-ai-agent/loginom-host/model-server-key"
 import { Buffer } from "node:buffer"
 import { lookup } from "node:dns/promises"
@@ -33,32 +36,12 @@ function responseBody(incoming: IncomingMessage) {
   })
 }
 
-function proxyFor(url: URL) {
-  const env = (name: string) => process.env[name.toLowerCase()] || process.env[name]
-  const unbracket = (host: string) => host.replace(/^\[|\]$/gu, "")
-  const hostname = unbracket(url.hostname.toLowerCase())
-  const port = url.port || (url.protocol === "https:" ? "443" : "80")
-  if (
-    env("NO_PROXY")
-      ?.toLowerCase()
-      .split(/[\s,]+/u)
-      .some((rule) => {
-        if (rule === "*") return true
-        const match = /^([^:]+|\[[^\]]+\]):(\d+)$/u.exec(rule)
-        if (match && match[2] !== port) return false
-        const host = unbracket(match?.[1] ?? rule)
-        if (host.startsWith("*")) return hostname.endsWith(host.slice(1))
-        return host.startsWith(".") ? hostname.endsWith(host) : hostname === host
-      })
-  )
-    return
-  return env(url.protocol === "https:" ? "HTTPS_PROXY" : "HTTP_PROXY") || env("ALL_PROXY")
-}
-
 export async function resolveModelServer(input: string, signal: AbortSignal) {
   signal.throwIfAborted()
   const url = new URL(input)
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("Invalid model server protocol")
+  const network = await ServiceHost.networkSnapshot()
+  if (network && !NetworkMode.allows(network, url)) return { ok: false, issue: "modelServerAddressBlocked" } as const
   const hostname = url.hostname.replace(/^\[|\]$/gu, "")
   const literal = isIP(hostname) !== 0
   const answers = literal ? [hostname] : (await lookup(hostname, { all: true })).map(({ address }) => address)
@@ -74,12 +57,19 @@ export async function resolveModelServer(input: string, signal: AbortSignal) {
       const request = init instanceof Request ? init : new Request(url.href, init)
       const headers = Object.fromEntries(request.headers)
       const body = request.body ? new Uint8Array(await request.arrayBuffer()) : undefined
-      const proxy = proxyFor(url)
+      const live = await ServiceHost.networkSnapshot()
+      if (live && !NetworkMode.allows(live, url)) throw Error("Model server address is not allowed")
+      const signal = live ? AbortSignal.any([request.signal, live.outbound]) : request.signal
+      const route = live && !NetworkMode.isLoopback(url) ? await ServiceHost.intranetProxy(live) : undefined
+      signal.throwIfAborted()
+      if (route?.status.source === "unavailable") throw Error("System proxy is unavailable")
+      const environment = live && live.mode !== "online" ? route?.environment ?? {} : process.env
+      const proxy = requestProxy(url, environment)
       const proxyURL = proxy ? new URL(proxy) : undefined
       if (proxyURL && proxyURL.protocol !== "http:" && proxyURL.protocol !== "https:")
         throw new Error("Unsupported model server proxy protocol")
       const agent = proxyURL ? new HttpsProxyAgent(proxyURL) : false
-      if (agent) agent.connectOpts.signal = request.signal
+      if (agent) agent.connectOpts.signal = signal
 
       const connect = (address: string) =>
         new Promise<Response>((resolve, reject) => {
@@ -91,7 +81,7 @@ export async function resolveModelServer(input: string, signal: AbortSignal) {
               path: `${url.pathname}${url.search}`,
               method: request.method,
               headers: { ...headers, host: url.host, "accept-encoding": "identity" },
-              signal: request.signal,
+              signal,
               agent,
             },
             (incoming) => {

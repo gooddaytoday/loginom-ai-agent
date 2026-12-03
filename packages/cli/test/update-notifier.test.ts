@@ -3,6 +3,7 @@ import { generateKeyPairSync, sign } from "node:crypto"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { UpdateNotifier } from "../src/update-notifier"
 
 // Loginom AI Agent (B2.7d): the cases of 0.4 `test/cli/update-notifier.test.ts` (`v0.4.0:packages/opencode`). The feed is
@@ -46,7 +47,7 @@ async function fixture(
   const input = {
     data: path.join(root, "data"),
     config: path.join(root, "config"),
-    policyFile: path.join(root, "policy.json"),
+    policy: { kind: "absent" as const, file: path.join(root, "policy.json") },
     feed: `${server.url}feed/`.replace(/^http:/, "https:"),
     current: "0.3.9",
     platform: "linux" as NodeJS.Platform,
@@ -93,7 +94,8 @@ async function child(
       ]),
       "--eval",
       `
-      import { UpdateNotifier } from ${JSON.stringify(source)};
+      import { MachinePolicy } from "@loginom-ai-agent/product/policy"
+import { UpdateNotifier } from ${JSON.stringify(source)};
       await UpdateNotifier.notify({ ...${JSON.stringify(input)},
         request: (url, init) => url.hostname === ${JSON.stringify(host)}
           ? fetch(url.href.replace(/^https:/, 'http:'), init)
@@ -292,9 +294,9 @@ describe("signed CLI update notifier", () => {
 
   test("machine policy off overrides the CLI config", async () => {
     await using f = await fixture()
-    await Bun.write(f.input.policyFile, JSON.stringify({ updates: "off", channel: "unstable" }))
+    const policy = MachinePolicy.parse('{"updates":"off","channel":"unstable"}', f.input.policy.file)
     await Bun.write(path.join(f.input.config, "updates.json"), JSON.stringify({ channel: "stable" }))
-    await UpdateNotifier.notify(f.input)
+    await UpdateNotifier.notify({ ...f.input, policy })
     expect(f.asked).toEqual([])
     expect(f.output).toEqual([])
     expect(await fs.readdir(f.input.data)).toEqual([])
@@ -310,6 +312,15 @@ describe("signed CLI update notifier", () => {
     expect(await fs.readdir(f.input.data)).toEqual([])
   })
 
+  test("the administrator's closed mode wins over the CLI preference", async () => {
+    await using f = await fixture()
+    await Bun.write(path.join(f.input.config, "loginom-ai-agent.json"), '{"network":"online"}')
+    const policy = MachinePolicy.parse('{"network":"intranet"}', f.input.policy.file)
+    await UpdateNotifier.notify({ ...f.input, policy })
+    expect(f.asked).toEqual([])
+    expect(await fs.readdir(f.input.data)).toEqual([])
+  })
+
   test("«Интернет» asks the product feed", async () => {
     await using f = await fixture()
     await Bun.write(path.join(f.input.config, "loginom-ai-agent.json"), JSON.stringify({ network: "online" }))
@@ -320,9 +331,9 @@ describe("signed CLI update notifier", () => {
 
   test("policy channel overrides CLI channel", async () => {
     await using f = await fixture()
-    await Bun.write(f.input.policyFile, JSON.stringify({ channel: "unstable" }))
+    const policy = MachinePolicy.parse('{"channel":"unstable"}', f.input.policy.file)
     await Bun.write(path.join(f.input.config, "updates.json"), JSON.stringify({ channel: "stable" }))
-    await UpdateNotifier.notify(f.input)
+    await UpdateNotifier.notify({ ...f.input, policy })
     expect(f.requests).toContain("/feed/unstable/cli.json")
     expect(f.output[0]).toContain("/feed/unstable/0.4.0/")
   })
@@ -433,12 +444,4 @@ describe("signed CLI update notifier", () => {
       await server.stop(true)
     }
   })
-})
-
-test("machine policy paths match Desktop locations", () => {
-  expect(UpdateNotifier.policyPath("linux", {})).toBe("/etc/loginom-ai-agent/policy.json")
-  expect(UpdateNotifier.policyPath("darwin", {})).toBe("/Library/Application Support/Loginom AI Agent/policy.json")
-  expect(UpdateNotifier.policyPath("win32", { ProgramData: "D:\\ProgramData" })).toBe(
-    "D:\\ProgramData\\Loginom AI Agent\\policy.json",
-  )
 })

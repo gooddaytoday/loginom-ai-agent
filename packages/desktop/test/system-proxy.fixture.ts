@@ -2,8 +2,11 @@ import { expect, mock } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createServer } from "node:net"
 import { MessageChannel } from "node:worker_threads"
-import { desktopServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
+import { desktopServiceProxy, probeProxyUrl } from "@loginom-ai-agent/loginom-host/system-proxy"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { builtins } from "@opencode/gui-plugins/main"
 import { systemProxyPreference } from "@opencode/gui-plugins/updater/proxy-preference"
 import { Scope } from "@opencode/plugin/gui/host"
@@ -100,6 +103,41 @@ const awaitingDetection = Promise.withResolvers<void>()
 
 const launches: Array<Readonly<Record<string, string>>> = []
 
+const cold = scenario.startsWith("cold ")
+const inherited = scenario.includes("inherited") ? { HTTPS_PROXY: "http://127.0.0.1:1", NO_PROXY: "*" } : {}
+const direct = scenario.endsWith("direct")
+const traffic = { tcp: 0, connect: 0, pac: 0 }
+const observer = createServer((socket) => {
+  traffic.tcp++
+
+  socket.once("data", (chunk) => {
+    const request = chunk.toString()
+
+    if (request.startsWith("CONNECT ")) traffic.connect++
+    if (request.startsWith("GET /proxy.pac ")) traffic.pac++
+
+    socket.end("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+  })
+})
+const proxyAddress = cold
+  ? await new Promise<string>((resolve, reject) => {
+      observer.once("error", reject)
+      observer.listen(0, "127.0.0.1", () => {
+        const address = observer.address()
+        if (!address || typeof address === "string") return reject(new Error("Proxy observer is not listening"))
+        resolve(`127.0.0.1:${address.port}`)
+      })
+    })
+  : undefined
+const policy = MachinePolicy.parse(
+  scenario.includes("broken") ? "{" : JSON.stringify({
+    network: scenario.split(" ")[1],
+    allowedDestinations: ["https://model.example.invalid/"],
+  }),
+  join(profile, "policy.json"),
+)
+const network = cold ? await NetworkMode.readService(profile, "service-desktop.json", policy) : "online"
+
 try {
   getStore(SETTINGS_STORE).set("systemProxyEnabled", !legacyOff)
   const preference = desktopProxyPreference(state)
@@ -109,36 +147,79 @@ try {
   await shutdownRuntime.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const proxy = yield* startSystemProxy(lifecycle.state, preference, (enabled: boolean, signal: AbortSignal) => {
-          attempts.push(signal)
+        const proxy = yield* startSystemProxy(
+          lifecycle.state,
+          preference,
+          { mode: network, policy },
+          (options) => {
+            const { enabled, signal, urls } = options
+            if (signal) attempts.push(signal)
 
-          if (scenario === "failed")
-            return desktopServiceProxy({ enabled, signal, environment: {}, read: () => Promise.reject(new Error()) })
+            if (proxyAddress) {
+              if (network === "intranet") expect(urls).toEqual(["https://model.example.invalid"])
+              const chromium = direct
+                ? async () => "DIRECT"
+                : scenario.endsWith("pac")
+                ? async () => {
+                    const pac = await fetch(`http://${proxyAddress}/proxy.pac`)
+                    await pac.text()
+                    return `PROXY ${proxyAddress}`
+                  }
+                : undefined
+              return desktopServiceProxy({
+                ...options,
+                platform: "win32",
+                environment: inherited,
+                windows: { ...windows, proxy: chromium ? "" : proxyAddress },
+                chromium,
+                urls: network === "intranet" ? urls : ["https://model.example.invalid/"],
+                probe: (url, abort) => probeProxyUrl(url, 1000, abort),
+              })
+            }
 
-          if (scenario === "timeout" || (restart && attempts.length === 1))
-            return desktopServiceProxy(
-              {
-                enabled,
-                signal,
-                environment: {},
-                read: () => {
-                  awaitingDetection.resolve()
+            if (scenario === "failed")
+              return desktopServiceProxy({ enabled, signal, environment: {}, read: () => Promise.reject(new Error()) })
 
-                  return new Promise(() => undefined)
+            if (scenario === "timeout" || (restart && attempts.length === 1))
+              return desktopServiceProxy(
+                {
+                  enabled,
+                  signal,
+                  environment: {},
+                  read: () => {
+                    awaitingDetection.resolve()
+
+                    return new Promise(() => undefined)
+                  },
                 },
-              },
-              scenario === "timeout" ? 10 : 10_000,
-            )
+                scenario === "timeout" ? 10 : 10_000,
+              )
 
-          return desktopServiceProxy({
-            platform: "win32",
-            enabled,
-            signal,
-            environment: {},
-            windows,
-            probe: async () => (scenario === "unreachable" ? "closed" : "other"),
-          })
-        })
+            return desktopServiceProxy({
+              platform: "win32",
+              enabled,
+              signal,
+              environment: {},
+              windows,
+              probe: async () => (scenario === "unreachable" ? "closed" : "other"),
+            })
+          },
+        )
+
+        if (cold) {
+          const env = yield* proxy.environment(inherited)
+          const permitted = network !== "device"
+          const pac = permitted && scenario.endsWith("pac") ? 1 : 0
+          const connect = permitted && !direct ? 1 : 0
+          const source = direct ? "none" : pac ? "chromium" : permitted ? "windows" : "disabled"
+          console.log(JSON.stringify({ scenario, ...traffic }))
+          expect(traffic).toEqual({ tcp: pac + connect, connect, pac })
+          expect(env.LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE).toBe(source)
+          expect(env.HTTPS_PROXY).toBe(connect ? `http://${proxyAddress}` : "")
+          expect(env.NO_PROXY?.split(",")).not.toContain("*")
+          expect(env.NO_PROXY?.split(",")).toContain("localhost")
+          return
+        }
 
         if (restart) {
           const enteringEnsure = Promise.withResolvers<void>()
@@ -187,7 +268,10 @@ try {
         const host = createHost({
           db: database.db,
           state,
-          builtins: withSystemProxy(builtins.filter((entry) => entry.id === "loginom-gui"), proxy),
+          builtins: withSystemProxy(
+            builtins.filter((entry) => entry.id === "loginom-gui"),
+            proxy,
+          ),
           cli: async () => ({ version: "0.0.0", command: [], development: true }),
           subscriptions: new Map(),
           servers: new Map(),
@@ -245,6 +329,8 @@ try {
     ),
   )
 } finally {
+  if (observer.listening)
+    await new Promise<void>((resolve, reject) => observer.close((error) => (error ? reject(error) : resolve())))
   await shutdownRuntime.dispose()
   state.close()
   database.close()

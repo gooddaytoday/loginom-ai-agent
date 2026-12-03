@@ -1,4 +1,5 @@
 import { compose, type Entry } from "@opencode/plugin/gui/host"
+import type { Snapshot } from "@loginom-ai-agent/product/network-mode"
 import context from "./context"
 import btw from "./btw"
 import debug from "./debug"
@@ -27,7 +28,7 @@ export const builtins = compose({
   details,
   browser: { ...browser, mainEntry: () => import("./browser/main") },
   pairing: { ...pairing, mainEntry: () => import("./pairing/main") },
-  updater: { ...updater, mainEntry: () => import("./updater/main") },
+  updater,
   ssh: { ...ssh, mainEntry: () => import("./ssh/main") },
   wsl: { ...wsl, mainEntry: () => import("./wsl-main") },
   "microsoft-office": microsoftOffice,
@@ -35,6 +36,22 @@ export const builtins = compose({
   goal,
   "loginom-gui": { ...loginom, mainEntry: () => import("./loginom-gui/main") },
 })
+
+/** Attach the updater main entry once its host has resolved the startup network policy. */
+export function withUpdaterNetwork(network: Snapshot) {
+  return builtins.map((entry): Entry => {
+    if (entry.id !== "updater") return entry
+
+    return {
+      ...entry,
+      mainEntry: async () => {
+        const { setup } = await import("./updater/main")
+
+        return { default: (ctx) => setup(ctx, network) }
+      },
+    }
+  })
+}
 
 export function withWslProxy(entries: readonly Entry[], systemProxyEnabled: () => boolean) {
   return entries.map((entry): Entry => {
