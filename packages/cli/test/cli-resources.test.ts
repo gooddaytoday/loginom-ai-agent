@@ -6,6 +6,7 @@ import { Effect } from "effect"
 import { writeCliManifest } from "@loginom-ai-agent/loginom-host/cli-manifest"
 import { copyProductSkillsFixture } from "../../loginom-host/test/fixtures/product-skills"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
+import { CliProfile } from "../src/profile"
 import { CliResources } from "../src/resources"
 import { LOGINOM_AI_AGENT_VERSION } from "../src/version"
 import { isolatedEnv } from "./fixture/environment"
@@ -105,6 +106,34 @@ describe.skipIf(process.platform !== "linux")("serve of the product CLI", () => 
     expect(result.url).toBeDefined()
   }, 60_000)
 
+  test.each([
+    { enabled: true, explicitResources: false, expected: true },
+    { enabled: false, explicitResources: false, expected: false },
+    { enabled: true, explicitResources: true, expected: false },
+  ])("built, serve passes browser recovery capability to its Host: %p", async ({ enabled, explicitResources, expected }) => {
+    const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+    if (!node) throw Error("LOGINOM_AI_AGENT_TEST_NODE_REQUIRED")
+    const { executable, resources, root } = await artifact(process.execPath)
+    const hostNode = path.join(resources, "bin/node")
+    await fs.unlink(hostNode)
+    await fs.link(node, hostNode).catch(() => fs.copyFile(node, hostNode))
+    await Bun.write(path.join(resources, "host/node-host.mjs"), `
+      import { writeFileSync } from 'node:fs'
+      import { join } from 'node:path'
+      process.on('message', (m) => {
+        if (m.method === 'start') {
+          writeFileSync(join(m.input.root, 'browser-recovery.json'), JSON.stringify(m.input.browserRecovery ?? null))
+          process.send({ id: m.id, result: { protocol: 1, ready: true, pid: process.pid } })
+        }
+        if (m.method === 'close') process.send({ id: m.id, result: { closed: true } }, () => process.disconnect())
+      })
+    `)
+    await manifests(root, enabled)
+    const result = await serve(executable, enabled, explicitResources ? resources : undefined)
+    if (!result.url) throw new Error(result.stderr)
+    expect(await Bun.file(path.join(result.profile, "loginom/browser-recovery.json")).json()).toBe(expected)
+  }, 60_000)
+
   test("built, serve refuses an artifact with a changed product skill", async () => {
     const skill = path.join(built.root, "resources/loginom/skills/loginom-automation/SKILL.md")
     const original = await fs.readFile(skill)
@@ -137,7 +166,7 @@ async function artifact(binary?: string) {
 }
 
 // The resource inventory and the artifact manifest, as `build-cli.ts` writes them.
-async function manifests(root: string) {
+async function manifests(root: string, browserRecovery?: boolean) {
   const resources = path.join(root, "resources", "loginom")
   await Bun.write(
     path.join(resources, "resource-manifest.json"),
@@ -146,6 +175,7 @@ async function manifests(root: string) {
   await writeCliManifest(root, {
     version: LOGINOM_AI_AGENT_VERSION,
     channel: "dev",
+    browserRecovery,
     platform: process.platform,
     arch: process.arch,
     sourceCommit: "a".repeat(40),
@@ -171,16 +201,21 @@ async function expectRefused(root: string, reason: string) {
 }
 
 // `serve --port 0` of the product CLI entry in a fresh profile: the URL once it listens, or its exit code and stderr.
-async function serve(executable: string) {
+async function serve(executable: string, browserRecovery?: boolean, resources?: string) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "cli-resources-serve-")))
   roots.push(root)
   // The CLI entry needs the preload from this package's bunfig.toml.
-  const child = Bun.spawn([executable, path.join(cli, "src/loginom-cli.ts"), "serve", "--port", "0"], {
+  const profile = path.join(root, "profile")
+  const paths = CliProfile.apply(isolatedEnv(root, { LOGINOM_AI_AGENT_CLI_PROFILE: profile }))
+  await Bun.write(path.join(paths.config, "loginom-ai-agent.json"), JSON.stringify({ model: "test/no-model" }))
+  const define = browserRecovery === undefined ? [] : ["--define", `LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY=${browserRecovery}`]
+  const child = Bun.spawn([executable, ...define, path.join(cli, "src/loginom-cli.ts"), "serve", "--port", "0"], {
     cwd: cli,
     env: isolatedEnv(root, {
-      LOGINOM_AI_AGENT_CLI_PROFILE: path.join(root, "profile"),
+      LOGINOM_AI_AGENT_CLI_PROFILE: profile,
+      LOGINOM_AI_AGENT_BROWSER_RECOVERY: "1",
       LOGINOM_AI_AGENT_PASSWORD: "cli-resources-test",
-      LOGINOM_AI_AGENT_RESOURCES: undefined,
+      LOGINOM_AI_AGENT_RESOURCES: resources,
     }),
     stdout: "pipe",
     stderr: "pipe",
@@ -194,7 +229,7 @@ async function serve(executable: string) {
     if (!url) continue
     child.kill("SIGTERM")
     await child.exited
-    return { url, code: undefined, stderr: await stderr }
+    return { url, profile, code: undefined, stderr: await stderr }
   }
-  return { url: undefined, code: await child.exited, stderr: await stderr }
+  return { url: undefined, profile, code: await child.exited, stderr: await stderr }
 }
