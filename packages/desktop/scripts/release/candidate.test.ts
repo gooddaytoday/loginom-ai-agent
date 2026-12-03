@@ -87,6 +87,30 @@ test("manifests of two commits do not make one release", async () => {
   }
 })
 
+test("macOS G12 rejects a changed ZIP downloaded by a fresh job", async () => {
+  const downloads = await collect()
+  try {
+    await writeFile(join(downloads, "loginom-ai-agent-mac-arm64.zip"), "ziP")
+    const result = Bun.spawnSync([
+      process.execPath,
+      join(import.meta.dir, "candidate.ts"),
+      "g12",
+      "--platform",
+      "macos",
+      "--work",
+      join(downloads, "fresh-work"),
+      "--output",
+      downloads,
+      "--downloads",
+      downloads,
+    ])
+    expect(result.exitCode).toBe(1)
+    expect(result.stderr.toString()).toMatch(/^error: RELEASE_ARTIFACT_HASH_MISMATCH$/im)
+  } finally {
+    await rm(downloads, { recursive: true, force: true })
+  }
+})
+
 test("the G5 control is red only when the check fails without the file, and restores the file", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loginom-g5-"))
   try {

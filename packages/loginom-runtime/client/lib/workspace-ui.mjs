@@ -2518,7 +2518,7 @@ function readRenderedInputMapping(observation) {
       scanStage='import_definitions';
       const columnBase=base+'ColumnDefsTuning;grdSettings;grd-1;normalHeaderCt;';
       const definitionElements=importFieldBase===columnBase
-        ? [...document.querySelectorAll('[data-tid^='+JSON.stringify(columnBase)+']')].filter(e=>{
+        ? [...wizardForms[0].querySelectorAll('[data-tid^='+JSON.stringify(columnBase)+']')].filter(e=>{
           charge();return /^\d{1,4}(?:_[0-4])?$/.test(getTid(e).slice(columnBase.length));}) : all;
       if(importFieldBase===columnBase&&definitionElements.length>6000) {
         throw scanLimitError('elements','Import definition inventory exceeds 1000 fields');
@@ -4536,7 +4536,10 @@ function readRenderedInputMapping(observation) {
         }
         return fresh;
       }
-      const messages={UI_SCAN_LIMIT:`Workspace scan budget exceeded (limit: ${limit_kind}, stage: ${scan_stage}); use root discovery and a narrower observation`,
+      const scanAdvice=scan_stage==='import_definitions'
+        ? 'the wizard checks all import definitions on every page; reduce the number of source columns before retrying'
+        : 'use root discovery and a narrower observation';
+      const messages={UI_SCAN_LIMIT:`Workspace scan budget exceeded (limit: ${limit_kind}, stage: ${scan_stage}); ${scanAdvice}`,
         UI_ROOT_STALE:'Observed root is detached, hidden, inactive or expired',
         UI_PORT_MENU_VISIBLE:'A port context menu is visible',
         UI_EPOCH_UNAVAILABLE:'DOM mutation tracking is unavailable',UI_OBSERVATION_FAILED:'Browser observation failed'};

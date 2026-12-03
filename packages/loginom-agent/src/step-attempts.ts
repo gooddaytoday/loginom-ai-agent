@@ -7,7 +7,7 @@ type CallInput = Pick<SessionMessage.ToolStateRunning, "input"> & { metadata?: R
 type StepTool = Pick<SessionMessage.AssistantTool, "type" | "id" | "name"> & {
   state:
     | { status: "streaming" }
-    | (CallInput & ({ status: "running" | "completed" } | { status: "error"; error: { message: string } }))
+    | (CallInput & ({ status: "running" | "completed" } | { status: "error"; error: { message: string; type?: string } }))
 }
 type StepMessage<Tool extends StepTool> =
   | {
@@ -20,7 +20,7 @@ type StepMessage<Tool extends StepTool> =
 type ReadSelection = NonNullable<LoginomMetadata["readSelection"]>
 
 type Identity = { id: string; messageID: string; tool: string }
-export type WriteFailure = Identity & { kind: "write"; operationId: string; step?: typeof Step.Type }
+export type WriteFailure = Identity & { kind: "write"; operationId: string; step?: typeof Step.Type; contents?: "save" | "copy"; byCall?: true }
 export type Failure = (Identity & { kind: "read" }) | WriteFailure
 export type OriginCall<Tool extends StepTool> = { messageID: string; call: Tool; result?: Tool }
 export type Attempt<Tool extends StepTool = StepTool> = Omit<OriginCall<Tool>, "result"> & { result: Tool }
@@ -251,10 +251,18 @@ export function attemptsIn<Tool extends StepTool>(
   return { attempts, read: repeatedRead(responses) }
 }
 
+function contentAcceptance(tool: StepTool): WriteFailure["contents"] {
+  if (tool.state.status === "streaming") return
+  const input = tool.state.input
+  if (tool.name === "loginom_dock_prepare" && input.copy_for_edit === true) return "copy"
+  if (tool.name === "loginom_dock_action_run" &&
+      (input.action_key === "package.save_checkpoint" || input.action_key === "package.save_as")) return "save"
+}
+
 function writeFailure(attempt: Attempt): WriteFailure | undefined {
   const value = facts(attempt.result)
 
-  if (value?.state !== "settled") return
+  if (value?.state !== "settled" || value.step?.outcome === "released") return
 
   const id = Option.getOrUndefined(operationId(value.operationId))
 
@@ -265,13 +273,17 @@ function writeFailure(attempt: Attempt): WriteFailure | undefined {
     value.step?.outcome === "not_applied" ||
     (!isRead(attempt.call) && value.status === "AMBIGUOUS")
   ) {
+    const call = attempt.call
+    const contents = contentAcceptance(call)
     return {
-      id: attempt.call.id,
+      id: call.id,
       messageID: attempt.messageID,
       tool: attempt.call.name,
       kind: "write",
       operationId: id,
       step: value.step,
+      ...(contents && { contents }),
+      ...(contents === "copy" && { byCall: true }),
     }
   }
 }
@@ -292,9 +304,18 @@ export function unresolvedWrite(attempt: Attempt) {
 
   const value = facts(attempt.result)
 
-  if (value?.state === "settled" && value.status === "NOT_APPLIED") return
+  if (value?.state === "settled" && (value.status === "NOT_APPLIED" || value.step?.outcome === "released")) return
 
   return writeFailure({ ...attempt, result: attempt.call })
+}
+
+export function interruptedWriteWithContents(attempt: Attempt): WriteFailure | undefined {
+  const { call, result } = attempt
+  const contents = contentAcceptance(call)
+  if (call !== result || !contents) return
+  const state = call.state
+  if (state.status !== "running" && !(state.status === "error" && state.error.type === "aborted")) return
+  return { kind: "write", id: call.id, messageID: attempt.messageID, tool: call.name, operationId: call.id, contents, byCall: true }
 }
 
 export function failedRead(attempt: Attempt) {
