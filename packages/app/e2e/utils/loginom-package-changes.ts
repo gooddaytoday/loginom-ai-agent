@@ -101,8 +101,14 @@ export async function setupPackageChanges(
     stale?: boolean
     stopped?: "idle" | "assistant"
     running?: boolean
+    // The session reports idle before the final assistant reply arrives.
+    openReply?: "empty-text" | "new-text"
+    beforeReplaceResponse?: () => Promise<void>
+    failedReplaceResponse?: "disconnect" | "unavailable"
     changed?: boolean
     schema?: boolean
+    replaceReply?: Promise<void>
+    openPackageReply?: Promise<void>
     interrupted?: "saved" | "draft"
     interruptedDiscard?: boolean
     interruptedUndo?: boolean
@@ -120,6 +126,16 @@ export async function setupPackageChanges(
   const calls: { method: string; input: unknown }[] = []
   let statusReads = 0
   const state = options.state ?? packageChangesState()
+  const recordInterruptedReplace = (outcome: CopyOutcome) => {
+    state.outcome = {
+      kind: "pending",
+      action: "replace-original",
+      sourcePath: outcome.path ?? copy,
+      fingerprint: outcome.fingerprint ?? revision,
+      recordID: outcome.recordID,
+    }
+  }
+
   const oldLink = { source: "import", output: "old", target: "filter", input: "in" }
   const continuationID = "msg_loginom_new_user"
 
@@ -212,7 +228,10 @@ export async function setupPackageChanges(
         },
       ),
     ]),
-    assistantMessage([textPart(finalPartID, "Внёс изменения в копию пакета.")], {
+    assistantMessage(options.openReply === "new-text" ? [] : [
+      textPart(finalPartID, options.openReply ? "" : "Внёс изменения в копию пакета.", finalMessageID),
+    ], {
+      completed: !options.openReply,
       id: finalMessageID,
       created: 1700000003000,
     }),
@@ -237,7 +256,11 @@ export async function setupPackageChanges(
     viewport: { width: options.width ?? 1280, height: 900 },
     settings: { newTimeline: options.newTimeline ?? false },
     messages,
-    sessionStatus: options.running ? { [sessionID]: { type: "busy" } } : undefined,
+    sessionStatus: options.running
+      ? { [sessionID]: { type: "busy" } }
+      : options.openReply
+        ? { [sessionID]: { type: "idle" } }
+        : undefined,
     pageMessages: options.running ? () => ({ items: history }) : undefined,
     sessionMessages: options.stopped === "idle" ? [
       ...validateTimelineMessages(messages),
@@ -246,7 +269,7 @@ export async function setupPackageChanges(
         outcome: "interrupted", interruption: { reason: "user" },
       },
     ] : undefined,
-    onRpc({ rpcID, method, body }) {
+    async onRpc({ rpcID, method, body }) {
       if (rpcID !== "loginom.package-copy") return
       const input = Option.getOrUndefined(decodeRequest(body))?.input
 
@@ -279,9 +302,13 @@ export async function setupPackageChanges(
         return new MockRpcError({ type: "copy_changed", message: "Пакет изменился после сверки карточки.", data: {} })
 
       if (method === "open") {
-        const path = Option.getOrUndefined(decodePath(input))
+        const target = Option.getOrUndefined(decodePath(input))
 
-        if (path) return { output: { path } }
+        if (target) {
+          await options.openPackageReply
+
+          return { output: target }
+        }
       }
 
       if (method === "save-version" && options.interrupted) {
@@ -308,20 +335,18 @@ export async function setupPackageChanges(
       }
 
       if (method === "replace-original") {
+        if (options.beforeReplaceResponse) await options.beforeReplaceResponse()
+
         if (options.interruptedReplace && (outcome.kind === "draft" || outcome.kind === "saved")) {
-          state.outcome = {
-            kind: "pending",
-            action: "replace-original",
-            sourcePath: outcome.path ?? copy,
-            fingerprint: outcome.fingerprint ?? revision,
-            recordID: outcome.recordID,
-          }
+          recordInterruptedReplace(outcome)
 
           return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
         }
 
         const output = { path: original, backupPath: backup, recordID: backupRecordID }
         state.outcome = { kind: "replaced", ...output }
+
+        await options.replaceReply
 
         return { output }
       }
@@ -358,10 +383,28 @@ export async function setupPackageChanges(
     },
   })
 
+  if (options.failedReplaceResponse) {
+    await page.route((url) => url.pathname.endsWith("/loginom.package-copy/replace-original"), async (route) => {
+      const input = Option.getOrUndefined(decodeRequest(route.request().postDataJSON()))?.input
+
+      calls.push({ method: "replace-original", input })
+
+      if (options.beforeReplaceResponse) await options.beforeReplaceResponse()
+
+      if (options.interruptedReplace) recordInterruptedReplace(state.outcome)
+
+      if (options.failedReplaceResponse === "disconnect") return route.abort("connectionreset")
+
+      await route.fulfill({ status: 503, json: { message: "Подтверждение потеряно." } })
+    }, { times: 1 })
+  }
+
   return {
     card: page.getByRole("region", { name: "Изменения пакета" }),
     calls,
     statusReads: () => statusReads,
+    failNextStatus: () => page.route(/\/loginom\.package-copy\/status(?:\?|$)/, (route) =>
+      route.fulfill({ status: 503, json: { message: "Temporary status failure" } }), { times: 1 }),
     timeline,
     async interruptContinuation() {
       history.push({
@@ -372,6 +415,7 @@ export async function setupPackageChanges(
     },
     sessionID,
     version,
+    original,
     backup,
     copy,
     revision,
