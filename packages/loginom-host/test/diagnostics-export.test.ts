@@ -61,6 +61,19 @@ test("masks ten Windows home variants, including other profiles with spaces", ()
   expect(exportHome(escaped(escaped(other)), home)).toBe(escaped(escaped(expected)))
 })
 
+test.each(["home", "Users"])("masks an unknown POSIX home under /%s up to the first space", (root) => {
+  const otherHome = posix.join("/", root, "Other Profile")
+  const ownHome = posix.join("/", root, "Current Profile")
+  // The accepted compromise leaves the part of an unknown profile name after the first space.
+  expect(exportHome(otherHome + "/data.csv", ownHome)).toBe("~ Profile/data.csv")
+  expect(exportHome(otherHome + "\\data.csv", ownHome)).toBe("~ Profile\\data.csv")
+})
+
+test("masks the complete configured POSIX home when its name contains a space", () => {
+  const home = posix.join("/", "home", "Current Profile")
+  expect(exportHome(posix.join(home, "data.csv"), home)).toBe("~/data.csv")
+})
+
 test.each([
   ["cwd=" + posix.join("/", "home", "probe-other-user") + " exit=1 elapsed=3s", "cwd=~ exit=1 elapsed=3s"],
   [

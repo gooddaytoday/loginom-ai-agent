@@ -15,7 +15,7 @@ import type { TurnSources } from "../sources/sources"
 
 export type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 
-export { SessionShellMessage } from "../tools/tool-renderer"
+export { SessionShellMessage, toolTitle } from "../tools/tool-renderer"
 
 export { currentContentDefaultOpen } from "./current-tool-state"
 

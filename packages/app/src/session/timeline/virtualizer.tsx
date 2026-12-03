@@ -8,7 +8,7 @@ import {
 } from "@tanstack/solid-virtual"
 import { isScrollKeyTarget, scrollKey, scrollKeyOwner, ScrollView } from "@opencode/ui/scroll-view"
 import { Predicate } from "effect"
-import { Timeline, TimelineRow } from "@opencode/session-ui/timeline/projection"
+import { Timeline, TimelineRow, type PartRef } from "@opencode/session-ui/timeline/projection"
 import { useLanguage } from "@/runtime/i18n/language"
 import {
   batch,
@@ -107,7 +107,9 @@ type Input = {
   /** Whether what the user opened or closed survives a change of detail setting, as in the New timeline. */
   keepsDisclosure?: boolean
   projection: Projection
+  revealActivity?: (matches: (ref: PartRef) => boolean) => void
   working: Accessor<boolean>
+  keepToolVisible?: (turnID: string, toolID: string) => boolean
   showHeader: Accessor<boolean>
   extraHeaderHeight?: Accessor<number>
   /** Whether the timeline follows the newest content. Drives every anchoring decision. */
@@ -240,6 +242,7 @@ export function createTimelineVirtualizer(input: Input) {
       input.projection.rows(),
       input.projection.messageByID(),
       input.working() ? input.projection.activeMessageID() : undefined,
+      input.keepToolVisible,
     ),
   )
 
@@ -268,7 +271,12 @@ export function createTimelineVirtualizer(input: Input) {
 
   const rangeExtractor = createMemo(() => {
     const id = input.projection.activeMessageID()
-    const active = id ? rows().findLastIndex((row) => row.userMessageID === id) : -1
+    const active = id
+      ? rows().findLastIndex(
+          (row) =>
+            row.userMessageID === id && !(Predicate.isTagged(row, "TurnPresentation") && row.placement === "footer"),
+        )
+      : -1
     const initialTail = coldTailOnly() && input.follow.following()
     const anchor = input.follow.anchor()
     const anchored = anchor ? rowKeys().indexOf(visibleKey(anchor.key)) : -1
@@ -573,6 +581,8 @@ export function createTimelineVirtualizer(input: Input) {
       )
     }
 
+    input.revealActivity?.(matches)
+
     const found = input.projection
       .rows()
       .flatMap((row) =>
@@ -724,6 +734,8 @@ export function createTimelineVirtualizer(input: Input) {
     })
     input.setRevealMessage?.((id, partID) => {
       if (!active()) return
+
+      if (partID) input.revealActivity?.((ref) => ref.partID === partID)
 
       const part = partID
         ? input.projection

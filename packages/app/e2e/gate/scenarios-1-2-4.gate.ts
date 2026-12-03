@@ -279,8 +279,9 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
       await save.click()
       await expect(settings.getByRole("status")).toHaveText("")
       let failedReads = 0
-      await page.route(
-        (request) => request.pathname === "/api/rpc/loginom.instructions/read",
+      // Keep the one-shot route on the context so expiry cannot detach in-flight renderer routes.
+      await page.context().route(
+        (target) => target.origin === url && target.pathname === "/api/rpc/loginom.instructions/read",
         async (route) => {
           failedReads++
           await route.abort()

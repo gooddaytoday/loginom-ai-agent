@@ -227,6 +227,8 @@ export async function setupTimeline(
     deviceScaleFactor?: number
     seedHistory?: boolean
     focusCard?: boolean
+    desktopReveal?: boolean
+    beforeNavigate?: () => Promise<void>
     // Session IDs to open as titlebar tabs.
     tabs?: string[]
   } & TimelineServerInput = {},
@@ -300,12 +302,16 @@ export async function setupTimeline(
     })
   }
 
+  await input.beforeNavigate?.()
   const route = sessionHref(sessionID)
 
-  if (input.focusCard) {
-    await page.goto(
-      `/e2e/utils/app-direction.html?${new URLSearchParams({ server: SERVER, route, direction: "ltr", "focus-card": "" })}`,
-    )
+  if (input.focusCard || input.desktopReveal) {
+    const query = new URLSearchParams({ server: SERVER, route, direction: "ltr" })
+
+    if (input.focusCard) query.set("focus-card", "")
+
+    if (input.desktopReveal) query.set("desktop-reveal", "")
+    await page.goto(`/e2e/utils/app-direction.html?${query}`)
     await expectSessionTitle(page, title)
   } else {
     await page.goto(route)
