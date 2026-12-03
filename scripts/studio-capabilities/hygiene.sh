@@ -39,12 +39,15 @@ def main():
         rotate_log(runs / "multica.log", args.dry_run)
         chrome_runs = reap_chrome(runs, args.dry_run)
 
-    for directory in directories(runs):
-        if directory.name in chrome_runs:
-            continue
-        finished = finished_run(directory)
-        if finished and finished < now - 30 * DAY:
-            remove(directory, args.dry_run)
+    if chrome_runs is None:
+        print("run retention skipped: could not read process arguments", file=sys.stderr)
+    else:
+        for directory in directories(runs):
+            if directory.name in chrome_runs:
+                continue
+            finished = finished_run(directory)
+            if finished and finished < now - 30 * DAY:
+                remove(directory, args.dry_run)
 
     disk = os.statvfs("/")
     used = disk.f_blocks - disk.f_bfree
@@ -57,6 +60,7 @@ def main():
 
 def reap_chrome(runs, dry_run):
     protected_runs = set()
+    scan_complete = True
     can_signal = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
     uptime = time.clock_gettime(time.CLOCK_BOOTTIME)
     ticks = os.sysconf("SC_CLK_TCK")
@@ -65,7 +69,10 @@ def reap_chrome(runs, dry_run):
             continue
         try:
             profiles = chrome_profiles(proc)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
         except OSError:
+            scan_complete = False
             continue
         # Preserve evidence even when age, parent, or profile ownership precludes a signal.
         local = [profile.relative_to(runs).parts for profile in profiles if profile.is_relative_to(runs)]
@@ -95,7 +102,7 @@ def reap_chrome(runs, dry_run):
             continue
         finally:
             os.close(fd)
-    return protected_runs
+    return protected_runs if scan_complete else None
 
 
 def orphan_chrome_identity(proc, uptime, ticks):

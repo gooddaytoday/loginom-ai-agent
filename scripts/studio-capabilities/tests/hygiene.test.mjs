@@ -247,7 +247,7 @@ for profile in sys.argv[2:]:
   assertRunning(other)
 })
 
-test("Chrome eligibility requires an aged original identity and a verified temporary profile", (t) => {
+test("Chrome eligibility and incomplete process observations preserve run results", (t) => {
   const root = fixture(t)
   const result = spawnSync("python3", ["-c", `
 import json, os, subprocess, sys, time
@@ -301,6 +301,17 @@ profile_arg = b"--user-data-dir=" + os.fsencode(profile)
 assert handlers["chrome_profile"](proc, runs) == profile
 (proc / "cmdline").write_bytes(profile_arg + bytes(1) + profile_arg + bytes(1))
 assert handlers["chrome_profile"](proc, runs) is None
+(out / "results.json").write_text(json.dumps({"finished": time.time() - 31 * 86400}))
+processes = root / "processes"
+unreadable = processes / "123" / "cmdline"
+unreadable.mkdir(parents=True)
+handlers["Path"] = lambda value: processes if value == "/proc" else Path(value)
+sys.argv = [str(script), str(root)]
+assert handlers["main"]() == 0
+assert out.is_dir(), "a visible process whose cmdline could not be read must preserve old results"
+unreadable.rmdir()
+assert handlers["main"]() == 0
+assert not out.exists(), "a process disappearing before cmdline read must not stop retention"
 `, hygiene, root], { encoding: "utf8", timeout: 15_000 })
   assert.ifError(result.error)
   assert.equal(result.status, 0, result.stderr)
