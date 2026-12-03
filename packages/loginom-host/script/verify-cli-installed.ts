@@ -213,6 +213,7 @@ try {
       },
     }
   }
+  const freshCli = (args: string[]) => cli(args, undefined, freshEnv)
   try {
     assert.equal(destination, join(base, `${version}-${channel}`))
     assert.equal(
@@ -221,7 +222,7 @@ try {
     )
     assert.equal((await run("version", cli(["--version"]))).trim(), `${Product.cliExecutable} v${version}`)
     const zip = join(root, "diagnostics.zip")
-    await run("diagnostics", cli(["diagnostics", "export", "--no-chat", "--output", zip]))
+    await run("diagnostics", freshCli(["diagnostics", "export", "--no-chat", "--output", zip]))
     await verifyDiagnostics(zip)
     assert.deepEqual(await verifyCliManifest(destination, { ...platform, version }), metadata)
     const manifestFile = join(destination, "cli-manifest.json")
@@ -233,11 +234,11 @@ try {
     }
     const node = join(resources, "bin", win ? "node.exe" : "node")
     assert.equal((await run("node", { args: [node, "--version"], env })).trim(), `v${metadata.dependencies.node}`)
-    const status = JSON.parse(await run("host", cli(["loginom", "status", "--format", "json"], undefined, freshEnv)))
+    const status = JSON.parse(await run("host", freshCli(["loginom", "status", "--format", "json"])))
     assert.equal(status.state, "unconfigured")
 
     await Bun.write(freshConfig, config)
-    await turn("fresh", "G12 fresh profile", (args) => cli(args, undefined, freshEnv), undefined)
+    await turn("fresh", "G12 fresh profile", freshCli, undefined)
     freshHashes = { config: await hash(freshConfig), database: await hash(freshDatabase) }
     for (const seed of legacy) {
       const { oldVersion, profile, selection, dbPath, before, session, marker, configFile, settings } = seed
