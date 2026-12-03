@@ -16,7 +16,7 @@ AppImage также требует системные библиотеки GTK, 
 
 ## Сборка
 
-Из корня репозитория установить workspace-зависимости закреплённым Bun 1.3.14. Для сборки runtime нужны заранее подготовленные Node 24.19.0 и Chromium revision 1246; точные хеши и версии находятся в `packages/product/loginom-release.json`. Системные Node/Bun пользователя заменять не требуется.
+Из корня репозитория установите workspace-зависимости командой `bun install --frozen-lockfile` с Bun 1.4.4. Для сборки runtime нужны Node 24.19.0 и Chromium revision 1246; точные хеши и версии находятся в `packages/product/loginom-release.json`. Добавьте закреплённый Node и его npm в `PATH` только на время сборки.
 
 Затем установить зависимости клиента Dock закреплённым Node, как в CI (`.github/actions/setup-loginom-inputs`). Без них `bun run build` завершается ошибкой `Could not resolve "yaml"`. Из `packages/loginom-runtime/client`:
 
@@ -24,25 +24,38 @@ AppImage также требует системные библиотеки GTK, 
 npm ci --ignore-scripts --omit=dev --no-audit --fund=false --workspaces=false
 ```
 
-Из `packages/desktop`. `NODE_OPTIONS` нужен из-за того, что electron-vite собирает весь backend в main-процесс; со стандартным лимитом кучи V8 сборка падает с OOM (значение то же, что в `release.yml`):
+Из корня репозитория. Подготовьте закреплённые Node и Chromium до запуска, а в
+`LOGINOM_AI_AGENT_PTY_BIN` передайте абсолютный путь к продуктовой сборке
+`loginom-ai-agent-pty` Linux x64 из шага `Select the product pty` в
+`.github/workflows/loginom-linux.yml`. `NODE_OPTIONS` задаёт лимит кучи V8 для
+сборки electron-vite.
 
 ```sh
 export NODE_OPTIONS=--max-old-space-size=6144
 export LOGINOM_AI_AGENT_CHANNEL=prod
 export LOGINOM_AI_AGENT_NODE_SOURCE=/absolute/cache/node-v24.19.0-linux-x64/bin/node
 export LOGINOM_AI_AGENT_BROWSER_SOURCE=/absolute/cache/browsers
-"$LOGINOM_AI_AGENT_NODE_SOURCE" node_modules/electron/install.js
-bun run build
-bun run package:linux --x64 --publish never
-bun typecheck
-bun test src/main/loginom electron-builder.config.test.ts scripts/release/artifact.test.ts
+export LOGINOM_AI_AGENT_PTY_BIN=/absolute/cache/pty/loginom-ai-agent-pty
+export LOGINOM_AI_AGENT_TARGET=linux-x64-baseline
+export CSC_IDENTITY_AUTO_DISCOVERY=false
+bun run --cwd packages/cli build --skip-install --skip-web-ui
+test -x packages/cli/dist/cli-linux-x64-baseline/bin/opencode
+(
+  cd packages/desktop
+  "$LOGINOM_AI_AGENT_NODE_SOURCE" node_modules/electron/install.js
+  bun run build
+  bunx --no-install electron-builder --linux deb --x64 --publish never --config electron-builder.config.ts
+)
 ```
 
 В `LOGINOM_AI_AGENT_BROWSER_SOURCE` укажите каталог с полным Chromium.
 
 Штатный installer зависимости Electron подготавливает её `dist`, необходимый release manifest. Упаковщик скачивает собственный Electron отдельно и не заменяет этот шаг.
 
-Результат: `dist/loginom-ai-agent-linux-amd64.deb` и `dist/loginom-ai-agent-linux-x86_64.AppImage`. Runtime вне ASAR включает собственные Node, Playwright/MCP, Chromium и исходники клиента Dock. Ресурсы проверяются по `resource-manifest.json`. При первом запуске не выполняется установка npm или браузера.
+DEB появится в `packages/desktop/dist/loginom-ai-agent-linux-amd64.deb`.
+Чтобы получить все Linux-форматы (AppImage, DEB и RPM), из `packages/desktop`
+вместо прямого вызова `electron-builder` выполните `bun run pack`, как в CI.
+Runtime вне ASAR включает собственные Node, Playwright/MCP, Chromium и исходники клиента Dock. Ресурсы проверяются по `resource-manifest.json`. При первом запуске не выполняется установка npm или браузера.
 
 Начиная с 0.1.3, production DEB устанавливает файлы в `/opt/loginom-ai-agent`; название в меню остаётся `Loginom AI Agent`. При обновлении dpkg удаляет старый `/opt/Loginom AI Agent`, профиль пользователя не переносится и не удаляется.
 

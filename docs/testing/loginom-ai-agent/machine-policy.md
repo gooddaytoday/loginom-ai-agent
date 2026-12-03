@@ -78,6 +78,7 @@ for ($parent = Get-Item -LiteralPath $dir; $null -ne $parent; $parent = $parent.
 В WSL Linux-версия CLI читает `/etc/loginom-ai-agent/policy.json` внутри своего
 дистрибутива. Политика нативного Desktop остаётся в `CommonApplicationData` Windows.
 Раскладка в одном из этих мест сама по себе не задаёт режим приложению в другом.
+WSL проверяется за пределами первого шлюза F.
 
 ## Примеры
 

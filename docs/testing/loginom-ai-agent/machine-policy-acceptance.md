@@ -2,27 +2,50 @@
 
 Возьмите Desktop и самостоятельный CLI одной ревизии для каждой ОС. Запишите
 версию, commit, имя файла и SHA-256 каждого пакета по [шаблону](machine-policy-report.md).
-Для обновления подготовьте тот же комплект N+1. Источник пакетов и процедуру
-установки см. в runbook [Linux](linux.md) и [Windows](windows.md).
+Для обновления подготовьте тот же комплект N+1. На Linux соберите
+[DEB](linux.md#сборка) и отдельный CLI из того же checkout. При тех же
+подготовленных Node, Chromium и pty выполните из корня репозитория
+`bun packages/loginom-host/script/build-cli.ts <новый абсолютный каталог>` и
+возьмите также созданный рядом архив. Для Windows используйте [runbook](windows.md).
 
 ## Linux · одноразовый Docker
 
 Из корня репозитория постройте образ из DEB кандидата. В `DEB` укажите путь к пакету.
+Базовый Dockerfile не ставит `sudo`. Добавьте его для установки CLI. На хосте
+Ubuntu 24.04 с ограничением непривилегированных user namespaces нужен загруженный
+профиль AppArmor `chrome` с разрешением `userns`. В этом случае передайте
+`apparmor=chrome`. На хосте без такого ограничения используйте
+`apparmor=unconfined`, как в базовой матрице.
 
 ```sh
 context=$(mktemp -d)
 cp packages/desktop/test/loginom/docker/Dockerfile "$context/"
+cat >> "$context/Dockerfile" <<'DOCKERFILE'
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends sudo && rm -rf /var/lib/apt/lists/*
+USER test-user
+DOCKERFILE
 cp "$DEB" "$context/agent.deb"
 name="f13-${context##*.}"
 slug=$(dpkg-deb -f "$DEB" Package)
+apparmor=chrome
 docker build --build-arg BASE=ubuntu:24.04 --tag "$name" "$context"
 docker run --detach --rm --name "$name" --init --network none \
-  --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+  --security-opt seccomp=unconfined --security-opt "apparmor=$apparmor" \
   -e F13_DESKTOP="/opt/$slug/$slug" "$name" sleep infinity
 ```
 
-Скопируйте архив самостоятельного CLI в контейнер через `docker cp` и установите
-его для тестового пользователя локально, сохранив комплектные ресурсы.
+Скопируйте архив самостоятельного CLI через `docker cp`. В root-сеансе
+одноразового контейнера задайте пароль `passwd test-user` и временно разрешите
+пользователю `sudo` командой `usermod -aG sudo test-user`. Для установки откройте
+новый сеанс `docker exec --user test-user -it "$name" sh`, распакуйте архив
+`tar --same-permissions -xzf …` и запустите `./install.sh`. Установщик просит
+`sudo` для `chown root:root` и `chmod 4755` на комплектном `chrome-sandbox`.
+Проверьте владельца и режим установленного файла через `stat -c '%u:%g %a %n'`
+(ожидается `0:0 4755`). После установки уберите временное членство
+`gpasswd -d test-user sudo` из root-сеанса и начните проверки в новом сеансе.
+Повторите подготовку только на время установки N+1.
+
 Используйте `docker exec --user 0 -it "$name" sh` для раскладки и
 `docker exec --user 1200:1200 -it "$name" sh` для запуска приложений.
 В root-сеансе создайте каталог с `install -d -o root -g root -m 0755
@@ -44,12 +67,14 @@ export XDG_DATA_HOME="$profile/data" XDG_STATE_HOME="$profile/state"
 export XDG_RUNTIME_DIR="$profile/runtime"
 mkdir -m 700 "$TMPDIR" "$XDG_RUNTIME_DIR"
 cd "$profile"
+xvfb-run -a dbus-run-session -- "$F13_DESKTOP" --verify-resources
 xvfb-run -a dbus-run-session -- "$F13_DESKTOP"
 ```
 
 Для работы с окном используйте живой X11-сеанс в контейнере или драйвер Xvfb
-установленного приложения. Параметры контейнера из [матрицы Linux](linux.md#docker)
-позволяют оставить sandbox Chromium включённым. Скопируйте обезличенные снимки
+установленного приложения. Перед матрицей убедитесь, что Desktop от UID 1200
+открывает окно без ошибок sandbox. При ошибке создания user namespace проверьте
+профиль AppArmor хоста и права `chrome-sandbox`. Скопируйте обезличенные снимки
 и сводку из контейнера через `docker cp`, затем остановите созданный контейнер
 через `docker stop "$name"`.
 
@@ -108,24 +133,45 @@ try {
   режим, замок, путь и причину. Нажмите «Проверить всё». Сохраните обезличенный
   отчёт с ошибкой и после исправления.
 - Для CLI задайте `LOGINOM_AI_AGENT_CLI_PROFILE` с абсолютным путём к пустому
-  или перенесённому профилю CLI, отдельному от Desktop. Опрашивайте
-  `loginom.network.status` штатной командой API. Пример из рабочего каталога
-  тестового профиля в POSIX-оболочке.
+  или перенесённому профилю CLI, отдельному от Desktop. В каталоге прогона
+  `GET /api/plugin` активирует плагины локации и подготавливает обработчик.
+  Успешный `service start` подтверждает запуск службы, а готовность политики
+  подтверждает первый успешный `loginom.network.status`. Выполните тот же
+  ограниченный повтор после перезапуска, в том числе после исправления файла
+  и после обновления. Пример для Linux с GNU `timeout`.
 
   ```sh
-  loginom-ai-agent-cli service start
-  loginom-ai-agent-cli api POST /api/rpc/loginom.network/status \
-    --header 'Content-Type:application/json' --data '{"input":{}}'
-  loginom-ai-agent-cli api POST /api/rpc/loginom.network/saveMode \
-    --header 'Content-Type:application/json' --data '{"input":{"mode":"intranet"}}'
-  loginom-ai-agent-cli service stop
+  f13_api() {
+    timeout 5s loginom-ai-agent-cli api "$@" --header "x-opencode-directory:$PWD"
+  }
+  f13_status() {
+    for attempt in 1 2 3 4 5 6; do
+      if f13_api GET /api/plugin >/dev/null &&
+         f13_api POST /api/rpc/loginom.network/status --data '{"input":{}}'; then
+        return 0
+      fi
+      [ "$attempt" -eq 6 ] || sleep 1
+    done
+    return 1
+  }
+  f13_rc=0
+  {
+    loginom-ai-agent-cli service start && f13_status &&
+      f13_api POST /api/rpc/loginom.network/saveMode --data '{"input":{"mode":"intranet"}}'
+  } || f13_rc=$?
+  loginom-ai-agent-cli service stop || f13_rc=1
+  (exit "$f13_rc")
   ```
 
 - Для службы Desktop сделайте те же POST-запросы к её loopback URL из
   `service-desktop.json` в каталоге состояния Desktop. Используйте Basic
   Authorization (`loginom-ai-agent` и пароль этой службы) и query-параметр
   `location[directory]` с абсолютным URL-кодированным путём тестового каталога.
-  Не выводите данные авторизации в отчёт. Для статуса сохраните только
+  Для Desktop и на Windows используйте тот же `GET /api/plugin` и ограниченный
+  повтор (до шести попыток, до пяти секунд на запрос и одна секунда между
+  попытками). `HTTP 400 rpc.unavailable` до готовности не считается ответом
+  политики. Если лимит исчерпан, остановите сценарий с ошибкой. Не выводите
+  данные авторизации в отчёт. Для статуса сохраните только
   `output.network`.
 - Попробуйте выбрать другой режим в Desktop и сохраните ответ прямого
   `saveMode` обеих служб. Заданный или ошибочный файл должен дать
