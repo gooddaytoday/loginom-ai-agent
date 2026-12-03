@@ -225,9 +225,10 @@ test("recovery-ui: the same window reconnects after the service crashes", async 
   )
 
   await Promise.all([reconnected, Promise.resolve().then(() => process.kill(pid, "SIGKILL"))])
-  await page.getByRole("button", { name: /^(Settings|Настройки)$/ }).click({ timeout })
+  const sidebar = page.locator('[data-slot="vertical-tabs-sidebar"]')
+  await sidebar.getByRole("button", { name: /^(Settings|Настройки)$/ }).click({ timeout })
   await expectWindow(page.getByTestId("settings-screen")).toBeVisible()
-  await page.getByRole("button", { name: /^(Home|Главная)$/ }).click()
+  await sidebar.getByRole("button", { name: /^(Home|Главная)$/ }).click()
   await expectWindow(ready).toBeVisible()
 })
 

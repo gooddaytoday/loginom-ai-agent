@@ -95,7 +95,7 @@ const renderValue = (value: Schema.Json) => (typeof value === "string" ? value :
 const sourcePrefix = "api/"
 const blockStart = (key: string) => `<context key="${key}">\n`
 const blockEnd = "\n</context>"
-const renderBlock = (key: Key, value: Schema.Json) => blockStart(key) + renderValue(value) + blockEnd
+export const renderBlock = (key: Key, value: Schema.Json) => blockStart(key) + renderValue(value) + blockEnd
 
 /** Verify the entry payload in the prepared system, after context hooks can reformat or drop it. */
 export function sourcesInSystem(input: {

@@ -13,6 +13,7 @@ export type RuntimeHandle = {
   close(): Promise<void>
   reset?(): Promise<void>
   ready?: Promise<void>
+  exited?: Promise<unknown>
   beforeActivate?(): void
 }
 export type ConnectionRuntime = {
@@ -186,6 +187,12 @@ export async function connectionService(
       else if (state.active)
         onApplication?.("ready", { revision: state.revision, generation: state.active.generation })
     }
+    void handle.exited?.then(() => {
+      if (state.closing || state.handle !== handle || state.readiness !== "ready") return
+      state.readiness = "recoverable-error"
+      state.runtimeFailure = "LOGINOM_RUNTIME_START_FAILED"
+      if (!state.pending) state.phase = "recoverable-error"
+    })
     if (!handle.ready) return ready()
     state.readiness = "starting"
     state.phase = state.pending ? "pending" : "starting"

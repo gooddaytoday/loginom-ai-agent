@@ -225,7 +225,8 @@ jobs:
             if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw "Installed launcher is missing" }
             $version = & $launcher --version
             if ($LASTEXITCODE -ne 0) { throw "Installed CLI --version failed" }
-            if (($version -join "`n").Trim() -ne $manifest.metadata.version) { throw "Installed CLI version does not match manifest" }
+            $executableName = [IO.Path]::GetFileNameWithoutExtension($launcher)
+            if (($version -join "`n").Trim() -ne "$executableName v$($manifest.metadata.version)") { throw "Installed CLI version does not match manifest" }
             & $env:LOGINOM_CI_BUN_PATH packages/loginom-host/script/verify-cli-candidate.ts $destination $env:GITHUB_WORKSPACE
             if ($LASTEXITCODE -ne 0) { throw "Installed candidate manifest/source/input verification failed" }
           } finally {

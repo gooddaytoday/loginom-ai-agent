@@ -30,6 +30,7 @@ import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
 import { ConfigManaged } from "../config/managed.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
+import { Instructions } from "../instructions/index.js"
 import type { KV } from "../kv.js"
 import { ManagedPolicy } from "../managed-policy.js"
 import { ModelResolver } from "../model-resolver.js"
@@ -68,17 +69,17 @@ export const checkPromptDelivery = (rpc: Rpc.Interface, sessionID: string, metad
     ),
   )
 const profileEntry = InstructionEntry.Key.make("loginom-profile")
+const profileSource = Instructions.Key.make(`api/${profileEntry}`)
 
-export const initialInstructions = Effect.fn("PluginProduct.initialInstructions")(function* (
+export const currentInstructions = Effect.fn("PluginProduct.currentInstructions")(function* (
   kv: KV.Interface,
-  parent?: InstructionEntry.Snapshot,
-): Effect.fn.Return<InstructionEntry.Snapshot | undefined> {
-  if (parent) {
-    const entry = parent.find((item) => item.key === profileEntry && !item.removed)
-    return entry ? [entry] : undefined
-  }
+  entries: Instructions.List,
+): Effect.fn.Return<Instructions.List> {
   const text = profileInstructions(yield* kv.get(storageNamespace(pluginID) + instructionsKey))
-  if (text) return [{ key: profileEntry, value: text, removed: false }]
+  // Earlier versions stored this key on each conversation, including in its instruction baseline.
+  const sources = entries.filter((entry) => entry.key !== profileSource)
+  if (text) sources.push({ live: true, key: profileSource, text: InstructionEntry.renderBlock(profileEntry, text) })
+  return sources
 })
 
 // No formatter runs in a dashboard's work folder, whatever the config says (B2.9d, guarantee G1): a formatter loads
