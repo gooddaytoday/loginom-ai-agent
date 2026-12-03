@@ -20,7 +20,7 @@ type SelectedUpdate = {
 
 export async function loadSignedUpdate(input: {
   sources: readonly UpdateSource[]
-  read(url: string, timeout?: number): Promise<Buffer>
+  read(url: string, timeout: number, source: UpdateSource): Promise<Buffer>
   file: string
   currentVersion: string
   keys?: readonly string[]
@@ -37,7 +37,7 @@ export async function loadSignedUpdate(input: {
 
         if (remaining <= 0) throw new UpdateTransportError("LOGINOM_UPDATE_FEED_TIMEOUT")
 
-        return input.read(url, remaining)
+        return input.read(url, remaining, source)
       }
 
       const release = source.kind === "github" ? await githubUpdateRelease(source, read) : undefined
@@ -242,8 +242,10 @@ function verifyUpdateManifest(
 ): SignedUpdateInfo {
   if (!verifyUpdateSignature(raw, signature, keys)) throw Error("LOGINOM_UPDATE_SIGNATURE_INVALID")
   const info = parseUpdateInfo(raw.toString("utf8"), "latest.yml", new URL(feed))
+
   if ("productChannel" in info && info.productChannel !== productChannel)
     throw Error("LOGINOM_UPDATE_CHANNEL_MISMATCH")
+
   const minimum = "minSupportedVersion" in info ? info.minSupportedVersion : undefined
 
   if (!Predicate.isString(minimum)) throw Error("LOGINOM_UPDATE_VERSION_INVALID")

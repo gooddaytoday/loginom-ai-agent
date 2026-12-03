@@ -41,11 +41,11 @@ export async function fetchWslRelease(input: {
   return downloadWslRelease({
     ...input,
     sources,
-    get: (url) =>
+    get: (url, source) =>
       new Promise<Response>((resolve, reject) => {
         if (signal.aborted) throw new UpdateTransportError("LOGINOM_UPDATE_FEED_TIMEOUT")
 
-        const request = updateRequest(url, transport, (auth, callback) => {
+        const request = updateRequest(url, transport, source, (auth, callback) => {
           const selected = proxy.credentials(auth)
 
           if (selected) return callback(selected.username, selected.password)

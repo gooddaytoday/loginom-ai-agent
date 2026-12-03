@@ -3,7 +3,12 @@ import { NetworkMode, type UpdateMode } from "@loginom-ai-agent/product/network-
 import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { parseUpdateAdminPolicy, type UpdateAdminPolicy, type UpdateChannel } from "@loginom-ai-agent/product/update-policy"
+import {
+  parseUpdateAdminPolicy,
+  parseUpdateFeed,
+  type UpdateAdminPolicy,
+  type UpdateChannel,
+} from "@loginom-ai-agent/product/update-policy"
 import {
   UPDATE_PUBLIC_KEYS,
   parseUpdateS3Config,
@@ -36,6 +41,7 @@ function updateSettings(feed: string | null, preference: UpdateChannel | null | 
 
 export function desktopUpdateMode(channel: keyof typeof Product.channels) {
   const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), productSlug(channel))
+
   return NetworkMode.readUpdateMode(config)
 }
 
@@ -56,10 +62,12 @@ export function readUpdateSettings(input: {
       throw Error("LOGINOM_UPDATE_POLICY_INVALID")
   }
 
-  if (input.network === "device" || (input.network === "organization" && !policy.feedUrl))
+  if (input.network === "device" || input.network === "organization") {
+    if (input.network === "organization" && policy.feedUrl)
+      return updateSources(null, null, input.preference, policy, undefined, parseUpdateFeed(policy.feedUrl).href)
+
     return updateSources(null, null, input.preference, { updates: "off" })
-  if (input.network === "organization")
-    return updateSources(null, null, input.preference, policy)
+  }
 
   // `updates: "off"` turns off automatic downloads (`enabled`). The configured sources stay for a download the user
   // asks for, such as installing the CLI into WSL (owner decision, LAB-2374).
@@ -87,6 +95,7 @@ export function updatePolicyPath(platform: NodeJS.Platform, programData = "C:\\P
 export type UpdateSource =
   | { kind: "github"; api: string; download: string; channel: UpdateChannel }
   | { kind: "generic"; feed: string }
+  | { kind: "policy"; feed: string; base: string }
   | { kind: "s3"; feed: string; config: UpdateS3Config | null }
 
 function updateSources(
@@ -95,6 +104,7 @@ function updateSources(
   preference: UpdateChannel | null | undefined,
   policy: UpdateAdminPolicy = {},
   s3?: UpdateS3Config | null,
+  policyBase?: string,
 ) {
   const builtIn = feed || (github && s3 ? new URL(presignUpdateGet(s3, "probe")).origin + "/" : null)
   const settings = updateSettings(builtIn, preference, policy)
@@ -121,9 +131,11 @@ function updateSources(
       : []),
     ...(settings.feed
       ? [
-          policy.feedUrl !== undefined || s3 === undefined
-            ? { kind: "generic" as const, feed: settings.feed }
-            : { kind: "s3" as const, feed: settings.feed, config: s3 },
+          policyBase
+            ? { kind: "policy" as const, feed: settings.feed, base: policyBase }
+            : policy.feedUrl !== undefined || s3 === undefined
+              ? { kind: "generic" as const, feed: settings.feed }
+              : { kind: "s3" as const, feed: settings.feed, config: s3 },
         ]
       : []),
   ]

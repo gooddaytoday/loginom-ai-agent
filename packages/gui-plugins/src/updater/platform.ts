@@ -78,16 +78,21 @@ export const make = Effect.fn("Updater.platform")(function* (
   updateClient.disableWebInstaller = true
   updateClient.disableDifferentialDownload = true
 
-  const read = (url: string, timeout?: number) =>
-    readUpdateBytes(url, (url) => updateRequest(url, updateClient.netSession, login), timeout)
+  const read = (url: string, timeout: number, source: UpdateSource) =>
+    readUpdateBytes(url, (url) => updateRequest(url, updateClient.netSession, source, login), timeout)
 
   const failure = (message: string) => Error(redactUpdateMessage(message))
+
   let selectedSources: readonly UpdateSource[] = []
+
   const currentSources = async () => {
     const sources = await readSources()
+
     if (!isDeepStrictEqual(sources, selectedSources)) throw Error("LOGINOM_UPDATE_SOURCES_CHANGED")
+
     return sources
   }
+
   let approved: Awaited<ReturnType<typeof checkAutomaticUpdate>>
   let notification: ReturnType<typeof updateNotificationLink> | undefined
 
@@ -98,6 +103,7 @@ export const make = Effect.fn("Updater.platform")(function* (
         notification = undefined
         const sources = await readSources()
         selectedSources = sources
+
         if (!sources.length) return undefined
         const proxy = updateProxy(process.env, systemProxyEnabled())
 
@@ -152,7 +158,7 @@ export const make = Effect.fn("Updater.platform")(function* (
               loadSignedUpdate({
                 sources: (await currentSources()).filter((source) => source.kind !== "github"),
                 file,
-                currentVersion: selected.signed.version,
+                currentVersion,
                 read,
                 productChannel,
               }),
@@ -167,6 +173,7 @@ export const make = Effect.fn("Updater.platform")(function* (
             Effect.tryPromise({
               try: async () => {
                 await currentSources()
+
                 if (!notification) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
 
                 return shell.openExternal(notification.resolve(url))
