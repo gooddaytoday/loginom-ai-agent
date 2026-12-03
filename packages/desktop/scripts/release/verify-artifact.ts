@@ -27,7 +27,7 @@ if (
   manifest.product.name !== productName(manifest.channel) ||
   manifest.product.appId !== Product.channels[manifest.channel] ||
   manifest.product.executable !== productSlug(manifest.channel) ||
-  manifest.product.uriScheme !== desktopScheme(manifest.channel, manifest.target.platform)
+  manifest.product.uriScheme !== desktopScheme(manifest.channel)
 )
   throw Error("RELEASE_IDENTITY_INVALID")
 const artifact = manifest.artifacts.find((item) => item.file === basename(args.artifact!))
