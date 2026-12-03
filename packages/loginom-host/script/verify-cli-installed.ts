@@ -65,6 +65,7 @@ const env = {
   HTTPS_PROXY: "http://127.0.0.1:1",
   ALL_PROXY: "http://127.0.0.1:1",
   NO_PROXY: "127.0.0.1,localhost",
+  NPM_CONFIG_OFFLINE: "true",
 }
 await Promise.all(
   [project, env.TMPDIR, env.XDG_RUNTIME_DIR, env.APPDATA, env.LOCALAPPDATA].map((dir) =>
@@ -342,13 +343,15 @@ try {
 async function run(label: string, command: { args: string[]; env: NodeJS.ProcessEnv }) {
   const [file, ...args] = command.args
   assert.ok(file)
-  const { stdout, stderr } = await execute(file, args, {
+  const child = execute(file, args, {
     cwd: project,
     env: command.env,
     timeout: 180_000,
     maxBuffer: 8 * 1024 * 1024,
     windowsVerbatimArguments: win && basename(file).toLowerCase() === "cmd.exe",
-  }).catch(async (error) => {
+  })
+  child.child.stdin?.end()
+  const { stdout, stderr } = await child.catch(async (error) => {
     await Bun.write(join(root, label + ".log"), (error.stdout ?? "") + (error.stderr ?? ""))
     throw Error(`${label} exited ${error.code ?? error.signal}: ${(error.stderr ?? "").slice(-2000)}`)
   })
