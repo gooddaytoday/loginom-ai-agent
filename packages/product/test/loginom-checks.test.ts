@@ -25,9 +25,9 @@ const checked = await Promise.all(
 const shared = checked.filter((step) => !step.migrationOnly).map((step) => step.name).sort()
 
 describe("loginom-checks (test.yml)", () => {
-  test("runs on pushes to oc2-migration, the branch the fork first sees", () => {
+  test("runs on pushes to and pull requests targeting oc2-migration", () => {
     expect(checks.on.push?.branches).toContain("oc2-migration")
-    expect(checks.on.pull_request?.branches).toEqual(["loginom"])
+    expect(checks.on.pull_request?.branches).toEqual(["oc2-migration", "loginom"])
   })
 
   test("runs the five product packages on the shared branches", () => {
