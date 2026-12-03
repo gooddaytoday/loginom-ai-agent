@@ -171,6 +171,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     import { createHash, randomUUID } from 'node:crypto';
     import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
     import { join } from 'node:path';
+    import { runInNewContext } from 'node:vm';
     import { writeIntent } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/write-outcome.mjs")).href)};
     import { recordSavedWriteProof, savedCopyDigest } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/src/saved-copy-readback.mjs")).href)};
     import { compareSavedPackageGraph, readSavedPackageFacts } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/saved-package-graph.mjs")).href)};
@@ -258,11 +259,20 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         }
         const unsized = existsSync(${JSON.stringify(unsizedReadback)}) &&
           input.packagePath === readFileSync(${JSON.stringify(unsizedReadback)}, 'utf8');
-        const browser = { pages: () => [{ evaluate: async (_read, { path }) => savedCopies[path]
-          ? { encoded: readFileSync(savedCopies[path]).toString('base64'), sized: !unsized } : null }] };
-        void savedCopyDigest(browser, input.packagePath, {
-          requireSizedFor: [input.baselineDigest, input.proofDigest],
-        }).then(value =>
+        const storage = {
+          GetFileInfo: path => savedCopies[path] ? { Size: readFileSync(savedCopies[path]).length, Time: new Date(1000) } : null,
+          OpenFile: path => {
+            const bytes = readFileSync(savedCopies[path]);
+            return { ...(unsized ? {} : { Size: bytes.length }), ReadBuffer: buffer => buffer.set(bytes) };
+          },
+        };
+        const FServerConnection = { Connected: true, UserName: 'fixture', Session: { get_FileStorage: () => storage } };
+        const browser = { pages: () => [{ evaluate: (fn, input) => runInNewContext('(' + fn + ')(input)', {
+          input, btoa, ReleaseObject: async () => {},
+          bg: { TBGFileOpenMode: { fomRead: 0 }, TBGShareFileMode: { sfmShareDenyWrite: 2 },
+            app: { Application: { FInstance: { FMainForm: { FMapTree: { FServerConnection } } } } } },
+        }) }] };
+        void savedCopyDigest(browser, input.packagePath).then(value =>
           reply(value ?? (input.packagePath === ${JSON.stringify(target)} ? 'b'.repeat(64) : null)));
         return;
       }
@@ -597,11 +607,9 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     host = await launch()
     await host.request("connection.ready", {})
     await writeFile(unsizedReadback, restartPath)
-    expect(await check("restart-save-chat", "restart-save")).toMatchObject({ status: "unknown", readback: "unavailable" })
-    await writeFile(unsizedReadback, replacedPath)
-    await writeFile(savedCopies[replacedPath], "previous saved copy")
-    expect(await check("restart-replaced-chat", "restart-replaced")).toMatchObject({ status: "unknown", readback: "unavailable" })
-    await writeFile(savedCopies[replacedPath], "replacement from another session")
+    expect(await check("restart-save-chat", "restart-save")).toMatchObject({
+      status: "applied", readback: "changed", step: { outcome: "completed", save: { path: restartPath } },
+    })
     await writeFile(unsizedReadback, "")
     expect(await checkBeforeContinue("restart-save-chat")).toEqual({ ready: true })
     expect(await check("restart-save-chat", "restart-save")).toMatchObject({
@@ -643,6 +651,10 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     controller.abort(Error("Check cancelled"))
     expect(await pending).toMatchObject({ message: "Check cancelled" })
     await waitForReadbackMarker(readbackClosed)
+    await writeFile(unsizedReadback, missingModulePath)
+    await writeFile(savedCopies[missingModulePath], "previous saved copy")
+    expect(await check("restart-missing-module-chat", "restart-missing-module"))
+      .toMatchObject({ status: "not_applied", readback: "unchanged" })
   } finally {
     await host.close()
   }

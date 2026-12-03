@@ -4,15 +4,12 @@ import { join } from 'node:path';
 import { savedPackagePath } from '../client/lib/write-outcome.mjs';
 import { maxPackageBytes } from './package-folder-path.mjs';
 
-export async function savedCopyDigest(context, path, { limit = maxPackageBytes, requireSizedFor = [], ...binding } = {}) {
+export async function savedCopyDigest(context, path, { limit = maxPackageBytes, sizedOnly = false, ...binding } = {}) {
   if (!savedPackagePath(path)) return null;
   const page = context.pages()[0];
   if (!page) return null;
-  const read = await readSavedCopy(page, { path, limit, ...binding, verifyUnsizedStream: true }).catch(() => null);
-  if (!read) return null;
-  const digest = createHash('sha256').update(Buffer.from(read.encoded, 'base64')).digest('hex');
-  // FileStorage can report the same modification time for two versions. An unsized read cannot prove a digest match.
-  return !read.sized && requireSizedFor.includes(digest) ? null : digest;
+  const encoded = await readSavedBytes(page, { path, limit, ...binding, verifyStableStream: !sizedOnly }).catch(() => null);
+  return encoded ? createHash('sha256').update(Buffer.from(encoded, 'base64')).digest('hex') : null;
 }
 
 // A confirmed Save may outlive its IPC reply. A file hash can settle it only
@@ -48,12 +45,8 @@ export async function recordSavedWriteProof(directory, receipt, reply, verifiedD
   }
 }
 
-export async function readSavedBytes(page, input) {
-  return (await readSavedCopy(page, input))?.encoded ?? null;
-}
-
-function readSavedCopy(page, input) {
-  return page.evaluate(async ({ path, limit, origin, username, unsizedStream, verifyUnsizedStream }) => {
+export function readSavedBytes(page, input) {
+  return page.evaluate(async ({ path, limit, origin, username, unsizedStream, verifyStableStream }) => {
     const active = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection;
     const connection = active();
     const session = connection?.Session;
@@ -69,7 +62,7 @@ function readSavedCopy(page, input) {
       try {
         const size = await info.Size;
         let time;
-        if (verifyUnsizedStream) {
+        if (verifyStableStream) {
           try { time = Date.prototype.getTime.call(await info.Time); } catch {}
         }
         return { size, time };
@@ -78,36 +71,42 @@ function readSavedCopy(page, input) {
     const before = await fileVersion();
     const size = before?.size;
     if (!ownsSession() || !Number.isSafeInteger(size) || size < 1 || size > limit) return null;
+    const denyWrite = bg.TBGShareFileMode?.sfmShareDenyWrite;
+    if (verifyStableStream && !Number.isInteger(denyWrite)) return null;
     const readStream = async () => {
       if (!ownsSession()) return null;
-      const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead);
+      const stream = verifyStableStream
+        ? await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead, denyWrite)
+        : await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead);
       if (!stream) return null;
       try {
         const streamSize = await stream.Size;
         const sized = streamSize !== undefined;
-        if (!ownsSession() || (sized ? streamSize !== size : !unsizedStream && !verifyUnsizedStream)) return null;
+        if (!ownsSession() || (sized ? streamSize !== size : !unsizedStream && !verifyStableStream)) return null;
         const bytes = new Uint8Array(size);
         await stream.ReadBuffer(bytes);
         if (!ownsSession()) return null;
-        if (sized ? await stream.Size !== size : !verifyUnsizedStream && (await fileVersion())?.size !== size) return null;
-        return { bytes, sized };
+        if (sized && await stream.Size !== size) return null;
+        if (verifyStableStream || !sized) {
+          // Check the path before releasing the deny-write stream. Size on the stream describes its opened version.
+          const current = await fileVersion();
+          if (current?.size !== size || verifyStableStream &&
+              ((!sized && !Number.isFinite(before.time)) || current.time !== before.time)) return null;
+        }
+        return bytes;
       } finally {
         await ReleaseObject(stream, true);
       }
     };
     const first = await readStream();
     if (!first || !ownsSession()) return null;
-    if (!first.sized && verifyUnsizedStream) {
-      const matches = version => version?.size === size &&
-        Number.isFinite(before.time) && version.time === before.time;
-      if (!matches(await fileVersion()) || !ownsSession()) return null;
+    if (verifyStableStream) {
       const fresh = await readStream();
-      if (!fresh || !ownsSession() || !matches(await fileVersion()) ||
-          !fresh.bytes.every((byte, index) => byte === first.bytes[index])) return null;
+      if (!fresh || !fresh.every((byte, index) => byte === first[index])) return null;
     }
     let binary = '';
-    for (let offset = 0; offset < first.bytes.length; offset += 16384)
-      binary += String.fromCharCode(...first.bytes.subarray(offset, offset + 16384));
-    return ownsSession() ? { encoded: btoa(binary), sized: first.sized } : null;
+    for (let offset = 0; offset < first.length; offset += 16384)
+      binary += String.fromCharCode(...first.subarray(offset, offset + 16384));
+    return ownsSession() ? btoa(binary) : null;
   }, input);
 }

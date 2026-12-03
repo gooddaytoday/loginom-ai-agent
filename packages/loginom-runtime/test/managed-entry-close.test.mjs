@@ -7,7 +7,7 @@ import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node
 import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 
-for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-log", "terminal-log", "resource-fifo-audit-error", "resource-fifo-success"]) test(`checked managed close: ${scenario}`, {
+for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-log", "terminal-log", "resource-fifo-audit-error", "resource-fifo-success", "save-without-stream-size"]) test(`checked managed close: ${scenario}`, {
   skip: (scenario === "terminal-log" || scenario.startsWith("resource-fifo")) && process.platform !== "linux" && "Linux FIFO fixture",
 }, async (t) => {
   const heldSocket = scenario === "foreign-socket"
@@ -15,6 +15,7 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
   const terminalLog = scenario === "terminal-log"
   const resourceFifo = scenario.startsWith("resource-fifo")
   const auditError = Boolean(stalledStage) || terminalLog || scenario === "resource-fifo-audit-error"
+  const save = scenario === "save-without-stream-size"
   const directory = await mkdtemp(join(tmpdir(), "managed-exit-fallback-"))
   // Entry, input validation and resource closure remain byte-identical. Only
   // external browser/MCP boundaries are fixtures, as in managed-work-entry.
@@ -57,6 +58,42 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
     await mkdir(dirname(join(directory, name)), { recursive: true })
     await writeFile(join(directory, name), contents)
   }
+  if (save) {
+    for (const name of ["src/saved-copy-readback", "client/lib/write-outcome"])
+      await writeFile(join(directory, name + ".mjs"), `export * from ${JSON.stringify(new URL(`../${name}.mjs`, import.meta.url).href)};`)
+    await writeFile(join(directory, "src/connection-check.mjs"), `
+      import { runInNewContext } from 'node:vm';
+      export const loginomAddress = value => value;
+      export async function loginBrowser() {
+        const storage = {
+          GetFileInfo: async () => ({ Size: 10 * 1024 * 1024, Time: new Date(1000) }),
+          OpenFile: async () => ({ ReadBuffer: () => new Promise(() => {}) }),
+        };
+        const FServerConnection = { Connected: true, UserName: 'fixture', Session: { get_FileStorage: () => storage } };
+        const page = { evaluate: (fn, input) => runInNewContext('(' + fn + ')(input)', {
+          input, btoa, ReleaseObject: async () => {}, location: new URL('http://example.test'),
+          bg: { TBGFileOpenMode: { fomRead: 0 }, TBGShareFileMode: { sfmShareDenyWrite: 2 },
+            app: { Application: { FInstance: { FMainForm: { FMapTree: { FServerConnection } } } } } },
+        }), on() {} };
+        return { context: { pages: () => [page], on() {}, close: async () => {} }, page };
+      }
+      export const reauthenticateReloadedPage = () => {};
+    `)
+    await writeFile(join(directory, "client/lib/bridge.mjs"), `export async function createBridge() { return {
+      server: { connect: async () => {} }, close: async () => ({
+        browser_transport_closed: true, browser_process_terminated: true, clipboard_leases_retained: 0,
+      }), knowsWriteOperation: () => false, hasUnconfirmedNodeOutputCleanup: () => false,
+      trackedStep: (_name, _args, dispatch) => dispatch(), graphSnapshot: async () => null,
+      hasUnsettledWork: () => false, hasReadCleanupPending: () => false, hasActiveWork: () => false,
+    }; }`)
+    await writeFile(join(directory, "client/lib/session.mjs"), `export async function createSession(_config, {managed}) { return {
+      directory: managed.directory, browserConfig: ${JSON.stringify(join(directory, "browser.json"))},
+      artifactStore: { outputFiles: async () => [] }, metadata: { workspaceReady: true },
+    }; }`)
+    await writeFile(join(directory, "client/node_modules/@modelcontextprotocol/sdk/client/index.js"), `
+      exports.Client = class { async connect() {} async close() {} async callTool() { return { structuredContent: { saved: true } }; } };
+    `)
+  }
   const child = spawn(process.execPath, ["--input-type=module", "-e", `
     import { createServer } from 'node:net';
     import { syncBuiltinESMExports } from 'node:module';
@@ -92,6 +129,18 @@ for (const scenario of ["foreign-socket", "natural-exit", "browser-log", "reply-
     stateDir: join(directory, "state"), resources: directory, endpoint: "http://example.test",
     connection: { url: "http://example.test", username: "fixture", password: "", apiKey: "fixture" } } })
   assert.equal((await ready)[0].result?.ready, true)
+  if (save) {
+    const input = { name: "dock_action_run", arguments: { action_key: "package.save_as", operation_id: "save",
+      parameters: { path: "/fixture/packages/target.lgp" } } }
+    const request = async (operation) => {
+      const pending = once(child, "message", { signal: AbortSignal.timeout(5000) })
+      child.send({ id: operation, operation, input })
+      const [reply] = await pending
+      return reply.result
+    }
+    assert.equal((await request("write-outcome.prepare"))?.effect, "save")
+    assert.deepEqual((await request("call"))?.result.structuredContent, { saved: true })
+  }
   const attempts = join(directory, "state/generations/1/chats/fixture/attempts")
   const [attempt] = await readdir(attempts)
   const trace = join(attempts, attempt, "terminal-close.jsonl")

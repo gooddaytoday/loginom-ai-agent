@@ -990,7 +990,7 @@ export async function createLoginomHost(options: {
     return `/${current.connection.username}`
   }
 
-  async function readSavedWriteTarget(entry: WriteRecord, signal: AbortSignal, proofDigest?: string) {
+  async function readSavedWriteTarget(entry: WriteRecord, signal: AbortSignal) {
     const path = entry.baseline.packagePath
     if (!path) return
     signal.throwIfAborted()
@@ -1005,9 +1005,7 @@ export async function createLoginomHost(options: {
       signal.addEventListener("abort", cancel, { once: true })
       try {
         signal.throwIfAborted()
-        const digest = await child.request("write-outcome.readback", {
-          packagePath: path, baselineDigest: entry.baseline.savedDigest, proofDigest,
-        }, 7_000)
+        const digest = await child.request("write-outcome.readback", { packagePath: path }, 7_000)
         if (Schema.is(SavedCopyDigest)(digest) && (await service.api.status()).generation === entry.generation) return digest
       } finally {
         signal.removeEventListener("abort", cancel)
@@ -1338,13 +1336,20 @@ export async function createLoginomHost(options: {
         // The step endpoint reports a live window; only the write RPC reads saved storage.
         if (!signal) return unknown
         const proof = await readSavedWriteProof(runtimeStateDir, entry)
-        const digest = await readSavedWriteTarget(entry, signal, proof?.digest)
+        const digest = await readSavedWriteTarget(entry, signal)
         signal.throwIfAborted()
         const before = entry.baseline.savedDigest
         const readback = !digest ? "unavailable" : !before ? "observed" : digest === before ? "unchanged" : "changed"
-        if (!proof || digest !== proof.digest) return { ...unknown, readback }
-        await writes.finish(entry, "applied", proof.step)
-        return { status: "applied", step: proof.step, readback, observation }
+        if (proof && digest === proof.digest) {
+          await writes.finish(entry, "applied", proof.step)
+          return { status: "applied", step: proof.step, readback, observation }
+        }
+        if (entry.effect === "save" && entry.receipt.fresh && readback === "unchanged") {
+          const step = writeStep("not_applied")
+          await writes.finish(entry, "not_applied", step)
+          return { status: "not_applied", step, readback, observation }
+        }
+        return { ...unknown, readback }
       } finally {
         writes.release(entry)
       }
