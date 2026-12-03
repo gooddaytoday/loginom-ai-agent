@@ -4563,7 +4563,9 @@ for (const width of [1280, 390]) {
       await expect(dialog.getByText("Загружаем образец…", { exact: false })).toBeVisible()
       await page.clock.fastForward(8_001)
       await expect(
-        dialog.getByText("Не удалось вовремя загрузить образец. Показаны ранее прочитанные строки.", { exact: false }),
+        dialog.getByText("Показано 2 из 132 строк. Агент получил 2 из 132. Не удалось вовремя загрузить образец.", {
+          exact: true,
+        }),
       ).toBeVisible()
       await expect(output.getByRole("row")).toHaveCount(3)
     } finally {
