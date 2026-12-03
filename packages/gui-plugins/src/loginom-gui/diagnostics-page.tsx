@@ -227,10 +227,14 @@ export default function DiagnosticsPage(
           )}
         </Show>
         <div class="flex flex-wrap gap-2">
-          <ui.Button variant="contrast" disabled={!page().canCheck} onClick={() => {
+          <ui.Button
+            variant="contrast"
+            disabled={!page().canCheck}
+            onClick={() => {
               props.policyNotice.refresh()
               dispatch({ type: "check" })
-            }}>
+            }}
+          >
             {ctx.t(page().checking ? "checking" : "diagnostics.check")}
           </ui.Button>
           <ui.Button disabled={!page().canSave} onClick={() => dispatch({ type: "save", available: saveAvailable() })}>

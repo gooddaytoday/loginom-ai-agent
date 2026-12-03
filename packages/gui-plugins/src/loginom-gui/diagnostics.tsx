@@ -41,22 +41,27 @@ export function registerDiagnostics(ctx: Context) {
   const target = createMemo(
     () => {
       const server = profileService(ctx)
-      return server?.connected ? { server, client: server.client, revision: revision() } : undefined
+      return server?.connected ? { server, client: server.client, key: Symbol() } : undefined
     },
     undefined,
-    { equals: (left, right) => left?.server === right?.server && left?.client === right?.client && left?.revision === right?.revision },
+    { equals: (left, right) => left?.server === right?.server && left?.client === right?.client },
   )
   const [selected, setSelected] = createSignal<Pick<ComposerSlotInput, "server" | "model">>()
   const [saving, setSaving] = createSignal(false)
-  const reading = createLatest(target, async ({ server, client }, signal) => ({
-    server,
-    client,
-    network: await readNetwork(server, AbortSignal.any([signal, ctx.signal])),
-  }))
+  const reading = createLatest(
+    () => {
+      revision()
+      const current = target()
+      return current && { ...current }
+    },
+    async ({ server, key }, signal) => ({
+      key,
+      network: await readNetwork(server, AbortSignal.any([signal, ctx.signal])),
+    }),
+  )
   const network = () => {
-    const current = target()
     const result = reading.latest
-    if (result?.server === current?.server && result?.client === current?.client) return result?.network
+    if (result?.key === target()?.key) return result?.network
   }
 
   async function save() {
