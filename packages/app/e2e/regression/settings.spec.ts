@@ -5079,9 +5079,11 @@ test("providers: Escape closes Settings after removing the last OpenRouter accou
   })
 
   await settings.getByRole("tab", { name: "Providers", exact: true }).click()
-  const row = settings.getByRole("group", { name: "OpenRouter", exact: true })
+  const row = settings.getByRole("group", { name: "OpenRouter", exact: true, includeHidden: true })
   await row.getByRole("button", { name: "Work options", exact: true }).click()
-  await page.getByRole("menuitem", { name: "Remove", exact: true }).click()
+  const menu = page.getByRole("menu")
+  await menu.getByRole("menuitem", { name: "Remove", exact: true }).click()
+  await expect(menu).toBeHidden()
   await expect(row).toHaveCount(0)
   expect(removed).toBe(true)
   await page.keyboard.press("Escape")
