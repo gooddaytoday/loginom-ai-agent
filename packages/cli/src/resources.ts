@@ -9,6 +9,10 @@ import { basename, dirname, extname, join, resolve } from "node:path"
 import { Effect } from "effect"
 import { LOGINOM_AI_AGENT_VERSION } from "./version"
 
+declare const LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY: boolean
+const browserRecovery =
+  typeof LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY !== "undefined" && LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY
+
 /**
  * The verified `resources/loginom` of the artifact whose `bin/` holds `executable`, or `undefined` for a CLI run from
  * source. Any other executable is a built product CLI and needs its whole artifact: a file missing, changed or added,
@@ -23,6 +27,7 @@ export async function locate(executable = process.execPath) {
     platform: process.platform,
     arch: process.arch,
     version: LOGINOM_AI_AGENT_VERSION,
+    requireBrowser: browserRecovery,
   }).then(
     () => join(root, "resources", "loginom"),
     (error: Error) =>
@@ -35,14 +40,16 @@ export async function locate(executable = process.execPath) {
 }
 
 /**
- * Sets `LOGINOM_AI_AGENT_RESOURCES` to the located resources unless it is already set. Fails with the located error for
- * an incomplete artifact, so the server exits before it listens and its client shows why.
+ * Sets `LOGINOM_AI_AGENT_RESOURCES` and returns the baked browser recovery capability for a verified artifact.
+ * Explicit resource overrides and source runs have no release capability.
  */
 export const apply = Effect.fnUntraced(function* (env: NodeJS.ProcessEnv = process.env, executable = process.execPath) {
-  if (env.LOGINOM_AI_AGENT_RESOURCES !== undefined) return
+  if (env.LOGINOM_AI_AGENT_RESOURCES !== undefined) return false
   const resources = yield* Effect.tryPromise({
     try: () => locate(executable),
     catch: (error) => (error instanceof Error ? error : new Error(String(error))),
   })
-  if (resources) env.LOGINOM_AI_AGENT_RESOURCES = resources
+  if (!resources) return false
+  env.LOGINOM_AI_AGENT_RESOURCES = resources
+  return browserRecovery
 })
