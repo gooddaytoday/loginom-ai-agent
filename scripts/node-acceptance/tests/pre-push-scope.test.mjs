@@ -64,7 +64,7 @@ esac
     assert.equal(readFileSync(join(cwd, 'scanner-input'), 'utf8'), input);
     return result;
   };
-  return {git, write, commit, push};
+  return {cwd, git, write, commit, push};
 }
 
 const update = (head, base, branch = 'test') => `refs/heads/${branch} ${head} refs/heads/${branch} ${base}\n`;
@@ -92,6 +92,34 @@ test('pre-push checks all pushed commits and passes original input to the scanne
   const checked = push(update(restored, base));
   assert.equal(checked.status, 0, checked.stderr);
   assert.equal(checked.stdout, 'run secrets push origin\nbun version check\nturbo typecheck --concurrency=2\n');
+});
+
+test('pre-push classifies a real path list larger than the default Git output buffer', (t) => {
+  const {cwd, git, write, commit, push} = fixture(t);
+  write('README.md', 'base');
+  const base = commit('README.md');
+  const paths = Array.from({length: 6400}, (_, index) => `docs/${'a'.repeat(165)}-${index}.md`);
+  assert.ok(Buffer.byteLength(paths.join('\0')) > 1024 * 1024);
+  const imported = spawnSync('git', ['fast-import', '--quiet'], {
+    cwd, encoding: 'utf8', input: [
+      'blob\nmark :1\ndata 1\nx',
+      'commit refs/heads/large-docs\nmark :2\ncommitter Test <test@example.invalid> 1 +0000\ndata 0',
+      `from ${base}`,
+      ...paths.map((path) => `M 100644 :1 ${path}`),
+      '',
+      'commit refs/heads/large-mixed\ncommitter Test <test@example.invalid> 1 +0000\ndata 0',
+      'from :2\nM 100644 :1 src.mjs',
+      '',
+    ].join('\n'),
+  });
+  assert.equal(imported.status, 0, imported.stderr);
+
+  const docs = push(update(git('rev-parse', 'large-docs'), base));
+  assert.equal(docs.status, 0, docs.stderr);
+  assert.match(docs.stdout, /Docs-only push detected:/);
+  const mixed = push(update(git('rev-parse', 'large-mixed'), base));
+  assert.equal(mixed.status, 0, mixed.stderr);
+  assert.match(mixed.stdout, /turbo typecheck --concurrency=2/);
 });
 
 test('new refs use the advertised baseline and every update contributes to the decision', (t) => {
