@@ -2,12 +2,14 @@ import { $ } from "bun"
 import { dirname, join, resolve } from "node:path"
 import { mkdir, readdir, readFile, stat } from "node:fs/promises"
 import { decodeManifest, verifyContainedLinks, verifyResourceTree, relativePath } from "./manifest"
+import { verifyDesktopVersion } from "./verify-desktop-version"
 
 export async function verifyMacArtifact(input: {
   manifest: ReturnType<typeof decodeManifest>
   artifact: string
   kind: "dmg" | "zip"
   directory: string
+  runServiceVersion?: boolean
 }) {
   if (process.platform !== "darwin") throw Error("RELEASE_MAC_VERIFICATION_REQUIRES_MACOS")
   const root = join(input.directory, "extracted")
@@ -69,7 +71,12 @@ export async function verifyMacArtifact(input: {
     await $`codesign --verify --deep --strict ${application}`.quiet()
     const signature = await $`codesign -d -vv ${application}`.quiet()
     if (!signature.stderr.toString().includes("Signature=adhoc")) throw Error("RELEASE_MAC_SIGNATURE_INVALID")
-    return { ...resource, minimumOS: "14.0", signing: "ad-hoc", vendorCodeSignaturesVerified: true, chromiumSignature }
+    const versions = await verifyDesktopVersion(
+      join(application, "Contents/Resources"),
+      input.manifest.version,
+      input.runServiceVersion,
+    )
+    return { ...resource, ...versions, minimumOS: "14.0", signing: "ad-hoc", vendorCodeSignaturesVerified: true, chromiumSignature }
   } finally {
     if (input.kind === "dmg") await $`hdiutil detach ${root}`.quiet()
   }

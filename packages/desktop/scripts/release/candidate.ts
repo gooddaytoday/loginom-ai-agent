@@ -4,6 +4,8 @@ import { basename, dirname, join, resolve } from "node:path"
 import { $ } from "bun"
 import { verifyCliManifest } from "@loginom-ai-agent/loginom-host/cli-manifest"
 import { verifyProductionHost } from "../../../loginom-host/script/verify-production-host"
+import { assertCliVersion } from "../../../loginom-host/script/assert-cli-version"
+import { Product } from "@loginom-ai-agent/product"
 import { decodeManifest, verifyResourceTree } from "./manifest"
 
 // B5.2b: verifies one platform's candidate artifacts downloaded from a loginom-{linux,windows,macos}.yml run. `prepare`
@@ -94,6 +96,7 @@ async function prepare(
     await $`bun ${[
       join(import.meta.dir, "verify-artifact.ts"),
       ...["--manifest", manifest, "--artifact", file, "--report", join(output, reportName(file))],
+      "--run-service-version",
       ...(platform === "windows" ? ["--unpacked", unpacked] : []),
     ]}`.cwd(root)
 
@@ -140,14 +143,27 @@ async function g5(platform: keyof typeof platforms, work: string, output: string
   else await $`tar -xpzf ${archive} -C ${cli}`
 
   const verifyCli = async () => {
-    // The CLI carries its own package version (not the Desktop one the release manifest holds); the archive name must agree with it.
-    const metadata = await verifyCliManifest(cli, { platform: process.platform, arch: process.arch })
-    if (!basename(archive).includes(`-cli-${metadata.version}-`)) throw Error("RELEASE_CLI_VERSION_MISMATCH")
+    const metadata = await verifyCliManifest(cli, {
+      platform: process.platform,
+      arch: process.arch,
+      version: manifest.version,
+    })
+    const extension = platform === "windows" ? "zip" : "tar.gz"
+    if (
+      metadata.channel !== manifest.channel ||
+      basename(archive) !== `${Product.cliExecutable}-${manifest.version}-${config.target}.${extension}` ||
+      (await Bun.file(join(cli, "package.json")).json()).version !== manifest.version
+    )
+      throw Error("RELEASE_CLI_VERSION_OR_CHANNEL_MISMATCH")
     if (metadata.sourceCommit !== manifest.source.commit) throw Error("RELEASE_CLI_COMMIT_MISMATCH")
     await verifyProductionHost(join(cli, cliProbe))
   }
   const verifyResources = () => verifyResourceTree(resources, manifest.runtime.resourcesSha256, config.target)
   await verifyCli()
+  await assertCliVersion(
+    join(cli, "bin", Product.cliExecutable + (platform === "windows" ? ".exe" : "")),
+    manifest.version,
+  )
   await verifyResources()
   console.log(`G5 ${platform}: CLI and Desktop resources complete`)
   await expectRed("CLI", join(cli, cliProbe), undamaged, verifyCli)
