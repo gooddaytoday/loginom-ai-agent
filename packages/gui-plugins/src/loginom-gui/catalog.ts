@@ -2,7 +2,7 @@ export const tiers = ["loginom", "verified", "community", "own"] as const
 
 export const kinds = ["action", "skill", "scenario", "connection"] as const
 
-export const tabs = ["catalog", "installed", "mine"] as const
+export const tabs = ["catalog", "installed", "mine", "updates", "history"] as const
 
 export type Tier = (typeof tiers)[number]
 

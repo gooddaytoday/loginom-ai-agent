@@ -17,6 +17,7 @@ const FORK_ONLY = new Map([
   ["evals/package.json", "evals"],
   ["packages/dashboard/package.json", "dashboard"],
   ["packages/loginom-agent/package.json", "loginom-agent"],
+  ["packages/loginom-hub-schema/package.json", "loginom-hub-schema"],
 ])
 
 const NAME_CHAR = "[A-Za-z0-9._~-]"
