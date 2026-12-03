@@ -2,6 +2,7 @@
 import { marks } from "./lifecycle/marks"
 import { app } from "electron"
 import { acquireApplicationLock, configureApplication } from "./lifecycle/configure"
+import { captureOpenUrl } from "./lifecycle/deep-link"
 import { LoginomResources } from "./loginom/resources"
 import { join } from "node:path"
 import { markCrashSession, monitorMainCrashes } from "./native/crash-logging"
@@ -29,6 +30,8 @@ if (process.argv.includes("--verify-resources"))
     },
   )
 else if (acquireApplicationLock()) {
+  // macOS may deliver the launch URL before ready and before the lifecycle module loads.
+  if (process.platform === "darwin") app.on("open-url", captureOpenUrl)
   app.once("quit", monitorMainCrashes(writeCrash))
   const logs = logFiles()
   const endSession = markCrashSession(logs.root, logs.run, join(app.getPath("userData"), "Crashpad"), writeCrash)

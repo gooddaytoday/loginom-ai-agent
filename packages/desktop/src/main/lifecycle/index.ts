@@ -16,7 +16,7 @@ import { safeWebContentsURL } from "../windows/state"
 import { getLastFocusedWindow, getMainWindows, mainWindows } from "../windows"
 import type { Scope } from "@opencode/plugin/gui/host"
 import { APP_SCHEME } from "../constants"
-import { protocolUrls, startupUrls } from "./deep-link"
+import { captureOpenUrl, protocolUrls, startupUrls, takeOpenUrls } from "./deep-link"
 import { marks } from "./marks"
 import {
   createDriver,
@@ -205,13 +205,17 @@ const runtime = Layer.effect(
       if (!urls.length) focusWindow(getLastFocusedWindow())
     }
 
-    const openUrl = (event: Event, url: string) => {
-      event.preventDefault()
+    const receiveOpenUrl = (url: string) => {
       const urls = protocolUrls([url], APP_SCHEME)
       if (!urls.length) return
 
       runFork(Effect.logInfo("deep link received via open-url", { url }))
       receive(urls)
+    }
+
+    const openUrl = (event: Event, url: string) => {
+      event.preventDefault()
+      receiveOpenUrl(url)
     }
 
     const beforeQuit = (event: Event) => {
@@ -255,6 +259,10 @@ const runtime = Layer.effect(
 
     app.on("second-instance", secondInstance)
     app.on("open-url", openUrl)
+    if (process.platform === "darwin") {
+      app.off("open-url", captureOpenUrl)
+      for (const url of takeOpenUrls()) receiveOpenUrl(url)
+    }
     app.on("before-quit", beforeQuit)
     app.on("will-quit", willQuit)
     app.on("child-process-gone", childProcessGone)
