@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { createRoot, createSignal } from "solid-js"
+import { unwrap } from "solid-js/store"
 import { createData, type CreateDataInput } from "../src/solid"
 import {
   OpenCode,
@@ -96,11 +97,13 @@ test("keeps a single completed answer when its stream arrives after message sync
 
     for (const event of events) {
       setup.emit(event)
-      expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+      expect(unwrap(setup.data.session.message.get(sessionID, assistantMessageID))).toMatchObject({
         content: [{ type: "text", text }],
       })
     }
-    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({ time: { completed: 6 } })
+    expect(unwrap(setup.data.session.message.get(sessionID, assistantMessageID))).toMatchObject({
+      time: { completed: 6 },
+    })
   } finally {
     setup.dispose()
   }
@@ -163,7 +166,7 @@ test("merges replayed stream parts into an in-progress transcript without moving
     await setup.data.session.message.sync(sessionID)
     for (const event of events) setup.emit(event)
 
-    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+    expect(unwrap(setup.data.session.message.get(sessionID, assistantMessageID))).toMatchObject({
       content: [
         reasoning,
         { type: "text", text: "First." },
@@ -265,7 +268,7 @@ test.each([
     ]
     for (const event of events) setup.emit(event)
 
-    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+    expect(unwrap(setup.data.session.message.get(sessionID, assistantMessageID))).toMatchObject({
       content: [
         { type: kind, text: "First." },
         { type: "tool", id: tool.id, state: { status: "completed" } },
@@ -379,18 +382,18 @@ test.each(["tool start", "text start", "step end", "next step start"] as const)(
         setup.emit({ ...durable(7), type: "session.text.ended", data: { ...message, ordinal: 1, text: second.text } })
 
       if (duringRead === "step end" || duringRead === "next step start") {
-        expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+        expect(unwrap(setup.data.session.message.get(sessionID, assistantMessageID))).toMatchObject({
           time: { firstToken: 2, completed: 6 },
           metadata: { instructionSources: ["project"] },
           content: [first, completedTool, second],
         })
       } else {
-        expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+        expect(unwrap(setup.data.session.message.get(sessionID, assistantMessageID))).toMatchObject({
           content: [first, duringRead === "tool start" ? completedTool : second],
         })
       }
       if (duringRead === "next step start")
-        expect(setup.data.session.message.get(sessionID, "msg_next")).toMatchObject({
+        expect(unwrap(setup.data.session.message.get(sessionID, "msg_next"))).toMatchObject({
           type: "assistant",
           time: { created: 6 },
         })
@@ -436,7 +439,7 @@ test.each(["open", "finalized"] as const)("reconciles delayed deltas with a reco
       durable: { aggregateID: sessionID, seq: 4, version: 1 },
       data: { ...message, ordinal: 1 },
     })
-    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({ content: [] })
+    expect(unwrap(setup.data.session.message.get(sessionID, assistantMessageID))).toMatchObject({ content: [] })
     await recovering.promise
     for (const [i, delta] of ["Sec", "ond"].entries())
       setup.emit({
@@ -456,7 +459,7 @@ test.each(["open", "finalized"] as const)("reconciles delayed deltas with a reco
       type: "session.text.delta",
       data: { ...message, ordinal: 1, delta: "." },
     })
-    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+    expect(unwrap(setup.data.session.message.get(sessionID, assistantMessageID))).toMatchObject({
       content: [
         { type: "text", text: "First." },
         { type: "text", text: "Second." },
@@ -465,6 +468,53 @@ test.each(["open", "finalized"] as const)("reconciles delayed deltas with a reco
     expect(fetched).toBe(2)
   } finally {
     snapshot.resolve([])
+    setup.dispose()
+  }
+})
+
+test("keeps deltas across a stale transcript read until the missing fragment appears", async () => {
+  const sessionID = "ses_refresh"
+  const assistantMessageID = "msg_answer"
+  let content: SessionMessageAssistant["content"] = []
+  const setup = transcriptFixture(() => [
+    {
+      id: assistantMessageID,
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "test", id: "gate" },
+      time: { created: 1 },
+      content,
+    },
+  ])
+  const transcript = setup.data.session.message
+  const textDelta = (delta: string, created: number) =>
+    setup.emit({
+      id: `evt_delta_${created}`,
+      created,
+      type: "session.text.delta",
+      data: { sessionID, assistantMessageID, ordinal: 0, delta },
+    })
+  const answer = () => {
+    const message = transcript.get(sessionID, assistantMessageID)
+    if (message?.type === "assistant") return unwrap(message.content)
+  }
+
+  try {
+    await transcript.sync(sessionID)
+    textDelta("Hel", 2)
+    transcript.invalidate(sessionID)
+    await transcript.sync(sessionID)
+    expect(answer()).toEqual([])
+
+    textDelta("lo", 3)
+    content = [{ type: "text", text: "" }]
+    transcript.invalidate(sessionID)
+    await transcript.sync(sessionID)
+    expect(answer()).toEqual([{ type: "text", text: "Hello" }])
+
+    textDelta("!", 4)
+    expect(answer()).toEqual([{ type: "text", text: "Hello!" }])
+  } finally {
     setup.dispose()
   }
 })
@@ -504,7 +554,7 @@ test("ignores late deltas for a text fragment already finalized in the snapshot"
         type: "session.text.delta",
         data: { ...message, ordinal: 0, delta },
       })
-      expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({ content })
+      expect(unwrap(setup.data.session.message.get(sessionID, assistantMessageID))).toMatchObject({ content })
     }
     setup.emit({
       id: "evt_text_end",
@@ -513,7 +563,7 @@ test("ignores late deltas for a text fragment already finalized in the snapshot"
       durable: { aggregateID: sessionID, seq: 7, version: 1 },
       data: { ...message, ordinal: 0, text: "Hello world" },
     })
-    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({ content })
+    expect(unwrap(setup.data.session.message.get(sessionID, assistantMessageID))).toMatchObject({ content })
   } finally {
     setup.dispose()
   }
@@ -563,7 +613,7 @@ test.each(["completed", "in-progress"] as const)(
       ]
       for (const event of events) setup.emit(event)
 
-      expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+      expect(unwrap(setup.data.session.message.get(sessionID, assistantMessageID))).toMatchObject({
         time: { completed: 90 },
         content: [text],
       })
@@ -711,7 +761,7 @@ test("keeps the previous model in a live variant notice until the projected mess
       data: { sessionID: "ses_refresh", model, previous },
     }
     listeners.forEach((listener) => listener({ name: event.type, details: event }))
-    expect(setup.data.session.message.get("ses_refresh", "msg_variant")).toMatchObject({
+    expect(unwrap(setup.data.session.message.get("ses_refresh", "msg_variant"))).toMatchObject({
       type: "model-switched",
       model,
       previous,
@@ -790,7 +840,7 @@ test("reconciles a stale running tool when execution settles", async () => {
         setup.data.session.message.get("ses_refresh", "msg_assistant")?.content[0]?.state.status === "completed",
     )
     expect(requests).toBe(2)
-    expect(setup.data.session.message.get("ses_refresh", "msg_assistant")?.content[0]).toMatchObject({
+    expect(unwrap(setup.data.session.message.get("ses_refresh", "msg_assistant")?.content[0])).toMatchObject({
       state: { status: "completed" },
     })
   } finally {
@@ -868,7 +918,7 @@ test("omits inline tool-result file payloads from read and live tool results whe
     }
     listeners.forEach((listener) => listener({ name: success.type, details: success }))
 
-    expect(setup.data.session.message.get("ses_refresh", "msg_assistant")).toMatchObject({
+    expect(unwrap(setup.data.session.message.get("ses_refresh", "msg_assistant"))).toMatchObject({
       content: [
         {
           state: {
@@ -954,7 +1004,7 @@ test("reads a function omitToolFileData for each live tool result", async () => 
     setOmit(false)
     succeed("call_on", 2)
 
-    expect(setup.data.session.message.get("ses_toggle", "msg_assistant")).toMatchObject({
+    expect(unwrap(setup.data.session.message.get("ses_toggle", "msg_assistant"))).toMatchObject({
       content: [
         { state: { content: [{ type: "file", uri: "data:image/png;base64,", mime: "image/png" }] } },
         { state: { content: [{ type: "file", uri: screenshot, mime: "image/png" }] } },
@@ -1025,7 +1075,7 @@ test("restores dropped tool files from the server once they are shown again", as
       },
     }
     listeners.forEach((listener) => listener({ name: success.type, details: success }))
-    expect(setup.data.session.message.get("ses_restore", "msg_assistant")).toMatchObject({
+    expect(unwrap(setup.data.session.message.get("ses_restore", "msg_assistant"))).toMatchObject({
       content: [{ state: { content: [{ uri: "data:image/png;base64," }] } }],
     })
 
@@ -1033,7 +1083,7 @@ test("restores dropped tool files from the server once they are shown again", as
     await setup.data.session.message.restoreFiles()
 
     expect(requests.filter((path) => path.endsWith("/message/msg_assistant"))).toHaveLength(1)
-    expect(setup.data.session.message.get("ses_restore", "msg_assistant")).toMatchObject({
+    expect(unwrap(setup.data.session.message.get("ses_restore", "msg_assistant"))).toMatchObject({
       content: [{ state: { content: [{ type: "file", uri: screenshot, mime: "image/png" }] } }],
     })
     // Nothing is left to restore, so a second call reads nothing.
@@ -1123,7 +1173,7 @@ test("restoring dropped tool files keeps live progress made while the server rea
     )
     await restoring
 
-    expect(setup.data.session.message.get("ses_inflight", "msg_assistant")).toMatchObject({
+    expect(unwrap(setup.data.session.message.get("ses_inflight", "msg_assistant"))).toMatchObject({
       content: [
         { id: "call_shot", state: { status: "completed", content: [{ type: "file", uri: screenshot }] } },
         { id: "call_work", state: { status: "completed", content: [{ type: "text", text: "done" }] } },
@@ -2301,7 +2351,7 @@ test("projects background user shell metadata from durable shell data", () => {
         },
       },
     })
-    expect(setup.data.session.message.list("ses_refresh")).toMatchObject([
+    expect(unwrap(setup.data.session.message.list("ses_refresh"))).toMatchObject([
       { type: "shell", shellID: "sh_user", status: "running", metadata: { background: true } },
     ])
   } finally {
