@@ -6,7 +6,7 @@ $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'windows-installed-smoke.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 # Load the actual check functions, never the installer, registry or process operations.
-foreach ($name in @('Check', 'Convert-LogRecord', 'Read-LogRecords', 'Test-LogEvent', 'Test-StartupLog', 'Test-CrashLog', 'Test-ErrorLogLine', 'Get-LogFiles', 'Check-Logs', 'Stop-Requests', 'Test-RetiredEndpoint', 'Get-ChannelResources', 'Test-InstalledUriScheme', 'Test-PortExcluded', 'Get-ProcessRole')) {
+foreach ($name in @('Check', 'Convert-LogRecord', 'Read-LogRecords', 'Test-LogEvent', 'Test-StartupLog', 'Test-CrashLog', 'Test-ErrorLogLine', 'Get-LogFiles', 'Check-Logs', 'Stop-Requests', 'Test-RetiredEndpoint', 'Get-ChannelResources', 'Test-InstalledUriScheme', 'Test-PortExcluded', 'Get-ProcessRole', 'Owned')) {
     $fn = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $fn) { throw "Missing smoke function: $name" }
     Invoke-Expression $fn.Extent.Text
@@ -90,6 +90,20 @@ foreach ($case in @(
     Assert ($actual -eq $case.role) "process $($case.process.ProcessId): expected $($case.role), actual $actual"
 }
 Write-Output 'PASS process roles: service by registration and stage copy, Node host, Help, browser, runtime, Electron, foreign'
+$userData = 'C:\lab\user-data'
+function Process-Table {
+    @{ ProcessId=17; ParentProcessId=13; CreationTime=30; Name='conhost.exe' }
+    @{ ProcessId=21; ParentProcessId=11; CreationTime=10; Name='winlogon.exe' }
+    @{ ProcessId=23; ParentProcessId=21; CreationTime=15; Name='dwm.exe' }
+    @{ ProcessId=25; ParentProcessId=11; CreationTime=$null; Name='unknown.exe' }
+    @{ ProcessId=27; ParentProcessId=19; CreationTime=40; Name='unknown-parent-time.exe' }
+    @{ ProcessId=11; ParentProcessId=0; CreationTime=20; Name='app.exe' }
+    @{ ProcessId=13; ParentProcessId=0; CreationTime=25; ExecutablePath="$userData\cli-stages\loginom-ai-agent-cli.exe" }
+    @{ ProcessId=19; ParentProcessId=0; CreationTime=$null; ExecutablePath="$install\resources\loginom\bin\node.exe"; CommandLine='node.exe node-host.mjs' }
+}
+$owned = @(Owned 11 0 | ForEach-Object { "$($_.pid):$($_.role)" } | Sort-Object)
+Assert (($owned -join ' ') -eq '11:other 13:service 17:other 19:node-host') "Wrong owned processes: $owned"
+Write-Output 'PASS process ownership: reused parent PID, missing times, real conhost and executable paths'
 $startup = '{"timestamp":"2026-12-01T22:28:38.109Z","level":"info","scope":"crash","data":["crash reporter started",{"path":"C:\\lab\\profile\\desktop\\Crashpad"}]}'
 $crash = '{"timestamp":"2026-12-01T22:28:41.109Z","level":"error","data":["previous session ended unexpectedly"]}'
 Assert (Test-CrashLog ($startup + "`r`n")) 'Normal crash setup rejected'

@@ -11,24 +11,24 @@ export const networkSettings = Effect.fnUntraced(function* (input: {
   hostname: string
   maximum: number
   proxy: ProxyStatus
-  config: string
-  mode: NetworkMode.Mode
-  policy: MachinePolicy.Result
+  network: NetworkMode.Live
 }) {
   const readService = ServiceConfig.read()
   const run = Effect.runPromiseWith(yield* Effect.context<Effect.Services<typeof readService>>())
   const gate = yield* Semaphore.make(1)
-  const { config, mode, policy, maximum, proxy } = input
-  const locked = NetworkMode.managedMode(policy) !== undefined
+  const { maximum } = input
   let listening: { current: number; fallback?: number } | undefined
 
   const status = Effect.gen(function* () {
+    const { mode, policy } = yield* Effect.promise(input.network.snapshot)
+    const proxy: ProxyStatus = policy.kind === "invalid" ? { source: "disabled", hosts: [] } : input.proxy
+    const locked = NetworkMode.managedMode(policy) !== undefined
     const admin = policy.kind === "valid" ? policy.fields : {}
     const network: Network = {
       mode,
       locked,
-      ...(!locked && { preference: yield* Effect.promise(() => NetworkMode.read(config, policy)) }),
       ...(policy.kind === "valid" && { policyFile: policy.file }),
+      ...(!locked && { preference: mode }),
       ...(policy.kind === "invalid" && { policyError: { file: policy.file, reason: policy.reason } }),
       ...(MachinePolicy.updateManaged(admin) && {
         updates: {
@@ -45,24 +45,9 @@ export const networkSettings = Effect.fnUntraced(function* (input: {
   })
 
   const handlers: RpcHandlers<typeof Definition> = {
-    // After a lost save response, the status read waits for an atomic write already in progress.
+    // The port gate and live network reader wait for saves whose replies a client may have lost.
     status: (_, { signal }) => run(gate.withPermit(status), { signal }),
-    saveMode: ({ mode }, { signal }) =>
-      run(
-        gate.withPermit(
-          Effect.gen(function* () {
-            if (locked) return "managed" as const
-            const currentPolicy = yield* Effect.promise((signal) => MachinePolicy.read(signal))
-            if (NetworkMode.managedMode(currentPolicy) !== undefined) return "managed" as const
-            return yield* Effect.tryPromise(() => NetworkMode.save(config, mode)).pipe(
-              Effect.as("saved" as const),
-              Effect.orElseSucceed(() => "unavailable" as const),
-              Effect.uninterruptible,
-            )
-          }),
-        ),
-        { signal },
-      ),
+    saveMode: ({ mode }, { signal }) => run(Effect.promise(() => input.network.save(mode)), { signal }),
     savePort: ({ port }, { signal }) => {
       if (port > maximum) return Promise.resolve("invalid")
       return run(

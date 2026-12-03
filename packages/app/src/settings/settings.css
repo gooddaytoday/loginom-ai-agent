@@ -2389,15 +2389,6 @@
   color: var(--text-strong);
 }
 
-.settings-extension-link {
-  color: var(--v2-text-text-accent) !important;
-  text-decoration: underline;
-}
-
-.settings-extension-link:hover {
-  color: var(--v2-text-text-accent-hover) !important;
-}
-
 .settings-subtabs[data-component="tabs-v2"][data-variant="pill"] > [data-slot="tabs-v2-list"]::before {
   display: none;
 }

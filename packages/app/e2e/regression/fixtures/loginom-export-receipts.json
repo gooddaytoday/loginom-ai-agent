@@ -1,0 +1,353 @@
+{
+  "first": {
+    "generation": 1,
+    "loginom": {
+      "v": 1,
+      "operationId": "sales",
+      "state": "settled",
+      "kind": "export",
+      "step": {
+        "outcome": "completed",
+        "retryAvailable": false,
+        "persistence": "step_unsaved",
+        "save": null
+      },
+      "export": {
+        "artifactId": "csv-export-sales",
+        "verificationId": "sales:export-download",
+        "name": "Продажи за период.csv",
+        "destination": "/agent/Продажи/Продажи за период.csv",
+        "bytes": 512,
+        "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+        "node": {
+          "documentId": "doc-sales",
+          "workflowId": "workflow-main",
+          "nodeId": "node-sales"
+        }
+      },
+      "manualEdits": {
+        "edits": [
+          {
+            "kind": "node_renamed",
+            "guid": "node-sales",
+            "from": "Старое имя",
+            "to": "Выгрузка продаж"
+          }
+        ],
+        "omitted": 0
+      },
+      "verificationStale": true,
+      "attempt": 1,
+      "status": "SUCCEEDED",
+      "phase": "finished",
+      "node": {
+        "guid": "node-sales",
+        "label": "Выгрузка продаж",
+        "type": "exports.text"
+      },
+      "executionId": "exec-sales",
+      "executionStatus": "completed",
+      "cleanupComplete": true,
+      "limitations": [],
+      "files": [
+        {
+          "artifactId": "csv-export-sales",
+          "name": "Продажи за период.csv",
+          "bytes": 512
+        }
+      ]
+    },
+    "outputFiles": [
+      {
+        "artifact_id": "csv-export-sales",
+        "name": "Продажи за период.csv",
+        "path": "/tmp/fixture/Продажи за период.csv"
+      }
+    ]
+  },
+  "second": {
+    "generation": 1,
+    "loginom": {
+      "v": 1,
+      "operationId": "regions",
+      "state": "settled",
+      "kind": "export",
+      "step": {
+        "outcome": "completed",
+        "retryAvailable": false,
+        "persistence": "step_unsaved",
+        "save": null
+      },
+      "export": {
+        "artifactId": "csv-export-regions",
+        "verificationId": "regions:export-download",
+        "name": "Продажи по регионам и городам.csv",
+        "destination": "/agent/Продажи/Отчёты/Продажи по регионам и городам.csv",
+        "bytes": 512,
+        "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+        "node": {
+          "documentId": "doc-sales",
+          "workflowId": "workflow-main",
+          "nodeId": "node-regions"
+        }
+      },
+      "attempt": 1,
+      "status": "SUCCEEDED",
+      "phase": "finished",
+      "node": {
+        "guid": "node-regions",
+        "label": "Выгрузка по регионам",
+        "type": "exports.text"
+      },
+      "executionId": "exec-regions",
+      "executionStatus": "completed",
+      "cleanupComplete": true,
+      "limitations": []
+    },
+    "outputFiles": []
+  },
+  "repeated": {
+    "generation": 1,
+    "loginom": {
+      "v": 1,
+      "operationId": "sales",
+      "state": "settled",
+      "kind": "export",
+      "step": {
+        "outcome": "completed",
+        "retryAvailable": false,
+        "persistence": "step_unsaved",
+        "save": null
+      },
+      "attempt": 1,
+      "status": "SUCCEEDED",
+      "phase": "finished",
+      "node": {
+        "guid": "node-sales",
+        "label": "Выгрузка продаж",
+        "type": "exports.text"
+      },
+      "executionId": "exec-sales",
+      "executionStatus": "completed",
+      "cleanupComplete": true,
+      "limitations": []
+    },
+    "outputFiles": []
+  },
+  "single": {
+    "files": [
+      {
+        "artifact_id": "csv-export-sales",
+        "destination": "/agent/Продажи/Продажи за период.csv",
+        "bytes": 512,
+        "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+        "verification_id": "sales:export-download",
+        "name": "Продажи за период.csv",
+        "node": {
+          "document_id": "doc-sales",
+          "workflow_id": "workflow-main",
+          "node_id": "node-sales"
+        }
+      }
+    ]
+  },
+  "double": {
+    "files": [
+      {
+        "artifact_id": "csv-export-sales",
+        "destination": "/agent/Продажи/Продажи за период.csv",
+        "bytes": 512,
+        "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+        "verification_id": "sales:export-download",
+        "name": "Продажи за период.csv",
+        "node": {
+          "document_id": "doc-sales",
+          "workflow_id": "workflow-main",
+          "node_id": "node-sales"
+        }
+      },
+      {
+        "artifact_id": "csv-export-regions",
+        "destination": "/agent/Продажи/Отчёты/Продажи по регионам и городам.csv",
+        "bytes": 512,
+        "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+        "verification_id": "regions:export-download",
+        "name": "Продажи по регионам и городам.csv",
+        "node": {
+          "document_id": "doc-sales",
+          "workflow_id": "workflow-main",
+          "node_id": "node-regions"
+        }
+      }
+    ]
+  },
+  "empty": {
+    "files": []
+  },
+  "resumed": {
+    "generation": 1,
+    "loginom": {
+      "v": 1,
+      "operationId": "sales",
+      "state": "settled",
+      "kind": "export",
+      "export": {
+        "artifactId": "csv-export-sales",
+        "verificationId": "sales:export-download",
+        "name": "Продажи за период.csv",
+        "destination": "/agent/Продажи/Продажи за период.csv",
+        "bytes": 512,
+        "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+        "node": {
+          "documentId": "doc-sales",
+          "workflowId": "workflow-main",
+          "nodeId": "node-sales"
+        }
+      },
+      "attempt": 2,
+      "status": "SUCCEEDED",
+      "phase": "finished",
+      "node": {
+        "guid": "node-sales",
+        "label": "Выгрузка продаж",
+        "type": "exports.text"
+      },
+      "executionId": "exec-sales",
+      "executionStatus": "completed",
+      "cleanupComplete": true,
+      "limitations": [],
+      "files": [
+        {
+          "artifactId": "csv-export-sales",
+          "name": "Продажи за период.csv",
+          "bytes": 512
+        }
+      ]
+    },
+    "outputFiles": [
+      {
+        "artifact_id": "csv-export-sales",
+        "name": "Продажи за период.csv",
+        "path": "/tmp/fixture/Продажи за период.csv"
+      }
+    ]
+  },
+  "stopped": {
+    "generation": 1,
+    "loginom": {
+      "v": 1,
+      "operationId": "sales",
+      "state": "settled",
+      "kind": "export",
+      "export": {
+        "artifactId": "csv-export-sales",
+        "verificationId": "sales:export-download",
+        "name": "Продажи за период.csv",
+        "destination": "/agent/Продажи/Продажи за период.csv",
+        "bytes": 512,
+        "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+        "node": {
+          "documentId": "doc-sales",
+          "workflowId": "workflow-main",
+          "nodeId": "node-sales"
+        }
+      },
+      "attempt": 1,
+      "status": "SUCCEEDED",
+      "phase": "finished",
+      "node": {
+        "guid": "node-sales",
+        "label": "Выгрузка продаж",
+        "type": "exports.text"
+      },
+      "executionId": "exec-sales",
+      "executionStatus": "completed",
+      "cleanupComplete": true,
+      "limitations": [],
+      "files": [
+        {
+          "artifactId": "csv-export-sales",
+          "name": "Продажи за период.csv",
+          "bytes": 512
+        }
+      ]
+    },
+    "outputFiles": [
+      {
+        "artifact_id": "csv-export-sales",
+        "name": "Продажи за период.csv",
+        "path": "/tmp/fixture/Продажи за период.csv"
+      }
+    ]
+  },
+  "cancelledAfterCompletion": {
+    "generation": 1,
+    "loginom": {
+      "v": 1,
+      "operationId": "regions",
+      "state": "settled",
+      "kind": "export",
+      "export": {
+        "artifactId": "csv-export-regions",
+        "verificationId": "regions:export-download",
+        "name": "Продажи по регионам и городам.csv",
+        "destination": "/agent/Продажи/Отчёты/Продажи по регионам и городам.csv",
+        "bytes": 512,
+        "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+        "node": {
+          "documentId": "doc-sales",
+          "workflowId": "workflow-main",
+          "nodeId": "node-regions"
+        }
+      },
+      "attempt": 1,
+      "status": "SUCCEEDED",
+      "phase": "finished",
+      "node": {
+        "guid": "node-regions",
+        "label": "Выгрузка по регионам",
+        "type": "exports.text"
+      },
+      "executionId": "exec-regions",
+      "executionStatus": "completed",
+      "cleanupComplete": true,
+      "limitations": [],
+      "files": [
+        {
+          "artifactId": "csv-export-regions",
+          "name": "Продажи по регионам и городам.csv",
+          "bytes": 512
+        }
+      ]
+    },
+    "outputFiles": [
+      {
+        "artifact_id": "csv-export-regions",
+        "name": "Продажи по регионам и городам.csv",
+        "path": "/tmp/fixture/Продажи по регионам и городам.csv"
+      }
+    ]
+  },
+  "emptyIncomplete": {
+    "files": [],
+    "incomplete": true
+  },
+  "singleIncomplete": {
+    "files": [
+      {
+        "artifact_id": "csv-export-sales",
+        "destination": "/agent/Продажи/Продажи за период.csv",
+        "bytes": 512,
+        "sha256": "3434343434343434343434343434343434343434343434343434343434343434",
+        "verification_id": "sales:export-download",
+        "name": "Продажи за период.csv",
+        "node": {
+          "document_id": "doc-sales",
+          "workflow_id": "workflow-main",
+          "node_id": "node-sales"
+        }
+      }
+    ],
+    "incomplete": true
+  }
+}

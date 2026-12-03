@@ -251,11 +251,14 @@ export function mount(input: {
       async call(request) {
         if (request.ipc === "loginom-gui.window" && input.loginomWindow) {
           if (request.method === "track") return
+
           if (request.method === "show") {
             setStore("calls", (calls) => [...calls, JSON.stringify(request.input)])
+
             return { focus: input.loginomWindow }
           }
         }
+
         if (request.ipc === "updater" && input.updater != null) throw new Error(input.updater)
         const method = methods.get(request.ipc)?.[request.method]
 
@@ -268,6 +271,7 @@ export function mount(input: {
       },
       async subscribe(ipc) {
         if (ipc === "loginom-gui.window" && input.loginomWindow) return { available: true }
+
         if (ipc === "updater" && input.updater != null) return { available: true, state: { status: "idle" } }
 
         if (ipc === "wsl" || ipc === "ssh") return { available: true, state: snapshot(ipc) }

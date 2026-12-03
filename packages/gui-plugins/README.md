@@ -248,6 +248,14 @@ display metadata. The app preserves the original transcript and displays it norm
 when the renderer is unavailable. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
 built-in plugins.
 
+Built-ins can also register `TurnPresentation` with `ctx.add(TurnPresentation, { describe })`. The callback
+receives the assistant messages for a turn and either its current todos or elapsed duration. It can return a
+localized plan or summary for both timelines. The window host accepts registrations only from built-in plugins.
+Include the IDs of all foldable tool parts, independently of the summary label. Omit IDs for rows that still present useful data,
+such as confirmed node output and exports. The timeline owns disclosure, detail presets and navigation to hidden activity.
+A summary can also provide a footer for settled turns. Use `createLatest` for footer data and
+`client.experimental.rpc.session.call` for methods that belong to the instance that owns the session.
+
 [Lifetimes](#lifetimes) shows `createKeyed` in files.
 
 ```ts
@@ -386,6 +394,11 @@ contribution boundary. Renderers receive the mounted session, prompt ID, associa
 | `ctx.windows` (main)         | `Windows`                                                                          | The app's main windows                                           |
 | `ctx.embeds` (main)          | `Embeds`                                                                           | `create(view, window)` places a web page                         |
 | `ctx.cli` (main)             | `Cli`                                                                              | The opencode CLI the app runs                                    |
+
+Use `ctx.desktop?.reveal(path, { checkOnly: true })` to check whether a local path can be revealed without opening it.
+Call `reveal(path)` on the user's action. Use `createLatest` for checks that refresh while the timeline is visible.
+Export cards get the path from the current local session's `loginom.exports.localFile` RPC. The artifact journal
+binds it to the producing session. Transcript metadata supplies the card's display data.
 
 ### Built-in only
 
