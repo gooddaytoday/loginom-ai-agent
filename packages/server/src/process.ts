@@ -40,6 +40,11 @@ type App = Effect.Effect<
 
 export type Transform = (app: App) => App
 
+type ProcessOptions = ServerOptions & {
+  /** The caller already holds exclusive ownership of the profile. */
+  readonly ownsProfile?: boolean
+}
+
 const errorResponseLogger = HttpMiddleware.make((app) =>
   HttpMiddleware.logger(
     Effect.tap(app, (response) =>
@@ -49,7 +54,7 @@ const errorResponseLogger = HttpMiddleware.make((app) =>
 )
 
 export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
-  options: ServerOptions,
+  options: ProcessOptions,
   lifecycle?: Lifecycle<E, R>,
   transform?: Transform,
   remoteURLs?: () => ReadonlyArray<string>,
@@ -113,8 +118,10 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
       ).pipe(Layer.provideMerge(NodeHttpServer.layerHttpServices)),
       applicationScope,
     )
+    const restart = Context.get(context, SessionRestart.Service)
+    if (lifecycle || options.ownsProfile) yield* restart.removeTemporaryForks
     if (lifecycle) {
-      yield* installRestartContinuity(Context.get(context, SessionRestart.Service)).pipe(
+      yield* installRestartContinuity(restart).pipe(
         Effect.provideService(Scope.Scope, applicationScope),
       )
     }

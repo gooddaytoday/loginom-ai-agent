@@ -1288,6 +1288,13 @@ export interface BuiltinContext extends Context {
      * @param query - Optional search parameters for this visit.
      */
     openPage(id: string, query?: URLSearchParams): void
+    /** The workspace in use, retained while visiting contributed pages. */
+    workspace(): {
+      /** Server ID for the workspace. */
+      readonly server: string
+      /** Directory in use, or undefined when the user has only selected a server. */
+      readonly directory?: string
+    } | undefined
   }
   /** The routed session's screen, with structured note attachment for built-ins. */
   readonly screen: Screen & {
