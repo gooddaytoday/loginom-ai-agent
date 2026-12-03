@@ -141,7 +141,7 @@ test.describe("timeline history", () => {
       target,
       ...historyMessages(45),
       userMessage(),
-      assistantMessage([textPart("prt_active", "Checking the route")], { completed: false }),
+      assistantMessage([textPart("prt_active", "")], { completed: false }),
     ]
 
     const timeline = await setupTimeline(page, {
@@ -158,6 +158,7 @@ test.describe("timeline history", () => {
 
     const old = scroller.getByText(target.text, { exact: true })
 
+    await timeline.send(partDelta("prt_active", "Checking the route"))
     await expect(scroller.getByText("Checking the route", { exact: true })).toBeInViewport()
     await expect(old).toHaveCount(0)
     const top = await scroller.evaluate((element) => element.scrollTop)
