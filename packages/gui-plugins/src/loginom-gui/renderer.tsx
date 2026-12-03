@@ -642,6 +642,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     render: (input) => <PermissionPrompt {...input} />,
   })
 
+  const Diagnostics = lazy(() => import("./diagnostics-page"))
   const Instructions = lazy(() => import("./instructions"))
 
   ctx.add(SettingsPage, {
@@ -653,6 +654,20 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("title")
     },
     render: connection.renderSettings,
+  })
+  ctx.add(SettingsPage, {
+    id: "diagnostics",
+    group: "application",
+    order: 40,
+    icon: "checklist",
+    get title() {
+      return ctx.t("diagnostics.title")
+    },
+    render: (input) => (
+      <Suspense>
+        <Diagnostics workspace={input.workspace} />
+      </Suspense>
+    ),
   })
 
   if (ctx.desktop) {

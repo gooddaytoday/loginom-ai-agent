@@ -371,6 +371,9 @@ for (const viewport of [
         })
       }
 
+      // The connection probe takes no input, unlike the generation-bound package requests below.
+      if (method === "probe") return answer({ reachable: true })
+
       const { input } = payload(route.request().postDataJSON())
 
       if (method !== "storedSchema") calls.push(input)
@@ -2446,23 +2449,39 @@ test("five loaded workspace tabs stay rendered and reactive through repeated swi
     await expect(page.locator("[data-timeline-virtual-content]")).toHaveCSS("visibility", "visible")
   }
 
+  // A completed answer ignores late fragments, so the live update is the next step of the active session.
   const active = sessions[0]!
+  const assistantMessageID = `msg_assistant_live_${active.id}`
+  const event = (seq: number) => ({
+    id: `evt_workspace_cycle_${seq}`,
+    created: 3 + seq,
+    location: { directory: active.directory },
+    durable: { aggregateID: active.id, seq, version: 1 as const },
+  })
   await mock.push([
     {
-      id: "evt_workspace_cycle_update",
-      created: 4,
-      type: "session.text.ended",
-      location: { directory: active.directory },
-      durable: { aggregateID: active.id, seq: 0, version: 1 },
+      ...event(1),
+      type: "session.step.started",
       data: {
         sessionID: active.id,
-        assistantMessageID: `msg_assistant_${active.id}`,
-        ordinal: 0,
-        text: "Still receiving updates",
+        assistantMessageID,
+        agent: "build",
+        model: { id: "claude-opus-4-6", providerID: "opencode" },
+        started: 4,
       },
     },
-  ])
-  await expect(page.getByText("Still receiving updates", { exact: true })).toBeVisible()
+    { ...event(2), type: "session.text.started", data: { sessionID: active.id, assistantMessageID, ordinal: 0 } },
+    {
+      ...event(3),
+      type: "session.text.ended",
+      data: { sessionID: active.id, assistantMessageID, ordinal: 0, text: "Still receiving updates" },
+    },
+  ] satisfies OpenCodeEvent[])
+  await expect(
+    page
+      .locator(`[data-timeline-part-id="${assistantMessageID}:text:0"]`)
+      .getByText("Still receiving updates", { exact: true }),
+  ).toBeVisible()
 })
 
 test("each session tab shows its own file tab after a switch to a session in another folder", async ({ page }) => {

@@ -12,6 +12,7 @@
     "./network-mode": "./src/network-mode.ts",
     "./permissions": "./src/permissions.ts",
     "./skills": "./src/skills.ts",
+    "./update-policy": "./src/update-policy.ts",
     "./update-signature": "./src/update-signature.ts",
     "./wsl-release": "./src/wsl-release.ts"
   },
