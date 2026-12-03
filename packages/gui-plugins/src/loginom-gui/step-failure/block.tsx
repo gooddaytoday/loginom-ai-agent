@@ -33,6 +33,7 @@ export default function Block(props: {
   const lifetime = new AbortController()
   const checked = () => checkedOperation(props.failure, props.state)
   const applied = () => checked()?.kind === "applied"
+  const released = () => checked()?.kind === "released"
   const accepted = () => checked()?.kind === "resolved_by_user"
   const copy = () => props.failure.kind === "write" && props.failure.contents === "copy"
 
@@ -48,7 +49,7 @@ export default function Block(props: {
   const statusClient = () => {
     const server = props.session.server
 
-    if (props.active && !props.busy && !applied() && server.connected) return server.client
+    if (props.active && !props.busy && !applied() && !released() && server.connected) return server.client
   }
 
   createKeyed(
@@ -109,6 +110,7 @@ export default function Block(props: {
 
   const operation = () => (props.failure.kind === "write" ? props.failure.operationId : undefined)
   const pendingCheck = () => needsCheck(props.failure, props.state, props.retry)
+  const releasedMessage = () => checked()?.step?.reason === "node_removed" ? "failure.nodeRemoved" : "failure.released"
 
   const canCheck = () =>
     pendingCheck() &&
@@ -260,11 +262,13 @@ export default function Block(props: {
           {ctx.t(
             applied()
               ? "failure.appliedTitle"
-              : accepted()
-                ? "failure.acceptedTitle"
-                : pendingCheck()
-                  ? "failure.checkTitle"
-                  : "failure.title",
+              : released()
+                ? "failure.releasedTitle"
+                : accepted()
+                  ? "failure.acceptedTitle"
+                  : pendingCheck()
+                    ? "failure.checkTitle"
+                    : "failure.title",
           )}
         </h2>
         <Show when={props.failure.kind === "read"}>
@@ -275,19 +279,21 @@ export default function Block(props: {
             {ctx.t(
               applied()
                 ? "failure.applied"
-                : accepted()
-                  ? copy()
-                    ? "failure.copyAccepted"
-                    : "failure.accepted"
-                  : acceptWriteID()
+                : released()
+                  ? releasedMessage()
+                  : accepted()
                     ? copy()
-                      ? "failure.copyAcceptExplanation"
-                      : "failure.acceptExplanation"
-                    : checked()?.kind === "not_applied"
-                      ? "failure.notApplied"
-                      : checked()?.kind === "unknown"
-                        ? "failure.unknown"
-                        : "failure.write",
+                      ? "failure.copyAccepted"
+                      : "failure.accepted"
+                    : acceptWriteID()
+                      ? copy()
+                        ? "failure.copyAcceptExplanation"
+                        : "failure.acceptExplanation"
+                      : checked()?.kind === "not_applied"
+                        ? "failure.notApplied"
+                        : checked()?.kind === "unknown"
+                          ? "failure.unknown"
+                          : "failure.write",
             )}
           </p>
           <Show when={!accepted() && !acceptWriteID()}>
@@ -298,7 +304,7 @@ export default function Block(props: {
             </p>
           </Show>
         </Show>
-        <Show when={!applied()}>
+        <Show when={!applied() && !released()}>
           <p class="text-v2-text-text-faint">{connectionLabel()}</p>
           <Show when={waiting()}>
             <p>{ctx.t("failure.retryPending")}</p>

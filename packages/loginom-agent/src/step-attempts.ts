@@ -262,7 +262,7 @@ function contentAcceptance(tool: StepTool): WriteFailure["contents"] {
 function writeFailure(attempt: Attempt): WriteFailure | undefined {
   const value = facts(attempt.result)
 
-  if (value?.state !== "settled") return
+  if (value?.state !== "settled" || value.step?.outcome === "released") return
 
   const id = Option.getOrUndefined(operationId(value.operationId))
 
@@ -304,7 +304,7 @@ export function unresolvedWrite(attempt: Attempt) {
 
   const value = facts(attempt.result)
 
-  if (value?.state === "settled" && value.status === "NOT_APPLIED") return
+  if (value?.state === "settled" && (value.status === "NOT_APPLIED" || value.step?.outcome === "released")) return
 
   return writeFailure({ ...attempt, result: attempt.call })
 }

@@ -60,7 +60,18 @@ const retentionMs = 24 * 60 * 60 * 1000
 export function writeStep(status: typeof WriteVerdict.Type): typeof Step.Type {
   if (status === "unknown" || status === "resolved_by_user") return unknownWriteStep
   if (status === "not_applied") return { outcome: "not_applied", retryAvailable: true, persistence: "unknown", save: null }
+  if (status === "released") return { outcome: "released", retryAvailable: false, persistence: "unknown", save: null }
   return { outcome: "completed", retryAvailable: false, persistence: "unknown", save: null }
+}
+
+export function stepWriteVerdict(
+  step: typeof Step.Type,
+  retryAvailable = step.retryAvailable,
+): Exclude<typeof WriteVerdict.Type, "unknown" | "resolved_by_user"> | undefined {
+  if (step.outcome === "completed") return "applied"
+  if (step.outcome === "not_applied" && retryAvailable) return "not_applied"
+  if (step.outcome === "released" && !retryAvailable && !step.retryAvailable &&
+    (step.reason === "node_removed" || step.reason === "partial_effect")) return "released"
 }
 
 export async function writeOutcomes(
@@ -229,7 +240,7 @@ export async function writeOutcomes(
     },
     dispatch: (entry: WriteRecord) => put({ ...entry, status: "unknown" }),
     release: (entry: WriteRecord) => { active.delete(entry.id) },
-    finish(entry: WriteRecord, verdict: "applied" | "not_applied", step?: typeof Step.Type) {
+    finish(entry: WriteRecord, verdict: Exclude<typeof WriteVerdict.Type, "unknown" | "resolved_by_user">, step?: typeof Step.Type) {
       return put({ ...entry, status: verdict, settledAt: Date.now(), ...(step ? { step } : {}) })
     },
   }

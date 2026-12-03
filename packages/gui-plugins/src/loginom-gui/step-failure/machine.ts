@@ -61,7 +61,8 @@ function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failur
 
   const value = facts(attempt.result)
 
-  if (value?.state !== "settled" || !(succeeded(attempt.result) || value.status === "NOT_APPLIED")) return
+  if (value?.state !== "settled" ||
+    !(succeeded(attempt.result) || value.status === "NOT_APPLIED" || value.step?.outcome === "released")) return
 
   const unknown = writes.get(value.operationId)
 
@@ -211,6 +212,7 @@ export function currentRecovery(history: History, state: (failure: Failure) => S
     return (
       check?.kind !== "applied" &&
       check?.kind !== "not_applied" &&
+      check?.kind !== "released" &&
       check?.kind !== "resolved_by_user" &&
       check?.kind !== "missing" &&
       failure.step?.outcome !== "not_applied"
@@ -245,7 +247,7 @@ export function currentRecovery(history: History, state: (failure: Failure) => S
 }
 
 export type Check = { operationId: string } & (
-  | { kind: "applied" | "missing"; step?: typeof Step.Type }
+  | { kind: "applied" | "released" | "missing"; step?: typeof Step.Type }
   | { kind: "unknown" | "resolved_by_user"; step?: typeof Step.Type; acceptWriteID?: string }
   | { kind: "not_applied"; retryAvailable: boolean; step?: typeof Step.Type }
 )
@@ -316,9 +318,11 @@ export function canRetry(failure: Failure, state: State, retry?: Retry) {
 }
 
 export function needsCheck(failure: Failure, state: State, retry?: Retry) {
+  const check = checkedOperation(failure, state)?.kind
   return (
     failure.kind === "write" &&
-    checkedOperation(failure, state)?.kind !== "resolved_by_user" &&
+    check !== "released" &&
+    check !== "resolved_by_user" &&
     retry?.status !== "failed" &&
     !canRetry(failure, state, retry)
   )
