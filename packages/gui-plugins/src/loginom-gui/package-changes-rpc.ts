@@ -1,6 +1,7 @@
 import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import {
+  CopyAccessDenied,
   CopySaveCheckRequest,
   CopyEmpty,
   CopyReplacement,
@@ -14,6 +15,7 @@ import {
   ReviewedReplacementSelection,
   ReviewedCopyVersion,
 } from "@loginom-ai-agent/loginom-host/package-copy"
+import type { Action } from "./package-changes-machine"
 
 const target = { sessionID: Schema.NonEmptyString }
 
@@ -55,18 +57,22 @@ export const decodeRestored = Schema.decodeUnknownSync(CopyRestore)
 
 export const decodeEmpty = Schema.decodeUnknownSync(CopyEmpty, { onExcessProperty: "error" })
 
-const RpcError = Schema.Struct({ type: Schema.String })
+const RpcError = Schema.Struct({ type: Schema.String, data: Schema.optionalKey(Schema.Unknown) })
+
+const decodeAccessDenied = Schema.decodeUnknownOption(CopyAccessDenied)
 
 export const decodeRpcError = Schema.decodeUnknownOption(RpcError)
 
-export function rpcFailure(failure: typeof RpcError.Type | undefined) {
+export function rpcFailure(failure: typeof RpcError.Type | undefined, action?: Action) {
   switch (failure?.type) {
     case "package_busy":
       return "busy"
     case "path_exists":
       return "exists"
     case "access_denied":
-      return "forbidden"
+      return action === "save" && Option.getOrUndefined(decodeAccessDenied(failure.data))?.path
+        ? "saveForbidden"
+        : "forbidden"
     case "copy_missing":
       return "noCopy"
     case "copy_changed":

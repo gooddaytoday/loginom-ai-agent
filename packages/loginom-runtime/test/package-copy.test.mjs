@@ -29,10 +29,10 @@ class FixtureFiles extends Map {
   bytes(path) { return fixtureBytes(super.get(path)); }
 }
 
-async function fixture(t) {
+async function fixture(t, {originalBytes = 'original package', copyBytes = edited} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'package-copy-'));
   t.after(() => rm(directory, {recursive:true, force:true}));
-  const files = new FixtureFiles([[original, 'original package']]);
+  const files = new FixtureFiles([[original, originalBytes]]);
   const folders = new Set(['/user']);
   const events = [];
   const native = {
@@ -127,7 +127,7 @@ async function fixture(t) {
   const {path:copy, revision} = await server.execute('begin', {originalPath:original});
   assert.equal(copy, '/user/Копии агента/Продажи — правка агента.lgp');
   assert.equal(files.get(copy), files.get(original));
-  files.set(copy, edited);
+  files.set(copy, copyBytes);
   return {files, native, events, runtime, server, copy, revision, storage, save, journal,
     status: revision => readPackageCopyStatus(journal, {copyPath:copy, revision}), review(dirty = false) {
     openCopy = copy;
@@ -466,9 +466,16 @@ test('lost response after publish is reconciled from storage and never dispatche
 });
 
 for (const manual of [false, true]) test(`checking an interrupted reviewed save confirms the existing version without publishing again: ${manual ? 'manual Save' : 'original review'}`, async t => {
-  const {files, native, runtime, server, events, review, status, storage, copy, journal} = await fixture(t);
+  const [originalBytes, copyBytes] = await Promise.all([
+    'observed-purchase-cohort-retention-business',
+    'retail-customer-readiness-business',
+  ].map(task => readFile(new URL(`../../../evals/tasks/analytic-business/${task}/reference.lgp`, import.meta.url))));
+  const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+  const originalHash = sha256(originalBytes);
+  const {files, native, runtime, server, events, review, status, storage, copy, journal} = await fixture(t, {originalBytes, copyBytes});
   const {revision} = await review();
-  const content = manual ? 'manual Save before publication' : edited;
+  const content = manual ? 'manual Save before publication' : copyBytes;
+  const copyHash = sha256(content);
   files.set(copy, content);
   const {copy: {reviewID}} = JSON.parse(await readFile(journal, 'utf8'));
   const fingerprint = manual ? replacementFingerprint({
@@ -487,7 +494,19 @@ for (const manual of [false, true]) test(`checking an interrupted reviewed save 
     return result;
   };
   await assert.rejects(server.execute('save-version', selection), {code:'state_check_required'});
-  assert.equal(files.get(firstVersion), content);
+  const published = files.raw(firstVersion);
+  assert.ok(published);
+  if (manual) {
+    assert.equal(files.get(firstVersion), content);
+  } else {
+    const endSignature = end.subarray(0, 4);
+    assert.equal(published.lastIndexOf(endSignature), copyBytes.lastIndexOf(endSignature));
+    const commentLengthOffset = copyBytes.lastIndexOf(endSignature) + 20;
+    assert.deepEqual(published.subarray(0, commentLengthOffset), copyBytes.subarray(0, commentLengthOffset));
+    assert.notDeepEqual(published.subarray(commentLengthOffset), copyBytes.subarray(commentLengthOffset));
+    assert.equal(published.readUInt16LE(commentLengthOffset), published.length - commentLengthOffset - 2);
+    t.diagnostic(`SHA-256 original ${originalHash}, copy ${copyHash}, publication ${sha256(published)}`);
+  }
   assert.deepEqual(await status(revision), {kind:'pending',action:'save-version', ...(fingerprint && {fingerprint})});
 
   storage.digest = digest;
@@ -503,7 +522,12 @@ for (const manual of [false, true]) test(`checking an interrupted reviewed save 
   assert.deepEqual(await reopened.execute('check-save', input), saved);
   if (manual) await assert.rejects(reopened.execute('check-save', {revision, copyPath:copy}), {code:'copy_changed'});
   assert.equal(events.filter(event => event.action === 'save-version' && event.phase === 'package_copy_admitted').length, 1);
-  assert.equal(files.size, 3);
+  assert.deepEqual([...files.keys()].filter(path => / — v\d+\.lgp$/.test(path)), [firstVersion]);
+  assert.deepEqual(files.raw(firstVersion), published);
+  await reopened.execute('undo-save', {path:saved.path, recordID:saved.recordID});
+  assert.deepEqual([...files.keys()], [original, copy]);
+  assert.equal(sha256(files.raw(original)), originalHash);
+  assert.equal(sha256(files.raw(copy)), copyHash);
 });
 
 test('checking an interrupted save clears its staged file and creates no public version', async t => {
@@ -528,7 +552,7 @@ test('a known storage denial has no effect and a later authorized save can proce
   const {files, native, runtime, server} = await fixture(t);
   const create = native.CreateFile.bind(native);
   native.CreateFile = () => { throw Error('System error, (OS Code 13): Permission denied'); };
-  await assert.rejects(server.execute('save-version'), {code:'access_denied'});
+  await assert.rejects(server.execute('save-version'), {code:'access_denied', data:{path:firstVersion}});
   assert.equal(files.has(firstVersion), false);
   native.CreateFile = create;
   assert.equal((await runtime().execute('save-version')).path, firstVersion);
@@ -732,12 +756,13 @@ for (const reconciledByGuard of [false, true]) {
   });
 }
 
-test('binary hashes are exact across chunks and oversized packages fail before publication', async t => {
-  const {copy, files, native, server, storage} = await fixture(t);
+test('binary hashes are exact across chunks and oversized packages skip review or fail before publication', async t => {
+  const {copy, files, native, review, server, storage} = await fixture(t);
   const payload = Buffer.alloc(2 * 1024 * 1024 + 37);
   for (let i = 0; i < payload.length; i++) payload[i] = i % 251;
   files.set(copy, payload);
   assert.equal(await storage.digest(copy), createHash('sha256').update(payload).digest('hex'));
+  await assert.rejects(review(), {code:'package_too_large'});
   native.GetFileInfo = () => ({Size:32 * 1024 * 1024 + 1});
   await assert.rejects(server.execute('save-version'), {code:'package_too_large'});
   assert.equal(files.has(firstVersion), false);

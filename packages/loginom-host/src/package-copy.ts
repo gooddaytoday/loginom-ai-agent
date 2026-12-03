@@ -53,6 +53,7 @@ export const CopyBusy = Schema.Union([
 ])
 
 export const CopyExists = Schema.Struct({ path: PackagePath })
+export const CopyAccessDenied = Schema.Struct({ path: Schema.optionalKey(PackagePath) })
 export const CopyRollbackPath = Schema.Struct({
   path: Schema.String.check(
     Schema.isMaxLength(1100),
@@ -65,8 +66,9 @@ export const CopyEmpty = Schema.Struct({})
 const CopyFailures = Schema.Union([
   Schema.Struct({ code: Schema.Literal("package_busy"), data: CopyBusy }),
   Schema.Struct({ code: Schema.Literal("path_exists"), data: CopyExists }),
+  Schema.Struct({ code: Schema.Literal("access_denied"), data: CopyAccessDenied }),
   CopyRollbackBlocked,
-  Schema.Struct({ code: Schema.Literals(["access_denied", "copy_missing", "copy_changed", "not_applied", "package_too_large", "state_check_required"]), data: CopyEmpty }),
+  Schema.Struct({ code: Schema.Literals(["copy_missing", "copy_changed", "not_applied", "package_too_large", "state_check_required"]), data: CopyEmpty }),
 ])
 export const CopyReply = Schema.Union([
   Schema.Struct({ output: Schema.Unknown }),

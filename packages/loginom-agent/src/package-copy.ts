@@ -1,4 +1,5 @@
 import {
+  CopyAccessDenied,
   CopyBusy,
   CopySaveCheckRequest,
   CopyEmpty,
@@ -34,7 +35,7 @@ const errors = {
   package_busy: standard(CopyBusy),
   path_exists: standard(CopyExists),
   rollback_path_occupied: standard(CopyRollbackPath),
-  access_denied: empty,
+  access_denied: standard(CopyAccessDenied),
   copy_missing: empty,
   copy_changed: empty,
   not_applied: empty,
@@ -116,7 +117,7 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
       case "rollback_path_occupied":
         return call.error(code, "Исходный путь временного файла копии занят. Оба файла сохранены.", data)
       case "access_denied":
-        return call.error(code, "Нет прав для изменения пакета.", {})
+        return call.error(code, "Нет прав для изменения пакета.", data)
       case "copy_missing":
         return call.error(code, "Копия пакета не найдена.", {})
       case "copy_changed":

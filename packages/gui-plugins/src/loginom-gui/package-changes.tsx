@@ -7,9 +7,11 @@ import { For, Match, Show, Switch, createMemo, createSignal, getOwner, onCleanup
 import type definition from "./index"
 import { PackageViewButton, type PackageViewConnection } from "./package-view"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
-import { canRecover, initial, loadedOutcome, transition, type Action, type Outcome, type Replacement } from "./package-changes-machine"
+import { canRecover, loadedOutcome, transition, type Action, type Event, type Outcome, type Replacement, type State } from "./package-changes-machine"
+import { createPackageChangeActions, type PackageChangeActions } from "./package-changes-model"
 import { comparisonRows, nodeRows, packageChangeDiagram, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
+import type { ReplacementRequests } from "./package-changes-replacements"
 import {
   decodeEmpty,
   decodeReplaced,
@@ -64,20 +66,46 @@ async function latestReview(client: MountedSession["server"]["client"], sessionI
   } while (cursor && !signal.aborted)
 }
 
+async function readCopyOutcome(
+  session: MountedSession,
+  { copyPath, revision }: Pick<PackageChanges, "copyPath" | "revision">,
+  signal: AbortSignal,
+  client = session.server.client,
+) {
+  const reply = await client.rpc(packageCopy).status({ sessionID: session.id, copyPath, revision }, {
+    signal, location: { directory: session.directory },
+  })
+
+  return loadedOutcome(decodeStatus(reply))
+}
+
 export function PackageChangesCard(props: {
   changes: PackageChanges
   session: MountedSession
-  connection?: PackageViewConnection
-  openStoredSchema?: PackageSchemaNavigation["openPackage"]
+  actions?: PackageChangeActions
+  replacements: ReplacementRequests
   actionsOnly?: boolean
   onSaved?: () => void
-  openSchema?: (session: MountedSession, changes: ChangesWithSchema) => void
+  openSchema?: (session: MountedSession, changes: ChangesWithSchema, actions: PackageChangeActions) => void
+  connection?: PackageViewConnection
+  openStoredSchema?: PackageSchemaNavigation["openPackage"]
 }) {
   const ctx = usePlugin<typeof definition>()
   const cardOwner = getOwner()
   const card = () => props.changes
-  const [state, setState] = createSignal(initial)
-  const send = (event: Parameters<typeof transition>[1]) => setState((value) => transition(value, event))
+  const actions = props.actions ?? createPackageChangeActions()
+  const { state, send, setState } = actions
+  const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
+
+  const pendingReplacement = () => {
+    const request = replacementRequest()
+
+    return request !== undefined && request.result() === undefined
+  }
+
+  function applyReplacement(result: State) {
+    setState({ ...result, openFailed: state().openFailed })
+  }
 
   const session = () => {
     if (props.actionsOnly) {
@@ -86,18 +114,26 @@ export function PackageChangesCard(props: {
 
       if (!tab?.pending && tab?.server.client === owner.server.client && tab.location?.directory === owner.directory)
         return owner
+
       return
     }
 
     const current = ctx.sessions.current()
 
     if (current?.key === props.session.key && !current.pending &&
-        current.directory === props.session.directory && current.server.client === props.session.server.client) return current
+        current.directory === props.session.directory && current.server.client === props.session.server.client)
+      return current
   }
 
   const editing = () => props.session.server.data.session.status(props.session.id) === "running"
   const controller = new AbortController()
-  onCleanup(() => controller.abort())
+  onCleanup(() => {
+    controller.abort()
+
+    if (state().kind === "confirming") send({ kind: "cancel" })
+  })
+
+  createKeyed(() => replacementRequest()?.result(), applyReplacement)
 
   const [previewOwner, setPreviewOwner] = createSignal<{
     generation: number
@@ -105,18 +141,9 @@ export function PackageChangesCard(props: {
     client: MountedSession["server"]["client"]
   }>()
 
-  const readStatus = async (owner: MountedSession, client: MountedSession["server"]["client"]) => {
-    const { copyPath, revision } = card()
-
-    const reply = await client.rpc(packageCopy).status({ sessionID: owner.id, copyPath, revision }, {
-      signal: controller.signal, location: { directory: owner.directory },
-    })
-
-    return loadedOutcome(decodeStatus(reply))
-  }
-
-  let initialRead: Promise<Outcome> | undefined
-  const loadInitial = () => initialRead ??= readStatus(props.session, props.session.server.client)
+  let statusRead: Promise<Outcome> | undefined
+  const currentStatus = () => statusRead ??= readCopyOutcome(props.session, card(), controller.signal)
+    .finally(() => { statusRead = undefined })
 
   const sameConnection = (owner: NonNullable<ReturnType<typeof previewOwner>>) => {
     const server = props.session.server
@@ -132,23 +159,38 @@ export function PackageChangesCard(props: {
     previewChecked = true
     // The card may have loaded before the connection status. Bind a fresh journal read once.
     const bound = { ...connection, client: owner.server.client }
-    void Promise.all([loadInitial(), readStatus(owner, bound.client)]).then(([initial, outcome]) => {
+    void Promise.all([currentStatus(), readCopyOutcome(owner, card(), controller.signal, bound.client)]).then(([initial, outcome]) => {
       if (!controller.signal.aborted && sameConnection(bound) &&
           initial.kind === outcome.kind && (!("path" in initial) || "path" in outcome && initial.path === outcome.path) &&
           outcome.kind !== "unavailable" && outcome.kind !== "stale" && outcome.kind !== "discarded")
         setPreviewOwner(bound)
     }).catch(() => undefined)
   })
-  onMount(async () => {
+  async function reconcileStatus() {
+    const observedReplacement = replacementRequest()
+
     try {
-      const outcome = await loadInitial()
+      const outcome = await currentStatus()
 
       if (controller.signal.aborted) return
+      props.replacements.reconcile(observedReplacement, outcome)
       send({ kind: "loaded", outcome })
     } catch {
       if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
     }
+  }
+
+  onMount(() => {
+    send({ kind: "refresh" })
+
+    const value = state()
+
+    if (value.outcome.kind === "pendingReplace" || (value.kind === "working" && value.action === "replace"))
+      void reconcileStatus()
+
+    createKeyed(() => state().kind === "loading", () => void reconcileStatus())
   })
+
   const [savedReview, setSavedReview] = createSignal<SavedReview>()
 
   const display = () => {
@@ -161,7 +203,7 @@ export function PackageChangesCard(props: {
   const rows = createMemo(() => nodeRows(display(), ctx.t))
   const counts = createMemo(() => display().summary ?? nodeCounts(rows()))
   const comparison = createMemo(() => savedReview() ? undefined : comparisonRows(card().comparison))
-  const diagram = createMemo(() => !props.actionsOnly && props.openSchema && packageChangeDiagram(display()))
+  const diagram = createMemo(() => props.openSchema && packageChangeDiagram(display()))
   const outcome = () => state().outcome
 
   const viewPath = () => {
@@ -172,14 +214,14 @@ export function PackageChangesCard(props: {
     if (value.kind === "saved" || value.kind === "replaced" || value.kind === "restored") return value.path
   }
 
-  const conversationPath = () => {
-    if (saved() || (!previewOwner() && !props.connection?.(props.session.server.id))) return viewPath()
-  }
-
   const connected = () => {
     const owner = previewOwner()
 
     if (owner && sameConnection(owner)) return owner
+  }
+
+  const conversationPath = () => {
+    if (saved() || (!previewOwner() && !props.connection?.(props.session.server.id))) return viewPath()
   }
 
   const saved = () => {
@@ -197,16 +239,36 @@ export function PackageChangesCard(props: {
   const recoveryWarning = () =>
     ["pendingDiscard", "pendingUndo", "pendingReplace", "pendingRestore"].includes(outcome().kind) && failure() === "unconfirmed"
 
-  const ready = () => state().kind === "ready"
+  const ready = () => state().kind === "ready" && !pendingReplacement()
 
   const disabled = (action?: Action) => {
     const value = state()
+
+    if (pendingReplacement()) return true
 
     // The dialog restores focus to its opener, which must stay enabled.
     if (value.kind === "confirming") return action !== value.action
 
     return !session() || editing() || !ready() || failure() === "stale" ||
       (failure() === "unconfirmed" && !canRecover(outcome(), action))
+  }
+
+  async function openPackage(path: string) {
+    const current = session()
+
+    if (!current || editing() || !ready()) return
+    send({ kind: "open" })
+
+    try {
+      const reply = await current.server.client.rpc(packageCopy).open({ sessionID: current.id, path }, {
+        location: { directory: current.directory },
+        signal: ctx.signal,
+      })
+
+      send({ kind: "opened", ok: decodeRestored(reply).path === path })
+    } catch {
+      send({ kind: "opened", ok: false })
+    }
   }
 
   let reviewRead: Promise<SavedReview> | undefined
@@ -244,24 +306,6 @@ export function PackageChangesCard(props: {
     })
   })
 
-  async function openPackage(path: string) {
-    const current = session()
-
-    if (!current || editing() || !ready()) return
-    send({ kind: "open" })
-
-    try {
-      const reply = await current.server.client.rpc(packageCopy).open({ sessionID: current.id, path }, {
-        location: { directory: current.directory },
-        signal: controller.signal,
-      })
-
-      if (!controller.signal.aborted) send({ kind: "opened", ok: decodeRestored(reply).path === path })
-    } catch {
-      if (!controller.signal.aborted) send({ kind: "opened", ok: false })
-    }
-  }
-
   async function act(action: Action) {
     const current = session()
 
@@ -269,18 +313,22 @@ export function PackageChangesCard(props: {
 
     let actionState = send({ kind: "start", action })
     let replacement: Replacement | undefined
+    let dispatched = false
     let saveFingerprint: string | undefined
 
     try {
       if (actionState.kind === "confirming") {
         const restoring = actionState.action === "restore"
 
-        const confirmed = await runWithOwner(cardOwner, () => ctx.dialogs.confirm({
-          title: ctx.t(restoring ? "changes.restoreTitle" : "changes.confirmTitle"),
-          description: ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName }),
-          confirm: ctx.t(restoring ? "changes.restore" : "changes.confirmReplace"),
-          danger: true,
-        }))
+        // The click has no Solid owner. Open under the card so its cleanup also closes the dialog.
+        const confirmed = await runWithOwner(cardOwner, () =>
+          ctx.dialogs.confirm({
+            title: ctx.t(restoring ? "changes.restoreTitle" : "changes.confirmTitle"),
+            description: ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName }),
+            confirm: ctx.t(restoring ? "changes.restore" : "changes.confirmReplace"),
+            danger: true,
+          }),
+        )
 
         if (state() !== actionState || controller.signal.aborted) return
 
@@ -326,7 +374,7 @@ export function PackageChangesCard(props: {
 
       const latest = mutatesCopy ? await latestReview(client, sessionID, controller.signal) : undefined
 
-      if (controller.signal.aborted || editing()) {
+      if (controller.signal.aborted || editing() || pendingReplacement()) {
         send({ kind: "cancel" })
 
         return
@@ -345,8 +393,9 @@ export function PackageChangesCard(props: {
 
       const rpc = client.rpc(packageCopy)
       const options = { location: { directory: current.directory } }
+      dispatched = true
 
-      const result = await (async (): Promise<Outcome> => {
+      const work = (async (): Promise<Outcome> => {
         switch (action) {
           case "save":
             saveFingerprint = fingerprint
@@ -407,21 +456,58 @@ export function PackageChangesCard(props: {
         }
       })()
 
-      if (controller.signal.aborted) return
-      send({ kind: "success", outcome: result })
-      if ((action === "save" || action === "checkSave") && result.kind === "saved") props.onSaved?.()
-    } catch (error) {
-      if (state().kind === "confirming") {
-        send({ kind: "cancel" })
+      if (action === "replace") {
+        const receipt = card()
+        const settle = props.replacements.track(current, receipt, () => readCopyOutcome(current, receipt, ctx.signal, client))
+
+        const finish = async (event: Event) => {
+          if (ctx.signal.aborted) return
+
+          const result = await settle(transition(actionState, event))
+
+          if (ctx.signal.aborted) return
+
+          // A diagram visit can keep the originating action state after this card unmounts.
+          const value = state()
+
+          if (result && controller.signal.aborted && value.kind === "working" && value.action === "replace")
+            applyReplacement(result)
+        }
+
+        void work.then(
+          (outcome) => finish({ kind: "success", outcome }),
+          (error) => finish({
+            kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error)), action), replacement,
+          }),
+        )
 
         return
       }
 
-      send({ kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))), replacement, saveFingerprint })
+      const result = await work
+
+      if (ctx.signal.aborted) return
+      send({ kind: "success", outcome: result })
+
+      if (!controller.signal.aborted && (action === "save" || action === "checkSave") && result.kind === "saved")
+        props.onSaved?.()
+    } catch (error) {
+      if (ctx.signal.aborted) return
+
+      if (!dispatched) {
+        const cancelled = state().kind === "confirming" || controller.signal.aborted
+        send(cancelled ? { kind: "cancel" } : { kind: "failure", failure: "preflight" })
+
+        return
+      }
+
+      const failure = rpcFailure(Option.getOrUndefined(decodeRpcError(error)), action)
+      send({ kind: "failure", failure, replacement, saveFingerprint })
     }
   }
 
   const status = () => {
+    if (pendingReplacement()) return ctx.t("changes.loading")
     const value = outcome()
 
     switch (value.kind) {
@@ -500,11 +586,17 @@ export function PackageChangesCard(props: {
         </Show>
         <Show when={comparison()}>
           {(values) => (
-            <p class="text-text-weak">
-              {values().original === values().copy
-                ? ctx.t("changes.sameRows", { rows: String(values().copy) })
-                : ctx.t("changes.differentRows", { before: String(values().original), after: String(values().copy) })}
-            </p>
+            <section aria-label={ctx.t("verified.title")} class="grid gap-1 text-text-weak">
+              <strong class="text-text-strong">{ctx.t("verified.title")}</strong>
+              <p>
+                {ctx.t(values().outputName ? "changes.rowsAtOutput" : "changes.rowsAtSameOutput", {
+                  output: values().outputName ?? "",
+                  before: values().original,
+                  after: values().copy,
+                })}
+              </p>
+              <p>{ctx.t("changes.rowsCaveat")}</p>
+            </section>
           )}
         </Show>
       </Show>
@@ -514,7 +606,9 @@ export function PackageChangesCard(props: {
       <Show when={recoveryWarning() ? undefined : failure()}>
         {(issue) => (
           <p role="alert" class="text-text-danger-base">
-            {ctx.t(`changes.error.${issue()}`)}
+            {ctx.t(`changes.error.${issue()}`, {
+              folder: card().originalPath.slice(0, Math.max(1, card().originalPath.lastIndexOf("/"))),
+            })}
           </p>
         )}
       </Show>
@@ -547,7 +641,7 @@ export function PackageChangesCard(props: {
               <Button size="small" disabled={!session()} onClick={() => {
                 const current = session()
 
-                if (current) props.openSchema?.(current, { ...display(), schemaDiff: schemaDiff() })
+                if (current) props.openSchema?.(current, { ...display(), schemaDiff: schemaDiff() }, actions)
               }}>
                 {ctx.t("changes.schema")}
               </Button>

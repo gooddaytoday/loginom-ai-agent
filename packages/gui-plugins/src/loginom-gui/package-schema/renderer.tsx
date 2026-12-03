@@ -6,6 +6,8 @@ import { Option, Schema } from "effect"
 import { createMemo, createResource, lazy, Suspense, untrack } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
+import type { PackageChangeActions } from "../package-changes-model"
+import type { ReplacementRequests } from "../package-changes-replacements"
 import { PackageViewButton, type PackageViewConnection } from "../package-view"
 import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
 import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State, type StoredRequest } from "./machine"
@@ -19,7 +21,10 @@ const pageID = "package-schema"
 const SchemaPage = lazy(() => import("./page"))
 
 type SchemaPreview = { client: ServerRef["client"]; snapshot: Extract<Snapshot, { source: "saved" }> }
-type ComparisonVisit = { session: MountedSession; client: ServerRef["client"]; changes: ChangesWithSchema }
+
+type Comparison = { key: string; changes: ChangesWithSchema; actions: PackageChangeActions }
+
+type ComparisonVisit = Comparison & { session: MountedSession; client: ServerRef["client"] }
 
 function packageWorkflow(state: State) {
   if (state.status !== "ready") return
@@ -43,15 +48,14 @@ function workflowKey(node: StepNode) {
   return JSON.stringify([node.document_id, node.workflow_id])
 }
 
-function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], connected: PackageViewConnection, watchConnection: () => void) {
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements: ReplacementRequests, connected: PackageViewConnection, watchConnection: () => void) {
   ctx.add(Style, styles)
   const { router, timeline } = builtinContext(ctx)
-
   const visits = new Map<string, {
     request: SessionRequest | StoredRequest
     client?: ServerRef["client"]
-    comparison?: ComparisonVisit
     preview?: SchemaPreview
+    comparison?: ComparisonVisit
   }>()
 
   const openVisit = (request: SessionRequest | StoredRequest, preview?: SchemaPreview, comparison?: ComparisonVisit) => {
@@ -63,8 +67,12 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], connected: P
     router.openPage(pageID, new URLSearchParams({ visit }))
   }
 
-  const open = (session: MountedSession, target: SessionTarget = {}, preview?: SchemaPreview, comparison?: ComparisonVisit) =>
-    openVisit({ ...sessionRequest(session), ...target, generation: connected(session.server.id)?.generation }, preview, comparison)
+  const open = (
+    session: MountedSession,
+    target: SessionTarget = {},
+    preview?: SchemaPreview,
+    comparison?: ComparisonVisit,
+  ) => openVisit({ ...sessionRequest(session), ...target, generation: connected(session.server.id)?.generation }, preview, comparison)
 
   const pending = new Map<string, Promise<LoadResult>>()
 
@@ -241,6 +249,12 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], connected: P
     render() {
       const visit = () => visits.get(new URLSearchParams(router.path().split("?", 2)[1]).get("visit") ?? "")
 
+      const comparisonActions = () => {
+        const comparison = visit()?.comparison
+
+        if (comparison) return { ...comparison, replacements }
+      }
+
       const model = createSchemaModel(async (request, signal) => {
         signal.throwIfAborted()
 
@@ -352,8 +366,8 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], connected: P
           <SchemaPage
             {...model}
             t={ctx.t}
+            comparison={comparisonActions()}
             viewConnection={connected}
-            comparisonSession={visit()?.comparison?.session}
             packageCopy={verifiedCopy}
             copyPackage={() => void copyPackage()}
             copyText={(text) => void copyText(ctx, text)}
@@ -409,8 +423,14 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], connected: P
 
   return {
     preview,
-    openChanges: (session: MountedSession, changes: ChangesWithSchema) =>
-      open(session, {}, undefined, { session, client: session.server.client, changes }),
+    openChanges: (session: MountedSession, comparison: Comparison) =>
+      open(session, {}, undefined, { ...comparison, session, client: session.server.client }),
+    changeActions(session: MountedSession, key: string) {
+      // Keep the action state while the conversation is unmounted for its diagram.
+      for (const { comparison } of [...visits.values()].reverse()) {
+        if (comparison?.key === key && comparison.client === session.server.client) return comparison.actions
+      }
+    },
     openPackage: (session: MountedSession, path: string, connection: { generation: number }) =>
       openVisit({ serverID: session.server.id, path, generation: connection.generation, returnSessionID: session.id }),
     openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview) =>
