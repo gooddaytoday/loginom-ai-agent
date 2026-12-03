@@ -25,7 +25,7 @@ import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { launchNodeHost, NodeHostStartupError } from "./node-client"
-import type { NodeOutputReceipt } from "./node-output"
+import { NodeOutputReply, type NodeOutputReceipt } from "./node-output"
 import { decodeBusySnapshot } from "./step-progress"
 import { decodeFolderListings, decodePackageStorageListing, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { readReferenceTarget, scanPackageReferences } from "./package-references"
@@ -275,6 +275,8 @@ export async function createLoginomHost(options: {
   const restarts = new Map<string, number>()
   const lost = new Set<string>()
   const stale = new Set<string>()
+  const sampleCleanupPending = new WeakSet<Promise<Runtime>>()
+  const readCleanupRestarts = new Set<string>()
   const windowListeners = new Set<() => void>()
   const windows = { closing: false }
   function windowsChanged() {
@@ -1363,7 +1365,8 @@ export async function createLoginomHost(options: {
       restarts.delete(chat)
       lost.delete(chat)
     },
-    markRuntimeStale(chat: string) {
+    markRuntimeStale(chat: string, cause: "uncertain" | "read-cleanup" = "uncertain") {
+      if (cause === "read-cleanup") readCleanupRestarts.add(chat)
       if (stale.has(chat)) return
       stale.add(chat)
       for (const [generation, current] of generations) {
@@ -1371,13 +1374,33 @@ export async function createLoginomHost(options: {
         if (child && conversations.get(child) && windowSnapshots.has(child)) void activeWindowsChanged(generation)
       }
     },
+    markSampleCleanupPending(generation: number, chat: string) {
+      const child = generations.get(generation)?.children.get(chat)
+      if (child) sampleCleanupPending.add(child)
+    },
     async retireRuntime(chat: string) {
-      if (!stale.delete(chat)) return
+      const staleRuntime = stale.delete(chat)
       const closing: Promise<void>[] = []
-      for (const generation of generations.values()) {
+      for (const [generationID, generation] of generations) {
         const child = generation.children.get(chat)
         if (!child) continue
+        if (!staleRuntime) {
+          if (!sampleCleanupPending.has(child)) continue
+          const runtime = await child
+          const attempt = "sample-retirement"
+          const result = await runtime.request("prepareSampleRetirement", attempt, 10_000).catch(() => undefined)
+          if (result !== "ready" || generation.children.get(chat) !== child) {
+            if (await runtime.request("releasePackageQuit", attempt, 4_000).catch(() => false) !== true &&
+              generation.children.get(chat) === child) throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
+            if (result === "released") sampleCleanupPending.delete(child)
+            continue
+          }
+          // Keep input locked through close so a package cannot be opened after the empty-window check.
+          readCleanupRestarts.add(chat)
+        }
         generation.children.delete(chat)
+        if (!staleRuntime && conversations.get(child) && windowSnapshots.has(child))
+          void activeWindowsChanged(generationID)
         closing.push(
           child
             .then((runtime) => runtime.close())
@@ -1387,9 +1410,13 @@ export async function createLoginomHost(options: {
             ),
         )
       }
+      if (!staleRuntime && !closing.length) return
       await Promise.all(closing)
       restarts.delete(chat)
       lost.delete(chat)
+    },
+    takeReadCleanupRestart(chat: string) {
+      return !stale.has(chat) && readCleanupRestarts.delete(chat)
     },
     async interruptAll() {
       for (const controller of dashboardOperations.keys()) controller.abort(new Error("DASHBOARD_CANCELLED"))
@@ -1409,9 +1436,17 @@ export async function createLoginomHost(options: {
     async readNodeOutput(chat: string, receipt: NodeOutputReceipt) {
       const status = await service.api.status()
       if (packageQuit || status.generation !== receipt.generation || lost.has(chat) || stale.has(chat)) return null
-      const child = generations.get(receipt.generation)?.children.get(chat)
+      const owner = generations.get(receipt.generation)
+      if (!owner) return null
+      const child = owner.children.get(chat)
       if (!child) return null
-      return (await child).request("nodeOutput", receipt, 21_000)
+      const reply = Schema.decodeUnknownSync(NodeOutputReply)(await (await child).request("nodeOutput", receipt, 21_000))
+      if (owner.children.get(chat) !== child) return null
+      if (reply.readCleanupPending) {
+        sampleCleanupPending.add(child)
+        return null
+      }
+      return reply.sample
     },
     packageState: (sessionID: string) => conversationPackageState(sessionID),
     async packageInventory(sessionIDs: readonly string[]) {
