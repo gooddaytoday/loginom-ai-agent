@@ -130,6 +130,7 @@ const writeOutcome = {
     },
     accept: {
       input: Schema.toStandardSchemaV1(WriteOutcomeAccept),
+      errors: invalidSessionErrors,
       output: Schema.toStandardSchemaV1(WriteOutcomeResult),
     },
     checkBeforeContinue: {
@@ -181,7 +182,7 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
     (rpcID === loginomStep.id && method === "checkState") ||
-    (rpcID === writeOutcome.id && (method === "check" || method === "checkBeforeContinue")) ||
+    (rpcID === writeOutcome.id && (method === "check" || method === "accept" || method === "checkBeforeContinue")) ||
     (rpcID === DiagnosticsRpc.id && (method === "status" || method === "report")) ||
     (rpcID === LoginomWorkRpc.id && method === "busy")
   )
@@ -1059,8 +1060,9 @@ export default (
         return ServiceHost.checkWriteOutcome(input, call.signal)
       },
       accept: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
         await bound(input.sessionID)
-        await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
         return ServiceHost.acceptWriteOutcome(input, call.signal)
       },

@@ -41,6 +41,12 @@ const recoveryChecks = [
     output: { status: "applied", ...stepOperation },
   },
   {
+    route: "loginom.write-outcome/accept",
+    method: "loginom.write-outcome.accept",
+    input: { writeID: "write-fixture" },
+    output: { status: "resolved_by_user", writeID: "write-fixture", ...stepOperation },
+  },
+  {
     route: "loginom.write-outcome/checkBeforeContinue",
     method: "loginom.write-outcome.checkBeforeContinue",
     input: {},
