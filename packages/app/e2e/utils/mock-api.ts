@@ -259,6 +259,13 @@ const Group = HttpApiGroup.make("mock")
   .add(HttpApiEndpoint.get("projectList", "/api/project", { success: Json }))
   .add(HttpApiEndpoint.get("experimentalProjectList", "/api/experimental/project", { success: Json }))
   .add(
+    HttpApiEndpoint.delete("experimentalProjectForget", "/api/experimental/project/:projectID", {
+      params: { projectID: Schema.String },
+      success: NoContent,
+      error: Unsupported,
+    }),
+  )
+  .add(
     HttpApiEndpoint.patch("projectUpdate", "/api/project/:projectID", {
       params: { projectID: Schema.String },
       payload: JsonPayload,
@@ -449,7 +456,11 @@ const Group = HttpApiGroup.make("mock")
       params: SessionParams,
       payload: Schema.Struct({ confirmedSessionIDs: Schema.Array(Schema.String) }),
       success: NoContent,
-      error: [MockInboxConflict, MockNotFound.pipe(HttpApiSchema.status(404))],
+      error: [
+        MockInboxConflict,
+        MockNotFound.pipe(HttpApiSchema.status(404)),
+        MockServiceUnavailable.pipe(HttpApiSchema.status(503)),
+      ],
     }),
   )
   .add(
