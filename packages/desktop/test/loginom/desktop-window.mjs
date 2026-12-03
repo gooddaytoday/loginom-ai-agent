@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { copyFile, glob, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises"
+import { copyFile, cp, glob, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
@@ -266,10 +266,11 @@ test("startup-failure: the window explains why the local service did not start",
   )
 })
 
-test("legacy migration failure shows the original database and supports recovery without retrying", async (t) => {
+test("legacy migration failure blocks automatic retry and Desktop starts after the documented recovery", async (t) => {
   let directory
   let source
   let original
+  let saved
 
   const { app, page, home, servicePids, profile } = await launch(t, {
     async prepareProfile(profile) {
@@ -277,13 +278,20 @@ test("legacy migration failure shows the original database and supports recovery
       source = join(directory, "loginom-ai-agent.db")
       await mkdir(directory, { recursive: true })
       const fixture = await readFile(join(cli, "../server/test/fixture/legacy/0.4.sql"), "utf8")
-      const db = new DatabaseSync(source)
-
+      saved = join(profile, "saved-0.4.db")
+      const db = new DatabaseSync(saved)
       try {
         db.exec(fixture)
-        db.exec("ALTER TABLE session DROP COLUMN title")
       } finally {
         db.close()
+      }
+
+      await copyFile(saved, source)
+      const broken = new DatabaseSync(source)
+      try {
+        broken.exec("ALTER TABLE session DROP COLUMN title")
+      } finally {
+        broken.close()
       }
 
       original = await readFile(source)
@@ -346,7 +354,7 @@ test("legacy migration failure shows the original database and supports recovery
   await page.getByRole("button", { name: "Закрыть", exact: true }).click()
   await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
 
-  const { page: restarted } = await launch(t, { existingProfile: profile })
+  const { app: restartedApp, page: restarted } = await launch(t, { existingProfile: profile })
   await expectWindow(restarted.getByRole("heading", { name: "Не удалось перенести данные из прежней версии" })).toBeVisible()
   await expectWindow(restarted.getByText("Данные прежней версии не изменены.")).toBeVisible()
   expect((await readFile(servicePids, "utf8")).trim().split("\n")).toHaveLength(2)
@@ -357,6 +365,47 @@ test("legacy migration failure shows the original database and supports recovery
 
   expect(crashes.join("\n")).toContain("The previous migration did not finish")
   expect(crashes.join("\n")).toContain("no such column: title")
+
+  await restartedApp.close()
+
+  const failed = join(profile, "failed-migration")
+  await cp(directory, failed, { recursive: true })
+  await copyFile(saved, source)
+  const restored = new DatabaseSync(source)
+  let conversations
+  try {
+    restored.exec("UPDATE session SET title = 'Updated in 0.4 ' || id")
+    conversations = restored.prepare("SELECT id, title FROM session ORDER BY id").all()
+  } finally {
+    restored.close()
+  }
+  expect(conversations).toHaveLength(4)
+
+  const backup = join(directory, "loginom-ai-agent.v1-backup.db")
+  const attempt = source + ".migration-attempt.json"
+  const { app: blockedApp, page: blocked } = await launch(t, { existingProfile: profile })
+  await expectWindow(blocked.getByRole("heading", { name: "Не удалось перенести данные из прежней версии" })).toBeVisible()
+  await expectWindow(blocked.getByText("Данные прежней версии не изменены.")).toHaveCount(0)
+  await expect(readFile(backup)).rejects.toMatchObject({ code: "ENOENT" })
+  await blockedApp.close()
+
+  const beforeRetry = join(profile, "before-retry")
+  await cp(directory, beforeRetry, { recursive: true })
+  await rename(attempt, join(failed, "archived-migration-attempt.json"))
+  const { page: recovered } = await launch(t, { existingProfile: profile })
+  const recent = recovered.getByRole("region", { name: "Недавние разговоры" })
+  for (const { title } of conversations) {
+    await expectWindow(recent.getByRole("button", { name: title, exact: true })).toBeVisible()
+  }
+
+  const migrated = new DatabaseSync(source, { readOnly: true })
+  try {
+    expect(migrated.prepare("SELECT id, title FROM session_v2 ORDER BY id").all()).toEqual(conversations)
+  } finally {
+    migrated.close()
+  }
+  expect(await readFile(backup)).toEqual(await readFile(join(beforeRetry, "loginom-ai-agent.db")))
+  await expect(readFile(attempt)).rejects.toMatchObject({ code: "ENOENT" })
 })
 
 test("legacy migration failure lists split SQLite files and asks to save the profile", async (t) => {
@@ -386,6 +435,10 @@ test("legacy migration failure lists split SQLite files and asks to save the pro
   await expectWindow(page.getByRole("heading", { name: "Не удалось перенести данные из прежней версии" })).toBeVisible()
   await expectWindow(page.getByText("Данные прежней версии не изменены.")).toHaveCount(0)
   await expectWindow(page.getByText(/сохраните копию всей папки данных/)).toBeVisible()
+  await expectWindow(page.getByRole("link", { name: "Как вернуться на 0.4.x" })).toHaveAttribute(
+    "href",
+    /\/docs\/release\/upgrade-from-0\.4\.md#если-нужно-вернуться-на-04x$/,
+  )
   await expectWindow(page.getByRole("listitem")).toHaveText([
     "loginom-ai-agent.db",
     "loginom-ai-agent.db-shm",

@@ -6,7 +6,7 @@ import { DesktopLegacyMigrationFailure } from "../../shared/ipc-rpc/app"
 import type { ElectronAPI } from "../api-types"
 
 const guide =
-  "https://github.com/gooddaytoday/loginom-ai-agent/blob/f7532b248a5afc9ed70c01095ed3f6d78a536540/docs/release/upgrade-from-0.4.md#если-нужно-вернуться-на-04x"
+  "https://github.com/gooddaytoday/loginom-ai-agent/blob/f48a0ca30145ea805473c081f2d4cccecbaab355/docs/release/upgrade-from-0.4.md#если-нужно-вернуться-на-04x"
 
 export const isLegacyMigrationFailure = Schema.is(DesktopLegacyMigrationFailure)
 
