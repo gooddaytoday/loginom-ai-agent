@@ -23,6 +23,7 @@ import { DesktopFirstLaunchOnboarding } from "./onboarding"
 import { createDesktopPlatform } from "./platform"
 import { bindDesktopMenu } from "./platform/menu"
 import { createSidecarResolver, localServerStartupError, sidecarHttp } from "./startup/initialization"
+import { LegacyMigrationRecovery, isLegacyMigrationFailure } from "./startup/legacy-migration-recovery"
 import { preloadStoredLocale } from "./startup/locale"
 import {
   createStartupState,
@@ -110,7 +111,10 @@ export function DesktopApp(props: { api: ElectronAPI; version: string }) {
       <>
         <Show when={selectStartupFailure(startup.state())} keyed>
           {(failure) => {
-            throw failure.error
+            if (isLegacyMigrationFailure(failure.error))
+              return <LegacyMigrationRecovery failure={failure.error} api={props.api} />
+
+            throw localServerStartupError(failure.error)
           }}
         </Show>
         <Show when={selectInterfaceMounted(startup.state())}>
@@ -232,7 +236,7 @@ function createStartupDriver(input: {
     if (effect.type === "await-sidecar")
       return void input.api.awaitInitialization().then(
         (data) => dispatch({ type: "sidecar.ready", data }),
-        (error) => dispatch({ type: "startup.failed", error: localServerStartupError(error) }),
+        (error) => dispatch({ type: "startup.failed", error }),
       )
 
     // A route that fails to preload loads again when it renders.

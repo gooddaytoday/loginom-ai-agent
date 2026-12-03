@@ -12,6 +12,8 @@ import { legacyDirectories, restoreLegacy } from "./fixture/legacy/restore"
 const migrate = (input: LegacyMigrate.Input) =>
   Effect.runPromiseExit(LegacyMigrate.run(input).pipe(Effect.provide(tempGlobalLayer)))
 
+const guard = (file: string) => Effect.runPromiseExit(LegacyMigrate.guard(file).pipe(Effect.provide(tempGlobalLayer)))
+
 const hash = async (file: string) =>
   new Bun.CryptoHasher("sha256").update(await Bun.file(file).arrayBuffer()).digest("hex")
 
@@ -212,6 +214,95 @@ describe("LegacyMigrate", () => {
     expect(failure(exit)).toContain(`cannot read ${source}: database disk image is malformed`)
     expect(await hash(source)).toBe(original)
     expect(await fs.readdir(dir.path)).toEqual(["loginom-ai-agent.db"])
+  })
+
+  test.each<{ layout: string; moved: readonly string[]; state: string }>([
+    { layout: "original", moved: [], state: "preserved" },
+    { layout: "split", moved: ["-wal"], state: "uncertain" },
+    { layout: "backup", moved: ["", "-wal", "-shm"], state: "preserved" },
+  ])(
+    "restart reports the actual SQLite files for layout $layout",
+    async ({ layout, moved, state }) => {
+      await using dir = await tmpdir("loginom-migrate-")
+      const source = path.join(dir.path, "loginom-ai-agent.db")
+      const backup = LegacyMigrate.backupPath(source)
+      const donor = path.join(dir.path, "donor.db")
+      const suffixes = ["", "-wal", "-shm"]
+      await restoreLegacy("0.4", donor)
+      {
+        using db = new Database(donor)
+        db.run("ALTER TABLE session DROP COLUMN title")
+        db.run("UPDATE session SET slug = 'only-in-wal'")
+        await Promise.all(suffixes.map((suffix) => fs.copyFile(donor + suffix, source + suffix)))
+      }
+      const original = await Promise.all(suffixes.map((suffix) => hash(source + suffix)))
+      const first = await guard(source)
+      expect(failure(first)).toContain("no such column: title")
+
+      for (const suffix of moved) await fs.rename(source + suffix, backup + suffix)
+      const files = suffixes.map((suffix) => (moved.includes(suffix) ? backup : source) + suffix)
+      const exit = await guard(source)
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
+        code: "LEGACY_MIGRATION_FAILED",
+        source: layout === "backup" ? backup : source,
+        state,
+        files: expect.arrayContaining(files.map((file) => path.basename(file))),
+      })
+      expect(failure(exit)).toContain("The previous migration did not finish")
+      // SQLite can update shared-memory read marks. The actual database and WAL must be byte-identical.
+      expect(await Promise.all(files.slice(0, 2).map(hash))).toEqual(original.slice(0, 2))
+      const joined = path.join(dir.path, "joined.db")
+      await Promise.all(files.map((file, index) => fs.copyFile(file, joined + suffixes[index])))
+      expect(rows(joined, "SELECT DISTINCT slug FROM session")).toEqual([{ slug: "only-in-wal" }])
+    },
+  )
+
+  test("only explicit migration resumes after a failure, even after repairing the source", async () => {
+    await using dir = await tmpdir("loginom-migrate-")
+    const source = path.join(dir.path, "loginom-ai-agent.db")
+    const backup = LegacyMigrate.backupPath(source)
+    await restoreLegacy("0.4", source)
+    await fs.copyFile(source, path.join(dir.path, "healthy.db"))
+    {
+      using db = new Database(source)
+      db.run("ALTER TABLE session DROP COLUMN title")
+    }
+
+    expect(failure(await guard(source))).toContain("no such column: title")
+    await fs.copyFile(path.join(dir.path, "healthy.db"), source)
+    const repaired = await hash(source)
+    expect(failure(await guard(source))).toContain("The previous migration did not finish")
+    expect(await hash(source)).toBe(repaired)
+    expect(existsSync(backup)).toBe(false)
+
+    expect(await migrate({ source, target: source, backup })).toMatchObject({ value: { status: "migrated" } })
+    expect(await hash(backup)).toBe(repaired)
+    expect(Exit.isSuccess(await guard(source))).toBe(true)
+  })
+
+  test("an attempt without SQLite files tells startup and explicit migration how to recover", async () => {
+    await using dir = await tmpdir("loginom-migrate-")
+    const source = path.join(dir.path, "loginom-ai-agent.db")
+    const attempt = source + ".migration-attempt.json"
+    const record = '{"original":[]}'
+    await fs.writeFile(attempt, record)
+
+    const startup = await guard(source)
+    expect(Exit.isFailure(startup) && Cause.squash(startup.cause)).toMatchObject({
+      code: "LEGACY_MIGRATION_FAILED",
+      source,
+      state: "uncertain",
+      files: [],
+    })
+    const explicit = await migrate({ source, target: source, backup: LegacyMigrate.backupPath(source) })
+    for (const result of [explicit, startup]) {
+      const message = failure(result)
+      expect(message).toContain(attempt)
+      expect(message).toContain('step 2 of "Retry the upgrade after restoring your data"')
+      expect(message).toContain("confirming the history in 0.4.x and saving a copy of the entire data folder")
+    }
+    expect(await fs.readFile(attempt, "utf8")).toBe(record)
+    expect(await fs.readdir(dir.path)).toEqual([path.basename(attempt)])
   })
 
   test("a session that cannot be copied rolls the whole migration back", async () => {
