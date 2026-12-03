@@ -4686,8 +4686,7 @@ test.describe("Loginom node output review", () => {
       await timeline.send(partUpdated(textPart("prt_live_text", liveText)))
 
       await expect(page.getByText(liveText, { exact: true })).toBeVisible()
-      await expect(page.getByRole("paragraph", { includeHidden: true }).filter({ hasText: liveText })).toHaveCount(1)
-      await expect(page.getByRole("paragraph").filter({ hasText: liveText })).toHaveCount(0)
+      await expect(page.getByRole("paragraph").filter({ hasText: liveText })).toHaveCount(1)
       await expect(page.getByText(label, { exact: true })).toBeVisible()
       await expect(stop).toBeVisible()
 

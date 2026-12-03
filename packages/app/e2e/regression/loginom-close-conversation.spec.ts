@@ -595,17 +595,17 @@ for (const viewport of [
     expect(fixture.removeRequests).toEqual([])
     expect(fixture.closedSessions).toEqual([])
 
-    if (viewport.width === 390) await expect(navigation.sidebar).toBeHidden()
+    // The dialog can hide the navigation from role queries before the drawer finishes closing.
+    const drawer = page.locator('[data-slot="mobile-drawer-content"][data-side="left"]')
+
+    if (viewport.width === 390) await expect(drawer).toBeHidden()
 
     await navigation.expand()
     await expect(first).toBeVisible()
     await expect(second).toBeVisible()
     await expectSessionTitle(page, conversation.title)
 
-    if (viewport.width === 390) {
-      const drawer = page.locator('[data-slot="mobile-drawer-content"][data-side="left"]')
-      await expect(drawer).toBeInViewport({ ratio: 1 })
-    }
+    if (viewport.width === 390) await expect(drawer).toBeInViewport({ ratio: 1 })
 
     await page.screenshot({
       path: test.info().outputPath(`project-delete-cancel-${viewport.width}.png`),
