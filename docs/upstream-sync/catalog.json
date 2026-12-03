@@ -78,7 +78,8 @@
       "notes": {
         "packages/session-ui/src/timeline-next/projection.ts": "LAB-3029 (#64565): compute current reasoning visibility when rows are built, keeping the Loginom projection rules.",
         "packages/app/component-tests/plugin-host.spec.ts": "LAB-3010 aligns the exact Russian expectations for editing a dashboard from a conversation.",
-        "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-3125: Register the custom model server form with the product setup ID. LAB-2985: register the Loginom Files and steps panel for active conversations.",
+        "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-3125: Register the custom model server form with the product setup ID. LAB-2985: register the Loginom Files and steps panel for active conversations. LAB-3385: render the Packages selection and status from the local restoration machine.",
+        "packages/plugin/src/gui/builtin.ts": "LAB-3385: expose a selected file's local path through the internal BuiltinDesktop.pathForFile contract.",
         "packages/session-ui/src/tools/tool-renderer.tsx": "LAB-2985: share the existing localized tool titles with the Files and steps journal."
       }
     },
@@ -192,6 +193,7 @@
         "packages/client/src/solid/data.ts": "LAB-2840: refresh loaded integration recommendations when the provider catalog changes. LAB-2926: preserve the interruption reason and last-known activity in the live transcript. LAB-3205: merge durable parts with live content and completion state by ordinal or tool call ID, retain deltas during ordinal-gap refresh and ignore superseded deltas and retries. LAB-3228: retain unmatched fragment deltas by session and message ID across store reconciliation and document the text ordinal assumption. LAB-3245: preserve fragment deltas when a step closes during an ordinal-gap reread and release closed-step buffers after the last failed transcript sync, including failures from queued replacement reads.",
         "packages/client/test/solid-data.test.ts": "LAB-3205: cover both arrival orders for snapshots and stream events, reconnect reads overlapping new parts or step completion, ordinal gaps, finalized text and retry notifications. LAB-3228: verify delta recovery across consecutive stale and fresh snapshots and unwrap Solid stores for structural assertions. LAB-3245: cover a delayed ordinal-gap reread when a step ends or fails and verify recovery after a rejected reread.",
         "packages/client/test/lab3248-gap-reread.test.ts": "LAB-3245: verify visible text and buffer cleanup across consecutive failed reads in both Solid builds, plus recovery during scheduled and active rereads.",
+        "packages/client/src/promise/generated/client.ts": "LAB-3385: forward an optional Fetch cache mode so the browser can bypass and avoid writing its HTTP cache for local package reads.",
         "packages/client/test/solid-compaction.test.ts": "LAB-3228: unwrap Solid stores for structural assertions.",
         "packages/client/test/solid-eviction.test.ts": "LAB-3228: unwrap Solid stores for structural assertions.",
         "packages/client/test/solid-pending-status.test.ts": "LAB-3228: unwrap Solid stores for structural assertions.",
@@ -581,7 +583,11 @@
         "packages/ui/src/context/dialog-machine.test.ts",
         "packages/ui/src/context/dialog-machine.ts",
         "packages/ui/src/overlays/dialog/dialog.tsx"
-      ]
+      ],
+      "notes": {
+        "packages/httpapi-codegen/src/index.ts": "LAB-3385: preserve the caller's Fetch cache mode in the generated Promise transport.",
+        "packages/app/e2e/regression/tabs.spec.ts": "LAB-3385: exercise package replacement with the same size and mtime over the live file route with HTTP caching enabled."
+      }
     },
     {
       "id": "CAT-34",
@@ -716,6 +722,9 @@
         "packages/app/e2e/utils/mock-api.ts": "LAB-3214: model checked session removal returning 503 and successful project forgetting.",
         "packages/app/e2e/utils/mock-server.ts": "LAB-3214: apply successful deletes to fixture inventories and simulate a checked deletion outage.",
         "packages/gui-plugins/src/loginom-gui/sidebar-actions.tsx": "LAB-3214: keep an open action dialog interactive when the mobile drawer closes.",
+        "packages/gui-plugins/src/loginom-gui/local-package.ts": "LAB-3385: retain only the selected .lgp path in window session storage and reread it through the local API with no-store.",
+        "packages/gui-plugins/src/loginom-gui/machine.ts": "LAB-3385: model local package restoration phases and ignore stale file reads.",
+        "packages/gui-plugins/src/loginom-gui/machine.test.ts": "LAB-3385: verify restoration outcomes and discarded reads after reset, disposal or a changed target.",
         "packages/app/src/shell/mobile-drawer.css": "LAB-2984: the navigation list fills the left drawer so Settings stays at the bottom.",
         "packages/gui-plugins/src/loginom-gui/files-and-steps.tsx": "LAB-2985: open Files and steps over the conversation through 1000 pixels and use the side panel on wider screens.",
         "packages/gui-plugins/src/loginom-gui/turn-review.ts": "LAB-2985: project the current answer's verified file creations, journal and applied instruction sources. Include new packages confirmed present and reopened by either Save As or a REST checkpoint. В-128: omit the separate transfer entry from the journal.",
@@ -963,11 +972,10 @@
       ],
       "notes": {
         "packages/app/src/runtime/plugin/host-apis.tsx": "LAB-3385: pass the platform's selected file path to built-in plugins on Desktop.",
-        "packages/plugin/src/gui/builtin.ts": "LAB-3385: expose the selected file path through the built-in Desktop API.",
         "packages/app/e2e/utils/app-direction.fixture.tsx": "LAB-3385: run the production browser bundle with a desktop file-path fixture and a route that survives reload.",
         "packages/app/e2e/utils/app-direction.html": "LAB-3385: enable the desktop file-path fixture for package reload coverage.",
         "packages/app/e2e/utils/loginom-local-packages.ts": "LAB-3385: use isolated on-disk package copies for Desktop and Web reload scenarios.",
-        "packages/gui-plugins/src/loginom-gui/local-package.ts": "LAB-3385: retain only the selected .lgp path in window session storage and reread it through the local file API.",
+        "packages/app/e2e/utils/loginom-package-backend.ts": "LAB-3385: serve the production renderer on the real file API's origin with the browser cache enabled.",
         "packages/gui-plugins/src/loginom-gui/composer.tsx": "LAB-3385: retain the path when opening a local attachment's diagram.",
         "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-3385: restore the local selection when Packages renders.",
         "packages/gui-plugins/src/loginom-gui/packages-page.tsx": "LAB-3385: explain when a remembered file is unavailable.",

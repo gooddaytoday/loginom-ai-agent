@@ -1,7 +1,7 @@
 import type { ConversationSkillDraft } from "@loginom-ai-agent/loginom-agent/conversation-skill"
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
-import { bindPlugin, createKeyed, createLatest, SettingsPage, type Plugin } from "@opencode/plugin/gui"
+import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
 import {
   builtinContext,
   BuiltinProviderSetup,
@@ -37,7 +37,7 @@ import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
-import { readPackageFile, savedLocalPackagePath, saveLocalPackagePath } from "./local-package"
+import { restoreLocalPackage, savedLocalPackagePath, saveLocalPackagePath } from "./local-package"
 import { modelServerSetupID } from "./model-server-setup"
 import { createNavigationActions } from "./navigation-actions"
 import setupPackageSchema from "./package-schema/renderer"
@@ -387,25 +387,16 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("packages.title")
     },
     render: () => {
-      const path = () => selected() ? undefined : savedPath()
+      const restored = restoreLocalPackage(() => {
+        const path = selected() ? undefined : savedPath()
 
-      const restored = createLatest(
-        () => {
-          const pending = path()
+        if (!path) return
+        const server = ctx.servers.list().map((id) => ctx.servers.get(id)).find((candidate) => candidate?.local)
 
-          if (!pending) return
-          const server = ctx.servers.list().map((id) => ctx.servers.get(id)).find((candidate) => candidate?.local)
-
-          if (server) return { client: server.client, path: pending }
-        },
-        ({ client, path }, signal) => readPackageFile(client, { path }, signal),
-      )
-
-      const current = createMemo<PackageSelection | undefined>(() => {
-        const file = path() && restored.latest
-
-        return selected() ?? (file && file.size ? { kind: "file", file } : undefined)
+        return { client: server?.client, path }
       })
+
+      const current = () => selected() ?? restored().selection
 
       const guard = watchPackageSelection(ctx, current, () => selectPackage(undefined), connectionCheck)
       const variables = watchPackageVariables(ctx, guard)
@@ -414,7 +405,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         <Suspense>
           <Packages
             selected={guard.visible()}
-            emptyHint={ctx.t(restored.loading ? "schemaLoading" : path() ? "packages.localUnavailable" : "packages.noSelection")}
+            emptyHint={ctx.t(restored().emptyHint)}
             actions={actions()}
             choose={() => open({ select: selectPackage })}
             upload={upload}

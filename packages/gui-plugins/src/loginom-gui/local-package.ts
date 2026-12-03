@@ -1,5 +1,13 @@
-import type { ServerRef } from "@opencode/plugin/gui"
+import { createKeyed, type ServerRef } from "@opencode/plugin/gui"
 import { getDirectory, getFilename } from "@opencode/util/path"
+import { createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
+import {
+  initialPackageRestore,
+  packageRestoreView,
+  transitionPackageRestore,
+  type PackageRestoreEvent,
+  type PackageRestoreState,
+} from "./machine"
 
 const storageKey = "loginom-gui.packages.local-path"
 
@@ -24,6 +32,34 @@ export function saveLocalPackagePath(path: string | undefined) {
   }
 }
 
+export function restoreLocalPackage(target: Accessor<{ client?: ServerRef["client"]; path: string } | undefined>) {
+  const [state, setState] = createSignal<PackageRestoreState>(initialPackageRestore)
+  const dispatch = (event: PackageRestoreEvent) => setState((current) => transitionPackageRestore(current, event))
+
+  createKeyed(
+    target,
+    ({ client, path }) => {
+      if (!client) {
+        dispatch({ type: "unavailable" })
+
+        return
+      }
+
+      const attempt = new AbortController()
+      dispatch({ type: "start", attempt })
+      onCleanup(() => attempt.abort())
+      void readPackageFile(client, { path }, attempt.signal).then((file) => dispatch({ type: "settled", attempt, file }))
+    },
+    {
+      equals: (previous, next) => previous.client === next.client && previous.path === next.path,
+      otherwise: () => dispatch({ type: "reset" }),
+    },
+  )
+  onCleanup(() => dispatch({ type: "disposed" }))
+
+  return createMemo(() => packageRestoreView(state()))
+}
+
 export async function readPackageFile(
   client: ServerRef["client"],
   input: { path: string; name?: string },
@@ -33,7 +69,8 @@ export async function readPackageFile(
 
   const bytes = await client.file.read(
     { path: filename, location: { directory: getDirectory(input.path) } },
-    { signal: AbortSignal.any([lifetime, AbortSignal.timeout(30_000)]) },
+    // Replacing a file can preserve both attributes used by the server's ETag.
+    { signal: AbortSignal.any([lifetime, AbortSignal.timeout(30_000)]), cache: "no-store" },
   ).catch(() => undefined)
 
   if (!lifetime.aborted && bytes) return new File([new Uint8Array(bytes)], input.name ?? filename)

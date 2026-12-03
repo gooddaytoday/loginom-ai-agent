@@ -27,7 +27,13 @@ import { fileNode, mockWorkspace, newSessionLocation, openSession } from "../uti
 import { expectSessionTitle } from "../utils/waits"
 import { openWithDirection } from "../utils/direction"
 import { packageNodeGuids, savedPackageFixture } from "../utils/loginom-schema"
-import { makeLocalPackage, openLocalPackageDiagram, openLocalPackages } from "../utils/loginom-local-packages"
+import {
+  makeLocalPackage,
+  makeLocalPackageReplacement,
+  openLocalPackageDiagram,
+  openLocalPackages,
+  withLocalPackageServer,
+} from "../utils/loginom-local-packages"
 import { loginomProductPlugin } from "../utils/loginom-settings"
 
 const a = { id: "ses_tab_a", title: "Tab A session" }
@@ -267,6 +273,40 @@ for (const viewport of [
     await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()
     await expect(node).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("restored-package.png") })
+  })
+
+  test(`reload reads a replaced local package with the same size and mtime at ${viewport.width}px`, async ({ page, baseURL }, testInfo) => {
+    if (!baseURL) throw new Error("Missing package test renderer URL")
+    await page.setViewportSize(viewport)
+    await withLocalPackageServer({ page, renderer: baseURL, root: testInfo.outputPath("profile") }, async ({ directory, origin }) => {
+      const { file, replace } = await makeLocalPackageReplacement(directory)
+      const graph = page.getByRole("region", { name: "Схема пакета" })
+
+      await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
+      await page.getByRole("dialog", { name: "Из Loginom" }).locator('input[accept=".lgp"]').setInputFiles(file)
+      await expect(graph.getByRole("button", { name: "Калькулятор", exact: true })).toBeVisible()
+
+      const url = new URL("/api/fs/read/demo.lgp", origin)
+      url.searchParams.set("location[directory]", directory.replaceAll("\\", "/") + "/")
+
+      const cachedBytes = () => page.evaluate(async (url) => {
+        const response = await fetch(url)
+
+        if (!response.ok) throw new Error(`Package read returned ${response.status}`)
+
+        return new Uint8Array(await response.arrayBuffer()).toBase64()
+      }, url.href)
+
+      const original = (await readFile(file)).toString("base64")
+      expect(await cachedBytes()).toEqual(original)
+      await replace()
+
+      await page.reload()
+      await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()
+      await expect(graph.getByRole("button", { name: "Export", exact: true })).toBeVisible()
+      expect(await cachedBytes()).toEqual(original)
+      await page.screenshot({ path: testInfo.outputPath(`replaced-package-${viewport.width}.png`) })
+    })
   })
 
   test(`reload explains a missing local package at ${viewport.width}px`, async ({ page }, testInfo) => {
