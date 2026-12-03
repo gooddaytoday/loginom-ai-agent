@@ -5210,7 +5210,10 @@ for (const width of [1280, 390]) {
     // The conversation opens at its newest row. Walk backwards through the virtualized failures.
     for (const [id, text] of [
       ["prt_manual_edit", "Вы изменили схему во время шага: шаг остановлен, ваши правки остались в окне"],
-      ["prt_graph_conflict", /Не удалось сверить состояние схемы Loginom/],
+      [
+        "prt_graph_conflict",
+        "Не удалось выполнить узел в Loginom · Не удалось сверить состояние схемы Loginom · попытка 1",
+      ],
       ["prt_unbound_failure", "Узел не выполнился: Поле «Выручка» не найдено"],
       ["prt_host_failure", "Хост Loginom уже выполняет другой запрос"],
       ["prt_launch_message", "Loginom сообщил после запуска: Нет доступа к источнику"],
@@ -5228,8 +5231,8 @@ for (const width of [1280, 390]) {
         .toBe(true)
 
       const message = row.getByText(text, { exact: true })
-      await message.scrollIntoViewIfNeeded()
       await expect(message).toBeVisible()
+      await message.scrollIntoViewIfNeeded()
       await expect(message).toBeInViewport({ ratio: 1 })
       await expect(diagramLink).toHaveCount(0)
       await expect(busyCode).toHaveCount(0)
@@ -5246,7 +5249,15 @@ for (const width of [1280, 390]) {
           const lines = [...range.getClientRects()]
 
           return {
-            fits: lines.length > 0 && lines.every((line) => line.left >= bounds.left - 1 && line.right <= bounds.right + 1),
+            fits:
+              lines.length > 0 &&
+              lines.every(
+                (line) =>
+                  line.left >= bounds.left - 1 &&
+                  line.right <= bounds.right + 1 &&
+                  line.top >= bounds.top - 1 &&
+                  line.bottom <= bounds.bottom + 1,
+              ),
             rows: new Set(lines.map((line) => Math.round(line.top))).size,
           }
         })
