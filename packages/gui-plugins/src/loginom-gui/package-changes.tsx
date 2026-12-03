@@ -61,6 +61,19 @@ async function latestReview(client: MountedSession["server"]["client"], sessionI
   } while (cursor && !signal.aborted)
 }
 
+async function readCopyOutcome(
+  session: MountedSession,
+  { copyPath, revision }: Pick<PackageChanges, "copyPath" | "revision">,
+  signal: AbortSignal,
+  client = session.server.client,
+) {
+  const reply = await client.rpc(packageCopy).status({ sessionID: session.id, copyPath, revision }, {
+    signal, location: { directory: session.directory },
+  })
+
+  return loadedOutcome(decodeStatus(reply))
+}
+
 export function PackageChangesCard(props: {
   changes: PackageChanges
   session: MountedSession
@@ -107,18 +120,12 @@ export function PackageChangesCard(props: {
   })
 
   onMount(async () => {
-    const owner = props.session
     const observedReplacement = replacementRequest()
 
     try {
-      const { copyPath, revision } = card()
-
-      const reply = await owner.server.client.rpc(packageCopy).status({ sessionID: owner.id, copyPath, revision }, {
-        signal: controller.signal, location: { directory: owner.directory },
-      })
+      const outcome = await readCopyOutcome(props.session, card(), controller.signal)
 
       if (controller.signal.aborted) return
-      const outcome = loadedOutcome(decodeStatus(reply))
 
       props.replacements.reconcile(observedReplacement, outcome)
       send({ kind: "loaded", outcome })
@@ -302,8 +309,8 @@ export function PackageChangesCard(props: {
       })()
 
       if (action === "replace") {
-        // A confirmed request can finish after the timeline recreates its card.
-        const settle = props.replacements.track(current, card())
+        const receipt = card()
+        const settle = props.replacements.track(current, receipt, () => readCopyOutcome(current, receipt, ctx.signal, client))
 
         void work.then(
           (outcome) => settle(transition(actionState, { kind: "success", outcome })),

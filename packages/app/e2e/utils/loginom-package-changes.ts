@@ -106,6 +106,7 @@ export async function setupPackageChanges(
     failedReplaceResponse?: "disconnect" | "unavailable"
     changed?: boolean
     schema?: boolean
+    replaceReply?: Promise<void>
     interrupted?: "saved" | "draft"
     interruptedDiscard?: boolean
     interruptedUndo?: boolean
@@ -307,6 +308,8 @@ export async function setupPackageChanges(
 
         const output = { path: original, backupPath: backup, recordID: backupRecordID }
         state.outcome = { kind: "replaced", ...output }
+
+        await options.replaceReply
 
         return { output }
       }

@@ -7,6 +7,10 @@ function receiptKey(session: MountedSession, changes: PackageChanges) {
   return JSON.stringify([session.key, session.directory, changes.copyPath, changes.revision])
 }
 
+function confirmsReplacement(outcome: Outcome) {
+  return outcome.kind === "replaced" || outcome.kind === "restored" || outcome.kind === "pendingRestore"
+}
+
 export function createReplacementRequests() {
   type Request = {
     key: string
@@ -20,16 +24,13 @@ export function createReplacementRequests() {
   function settle(request: Request, result: State) {
     if (!requests().includes(request)) return
 
-    // A confirmed journal outcome can settle this request before its RPC returns.
-    const previous = request.result()
-
-    if (previous && previous.outcome.kind !== "pendingReplace") return
-
     request.publish(result)
 
     // Keep an uncertain receipt, including its exact retry selection, across mounts.
-    if (result.outcome.kind === "pendingReplace") return
-    queueMicrotask(() => setRequests((current) => current.filter((entry) => entry !== request)))
+    if (result.outcome.kind !== "pendingReplace")
+      queueMicrotask(() => setRequests((current) => current.filter((entry) => entry !== request)))
+
+    return result
   }
 
   return {
@@ -39,7 +40,7 @@ export function createReplacementRequests() {
 
       return requests().find((request) => request.key === key && request.client === client)
     },
-    track(session: MountedSession, changes: PackageChanges) {
+    track(session: MountedSession, changes: PackageChanges, readStatus: () => Promise<Outcome>) {
       const [result, publish] = createSignal<State>()
       const request = { key: receiptKey(session, changes), client: session.server.client, result, publish }
 
@@ -47,12 +48,21 @@ export function createReplacementRequests() {
         [...current.filter((entry) => entry.key !== request.key || entry.client !== request.client), request],
       )
 
-      return (result: State) => settle(request, result)
+      return async (result: State) => {
+        if (result.outcome.kind !== "replaced" && result.outcome.kind !== "pendingReplace") return settle(request, result)
+
+        // The reply can outlive a restore in another tab. Read the journal after the reply arrives.
+        const outcome = await readStatus().catch((): Outcome => ({ kind: "unavailable" }))
+
+        // A draft alone cannot resolve a write whose response was lost.
+        return settle(request, result.outcome.kind === "replaced" || confirmsReplacement(outcome)
+          ? { kind: "ready", outcome }
+          : result)
+      }
     },
     reconcile(request: Request | undefined, outcome: Outcome) {
-      if (!request) return
-
-      if (outcome.kind === "replaced" || outcome.kind === "restored") settle(request, { kind: "ready", outcome })
+      if (request?.result()?.outcome.kind === "pendingReplace" && confirmsReplacement(outcome))
+        settle(request, { kind: "ready", outcome })
     },
   }
 }
