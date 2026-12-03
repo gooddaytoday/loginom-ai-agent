@@ -56,7 +56,8 @@ function savedPackageBrowser(storage) {
  const connection={Connected:true,UserName:saveReadBinding.username,Session:{get_FileStorage:async()=>storage}};
  const page={evaluate:(read,input)=>runInNewContext(`(${read})(input)`,{input,btoa,ReleaseObject:async()=>{},
   location:{origin:saveReadBinding.origin},
-  bg:{TBGFileOpenMode:{fomRead:'read'},app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}}},
+  bg:{TBGFileOpenMode:{fomRead:'read'},TBGShareFileMode:{sfmShareDenyWrite:2},
+   app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}}},
  })};
  return {pages:()=>[page]};
 }
@@ -74,8 +75,8 @@ test('an independent readback opens only the exact saved package in its bound se
  assert.equal(await savedCopyDigest(browser,saveReadPath,{...saveReadBinding,username:'other'}),null);
  assert.equal(await savedCopyDigest(browser,'/fixture/packages/other.lgp',saveReadBinding),null);
  assert.deepEqual(opened,[]);
- assert.equal(await savedCopyDigest(browser,saveReadPath,{...saveReadBinding,requireSizedFor:[digest]}),digest);
- assert.deepEqual(opened,[[saveReadPath,'read']]);
+ assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),digest);
+ assert.deepEqual(opened,[[saveReadPath,'read'],[saveReadPath,'read']]);
 });
 
 test('a Save readback confirms new bytes from streams without Size',async()=>{
@@ -92,14 +93,12 @@ test('a Save readback confirms new bytes from streams without Size',async()=>{
  assert.equal(baseline,saveReadHash(saved));
  saved=Buffer.from('saved package B');
  time+=1000;
- const options={...saveReadBinding,requireSizedFor:[baseline]};
- assert.equal(await savedCopyDigest(browser,saveReadPath,options),saveReadHash(saved));
+ assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),saveReadHash(saved));
 });
 
 for (const [when, streamNumber, advancesTime] of [
  ['during the first unsized read with the same timestamp',1,false],
  ['during the second unsized read with a newer timestamp',2,true],
- ['during the second unsized read with the same timestamp',2,false],
 ]) test('a same-size replacement '+when+' cannot report unchanged',async()=>{
  let saved=Buffer.from('saved package A');
  const replacement=Buffer.from('saved package B');
@@ -121,12 +120,11 @@ for (const [when, streamNumber, advancesTime] of [
  const baseline=await savedCopyDigest(browser,saveReadPath,saveReadBinding);
  assert.equal(baseline,saveReadHash(saved));
  remaining=streamNumber;
- const options=streamNumber===2&&!advancesTime ? {...saveReadBinding,requireSizedFor:[baseline]} : saveReadBinding;
- assert.equal(await savedCopyDigest(browser,saveReadPath,options),null);
- assert.equal(await savedCopyDigest(browser,saveReadPath,options),saveReadHash(replacement));
+ assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),null);
+ assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),saveReadHash(replacement));
 });
 
-test('a Save readback requires a valid modified time and cannot confirm an unsized proof digest',async()=>{
+test('a Save readback refuses unsized streams without a valid modified time',async()=>{
  const saved=Buffer.from('proof package');
  let time;
  const browser=savedPackageBrowser({
@@ -137,9 +135,37 @@ test('a Save readback requires a valid modified time and cannot confirm an unsiz
  time=new Date(NaN);
  assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),null);
  time=new Date(1000);
- const proof=saveReadHash(saved);
- assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),proof);
- assert.equal(await savedCopyDigest(browser,saveReadPath,{...saveReadBinding,requireSizedFor:[proof]}),null);
+ assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),saveReadHash(saved));
+});
+
+test('a second Save read refuses an unsized stream when FileStorage cannot deny writes',async()=>{
+ let available=true;
+ const saved=Buffer.from('proof package');
+ const browser=savedPackageBrowser({
+  GetFileInfo:async()=>({Size:saved.length,Time:new Date(1000)}),
+  OpenFile:async(_path,_mode,share)=>{
+   if (!available && share===2) throw Error('sharing violation');
+   return {ReadBuffer:async bytes=>{bytes.set(saved);available=false;}};
+  },
+ });
+ assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),null);
+});
+
+test('a sized readback rejects a same-size replacement during ReadBuffer',async()=>{
+ let saved=Buffer.from('saved package A');
+ const replacement=Buffer.from('saved package B');
+ const browser=savedPackageBrowser({
+  GetFileInfo:async()=>({Size:saved.length,Time:new Date(1000)}),
+  OpenFile:async()=>{
+   const snapshot=saved;
+   return {Size:snapshot.length,ReadBuffer:async bytes=>{
+    saved=replacement;
+    bytes.set(snapshot);
+   }};
+  },
+ });
+ assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),null);
+ assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),saveReadHash(replacement));
 });
 
 test('a Save readback uses the full 16 MiB limit for both baseline and stored copies',async()=>{
@@ -158,10 +184,10 @@ test('a Save readback uses the full 16 MiB limit for both baseline and stored co
  sized=true;
  saved=Buffer.alloc(16*1024*1024,42);
  assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),saveReadHash(saved));
- assert.equal(opened,3);
+ assert.equal(opened,4);
  saved=Buffer.alloc(16*1024*1024+1);
  assert.equal(await savedCopyDigest(browser,saveReadPath,saveReadBinding),null);
- assert.equal(opened,3);
+ assert.equal(opened,4);
 });
 
 test('a lost Save response still reconciles within the inspect wire budget at 200 nodes', async()=>{

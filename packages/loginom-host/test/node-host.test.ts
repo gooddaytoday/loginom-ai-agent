@@ -231,7 +231,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       if (operation === 'write-outcome.prepare') {
         const intent = writeIntent(input, {document_id:'doc',workflow_ref:{workflow_id:'workflow'},package_ref:{path}},
           {owner,knownOperation:operationId=>receipts.has(operationId)});
-        if (intent.effect === 'save') intent.baseline.savedDigest = digest(intent.baseline.packagePath) ?? 'a'.repeat(64);
+        if (intent.effect === 'save' && intent.baseline.packagePath !== ${JSON.stringify(restartPath)})
+          intent.baseline.savedDigest = digest(intent.baseline.packagePath) ?? 'a'.repeat(64);
         reply(intent);
       }
       if (operation === 'checkStepState') {
@@ -292,13 +293,11 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         const connection = {Connected:true, UserName:'fixture', Session:{get_FileStorage:async () => storage}};
         const browser = {pages: () => [{evaluate: (read, input) => runInNewContext('(' + read + ')(input)', {
           input, btoa, ReleaseObject:async () => {}, bg:{
-            TBGFileOpenMode:{fomRead:'read'}, app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}},
+            TBGFileOpenMode:{fomRead:'read'}, TBGShareFileMode:{sfmShareDenyWrite:2},
+            app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}},
           },
         })}]};
-        void savedCopyDigest(browser, input.packagePath, {
-          copy: input.copy,
-          requireSizedFor: [input.baselineDigest, input.proofDigest],
-        }).then(value =>
+        void savedCopyDigest(browser, input.packagePath, {copy:input.copy}).then(value =>
           reply(value ?? (input.packagePath === ${JSON.stringify(target)} ? 'b'.repeat(64) : null)));
         return;
       }
@@ -675,11 +674,9 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     for (const { sourceFile } of copyPreparations) expect(await readFile(sourceFile)).toEqual(expectedCopy)
     expect((await readFile(publications, "utf8")).trim().split("\n")).toEqual(copyPreparations.map(item => item.operation))
     await writeFile(unsizedReadback, restartPath)
-    expect(await check("restart-save-chat", "restart-save")).toMatchObject({ status: "unknown", readback: "unavailable" })
-    await writeFile(unsizedReadback, replacedPath)
-    await writeFile(savedCopies[replacedPath], "previous saved copy")
-    expect(await check("restart-replaced-chat", "restart-replaced")).toMatchObject({ status: "unknown", readback: "unavailable" })
-    await writeFile(savedCopies[replacedPath], "replacement from another session")
+    expect(await check("restart-save-chat", "restart-save")).toMatchObject({
+      status: "applied", readback: "observed", step: { outcome: "completed", save: { path: restartPath } },
+    })
     await writeFile(unsizedReadback, "")
     expect(await checkBeforeContinue("restart-save-chat")).toEqual({ ready: true })
     expect(await check("restart-save-chat", "restart-save")).toMatchObject({
@@ -721,6 +718,10 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     controller.abort(Error("Check cancelled"))
     expect(await pending).toMatchObject({ message: "Check cancelled" })
     await waitForReadbackMarker(readbackClosed)
+    await writeFile(unsizedReadback, missingModulePath)
+    await writeFile(savedCopies[missingModulePath], "previous saved copy")
+    expect(await check("restart-missing-module-chat", "restart-missing-module"))
+      .toMatchObject({ status: "not_applied", readback: "unchanged" })
   } finally {
     await host.close()
   }

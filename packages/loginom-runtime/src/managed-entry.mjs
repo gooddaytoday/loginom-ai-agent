@@ -667,7 +667,7 @@ async function handle(message) {
         if (intent.effect === "save") {
           const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
           intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath,
-            { origin: state.owner.origin, username: state.owner.account })
+            { origin: state.owner.origin, username: state.owner.account, sizedOnly: true })
         }
         controller.signal.throwIfAborted()
         send({ id: message.id, result: intent })
@@ -685,13 +685,12 @@ async function handle(message) {
       try {
         await schemaRead
         controller.signal.throwIfAborted()
-        const { packagePath, baselineDigest, proofDigest, copy } = message.input
+        const { packagePath, copy } = message.input
         const digest = await savedCopyDigest(state.browser, packagePath, {
           origin: state.owner.origin,
           username: state.owner.account,
-          ...(copy
-            ? { limit: maxCopyPackageBytes, pathname: state.owner.pathname, copy }
-            : { limit: maxPackageBytes, requireSizedFor: [baselineDigest, proofDigest] }),
+          limit: copy ? maxCopyPackageBytes : maxPackageBytes,
+          ...(copy && { pathname: state.owner.pathname, copy }),
         })
         controller.signal.throwIfAborted()
         send({ id: message.id, result: digest })
