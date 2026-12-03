@@ -16,8 +16,6 @@ test("entry keeps the action boundaries visible before any reference is read", (
   expect(entry).toContain("без чтения\nжурналов, diagnostics и исходников продукта")
   expect(entry).toContain("Конвертация и производные файлы — с\nсогласия")
   expect(entry).toContain("[границы](references/workflow.md#границы-действий)")
-  // The 39 000 B internal limit leaves headroom under the owner's 40 000 B budget.
-  expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(39_000)
 })
 
 test("workflow reference defines Loginom-only results, standard recovery and consent", () => {

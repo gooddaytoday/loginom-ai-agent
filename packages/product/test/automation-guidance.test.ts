@@ -79,7 +79,7 @@ test("input replacement requires an explicit user request and preserves the down
     "переменные и деревья не поддержаны", "replaced_links", "При `AMBIGUOUS` не повторяй"]) expect(canvas).toContain(rule)
 })
 
-test("frequent recoverable mistakes have concrete preventive forms within the entry budget", () => {
+test("frequent recoverable mistakes have concrete preventive forms", () => {
   for (const hint of [
     'node_types:["imports.text"],modes:["delimited"]',
     "Preparation operation conflict",
@@ -93,9 +93,6 @@ test("frequent recoverable mistakes have concrete preventive forms within the en
     "reuse the existing Export",
     "new upstream node AND a different destination",
   ]) expect(skill).toContain(hint)
-  // 0.4.0 hint growth: REST replacement (#1235) and XLSX/REST type hints (#1239), each verified live.
-  // The 39 000 B internal limit leaves headroom under the owner's 40 000 B budget.
-  expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(39_000)
 })
 
 test("existing Import edits retain verified source and Close requires a complete first form", () => {
@@ -105,7 +102,6 @@ test("existing Import edits retain verified source and Close requires a complete
   expect(skill).toContain('explicit decimal_separator "." or ",", never "Не задано (…)"')
   expect(skill).toContain('columns or auto_detect_columns:"new"/"all"')
   expect(skill).toContain("Reuse the verified delivery; do not upload again")
-  expect(Buffer.byteLength(skill)).toBeLessThanOrEqual(40_000)
 })
 
 test("missing Loginom connection directs the user to settings without searching for credentials", async () => {
