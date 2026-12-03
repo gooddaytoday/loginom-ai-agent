@@ -581,6 +581,14 @@ export async function readSavedPackageFacts({file, before}) {
     file:{mtime, size:bytes.length, hash:createHash('sha256').update(bytes).digest('hex')}}};
 }
 
+export function savedNodeSettings(graphs) {
+  const hash = element => createHash('sha256').update(element.toString()).digest('hex');
+  return graphs.flatMap(graph => graph.nodes.flatMap(({guid,element}) => {
+    const component = child(element,'Component'), engine = child(component,'Engine');
+    return component && engine ? [{node_id:guid,component_sha256:hash(component),engine_sha256:hash(engine)}] : [];
+  }));
+}
+
 export async function compareSavedPackageGraph({bytes, graphs, before, intendedLabels = new Map()}) {
   const expected = new Map(before.nodes.map(node => [guid(node.id), node]));
   if (!expected.size || expected.size !== before.nodes.length) throw Error('Pre-save node identity unavailable');
