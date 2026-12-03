@@ -519,7 +519,7 @@ test('a known storage denial has no effect and a later authorized save can proce
   const {files, native, runtime, server} = await fixture(t);
   const create = native.CreateFile.bind(native);
   native.CreateFile = () => { throw Error('System error, (OS Code 13): Permission denied'); };
-  await assert.rejects(server.execute('save-version'), {code:'access_denied'});
+  await assert.rejects(server.execute('save-version'), {code:'access_denied', data:{path:firstVersion}});
   assert.equal(files.has(firstVersion), false);
   native.CreateFile = create;
   assert.equal((await runtime().execute('save-version')).path, firstVersion);

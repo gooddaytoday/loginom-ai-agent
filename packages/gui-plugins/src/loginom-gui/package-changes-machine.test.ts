@@ -49,13 +49,31 @@ test.each(writes)("a lost $action reply keeps its exact retry in the card and af
   const lost = transition(working, { kind: "failure", failure: "unconfirmed", replacement })
   expect(canRecover(lost.outcome, write.retry)).toBe(true)
   expect(transition(lost, { kind: "start", action: write.retry }).kind).toBe("working")
+  expect(transition(lost, { kind: "refresh" })).toEqual(lost)
 
   const reloaded = ready(loadedOutcome(write.status))
   expect(reloaded.outcome).toEqual(lost.outcome.kind === "pendingDiscard" ? { kind: "pendingDiscard", recorded: true } : lost.outcome)
+  expect(transition(reloaded, { kind: "refresh" })).toEqual(reloaded)
   const retrying = transition(reloaded, { kind: "start", action: write.retry })
   expect(retrying.kind).toBe("working")
   const lostAgain = transition(retrying, { kind: "failure", failure: "unconfirmed", replacement })
   expect(canRecover(lostAgain.outcome, write.retry)).toBe(true)
+})
+
+test("refreshing a settled version waits for status and accepts a draft after external undo", () => {
+  const saved = ready({ kind: "saved", path: version, name: "Продажи — v2.lgp", recordID: versionID })
+
+  const refreshing = transition(saved, { kind: "refresh" })
+  expect(refreshing.kind).toBe("loading")
+  expect(transition(refreshing, { kind: "start", action: "undo" })).toEqual(refreshing)
+  expect(transition(refreshing, { kind: "loaded", outcome: { kind: "draft" } })).toEqual(ready({ kind: "draft" }))
+})
+
+test("refreshing during a write leaves its completion in charge of the card", () => {
+  const writing = transition(ready({ kind: "draft" }), { kind: "start", action: "save" })
+
+  expect(transition(writing, { kind: "refresh" })).toEqual(writing)
+  expect(transition(writing, { kind: "loaded", outcome: { kind: "draft" } })).toEqual(writing)
 })
 
 test("a known save denial leaves the draft available for a later authorized save", () => {

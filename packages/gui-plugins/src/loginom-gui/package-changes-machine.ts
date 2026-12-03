@@ -34,6 +34,7 @@ export type Event =
   | { kind: "cancel" }
   | { kind: "failure"; failure: Failure; replacement?: Replacement }
   | { kind: "success"; outcome: Outcome }
+  | { kind: "refresh" }
   | { kind: "loaded"; outcome: Outcome }
   | { kind: "open" }
   | { kind: "opened"; ok: boolean }
@@ -71,6 +72,14 @@ export function canRecover(outcome: Outcome, action?: Action) {
 }
 
 export function transition(state: State, event: Event): State {
+  if (event.kind === "refresh") {
+    // A status read can precede admission of a write whose response was lost.
+    if (state.kind !== "ready" || state.failure === "unconfirmed" || state.outcome.kind.startsWith("pending"))
+      return state
+
+    return initial
+  }
+
   if (state.kind === "loading") return event.kind === "loaded" ? { kind: "ready", outcome: event.outcome } : state
 
   if (state.kind === "opening") {

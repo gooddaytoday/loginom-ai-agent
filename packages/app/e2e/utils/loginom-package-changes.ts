@@ -101,7 +101,7 @@ export async function setupPackageChanges(
     running?: boolean
     changed?: boolean
     legacySchemaUrl?: boolean
-    saveDenied?: boolean
+    saveDenied?: "policy" | "folder"
     interrupted?: "saved" | "draft"
     interruptedDiscard?: boolean
     interruptedUndo?: boolean
@@ -262,7 +262,10 @@ export async function setupPackageChanges(
       }
 
       if (method === "save-version" && options.saveDenied)
-        return new MockRpcError({ type: "access_denied", message: "Нет прав для изменения пакета.", data: {} })
+        return new MockRpcError({
+          type: "access_denied", message: "Нет прав для изменения пакета.",
+          data: options.saveDenied === "folder" ? { path: version } : {},
+        })
 
       if (method === "save-version" && options.interrupted === "draft") {
         state.outcome = { kind: "pending", action: "save-version" }

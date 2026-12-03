@@ -223,7 +223,7 @@ for (const width of [1440, 390]) {
       { method: "save-version", input: { sessionID, revision } },
       { method: "undo-save", input: { sessionID, path: version, recordID: savedRecordID } },
     ])
-    expect(statusReads()).toBe(1)
+    expect(statusReads()).toBe(3)
   })
 
   test(`checks a lost publication reply across the diagram and conversation at ${width}px`, async ({ page }, testInfo) => {
@@ -241,6 +241,7 @@ for (const width of [1440, 390]) {
     await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
     await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
     await expect(page.getByRole("alert")).toContainText("Не удалось подтвердить результат")
+    await expect(page.getByRole("button", { name: "Сохранить новой версией" })).toHaveCount(0)
     await check().click()
     await expect(page.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toContainText(version)
     await page.getByRole("button", { name: "Вернуться к разговору" }).click()
@@ -250,7 +251,7 @@ for (const width of [1440, 390]) {
       { method: "check-save", input: { sessionID, revision, copyPath: copy } },
     ])
     expect(state.publications).toBe(1)
-    expect(statusReads()).toBe(1)
+    expect(statusReads()).toBe(2)
   })
 }
 
@@ -278,6 +279,28 @@ for (const width of [1280, 390]) {
     await expect(importer).not.toHaveAccessibleDescription("Изменён")
   })
 }
+
+test("returning from the diagram reads a version undone in another tab", async ({ page, context }) => {
+  const state = packageChangesState()
+  const first = await setupPackageChanges(page, { review: "changes", state })
+  await first.card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect(first.card.getByRole("status")).toContainText(first.version)
+  await first.card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+  await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
+
+  const otherTab = await context.newPage()
+  const second = await setupPackageChanges(otherTab, { review: "changes", state })
+  await expect(second.card.getByRole("status")).toContainText(first.version)
+  await second.card.getByRole("button", { name: "Отменить сохранение" }).click()
+  await expect(second.card.getByRole("status")).toHaveText(first.copy)
+  await page.bringToFront()
+
+  await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+  await expect(first.card.getByRole("status")).toHaveText(first.copy)
+  await expect(first.card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+  await expect(first.card.getByRole("button", { name: "Открыть", exact: true })).toHaveCount(0)
+  expect(first.calls).toEqual([{ method: "save-version", input: { sessionID: first.sessionID, revision: first.revision } }])
+})
 
 test("keeps the Save card when its diagram belongs to another revision", async ({ page }) => {
   const { card } = await setupPackageChanges(page, { review: "changes", wrongSchemaRevision: true })

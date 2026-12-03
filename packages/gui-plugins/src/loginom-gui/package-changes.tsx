@@ -5,7 +5,7 @@ import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
 import { For, Match, Show, Switch, createMemo, onCleanup, onMount } from "solid-js"
 import type definition from "./index"
-import { canRecover, loadedOutcome, transition, type Action, type Outcome, type Replacement } from "./package-changes-machine"
+import { canRecover, loadedOutcome, type Action, type Outcome, type Replacement } from "./package-changes-machine"
 import { createPackageChangeActions, type PackageChangeActions } from "./package-changes-model"
 import { comparisonRows, nodeRows, packageChangeDiagram, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
@@ -94,9 +94,13 @@ export function PackageChangesCard(props: {
 
   const editing = () => props.session.server.data.session.status(props.session.id) === "running"
   const controller = new AbortController()
-  onCleanup(() => controller.abort())
+  onCleanup(() => {
+    controller.abort()
+
+    if (state().kind === "confirming") send({ kind: "cancel" })
+  })
   onMount(async () => {
-    if (state().kind !== "loading") return
+    if (send({ kind: "refresh" }).kind !== "loading") return
     const owner = props.session
 
     try {
@@ -293,8 +297,8 @@ export function PackageChangesCard(props: {
         return
       }
 
-      const failure = rpcFailure(Option.getOrUndefined(decodeRpcError(error)))
-      send({ kind: "failure", failure: action === "save" && failure === "forbidden" ? "saveForbidden" : failure, replacement })
+      const failure = rpcFailure(Option.getOrUndefined(decodeRpcError(error)), action)
+      send({ kind: "failure", failure, replacement })
     }
   }
 

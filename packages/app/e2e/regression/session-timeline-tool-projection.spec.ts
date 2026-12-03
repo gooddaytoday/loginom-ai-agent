@@ -579,15 +579,20 @@ test("returns to the draft when the interrupted save was not applied", async ({ 
   ])
 })
 
-test("names the original folder when Loginom refuses to save a new version", async ({ page }) => {
-  const { card, calls, copy, revision, sessionID } = await setupPackageChanges(page, { saveDenied: true })
-  const save = card.getByRole("button", { name: "Сохранить новой версией" })
-  await save.click()
-  await expect(card.getByRole("alert")).toHaveText("Нет прав для сохранения новой версии в папке «/analyst».")
-  await expect(card.getByRole("status")).toHaveText(copy)
-  await expect(save).toBeEnabled()
-  expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
-})
+for (const [reason, message] of [
+  ["policy", "Нет прав на это действие."],
+  ["folder", "Нет прав для сохранения новой версии в папке «/analyst»."],
+] as const) {
+  test(`explains why saving a version was denied by ${reason}`, async ({ page }) => {
+    const { card, calls, copy, revision, sessionID } = await setupPackageChanges(page, { saveDenied: reason })
+    const save = card.getByRole("button", { name: "Сохранить новой версией" })
+    await save.click()
+    await expect(card.getByRole("alert")).toHaveText(message)
+    await expect(card.getByRole("status")).toHaveText(copy)
+    await expect(save).toBeEnabled()
+    expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
+  })
+}
 
 for (const reload of [false, true]) {
   test(`finishes an interrupted discard ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
