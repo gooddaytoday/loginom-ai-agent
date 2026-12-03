@@ -109,6 +109,7 @@ type Input = {
   projection: Projection
   revealActivity?: (matches: (ref: PartRef) => boolean) => void
   working: Accessor<boolean>
+  keepToolVisible?: (turnID: string, toolID: string) => boolean
   showHeader: Accessor<boolean>
   extraHeaderHeight?: Accessor<number>
   /** Whether the timeline follows the newest content. Drives every anchoring decision. */
@@ -241,6 +242,7 @@ export function createTimelineVirtualizer(input: Input) {
       input.projection.rows(),
       input.projection.messageByID(),
       input.working() ? input.projection.activeMessageID() : undefined,
+      input.keepToolVisible,
     ),
   )
 
@@ -269,7 +271,12 @@ export function createTimelineVirtualizer(input: Input) {
 
   const rangeExtractor = createMemo(() => {
     const id = input.projection.activeMessageID()
-    const active = id ? rows().findLastIndex((row) => row.userMessageID === id) : -1
+    const active = id
+      ? rows().findLastIndex(
+          (row) =>
+            row.userMessageID === id && !(Predicate.isTagged(row, "TurnPresentation") && row.placement === "footer"),
+        )
+      : -1
     const initialTail = coldTailOnly() && input.follow.following()
     const anchor = input.follow.anchor()
     const anchored = anchor ? rowKeys().indexOf(visibleKey(anchor.key)) : -1
