@@ -212,14 +212,40 @@ test("the updater uses the saved Desktop service's network config", async () => 
   const root = mkdtempSync(join(tmpdir(), "loginom-update-profile-"))
 
   try {
-    const config = join(root, "profile")
-    mkdirSync(config)
-    writeFileSync(join(root, "loginom-ai-agent.json"), '{"network":"online"}')
-    writeFileSync(join(root, "service-desktop.json"), JSON.stringify({ env: { LOGINOM_AI_AGENT_CONFIG_DIR: config } }))
-    writeFileSync(join(config, "loginom-ai-agent.jsonc"), '{ "network": "intranet" }')
-    expect(await desktopUpdateNetwork(root)).toBe("intranet")
-    writeFileSync(join(config, "loginom-ai-agent.jsonc"), "{invalid}")
-    expect(await desktopUpdateNetwork(root)).toBe("device")
+    const config = join(root, "config")
+    const state = join(root, "state")
+    const profile = join(root, "profile")
+    const policyPath = join(root, "policy.json")
+
+    for (const dir of [config, state, profile]) mkdirSync(dir)
+    writeFileSync(join(config, "loginom-ai-agent.json"), '{"network":"online"}')
+    writeFileSync(join(state, "service-desktop.json"), JSON.stringify({ env: { LOGINOM_AI_AGENT_CONFIG_DIR: profile } }))
+    const file = join(profile, "loginom-ai-agent.jsonc")
+
+    const check = async () => readUpdateSettings({
+      policyPath,
+      s3Path: join(root, "updates-s3.json"),
+      feed,
+      github,
+      preference: null,
+      network: await desktopUpdateNetwork(config, state),
+    })
+
+    expect((await check()).sources.map((source) => source.kind)).toEqual(["github", "s3"])
+    writeFileSync(file, '{ "network": "device" }')
+    expect(await check()).toMatchObject({ blocked: "device", enabled: false, sources: [] })
+    writeFileSync(file, '{ "network": "intranet" }')
+    expect(await check()).toMatchObject({ blocked: "intranet", enabled: false, sources: [] })
+    writeFileSync(policyPath, JSON.stringify({ feedUrl: override }))
+    expect(await check()).toMatchObject({
+      enabled: true,
+      origin: "https://admin.example.test",
+      sources: [{ kind: "generic", feed: override + "stable/" }],
+    })
+    writeFileSync(policyPath, JSON.stringify({ network: "device", feedUrl: override }))
+    expect(await check()).toMatchObject({ blocked: "device", enabled: false, sources: [] })
+    writeFileSync(policyPath, "{invalid}")
+    await expect(check()).rejects.toThrow("LOGINOM_UPDATE_POLICY_INVALID")
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

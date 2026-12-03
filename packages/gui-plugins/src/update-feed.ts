@@ -1,6 +1,7 @@
-import { Product } from "@loginom-ai-agent/product"
+import { Product, productChannel, productSlug } from "@loginom-ai-agent/product"
 import { readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import {
@@ -30,9 +31,9 @@ const serviceConfig = Schema.decodeUnknownSync(
 )
 
 /** Match the config used by the bundled CLI, including an override saved for Desktop's service. */
-export async function desktopUpdateNetwork(config: string) {
+export async function desktopUpdateNetwork(config: string, state: string) {
   try {
-    const saved = serviceConfig(await readFile(join(config, "service-desktop.json"), "utf8"))
+    const saved = serviceConfig(await readFile(join(state, "service-desktop.json"), "utf8"))
 
     return NetworkMode.readPreference(saved.env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? config)
   } catch (error) {
@@ -40,6 +41,25 @@ export async function desktopUpdateNetwork(config: string) {
 
     return "device"
   }
+}
+
+/** Resolve the same channel-specific Desktop profile for updater checks and WSL installs. */
+export async function readDesktopUpdateSettings(input: {
+  channel: Parameters<typeof productChannel>[0]
+  preference: UpdateChannel | null
+}) {
+  const slug = productSlug(productChannel(input.channel))
+  const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), slug)
+  const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), slug)
+
+  return readUpdateSettings({
+    policyPath: updatePolicyPath(process.platform, process.env.ProgramData),
+    s3Path: join(process.resourcesPath, "updates-s3.json"),
+    feed: Product.updateFeed,
+    github: Product.updateGithub,
+    preference: input.preference,
+    network: await desktopUpdateNetwork(config, state),
+  })
 }
 
 function updateSettings(feed: string | null, preference: UpdateChannel | null | undefined, policy: UpdateAdminPolicy = {}) {

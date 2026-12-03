@@ -139,7 +139,7 @@
         "packages/cli/test/updater-install.test.ts",
         "packages/gui-plugins/src/updater/{action.ts,actions.tsx,contract.ts,machine.ts,manual-download.ts,renderer.tsx,section.tsx,i18n/{en,ru}.ts}",
         "packages/plugin/src/gui/updater.ts",
-        "packages/app/e2e/regression/settings.spec.ts",
+        "packages/app/src/entry.tsx", "packages/app/e2e/regression/settings.spec.ts",
         "packages/app/e2e/utils/settings-wsl.{fixture.tsx,html}"
       ],
       "note": "LAB-3264: Desktop resolves its update network and feed from the configured profile and machine policy. Report disabled reasons and update states over IPC, restrict managed downloads to the policy origin, and verify manual installers before revealing the file."

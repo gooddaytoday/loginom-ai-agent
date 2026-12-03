@@ -24,6 +24,7 @@ export default {
   "check.failed": "The update could not be checked or downloaded.",
   "check.signature": "The update signature was rejected.",
   "check.hash": "The installer checksum did not match. Download it again.",
+  "check.changed": "The installer version has changed. Check for updates again before downloading.",
   "check.blocked.device": "In This computer only mode, your administrator downloads updates.",
   "check.blocked.intranet": "Your administrator must configure an organization update source.",
   "check.blocked.policy": "Updates are disabled by your administrator.",

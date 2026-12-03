@@ -53,7 +53,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const runWindow = (effect: WindowUpdaterEffect) => {
     if (effect.type === "toast-failed")
-      return void showToast({ title: ctx.t("common.requestFailed"), description: effect.message })
+      return void showToast({ title: ctx.t("common.requestFailed"), description: ctx.t("check.failed") })
     const attempt = effect.attempt
     const chunk = Promise.withResolvers<never>()
     const timer = setTimeout(() => chunk.reject(new Error()), ACTION_CHUNK_TIMEOUT_MS)
@@ -68,12 +68,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
             dispatchWindow({ type: "action.settled", attempt }),
           )
         },
-        (cause: unknown) =>
-          dispatchWindow({
-            type: "action.failed",
-            attempt,
-            message: cause instanceof Error && cause.message ? cause.message : undefined,
-          }),
+        () => dispatchWindow({ type: "action.failed", attempt }),
       )
   }
 
@@ -93,16 +88,16 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   ctx.add(TitlebarItem, () => {
     const current = state()
-    const installing = current?.status === "installing"
+    const busy = current?.status === "installing" || (current?.status === "downloading" && current.delivery === "manual")
     const ready = current?.status === "ready" || current?.status === "download-required"
 
-    if (!ready && !installing) return
+    if (!ready && !busy) return
 
     return {
       id: "update",
       label: ctx.t("status.label"),
       title: ctx.t(updaterAction(current, windowState()).label),
-      busy: installing,
+      busy,
       run: () => act("install"),
     }
   })

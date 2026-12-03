@@ -1,12 +1,12 @@
 import { dialog } from "electron"
-import { homedir } from "node:os"
-import { join } from "node:path"
 import { Effect, Exit, Schema, Scope } from "effect"
-import { Product, productChannel, productSlug } from "@loginom-ai-agent/product"
+import { Product } from "@loginom-ai-agent/product"
 import { builtinMainContext } from "@opencode/plugin/gui/builtin"
 import { MenubarItem, type Plugin } from "@opencode/plugin/gui/main"
 import { Updater, type UpdaterState } from "@opencode/plugin/gui/updater"
+import { updateErrorKey, updateStatus } from "./action"
 import { logContext } from "./log"
+import type { readDesktopUpdateSettings } from "../update-feed"
 import { make } from "./machine"
 import { systemProxyPreference } from "./proxy-preference"
 
@@ -29,47 +29,53 @@ const setup: Plugin.MainSetup = async (ctx) => {
 
   const mac = process.platform === "darwin"
 
-  const settings =
-    build.packaged && build.channel !== "dev"
-      ? await (async () => {
-          const preference = builtin.storage.store("channel", {
-            schema: Schema.NullOr(Schema.Literals(["stable", "unstable"])),
-            initial: null,
-            from: { settings: "channel", file: Product.stores.updater },
-          })
+  const publish = { changed: () => {} }
+  let settings: Awaited<ReturnType<typeof readDesktopUpdateSettings>> | undefined
+  let invalid = false
 
-          const { desktopUpdateNetwork, readUpdateSettings, updatePolicyPath } = await import("../update-feed")
-          const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), productSlug(productChannel(build.channel)))
-
-          try {
-            return readUpdateSettings({
-              policyPath: updatePolicyPath(process.platform, process.env.ProgramData),
-              s3Path: join(process.resourcesPath, "updates-s3.json"),
-              preference: preference.value,
-              feed: Product.updateFeed,
-              github: Product.updateGithub,
-              network: await desktopUpdateNetwork(config),
-            })
-          } catch {
-            ctx.log.write("error", "updater administrator policy or product feed rejected")
-
-            return { enabled: false as const, network: "device" as const, blocked: "invalid" as const }
-          }
-        })()
-      : undefined
-
-  if (ctx.signal.aborted) return
   const scope = Scope.makeUnsafe()
   ctx.onCleanup(() => runPromise(Scope.close(scope, Exit.void)))
 
-  const platform = settings?.enabled
-    ? await import("./platform").then((module) =>
-        runPromise(module.make(settings.sources, () => proxy.value, settings.origin).pipe(Scope.provide(scope))),
-      )
+  const platform = build.packaged && build.channel !== "dev"
+    ? await (async () => {
+        const preference = builtin.storage.store("channel", {
+          schema: Schema.NullOr(Schema.Literals(["stable", "unstable"])),
+          initial: null,
+          from: { settings: "channel", file: Product.stores.updater },
+        })
+
+        const [{ readDesktopUpdateSettings }, module] = await Promise.all([
+          import("../update-feed"),
+          import("./platform"),
+        ])
+
+        if (ctx.signal.aborted) return undefined
+
+        const read = async () => {
+          const previous = settings
+          const wasInvalid = invalid
+
+          try {
+            settings = await readDesktopUpdateSettings({ channel: build.channel, preference: preference.value })
+            invalid = false
+          } catch {
+            ctx.log.write("error", "updater administrator policy or product feed rejected")
+            settings = undefined
+            invalid = true
+          }
+
+          if (previous?.blocked !== settings?.blocked || previous?.network !== settings?.network ||
+            previous?.origin !== settings?.origin || wasInvalid !== invalid)
+            publish.changed()
+
+          return settings
+        }
+
+        return runPromise(module.make(read, () => proxy.value).pipe(Scope.provide(scope)))
+      })()
     : undefined
 
   if (ctx.signal.aborted) return
-  const publish = { changed: () => {} }
 
   const updater = await runPromise(
     make({
@@ -91,11 +97,11 @@ const setup: Plugin.MainSetup = async (ctx) => {
   )
 
   const view = (state: UpdaterState): UpdaterState => {
-    if (state.status === "disabled")
+    if (state.status === "disabled" || invalid || settings?.enabled === false)
       return {
         status: "disabled",
-        reason: settings?.blocked ?? "unavailable",
-        ...(settings && { network: settings.network }),
+        reason: invalid ? "invalid" : settings?.blocked ?? "unavailable",
+        ...(invalid ? { network: "device" as const } : settings && { network: settings.network }),
       }
 
     return {
@@ -106,63 +112,74 @@ const setup: Plugin.MainSetup = async (ctx) => {
     }
   }
 
-  const provider = ctx.provide(Updater, {
-    state: () => view(updater.state()),
-    check: () => runPromise(updater.check).then(view),
-    install: () => runPromise(updater.install),
-  })
-
-  publish.changed = () => provider.changed()
-
-  const show = Effect.gen(function* () {
-    const state = yield* updater.check
-
-    if (state.status === "error") {
-      yield* promise(() =>
-        dialog.showMessageBox({
-          type: "error",
-          message: ctx.t(
-            state.message === "LOGINOM_UPDATE_SIGNATURE_INVALID" ? "check.signature" : "dialog.checkFailed.message",
-          ),
-          title: ctx.t("dialog.checkFailed.title"),
-        }),
-      )
-
-      return
-    }
-
-    if (state.status === "up-to-date") {
-      yield* promise(() =>
-        dialog.showMessageBox({
-          type: "info",
-          message: ctx.t("dialog.upToDate.message"),
-          title: ctx.t("dialog.upToDate.title"),
-        }),
-      )
-
-      return
-    }
-
-    if (state.status !== "ready") return
+  const confirm = Effect.fnUntraced(function* (
+    state: Extract<UpdaterState, { status: "ready" | "download-required" }>,
+  ) {
+    const manual = state.status === "download-required"
 
     const response = yield* promise(() =>
       dialog.showMessageBox({
         type: "info",
-        message: ctx.t("dialog.ready.message", { version: state.version }),
-        title: ctx.t("dialog.ready.title"),
-        buttons: [ctx.t("dialog.restart"), ctx.t("dialog.later")],
+        message: ctx.t(manual ? "manual.description" : "dialog.ready.message", { version: state.version }),
+        title: ctx.t(manual ? "manual.title" : "dialog.ready.title"),
+        buttons: [ctx.t(manual ? "action.download" : "dialog.restart"), ctx.t("dialog.later")],
         defaultId: 0,
         cancelId: 1,
       }),
     )
 
-    // A failed install returns the updater to ready, so the user can retry from the menu.
-    if (response.response === 0)
-      yield* updater.install.pipe(
-        Effect.catch((error) => Effect.logWarning("update install failed", { message: error.message })),
+    if (response.response === 0 && !ctx.signal.aborted)
+      yield* updater.install(manual ? state.version : undefined).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("update install failed", { message: error.message }).pipe(
+            Effect.andThen(promise(() =>
+              dialog.showMessageBox({
+                type: "error",
+                message: ctx.t(updateErrorKey(error.message)),
+                title: ctx.t("dialog.checkFailed.title"),
+              }),
+            )),
+          ),
+        ),
       )
   })
 
+  const show = Effect.gen(function* () {
+    const state = view(yield* updater.check)
+
+    if (ctx.signal.aborted) return
+
+    if (state.status === "error" || state.status === "disabled" || state.status === "up-to-date") {
+      const message = state.status === "up-to-date" ? "dialog.upToDate.message" : updateStatus(state).key
+
+      yield* promise(() =>
+        dialog.showMessageBox({
+          type: state.status === "error" ? "error" : "info",
+          message: ctx.t(message),
+          title: ctx.t(state.status === "up-to-date" ? "dialog.upToDate.title" : "dialog.checkFailed.title"),
+        }),
+      )
+
+      return
+    }
+
+    if (state.status !== "ready" && state.status !== "download-required") return
+
+    yield* confirm(state)
+  })
+
+  const provider = ctx.provide(Updater, {
+    state: () => view(updater.state()),
+    check: () => runPromise(updater.check).then(view),
+    install: () => {
+      const current = updater.state()
+
+      return runPromise(current.status === "download-required" ? confirm(current) : updater.install())
+    },
+    download: ({ version }) => runPromise(updater.install(version)),
+  })
+
+  publish.changed = () => provider.changed()
   ctx.add(
     MenubarItem,
     (): MenubarItem => ({
@@ -172,8 +189,8 @@ const setup: Plugin.MainSetup = async (ctx) => {
       after: mac ? "about" : "logs.export",
       enabled: () => !!platform,
       run(window) {
-        if (window) provider.emit("check", null, window.id)
-        else if (build.channel !== "beta" && !platform?.externalInstall) void runFork(show)
+        if (window && view(updater.state()).status !== "disabled") provider.emit("check", null, window.id)
+        else void runFork(show)
       },
     }),
   )

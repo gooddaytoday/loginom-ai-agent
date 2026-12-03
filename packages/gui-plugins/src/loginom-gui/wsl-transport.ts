@@ -1,24 +1,21 @@
 import { addAbortListener } from "node:events"
-import { join } from "node:path"
 import { Readable } from "node:stream"
 import { Product } from "@loginom-ai-agent/product"
 import { session } from "electron"
 import { updateProxy } from "../update-proxy"
 import { updateRequest } from "../update-request"
-import { readUpdateSettings, updatePolicyPath, UpdateHttpError, UpdateTransportError } from "../update-feed"
+import { readDesktopUpdateSettings, UpdateHttpError, UpdateTransportError } from "../update-feed"
 import { downloadWslRelease } from "./wsl-release"
 
 export async function fetchWslRelease(input: {
+  channel: Parameters<typeof readDesktopUpdateSettings>[0]["channel"]
   version: string
   destination: string
   signal: AbortSignal
   systemProxyEnabled: boolean
 }) {
-  const { sources } = readUpdateSettings({
-    policyPath: updatePolicyPath(process.platform, process.env.ProgramData),
-    s3Path: join(process.resourcesPath, "updates-s3.json"),
-    feed: Product.updateFeed,
-    github: Product.updateGithub,
+  const { sources, origin } = await readDesktopUpdateSettings({
+    channel: input.channel,
     // Immutable release objects are independent of the update channel preference.
     preference: null,
   })
@@ -45,7 +42,7 @@ export async function fetchWslRelease(input: {
           // SAFETY: Electron's login callback accepts zero arguments to cancel authentication.
           const cancel = callback as () => void
           cancel()
-        })
+        }, origin)
 
         const cancel = addAbortListener(signal, () => {
           reject(new UpdateTransportError("LOGINOM_UPDATE_FEED_TIMEOUT"))

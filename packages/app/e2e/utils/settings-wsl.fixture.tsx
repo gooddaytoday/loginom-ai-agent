@@ -41,6 +41,7 @@ export function mount(input: {
   updater?: string | null
   updaterState?: string | null
   updaterCheckResult?: string | null
+  updaterDownloadError?: string | null
   groupedSettings?: boolean
   loginomWindow?: string | null
 }) {
@@ -274,6 +275,16 @@ export function mount(input: {
         if (request.ipc === "updater" && input.updater != null) throw new Error(input.updater)
 
         if (request.ipc === "updater" && updaterState) {
+          if (request.method === "download") {
+            const { version } = Schema.decodeUnknownSync(Schema.Struct({ version: Schema.String }))(request.input)
+
+            setStore("calls", (calls) => [...calls, `updater:download:${version}`])
+
+            if (input.updaterDownloadError != null) throw Error(input.updaterDownloadError)
+
+            return
+          }
+
           setStore("calls", (calls) => [...calls, `updater:${request.method}`])
 
           return request.method === "check" ? updaterCheckResult : null

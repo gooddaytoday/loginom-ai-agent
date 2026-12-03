@@ -18,7 +18,13 @@ export function loginomWslMain(systemProxyEnabled: () => boolean): Plugin.MainSe
           async (destination, signal) => {
             const { fetchWslRelease } = await import("./loginom-gui/wsl-transport")
 
-            return fetchWslRelease({ version, destination, signal, systemProxyEnabled: systemProxyEnabled() })
+            return fetchWslRelease({
+              channel: ctx.app.channel,
+              version,
+              destination,
+              signal,
+              systemProxyEnabled: systemProxyEnabled(),
+            })
           },
         ),
     })

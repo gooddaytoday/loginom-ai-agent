@@ -1008,7 +1008,9 @@ test("network settings show sanitized proxy details and save only an available p
   await screen.getByRole("tab", { name: "Сеть", exact: true }).press("Enter")
   const panel = screen.getByRole("tabpanel")
   await expect(panel.getByRole("radio")).toHaveCount(0)
-  await expect(panel.getByText(/^(Обновления|Каталог)$/)).toHaveCount(0)
+  await expect(panel.getByText("Обновления", { exact: true })).toBeVisible()
+  await expect(panel.getByText("Проверка обновлений недоступна.", { exact: true })).toBeVisible()
+  await expect(panel.getByText("Каталог", { exact: true })).toHaveCount(0)
   await expect(panel.getByText("Задан явно · переменные окружения")).toBeVisible()
   await expect(panel.getByText("proxy.example:8080", { exact: true })).toBeVisible()
   await expect(panel.getByText(/sample-user|sample-pass|@proxy\.example/)).toHaveCount(0)
@@ -5267,6 +5269,7 @@ const desktopUpdateStates = [
   ["downloading", { status: "downloading", version: "0.5.1" }, "Загрузка…"],
   ["ready", { status: "ready", version: "0.5.1" }, "Установить и перезапустить", /0\.5\.1 готово к установке/],
   ["manual", { status: "download-required", version: "0.5.1" }, "Скачать установщик", /0\.5\.1 доступна/],
+  ["manual-downloading", { status: "downloading", version: "0.5.1", delivery: "manual" }, "Загрузка…"],
   ["installing", { status: "installing", version: "0.5.1" }, "Установка…"],
   ["latest", { status: "up-to-date" }, "Проверить сейчас", /последняя версия/],
   ["signature", { status: "error", message: "LOGINOM_UPDATE_SIGNATURE_INVALID" }, "Проверить сейчас", /Подпись обновления отклонена/],
@@ -5309,6 +5312,33 @@ for (const width of [1440, 390]) {
       await page.screenshot({ path: info.outputPath(`about-${width}.png`) })
     })
 
+    test("shows the product version in a standalone web build", async ({ page }, info) => {
+      await seed(page, { locale: "ru" })
+      await page.goto("/settings?tab=about")
+      const settings = page.getByTestId("settings-screen")
+      await expect(settings.getByText("Версия 0.5.0", { exact: true })).toBeVisible()
+      await expect(settings.getByText(/2\.3\.0/)).toHaveCount(0)
+      await page.screenshot({ path: info.outputPath(`about-web-${width}.png`) })
+    })
+
+    test("localizes feed and download failures", async ({ page }, info) => {
+      const feedError = "LOGINOM_UPDATE_SOURCES_UNAVAILABLE: LOGINOM_UPDATE_FEED_TIMEOUT"
+      const notice = page.getByText("Не удалось проверить или загрузить обновление.", { exact: true })
+      await page.goto(url("general", { status: "idle" }, { status: "error", message: feedError }))
+      await page.getByRole("button", { name: "Проверить сейчас" }).click()
+      await expect(notice).toBeVisible()
+      await expect(page.getByText(/LOGINOM_UPDATE_/)).toHaveCount(0)
+      await page.screenshot({ path: info.outputPath(`update-feed-error-${width}.png`) })
+
+      const manual = url("general", { status: "download-required", version: "0.5.1" })
+      await page.goto(manual + "&updater-download-error=LOGINOM_UPDATE_FEED_TIMEOUT")
+      await page.getByTestId("settings-screen").getByRole("button", { name: "Скачать установщик", exact: true }).click()
+      await page.getByRole("dialog").getByRole("button", { name: "Скачать установщик" }).click()
+      await expect(notice).toBeVisible()
+      await expect(page.getByText(/LOGINOM_UPDATE_/)).toHaveCount(0)
+      await page.screenshot({ path: info.outputPath(`update-download-error-${width}.png`) })
+    })
+
     test("confirms the manual download when the check response arrives before the state event", async ({ page }) => {
       await page.goto(url("general", { status: "idle" }, { status: "download-required", version: "0.5.1" }))
       await page.getByRole("button", { name: "Проверить сейчас" }).click()
@@ -5316,7 +5346,7 @@ for (const width of [1440, 390]) {
       await expect(dialog.getByText(/Установщик версии 0\.5\.1/)).toBeVisible()
       await expect(page.getByLabel("Updater actions")).toHaveText("updater:check")
       await dialog.getByRole("button", { name: "Скачать установщик" }).click()
-      await expect(page.getByLabel("Updater actions")).toHaveText("updater:check,updater:install")
+      await expect(page.getByLabel("Updater actions")).toHaveText("updater:check,updater:download:0.5.1")
     })
 
     for (const [name, state, description] of [
@@ -5359,7 +5389,7 @@ for (const width of [1440, 390]) {
           await expect(dialog.getByText(/Установщик версии 0\.5\.1/)).toBeVisible()
           await page.screenshot({ path: info.outputPath(`update-manual-confirm-${width}.png`) })
           await dialog.getByRole("button", { name: label }).click()
-          await expect(page.getByLabel("Updater actions")).toHaveText("updater:install")
+          await expect(page.getByLabel("Updater actions")).toHaveText("updater:download:0.5.1")
         }
       })
     }

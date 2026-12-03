@@ -15,7 +15,7 @@ import {
   updateMode,
   updateNotificationLink,
 } from "./signed-feed"
-import { readUpdateBytes, type UpdateSource } from "../update-feed"
+import { readUpdateBytes, type readDesktopUpdateSettings } from "../update-feed"
 import type { Platform } from "./machine"
 import { updateProxy } from "../update-proxy"
 import { updateRequest } from "../update-request"
@@ -30,9 +30,8 @@ const restartTimeout = 10_000
 const unpackTimeout = 120_000
 
 export const make = Effect.fn("Updater.platform")(function* (
-  sources: readonly UpdateSource[],
+  readSettings: () => Promise<Awaited<ReturnType<typeof readDesktopUpdateSettings>> | undefined>,
   systemProxyEnabled: () => boolean,
-  origin?: string,
 ) {
   const currentVersion = app.getVersion()
   const mode = updateMode(process.platform, process.env.APPIMAGE)
@@ -79,18 +78,30 @@ export const make = Effect.fn("Updater.platform")(function* (
   updateClient.disableWebInstaller = true
   updateClient.disableDifferentialDownload = true
 
-  if (origin)
-    yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        updateClient.netSession.webRequest.onBeforeRequest((request, respond) =>
-          respond({ cancel: URL.parse(request.url)?.origin !== origin }),
-        ),
+  let origin: string | undefined
+  let checkedSettings: string | undefined
+
+  yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      updateClient.netSession.webRequest.onBeforeRequest((request, respond) =>
+        respond({ cancel: !!origin && URL.parse(request.url)?.origin !== origin }),
       ),
-      () => Effect.sync(() => updateClient.netSession.webRequest.onBeforeRequest(null)),
-    )
+    ),
+    () => Effect.sync(() => updateClient.netSession.webRequest.onBeforeRequest(null)),
+  )
 
   const read = (url: string, timeout?: number) =>
-    readUpdateBytes(url, (url) => updateRequest(url, updateClient.netSession, login), timeout)
+    readUpdateBytes(url, (url) => updateRequest(url, updateClient.netSession, login, origin), timeout)
+
+  const revalidateSettings = async (signal: AbortSignal) => {
+    const settings = await readSettings()
+    signal.throwIfAborted()
+
+    if (!settings?.enabled || JSON.stringify(settings) !== checkedSettings)
+      throw Error("LOGINOM_UPDATE_SETTINGS_CHANGED")
+
+    return settings.sources
+  }
 
   const failure = (message: string) => Error(redactUpdateMessage(message))
   let approved: Awaited<ReturnType<typeof checkAutomaticUpdate>>
@@ -101,13 +112,20 @@ export const make = Effect.fn("Updater.platform")(function* (
       try: async (signal) => {
         approved = undefined
         notification = undefined
+        checkedSettings = undefined
+        const settings = await readSettings()
+        signal.throwIfAborted()
+
+        if (!settings?.enabled) return { mode: "blocked" } as const
+        checkedSettings = JSON.stringify(settings)
+        origin = settings.origin
         const proxy = updateProxy(process.env, systemProxyEnabled())
 
         credentials = proxy.credentials
         await updateClient.netSession.setProxy(proxy.config)
         await updateClient.netSession.closeAllConnections()
         signal.throwIfAborted()
-        const selected = await loadSignedUpdate({ sources, file, currentVersion, read })
+        const selected = await loadSignedUpdate({ sources: settings.sources, file, currentVersion, read })
         signal.throwIfAborted()
 
         if (
@@ -140,7 +158,9 @@ export const make = Effect.fn("Updater.platform")(function* (
     }),
     stageUpdate: () =>
       Effect.tryPromise({
-        try: () => {
+        try: async (signal) => {
+          const sources = await revalidateSettings(signal)
+
           if (!approved || downloadTarget(updateClient) !== approved.info)
             throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
           const { selected, info } = approved
@@ -166,6 +186,8 @@ export const make = Effect.fn("Updater.platform")(function* (
         ? (url: string) =>
             Effect.tryPromise({
               try: async (signal) => {
+                await revalidateSettings(signal)
+
                 if (!notification) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
                 const target = notification.resolve(url)
 

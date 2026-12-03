@@ -16,7 +16,7 @@ const settings = {
  * - `checking`: a check is running.
  * - `downloading`: `version` is downloading.
  * - `ready`: `version` is staged; `install` restarts into it.
- * - `download-required`: `version` needs a manual installation; `install` downloads its installer.
+ * - `download-required`: `version` needs a manual installation; `download` saves its installer.
  * - `up-to-date`: the last check found nothing newer.
  * - `installing`: `version` is installing.
  * - `error`: the last check or download failed with `message`.
@@ -46,8 +46,10 @@ export const Updater = Ipc.define({
   state: UpdaterState,
   methods: {
     check: { output: UpdaterState },
-    /** Restarts into a staged update, or saves the verified installer for manual installation. */
+    /** Restarts into a staged update, or shows native confirmation for a currently offered manual installer. */
     install: {},
+    /** Saves the verified installer for the version the user confirmed, or fails if the offer changed. */
+    download: { input: Schema.Struct({ version: Schema.String }) },
   },
   events: {
     /** The app menu asks the focused window to check with in-app feedback. */

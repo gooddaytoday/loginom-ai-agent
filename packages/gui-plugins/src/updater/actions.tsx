@@ -5,6 +5,7 @@ import { showToast, toaster } from "@opencode/ui/toast"
 import type { DialogHandle, IpcClient, SetupContext } from "@opencode/plugin/gui"
 import type { Updater } from "@opencode/plugin/gui/updater"
 import type definition from "./index"
+import { updateErrorKey } from "./action"
 
 type Client = IpcClient<typeof Updater.spec>
 
@@ -28,7 +29,7 @@ function confirmDownload(ctx: Context, client: Client, version: string) {
         ctx={ctx}
         dialog={dialog}
         version={version}
-        download={() => client.install().catch((cause: unknown) => requestFailed(ctx, cause))}
+        download={() => client.download({ version }).catch((cause: unknown) => requestFailed(ctx, cause))}
       />
     ),
     { replace: true },
@@ -68,10 +69,15 @@ export async function check(ctx: Context, client: Client) {
           { label: ctx.t("dialog.later"), variant: "secondary", onClick: "dismiss" },
         ],
       })
+    case "disabled":
+      return void showToast({
+        title: ctx.t("common.requestFailed"),
+        description: ctx.t(`check.blocked.${state.reason ?? "unavailable"}`),
+      })
     case "error":
       return void showToast({
         title: ctx.t("common.requestFailed"),
-        description: state.message === "LOGINOM_UPDATE_SIGNATURE_INVALID" ? ctx.t("check.signature") : state.message,
+        description: ctx.t(updateErrorKey(state.message)),
       })
   }
 }
@@ -81,12 +87,7 @@ function requestFailed(ctx: Context, cause: unknown) {
 
   showToast({
     title: ctx.t("common.requestFailed"),
-    description:
-      cause instanceof Error && cause.message === "LOGINOM_UPDATE_INSTALLER_HASH_INVALID"
-        ? ctx.t("check.hash")
-        : cause instanceof Error && cause.message
-          ? cause.message
-          : undefined,
+    description: ctx.t(updateErrorKey(cause instanceof Error ? cause.message : undefined)),
   })
 }
 
