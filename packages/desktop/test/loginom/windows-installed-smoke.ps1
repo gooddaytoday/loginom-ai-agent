@@ -160,14 +160,16 @@ public static class SmokeProcesses {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct Entry32 { public uint dwSize, cntUsage, th32ProcessID; public IntPtr th32DefaultHeapID; public uint th32ModuleID, cntThreads, th32ParentProcessID; public int pcPriClassBase; public uint dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile; }
     [StructLayout(LayoutKind.Sequential)] struct UnicodeString { public ushort Length, MaximumLength; public IntPtr Buffer; }
+    [StructLayout(LayoutKind.Sequential)] struct FileTime { public uint Low, High; }
     [DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr snapshot, ref Entry32 entry);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr snapshot, ref Entry32 entry);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr process, out FileTime creation, out FileTime exit, out FileTime kernel, out FileTime user);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref uint size);
     [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int type, IntPtr buffer, int length, out int needed);
-    public class Item { public int ProcessId, ParentProcessId; public string Name, ExecutablePath, CommandLine; }
+    public class Item { public int ProcessId, ParentProcessId; public ulong? CreationTime; public string Name, ExecutablePath, CommandLine; }
     public static List<Item> List() {
         var list = new List<Item>();
         var snapshot = CreateToolhelp32Snapshot(2, 0);
@@ -176,6 +178,9 @@ public static class SmokeProcesses {
             var item = new Item { ProcessId = (int)entry.th32ProcessID, ParentProcessId = (int)entry.th32ParentProcessID, Name = entry.szExeFile };
             var process = OpenProcess(0x1000, false, entry.th32ProcessID);
             if (process != IntPtr.Zero) {
+                FileTime creation, exit, kernel, user;
+                if (GetProcessTimes(process, out creation, out exit, out kernel, out user))
+                    item.CreationTime = ((ulong)creation.High << 32) | creation.Low;
                 var name = new StringBuilder(1024); uint size = 1024;
                 if (QueryFullProcessImageNameW(process, 0, name, ref size)) item.ExecutablePath = name.ToString();
                 int needed; NtQueryInformationProcess(process, 60, IntPtr.Zero, 0, out needed);
@@ -204,8 +209,10 @@ public static class SmokeProcesses {
 function Owned([int]$Main, [int]$Service) {
     $table = @(Process-Table)
     $mine = [Collections.Generic.HashSet[int]]::new()
+    $created = @{}
     foreach ($id in @($Main, $Service)) { if ($id) { [void]$mine.Add($id) } }
     foreach ($entry in $table) {
+        $created[[int]$entry.ProcessId] = $entry.CreationTime
         foreach ($root in @($install, $userData)) {
             if ($entry.ExecutablePath -and $entry.ExecutablePath.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { [void]$mine.Add([int]$entry.ProcessId) }
         }
@@ -213,7 +220,10 @@ function Owned([int]$Main, [int]$Service) {
     do {
         $changed = $false
         foreach ($entry in $table) {
-            if ($mine.Contains([int]$entry.ParentProcessId) -and $mine.Add([int]$entry.ProcessId)) { $changed = $true }
+            $parent = [int]$entry.ParentProcessId
+            # A reused PID can belong to a process created after its apparent child.
+            if ($mine.Contains($parent) -and $null -ne $created[$parent] -and $null -ne $entry.CreationTime -and
+                $created[$parent] -lt $entry.CreationTime -and $mine.Add([int]$entry.ProcessId)) { $changed = $true }
         }
     } while ($changed)
     @($table | Where-Object { $mine.Contains([int]$_.ProcessId) -and $_.ProcessId -ne $PID } | ForEach-Object {
