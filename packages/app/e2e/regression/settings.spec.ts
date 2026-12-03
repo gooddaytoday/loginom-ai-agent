@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
-import type { Schema } from "effect"
+import { Schema } from "effect"
 import type {
   ConfigEntry,
   ConnectionInfo,
@@ -19,6 +19,7 @@ import { CONSOLE_URL, consoleGateway, consoleSignIn } from "../utils/console"
 import { recordNotifications } from "../utils/notifications"
 import { installSseTransport } from "../utils/sse-transport"
 import { inboxDelivered, inboxEnqueued } from "../utils/timeline"
+import { APP_READY_TIMEOUT } from "../utils/waits"
 import {
   loginomAddress,
   loginomDiagnosticKey,
@@ -40,6 +41,162 @@ const override =
 const contributors = "https://api.github.com/repos/anomalyco/opencode/contributors?anon=1&per_page=1"
 
 test.use({ serviceWorkers: "block" })
+
+test("diagnostics flags a disconnected catalog but treats a starting Loginom Host as neutral", async ({ page }, testInfo) => {
+  const checks: unknown[] = []
+  await mockWorkspace(page, {
+    name: "Starting Loginom Host",
+    directory,
+    sessions: [],
+    seed: { locale: "ru" },
+    onRpc: ({ rpcID, method, body }) => {
+      if (rpcID !== "loginom.diagnostics" || method !== "status") return
+      checks.push(body)
+
+      return {
+        output: {
+          loginom: "starting",
+          address: "",
+          model: { id: "test/test-model", available: true },
+          help: true,
+          catalog: { bundled: true, source: "notConnected" },
+          policy: { state: "absent" },
+          policyFile: "policy.json",
+          network: "online",
+        },
+      }
+    },
+  })
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto("/settings")
+  const screen = page.getByTestId("settings-screen")
+  const application = screen.locator(".settings-nav-group").filter({ has: page.getByText("Приложение", { exact: true }) })
+  const diagnostics = application.getByRole("tab", { name: "Диагностика", exact: true })
+
+  await expect(application.getByRole("tab", { name: "Справка", exact: true })).toBeVisible({ timeout: APP_READY_TIMEOUT })
+  await expect(application.getByRole("tab", { name: "Loginom", exact: true })).toHaveCount(0)
+  await diagnostics.click({ timeout: APP_READY_TIMEOUT })
+  const settings = screen.getByRole("tabpanel", { name: "Диагностика" })
+
+  const loginom = settings.locator('[data-component="settings-row"]').filter({
+    has: page.getByText("Loginom", { exact: true }),
+  })
+
+  const catalog = settings.locator('[data-component="settings-row"]').filter({
+    has: page.getByText("Каталог", { exact: true }),
+  })
+
+  const check = settings.getByRole("button", { name: "Проверить всё", exact: true })
+  const starting = loginom.getByText("Служба запускается", { exact: true })
+  const attention = loginom.getByText("Нужно внимание", { exact: true })
+  const hint = loginom.getByText("Проверьте адрес и данные для входа.", { exact: true })
+  const openLoginom = loginom.getByRole("button", { name: "Открыть «Loginom»" })
+  const openCatalog = catalog.getByRole("button", { name: "Открыть «Каталог»" })
+
+  await expect(starting).toBeVisible()
+  await expect(attention).toHaveCount(0)
+  await expect(hint).toHaveCount(0)
+  await expect(openLoginom).toHaveCount(0)
+  await expect(catalog.getByText("Встроенный каталог доступен. Внешний источник не подключён.", { exact: true })).toBeVisible()
+  await expect(catalog.getByText("Нужно внимание", { exact: true })).toBeVisible()
+  await expect(openCatalog).toBeVisible()
+  expect(checks).toEqual([{ input: { check: false } }])
+
+  await check.click()
+  await expect(settings.getByText("Нужно внимание: Каталог. Рядом с каждой строкой указано, что делать.")).toBeVisible()
+  await expect(check).toBeEnabled()
+  await expect(starting).toBeVisible()
+  await expect(attention).toHaveCount(0)
+  await expect(hint).toHaveCount(0)
+  await expect(openLoginom).toHaveCount(0)
+  expect(checks).toEqual([{ input: { check: false } }, { input: { check: true } }])
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-catalog-desktop.png") })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(openCatalog).toBeVisible()
+  await openCatalog.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-catalog-narrow.png") })
+  await openCatalog.click()
+  await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
+})
+
+test("diagnostics keeps the unsent composer model for status and download and explains the policy error", async ({ page }, testInfo) => {
+  const sessionID = "ses_diagnostics_model"
+  const saved = { providerID: "opencode", modelID: "review-a" }
+  const selected = { providerID: "opencode", modelID: "review-b" }
+  const model = "opencode/review-b"
+  const policyFile = "/fixture/policy.json"
+  const address = "https://loginom.example.test"
+  const calls: { method: string; directory: string | null; body: unknown }[] = []
+  const report = { network: "device", policy: "invalid", loginom: address, model }
+  const sent: unknown[] = []
+
+  const withModel = Schema.is(
+    Schema.Struct({ input: Schema.Struct({ model: Schema.Struct({ providerID: Schema.String, modelID: Schema.String }) }) }),
+  )
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openSession(page, {
+    name: "Диагностика разговора",
+    directory,
+    sessions: [{ id: sessionID, title: "Проверяемый разговор", model: { providerID: saved.providerID, id: saved.modelID } }],
+    provider: provider({ id: "review-a", name: "Review A" }, { id: "review-b", name: "Review B" }),
+    seed: { locale: "ru" },
+    onPrompt: ({ body }) => void sent.push(body),
+    onRpc: ({ rpcID, method, body, directory }) => {
+      if (rpcID !== "loginom.diagnostics") return
+      calls.push({ method, directory, body })
+      const choice = withModel(body) ? body.input.model : saved
+      const id = `${choice.providerID}/${choice.modelID}`
+
+      if (method === "report") return { output: JSON.stringify({ ...report, model: id }) }
+
+      return {
+        output: {
+          loginom: "ready",
+          address,
+          model: { id, available: true },
+          help: true,
+          catalog: { bundled: true, source: "notConnected" },
+          policy: { state: "invalid", issue: calls.length > 1 ? "channel" : "syntax" },
+          policyFile,
+          network: "device",
+        },
+      }
+    },
+  })
+
+  const composer = page.locator('[data-action="composer-model"]')
+  await expect(composer).toHaveText("Review A")
+  await composer.click()
+  await page.getByRole("dialog").getByRole("button", { name: /Review B/ }).click()
+  await expect(composer).toHaveText("Review B")
+
+  await page.keyboard.press("Control+,")
+  const screen = page.getByTestId("settings-screen")
+  await screen.getByRole("tab", { name: "Диагностика", exact: true }).click({ timeout: APP_READY_TIMEOUT })
+  const settings = screen.getByRole("tabpanel", { name: "Диагностика" })
+  await expect(settings.getByText(model, { exact: true })).toBeVisible()
+  await expect(settings.getByText(`В файле политики ошибка синтаксиса JSON. Попросите администратора проверить файл: ${policyFile}`)).toBeVisible()
+
+  await settings.getByRole("button", { name: "Проверить всё", exact: true }).click()
+  const reason = settings.getByText(`Укажите в channel значение stable или unstable. Попросите администратора проверить файл: ${policyFile}`)
+  await expect(reason).toBeVisible()
+  const downloaded = page.waitForEvent("download")
+  await settings.getByRole("button", { name: "Сохранить отчёт для администратора", exact: true }).click()
+  expect(JSON.parse(await readFile(await (await downloaded).path(), "utf8"))).toEqual(report)
+  expect(sent).toEqual([])
+  expect(calls).toEqual([
+    { method: "status", directory, body: { input: { sessionID, model: selected, check: false } } },
+    { method: "status", directory, body: { input: { sessionID, model: selected, check: true } } },
+    { method: "report", directory, body: { input: { sessionID, model: selected } } },
+  ])
+
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-session-desktop.png") })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await reason.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath("diagnostics-session-narrow.png") })
+})
 
 for (const width of [1440, 390]) {
   test(`appearance offers a theme selector without upstream documentation (${width})`, async ({ page }) => {
@@ -180,6 +337,8 @@ for (const { width, height, mode, scenario } of [
       },
       onRpc: ({ rpcID, method, body }) => {
         if (rpcID !== "loginom.connection") return
+
+        if (method === "probe") return { output: { reachable: true } }
 
         if (method === "status") {
           if (++reads === 1) return { unavailable: true }
@@ -675,6 +834,8 @@ test("Loginom package picker connects before listing packages and keeps the sele
       if (rpcID === "loginom.connection") {
         calls.push(method)
 
+        if (method === "probe") return { output: { reachable: true } }
+
         if (method === "check")
           return { output: { ok: true, value: { validationId: "picker-check", expiresAt: Date.now() + 60_000 } } }
 
@@ -710,7 +871,9 @@ test("Loginom package picker connects before listing packages and keeps the sele
   await expect(picker).toHaveCount(0)
   await expect(page.getByText("Выручка.lgp", { exact: true })).toBeVisible()
   await expect(editor).toHaveText("Проверь пакет")
-  expect(calls.filter((method) => method !== "status")).toEqual(["check", "save", "list"])
+  // Only a ready status read starts the probe, so it follows the save; the package list does not wait for it.
+  expect(calls.filter((method) => method !== "status" && method !== "probe")).toEqual(["check", "save", "list"])
+  await expect.poll(() => calls.indexOf("probe")).toBeGreaterThan(calls.indexOf("save"))
 })
 
 for (const response of ["ready", "starting"] as const) {
@@ -726,6 +889,8 @@ for (const response of ["ready", "starting"] as const) {
       plugins: [loginomProductPlugin],
       onRpc: ({ rpcID, method, body }) => {
         if (rpcID === "loginom.connection") {
+          if (method === "probe") return { output: { reachable: true } }
+
           if (method === "recover") {
             expect(body).toEqual({ input: { revision: status.revision, token: "picker-recovery" } })
             calls.push(method)
@@ -1099,6 +1264,7 @@ test("Loginom settings recover from a cold Location, a slow Host and one dropped
     seed: { locale: "ru" },
     plugins: () => (registered ? [loginomProductPlugin] : []),
     onRpc(request) {
+      if (request.rpcID === "loginom.connection" && request.method === "probe") return fixture.onRpc?.(request)
       if (request.rpcID !== "loginom.connection" || request.method !== "status") return
 
       if (!registered) {
@@ -1267,6 +1433,8 @@ test("Loginom settings use the service Location and recover an unconfirmed Save"
       expect(request.directory).toBe(serviceDirectory)
 
       switch (request.method) {
+        case "probe":
+          return { output: { reachable: true } }
         case "status":
           return {
             output: {
@@ -1355,6 +1523,8 @@ async function loginomApplication(page: Page, outcome: "applied" | "failed") {
       switch (request.method) {
         case "status":
           return { output: { ok: true, value: status() } }
+        case "probe":
+          return { output: { reachable: true } }
         case "check":
           expect(request.body).toMatchObject({ input: { url: newUrl, revision: 1 } })
 
@@ -1501,6 +1671,8 @@ for (const width of [1280, 390]) {
       plugins: [loginomProductPlugin],
       onRpc: ({ rpcID, method, body }) => {
         if (rpcID !== "loginom.connection") return
+
+        if (method === "probe") return { output: { reachable: true } }
 
         if (method === "acknowledgePendingNotice") {
           expect(body).toMatchObject({ input: { id: "notice" } })
@@ -3989,12 +4161,14 @@ test("providers: a policy edit refreshes the open picker and disables its old ke
 for (const surface of ["settings", "connect dialog"]) {
   test(`providers: ${surface} offers custom setup after the Location plugin activates`, async ({ page }) => {
     let active = false
+
     const coldResponse = () =>
       page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname === "/api/rpc/loginom.model-server/catalogAvailable" &&
           response.status() === 400,
       )
+
     const { settings, push } = await open(page, {
       integrations: [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] }],
       onRpc: ({ rpcID, method }) => {
@@ -4006,6 +4180,7 @@ for (const surface of ["settings", "connect dialog"]) {
     const coldSettings = coldResponse()
     await settings.getByRole("tab", { name: "Providers", exact: true }).click()
     await coldSettings
+
     if (surface === "connect dialog") {
       const coldDialog = coldResponse()
       await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
@@ -4022,15 +4197,20 @@ for (const surface of ["settings", "connect dialog"]) {
 
   test(`providers: ${surface} hides custom setup when policy denies it`, async ({ page }) => {
     let connectAllowed = true
+
     const { settings, push } = await open(page, {
       integrations: [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] }],
-      onRpc: ({ rpcID, method }) =>
-        rpcID === "loginom.model-server" && method === "catalogAvailable"
-          ? { output: { ok: true, value: true, ...(connectAllowed ? {} : { connectAllowed }) } }
-          : undefined,
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID !== "loginom.model-server" || method !== "catalogAvailable") return
+
+        if (connectAllowed) return { output: { ok: true, value: true } }
+
+        return { output: { ok: true, value: true, connectAllowed } }
+      },
     })
 
     await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+
     if (surface === "connect dialog")
       await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
 

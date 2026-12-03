@@ -349,6 +349,9 @@ for (const viewport of [
         })
       }
 
+      // The connection probe takes no input, unlike the generation-bound package requests below.
+      if (method === "probe") return answer({ reachable: true })
+
       const { input } = payload(route.request().postDataJSON())
 
       if (method !== "storedSchema") calls.push(input)
