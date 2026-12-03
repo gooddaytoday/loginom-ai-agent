@@ -429,14 +429,7 @@ export function createData(config: CreateDataInput) {
 
   function refreshTranscript(sessionID: string) {
     sync.invalidate(`session.message:${sessionID}`)
-    return result.session.message.sync(sessionID).catch((error: unknown) => {
-      pendingFragmentDeltas.get(sessionID)?.forEach((_, id) => {
-        const assistant = result.session.message.get(sessionID, id)
-        if (assistant?.type === "assistant" && assistant.time.completed !== undefined)
-          discardSettledFragmentDeltas({ sessionID, assistantMessageID: id })
-      })
-      throw error
-    })
+    return result.session.message.sync(sessionID)
   }
 
   const [store, setStore] = createStore<Store>({
@@ -2109,7 +2102,7 @@ export function createData(config: CreateDataInput) {
           )
         },
         sync(sessionID: string) {
-          return sync.run(`session.message:${sessionID}`, async () => {
+          const request = sync.run(`session.message:${sessionID}`, async () => {
             const started = deletionEpoch
             const known = new Set(messageIndex.get(sessionID)?.keys())
             const response = await api()
@@ -2158,6 +2151,15 @@ export function createData(config: CreateDataInput) {
               publishTranscript(sessionID, messages, fetched)
               setStore("session", "messageCursor", sessionID, response.cursor.next ?? undefined)
             })
+          })
+          return request.catch((error: unknown) => {
+            // The failed request has settled, and any replacement can still use the deltas.
+            pendingFragmentDeltas.get(sessionID)?.forEach((_, id) => {
+              const assistant = result.session.message.get(sessionID, id)
+              if (assistant?.type === "assistant" && assistant.time.completed !== undefined)
+                discardSettledFragmentDeltas({ sessionID, assistantMessageID: id })
+            })
+            throw error
           })
         },
         more(sessionID: string) {
