@@ -225,7 +225,7 @@ jobs:
       - name: G12, installed CLI, migration and removal
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bun packages/desktop/scripts/release/candidate.ts g12 --platform macos --work "$WORK" --output "$RELEASE"
+        run: bun packages/desktop/scripts/release/candidate.ts g12 --platform macos --work "$WORK" --output "$RELEASE" --downloads "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
       - name: G5 mutation, an undamaged copy turns the control red
         run: |

@@ -134,7 +134,7 @@ for (const viewport of [
     await host.evaluate((dashboard, id) => dashboard.deliver({ id, code: "DASHBOARD_SNAPSHOT_UNAVAILABLE" }), target.id)
     await expect(panel.getByRole("alert")).toHaveText(expired)
     await expect(panel.getByRole("heading", { name: "Заказы" })).toBeVisible()
-    await panel.getByRole("button", { name: "Изменить в чате" }).click()
+    await panel.getByRole("button", { name: "Изменить в разговоре" }).click()
     await expect
       .poll(() => host.evaluate((dashboard) => dashboard.drafts))
       .toEqual([
@@ -175,8 +175,8 @@ story("a stalled dashboard preview stops loading and leaves editing available", 
   await page.clock.fastForward(15_000)
 
   const panel = page.getByRole("region", { name: "Дашборд", exact: true })
-  await expect(panel.getByText("Не удалось открыть предпросмотр. Дашборд всё ещё можно открыть в чате.")).toBeVisible()
-  await panel.getByRole("button", { name: "Изменить в чате" }).click()
+  await expect(panel.getByText("Не удалось открыть предпросмотр. Дашборд можно открыть в разговоре.")).toBeVisible()
+  await panel.getByRole("button", { name: "Изменить в разговоре" }).click()
   await expect.poll(() => host.evaluate((dashboard) => dashboard.drafts.length)).toBe(1)
   await host.evaluate((dashboard) => dashboard.unmount())
 })

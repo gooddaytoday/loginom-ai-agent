@@ -176,7 +176,7 @@ export const dict = {
   "output.shown": "Showing {{shown}} of {{total}} rows.",
   "output.savedPreview": "Saved preview.",
   "output.sampleLimited": "Only these rows are available for a sample of up to {{target}}.",
-  "output.sampleTimeout": "The sample request timed out. Showing the historical rows.",
+  "output.sampleTimeout": "The sample request timed out.",
   "output.loading": "Loading the sample…",
   "output.sampleTable": "Output sample",
   "output.columnTable": "Output columns",
