@@ -27,14 +27,14 @@ export async function withHubCatalog(
   run: (fixture: {
     onRpc: NonNullable<MockServerConfig["onRpc"]>
     request: (method: string, input: Schema.JsonObject, location?: "other") => Promise<Response>
-    bundle: (name: "one" | "many" | "tampered" | "expired" | "foreign" | "incompatible") => Promise<Buffer>
+    bundle: (name: "one" | "older" | "many" | "tampered" | "expired" | "foreign" | "incompatible") => Promise<Buffer>
     installedFiles: (id: string) => Promise<readonly { path: string; text: string }[]>
     publish: (name:
       | "recovered" | "broken" | "foreign" | "rollback" | "revoked" | "restored"
-      | "withdrawn-community" | "damaged-archive" | "damaged-revocations"
+      | "withdrawn-community" | "damaged-archive" | "damaged-revocations" | "incompatible"
     ) => Promise<void>
   }) => Promise<void>,
-  options: { closed?: boolean } = {},
+  options: { closed?: boolean; importEnabled?: boolean } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "loginom-hub-browser-"))
 
@@ -47,6 +47,7 @@ export async function withHubCatalog(
       stdio: ["ignore", "ignore", "inherit", "ipc"],
       env: isolatedEnv(root, {
         LOGINOM_AI_AGENT_CLI_ROOT: undefined,
+        LOGINOM_AI_AGENT_FLAGS: options.importEnabled === false ? "-hub_import" : "hub_import",
         USERPROFILE: root,
         APPDATA: join(root, "appdata"),
         LOCALAPPDATA: join(root, "localappdata"),

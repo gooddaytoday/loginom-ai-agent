@@ -24,7 +24,7 @@ export function HubImportDialog(props: {
   showInstalled: () => void
   close: () => void
 }) {
-  const { t, ui, locale } = usePlugin<typeof definition>()
+  const { t, plural, ui, locale } = usePlugin<typeof definition>()
   const lifetime = new AbortController()
   onCleanup(() => lifetime.abort())
   const [state, setState] = createSignal<HubImport>({ type: "choose" })
@@ -108,16 +108,16 @@ export function HubImportDialog(props: {
       title={t(done() ? "catalog.import.done" : review() ? "catalog.import.review"
         : failure() ? "catalog.import.failed" : picked() ? "catalog.import.checking" : "catalog.import.title")}
       footer={
-        <>
-          <ui.Button onClick={props.close}>{t("catalog.close")}</ui.Button>
+        <div class="flex min-w-0 flex-wrap justify-end gap-2">
+          <ui.Button class="whitespace-nowrap" onClick={props.close}>{t("catalog.close")}</ui.Button>
           <Show when={failure() || state().type === "review"}>
-            <ui.Button onClick={() => send({ type: "choose" })}>{t("catalog.import.other")}</ui.Button>
+            <ui.Button class="whitespace-nowrap" onClick={() => send({ type: "choose" })}>{t("catalog.import.other")}</ui.Button>
           </Show>
           <Show when={review()}>
             {(value) => (
-              <ui.Button variant="contrast" disabled={!canImport(state())} onClick={() => void install()}>
+              <ui.Button class="whitespace-nowrap" variant="contrast" disabled={!canImport(state())} onClick={() => void install()}>
                 {state().type === "installing" ? t("catalog.import.installing")
-                  : t("catalog.import.install", { count: value().preview.items.filter(({ status }) => status === "new").length })}
+                  : plural("catalog.import.install", value().preview.items.filter(({ status }) => status === "new").length)}
               </ui.Button>
             )}
           </Show>
@@ -134,7 +134,7 @@ export function HubImportDialog(props: {
               </Show>
             )}
           </Show>
-        </>
+        </div>
       }
     >
       <div class="flex max-h-[calc(100dvh-12rem)] min-w-0 flex-col gap-4 overflow-y-auto text-sm">
@@ -197,9 +197,12 @@ export function HubImportDialog(props: {
                     <p role="status">{t("catalog.import.renew")}</p>
                   </Show>
                   <Show when={preview().older}>
-                    <p role="status">{t("catalog.import.older", {
-                      created: bundleDate(preview().currentExpires - 180 * 86_400_000, locale.locale()),
-                    })}</p>
+                    <div role="status">
+                      <p>{t("catalog.import.older")}</p>
+                      <p>{t("catalog.import.currentExpiry", {
+                        expires: bundleDate(preview().currentExpires, locale.locale()),
+                      })}</p>
+                    </div>
                   </Show>
                   <section class="flex min-w-0 flex-col gap-2">
                     <h3 class="font-semibold">{t("catalog.import.contents")}</h3>

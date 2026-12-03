@@ -152,15 +152,15 @@ for (const width of [1440, 390]) {
       await expect(page.getByRole("article")).toHaveCount(8)
       await search.fill("группировки продаж")
       await expect(page.getByRole("article").getByRole("heading")).toHaveText([actionTitle])
-      await actions.getByRole("button", { name: "Add to favorites", exact: true }).click()
-      await expect(actions.getByRole("button", { name: "Remove from favorites" })).toHaveAttribute("aria-pressed", "true")
-      await actions.getByRole("button", { name: "Details" }).click()
+      await actions.getByRole("button", { name: "В избранное", exact: true }).click()
+      await expect(actions.getByRole("button", { name: "Убрать из избранного" })).toHaveAttribute("aria-pressed", "true")
+      await actions.getByRole("button", { name: "Подробнее" }).click()
       const detail = page.getByRole("dialog", { name: actionTitle })
       await expect(detail.getByText("Проверено Loginom · Мария Соколова")).toBeVisible()
-      await expect(detail.getByText("Reviewed on an example · 2026-11-18 · М. Орлова")).toBeVisible()
+      await expect(detail.getByText("Проверено на примере · 2026-11-18 · М. Орлова")).toBeVisible()
       await expect(detail.getByText("1.2.0", { exact: true })).toBeVisible()
       await expect(detail.getByText("Loginom >=7.4.2")).toBeVisible()
-      await expect(detail.getByText("Works offline")).toBeVisible()
+      await expect(detail.getByText("Работает без интернета")).toBeVisible()
       await gateScreenshot(page, info, "hub-detail")
       await page.keyboard.press("Escape")
       await expect(detail).toBeHidden()
@@ -179,12 +179,12 @@ for (const width of [1440, 390]) {
       if (width === 390) await page.getByRole("button", { name: "Вкладки", exact: true }).click()
       await expect(nav.getByRole("button", { name: "Каталог", exact: true })).toBeVisible()
       await nav.getByRole("button", { name: "Каталог", exact: true }).click()
-      await expect(actions.getByRole("button", { name: "Remove from favorites" })).toHaveAttribute("aria-pressed", "true")
+      await expect(actions.getByRole("button", { name: "Убрать из избранного" })).toHaveAttribute("aria-pressed", "true")
 
       for (const release of ["broken", "foreign", "rollback"] as const) {
         await hub.publish(release)
         await page.reload()
-        await expect(page.getByRole("alert")).toContainText("Could not verify the Loginom Hub catalog.")
+        await expect(page.getByRole("alert")).toContainText("Не удалось проверить каталог Loginom Hub.")
         await expect(page.getByRole("article")).toHaveCount(4)
         await expect(actions).toHaveCount(0)
         await expect(skills).toHaveCount(0)
@@ -194,8 +194,8 @@ for (const width of [1440, 390]) {
       }
 
       await hub.publish("recovered")
-      await page.getByRole("button", { name: "Retry", exact: true }).click()
-      await expect(actions.getByRole("button", { name: "Remove from favorites" })).toBeVisible()
+      await page.getByRole("button", { name: "Повторить", exact: true }).click()
+      await expect(actions.getByRole("button", { name: "Убрать из избранного" })).toBeVisible()
       await expect(page.getByRole("alert")).toHaveCount(0)
     })
   })
@@ -226,12 +226,12 @@ for (const width of [1440, 390]) {
       const draft = page.locator('[data-component="composer-editor"]')
 
       const startDraft = async (id: string, title: string) => {
-        await page.getByRole("dialog", { name: "Done", exact: true }).getByRole("button", { name: start }).click()
+        await page.getByRole("dialog", { name: "Готово", exact: true }).getByRole("button", { name: start }).click()
         const folder = page.getByRole("dialog", { name: "Открыть проект", exact: true })
         await expect(draft.or(folder)).toBeVisible()
 
         if (await folder.isVisible()) await folder.getByRole("button", { name: "Выбрать папку", exact: true }).click()
-        await expect(draft).toContainText(`Help me use the “${title}” skill.`)
+        await expect(draft).toContainText(`Помоги применить навык «${title}».`)
         await expect(draft.locator(`[data-id="${id}"]`)).toBeVisible()
       }
 
@@ -241,17 +241,17 @@ for (const width of [1440, 390]) {
       await expect(reviewed.getByRole("checkbox")).toHaveCount(0)
       await reviewed.getByText("Check types and column names.", { exact: false }).scrollIntoViewIfNeeded()
       await gateScreenshot(page, info, "verified-preview")
-      await reviewed.getByRole("button", { name: "Install", exact: true }).click()
-      const done = page.getByRole("dialog", { name: "Done", exact: true })
+      await reviewed.getByRole("button", { name: "Установить", exact: true }).click()
+      const done = page.getByRole("dialog", { name: "Готово", exact: true })
       await expect(done.getByRole("heading", { name: verified })).toBeVisible()
       await gateScreenshot(page, info, "verified-done")
       await startDraft("verified.review-columns", verified)
       await page.goto("/page/loginom-gui/catalog")
 
       const detail = await open(community)
-      const install = detail.getByRole("button", { name: "Install", exact: true })
+      const install = detail.getByRole("button", { name: "Установить", exact: true })
       const consent = detail.getByRole("checkbox")
-      const consentLabel = detail.getByText(/^I understand that Loginom did not review this skill/)
+      const consentLabel = detail.getByText(/^Понимаю: Loginom это не проверял/)
 
       await expect(install).toBeDisabled()
       await consentLabel.scrollIntoViewIfNeeded()
@@ -274,7 +274,7 @@ for (const width of [1440, 390]) {
 
       for (const title of [verified, community]) {
         const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: title }) })
-        await expect(card.getByText("1.2.0 · Installed")).toBeVisible()
+        await expect(card.getByText("1.2.0 · Установлен")).toBeVisible()
       }
     })
   })
@@ -337,6 +337,38 @@ test("an open Hub preview cannot install a version withdrawn by signed metadata"
   })
 })
 
+test("the Hub import rollout hides the button and leaves only the existing Hub methods", async ({ page }) => {
+  await withHubCatalog(async (hub) => {
+    await openDraft(page, { name: "HubRollout", provider: mockModel, seed: { locale: "ru" }, onRpc: hub.onRpc })
+    await page.goto("/page/loginom-gui/catalog")
+    await expect(page.getByRole("heading", { name: "Описать показатели" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Импорт из файла", exact: true })).toHaveCount(0)
+    expect(await (await hub.request("list", {})).json()).toMatchObject({ output: { status: "ready" } })
+
+    const archive = (await hub.bundle("one")).toString("base64")
+
+    for (const [method, input] of [
+      ["offlineInfo", {}],
+      ["previewBundle", { archive }],
+      ["installBundle", { ticket: crypto.randomUUID(), accepted: true }],
+    ] as const) {
+      expect(await (await hub.request(method, input)).json()).toMatchObject({ type: "rpc.method_not_found" })
+    }
+  }, { importEnabled: false })
+})
+
+test("online Hub preview refuses a skill requiring a newer agent", async () => {
+  await withHubCatalog(async (hub) => {
+    await hub.publish("incompatible")
+    expect(await (await hub.request("list", {})).json()).toMatchObject({
+      output: { status: "ready", cards: [{ id: "future-skill", requires: { agent: ">=99.0.0" } }] },
+    })
+    expect(await (await hub.request("preview", { tier: "loginom", id: "future-skill", version: "1.0.0" })).json())
+      .toMatchObject({ type: "invalid" })
+    expect(await (await hub.request("installed", {})).json()).toMatchObject({ output: { skills: [] } })
+  })
+})
+
 for (const width of [1440, 390]) {
   test(`imports a signed Hub bundle at ${width}px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 })
@@ -362,13 +394,30 @@ for (const width of [1440, 390]) {
       await expect(dialog.getByText("Описать показатели")).toBeVisible()
       await expect(dialog.getByText("Попросите администратора новый файл каталога")).toBeVisible()
       await gateScreenshot(page, info, "hub-import-one")
-      await dialog.getByRole("button", { name: "Установить (1)" }).click()
+      await dialog.getByRole("button", { name: "Установить 1 навык" }).click()
       await expect(dialog).toHaveAccessibleName("Готово")
+      await close()
+
+      const { output: { expires } } = Schema.decodeUnknownSync(Schema.Struct({
+        output: Schema.Struct({ expires: Schema.Number }),
+      }))(await (await hub.request("offlineInfo", {})).json())
+
+      const deadline = new Intl.DateTimeFormat("ru", { dateStyle: "medium", timeZone: "UTC" }).format(expires)
+
+      await expect(page.getByText(`Каталог из файла администратора. Действует до ${deadline}`, { exact: true })).toBeVisible()
+
+      await open()
+      await select("older")
+      await expect(dialog.getByRole("status").getByText("Файл каталога старше загруженного.", { exact: false })).toBeVisible()
+      await expect(dialog.getByRole("status").getByText(`Загруженный каталог действует до ${deadline}`, { exact: true })).toBeVisible()
+      await expect(dialog.getByText("Уже установлено")).toBeVisible()
+      await expect(dialog.getByRole("button", { name: /Установить/ })).toBeDisabled()
+      await gateScreenshot(page, info, "hub-import-older")
       await close()
 
       await open()
       await select("many")
-      const install = dialog.getByRole("button", { name: "Установить (2)" })
+      const install = dialog.getByRole("button", { name: "Установить 2 навыка" })
       await expect(install).toBeDisabled()
       await expect(dialog.getByText("Уже установлено")).toBeVisible()
       await expect(dialog.getByText("Из файла сейчас устанавливаются только навыки.")).toBeVisible()
@@ -381,6 +430,7 @@ for (const width of [1440, 390]) {
       await gateScreenshot(page, info, "hub-import-community")
       await dialog.getByText(/^Понимаю: Loginom это не проверял/).click()
       await expect(dialog.getByRole("checkbox")).toBeChecked()
+      await expect(install).toBeInViewport()
       await install.click()
       await expect(dialog).toHaveAccessibleName("Готово")
       await gateScreenshot(page, info, "hub-import-done")
@@ -439,7 +489,7 @@ test("closed-network policy blocks unapproved community skills and confirmation 
 
     expect(changed.ok).toBe(false)
     expect((await hub.request("installBundle", { ticket, accepted: false }, "other")).ok).toBe(false)
-    await dialog.getByRole("button", { name: "Установить (2)" }).click()
+    await dialog.getByRole("button", { name: "Установить 2 навыка" }).click()
     await expect(dialog).toHaveAccessibleName("Готово")
     expect((await hub.request("installBundle", { ticket: crypto.randomUUID(), accepted: true })).ok).toBe(false)
   }, { closed: true })

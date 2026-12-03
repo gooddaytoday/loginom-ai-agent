@@ -12,6 +12,21 @@ const closed = Promise.withResolvers<void>()
 process.once("disconnect", closed.resolve)
 
 const build = testCatalog(join(root, "hub-versions.sqlite"))
+const futureSkills = [{
+  tier: "loginom",
+  item: {
+    id: "future-skill",
+    version: "1.0.0",
+    kind: "skill",
+    title: "Требует новую версию",
+    summary: "Навык для новой версии приложения",
+    description: "Проверка совместимости файла",
+    publisher: "Loginom",
+    needs: { internet: false, loginom: false },
+    requires: { agent: ">=99.0.0" },
+  },
+  files: { "SKILL.md": Buffer.from("Future instructions.") },
+}] as const
 await build(1)
 const valid = await build(2)
 const broken = await build(3)
@@ -24,6 +39,7 @@ const restored = await build(7)
 const withdrawnCommunity = await build(8, {
   revoked: [{ tier: "community", id: "clean-data", versions: ["1.2.0"], reason: "Withdrawn", date: "2026-11-18" }],
 })
+const future = await build(9, { entries: futureSkills })
 broken.files.set("metadata/3.verified.json", Buffer.from("damaged"))
 const damagedArchive = new Map(withdrawnCommunity.files)
 const damagedRevocations = new Map(withdrawnCommunity.files)
@@ -33,6 +49,7 @@ for (const path of withdrawnCommunity.files.keys()) {
 }
 const releases = new Map([
   ["recovered", recovered.files],
+  ["incompatible", future.files],
   ["broken", broken.files],
   ["foreign", foreign.files],
   ["rollback", valid.files],
@@ -44,28 +61,14 @@ const releases = new Map([
 ])
 
 const buildOffline = offlineCatalog(join(root, "offline-versions.sqlite"), 20)
-const offline = await buildOffline(1)
-const expired = await buildOffline(2, { now: new Date(Date.now() - 3 * 86_400_000) })
-const incompatible = await buildOffline(3, {
-  entries: [{
-    tier: "loginom",
-    item: {
-      id: "future-skill",
-      version: "1.0.0",
-      kind: "skill",
-      title: "Требует новую версию",
-      summary: "Навык для новой версии приложения",
-      description: "Проверка совместимости файла",
-      publisher: "Loginom",
-      needs: { internet: false, loginom: false },
-      requires: { agent: ">=99.0.0" },
-    },
-    files: { "SKILL.md": Buffer.from("Future instructions.") },
-  }],
-})
+const older = await buildOffline(1)
+const offline = await buildOffline(2)
+const expired = await buildOffline(3, { now: new Date(Date.now() - 3 * 86_400_000) })
+const incompatible = await buildOffline(4, { entries: futureSkills })
 const foreignOffline = await offlineCatalog(join(root, "foreign-versions.sqlite"), 20)(1)
 const bundles = new Map([
   ["one", await makeHubBundle(offline.files, ["describe-metrics"])],
+  ["older", await makeHubBundle(older.files, ["describe-metrics"])],
   ["many", await makeHubBundle(offline.files, ["describe-metrics", "review-columns", "clean-data", "check-sales"])],
   ["tampered", await makeHubBundle(offline.files, ["describe-metrics"], (path, bytes) =>
     path.endsWith(".zip") ? Buffer.from("tampered archive") : bytes)],

@@ -51,7 +51,7 @@ const confirmation = Schema.Struct({ ticket: Ticket, accepted: Schema.Boolean })
 const strictConfirmation = Schema.toStandardSchemaV1(confirmation, { parseOptions: { onExcessProperty: "error" } })
 const installErrors = { blocked: noData, preview: noData, consent: noData, installed: noData, invalid: noData, revoked: noData }
 
-export const HubCatalogRpc = Rpc.define({
+export const HubCatalogBaseRpc = Rpc.define({
   id: "loginom.hub-catalog",
   methods: {
     list: {
@@ -72,6 +72,14 @@ export const HubCatalogRpc = Rpc.define({
       output: Schema.toStandardSchemaV1(Installed),
       errors: installErrors,
     },
+  },
+  events: {},
+})
+
+export const HubCatalogRpc = Rpc.define({
+  ...HubCatalogBaseRpc,
+  methods: {
+    ...HubCatalogBaseRpc.methods,
     offlineInfo: {
       input: Schema.toStandardSchemaV1(Schema.Struct({})),
       output: Schema.toStandardSchemaV1(Schema.Struct({

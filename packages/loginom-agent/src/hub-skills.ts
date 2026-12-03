@@ -29,7 +29,7 @@ const canonicalBase64 = /^[A-Za-z0-9+/]+={0,2}$/u
 
 type Source = Omit<Parameters<typeof readOnlineCatalog>[0], "signal" | "online" | "onRevocations"> & {
   offlineRoot?: string
-  agentVersion?: string
+  agentVersion: string
   adminDenied?: (card: HubCard) => boolean
 }
 type ReviewedSkill = { skill: OnlineSkill; hash?: string }
@@ -72,6 +72,7 @@ export function hubSkillsProfile() {
   return function bind(source: Source, online: () => Promise<boolean>, allowed: Allowed) {
     const binding = Symbol()
     const directory = join(source.profile, "installed")
+    const compatible = (card: HubCard) => supportsAgent(card, source.agentVersion)
     function revoke(source: TicketEntry["source"], withdrawn: ReadonlySet<string>) {
       for (const entry of tickets.values()) {
         if (entry.source === source && entry.skills.some(({ skill: { card } }) => withdrawn.has(itemPath(card.tier, card))))
@@ -196,7 +197,7 @@ export function hubSkillsProfile() {
         : card.kind !== "skill" ? "kind"
         : card.needs.internet ? "internet"
         : !allowed(card) ? (source.adminDenied?.(card) ? "admin" : "policy")
-        : !supportsAgent(card, source.agentVersion ?? "") ? "agent"
+        : !compatible(card) ? "agent"
         : !latest.includes(card) && !previous ? "version"
         : undefined
       if (reason) return { card, status: "blocked", reason }
@@ -213,10 +214,15 @@ export function hubSkillsProfile() {
         return { skills, damaged }
       },
       preview: async (selection, call) => {
-        const preview = await readOnlineSkill(await available(call.signal), selection, allowed, (skill) => {
-          const ticket = issueTicket("online", [{ skill }])
-          return { ticket, card: skill.card, tree: skill.item.tree, files: skill.files }
-        })
+        const preview = await readOnlineSkill(
+          await available(call.signal),
+          selection,
+          (card) => allowed(card) && compatible(card),
+          (skill) => {
+            const ticket = issueTicket("online", [{ skill }])
+            return { ticket, card: skill.card, tree: skill.item.tree, files: skill.files }
+          },
+        )
         return preview ?? call.error("invalid", "The catalog skill could not be verified")
       },
       install: async ({ ticket, accepted }, call) => {

@@ -23,6 +23,7 @@
         "packages/app/e2e/regression/loginom-catalog.spec.ts",
         "packages/app/e2e/utils/hub-catalog.ts",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts",
+        "packages/server/test/fixture/loginom-hub-server.ts",
         "packages/server/test/fixture/loginom-gate-server.ts",
         "packages/server/test/fixture/loginom-gate-graph.ts",
         "packages/server/test/fixture/loginom-gate-runtime.ts",
@@ -30,9 +31,10 @@
       ],
       "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes.",
       "notes": {
-        "packages/core/src/plugin/product.ts": "LAB-3060: scope Hub preview tickets and installation reload listeners to the server so every active Location shares the installed profile.",
-        "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-3015: exercise the profile Hub RPC against locally served signed metadata and check the catalog at both viewport sizes. LAB-3060: verify skill preview, consent, installation, revocation from another Location and the English fallback pending language review. LAB-3160: exercise the signed offline import, consent, expiry and confirmation at desktop and narrow widths.",
+        "packages/core/src/plugin/product.ts": "LAB-3060: scope Hub preview tickets and installation reload listeners to the server so every active Location shares the installed profile. LAB-3160: use the common flag to enable the Hub import RPC at Location activation.",
+        "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-3015: exercise the profile Hub RPC against locally served signed metadata and check the catalog at both viewport sizes. LAB-3060: verify skill preview, consent, installation, revocation from another Location and the English fallback pending language review. LAB-3160: exercise signed offline import, consent, the rollout gate and signed deadlines for both current and older archives at desktop and narrow widths.",
         "packages/app/e2e/utils/hub-catalog.ts": "LAB-3160: route offline import through the test service using archives signed with a fixture trust root.",
+        "packages/server/test/fixture/loginom-hub-server.ts": "LAB-3160: serve signed offline fixtures for expiry, rollback, rollout and installation, and an incompatible signed skill for online and offline preview.",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step. LAB-3012: verify the Save, post-reopen run, and table receipts below the reply at desktop and narrow widths. LAB-2926: verify the last completed step and require a confirmed write check before admitting a new prompt. LAB-3081: assert the localized catalog and skill editor copy in the Russian browser scenario.",
         "packages/app/e2e/utils/loginom-gate.ts": "LAB-2926: request fixture restart and reopen the same conversation.",
         "packages/server/test/fixture/loginom-gate-graph.ts": "LAB-3012: execute the reopened teaching graph against the uploaded CSV and deliver a fresh result sample.",
@@ -570,6 +572,7 @@
         "packages/session-ui/src/timeline/worked-row.tsx"
       ],
       "notes": {
+        "packages/schema/src/config/flag.ts": "LAB-3160: register hub_import in the common feature flag registry.",
         "packages/app/src/session/timeline/message-timeline.tsx": "LAB-2217: select special rows by kind so ordinary assistant rows stay mounted when history supplies their parent.",
         "packages/session-ui/src/timeline-next/row.tsx": "LAB-2217: keep assistant content constructed once per row key and use resultOnly to control visibility.",
         "packages/session-ui/src/timeline/session-timeline-row.tsx": "LAB-2217: keep assistant content constructed once per row key and use resultOnly to control visibility."

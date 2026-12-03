@@ -401,7 +401,7 @@ export default function CatalogPage() {
           </Show>
         </div>
 
-        <Show when={tab() === "catalog"}>
+        <Show when={tab() === "catalog" && profile.offline()}>
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-v2-border-border-muted px-3 py-2 text-sm">
             <div class="min-w-0">
               <Show when={profile.offline()?.expires} fallback={
@@ -410,7 +410,6 @@ export default function CatalogPage() {
                 {(expires) => (
                   <>
                     <p>{t("catalog.import.source", {
-                      created: bundleDate(expires() - 180 * 86_400_000, ctx.locale.locale()),
                       expires: bundleDate(expires(), ctx.locale.locale()),
                     })}</p>
                     <Show when={expiresSoon(expires())}><p role="status">{t("catalog.import.renew")}</p></Show>
