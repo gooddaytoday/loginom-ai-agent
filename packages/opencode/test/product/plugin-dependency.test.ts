@@ -65,6 +65,28 @@ server.instance("server config requests the public plugin package in the backgro
   }),
 )
 
+server.instance("a clean standalone CLI installs the plugin SDK once when an extension needs it", () =>
+  Effect.gen(function* () {
+    const test = yield* TestInstance
+    const fs = yield* FSUtil.Service
+    const dir = `${test.directory}/.loginom-ai-agent`
+    yield* fs.makeDirectory(dir, { recursive: true })
+    const previous = process.env.LOGINOM_AI_AGENT_CLI_ROOT
+    process.env.LOGINOM_AI_AGENT_CLI_ROOT = test.directory
+    try {
+      yield* Config.use.get()
+      const requests = () => serverRequests.filter((request) => request.dir === dir)
+      expect(requests()).toHaveLength(0)
+      yield* Effect.all([Config.use.waitForDependencies(), Config.use.waitForDependencies()], { concurrency: 2 })
+      yield* Config.use.waitForDependencies()
+      expect(requests().map((request) => request.add)).toEqual([[pluginDependency()]])
+    } finally {
+      if (previous === undefined) delete process.env.LOGINOM_AI_AGENT_CLI_ROOT
+      else process.env.LOGINOM_AI_AGENT_CLI_ROOT = previous
+    }
+  }),
+)
+
 server.instance("tui config requests the public plugin package in the background", () =>
   Effect.gen(function* () {
     tuiRequests.length = 0

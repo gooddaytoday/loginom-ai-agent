@@ -15,7 +15,7 @@ import sys
 C = 'packages/loginom-runtime/client/lib/'
 CONTRACTS = (C + 'node-contracts.*', C + 'effect-contracts.mjs',
              C + 'node-read-contract.mjs', C + 'node-result-schema.mjs')
-# The only path-rule table: glob(s), stable check IDs, suggested run-check cases.
+# Shared path rules: glob(s), stable check IDs, suggested run-check cases.
 RULES = (
     ((C + 'loop-*.mjs', 'docs/node-development/nodes/control-loop/acceptance/**',
       'packages/product/skills/loginom-automation/references/nodes/control.loop.md'),
@@ -25,6 +25,7 @@ RULES = (
       'docs/node-development/nodes/control-supernode/fixtures/**'), ('live-ui',), ('supernode-calc',)),
     (('packages/loginom-runtime/src/**',), ('host-unit',), ()),
     (('packages/loginom-runtime/client/**',), ('client-full',), ()),
+    (('packages/product/skills/**',), ('product-unit',), ()),
     (('scripts/node-acceptance/**',), ('acceptance-tests',), ()),
     (('packages/opencode/**', 'packages/protocol/**', 'packages/schema/**',
       'packages/loginom-host/src/host-port.ts', 'packages/loginom-runtime/executor/schemas/**',
@@ -195,6 +196,7 @@ RULES = (
 )
 UNITS = {
     'host-unit': ('(cd packages/loginom-host && bun test)', '#447: runtime/src требует полный host bun test'),
+    'product-unit': ('(cd packages/product && bun test)', 'бюджет навыка, ссылки и границы агента до живых прогонов'),
     'client-full': ('(cd packages/loginom-runtime/client && LOGINOM_DOCK_TEST_BROWSER="${LOGINOM_AI_AGENT_BROWSER_SOURCE:-$HOME/.cache/loginom-wave2-browsers}/chromium-1246/chrome-linux64/chrome" nice -n 19 node --test test/*.test.mjs)', 'полный client с закреплённым Chromium 1246 (кеш run-check)'),
     'acceptance-tests': ('node --test scripts/node-acceptance/tests/*.test.mjs', 'регрессия оснастки из корня'),
 }
@@ -211,12 +213,21 @@ def changed(start, end):
 
 def select(paths):
     checks, cases = {}, set()
+    # Legacy globs match across slashes. Studio has its own acceptance scope.
+    studio_paths = {p for p in paths if p.startswith(C + 'studio-ops/')}
+    paths = paths - studio_paths
     for patterns, ids, scenarios in RULES:
         matches = sorted(p for p in paths if any(fnmatchcase(p, pattern) for pattern in patterns))
         if matches:
             cases.update(scenarios)
             for check in ids:
                 checks.setdefault(check, set()).update(matches)
+    if studio_paths:
+        # The default live-ui scenarios already include s1.
+        if cases or 'live-ui' not in checks:
+            cases.add('s1')
+        for check in ('client-full', 'live-ui'):
+            checks.setdefault(check, set()).update(studio_paths)
     return checks, sorted(cases) or ['s1', 's3', 's5', 'n18', 'n19', 'n20']
 
 

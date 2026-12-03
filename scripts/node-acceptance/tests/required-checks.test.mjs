@@ -42,12 +42,33 @@ test('JSON list resolves both refs and preserves protected paths with delimiters
 
 for(const [path,id,command] of [
  ['packages/loginom-runtime/src/connection-check.mjs','host-unit','cd packages/loginom-host && bun test'],
+ ['packages/product/skills/loginom-automation/SKILL.md','product-unit','(cd packages/product && bun test)'],
  ['packages/loginom-runtime/client/test/login-retry.test.mjs','client-full','nice -n 19 node --test test/*.test.mjs'],
  ['scripts/node-acceptance/run-check.md','acceptance-tests','node --test scripts/node-acceptance/tests/*.test.mjs'],
 ]) test(`path requires full suite: ${path}`,t=>{
  const r=repo(t);r.commit(path);const text=r.list();
  assert.ok(ids(text).includes(id));assert.ok(text.includes(command));
  if(id==='client-full')assert.match(text,/LOGINOM_DOCK_TEST_BROWSER=.*chromium-1246\/chrome-linux64\/chrome/);
+});
+
+test('studio-ops changes require client-full and live-ui with only s1',t=>{
+ const r=repo(t);r.commit('packages/loginom-runtime/client/lib/studio-ops/storage-copy.mjs');
+ r.commit('packages/loginom-runtime/client/lib/studio-ops/nested/node-tooltip.mjs');
+ const studio=r.list();
+ assert.deepEqual(ids(studio).sort(),['client-full','live-ui']);
+ assert.match(studio,/--scenarios s1 --pair/);
+ r.commit('packages/loginom-runtime/client/lib/loop-pages.mjs');
+ const mixed=r.list();
+ assert.deepEqual(ids(mixed).sort(),['client-full','live-ui']);
+ assert.match(mixed,/--scenarios loop-pages-offline,loop-pages-rest,rest-get-plain,s1,supernode-calc --pair/);
+});
+
+test('studio-ops changes preserve the default live-ui scenarios required by other paths',t=>{
+ const r=repo(t);r.commit('packages/loginom-runtime/client/lib/observation-pages.mjs');
+ r.commit('packages/loginom-runtime/client/lib/studio-ops/storage-copy.mjs');
+ const text=r.list();
+ assert.deepEqual(ids(text).sort(),['client-full','live-ui']);
+ assert.match(text,/--scenarios s1,s3,s5,n18,n19,n20 --pair/);
 });
 
 for(const path of ['packages/opencode/src/tool.ts','packages/protocol/src/index.ts',
