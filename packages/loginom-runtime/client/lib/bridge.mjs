@@ -34,6 +34,7 @@ import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInv
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
 import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
+import {storageCopyTool} from './storage-copy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 
@@ -303,6 +304,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       commonLocalTools: [diagnosticTool, clipboardTool, prepareTool],
       executorLocalTools: [diagnosticTool, prepareTool, workspaceObserveTool, ...(actionRuntime?.tools ?? [])],
     });
+    const storageCopyEnabled = actionRuntime && userProfile && config.storageDirectories;
     if (userProfile) {
       groups.remote=groups.remote.filter(tool=>['find','search','read','grep','glob','list','tree'].includes(tool.name));
       groups.local=groups.local.filter(tool=>!['dock_ui_action','dock_artifact_upload','dock_artifact_verify'].includes(tool.name))
@@ -313,6 +315,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               cleanup_complete:userResultSchema.properties.cleanup_complete},
             additionalProperties:false,oneOf:[userResultSchema,javascriptSourceReceiptSchema,javascriptContextReceiptSchema]}:userResultSchema}:isServerDownloadTool(tool.name)?{...tool,outputSchema:userResultSchema}:userActionTool(tool));
     }
+    if (storageCopyEnabled) groups.local.push(storageCopyTool);
     const catalog = combineCatalogs(groups);
     const describeTool=catalog.tools.find(tool=>tool.name==='dock_action_describe');
     if (actionRuntime) {
@@ -323,6 +326,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         if(catalog.tools.some(t=>t.name===name))catalog.routes.set(name,'action');
       for(const tool of actionRuntime.tools.filter(tool=>isNodeApiTool(tool.name)))catalog.routes.set(tool.name,'action');
       for(const tool of actionRuntime.tools.filter(tool=>isServerDownloadTool(tool.name)))catalog.routes.set(tool.name,'action');
+      if (storageCopyEnabled) catalog.routes.set(storageCopyTool.name, 'action');
     }
     await session.save(catalog);
     // The recovery lease is a temporary part of the catalog outside its hashed static tools.
@@ -597,6 +601,15 @@ export async function createBridge(config, session, { browserTransport: managedB
           }) }] };
         }
         if (owner === 'action') {
+          if (request.params.name === storageCopyTool.name) return await dockGate(storageCopyTool.name, async () => {
+            requirePreparedWorkspace(session.metadata);
+            const args = request.params.arguments ?? {};
+            validateActionParameters(storageCopyTool.inputSchema, args);
+            const outcome = await actionRuntime.copyStorage(args, {signal: extra.signal});
+            await logResult(storageCopyTool.name, outcome);
+            const result = compactActionResult(outcome);
+            return {...actionReply(result, {userProfile}), structuredContent: result};
+          });
           if(isServerDownloadTool(request.params.name)) {
             requirePreparedWorkspace(session.metadata);
             const args=request.params.arguments??{};
@@ -954,7 +967,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           const reply=actionReply(failure,{userProfile});
           // A rejected request is not a job snapshot. Preserve its recovery data
           // as an MCP error; outputSchema applies to successful tool responses.
-          if(isNodeApiTool(request.params.name)||isServerDownloadTool(request.params.name))reply.isError=true;
+          if(isNodeApiTool(request.params.name)||isServerDownloadTool(request.params.name)||request.params.name===storageCopyTool.name)reply.isError=true;
           return reply;
         }
         return { isError: true, content: [{ type: 'text', text: message }] };

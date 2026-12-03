@@ -4,6 +4,7 @@ import {browserDownloadsPath} from './browser-downloads.mjs';
 import {journalCopy} from './execution-journal.mjs';
 import {readSavedPackageState} from './package-persistence.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
+import {storageCopyAction,storageCopyBrowserCode,storageCopyPaths} from './storage-copy.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
 import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
 import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
@@ -2444,6 +2445,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       phase, parameters: structuredClone(operation.parameters), checkpoint: structuredClone(operation.checkpoint ?? null),
       deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) });
   };
+  const validateCopyReceipt = (operation, outcome) => {
+    if (outcome.action_revision !== storageCopyAction.revision) throw Error('Copy receipt revision differs');
+    if (outcome.status !== 'SUCCEEDED') return;
+    validateActionParameters(storageCopyAction.output_schema, outcome.output, 'output');
+    if (outcome.output.source !== operation.parameters.path || outcome.output.destination !== operation.checkpoint.destination
+      || outcome.cleanup_complete !== true || outcome.effect_possible !== true) throw Error('Copy receipt does not verify the admitted paths and cleanup');
+  };
   const readReceipt = async (operation,reference=operation.lastReceipt) => {
     if (!reference) return { state: 'missing' };
     const code = `async (page) => (${browserReceipt.toString()})(page, ${JSON.stringify({ receipt_namespace: receiptNamespace,
@@ -2456,7 +2464,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if (state?.state === 'completed') {
       const receipt = assertActionOutcome(state.receipt);
       if (receipt.operation_id !== reference.operation_id || receipt.action_key !== reference.action_key) throw new Error('Recovered browser receipt has a different identity');
-      if (receipt.action_key === operation.action.action_key && receipt.status === 'SUCCEEDED' && operation.action.output_schema) {
+      if (operation.action === storageCopyAction) validateCopyReceipt(operation, receipt);
+      else if (receipt.action_key === operation.action.action_key && receipt.status === 'SUCCEEDED' && operation.action.output_schema) {
         validateActionParameters(operation.action.output_schema, receipt.output, 'output');
       }
     }
@@ -2707,6 +2716,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   };
   const reconcilePending = async signal => {
     const operation = pending;
+    if (operation.action === storageCopyAction && running) return operation.outcome ?? failed(operation, 'STORAGE_COPY_RUNNING', 'The original copy is still running');
     if(operation.action.capability==='node.apply')return inspectApply(operation,signal);
     if(operation.action.capability==='node.target.internal'){try{return await inspectTarget(operation);}catch(error){return failed(operation,'RECONCILIATION_FAILED',String(error.message));}}
     if (running && operation.action.capability === 'node.configure_text_import.v1') {
@@ -2738,6 +2748,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           pending = null; return operation.outcome;
         }
       }
+      if (operation.action === storageCopyAction) return operation.outcome;
       if(operation.cleanupConfirmed===false && operation.verification?.byteOutcome?.output?.bytes_verified===true)
         return failed(operation,'TRANSFER_FINALIZATION_PENDING','Verified bytes are retained; transfer cleanup has not completed');
       if (['package.save_as', 'package.save_checkpoint'].includes(operation.action.action_key)
@@ -2943,6 +2954,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     base.unshift({ tool: 'dock_operation_inspect', arguments: { operation_id: operation.id },
       required_fields: [], requires: [], provides: ['completion_receipt', 'cleanup_state'] });
+    if (operation.action === storageCopyAction) return {recovery_options: [], next_steps: operation.transportUncertain ? [base[0]] : [],
+      next_step: {instruction: 'Verify the original and the copy in Studio. Keep the original operation ID and never repeat an unconfirmed copy.'}};
     if(saveConnectionPending(operation))return {recovery_options:[],next_steps:[{...base[0],
       instruction:'The original Save awaits native session recovery. Repeat dock_operation_inspect with this SAME operation_id; each inspection waits up to 10 seconds for the original reconnect. Continue inspecting while connection recovery is pending within the original operation deadline. Do not repeat Save, use workspace observation or stop after the first reconnect timeout. Save completion and cleanup must be reconciled from the original receipt.'}]};
     if(operation.action.capability==='node.apply'&&operation.nodeApply?.pending?.phase==='open'
@@ -3369,6 +3382,51 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return session;
   }});
   const runtime=Object.freeze({
+    async copyStorage(request, {signal} = {}) {
+      signal?.throwIfAborted();
+      const id = request.operation_id;
+      checkId(id);
+      const binding = getStorageBinding();
+      const paths = storageCopyPaths(request.path, binding);
+      const signature = fingerprint(storageCopyAction.action_key, [binding, paths]);
+      const previous = operations.get(id);
+      if (previous?.action === storageCopyAction && previous.signature === signature && previous.outcome) {
+        return structuredClone(previous.outcome);
+      }
+      if (previous || auxiliary.has(id) || nodeJobs.has(id) || sourceReads.has(id)) throw Error('Copy operation ID conflicts with an existing operation');
+      if (pending || running || nodeJobs.unsettled || sourceReads.unsettled || delivery.unsettled) throw Error('Resolve the pending Dock operation before copying');
+
+      const operation = {id, action: storageCopyAction, signature, parameters: {path: paths.source}, checkpoint: {destination: paths.destination}};
+      operations.set(id, operation);
+      running = true;
+      pending = operation;
+      try {
+        operation.deadline = now() + 60_000;
+        await remember(operation, 'copy_admitted');
+        signal?.throwIfAborted();
+        const code = storageCopyBrowserCode({binding, ...paths, operationId: id, deadline: operation.deadline});
+        const receipt = receiptOptions(operation, id, operation.action.action_key, signature);
+        const outcome = assertActionOutcome(await execute(withBrowserReceipt(code, {...receipt, operation_id: id}), {signal, timeout: 65_000}));
+        if (outcome.operation_id !== id || outcome.action_key !== operation.action.action_key) {
+          throw Error('Copy receipt identity differs');
+        }
+        validateCopyReceipt(operation, outcome);
+        await remember(operation, 'copy_completed', outcome);
+        operation.outcome = outcome;
+        operation.cleanupConfirmed = outcome.cleanup_complete === true;
+        if (operation.cleanupConfirmed && outcome.status !== 'AMBIGUOUS') pending = null;
+        return structuredClone(outcome);
+      } catch (error) {
+        if (!operation.lastReceipt) {
+          operations.delete(id);
+          pending = null;
+          throw error;
+        }
+        operation.transportUncertain = true;
+        operation.outcome = failed(operation, 'STORAGE_COPY_UNCONFIRMED', 'Inspect the original copy operation before proceeding. Its outcome is uncertain.');
+        return structuredClone(operation.outcome);
+      } finally { running = false; }
+    },
     serverDownload(request,name,{signal,sourceOperation,deadlineAt,consume,downloadOperation=false,onWorkflowReturn,exportDestination=false}={}) {
       if(!serverDownloads&&!exportDestination)throw Error('Server download cache is unavailable');
       if(name==='dock_storage_source'||name==='dock_storage_list'||exportDestination)return (async()=>{
@@ -3830,6 +3888,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if (operations.has(recoveryOperationId)) throw new Error('Recovery ID conflicts with an existing operation');
       const operation = operations.get(operationId);
       if (!operation || pending !== operation) throw new Error('Recovery requires the pending operation of this session');
+      if (operation.action === storageCopyAction) throw Error('Inspect the original storage copy without repeating it');
       if(operation.action.capability==='node.target.internal')throw new Error('Use the enclosing node procedure to resume this internal phase');
       if(operation.action.capability==='node.apply')return releaseApply(operation,{strategy,recoveryOperationId,signature,signal});
       if(operation.action.capability==='artifact.upload')throw new Error(operation.cleanupConfirmed!==false

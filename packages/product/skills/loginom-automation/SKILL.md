@@ -4,8 +4,8 @@ description: >-
   Создаёт, изменяет и выполняет сценарии Loginom в браузере: строит граф,
   настраивает узлы, обрабатывает данные и проверяет результаты. Использовать для
   запросов «построй сценарий», «измени пакет»,
-  «выполни анализ в Loginom», «загрузи файл в Loginom». Документацию по локальному .lgp создаёт
-  package-docs; обычные справочные вопросы используют Help без этого skill.
+  «выполни анализ в Loginom», «загрузи файл в Loginom», «скопируй файл в хранилище Loginom».
+  Документацию по локальному .lgp создаёт package-docs; обычные справочные вопросы используют Help без этого skill.
   Первое сообщение чата о сценарии или пакете Loginom начинай с активации
   этого skill; в следующих сообщениях этого чата она сохраняется.
 compatibility: Loginom AI Agent Linux Desktop и standalone CLI; Loginom 7.4.2, управляемый runtime user-v1 и справка Loginom Dock.
@@ -54,6 +54,12 @@ compatibility: Loginom AI Agent Linux Desktop и standalone CLI; Loginom 7.4.2, 
 для простой доставки не нужны.
 
 [Save retry](references/browser.md).
+
+## Копирование файла в той же папке
+
+После `loginom_dock_prepare` вызови `loginom_dock_storage_copy` с точным серверным `path`
+и `operation_id`. При `SUCCEEDED` сообщи `output.destination`. При неопределённом исходе
+проверь тот же ID через `loginom_dock_operation_inspect`.
 
 ## Пошаговая сборка
 
