@@ -122,7 +122,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const protection = createStepProtection(() => ctx.sessions.current())
   const packageSchema = setupPackageSchema(ctx)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
-  setupPackageChanges(ctx)
+  setupPackageChanges(ctx, packageSchema)
   closeConversation(ctx)
   registerNodeContext(ctx)
   windowSetup(ctx)
