@@ -30,7 +30,21 @@ export function MobileDrawer(
         }
       }}
       finalFocusEl={props.returnFocus?.()}
-      onFinalFocus={props.onFinalFocus}
+      onFinalFocus={(event) => {
+        const content = event.currentTarget
+
+        // Deferred focus restoration can steal focus from a layer that opened during the exit animation.
+        if (
+          content instanceof HTMLElement &&
+          content.ownerDocument.querySelector(
+            '[data-slot="mobile-drawer-content"][data-open]:not([data-closing]), [data-dialog-layer] [role="dialog"][data-expanded], dialog:modal',
+          )
+        ) {
+          event.preventDefault()
+        }
+
+        props.onFinalFocus?.(event)
+      }}
       closeOnOutsideFocus={props.closeOnOutsideFocus}
       // The overlay already covers the page, so only Kobalte blocks pointer input on the body. Each library restores the
       // body value it saw first: a dialog opened from the drawer that closed after it would bring the drawer's block back.
