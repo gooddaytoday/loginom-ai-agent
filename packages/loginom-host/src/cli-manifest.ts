@@ -3,6 +3,8 @@ import { createReadStream, lstatSync, readdirSync, readlinkSync, realpathSync, s
 import { open, readFile, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, sep } from "node:path"
 import { Option, Schema } from "effect"
+import release from "../../product/loginom-release.json"
+import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import { verifyProductSkills } from "./bundled-skills"
 
 const file = Schema.Struct({
@@ -90,8 +92,9 @@ export async function verifyCliManifest(
     if (!entries.has(required)) throw new Error("LOGINOM_MANIFEST_INCOMPLETE")
   }
   if (expected.requireBrowser || info.browserRecovery) {
+    const resources = join(root, "resources/loginom")
     const resource = Schema.decodeUnknownOption(Schema.fromJsonString(browserResource))(
-      await readFile(join(root, "resources/loginom/resource-manifest.json"), "utf8"),
+      await readFile(join(resources, "resource-manifest.json"), "utf8"),
     )
     if (Option.isNone(resource)) throw new Error("LOGINOM_MANIFEST_BROWSER_INCOMPLETE")
     const { browser, browserSha256, files } = resource.value
@@ -105,6 +108,15 @@ export async function verifyCliManifest(
       !files.some((file) => file.path === browser && file.sha256 === browserSha256)
     )
       throw new Error("LOGINOM_MANIFEST_BROWSER_INCOMPLETE")
+    try {
+      await verifyResources(resources, {
+        nodePath: join(resources, "bin", info.platform === "win32" ? "node.exe" : "node"),
+        nodeVersion: release.nodeVersion,
+      })
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new Error(`LOGINOM_MANIFEST_BROWSER_INCOMPLETE: ${reason}`, { cause: error })
+    }
   }
   if (info.platform === "win32" && info.arch === "x64") await verifyWindowsPayload(root, entries)
   if (info.platform === "linux") await verifyProductSkills(join(root, "resources/loginom"))

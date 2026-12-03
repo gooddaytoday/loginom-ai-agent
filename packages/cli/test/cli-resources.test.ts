@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { Effect } from "effect"
 import { writeCliManifest } from "@loginom-ai-agent/loginom-host/cli-manifest"
+import release from "../../product/loginom-release.json"
 import { copyProductSkillsFixture } from "../../loginom-host/test/fixtures/product-skills"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
 import { CliProfile } from "../src/profile"
@@ -109,7 +110,10 @@ describe.skipIf(process.platform !== "linux")("serve of the product CLI", () => 
   test.each([
     { enabled: true, browser: "present", explicitResources: false, expected: true },
     { enabled: true, browser: "omitted", explicitResources: false, expected: undefined },
-    { enabled: true, browser: "missing", explicitResources: false, expected: undefined },
+    { enabled: true, browser: "missing chrome", explicitResources: false, expected: undefined },
+    { enabled: true, browser: "missing icudtl.dat", explicitResources: false, expected: undefined },
+    { enabled: true, browser: "resized icudtl.dat", explicitResources: false, expected: undefined },
+    { enabled: true, browser: "changed icudtl.dat", explicitResources: false, expected: undefined },
     { enabled: false, browser: "omitted", explicitResources: false, expected: false },
     { enabled: true, browser: "present", explicitResources: true, expected: false },
   ])("built, serve gates Host browser recovery: %p", async ({ enabled, browser, explicitResources, expected }) => {
@@ -122,6 +126,7 @@ describe.skipIf(process.platform !== "linux")("serve of the product CLI", () => 
     await Bun.write(path.join(resources, "host/node-host.mjs"), `
       import { writeFileSync } from 'node:fs'
       import { join } from 'node:path'
+      writeFileSync(new URL('host-spawned', import.meta.url), '')
       process.on('message', (m) => {
         if (m.method === 'start') {
           writeFileSync(join(m.input.root, 'browser-recovery.json'), JSON.stringify(m.input.browserRecovery ?? null))
@@ -132,8 +137,11 @@ describe.skipIf(process.platform !== "linux")("serve of the product CLI", () => 
     `)
     const browserPath = "browsers/chromium-fixture/chrome-linux64/chrome"
     const browserBytes = "Chromium fixture"
-    if (browser === "present") {
+    const icuPath = path.join(resources, path.dirname(browserPath), "icudtl.dat")
+    const icuBytes = "ICU fixture"
+    if (browser !== "omitted") {
       await Bun.write(path.join(resources, browserPath), browserBytes)
+      await Bun.write(icuPath, icuBytes)
       await fs.chmod(path.join(resources, browserPath), 0o755)
     }
     await manifests(
@@ -144,7 +152,19 @@ describe.skipIf(process.platform !== "linux")("serve of the product CLI", () => 
         browserSha256: Bun.CryptoHasher.hash("sha256", browserBytes, "hex"),
       },
     )
+    const damage = new Map([
+      ["missing chrome", () => fs.rm(path.join(resources, browserPath))],
+      ["missing icudtl.dat", () => fs.rm(icuPath)],
+      ["resized icudtl.dat", () => fs.writeFile(icuPath, "short")],
+      ["changed icudtl.dat", () => fs.writeFile(icuPath, "x".repeat(icuBytes.length))],
+    ]).get(browser)
+    if (damage) {
+      // The outer inventory agrees with disk. The inner manifest still describes the complete bundle.
+      await damage()
+      await writeArtifactManifest(root, enabled)
+    }
     const result = await serve(executable, enabled, explicitResources ? resources : undefined)
+    expect(await Bun.file(path.join(resources, "host/host-spawned")).exists()).toBe(expected !== undefined)
     if (expected === undefined) {
       expect(result.stderr).toContain("LOGINOM_BUNDLE_INCOMPLETE")
       expect(result.stderr).toContain("LOGINOM_MANIFEST_BROWSER_INCOMPLETE")
@@ -193,8 +213,18 @@ async function manifests(root: string, browserRecovery?: boolean, browser?: { br
   const resources = path.join(root, "resources", "loginom")
   await Bun.write(
     path.join(resources, "resource-manifest.json"),
-    JSON.stringify({ protocol: 1, ...browser, files: await resourceInventory(resources) }),
+    JSON.stringify({
+      protocol: 1,
+      node: "bin/node",
+      nodeVersion: release.nodeVersion,
+      ...browser,
+      files: await resourceInventory(resources),
+    }),
   )
+  await writeArtifactManifest(root, browserRecovery)
+}
+
+async function writeArtifactManifest(root: string, browserRecovery?: boolean) {
   await writeCliManifest(root, {
     version: LOGINOM_AI_AGENT_VERSION,
     channel: "dev",
