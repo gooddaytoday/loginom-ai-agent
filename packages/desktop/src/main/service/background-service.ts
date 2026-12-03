@@ -12,6 +12,7 @@ import { BackgroundServiceMachine } from "./background-service-machine"
 import { cleanStages } from "./cli-stages"
 import { keptStages, serviceVersion, shouldRetryEnsure } from "./cli-version"
 import { DesktopCli } from "./desktop-cli"
+import { legacyMigrationStartupError } from "./legacy-migration-failure"
 import { SidecarCredentials } from "./sidecar-credentials"
 import {
   claimService,
@@ -99,12 +100,15 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (
   const setup = yield* prepare(mode)
   const { systemProxy } = yield* DesktopInitialization.Service
   const env = yield* systemProxy.environment(setup.env)
+  let starting = false
 
   const run = (version = setup.version) =>
     setup.client.Service.ensure({
       file: setup.file,
       version,
       env,
+      // A second contender could repeat a migration as soon as the first releases the startup lock.
+      parallelStarts: false,
       // A fixed port makes a second contender fail to bind and back off; port 0 never collides, so two
       // services could boot against the same database.
       command: withoutWindowDescriptors([
@@ -114,18 +118,23 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (
         ...(setup.isolated ? ["--hostname", "0.0.0.0", "--port", String(0x0c0c)] : []),
       ]),
       onStart: (reason, previousVersion) => {
+        starting = true
+
         if (reason === "version-mismatch") replacing()
         runFork(Effect.logInfo("v2 CLI background service starting", { reason, previousVersion }))
       },
     })
 
-  const service = yield* Effect.tryPromise(() =>
-    run().catch((error) => {
-      if (!shouldRetryEnsure(setup.version, error instanceof Error ? error.message : String(error))) throw error
+  const service = yield* Effect.tryPromise({
+    try: () =>
+      run().catch((error) => {
+        if (starting || !shouldRetryEnsure(setup.version, error instanceof Error ? error.message : String(error)))
+          throw error
 
-      return run(setup.cli.version)
-    }),
-  )
+        return run(setup.cli.version)
+      }),
+    catch: (error) => (error instanceof Error ? legacyMigrationStartupError(error) : error),
+  })
 
   const ready = yield* adopt(setup, service, false)
 
