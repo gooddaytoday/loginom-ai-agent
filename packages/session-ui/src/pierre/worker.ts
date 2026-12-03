@@ -1,11 +1,10 @@
 import { WorkerPoolManager } from "@pierre/diffs/worker"
-import DiffsWorkerUrl from "@pierre/diffs/worker/worker.js?worker&url"
 import { highlightOptions } from "./index"
 
 function createPool(lineDiffType: "none" | "word-line") {
   const pool = new WorkerPoolManager(
     {
-      workerFactory: () => new Worker(DiffsWorkerUrl, { type: "module" }),
+      workerFactory: () => new Worker(new URL("./diffs.worker.ts", import.meta.url), { type: "module" }),
       // poolSize defaults to 8. More workers = more parallelism but
       // also more memory. Too many can actually slow things down.
       // NOTE: 2 is probably better for OpenCode, as I think 8 might be

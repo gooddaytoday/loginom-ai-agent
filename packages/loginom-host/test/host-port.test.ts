@@ -47,6 +47,9 @@ test.each(["finish", "reject", "release", "close", "uncertain", "disconnect", "k
         if (m.operation === 'start') process.send({id:m.id,result:{protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true}});
         if (m.operation === 'close') { owner.port1.close(); owner.port2.close(); process.send({id:m.id,result:{closed:true}},()=>process.disconnect()); }
         if (m.operation === 'list') process.send({id:m.id,result:{prepared:true,tools:['dock_node_wait','dock_action_describe'].map(name=>({name,inputSchema:{type:'object'}}))}});
+        if (m.operation === 'nodeOutput') process.send({id:m.id,result:{
+          sample:m.input.operationId==='confirmed'&&m.input.executionId==='execution'&&m.input.portGuid==='port'
+            ?{rows:[[{value:'live sample'}]]}:null}});
         if (m.operation === 'call' && m.input.name === 'dock_prepare') { process.send({id:m.id,result:{result:{},recoveryPending:false,activeWork:false}}); return; }
         if (m.operation !== 'call') return;
         const action = m.input.arguments.action;
@@ -141,6 +144,15 @@ test.each(["finish", "reject", "release", "close", "uncertain", "disconnect", "k
         expect(await call("finish")).toEqual({ action: "finish" })
         expect(await readdir(join(root, "recovery"))).toEqual([])
         await client.request("release", { run: "one" })
+        if (ending === "finish") {
+          const receipt = { generation: 1, operationId: "confirmed", executionId: "execution", portGuid: "port" }
+          const sample = (session: string, generation: number) => client.request("nodeOutput", {
+            run: "ui-read", session, receipt: { ...receipt, generation },
+          })
+          expect(await sample("chat", 1)).toEqual({ rows: [[{ value: "live sample" }]] })
+          expect(await sample("another-chat", 1)).toBeNull()
+          expect(await sample("chat", 2)).toBeNull()
+        }
         expect(await client.request("acquire", { run: "next", session: "chat" })).toEqual({ generation: 1 })
         if (ending === "reject") {
           await client.request("scope", {
@@ -602,7 +614,101 @@ test("a killed runtime requires an explicit prepare before the next scenario cal
   }
 }, 15000)
 
-test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-before-dispatch", "desktop-before-dispatch"])(
+test("a verified continuation settles the original desktop write record", async () => {
+  const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+  if (!node) throw Error("Set LOGINOM_AI_AGENT_TEST_NODE to the pinned Node binary")
+  const directory = await mkdtemp(join(tmpdir(), "loginom-desktop-resume-"))
+  const resources = join(directory, "resources")
+  await mkdir(join(resources, "runtime/src"), { recursive: true })
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await symlink(node, join(resources, "bin/node"))
+  await Bun.write(join(resources, "resource-manifest.json"), JSON.stringify({ endpoint: "http://example.test" }))
+  await Bun.write(join(resources, "runtime/src/managed-entry.mjs"), `
+    const owner = '10000000-0000-4000-8000-000000000000';
+    const path = '/user/package.lgp';
+    const original = 'original';
+    const pending = {outcome:'check_required',retryAvailable:false,persistence:'unknown',save:null};
+    const complete = {...pending,outcome:'completed'};
+    let checked = false;
+    process.on('message', ({id,operation,input}) => {
+      const send = result => process.send({id,result});
+      if (operation === 'start') return send({protocol:1,generation:input.generation,chat:input.chat,ready:true});
+      if (operation === 'close') return process.send({id,result:{closed:true}}, () => process.disconnect());
+      if (operation === 'list') return send({prepared:true,tools:['dock_node_apply','dock_node_resume']
+        .map(name=>({name,inputSchema:{type:'object'}}))});
+      if (operation === 'write-outcome.prepare') return send(input.name === 'dock_prepare' ? {effect:'read'} : {
+        effect:'node', operation:input.name, paths:[path],
+        receipt:{owner,operationID:input.arguments.operation_id,fresh:input.name==='dock_node_apply'},
+        baseline:{document:'doc',workflow:'wf',packagePath:path,savedDigest:null,draft:false},
+      });
+      if (operation === 'checkStepState' && input.operationId === original && input.owner === owner) {
+        checked = true;
+        return send({state:'observed',retryAvailable:false,resumeAvailable:true,
+          window:{path,modified:true,nodeCount:null,linkCount:null},lastConfirmedStep:null,graphSinceLastConfirmedStep:'unknown',step:pending});
+      }
+      if (operation !== 'call') return;
+      if (input.name === 'dock_prepare') return send({result:{},recoveryPending:false,activeWork:false});
+      const operationId = input.arguments.operation_id;
+      const completed = input.name === 'dock_node_resume' && checked && input.writeReceipt?.operationID === original;
+      checked = false;
+      const step = completed ? complete : pending;
+      return send({result:{_meta:{loginomFields:{operationId,state:'settled',step}}},
+        recoveryPending:!completed,activeWork:!completed});
+    });
+  `)
+  const root = join(directory, "profile")
+  const codec = credentials("linux")
+  const store = connectionStore(join(root, "connection"), codec)
+  await store.stage({ generation: 1, revision: 1, url: "http://example.test", username: "user", apiKey: "fixture", password: "" })
+  await store.activate(1)
+  const host = await createLoginomHost({ root, resources, codec, environment: {}, desktopWriteOutcomes: true })
+  const requests = new EventEmitter()
+  const replies = new EventEmitter()
+  const port = loginomHostPort({
+    postMessage: (value) => replies.emit("message", { data: value }),
+    on: requests.on.bind(requests),
+    start() {},
+  }, host)
+  const client = transport({
+    postMessage: (value) => requests.emit("message", { data: value }),
+    on: replies.on.bind(replies),
+    start() {},
+  })
+  const chat = createHash("sha256").update("chat").digest("hex")
+  const call = (name: string, operation_id: string) =>
+    client.request("call", { run: "one", name, args: { operation_id }, userMessage: "original" })
+  try {
+    await waitForKnowledge(host)
+    await client.request("acquire", { run: "one", session: "chat" })
+    await prepareRun(client, "one")
+    await expect(call("dock_node_apply", "original")).resolves.toMatchObject({
+      _meta: { loginomFields: { operationId: "original", step: { outcome: "check_required" } } },
+    })
+    const original = host.writes!.pending(chat)[0]
+    expect(original?.receipt.operationID).toBe("original")
+    await expect(call("dock_node_apply", "replacement")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    await expect(call("dock_node_resume", "original")).resolves.toMatchObject({
+      _meta: { loginomFields: { step: { outcome: "check_required" } } },
+    })
+    expect(host.writes!.pending(chat).map((entry) => entry.id)).toEqual([original.id])
+    await expect(client.request("checkStepState", { sessionID: "chat", operationId: "original" }))
+      .resolves.toMatchObject({ resumeAvailable: true, retryAvailable: false, window: { nodeCount: null, linkCount: null } })
+    await expect(call("dock_node_resume", "original")).resolves.toMatchObject({
+      _meta: { loginomFields: { operationId: "original", step: { outcome: "completed" } } },
+    })
+    expect(host.writes!.pending(chat)).toEqual([])
+    expect(host.writes!.find(chat, original.id)?.status).toBe("applied")
+  } finally {
+    client.close()
+    await port.close()
+    await host.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 15000)
+
+test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-before-dispatch", "desktop-before-dispatch",
+  "strict-sample-cleanup", "desktop-sample-cleanup", "desktop-sample-drain"])(
   "a chat runtime restarts at most twice in one turn: %s",
   async (exitAt) => {
     const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
@@ -619,6 +725,7 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       join(resources, "runtime/src/managed-entry.mjs"),
       `
     import { appendFileSync } from 'node:fs';
+    let sampleCleanupPending=false;
     process.on('message', m => {
       if (m.operation === 'start') {
         process.send({id:m.id,result:{protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true}});
@@ -627,16 +734,29 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       if (m.operation === 'close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
       if (m.operation === 'list') process.send({id:m.id,result:{prepared:true,tools:['dock_node_wait','dock_action_describe'].map(name=>({name,inputSchema:{type:'object'}}))}});
       if (m.operation === 'fixture-exit') process.exit(1);
+      if (m.operation === 'fixture-arm-sample') {
+        sampleCleanupPending=true;
+        process.send({id:m.id,result:true});
+        return;
+      }
+      if (m.operation === 'prepareSampleRetirement') {
+        process.send({id:m.id,result:sampleCleanupPending?'ready':'released'});
+        return;
+      }
       if (m.operation === 'write-outcome.prepare') {
         const path='/user/package.lgp';
-        process.send({id:m.id,result:m.input.name==='dock_prepare'?{effect:'read'}:{effect:'node',operation:'node.add',paths:[path],
+        const reply=()=>process.send({id:m.id,result:m.input.name==='dock_prepare'?{effect:'read'}:{effect:'node',operation:'node.add',paths:[path],
           receipt:{owner:'10000000-0000-4000-8000-000000000000',operationID:'node',fresh:true},
           baseline:{document:'doc',workflow:'wf',packagePath:path,savedDigest:null,draft:false}}});
+        if(m.input.arguments?.action==='slow-sample-drain')setTimeout(reply,8500);else reply();
         return;
       }
       if (m.operation === 'call' && m.input.name === 'dock_prepare') { process.send({id:m.id,result:{result:{},recoveryPending:false,activeWork:false}}); return; }
       if (m.operation !== 'call') return;
       const action = m.input.arguments.action;
+      if (action === 'sample-cleanup'&&sampleCleanupPending) {
+        process.send({id:m.id,error:'LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED'}); return;
+      }
       appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ action }) + '\\n');
       if (action === 'kill') {
         if (${JSON.stringify(exitAt)} === 'disconnect-before-exit') {
@@ -646,7 +766,8 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
         }
         process.kill(process.pid, 'SIGKILL'); return;
       }
-      process.send({id:m.id,result:{result:{action},recoveryPending:false,activeWork:false,writeSettled:true}});
+      process.send({id:m.id,result:{result:{action},recoveryPending:false,activeWork:false,writeSettled:true,
+        ...(['slow-sample-drain','sample-cleanup'].includes(action)&&{writeVerdict:'applied'})}});
     });
   `,
     )
@@ -666,8 +787,8 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       resources,
       codec: credentials("linux"),
       environment: {},
-      strictRecovery: exitAt === "strict-before-dispatch",
-      desktopWriteOutcomes: exitAt === "desktop-before-dispatch",
+      strictRecovery: exitAt.startsWith("strict-"),
+      desktopWriteOutcomes: exitAt.startsWith("desktop-"),
     })
     const requests = new EventEmitter()
     const replies = new EventEmitter()
@@ -727,6 +848,27 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       await waitForKnowledge(host)
       expect(await client.request("acquire", { run: "one", session: "chat" })).toEqual({ generation: 1 })
       await prepareRun(client, "one")
+      if (exitAt === "desktop-sample-drain") {
+        expect(await call("one", "slow-sample-drain")).toEqual({ action: "slow-sample-drain" })
+        expect(await readFile(calls, "utf8")).toBe('{"action":"slow-sample-drain"}\n')
+        return
+      }
+      if (exitAt.endsWith("sample-cleanup")) {
+        const chat = createHash("sha256").update("chat").digest("hex")
+        const runtime = await host.runtime(1, chat)
+        await runtime.request("fixture-arm-sample")
+        await expect(call("one", "sample-cleanup")).rejects.toThrow("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
+        expect(await Bun.file(calls).exists()).toBe(false)
+        expect(host.journal.pending()).toEqual([])
+        if (host.writes) expect(host.writes.find(chat)).toMatchObject({ status: "not_applied" })
+        await client.request("release", { run: "one" })
+        expect(await client.request("acquire", { run: "next", session: "chat" })).toEqual({ generation: 1 })
+        await prepareRun(client, "next")
+        expect(await host.runtime(1, chat)).not.toBe(runtime)
+        expect(await call("next", "sample-cleanup")).toEqual({ action: "sample-cleanup" })
+        expect(await readFile(calls, "utf8")).toBe('{"action":"sample-cleanup"}\n')
+        return
+      }
       if (exitAt === "desktop-before-dispatch") {
         admission.exit = true
         await expect(call("one", "finish")).rejects.toThrow("LOGINOM_WRITE_NOT_DISPATCHED")

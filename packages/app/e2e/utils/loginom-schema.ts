@@ -1,9 +1,11 @@
-import type { Page } from "@playwright/test"
-import type { SessionMessageInfo } from "@opencode/client/promise"
+import { expect, type Page } from "@playwright/test"
+import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import { pageMessagesFrom, T0 } from "./app"
 import { openSession } from "./workspace"
 
 const id = (number: number) => `fca4ee21-7521-4b4b-b99f-${number.toString().padStart(12, "0")}`
+
+export const packageNodeGuids = { filter: id(4), nested: id(8) }
 
 const port = (number: number, direction: "input" | "output", index: number, name: string) => ({
   guid: id(number),
@@ -50,7 +52,7 @@ const root = {
       text_import: { file_or_url: "sales.csv", column_separator: ";" },
     },
     {
-      guid: id(4),
+      guid: packageNodeGuids.filter,
       label: "Фильтр продаж",
       type: "TBGFilterDataEngine",
       position: point(305, 110),
@@ -77,7 +79,7 @@ const root = {
       label: "Контроль качества",
       nodes: [
         {
-          guid: id(8),
+          guid: packageNodeGuids.nested,
           label: "Внутренняя проверка",
           type: "TBGFilterDataEngine",
           position: point(140, 100),
@@ -166,4 +168,166 @@ export function openLoginomSchemaConversation(page: Page, source: "saved" | "win
       return { output: { snapshot: null } }
     },
   })
+}
+
+export type NodeLinksFixture = {
+  packageState: "saved" | "draft" | "dirty" | "resaved"
+  graph?: "submodel" | "parent" | "removed" | "savedRemoved" | "other"
+  copyFromOtherPackage?: boolean
+  legacyStepNode?: boolean
+  newTimeline?: boolean
+}
+
+export async function openLoginomNodeConversation(page: Page, options: NodeLinksFixture) {
+  const sessionID = "ses_schema"
+  const node = root.submodels[0].nodes[0]
+  const target = { document_id: "doc", workflow_id: "submodel", node_id: node.guid }
+  let packageState = options.packageState
+  let packageOpen = true
+  let copyFromOtherPackage = options.copyFromOtherPackage
+  let staleForSeconds: number | null = null
+  const packageName = () => (packageState === "resaved" ? "Продажи — версия 2.lgp" : "Продажи.lgp")
+  const branch = ["Сценарий продаж", "Контроль качества"]
+  const stepNode = { ...target, label: ["Продажи.lgp", ...branch, node.label].join(" › ") }
+  const selectedNode = { ...node, position: point(405, 100) }
+  const sameName = { ...node, guid: id(9), position: point(25, 30) }
+  const foreign = options.graph === "other"
+  const parent = options.graph === "parent" || options.graph === "savedRemoved"
+
+  const snapshot = {
+    ...windowSnapshot,
+    get package() {
+      return { name: packageName() }
+    },
+    workflow: {
+      ...windowSnapshot.workflow,
+      document_id: target.document_id,
+      workflow_id: foreign ? "other-workflow" : parent ? "parent" : target.workflow_id,
+      navigation_path: parent ? branch.slice(0, 1) : branch,
+      nodes: parent ? [sameName] : options.graph === "removed" ? [sameName] : [sameName, selectedNode],
+    },
+  }
+
+  const loginom = { v: 1, operationId: "node-step", state: "settled", status: "SUCCEEDED", kind: "execute", node }
+
+  const metadata: Record<string, JsonValue> = options.legacyStepNode
+    ? { loginomNode: stepNode }
+    : { loginom: { ...loginom, stepNode } }
+
+  const messages: SessionMessageInfo[] = [
+    { id: "msg_node_user", type: "user", time: { created: T0 }, text: "Выполни внутреннюю проверку" },
+    {
+      id: "msg_node_assistant",
+      type: "assistant",
+      time: { created: T0 + 1, completed: T0 + 2 },
+      model: { id: "schema-fixture", providerID: "test" },
+      agent: "build",
+      cost: 0,
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      finish: "stop",
+      content: [
+        {
+          id: "tool_node",
+          type: "tool",
+          name: "loginom_dock_node_apply",
+          time: { created: T0 + 1, completed: T0 + 2 },
+          state: {
+            status: "completed",
+            input: {},
+            content: [{ type: "text", text: "Результат выполнения" }],
+            metadata,
+          },
+        },
+      ],
+    },
+  ]
+
+  const conversation = await openSession(page, {
+    name: "Schema",
+    sessions: [{ id: sessionID, title: "Продажи" }],
+    seed: { locale: "ru", settings: { newTimeline: options.newTimeline ?? true } },
+    pageMessages: pageMessagesFrom({ [sessionID]: messages }),
+    onRpc: ({ rpcID, method, body }) => {
+      const current = JSON.stringify(body) === JSON.stringify({ input: { sessionID } })
+
+      if (rpcID === "loginom.package" && method === "schema") {
+        const binding = { document_id: target.document_id, workflow_id: target.workflow_id }
+        const step = JSON.stringify(body) === JSON.stringify({ input: { sessionID, target: binding } })
+
+        if (step && parent) {
+          if (packageState === "dirty") return { output: { snapshot: null, reason: "saveRequired" } }
+
+          const workflow = {
+            ...root,
+            nodes: [...root.nodes, sameName],
+            submodels: options.graph === "savedRemoved"
+              ? root.submodels.map((model) => ({ ...model, nodes: model.nodes.filter((entry) => entry.guid !== node.guid) }))
+              : root.submodels,
+          }
+
+          return { output: { snapshot: { ...savedPackageFixture, workflows: [workflow], target: binding } } }
+        }
+
+        if (current || step) return { output: { snapshot } }
+      }
+
+      if (current && rpcID === "loginom.package-state" && method === "snapshot") {
+        const dirty = packageState === "dirty"
+        const draft = packageState === "draft"
+        const path = draft ? null : `/analyst/Пакеты/${staleForSeconds === null ? packageName() : "Продажи.lgp"}`
+        const workflowID = copyFromOtherPackage ? "other-package" : snapshot.workflow.workflow_id
+
+        return {
+          output: {
+            open: packageOpen,
+            path: packageOpen ? path : null,
+            modified: packageOpen ? dirty || draft : null,
+            modifiedDetectedAt: packageOpen && (dirty || draft) ? T0 : null,
+            staleForSeconds,
+            lastSave: path ? { path: "/analyst/Пакеты/Продажи.lgp", confirmedAt: T0 - 10_000 } : null,
+            copy: path
+              ? {
+                  document_id: target.document_id,
+                  workflow_id: workflowID,
+                  workflow_ids: parent && !copyFromOtherPackage ? [target.workflow_id, workflowID] : [workflowID],
+                  path,
+                  lastSave: dirty || !packageOpen,
+                }
+              : null,
+          },
+        }
+      }
+    },
+  })
+
+  // A completed turn with Loginom facts starts collapsed into its summary (C3.19); step actions belong to the
+  // expanded steps. A legacy step without those facts gets no summary and shows its actions directly.
+  const summary = page.getByRole("button", { name: /^Работал / })
+  await expect(summary.or(page.getByRole("button", { name: "Действия шага" }))).toBeVisible()
+  if (await summary.isVisible()) {
+    await summary.click()
+    await expect(summary).toHaveAttribute("aria-expanded", "true")
+  }
+
+  return {
+    ...conversation,
+    resave(busy = false) {
+      packageState = "resaved"
+      staleForSeconds = busy ? 0 : null
+    },
+    settleRuntime() {
+      staleForSeconds = null
+    },
+    closePackage() {
+      packageOpen = false
+    },
+    switchCopyPackage() {
+      copyFromOtherPackage = true
+    },
+  }
+}
+
+export async function openConversationDiagram(page: Page) {
+  await page.getByRole("button", { name: "Schema", exact: true }).click()
+  await page.getByRole("menuitem", { name: "Схема разговора" }).click()
 }

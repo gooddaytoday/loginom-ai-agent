@@ -5,6 +5,7 @@ import { browserEnvironment, browserLoggingArguments } from '../../src/connectio
 import { loginPage } from '../../src/connection-check.mjs';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 
 test('Chromium diagnostics stay in the mutable browser profile', () => {
   const profile = join('C:\\state', 'browser-profile');
@@ -39,7 +40,7 @@ document.querySelector('#login').onclick=()=>{
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   let browser;
   try{
-    browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true});
+    browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox});
     const page=await browser.newPage();page.setDefaultTimeout(1000);
     const candidate={url:`http://127.0.0.1:${server.address().port}`,username:'worker',password:mode==='passwordless'?'':'fixture-password'};
     if(mode==='foreign')await assert.rejects(loginPage(page,candidate),/LOGINOM_ACCOUNT_MISMATCH/);

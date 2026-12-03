@@ -25,7 +25,6 @@ import type {
   ReferenceInfo,
   SessionMessageInfo,
   SessionMessageAssistant,
-  SessionMessageAssistantReasoning,
   SessionMessageAssistantText,
   SessionMessageAssistantTool,
   SessionInfo,
@@ -52,7 +51,7 @@ import {
   isSessionNotFoundError,
   type SessionPromptInput,
 } from "../promise"
-import { createStore, produce, reconcile } from "solid-js/store"
+import { createStore, produce, reconcile, unwrap } from "solid-js/store"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 
@@ -64,6 +63,93 @@ export type DataSessionStatus = "idle" | "running"
  */
 export type DataPendingStatus = "starting" | "steering" | "stranded" | "queued"
 type OpenCodeEventMap = { [Type in OpenCodeEvent["type"]]: Extract<OpenCodeEvent, { type: Type }> }
+type AssistantPart = SessionMessageAssistant["content"][number]
+type FragmentKind = "text" | "reasoning"
+type Fragment<Kind extends FragmentKind> = Extract<AssistantPart, { type: Kind }>
+
+function assistantFragment<Kind extends FragmentKind>(
+  content: SessionMessageAssistant["content"],
+  kind: Kind,
+  ordinal: number,
+) {
+  // Text and reasoning each have their own ordinal sequence within the message.
+  let position = 0
+  return content.find((part): part is Fragment<Kind> => part.type === kind && position++ === ordinal)
+}
+
+function assistantParts(content: AssistantPart[]) {
+  const parts = new Map<string, AssistantPart>()
+  let text = 0
+  let reasoning = 0
+  for (const part of content) {
+    const id = part.type === "tool" ? `tool:${part.id}` : `${part.type}:${part.type === "text" ? text++ : reasoning++}`
+    parts.set(id, part)
+  }
+  return parts
+}
+
+const toolProgress = { streaming: 0, running: 1, completed: 2, error: 2 }
+
+function mergeAssistantPart(snapshot: AssistantPart, live: AssistantPart) {
+  if (snapshot.type === "text" && live.type === "text") return snapshot.text ? snapshot : live
+  if (snapshot.type === "reasoning" && live.type === "reasoning")
+    return snapshot.time?.completed === undefined ? live : snapshot
+  if (snapshot.type === "tool" && live.type === "tool") {
+    const projected = toolProgress[snapshot.state.status]
+    const streamed = toolProgress[live.state.status]
+    if (streamed > projected) return live
+    // Keep progress events and streamed input that have not been projected.
+    if (
+      streamed === projected &&
+      (snapshot.state.status === "running" || (snapshot.state.status === "streaming" && !snapshot.state.input))
+    )
+      return live
+  }
+  return snapshot
+}
+
+function mergeAssistantSnapshot(
+  snapshot: SessionMessageInfo,
+  live: SessionMessageInfo | undefined,
+  deltas?: Map<string, string>,
+) {
+  if (snapshot.type !== "assistant" || live?.type !== "assistant") return snapshot
+  if (live.time.created > snapshot.time.created) return live
+  if (live.time.created < snapshot.time.created || snapshot.time.completed !== undefined) {
+    deltas?.clear()
+    return snapshot
+  }
+
+  // The snapshot includes parts missed by SSE. Parts only seen by SSE started after this read.
+  const parts = assistantParts(snapshot.content)
+  for (const [id, streamed] of assistantParts(live.content)) {
+    const projected = parts.get(id)
+    parts.set(id, projected ? mergeAssistantPart(projected, streamed) : streamed)
+  }
+  // Open snapshot fragments do not contain the deltas received while the gap was being read.
+  for (const [id, delta] of deltas ?? []) {
+    const part = parts.get(id)
+    if (!part || part.type === "tool") continue
+    if (!part.text && (part.type === "text" || part.time?.completed === undefined))
+      parts.set(id, { ...part, text: delta })
+    deltas?.delete(id)
+  }
+  const content = [...parts.values()]
+  if (live.time.completed === undefined) return { ...snapshot, content }
+  return {
+    ...snapshot,
+    ...live,
+    time: {
+      ...live.time,
+      firstToken: live.time.firstToken ?? snapshot.time.firstToken,
+      streamed: live.time.streamed ?? snapshot.time.streamed,
+    },
+    metadata: live.metadata ? { ...snapshot.metadata, ...live.metadata } : snapshot.metadata,
+    snapshot: live.snapshot ? { ...snapshot.snapshot, ...live.snapshot } : snapshot.snapshot,
+    content,
+  }
+}
+
 type PendingPatch = {
   delivery?: SessionInbox.Delivery
   payload?: OpenCodeEventMap["session.inbox.edited"]["data"]["payload"]
@@ -340,6 +426,11 @@ export function createData(config: CreateDataInput) {
     )
   }
 
+  function refreshTranscript(sessionID: string) {
+    sync.invalidate(`session.message:${sessionID}`)
+    return result.session.message.sync(sessionID)
+  }
+
   const [store, setStore] = createStore<Store>({
     session: {
       info: {},
@@ -365,6 +456,8 @@ export function createData(config: CreateDataInput) {
     Object.values(store.session.info).toSorted((a, b) => b.time.updated - a.time.updated),
   )
   const messageIndex = new Map<string, Map<string, number>>()
+  const finalizedText = new WeakSet<SessionMessageAssistantText>()
+  const pendingFragmentDeltas = new WeakMap<SessionMessageAssistant, Map<string, string>>()
   const omitFiles = () =>
     typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
   const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
@@ -562,7 +655,7 @@ export function createData(config: CreateDataInput) {
     insert(sessionID: string, item: SessionMessageInfo) {
       message.update(sessionID, (draft, index) => message.append(draft, index, item))
     },
-    // Streaming events target one assistant message and, within it, the latest part of a kind.
+    // Streaming events target one assistant message, then a part by ordinal or tool call ID.
     // A missing target means the row was never loaded or was evicted; the event is dropped.
     editAssistant(sessionID: string, messageID: string, fn: (assistant: SessionMessageAssistant) => void) {
       if (!messageIndex.get(sessionID)?.has(messageID)) return
@@ -572,26 +665,48 @@ export function createData(config: CreateDataInput) {
         if (item?.type === "assistant") fn(item)
       })
     },
-    editTool(sessionID: string, messageID: string, toolID: string, fn: (tool: SessionMessageAssistantTool) => void) {
+    editAssistantContent(sessionID: string, messageID: string, fn: (assistant: SessionMessageAssistant) => void) {
       message.editAssistant(sessionID, messageID, (assistant) => {
+        // A completed snapshot already includes every content event for this step.
+        if (assistant.time.completed === undefined) fn(assistant)
+      })
+    },
+    editTool(sessionID: string, messageID: string, toolID: string, fn: (tool: SessionMessageAssistantTool) => void) {
+      message.editAssistantContent(sessionID, messageID, (assistant) => {
         const tool = assistant.content.findLast(
           (item): item is SessionMessageAssistantTool => item.type === "tool" && item.id === toolID,
         )
         if (tool) fn(tool)
       })
     },
-    editText(sessionID: string, messageID: string, fn: (text: SessionMessageAssistantText) => void) {
-      message.editAssistant(sessionID, messageID, (assistant) => {
-        const text = assistant.content.findLast((item): item is SessionMessageAssistantText => item.type === "text")
-        if (text) fn(text)
+    startFragment(
+      ref: { sessionID: string; assistantMessageID: string; ordinal: number },
+      part: Fragment<FragmentKind>,
+    ) {
+      message.editAssistantContent(ref.sessionID, ref.assistantMessageID, (assistant) => {
+        let count = 0
+        for (const item of assistant.content) if (item.type === part.type) count++
+        if (ref.ordinal === count) assistant.content.push(part)
+        if (ref.ordinal > count) refresh(() => refreshTranscript(ref.sessionID))
       })
     },
-    editReasoning(sessionID: string, messageID: string, fn: (reasoning: SessionMessageAssistantReasoning) => void) {
-      message.editAssistant(sessionID, messageID, (assistant) => {
-        const reasoning = assistant.content.findLast(
-          (item): item is SessionMessageAssistantReasoning => item.type === "reasoning" && !item.time?.completed,
-        )
-        if (reasoning) fn(reasoning)
+    editFragment<Kind extends FragmentKind>(
+      ref: { sessionID: string; assistantMessageID: string; ordinal: number },
+      kind: Kind,
+      fn: (part: Fragment<Kind>) => void,
+      delta?: string,
+    ) {
+      message.editAssistantContent(ref.sessionID, ref.assistantMessageID, (assistant) => {
+        const part = assistantFragment(assistant.content, kind, ref.ordinal)
+        if (part) return fn(part)
+        if (delta) {
+          const owner = unwrap(assistant)
+          const deltas = pendingFragmentDeltas.get(owner) ?? new Map<string, string>()
+          const id = `${kind}:${ref.ordinal}`
+          deltas.set(id, (deltas.get(id) ?? "") + delta)
+          pendingFragmentDeltas.set(owner, deltas)
+        }
+        settle(`session.message:${ref.sessionID}`, () => refreshTranscript(ref.sessionID))
       })
     },
     activeAssistant(messages: SessionMessageInfo[]) {
@@ -620,6 +735,26 @@ export function createData(config: CreateDataInput) {
     const created = new Map<string, number>()
     messageIndex.set(sessionID, created)
     return created
+  }
+
+  function publishTranscript(sessionID: string, messages: SessionMessageInfo[], snapshots: SessionMessageInfo[]) {
+    const positions = new Map(messages.map((item, index) => [item.id, index]))
+    messageIndex.set(sessionID, positions)
+    setStore("session", "message", sessionID, reconcile(messages))
+    const published = store.session.message[sessionID] ?? []
+
+    // Text deltas are live-only. Nonempty text in a snapshot already includes Text.Ended.
+    for (const snapshot of snapshots) {
+      if (snapshot.type !== "assistant" || snapshot.time.completed !== undefined) continue
+      const position = positions.get(snapshot.id)
+      const current = position === undefined ? undefined : published[position]
+      if (current?.type !== "assistant" || current.time.created !== snapshot.time.created) continue
+      for (const [index, part] of snapshot.content.entries()) {
+        const text = current.content[index]
+        if (part.type === "text" && part.text && text?.type === "text" && text.text === part.text)
+          finalizedText.add(unwrap(text))
+      }
+    }
   }
 
   // Every direct subagent, not only the server's default first page, so a root's family cost
@@ -1047,6 +1182,10 @@ export function createData(config: CreateDataInput) {
           const position = index.get(event.data.assistantMessageID)
           const existing = position === undefined ? undefined : draft[position]
           if (existing?.type === "assistant") {
+            // A snapshot can already contain the step this event would open.
+            if (event.data.started <= existing.time.created) return
+            // The runner only retries in the same assistant message before it has produced output.
+            pendingFragmentDeltas.delete(unwrap(existing))
             existing.agent = event.data.agent
             existing.model = event.data.model
             existing.retry = undefined
@@ -1086,6 +1225,7 @@ export function createData(config: CreateDataInput) {
       case "session.step.first-token":
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.time.firstToken = event.created
+          if (event.metadata) assistant.metadata = { ...assistant.metadata, ...event.metadata }
         })
         return
       case "session.step.ended": {
@@ -1121,22 +1261,29 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.text.started":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.content.push({ type: "text", text: "" })
-        })
+        message.startFragment(event.data, { type: "text", text: "" })
         return
       case "session.text.delta":
-        message.editText(event.data.sessionID, event.data.assistantMessageID, (text) => {
-          text.text += event.data.delta
-        })
+        message.editFragment(
+          event.data,
+          "text",
+          (text) => {
+            if (finalizedText.has(unwrap(text))) return
+            text.text += event.data.delta
+          },
+          event.data.delta,
+        )
         return
       case "session.text.ended":
-        message.editText(event.data.sessionID, event.data.assistantMessageID, (text) => {
+        message.editFragment(event.data, "text", (text) => {
           text.text = event.data.text
+          finalizedText.add(unwrap(text))
         })
         return
       case "session.tool.input.started":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+        message.editAssistantContent(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+          // The server publishes one call per ID within a step.
+          if (assistant.content.some((part) => part.type === "tool" && part.id === event.data.id)) return
           assistant.content.push({
             type: "tool",
             id: event.data.id,
@@ -1158,6 +1305,7 @@ export function createData(config: CreateDataInput) {
         return
       case "session.tool.called":
         message.editTool(event.data.sessionID, event.data.assistantMessageID, event.data.id, (tool) => {
+          if (tool.state.status !== "streaming") return
           tool.time.ran = event.created
           tool.executed = event.data.executed
           tool.native = event.data.native
@@ -1200,22 +1348,27 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.reasoning.started":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.content.push({
-            type: "reasoning",
-            text: "",
-            native: event.data.native,
-            time: { created: event.created },
-          })
+        message.startFragment(event.data, {
+          type: "reasoning",
+          text: "",
+          native: event.data.native,
+          time: { created: event.created },
         })
         return
       case "session.reasoning.delta":
-        message.editReasoning(event.data.sessionID, event.data.assistantMessageID, (reasoning) => {
-          reasoning.text += event.data.delta
-        })
+        message.editFragment(
+          event.data,
+          "reasoning",
+          (reasoning) => {
+            if (reasoning.time?.completed !== undefined) return
+            reasoning.text += event.data.delta
+          },
+          event.data.delta,
+        )
         return
       case "session.reasoning.ended":
-        message.editReasoning(event.data.sessionID, event.data.assistantMessageID, (reasoning) => {
+        message.editFragment(event.data, "reasoning", (reasoning) => {
+          if (reasoning.time?.completed !== undefined) return
           reasoning.text = event.data.text
           reasoning.time = { created: reasoning.time?.created ?? event.created, completed: event.created }
           if (event.data.native !== undefined) reasoning.native = event.data.native
@@ -1223,6 +1376,8 @@ export function createData(config: CreateDataInput) {
         return
       case "session.retry.scheduled":
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+          // A snapshot of the next attempt can arrive before the previous attempt's retry notification.
+          if (event.data.at <= assistant.time.created) return
           assistant.retry = { attempt: event.data.attempt, at: event.data.at, error: event.data.error }
         })
         return
@@ -1258,6 +1413,7 @@ export function createData(config: CreateDataInput) {
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),
           type: "idle",
+          metadata: event.metadata,
           outcome:
             event.type === "session.execution.succeeded"
               ? "succeeded"
@@ -1265,6 +1421,9 @@ export function createData(config: CreateDataInput) {
                 ? "failed"
                 : "interrupted",
           ...(event.type === "session.execution.failed" ? { error: event.data.error } : {}),
+          ...(event.type === "session.execution.interrupted"
+            ? { interruption: { reason: event.data.reason, lastKnown: event.data.lastKnown } }
+            : {}),
           time: { created: event.created },
         })
         if (
@@ -1277,8 +1436,7 @@ export function createData(config: CreateDataInput) {
               ),
           )
         ) {
-          sync.invalidate(`session.message:${event.data.sessionID}`)
-          refresh(() => result.session.message.sync(event.data.sessionID))
+          refresh(() => refreshTranscript(event.data.sessionID))
         }
         // An event can overtake the first read; queue a revalidation when that read is still active.
         if (!store.session.info[event.data.sessionID] && !sync.has(`session:${event.data.sessionID}`)) return
@@ -1430,6 +1588,7 @@ export function createData(config: CreateDataInput) {
     switch (event.type) {
       case "provider.updated":
         refreshLocation("provider", result.location.provider, location)
+        refreshLocation("integration", result.location.integration, location)
         break
       case "model.updated":
         refreshLocation("model", result.location.model, location)
@@ -1917,6 +2076,7 @@ export function createData(config: CreateDataInput) {
         sync(sessionID: string) {
           return sync.run(`session.message:${sessionID}`, async () => {
             const started = deletionEpoch
+            const known = new Set(messageIndex.get(sessionID)?.keys())
             const response = await api()
               .message.list({
                 sessionID,
@@ -1926,6 +2086,8 @@ export function createData(config: CreateDataInput) {
               .catch(evictMissing)
             if ((deletedAt.get(sessionID) ?? 0) > started) return
             const fetched = response.data.toReversed().map(stored)
+            const live = store.session.message[sessionID] ?? []
+            const positions = messageIndex.get(sessionID)
             // Same protection as the pending sync: a re-fetch racing an
             // admission must not wipe its local transcript row.
             const ids = new Set(fetched.map((item) => item.id))
@@ -1934,10 +2096,22 @@ export function createData(config: CreateDataInput) {
                 item.type === "user" || item.type === "synthetic" ? [item.id] : [],
               ),
             )
-            const local = (store.session.message[sessionID] ?? []).filter(
-              (item) => !ids.has(item.id) && (outbox.has(item.id) || admitted.has(item.id)),
+            const oldest = fetched[0]?.time.created ?? 0
+            const local = live.filter(
+              (item) =>
+                !ids.has(item.id) &&
+                (outbox.has(item.id) ||
+                  admitted.has(item.id) ||
+                  // A step can arrive over SSE after the server read this page.
+                  (item.type === "assistant" && !known.has(item.id) && item.time.created >= oldest)),
             )
-            const messages = local.length === 0 ? fetched : [...fetched, ...local]
+            const messages = fetched.map((item) => {
+              const position = positions?.get(item.id)
+              const streamed = position === undefined ? undefined : live[position]
+              const deltas = streamed?.type === "assistant" ? pendingFragmentDeltas.get(unwrap(streamed)) : undefined
+              return mergeAssistantSnapshot(item, streamed, deltas)
+            })
+            for (const item of local) messages.push(item)
             // The transcript only holds delivered input, so a pending row it contains missed its
             // inbox.delivered event (and maybe its enqueued echo) while the event stream was down.
             const delivered = [...admitted].filter((id) => ids.has(id))
@@ -1946,8 +2120,7 @@ export function createData(config: CreateDataInput) {
                 outbox.delete(id)
                 removePending(sessionID, id)
               })
-              messageIndex.set(sessionID, new Map(messages.map((message, index) => [message.id, index])))
-              setStore("session", "message", sessionID, reconcile(messages))
+              publishTranscript(sessionID, messages, fetched)
               setStore("session", "messageCursor", sessionID, response.cursor.next ?? undefined)
             })
           })
@@ -2007,11 +2180,10 @@ export function createData(config: CreateDataInput) {
             // A jump through history publishes once, not once per page of offscreen messages.
             const existing = store.session.message[sessionID] ?? []
             const ids = new Set(existing.map((item) => item.id))
-            const messages = [...fetched.reverse().filter((item) => !ids.has(item.id)), ...existing]
+            const older = fetched.reverse().filter((item) => !ids.has(item.id))
             batch(() => {
               options?.beforePublish?.()
-              messageIndex.set(sessionID, new Map(messages.map((item, position) => [item.id, position])))
-              setStore("session", "message", sessionID, reconcile(messages))
+              publishTranscript(sessionID, [...older, ...existing], older)
               setStore("session", "messageCursor", sessionID, next)
             })
             return true

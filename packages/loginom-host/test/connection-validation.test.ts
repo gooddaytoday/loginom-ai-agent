@@ -825,6 +825,10 @@ test.skipIf(!hasConnectionFixture)(
           ["GET", "/live"],
           ["POST", "/logout"],
         ])
+        const journal = await readFile(join(f.root, "validation/startup-phases.jsonl"), "utf8")
+        const phases = journal.trimEnd().split("\n").map(line => JSON.parse(line))
+        expect(phases.filter(row => row.phase === "login.navigation" || row.phase === "login.logout"))
+          .toEqual([expect.objectContaining({ phase: "login.logout", status: "ready" })])
       } finally {
         await host.close()
       }

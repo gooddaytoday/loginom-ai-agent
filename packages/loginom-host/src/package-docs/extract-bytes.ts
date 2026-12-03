@@ -1,7 +1,10 @@
+// This module also runs in the browser for local package previews (package-schema.ts).
+import { createRedactor } from "../../../loginom-runtime/client/lib/redact.mjs"
+import type { PackageReviewSchemas } from "../package-review"
 import {
   child, children, items, readSavedNode, readSavedWorkflow, withSavedPackage,
   type SavedNode, type SavedWorkflow, type XmlElement,
-} from "./saved-package-reader.mjs"
+} from "../../../loginom-runtime/client/lib/saved-package-reader.mjs"
 
 const portNames: Record<string, string> = {
   "58f7e6c3-511e-39d7-8853-036e0a1a7612": "DataSet",
@@ -16,6 +19,188 @@ const portNames: Record<string, string> = {
 }
 
 export type PackageStructure = Awaited<ReturnType<typeof extractPackageBytes>>
+
+type ReviewNodeFacts = Omit<PackageReviewSchemas["before"]["nodes"][number], "guid" | "label">
+type ReviewNode = {
+  guid: string
+  label: string
+  x: number
+  y: number
+  settings: string
+  fileFingerprint?: string
+  rawFilterConditions?: ReturnType<typeof readFilterCondition>[]
+  facts: ReviewNodeFacts
+}
+
+async function sha256Hex(value: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+}
+
+export function reviewGraph(bytes: Uint8Array) {
+  return withSavedPackage(bytes, 16 * 1024 * 1024, async ({ xml, units }) => {
+    const nodes = new Map<string, ReviewNode>()
+    const links = new Map<string, SavedWorkflow["links"][number]>()
+
+    // Nodes register one at a time: the duplicate GUID check runs before the digest is awaited.
+    async function register(node: SavedNode) {
+      const component = child(node.element, "Component")
+      const engine = child(component, "Engine")
+      const { guid, label, engine_type } = nodeIdentity(node, engine)
+      const position = child(node.element, "Position")
+      const x = Number(position?.getAttribute("Left") ?? 0)
+      const y = Number(position?.getAttribute("Top") ?? 0)
+
+      if (!guid || nodes.has(guid) || !Number.isFinite(x) || !Number.isFinite(y))
+        throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+      const file = engine_type === "TBGImportTextFile" && engine?.hasAttribute("FileName")
+        ? engine.getAttribute("FileName")
+        : undefined
+      const fileFingerprint = file == null ? undefined : await sha256Hex(file)
+      const filter = engine_type === "TBGFilterDataEngine" ? child(engine, "Filter") : undefined
+      const rawFilterConditions = filter && items(filter).map(readFilterCondition)
+      const facts = reviewNodeFacts(node.element, component, engine, engine_type, file, rawFilterConditions)
+      const settings = await sha256Hex(
+        JSON.stringify(Array.from(engine?.attributes ?? [])
+          .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort()) +
+        children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join("") +
+        JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(String).sort()) +
+        JSON.stringify([facts.grouping_fields, facts.ports]),
+      )
+      nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings, fileFingerprint, rawFilterConditions, facts })
+    }
+
+    async function visit(graph: SavedWorkflow) {
+      if (!graph.root) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+
+      for (const node of graph.nodes) {
+        await register(node)
+        if (node.submodel) await visit(node.submodel)
+      }
+      for (const element of items(child(graph.root, "ServiceNodes"))) await register(readSavedNode(element))
+
+      for (const link of graph.links) {
+        const key = JSON.stringify([link.source_node_guid, link.source_port_guid, link.target_node_guid, link.target_port_guid])
+
+        if (!link.source_node_guid || !link.target_node_guid || !link.source_port_guid || !link.target_port_guid ||
+            links.has(key)) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+        links.set(key, link)
+      }
+    }
+
+    const paths = await units()
+
+    if (!paths.length || paths.length > 50) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+
+    for (const path of paths) await visit(readSavedWorkflow(child(await xml(path + "/Unit.xml"), "WorkFlow"), 12))
+
+    if ([...links.values()].some((link) => !nodes.has(link.source_node_guid) || !nodes.has(link.target_node_guid)))
+      throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
+    return { nodes, links }
+  })
+}
+
+// Only settings that the card can show belong in the saved history projection.
+function reviewNodeFacts(
+  node: XmlElement,
+  component: XmlElement | undefined,
+  engine: XmlElement | undefined,
+  type: string,
+  file: string | null | undefined,
+  rawFilterConditions: ReviewNode["rawFilterConditions"],
+): ReviewNodeFacts {
+  const filter_conditions = rawFilterConditions?.map((condition) => {
+    const { field, relation, join } = condition
+    const value = redactFilterValue(field, condition.value)
+    const lower_bound = redactFilterValue(field, condition.lower_bound)
+    const upper_bound = redactFilterValue(field, condition.upper_bound)
+    return {
+      field,
+      relation,
+      join,
+      value,
+      ...(lower_bound !== null && { lower_bound }),
+      ...(upper_bound !== null && { upper_bound }),
+    }
+  })
+  const grouping_fields: ReviewNodeFacts["grouping_fields"] = type === "TBGGroupDataEngine"
+    ? items(child(component, "InputSockets")).flatMap((input) =>
+        items(child(child(child(input, "Socket"), "DataSource"), "ColumnDefs")).flatMap((column) => {
+          const usage = column.getAttribute("UsageType")
+          const field = column.getAttribute("InputColumnInfoName") || column.getAttribute("Name")
+          if (!field || (usage !== "utGroup" && usage !== "utValue")) return []
+          const extension = items(child(column, "Extensions")).map((item) => child(item, "Extension"))
+            .find((value) => value?.getAttributeNS("http://www.w3.org/2001/XMLSchema-instance", "type") === "TBGGroupDataColumnDefExtension")
+          return [{ field, role: usage === "utGroup" ? "group" : "measure", functions: extension?.getAttribute("GroupFunctions") || null }]
+        }),
+      )
+    : undefined
+  const separator = type === "TBGImportTextFile" ? engine?.getAttribute("DelimiterChar") : undefined
+  const text_import: { file_or_url?: string; column_separator?: string } = {}
+  if (file != null) text_import.file_or_url = reviewImportSource(file)
+  if (separator != null) text_import.column_separator = separator
+  const ports = (section: string, direction: "input" | "output") =>
+    nodePorts(node, section).map(({ guid, display_name }) => ({ guid, name: display_name, direction }))
+  return {
+    ...(type && { component: type }),
+    ports: [...ports("InputPorts", "input"), ...ports("OutputPorts", "output"),
+      ...ports("ServiceInputPorts", "input"), ...ports("ServiceOutputPorts", "output")],
+    ...(filter_conditions && { filter_conditions }),
+    ...(grouping_fields && { grouping_fields }),
+    ...(Object.keys(text_import).length && { text_import }),
+  }
+}
+
+function readFilterCondition(item: XmlElement) {
+  const operand = (name: string) => child(item, name)?.textContent ?? (item.hasAttribute(name) ? item.getAttribute(name) : null)
+  return {
+    field: item.getAttribute("Name") ?? "",
+    relation: item.getAttribute("RelationType") ?? "",
+    join: item.getAttribute("ConcatenationType") || null,
+    value: operand("CompareValue"),
+    lower_bound: operand("CompareValueLowerBound"),
+    upper_bound: operand("CompareValueUpperBound"),
+  }
+}
+
+function redactFilterValue(field: string, raw: string | null) {
+  if (raw === null) return null
+
+  const key = field.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "_")
+    .replace(/(^|_)(пароль|токен|секрет)(?=_|$)/giu, "$1password")
+    .replace(/(^|_)(ключ_доступа|ключ_api|api_ключ|(?:секретный|закрытый|приватный)_ключ)(?=_|$)/giu, "$1api_key")
+  const cleaned = createRedactor([], { logQueries: true }).redact({ [key]: raw })
+  if (!cleaned || typeof cleaned !== "object") return "[redacted]"
+  const value: unknown = Object.getOwnPropertyDescriptor(cleaned, key)?.value
+  return typeof value === "string" ? value : "[redacted]"
+}
+
+function reviewImportSource(file: string) {
+  const entries = file.replace(/[\t\r\n]/g, "").split("|")
+  const firstUrl = entries.findIndex((entry) => /^(?:\/\/|https?:|[a-z][a-z\d+.-]*:\/\/)/i.test(entry.trim()))
+  if (firstUrl < 0) return file
+
+  // A pipe after a URL starts can also belong to its credentials, query, or fragment.
+  const local = entries.slice(0, firstUrl)
+  const value = entries[firstUrl].trim()
+  const hasRemainder = firstUrl + 1 < entries.length
+  const authorityEndsBeforePipe = /^(?:https?:)?\/{2}[^/\\?#]+[/\\?#]/i.test(value)
+  if (hasRemainder && !authorityEndsBeforePipe) return local.join("|")
+  const protocolRelative = value.startsWith("//")
+  const url = URL.parse(value, protocolRelative ? "https://example.invalid" : undefined)
+  if (url && (url.protocol === "http:" || url.protocol === "https:")) {
+    local.push(`${protocolRelative ? `//${url.host}` : url.origin}${url.pathname}`)
+  }
+  return local.join("|")
+}
+
+function nodePorts(node: XmlElement, section: string) {
+  return items(child(node, section)).map((port) => {
+    const guid = port.getAttribute("Guid") ?? ""
+    const name = port.getAttribute("Name") || portNames[guid.toLowerCase()] || ""
+    return { guid, name, display_name: port.getAttribute("DisplayName") || name }
+  })
+}
 
 export async function extractPackageBytes(
   fileName: string,

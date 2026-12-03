@@ -122,6 +122,8 @@ createKeyed(ctx.use(Changes), (changes) =>
 
 ### The routed session
 
+Built-in window plugins can register `BeforeSessionClose` to check all conversations in a close or delete request. The guard can return a callback for package changes. The host calls those callbacks after every guard approves, and aborts the request when the owner dismisses the confirmation. The `session.timeline.end` built-in slot shows content below the messages.
+
 ```mermaid
 flowchart LR
   route["route: A → B → A"] --> objects["MountedSession objects: A₁, B₁, A₂"]
@@ -230,8 +232,12 @@ error card if rendering throws and retries rendering at the next call status. An
 namespace prefixes ending in `*`. Use `matches(status, metadata, stopped)` to restrict rendering, labels and separation to
 the calls the contribution can present. When the timeline reports stops, it passes `stopped` to both `matches` and
 the rendering props. A renderer can provide `handlesFailure(metadata)` to render failures with the
-facts it understands. The host keeps the standard error card for other failures. In a turn, `props.call` carries the user
+facts it understands. For other failures, `renderBeforeError(props)` can display receipt notices above the
+standard error card. The card retains its reason and controls. In a turn, `props.call` carries the user
 message, assistant message and original tool call IDs for a disclosure or a read tied to the recorded call.
+
+On a session timeline, the renderer receives the owning `sessionKey` and the call's transcript `id`. Use both when
+matching its row to a fact derived from session history; neither field is guaranteed outside a session timeline.
 
 Built-in plugins can add conversation header actions to the public `session.header` slot and to the narrow-screen
 `session.header.mobile` slot via `BuiltinSlot`. Use `builtinContext(ctx).timeline` to read and set the app's persisted
@@ -241,6 +247,14 @@ keys, which address each call within its message. An edit can omit a redundant d
 display metadata. The app preserves the original transcript and displays it normally
 when the renderer is unavailable. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
 built-in plugins.
+
+Built-ins can also register `TurnPresentation` with `ctx.add(TurnPresentation, { describe })`. The callback
+receives the assistant messages for a turn and either its current todos or elapsed duration. It can return a
+localized plan or summary for both timelines. The window host accepts registrations only from built-in plugins.
+Include the IDs of all foldable tool parts, independently of the summary label. Omit IDs for rows that still present useful data,
+such as confirmed node output and exports. The timeline owns disclosure, detail presets and navigation to hidden activity.
+A summary can also provide a footer for settled turns. Use `createLatest` for footer data and
+`client.experimental.rpc.session.call` for methods that belong to the instance that owns the session.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.
 
@@ -309,6 +323,11 @@ SDK icon fields take an `IconName` from `@opencode/plugin/gui`: the names of the
 | [`Theme`](../plugin/src/gui/registries.ts)           | window  | A color theme in the app's theme file format, listed in Settings › Appearance › Theme                                                                                                                                                |
 | [`MenubarItem`](../plugin/src/gui/main.ts)           | main    | An item of the native app menu                                                                                                                                                                                                       |
 
+A built-in can register a delivered instruction source with `ctx.add(TimelineInstructionSource, "api/team-instructions")`.
+The timeline reads the keys once per plugin change and renders work summaries using recorded source keys.
+
+Only built-ins can add `session.timeline.end` (after the last timeline row) or `session.sidebar.status` (a passive mark beside a conversation in the sidebar or tab strip). Neither slot replaces the timeline or its tool rows.
+
 `BuiltinSlot` has separate draft-screen slots: `session.new.heading`, `session.new.composer.placeholder`,
 `session.new.composer.project` and `session.new.below`. Register Add-menu rows in `ComposerAddItem`;
 check `input.isNewSession` in `when` for draft-only rows. In `session.new.below`,
@@ -335,6 +354,11 @@ action.
 session context plus its `label` and `icon`; one contribution owns it. Without a contribution, the host keeps its
 static location row. Use it to attach location actions directly
 to the displayed repository or worktree instead of adding a second menu item.
+
+`TurnResultRenderer` from `@opencode/plugin/gui/builtin` adds content below the last assistant row of a settled
+turn in either timeline. The host accepts registrations from built-ins and runs each renderer in its plugin's
+contribution boundary. Renderers receive the mounted session, prompt ID, associated assistant messages, and
+`revealTool` for navigation to a tool call. Check the turn for relevant tool calls before requesting plugin data.
 
 ### Host APIs
 
@@ -370,6 +394,11 @@ to the displayed repository or worktree instead of adding a second menu item.
 | `ctx.windows` (main)         | `Windows`                                                                          | The app's main windows                                           |
 | `ctx.embeds` (main)          | `Embeds`                                                                           | `create(view, window)` places a web page                         |
 | `ctx.cli` (main)             | `Cli`                                                                              | The opencode CLI the app runs                                    |
+
+Use `ctx.desktop?.reveal(path, { checkOnly: true })` to check whether a local path can be revealed without opening it.
+Call `reveal(path)` on the user's action. Use `createLatest` for checks that refresh while the timeline is visible.
+Export cards get the path from the current local session's `loginom.exports.localFile` RPC. The artifact journal
+binds it to the producing session. Transcript metadata supplies the card's display data.
 
 ### Built-in only
 

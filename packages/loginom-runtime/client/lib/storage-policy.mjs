@@ -52,7 +52,7 @@ export function createStorageBinding({ sessionId, origin, build, documentId, acc
 
 // Every browser operation retains the account/document observed by prepare.
 // This is an identity guard; destination existence is checked by native UI.
-export function withStorageIdentity(code, binding, storageSession, onPendingReconnect) {
+export function withStorageIdentity(code, binding, storageSession, onPendingReconnect, onStorageIdentityRefusal) {
   if (!binding) throw Error('Prepare Loginom before using the selected directories');
   // Private status/cancel/release controls touch the original Page-owned job.
   // Byte accounting and draining must continue while Loginom is disconnected;
@@ -61,7 +61,8 @@ export function withStorageIdentity(code, binding, storageSession, onPendingReco
   const guard=`await (${guardLoginomConnection.toString()})(page,expected,${JSON.stringify(storageSession)});`;
   return `async page=>{
     const expected=${JSON.stringify(binding)};
-    ${onPendingReconnect?`try{ ${guard} }catch(error){
+    ${onStorageIdentityRefusal?`try{ ${guard} }catch{ return ${JSON.stringify(onStorageIdentityRefusal)}; }`:
+      onPendingReconnect?`try{ ${guard} }catch(error){
       if(error.code!=='LOGINOM_RECONNECT_PENDING')throw error;
       return (${onPendingReconnect})(page);
     }`:guard}

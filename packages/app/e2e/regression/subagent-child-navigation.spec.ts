@@ -178,7 +178,7 @@ test("keeps the active nested session visible in a narrow desktop header", async
 })
 
 test("restores the project name after closing review in a nested session", async ({ page }) => {
-  await page.setViewportSize({ width: 890, height: 900 })
+  await page.setViewportSize({ width: 1200, height: 900 })
   await mockWorkspace(page, {
     name: "Project with a moderately long display name",
     directory,
@@ -189,7 +189,7 @@ test("restores the project name after closing review in a nested session", async
     ],
   })
   await page.goto(sessionHref(grandchildID))
-  await expect(page.locator("[data-timeline-virtual-content]")).toBeAttached()
+  await expectSessionTitle(page, "Review repository")
   const header = page.locator("[data-session-title]")
   const row = header.locator(".session-header-layout")
   const project = header.locator('[data-slot="session-location-project"]')

@@ -6,7 +6,7 @@ export const connectionRequiredTool = "loginom_connection_required"
 
 export const Status = Loginom.View.mapFields((fields) => ({
   ...Struct.pick(fields, [
-    "revision", "generation", "url", "username", "folder", "hasPassword", "state", "application", "pendingNotice",
+    "revision", "generation", "url", "username", "folder", "hasPassword", "state", "application", "browser", "pendingNotice",
   ]),
   failed: Schema.Boolean,
   browserFailed: Schema.optionalKey(Schema.Literal(true)),
@@ -72,6 +72,7 @@ const failure = Schema.Struct({ ok: Schema.Literal(false), issue: Issue })
 const result = <S extends Schema.ConstraintDecoder<unknown>>(value: S) =>
   Schema.Union([Schema.Struct({ ok: Schema.Literal(true), value }), failure])
 const statusResult = result(Status)
+export const ConnectionProbe = Schema.Struct({ reachable: Schema.Boolean })
 const hostStarting = Schema.Struct({ ok: Schema.Literal(true), state: Schema.Literal("starting") })
 const hostUnavailable = Schema.Struct({ ok: Schema.Literal(false), issue: Schema.Literal("unavailable"), reason: Schema.String })
 const safeInput = {
@@ -87,6 +88,10 @@ export const ConnectionSettingsRpc = Rpc.define({
     status: {
       input: Schema.toStandardSchemaV1(Schema.Struct({ retryProfile: Schema.optionalKey(Schema.Literal(true)) })),
       output: Schema.toStandardSchemaV1(Schema.Union([hostUnavailable, statusResult, hostStarting])),
+    },
+    probe: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({})),
+      output: Schema.toStandardSchemaV1(ConnectionProbe),
     },
     check: { input: safeInput, output: Schema.toStandardSchemaV1(result(Validation)) },
     save: { input: Schema.toStandardSchemaV1(Loginom.Save), output: Schema.toStandardSchemaV1(statusResult) },

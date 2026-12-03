@@ -2,6 +2,8 @@ import { Schema } from "effect"
 import { stepOperationIdPattern } from "./step-operation-id"
 
 export const StepOperationId = Schema.String.check(Schema.isPattern(stepOperationIdPattern))
+export const ResumeWriteCheck = Schema.Struct({ sessionID: Schema.NonEmptyString })
+export const ResumeWriteResult = Schema.Struct({ ready: Schema.Boolean })
 const Label = Schema.String.check(Schema.isMaxLength(240))
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const StepRef = Schema.Struct({ operationId: StepOperationId, label: Label })
@@ -10,16 +12,18 @@ export const Step = Schema.Struct({
   outcome: Schema.Literals(["completed", "not_applied", "check_required"]),
   retryAvailable: Schema.Boolean,
   reason: Schema.optional(Schema.Literals(["unknown_write", "graph_conflict", "partial_effect"])),
+  manualEditObserved: Schema.optionalKey(Schema.Literal(true)),
   persistence: Schema.Literals(["saved_through", "step_unsaved", "unknown"]),
   save: Schema.NullOr(Save),
 })
 
-export const StepMetadata = Schema.Struct({
-  v: Schema.Literal(1),
+export const StepFields = Schema.Struct({
   operationId: StepOperationId,
   state: Schema.Literal("settled"),
   step: Step,
 })
+
+export const StepMetadata = Schema.Struct({ v: Schema.Literal(1), ...StepFields.fields })
 
 export const StepCheckRequest = Schema.Struct({
   sessionID: Schema.NonEmptyString,
@@ -34,11 +38,13 @@ export const StepCheckResult = Schema.Union([
   Schema.Struct({
     state: Schema.Literal("observed"),
     retryAvailable: Schema.Boolean,
+    resumeAvailable: Schema.optional(Schema.Literal(true)),
     window: Schema.Struct({
       path: Schema.NullOr(Schema.String),
       modified: Schema.NullOr(Schema.Boolean),
-      nodeCount: Count,
-      linkCount: Count,
+      // The bound node can be observed while its graph is hidden.
+      nodeCount: Schema.NullOr(Count),
+      linkCount: Schema.NullOr(Count),
     }),
     lastConfirmedStep: Schema.NullOr(StepRef),
     graphSinceLastConfirmedStep: Schema.Literals(["same", "changed", "unknown"]),

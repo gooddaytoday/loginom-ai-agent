@@ -149,7 +149,7 @@ export const Plugin = {
                   const original =
                     previous ??
                     (yield* Effect.gen(function* () {
-                      const content = yield* FileMutation.readText(environment.files, target.absolute).pipe(
+                      const content = yield* FileMutation.readEditableText(environment.files, target.absolute).pipe(
                         Effect.mapError(
                           (error) =>
                             new ToolFailure({
@@ -200,6 +200,18 @@ export const Plugin = {
                 },
                 ...Permission.invocation(context),
               })
+
+              const created = new Map<string, string>()
+              for (const { type, target } of prepared) {
+                if (type !== "add" || created.has(target.absolute)) continue
+                // Permission can wait while another writer creates a target. Check before applying any hunk.
+                const absent = yield* environment.files.stat(target.absolute).pipe(
+                  Effect.as(false),
+                  Effect.catchTag("Environment.NotFound", () => Effect.succeed(true)),
+                  Effect.orElseSucceed(() => false),
+                )
+                if (absent) created.set(target.absolute, target.resource)
+              }
 
               yield* Effect.forEach(
                 prepared,
@@ -281,7 +293,10 @@ export const Plugin = {
                     (file) => `${file.status === "added" ? "A" : file.status === "deleted" ? "D" : "M"} ${file.file}`,
                   ),
                 ].join("\n"),
-                metadata: { files },
+                metadata: {
+                  files,
+                  createdFiles: Array.from(created).flatMap(([path, resource]) => (formatted.has(path) ? [resource] : [])),
+                },
               }
             }).pipe(fileMutation.withLock(lockTargets), Effect.mapError(toolFailure("Unable to apply patch")))
           },

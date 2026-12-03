@@ -1,3 +1,10 @@
+import type { PackageVariablesSnapshot } from "@loginom-ai-agent/loginom-agent/package-variables"
+import {
+  readSkillDraft,
+  skillDraftMarker,
+  skillDraftTool,
+  type ConversationSkillDraft,
+} from "@loginom-ai-agent/loginom-agent/conversation-skill"
 import {
   Address,
   type Candidate,
@@ -8,10 +15,96 @@ import {
   type StatusResult,
   type Validation,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import type { SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
 import type { Package } from "./package-model"
 
+export type VariablesSnapshot = Omit<PackageVariablesSnapshot, "source"> & { source: "saved" | "window" }
+
+export type VariablesState<Entry extends object = object> =
+  | { kind: "closed" }
+  | { kind: "loading"; entry: Entry; attempt: AbortController }
+  | { kind: "ready"; entry: Entry; snapshot: VariablesSnapshot }
+  | { kind: "unavailable"; entry: Entry }
+
+export const initialVariables = { kind: "closed" } as const
+
+type VariablesEvent<Entry extends object> =
+  | { type: "open"; entry: Entry; attempt: AbortController }
+  | { type: "close" }
+  | { type: "settled"; attempt: AbortController; snapshot: VariablesSnapshot | null }
+
+export function transitionVariables<Entry extends object>(
+  state: VariablesState<Entry>,
+  event: VariablesEvent<Entry>,
+): VariablesState<Entry> {
+  switch (event.type) {
+    case "open":
+      return state.kind === "closed" || (state.kind === "unavailable" && state.entry === event.entry)
+        ? { kind: "loading", entry: event.entry, attempt: event.attempt }
+        : state
+    case "close":
+      return initialVariables
+    case "settled":
+      if (state.kind !== "loading" || state.attempt !== event.attempt) return state
+
+      return event.snapshot
+        ? { kind: "ready", entry: state.entry, snapshot: event.snapshot }
+        : { kind: "unavailable", entry: state.entry }
+  }
+}
+
 const conversationPageSize = 6
+
+export type ConversationSkillRequest =
+  | { kind: "idle" }
+  | { kind: "waiting"; id: string }
+  | { kind: "send-failed"; id: string }
+  | { kind: "no-draft" }
+
+type ConversationSkillEvent =
+  | { type: "sent"; id: string }
+  | { type: "send-failed"; id: string }
+  | { type: "ready" | "no-draft"; id: string }
+
+export function transitionConversationSkill(
+  state: ConversationSkillRequest,
+  event: ConversationSkillEvent,
+): ConversationSkillRequest {
+  if (event.type === "sent") return state.kind === "waiting" ? state : { kind: "waiting", id: event.id }
+
+  if (state.kind !== "waiting" || state.id !== event.id) return state
+
+  if (event.type === "send-failed") return { kind: "send-failed", id: event.id }
+
+  return { kind: event.type === "ready" ? "idle" : "no-draft" }
+}
+
+type ConversationSkillOutcome = { kind: "waiting" } | { kind: "no-draft" } | { kind: "ready"; draft: ConversationSkillDraft }
+
+export function conversationSkillOutcome(messages: readonly SessionMessageInfo[], id: string): ConversationSkillOutcome {
+  const start = messages.findIndex((message) => message.type === "user" && message.id === id)
+
+  if (start < 0) return { kind: "waiting" }
+
+  for (const message of messages.slice(start + 1)) {
+    if (message.type === "user" || message.type === "idle") return { kind: "no-draft" }
+
+    if (message.type !== "assistant") continue
+
+    for (const part of message.content) {
+      if (part.type !== "tool" || part.name !== skillDraftTool || part.state.status !== "completed") continue
+
+      const draft = readSkillDraft(part.state.metadata?.[skillDraftMarker])
+
+      if (draft) return { kind: "ready", draft }
+    }
+
+    if (message.error) return { kind: "no-draft" }
+  }
+
+  return { kind: "waiting" }
+}
 
 type ProjectHistoryRequest = { type: "loading"; limit: number; requested: number }
 
@@ -132,7 +225,9 @@ export function transitionUpload(state: UploadState, event: UploadEvent): Upload
 
 type Draft = { url: string; username: string; password: string; noPassword: boolean }
 
-type Form = { status: Status; draft: Draft }
+type ConnectionStatus = Status & { reachable?: boolean }
+
+type Form = { status: ConnectionStatus; draft: Draft }
 
 type SavedIdentity = Pick<Status, "revision" | "url" | "username" | "hasPassword"> & { kind: "save" }
 
@@ -160,7 +255,7 @@ type Event =
   | { type: "application"; revision: number; generation: number; now: number }
   | { type: "edit"; patch: Partial<Draft> }
   | { type: "submit"; submit: "check" | "save"; now: number }
-  | { type: "status"; attempt: number; result: StatusResult | undefined; now: number }
+  | { type: "status"; attempt: number; result: StatusResult | { ok: true; value: ConnectionStatus } | undefined; now: number }
   | { type: "saved"; attempt: number; result: StatusResult; now: number }
   | { type: "recovered"; attempt: number; result: StatusResult | undefined; now: number }
   | { type: "checked"; attempt: number; result: CheckResult }
@@ -184,7 +279,7 @@ export const statusPollDelay = 1_000
 
 export const initial: State = { type: "unavailable", attempt: 0 }
 
-function form(status: Status): Form {
+function form(status: ConnectionStatus): Form {
   return {
     status,
     draft: {
@@ -564,13 +659,16 @@ export function view(state: State) {
   const form = "draft" in state ? state : undefined
   const issue = state.type === "editing" || state.type === "unavailable" ? state.issue : undefined
 
+  const connected = form?.status.state === "ready" && !form.status.browserFailed && !form.status.recoveryPending
+    ? form.status
+    : undefined
+
   return {
     draft: form?.draft,
     status: form?.status,
     awaitingActivation: "submitted" in state && !!state.submitted,
-    connected: form?.status.state === "ready" && !form.status.browserFailed && !form.status.recoveryPending
-      ? form.status
-      : undefined,
+    connected,
+    reachable: connected?.reachable === true,
     message: message(state),
     pendingCleanupFailed: form?.status.pendingCleanupFailed,
     canAcknowledge: state.type === "editing" && !!state.status.pendingNotice,

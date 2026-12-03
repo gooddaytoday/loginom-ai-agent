@@ -1,3 +1,5 @@
+import { Skill } from "@opencode/schema/skill"
+import type { Prompt } from "@/composer/state"
 import {
   batch,
   createComputed,
@@ -38,6 +40,7 @@ import {
 import {
   BuiltinPanel,
   type BuiltinComposerNote,
+  type BuiltinLayout,
   type BuiltinStoreFrom,
   type BuiltinStoreOptions,
   type BuiltinTabs,
@@ -122,7 +125,7 @@ type Attached = {
   settings: (page?: string) => void
   timeline: BuiltinTimeline
   project: (server: string, title: string) => void
-  draft: Layout["draft"]
+  draft: BuiltinLayout["draft"]
   command: (id: string) => void
   run: (id: string) => boolean
   notify: (plugin: string, options: NotifyOptions) => Promise<NotifyResult>
@@ -335,7 +338,7 @@ export function createHostApis() {
             os: platform.os ?? "linux",
             zoom: () => platform.webviewZoom?.() ?? 1,
             launch: (path, app) => platform.openPath?.(path, app) ?? Promise.resolve(),
-            reveal: (path) => platform.revealPath?.(path) ?? Promise.resolve(false),
+            reveal: (path, options) => platform.revealPath?.(path, options) ?? Promise.resolve(false),
             installed: (app) => platform.checkAppExists?.(app) ?? Promise.resolve(false),
             forceFocus: (enabled) => platform.setForceFocus?.(enabled) ?? Promise.resolve(),
             async pick(options) {
@@ -480,7 +483,7 @@ export function createHostApis() {
       },
     }),
     // Before the interface mounts, reads return what an empty layout holds and writes wait for it.
-    layout: (plugin) => ({
+    layout: (plugin, _owner, _context, _register, builtin) => ({
       narrow,
       ready: () => current()?.layout.ready() ?? false,
       open: (key, session, options) => write((value) => value.layout.open(key, session, options)),
@@ -503,7 +506,7 @@ export function createHostApis() {
       },
       settings: (page) => write((value) => value.settings(page)),
       project: (server, title) => write((value) => value.project(server, title)),
-      draft: (input) => write((value) => value.draft(input)),
+      draft: (input) => write((value) => value.draft(builtin ? input : { ...input, skill: undefined })),
       command: (id) => write((value) => value.command(id)),
     }),
     timeline: () => ({
@@ -993,7 +996,7 @@ export function createPluginAttachment(apis: HostApis) {
 
   const listedServer = (id: string) => servers.list.find((conn) => ServerConnection.key(conn) === id)
 
-  const pickProjectDraft = (server: ServerConnection.Any, title?: string, prompt?: string) =>
+  const pickProjectDraft = (server: ServerConnection.Any, title?: string, prompt?: string | Prompt) =>
     picker({
       server,
       title,
@@ -1257,8 +1260,10 @@ export function createPluginAttachment(apis: HostApis) {
 
       const directory = input.directory ?? selected?.worktree
 
-      if (directory) return void tabs.newDraft({ server: key, directory }, input.prompt)
-      pickProjectDraft(server, undefined, input.prompt)
+      const prompt = input.skill ? skillDraft(input.skill, input.prompt) : input.prompt
+
+      if (directory) return void tabs.newDraft({ server: key, directory }, prompt)
+      pickProjectDraft(server, undefined, prompt)
     },
     command: (id) => void run(id),
     font: () => terminalFontFamily(settings.appearance.terminalFont()),
@@ -1390,4 +1395,14 @@ export function createPluginAttachment(apis: HostApis) {
       untrack(() => host.preload(view))
     },
   }
+}
+
+function skillDraft(skill: NonNullable<Parameters<BuiltinLayout["draft"]>[0]["skill"]>, prompt: string): Prompt {
+  const mention = `@${skill.name}`
+  const content = ` ${prompt}`
+
+  return [
+    { type: "skill", id: Skill.ID.make(skill.id), name: Skill.Name.make(skill.name), trial: true, content: mention, start: 0, end: mention.length },
+    { type: "text", content, start: mention.length, end: mention.length + content.length },
+  ]
 }

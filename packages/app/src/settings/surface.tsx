@@ -1,6 +1,7 @@
 import { useLocation, useNavigate } from "@solidjs/router"
 import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
 import { createSimpleContext } from "@opencode/ui/context"
+import type { ModelKey } from "@/providers/models/selection"
 import { useLayout, type LayoutRoute } from "@/shell/state/layout"
 import { useTabs } from "@/shell/tabs/tabs"
 import { useServers } from "@/runtime/server/registry"
@@ -42,7 +43,17 @@ export type {
   SettingsView,
 } from "./route"
 
-export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = createSimpleContext({
+type SettingsOrigin = Exclude<LayoutRoute, { type: "settings" }>
+
+type OriginModel = { directory: string; model: Pick<ModelKey, "providerID" | "modelID"> }
+
+type ReadOriginModel = (route: SettingsOrigin) => OriginModel | undefined
+
+export const {
+  use: useSettingsSurface,
+  provider: SettingsSurfaceProvider,
+  context: SettingsSurfaceContext,
+} = createSimpleContext({
   name: "SettingsSurface",
   gate: false,
   init: () => {
@@ -54,7 +65,7 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
     const tabs = useTabs()
 
     const location = useLocation<{
-      settings?: { route: Exclude<LayoutRoute, { type: "settings" }>; view?: SettingsTransientView }
+      settings?: { route: SettingsOrigin; model?: OriginModel; view?: SettingsTransientView }
     }>()
 
     const plugins = createSettingsPages()
@@ -99,6 +110,7 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
     let screen: HTMLElement | undefined
     let stopReveal: (() => void) | undefined
     let revealTimer: ReturnType<typeof setTimeout> | undefined
+    let readOriginModel: ReadOriginModel | undefined
 
     const show = (view: SettingsView) => {
       const route = layout.route()
@@ -109,6 +121,7 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
         state: {
           settings: {
             route: route.type === "settings" ? source() : route,
+            model: route.type === "settings" ? location.state?.settings?.model : readOriginModel?.(route),
             view: { target: view.target, searchActivation: view.searchActivation },
           },
         },
@@ -194,6 +207,14 @@ export const { use: useSettingsSurface, provider: SettingsSurfaceProvider } = cr
     return {
       active: open,
       route: source,
+      sourceModel: () => location.state?.settings?.model,
+      registerSourceModel(read: ReadOriginModel) {
+        readOriginModel = read
+
+        return () => {
+          if (readOriginModel === read) readOriginModel = undefined
+        }
+      },
       view,
       /** The server per-server pages show; undefined only while no server is listed. */
       server,

@@ -726,7 +726,10 @@ describe("Tool", () => {
       const service = yield* Tool.Service
       yield* transform(service, { lookup: make() }, { namespace: "mcp" })
       yield* transform(service, { bash: make() }, { codemode: false })
-      const denyExecute: Permission.Ruleset = [{ action: "execute", resource: "*", effect: "deny" }]
+      const denyExecute: Permission.Ruleset = [
+        { action: "execute", resource: "*", effect: "deny" },
+        { action: "execute", resource: "draft", effect: "deny" },
+      ]
 
       const snapshot = yield* service.snapshot(denyExecute)
       expect(snapshot.definitions.map((tool) => tool.name)).toEqual(["bash", "mcp_lookup"])
@@ -765,6 +768,12 @@ describe("Tool", () => {
           { action: "*", resource: "*", effect: "deny" },
         ]),
       ).toEqual([])
+      expect(
+        yield* names([
+          { action: "question", resource: "*", effect: "deny" },
+          { action: "question", resource: "private", effect: "deny" },
+        ]),
+      ).toEqual(["bash", "edit", "write", "execute"])
       expect(yield* names([{ action: "edit", resource: "*", effect: "deny" }])).toEqual(["bash", "question", "execute"])
     }),
   )

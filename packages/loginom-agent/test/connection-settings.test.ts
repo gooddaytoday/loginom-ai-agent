@@ -10,29 +10,41 @@ import { ServiceHost, type Connection } from "../src/host"
 test.each([false, true])("the settings RPC answers while the Host handshake is pending (public stand disabled: %s)", async (publicStandDisabled) => {
   const data = await mkdtemp(join(tmpdir(), "settings-handshake-"))
   const handshake = Promise.withResolvers<Connection>()
+  let reachable = true
   const connection: Connection = {
     port: { postMessage() {}, on() {}, start() {} },
     close: async () => {},
-    request: async () => ({
-      revision: 1,
-      generation: 1,
-      url: "https://loginom.example/app/",
-      username: "analyst",
-      folder: "/analyst",
-      hasPassword: true,
-      state: "ready",
-    }),
+    request: async (method) => {
+      if (method === "connection.probe") return { reachable }
+      return {
+        revision: 1,
+        generation: 1,
+        url: "https://loginom.example/app/",
+        username: "analyst",
+        folder: "/analyst",
+        hasPassword: true,
+        state: "ready",
+      }
+    },
   }
   await ServiceHost.start({ data, connect: () => handshake.promise })
   try {
     const settings = connectionSettings(undefined, { publicStandDisabled })
+    const probe = () => settings.probe({}, {
+      signal: new AbortController().signal,
+      error: () => { throw Error("Unexpected probe error") },
+    })
     const status = await Promise.race([settings.status(), Bun.sleep(300).then(() => "waiting for handshake")])
     expect(status).toEqual({ ok: true, state: "starting" })
+    expect(await Promise.race([probe(), Bun.sleep(300).then(() => "waiting for handshake")])).toEqual({ reachable: false })
 
     handshake.resolve(connection)
     await handshake.promise
     const ready = await settings.status()
     expect(ready).toMatchObject({ ok: true, value: { state: "ready", username: "analyst" } })
+    expect(await probe()).toEqual({ reachable: true })
+    reachable = false
+    expect(await probe()).toEqual({ reachable: false })
     expect(ready.ok && "value" in ready && ready.value.publicStandDisabled).toBe(publicStandDisabled ? true : undefined)
   } finally {
     handshake.resolve(connection)
@@ -234,6 +246,7 @@ test("the settings RPC reports a failed browser login without exposing recovery 
     ok: true,
     value: {
       ...stored, state: "recoverable-error", failed: true, browserFailed: true, recoveryPending: true,
+      browser: { state: "failed", failure: "LOGINOM_LOGIN_REJECTED" },
       recoveryToken: expect.any(String),
     },
   })

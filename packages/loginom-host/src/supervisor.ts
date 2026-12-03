@@ -7,6 +7,7 @@ import { hostError, hostException } from "./errors"
 import { runtimeNoProxyKey } from "./system-proxy/environment"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { runtimeExitTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
+import { publishValidationPhases } from "../../loginom-runtime/src/validation-phases.mjs"
 import { recordLocalDiagnostics } from "../../loginom-runtime/client/lib/local-diagnostics.mjs"
 import type { WindowBounds } from "./browser-window"
 import type { UploadInput } from "./package-upload"
@@ -16,6 +17,7 @@ export type Launch = {
   entry: string
   resources: string
   stateDir: string
+  startupLogDir?: string
   generation: number
   chat: string
   connection: { apiKey: string; password: string; url: string; username: string }
@@ -23,9 +25,11 @@ export type Launch = {
   actionManifestSha256?: string
   validation?: boolean
   packageFolder?: string
+  packageScan?: boolean
   packageQuery?: string
   packageUpload?: UploadInput
   packagePath?: string
+  packageDownload?: true
   // Host-owned HTTP cache only; browser profiles and authentication remain fresh.
   validationHttpCache?: boolean
   validationLogout?: boolean
@@ -46,7 +50,13 @@ export type Launch = {
   resourceCacheVersion?: string
 }
 
-type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "generation" | "environment"> & { diagnosticSecrets?: string[] }
+const guardedCloseTimeout = 45_000
+const closeReplyAllowance = 3_000
+
+type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "startupLogDir" | "generation" | "environment"> & {
+  diagnosticSecrets?: string[]
+  validationChat?: string
+}
 export type KnowledgeLaunch = ProcessLaunch & { helpRoot: string }
 
 export class RuntimeStartupError extends Error {
@@ -162,8 +172,8 @@ export function runtimeEnvironment(environment: NodeJS.ProcessEnv, platform = pr
 // Both use the same private transport and acknowledged cleanup contract.
 export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: (value: unknown) => void) {
   if (!isAbsolute(input.resources)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
-  const picker = input.packageFolder !== undefined
-  if (picker && (!Number.isSafeInteger(input.generation) || input.generation < 1 || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.chat)))
+  const picker = input.packageFolder !== undefined || input.packageScan === true
+  if ((picker || input.validation) && (!Number.isSafeInteger(input.generation) || input.generation < 1 || !/^[a-zA-Z0-9_-]{1,160}$/.test(input.chat)))
     throw Error("LOGINOM_START_INVALID")
   const packageBrowserProfile = picker && process.platform === "win32" ? join(tmpdir(), "lb" + randomUUID()) : undefined
   const pickerProfiles = picker ? [
@@ -172,23 +182,27 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
   ] : []
   // Browser validation follows the separate local Help check in Host.
   const runtime = await superviseProcess(
-    { ...input, diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
-    { ...input, packageBrowserProfile, environment: undefined, protocol: 1, ...(onWindow ? { observeWindow: true } : {}) },
+    { ...input, validationChat: input.validation ? input.chat : undefined,
+      diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
+    { ...input, packageBrowserProfile, environment: undefined, protocol: 1,
+      ...(input.validation ? { validationJournalByHost: true } : {}), ...(onWindow ? { observeWindow: true } : {}) },
     Math.max(1, Math.min(input.validation ? 210_000 : 120_000, (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
     // Both short sessions may have already submitted a login when cancelled.
     picker || input.validationLogout ? shortLoginShutdownTimeout - runtimeExitTimeout
-      : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage ? 45_000 : 15_000,
+      : input.closeSavedPackageOnShutdown === true || input.acceptanceCleanupPackage ? guardedCloseTimeout : 15_000,
     pickerProfiles,
     onWindow,
   )
   const ready = runtime.ready
   if (
-    input.packageFolder !== undefined
-      ? !((input.packagePath ? "packageBytes" : input.packageUpload ? "uploaded" : "listings") in ready)
-      : input.validation
-        ? !("checked" in ready) || ready.checked !== true
-        : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat
+    input.packageScan === true
+      ? !("packageScan" in ready) || ready.packageScan !== true
+      : input.packageFolder !== undefined
+        ? !((input.packagePath ? "packageBytes" : input.packageUpload ? "uploaded" : "listings") in ready)
+        : input.validation
+          ? !("checked" in ready) || ready.checked !== true
+          : !("ready" in ready) || ready.ready !== true || !("chat" in ready) || ready.chat !== input.chat
   ) {
     const cleanupConfirmed = await runtime.close().then(
       () => true,
@@ -234,6 +248,7 @@ async function superviseProcess(
   signal?.throwIfAborted()
   if (![input.node, input.entry, input.stateDir].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   await mkdir(input.stateDir, { recursive: true, mode: 0o700 })
+  const startupFailures = join(input.startupLogDir ?? input.stateDir, "startup-failures.jsonl")
   signal?.throwIfAborted()
   const child = fork(input.entry, [], {
     execPath: input.node,
@@ -247,6 +262,7 @@ async function superviseProcess(
     { operation: string; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout>; progress?(value: unknown): void }
   >()
   const startupFailure: { value?: ReturnType<typeof knowledgeStartupFailure> } = {}
+  let validationChecked = false
   const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }))
     child.on("error", () => {
@@ -292,7 +308,7 @@ async function superviseProcess(
           error: startupDiagnostic(item.error, input.diagnosticSecrets) }]
       })
       if (events.length) await Promise.allSettled([
-        appendFile(join(input.stateDir, "startup-failures.jsonl"), events.map((event) =>
+        appendFile(startupFailures, events.map((event) =>
           JSON.stringify({ version: 1, recorded_at: new Date().toISOString(), ...event }) + "\n").join(""), { mode: 0o600 }),
         recordLocalDiagnostics(input.stateDir, "startup", events),
       ])
@@ -333,26 +349,38 @@ async function superviseProcess(
     if (closing.promise) return closing.promise
     closing.promise = (async () => {
       const started = new Date().toISOString()
-      // Native guarded package close/logout precedes resource close in this mode.
-      // This shutdown allowance does not extend an admitted operation deadline.
-      const response = await request("close", { deadline: Date.now() + closeTimeout }, closeTimeout)
+      const guardedClose = closeTimeout === guardedCloseTimeout
+      let closeTimer: ReturnType<typeof setTimeout> | undefined
+      const expired = guardedClose ? new Promise<undefined>((resolve) => {
+        closeTimer = setTimeout(() => resolve(undefined), closeTimeout)
+      }) : undefined
+      // The audit leaves time for reply and exit. Both stay eligible through the shared cutoff.
+      const deadline = Date.now() + closeTimeout - (guardedClose ? closeReplyAllowance : 0)
+      const received = request("close", { deadline }, closeTimeout)
         .then((result) => ({ result, error: null }), (error: unknown) => ({ result: undefined,
           error: error instanceof Error && ["LOGINOM_RUNTIME_TIMEOUT", "LOGINOM_RUNTIME_DISCONNECTED",
             "LOGINOM_RUNTIME_CLEANUP_FAILED"].includes(error.message) ? error.message : "LOGINOM_RUNTIME_FAILED" }))
+      const response = (expired ? await Promise.race([received, expired]) : await received)
+        ?? { result: undefined, error: "LOGINOM_RUNTIME_TIMEOUT" }
       const reply = response.result
-      const timer = setTimeout(() => child.kill("SIGKILL"), runtimeExitTimeout)
+      const kill = () => { if (!child.killed) child.kill("SIGKILL") }
+      const timer = guardedClose ? undefined : setTimeout(kill, runtimeExitTimeout)
       try {
-        const outcome = await exited
+        const outcome = expired ? await Promise.race([exited, expired]) : await exited
+        if (!outcome) kill()
+        if (outcome && input.validationChat)
+          await publishValidationPhases(input.startupLogDir ?? input.stateDir, input.validationChat, validationChecked)
         // Private transport evidence, not a cleanup receipt. Never include the
         // remote reply or exception text; they may contain sensitive values.
-        await writeFile(join(input.stateDir, `runtime-close-${child.pid}-${randomUUID()}.json`), JSON.stringify({
+        const diagnostic = writeFile(join(input.stateDir, `runtime-close-${child.pid}-${randomUUID()}.json`), JSON.stringify({
           version: 1, pid: child.pid, started_at: started, completed_at: new Date().toISOString(),
           request_error: response.error,
           ...(closing.auditError ? { audit_error: closing.auditError } : {}),
           closed_ack: !!reply && typeof reply === "object" && "closed" in reply && reply.closed === true,
-          exit_code: outcome.code, exit_signal: outcome.signal,
+          exit_code: outcome?.code ?? null, exit_signal: outcome?.signal ?? null,
           ...(startupFailure.value ? { startup_failure: startupFailure.value } : {}),
         }) + "\n", { mode: 0o600, flag: "wx" }).catch(() => undefined)
+        await (expired ? Promise.race([diagnostic, expired]) : diagnostic)
         const profiles = await Promise.allSettled(pickerProfiles.map((path) =>
           rm(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })))
         if (
@@ -361,6 +389,7 @@ async function superviseProcess(
           typeof reply !== "object" ||
           !("closed" in reply) ||
           reply.closed !== true ||
+          !outcome ||
           outcome.code !== 0 ||
           outcome.signal
         )
@@ -368,6 +397,7 @@ async function superviseProcess(
             ? { code: "LOGINOM_RUNTIME_CLEANUP_FAILED", audit_error: closing.auditError } : {})
       } finally {
         clearTimeout(timer)
+        clearTimeout(closeTimer)
       }
     })()
     return closing.promise
@@ -390,9 +420,10 @@ async function superviseProcess(
     ) {
       throw new Error("LOGINOM_HANDSHAKE_INVALID")
     }
+    validationChecked = "checked" in ready && ready.checked === true
     return { ready, request, close, exited }
   } catch (cause) {
-    await appendFile(join(input.stateDir, "startup-failures.jsonl"), JSON.stringify({ version: 1,
+    await appendFile(startupFailures, JSON.stringify({ version: 1,
       recorded_at: new Date().toISOString(), phase: "runtime.start", generation: input.generation, pid: child.pid,
       elapsed_ms: Math.round(performance.now() - started), error: startupDiagnostic(cause, input.diagnosticSecrets),
     }) + "\n", { mode: 0o600 }).catch(() => undefined)

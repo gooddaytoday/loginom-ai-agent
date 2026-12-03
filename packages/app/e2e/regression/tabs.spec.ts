@@ -1,6 +1,6 @@
 import { permissionAutoApproveEnabled } from "../../src/settings/pages"
-import { expect, test, type Page } from "@playwright/test"
 import { readFile } from "node:fs/promises"
+import { expect, test, type Page } from "@playwright/test"
 import { fileURLToPath } from "node:url"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
@@ -26,7 +26,7 @@ import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { fileNode, mockWorkspace, newSessionLocation, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 import { openWithDirection } from "../utils/direction"
-import { savedPackageFixture } from "../utils/loginom-schema"
+import { packageNodeGuids, savedPackageFixture } from "../utils/loginom-schema"
 import { loginomProductPlugin } from "../utils/loginom-settings"
 
 const a = { id: "ses_tab_a", title: "Tab A session" }
@@ -58,16 +58,16 @@ async function attachedPackage(path: string) {
   return file && { content: (await readFile(file)).toString("base64"), encoding: "base64" }
 }
 
-async function attachPackage(page: Page, name: string) {
+async function attachPackages(page: Page, ...names: string[]) {
+  const files = await packageFiles(names)
   await page
     .locator('[data-action="composer-attach"], [data-action="composer-attach-file"]')
     .filter({ visible: true })
     .click()
   const chooser = page.waitForEvent("filechooser")
   await page.getByRole("menuitem", { name: /Файл с компьютера/ }).click()
-  const file = attachedPackages.get(name)!
-  await (await chooser).setFiles({ name, mimeType: "application/octet-stream", buffer: await readFile(file) })
-  await expect(page.getByRole("button", { name: `Убрать пакет ${name}` })).toBeVisible()
+  await (await chooser).setFiles(files)
+  await Promise.all(names.map((name) => expect(page.getByRole("button", { name: `Убрать пакет ${name}` })).toBeVisible()))
 }
 
 // The innermost element that holds the package's remove button is its card row.
@@ -86,20 +86,20 @@ test("a late read of an attached package never replaces the diagram opened after
     onFileWrite: () => {},
     fileContent: attachedPackage,
   })
-  await attachPackage(page, "reference.lgp")
-  await attachPackage(page, "demo.lgp")
-  const held = await holdRoute(page, (url) => url.pathname.endsWith("/api/fs/read/reference.lgp"))
+  await attachPackages(page, "reference.lgp", "demo.lgp")
+  const referenceRead = await holdRoute(page, /\/api\/fs\/read\/reference\.lgp(?:\?|$)/)
+  const demoRead = await holdRoute(page, /\/api\/fs\/read\/demo\.lgp(?:\?|$)/)
 
   await packageDiagram(page, "reference.lgp").click()
-  await held.arrived
+  const reference = await referenceRead.arrived
   await packageDiagram(page, "demo.lgp").click()
-  const demo = page.getByRole("heading", { name: "demo.lgp", exact: true })
+  await demoRead.arrived
+  // The new read must cancel the old one before navigation can cancel it.
+  await expect.poll(() => reference.failure()?.errorText).toBe("net::ERR_ABORTED")
 
-  await expect(demo).toBeVisible()
-  held.release()
-  // A late read that still applied would switch the page within a few tasks of its response.
-  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 1000)))
-  await expect(demo).toBeVisible()
+  demoRead.release()
+  await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()
+  referenceRead.release()
   await expect(page.getByRole("heading", { name: "reference.lgp", exact: true })).toHaveCount(0)
   await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Калькулятор" })).toBeVisible()
 })
@@ -112,7 +112,7 @@ test("leaving a conversation cancels an attached package read even when the conv
     onFileWrite: () => {},
     fileContent: attachedPackage,
   })
-  await attachPackage(page, "reference.lgp")
+  await attachPackages(page, "reference.lgp")
   const held = await holdRoute(page, /\/api\/fs\/read\/reference\.lgp(?:\?|$)/)
 
   await packageDiagram(page, "reference.lgp").click()
@@ -169,7 +169,7 @@ test("a package attached to a new draft on another server opens its diagram from
   })
   await page.goto(draftHref("draft_remote_package"))
   await expect(page.locator('[data-component="composer-editor"]')).toBeEditable()
-  await attachPackage(page, "cohort.lgp")
+  await attachPackages(page, "cohort.lgp")
   await packageDiagram(page, "cohort.lgp").click()
   await expect(page.getByRole("heading", { name: "cohort.lgp", exact: true })).toBeVisible()
   await page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Полностью наблюдаемые периоды" }).click()
@@ -178,6 +178,18 @@ test("a package attached to a new draft on another server opens its diagram from
   )
   expect(reads).toEqual(["remote:cohort.lgp"])
 })
+
+function packageFiles(names: string[]) {
+  return Promise.all(
+    names.map(async (name) => {
+      const file = attachedPackages.get(name)
+
+      if (!file) throw new Error(`Unknown package fixture: ${name}`)
+
+      return { name, mimeType: "application/octet-stream", buffer: await readFile(file) }
+    }),
+  )
+}
 
 for (const viewport of [
   { width: 1440, height: 900 },
@@ -272,15 +284,18 @@ for (const viewport of [
 
     const calls: Schema.Json[] = []
     let status: "ready" | "unconfigured" | "recoverable-error" | "error" = "ready"
+    let statusUnavailable = false
     let generation = 1
     let username = "analyst"
     let holdStatus: Promise<void> | undefined
+    let holdVariables: Promise<void> | undefined
     let packageSchemaAvailable = false
 
     let nextSearchPage = Promise.withResolvers<void>()
     const searchCursor = "380e21c6-581f-48d7-8dbd-978650e8c285"
     const directory = "C:/OpenCode/Packages"
     const payload = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Json }))
+    const statusRoute = /\/api\/rpc\/loginom\.connection\/status(?:\?|$)/
 
     const filter = Schema.decodeUnknownSync(
       Schema.Struct({ folder: Schema.String, generation: Schema.Number, cursor: Schema.optionalKey(Schema.String) }),
@@ -306,7 +321,7 @@ for (const viewport of [
       },
     })
 
-    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload|package)\//, async (route) => {
+    await page.route(/\/api\/rpc\/loginom\.(?:connection|packages|package-upload|package-variables|package)\//, async (route) => {
       const url = new URL(route.request().url())
       expect(url.searchParams.get("location[directory]")).toBe(directory)
       const method = url.pathname.split("/").at(-1)
@@ -315,6 +330,7 @@ for (const viewport of [
       if (method === "status") {
         await holdStatus
 
+        if (statusUnavailable) return route.fulfill({ status: 503 })
         if (status === "error")
           return route.fulfill({ status: 400, json: RpcError.make({ type: "unavailable", message: "Unavailable" }) })
 
@@ -333,8 +349,12 @@ for (const viewport of [
         })
       }
 
+      // The connection probe takes no input, unlike the generation-bound package requests below.
+      if (method === "probe") return answer({ reachable: true })
+
       const { input } = payload(route.request().postDataJSON())
-      calls.push(input)
+
+      if (method !== "storedSchema") calls.push(input)
 
       const { generation: openedGeneration } = Schema.decodeUnknownSync(Schema.Struct({ generation: Schema.Number }))(input)
 
@@ -359,6 +379,32 @@ for (const viewport of [
       }
 
       if (method === "upload") return answer(entry(copy))
+
+      if (method === "stored") {
+        await holdVariables
+        const { path } = Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input)
+        const populated = path === archive.path
+        const usage = { name: "Дата отчёта", kind: "binding", module: "Unit1", branch: [] }
+
+        return answer({ snapshot: {
+          source: "saved",
+          definitionsCoverage: "complete",
+          defaultsCoverage: "complete",
+          usagesCoverage: "partial",
+          truncated: false,
+          definitions: populated ? [{ name: "Дата отчёта", type: "dtDateTime" }, { name: "Режим", type: "dtString" }] : [],
+          defaults: populated ? [{ name: "Дата отчёта", value: "2026-11-27" }] : [],
+          usages: populated
+            ? [
+                { ...usage, scope: "package", nodeId: packageNodeGuids.filter, nodeLabel: "Фильтр продаж", parameter: "Filter.Expression" },
+                { ...usage, branch: ["Контроль качества"], kind: "template", scope: "package", nodeId: `{${packageNodeGuids.nested.toUpperCase()}}`, nodeLabel: "Внутренняя проверка", parameter: "FileName" },
+                { ...usage, kind: "template", scope: "package", nodeId: "ee221b5e-2903-4f3d-af0b-e6b338107beb", nodeLabel: "Импорт продаж", parameter: "TableName" },
+                { ...usage, scope: "control", nodeId: "8deb7b05-81a9-4d50-a516-30bcea43125f", nodeLabel: "Локальный тёзка", parameter: "Порог" },
+              ]
+            : [],
+        } })
+      }
+
       const { folder, cursor } = filter(input)
 
       if (method === "search") {
@@ -457,6 +503,69 @@ for (const viewport of [
     await expect(page.getByRole("heading", { name: "Фильтр продаж" })).toBeVisible()
     await expect(page.getByText("← «CSV продаж»", { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath("packages.png") })
+    const variableWidth = viewport.width === 390 ? 390 : 1280
+    await page.setViewportSize({ ...viewport, width: variableWidth })
+    const variables = page.getByText("Переменные", { exact: true })
+    const table = page.getByRole("table", { name: "Переменные" })
+    const savedSelection = { path: archive.path, generation: 1 }
+    expect(calls).not.toContainEqual(savedSelection)
+    const reading = Promise.withResolvers<void>()
+    holdVariables = reading.promise
+    const loadingVariables = page.getByRole("status").filter({ hasText: "Читаем переменные…" })
+
+    await variables.click()
+    await expect(loadingVariables).toBeVisible()
+    await expect.poll(() => calls).toContainEqual(savedSelection)
+    await variables.click()
+    await expect(loadingVariables).toHaveCount(0)
+    await expect(table).toHaveCount(0)
+    holdVariables = undefined
+    reading.resolve()
+
+    await variables.click()
+    await expect(page.getByText("Из сохранённого файла · список может быть неполным")).toBeVisible()
+    await expect(table.getByRole("columnheader")).toHaveText(["Имя", "Тип", "Значение", "Где используется"])
+    const reportDate = table.getByRole("row", { name: /Дата отчёта/ })
+    await expect(reportDate.getByText("Дата/время", { exact: true })).toBeVisible()
+    await expect(reportDate.getByText("Фильтр продаж · Filter.Expression")).toBeVisible()
+    await expect(reportDate.getByText("Внутренняя проверка · Имя файла")).toBeVisible()
+    await expect(reportDate.getByText("Импорт продаж · Имя таблицы")).toBeVisible()
+    await expect(reportDate.getByRole("button")).toHaveCount(2)
+    await expect(reportDate.getByText("Локальный тёзка", { exact: false })).toHaveCount(0)
+    const mode = table.getByRole("row", { name: /Режим/ })
+    await expect(mode.getByText("Строковый", { exact: true })).toBeVisible()
+    await expect(mode.getByRole("cell", { name: "—", exact: true })).toHaveCount(2)
+    const name = await reportDate.getByText("Дата отчёта", { exact: true }).boundingBox()
+    const value = await reportDate.getByText("2026-11-27", { exact: true }).boundingBox()
+
+    if (!name || !value) throw Error("Visible variable cells are missing")
+
+    if (variableWidth === 390) expect(value.y).toBeGreaterThan(name.y + name.height)
+    else expect(value.y).toBeLessThan(name.y + name.height)
+    expect(calls).toContainEqual(savedSelection)
+    await page.screenshot({ path: testInfo.outputPath(`package-variables-${variableWidth}.png`) })
+    await reportDate.getByRole("button", { name: "Внутренняя проверка · Имя файла" }).click()
+    await expect(graph.getByRole("button", { name: "Внутренняя проверка" })).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByRole("heading", { name: "Внутренняя проверка", exact: true })).toBeVisible()
+    await reportDate.getByRole("button", { name: "Фильтр продаж · Filter.Expression" }).click()
+    await expect(graph.getByRole("button", { name: "Фильтр продаж" })).toHaveAttribute("aria-pressed", "true")
+    await variables.click()
+    await expect(table).toHaveCount(0)
+    // The background connection check can consume a one-shot response before the variables read.
+    statusUnavailable = true
+    const failedStatus = page.waitForResponse((response) => statusRoute.test(response.url()) && response.status() === 503)
+
+    await variables.click()
+    await failedStatus
+    await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
+    const error = page.getByRole("alert").filter({ hasText: "Не удалось прочитать переменные пакета." })
+
+    await expect(error).toBeVisible()
+    statusUnavailable = false
+    await page.getByRole("button", { name: "Повторить", exact: true }).click()
+    await expect(table).toBeVisible()
+    await expect(error).toHaveCount(0)
+    await page.setViewportSize(viewport)
     const packageActions = page.getByRole("heading", { name: "Что сделать с пакетом" })
 
     await packageActions.locator("..").getByRole("link", { name: "Ещё действия в каталоге" }).click()
@@ -481,11 +590,24 @@ for (const viewport of [
     await expect(
       picker.getByRole("region", { name: "Недавние" }).getByRole("button", { name: /Архив\.lgp/ }),
     ).toBeVisible()
+
+    const localPackage = await readFile(new URL(
+      "../../../../evals/tasks/node-evals/crosstable-local-variable-bindings/reference.lgp", import.meta.url,
+    ))
+
     await picker
       .locator('input[type="file"]')
-      .setInputFiles({ name: "Копия.lgp", mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
-    await expect(page.getByRole("heading", { name: "Копия.lgp" })).toBeVisible()
+      .setInputFiles({ name: "Локальный.lgp", mimeType: "application/octet-stream", buffer: localPackage })
+    await expect(page.getByRole("heading", { name: "Локальный.lgp" })).toBeVisible()
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toHaveCount(0)
+    const beforeLocalRead = calls.length
+    status = "unconfigured"
+
+    await variables.click()
+    await expect(page.getByText("Из сохранённого файла · список может быть неполным")).toBeVisible()
+    await expect(page.getByText("В пакете нет переменных", { exact: true })).toBeVisible()
+    expect(calls).toHaveLength(beforeLocalRead)
+    status = "ready"
     const packageAction = page.getByRole("button", { name: "Example package action" })
 
     await expect(packageAction).toHaveCount(0)
@@ -531,7 +653,9 @@ for (const viewport of [
     await expect(page.getByRole("heading", { name: "Копия.lgp" })).toBeVisible()
     expect(calls).toContainEqual({ content: "ZGVtbw==", name: "Копия.lgp", generation: 1 })
     expect(calls).toContainEqual({ content: "ZGVtbw==", name: "Копия.lgp", generation: 2 })
-    const statusRoute = /\/api\/rpc\/loginom\.connection\/status(?:\?|$)/
+    await variables.click()
+    await expect(page.getByText("В пакете нет переменных", { exact: true })).toBeVisible()
+    await expect(table).toHaveCount(0)
     const listRoute = /\/api\/rpc\/loginom\.packages\/list(?:\?|$)/
     const statusResponse = await holdRoute(page, statusRoute)
     const folderResponse = await holdRoute(page, listRoute)
@@ -2210,6 +2334,7 @@ test("inactive tabs load attention and inbox, but read the transcript only on se
     page.waitForResponse((response) => new URL(response.url()).pathname === `/api/session/${fixture.targetID}/inbox`),
   ])
 
+  await page.clock.install()
   await page.goto(sessionHref(fixture.sourceID))
   await expectSessionTitle(page, fixture.expected.sourceTitle)
   await expect(page.locator(`[data-timeline-part-id="msg_${fixture.sourceID}_assistant:text:0"]`)).toContainText(
@@ -2220,7 +2345,13 @@ test("inactive tabs load attention and inbox, but read the transcript only on se
   expect(reads.filter((path) => path === `/api/session/${fixture.targetID}/form`)).toEqual([])
 
   const child = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(fixture.childID)}"])`)
-  await child.getByRole("button", { name: "Close tab", exact: true }).click()
+  const closeChild = child.getByRole("button", { name: "Close tab", exact: true })
+  await holdClock(page)
+  await closeChild.hover()
+  // A full dwell over the close button must leave the child's transcript unread.
+  await page.clock.runFor(150)
+  await page.clock.resume()
+  await closeChild.click()
   await expect(child).toHaveCount(0)
   await expectPath(page, sessionHref(fixture.sourceID))
 
@@ -2283,23 +2414,39 @@ test("five loaded workspace tabs stay rendered and reactive through repeated swi
     await expect(page.locator("[data-timeline-virtual-content]")).toHaveCSS("visibility", "visible")
   }
 
+  // A completed answer ignores late fragments, so the live update is the next step of the active session.
   const active = sessions[0]!
+  const assistantMessageID = `msg_assistant_live_${active.id}`
+  const event = (seq: number) => ({
+    id: `evt_workspace_cycle_${seq}`,
+    created: 3 + seq,
+    location: { directory: active.directory },
+    durable: { aggregateID: active.id, seq, version: 1 as const },
+  })
   await mock.push([
     {
-      id: "evt_workspace_cycle_update",
-      created: 4,
-      type: "session.text.ended",
-      location: { directory: active.directory },
-      durable: { aggregateID: active.id, seq: 0, version: 1 },
+      ...event(1),
+      type: "session.step.started",
       data: {
         sessionID: active.id,
-        assistantMessageID: `msg_assistant_${active.id}`,
-        ordinal: 0,
-        text: "Still receiving updates",
+        assistantMessageID,
+        agent: "build",
+        model: { id: "claude-opus-4-6", providerID: "opencode" },
+        started: 4,
       },
     },
-  ])
-  await expect(page.getByText("Still receiving updates", { exact: true })).toBeVisible()
+    { ...event(2), type: "session.text.started", data: { sessionID: active.id, assistantMessageID, ordinal: 0 } },
+    {
+      ...event(3),
+      type: "session.text.ended",
+      data: { sessionID: active.id, assistantMessageID, ordinal: 0, text: "Still receiving updates" },
+    },
+  ] satisfies OpenCodeEvent[])
+  await expect(
+    page
+      .locator(`[data-timeline-part-id="${assistantMessageID}:text:0"]`)
+      .getByText("Still receiving updates", { exact: true }),
+  ).toBeVisible()
 })
 
 test("each session tab shows its own file tab after a switch to a session in another folder", async ({ page }) => {
@@ -2647,22 +2794,24 @@ test("loads a tab's transcript while the pointer rests on it, and not when it pa
     ),
     seed: { settings: { appearance: { tabLayout: "vertical" } } },
   })
+  await page.clock.install()
   await page.goto(sessionHref(a.id))
   await expectSessionTitle(page, a.title)
   const tab = (id: string) => page.locator(`[data-slot="vertical-tabs"] a[href="${sessionHref(id, SERVER)}"]`)
   const message = (id: string) => page.locator(`[data-timeline-virtual-content] [data-message-id="msg_${id}"]`)
   await expect(message(a.id)).toBeVisible()
 
-  // Raw moves keep the pass well under the dwell, which hover() actionability checks can exceed on slow runners.
-  const [passed, rest] = await Promise.all([tab(c.id).boundingBox(), tab(a.id).boundingBox()])
-
-  await page.mouse.move(passed!.x + passed!.width / 2, passed!.y + passed!.height / 2)
-  await page.mouse.move(rest!.x + rest!.width / 2, rest!.y + rest!.height / 2)
+  // Pause the browser clock so delays between Playwright actions cannot turn a pass into a dwell.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000))
+  await tab(c.id).hover()
+  await page.clock.runFor(50)
   await tab(b.id).hover()
+  await page.clock.runFor(100)
   await expect.poll(() => requested.includes(b.id)).toBe(true)
-  // A dwell started by the pass would have fired before the one on the rested tab.
+  // An uncancelled dwell on C would have expired before the one on B.
   expect(requested).not.toContain(c.id)
 
+  await page.clock.resume()
   await tab(b.id).click()
   await expect(message(b.id)).toBeVisible()
   expect(requested.filter((id) => id === b.id)).toHaveLength(1)
@@ -2741,8 +2890,7 @@ test("with the side panel open, ⌘W closes its tabs from anywhere, ⌥⌘W the 
   await expectPath(page, sessionHref(beta.id))
 })
 
-// Stops the clock `page.clock.install()` set up, so the ⌘W guard's rest after the panel empties only moves when the
-// test moves it, however slow the runner.
+// Pause the installed clock after the UI is ready so the runner's timing cannot affect the gesture under test.
 const holdClock = (page: Page) => page.evaluate(() => Date.now()).then((now) => page.clock.pauseAt(now + 1_000))
 
 // Closes Alpha's side tabs with ⌘W until the side panel empties and collapses, as an overshooting hand would.

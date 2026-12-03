@@ -36,10 +36,17 @@ $appId = 'com.loginom.aiagent' + $(if ($Channel -ne 'prod') { '.' + $Channel })
 $name = 'Loginom AI Agent' + $(if ($Channel -eq 'dev') { ' Dev' } elseif ($Channel -eq 'beta') { ' Beta' })
 $servicePort = @{ prod=28288; beta=28289; dev=28290 }[$Channel]
 $userData = Join-Path $env:APPDATA $appId
+$logs = Join-Path $userData 'logs'
 $serviceData = Join-Path $env:USERPROFILE ".local\share\$slug"
 $registration = Join-Path $env:USERPROFILE ".local\state\$slug\service-desktop.json"
-$updaterCache = Join-Path $env:LOCALAPPDATA '@loginom-ai-agentdesktop-updater'
-$uriKey = 'HKCU:\Software\Classes\loginom-ai-agent\shell\open\command'
+function Get-ChannelResources([string]$Slug, [string]$LocalAppData) {
+    $cacheName = if ($Slug -eq 'loginom-ai-agent') { '@loginom-ai-agentdesktop-updater' } else { "$Slug-updater" }
+    $uriRoot = "HKCU:\Software\Classes\$Slug"
+    return @{ updaterCache=(Join-Path $LocalAppData $cacheName); uriRoot=$uriRoot; uriKey="$uriRoot\shell\open\command" }
+}
+$channelResources = Get-ChannelResources $slug $env:LOCALAPPDATA
+$updaterCache = $channelResources.updaterCache
+$uriKey = $channelResources.uriKey
 $marker = Join-Path $userData ('installed-smoke-' + [guid]::NewGuid().ToString('N') + '.txt')
 $token = [guid]::NewGuid().ToString()
 $installAttempted = $false
@@ -58,15 +65,51 @@ function Entries {
         'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -match ('^' + [regex]::Escape($name) + '( \d|$)') })
 }
-# Desktop v2 logs the version it starts with, then that its window reached the service.
-function Test-StartupLog([string]$Text, [string]$Version) {
-    return ($Text -match ("app starting\s*\{\s*version: '" + [regex]::Escape($Version) + "',\s*packaged: true,") -and
-        $Text -match '\[info\]\s+\(main\)\s+v2 CLI background service ready')
+function Convert-LogRecord([string]$Line) {
+    if (-not $Line.TrimStart().StartsWith('{')) { return }
+    try { ConvertFrom-Json -InputObject $Line -ErrorAction Stop } catch {
+        # A log read during launch can end in a partial record.
+    }
+}
+function Read-LogRecords([string]$Path) {
+    Get-Content -LiteralPath $Path -Encoding UTF8 | ForEach-Object { Convert-LogRecord $_ }
+}
+function Test-LogEvent($Record, [string]$Name, [string]$Scope = 'main') {
+    return ($Record.level -is [string] -and $Record.level -eq 'info' -and [string]$Record.scope -ceq $Scope -and
+        $Record.data -is [array] -and $Record.data[0] -is [string] -and $Record.data[0] -ceq $Name)
+}
+function Test-StartupLog($Records, [string]$Version) {
+    $startup = $Records | Where-Object { (Test-LogEvent $_ 'app starting') -and
+        $_.data[1].version -ceq $Version -and $_.data[1].packaged -is [bool] -and $_.data[1].packaged } | Select-Object -First 1
+    $ready = $Records | Where-Object { Test-LogEvent $_ 'v2 CLI background service ready' } | Select-Object -First 1
+    return ([bool]$startup -and [bool]$ready)
 }
 function Test-CrashLog([string]$Text) {
-    # Remove only complete startup records, including their path metadata and closing brace.
-    $startupRecord = '(?m)^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] \[info\] +\(crash\) +crash reporter started \{(?:\r?\n +path: ''[^''\r\n]+''\r?\n\}| path: ''[^''\r\n]+'' \})\r?(?:\n|\z)'
-    return (-not [regex]::Replace($Text, $startupRecord, '').Trim())
+    foreach ($line in ($Text -split '\r?\n')) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $record = Convert-LogRecord $line
+        $time = [datetime]::MinValue
+        if (-not (Test-LogEvent $record 'crash reporter started' 'crash') -or
+            -not [datetime]::TryParse([string]$record.timestamp, [ref]$time) -or
+            $record.data[1].path -isnot [string] -or [string]::IsNullOrWhiteSpace($record.data[1].path)) { return $false }
+    }
+    return $true
+}
+function Test-ErrorLogLine([string]$Line) {
+    $record = Convert-LogRecord $Line
+    return ($record.level -in @('error', 'fatal') -or $Line -match '\[(error|fatal)\]|level=(ERROR|FATAL)|uncaught|unhandled rejection|FATAL ERROR')
+}
+function Get-LogFiles([string]$Root) {
+    Get-ChildItem -LiteralPath $Root -Recurse -File -Filter '*.log' -ErrorAction SilentlyContinue
+}
+function Check-Logs([string]$Root, [string[]]$ExistingLogs) {
+    $currentLogs = @(Get-LogFiles $Root | Where-Object { $_.FullName -notin $ExistingLogs })
+    $unexpectedCrashes = @($currentLogs | Where-Object {
+        $_.Name -eq 'crash.log' -and -not (Test-CrashLog ([IO.File]::ReadAllText($_.FullName)))
+    } | ForEach-Object FullName)
+    Check 'no-crash-events' ($unexpectedCrashes.Count -eq 0) ('unexpected content in: ' + ($unexpectedCrashes -join '; '))
+    $errors = @($currentLogs | Select-String -Pattern '.' -Encoding UTF8 | Where-Object { Test-ErrorLogLine $_.Line })
+    Check 'no-error-lines' ((Test-Path -LiteralPath $Root) -and $errors.Count -eq 0) (($errors | Select-Object -First 20 | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Line)" }) -join "`n")
 }
 function Test-RetiredEndpoint([string]$Directory, [string]$Ripgrep) {
     $found = @(& $Ripgrep --text --files-with-matches --fixed-strings --hidden --no-ignore -- 'mcp.loginom.ai' $Directory)
@@ -74,14 +117,14 @@ function Test-RetiredEndpoint([string]$Directory, [string]$Ripgrep) {
     if ($code -gt 1) { throw "Installed-file scan failed: ripgrep exit $code" }
     return ($code -eq 0)
 }
-function Test-InstalledUriScheme([string]$Command, [string]$Directory) {
+function Test-InstalledUriScheme([string]$Command, [string]$Executable) {
     $target = [regex]::Match($Command.TrimStart(), '^(?:"([^"]+)"|(\S+))(?:\s|$)')
     if (-not $target.Success) { return $false }
     $path = if ($target.Groups[1].Success) { $target.Groups[1].Value } else { $target.Groups[2].Value }
     if (-not [IO.Path]::IsPathRooted($path)) { return $false }
     try {
-        return [IO.Path]::GetFullPath($path).StartsWith(
-            [IO.Path]::GetFullPath($Directory).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
+        return [string]::Equals([IO.Path]::GetFullPath($path),
+            [IO.Path]::GetFullPath($Executable), [StringComparison]::OrdinalIgnoreCase)
     } catch { return $false }
 }
 # `netsh int ipv4 show excludedportrange protocol=tcp`: Hyper-V, WinNAT, WSL and Docker reserve ranges a service
@@ -117,14 +160,16 @@ public static class SmokeProcesses {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct Entry32 { public uint dwSize, cntUsage, th32ProcessID; public IntPtr th32DefaultHeapID; public uint th32ModuleID, cntThreads, th32ParentProcessID; public int pcPriClassBase; public uint dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile; }
     [StructLayout(LayoutKind.Sequential)] struct UnicodeString { public ushort Length, MaximumLength; public IntPtr Buffer; }
+    [StructLayout(LayoutKind.Sequential)] struct FileTime { public uint Low, High; }
     [DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr snapshot, ref Entry32 entry);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr snapshot, ref Entry32 entry);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr process, out FileTime creation, out FileTime exit, out FileTime kernel, out FileTime user);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref uint size);
     [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int type, IntPtr buffer, int length, out int needed);
-    public class Item { public int ProcessId, ParentProcessId; public string Name, ExecutablePath, CommandLine; }
+    public class Item { public int ProcessId, ParentProcessId; public ulong? CreationTime; public string Name, ExecutablePath, CommandLine; }
     public static List<Item> List() {
         var list = new List<Item>();
         var snapshot = CreateToolhelp32Snapshot(2, 0);
@@ -133,6 +178,9 @@ public static class SmokeProcesses {
             var item = new Item { ProcessId = (int)entry.th32ProcessID, ParentProcessId = (int)entry.th32ParentProcessID, Name = entry.szExeFile };
             var process = OpenProcess(0x1000, false, entry.th32ProcessID);
             if (process != IntPtr.Zero) {
+                FileTime creation, exit, kernel, user;
+                if (GetProcessTimes(process, out creation, out exit, out kernel, out user))
+                    item.CreationTime = ((ulong)creation.High << 32) | creation.Low;
                 var name = new StringBuilder(1024); uint size = 1024;
                 if (QueryFullProcessImageNameW(process, 0, name, ref size)) item.ExecutablePath = name.ToString();
                 int needed; NtQueryInformationProcess(process, 60, IntPtr.Zero, 0, out needed);
@@ -161,8 +209,10 @@ public static class SmokeProcesses {
 function Owned([int]$Main, [int]$Service) {
     $table = @(Process-Table)
     $mine = [Collections.Generic.HashSet[int]]::new()
+    $created = @{}
     foreach ($id in @($Main, $Service)) { if ($id) { [void]$mine.Add($id) } }
     foreach ($entry in $table) {
+        $created[[int]$entry.ProcessId] = $entry.CreationTime
         foreach ($root in @($install, $userData)) {
             if ($entry.ExecutablePath -and $entry.ExecutablePath.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { [void]$mine.Add([int]$entry.ProcessId) }
         }
@@ -170,7 +220,10 @@ function Owned([int]$Main, [int]$Service) {
     do {
         $changed = $false
         foreach ($entry in $table) {
-            if ($mine.Contains([int]$entry.ParentProcessId) -and $mine.Add([int]$entry.ProcessId)) { $changed = $true }
+            $parent = [int]$entry.ParentProcessId
+            # A reused PID can belong to a process created after its apparent child.
+            if ($mine.Contains($parent) -and $null -ne $created[$parent] -and $null -ne $entry.CreationTime -and
+                $created[$parent] -lt $entry.CreationTime -and $mine.Add([int]$entry.ProcessId)) { $changed = $true }
         }
     } while ($changed)
     @($table | Where-Object { $mine.Contains([int]$_.ProcessId) -and $_.ProcessId -ne $PID } | ForEach-Object {
@@ -178,9 +231,10 @@ function Owned([int]$Main, [int]$Service) {
     })
 }
 # Lines the service writes when a request, not a signal, starts its shutdown (B2.3b); TerminateProcess logs nothing.
-function Stop-Requests {
-    @(Get-ChildItem -LiteralPath (Join-Path $serviceData 'log') -Filter '*.log' -ErrorAction SilentlyContinue |
-        Select-String -SimpleMatch 'message="shutdown started" reason="service stop"').Count
+function Stop-Requests([string]$LogRoot, [int]$ServicePid) {
+    @(Get-ChildItem -LiteralPath (Join-Path $LogRoot 'service') -Filter "service-$ServicePid-*.log" -File -ErrorAction SilentlyContinue |
+        ForEach-Object { Read-LogRecords $_.FullName } |
+        Where-Object { (Test-LogEvent $_ 'shutdown started' '') -and $_.data[1].reason -ceq 'service stop' }).Count
 }
 function Store-Hashes([string]$Root) {
     @(Get-ChildItem -LiteralPath $Root -Recurse -File -Force -ErrorAction SilentlyContinue | Sort-Object FullName | ForEach-Object {
@@ -318,20 +372,23 @@ function Launch([int]$Run, [int]$Previous) {
         $observation.service.version = $answer.version
         $observation.sessions = [ordered]@{ count=[int]$answer.sessions; assistantMessages=[int]$answer.assistantMessages }
         $observation.skills = $answer.skills.actual
-        $logs = Join-Path $userData 'logs'
         $mainLog = Wait-For {
             @(Get-ChildItem -LiteralPath $logs -Filter main.log -Recurse -ErrorAction SilentlyContinue |
-                Where-Object { $_.LastWriteTime -ge $started } | Where-Object {
-                    (Get-Content -LiteralPath $_.FullName -Raw) -match 'v2 CLI background service ready' }) | Select-Object -First 1
+                Where-Object { $_.LastWriteTime -ge $started -and $_.FullName -notin $existingLogs } | Where-Object {
+                    Read-LogRecords $_.FullName | Where-Object { Test-LogEvent $_ 'v2 CLI background service ready' } | Select-Object -First 1
+                }) | Select-Object -First 1
         }
         if (-not $mainLog) { throw 'WINDOW_NOT_CONNECTED' }
         $observation.mainLog = $mainLog.FullName
         if ($Connection) {
-            $moved = [regex]::Match((Get-Content -LiteralPath $mainLog.FullName -Raw), "Loginom connection of 0\.4 for the service \{ state: '(\w+)'(?:, generation: (\d+))?")
-            $observation.connection = [ordered]@{ state=$moved.Groups[1].Value; generation=$moved.Groups[2].Value }
+            $migration = Read-LogRecords $mainLog.FullName | Where-Object { Test-LogEvent $_ 'Loginom connection of 0.4 for the service' } | Select-Object -First 1
+            $details = if ($migration) { $migration.data[1] }
+            $observation.connection = [ordered]@{ state=[string]$details.state; generation=[string]$details.generation }
         }
         # The app revealed its window itself (windows/index.ts), whether or not the window station can display it.
-        if ((Get-Content -LiteralPath $mainLog.FullName -Raw) -notmatch '\(main\)\s+main window visible') { throw 'APP_WINDOW_NOT_REVEALED' }
+        if (-not (Wait-For { Read-LogRecords $mainLog.FullName | Where-Object { Test-LogEvent $_ 'main window visible' } | Select-Object -First 1 })) {
+            throw 'APP_WINDOW_NOT_REVEALED'
+        }
         $observation.renderer = Probe @('renderer', [string]$debug, [string]$TimeoutSeconds)
         if ($observation.renderer.wizard) { throw 'WIZARD_SHOWN' }
         # The window takes the channel's name until the page sets its title (B4.3), so read it again once loaded.
@@ -344,7 +401,7 @@ function Launch([int]$Run, [int]$Previous) {
         $observation.before = Roles $before
         $observation.processes = @($before | ForEach-Object { "$($_.pid):$($_.role):$($_.name)" })
         if ($Run -eq 1) { $script:firstLaunch = [ordered]@{ before=$before; mainLog=$mainLog.FullName } }
-        $requests = Stop-Requests
+        $requests = Stop-Requests $logs $service.pid
         $closing = Get-Date
         if ($CloseMethod -eq 'Window') {
             # WM_CLOSE: the user closes the last window; Electron quits on Windows (window-all-closed).
@@ -361,7 +418,7 @@ function Launch([int]$Run, [int]$Previous) {
         $observation.remaining = @($remaining | ForEach-Object { "$($_.pid):$($_.role)" })
         if ($remaining.Count) { throw ('OWN_PROCESSES_REMAIN: ' + ($observation.remaining -join ' ')) }
         # Windows has no SIGTERM: without the stop request the client ends the service with TerminateProcess (B4.10).
-        $observation.stopRequests = (Stop-Requests) - $requests
+        $observation.stopRequests = (Stop-Requests $logs $service.pid) - $requests
         if ($observation.stopRequests -ne 1) { throw "SERVICE_NOT_STOPPED_BY_REQUEST: $($observation.stopRequests)" }
         $observation.registration = $(if (Test-Path -LiteralPath $registration) { 'present' } else { 'removed' })
         if (Test-Path -LiteralPath $registration) { throw 'REGISTRATION_REMAINS' }
@@ -424,6 +481,8 @@ try {
     }
     [IO.File]::WriteAllText($marker, $token)
     New-Item -ItemType Directory -Path $workspace | Out-Null
+    # A connection smoke keeps the 0.4 profile, including logs already there before the installer starts.
+    $existingLogs = @(Get-LogFiles $logs | ForEach-Object FullName)
     $installAttempted = $true
     # NSIS requires /D last and unquoted, including when the directory contains spaces.
     $seconds = Run-Installer $Installer "/S /currentuser /D=$install"
@@ -498,15 +557,15 @@ try {
             Check 'renderer-loaded' ([bool]$observation.renderer -and -not $observation.renderer.wizard) ($observation.renderer | ConvertTo-Json -Compress)
             Check 'service-ready' ($observation.service.port -eq $servicePort -and [bool]$observation.service.version) ($observation.service | ConvertTo-Json -Compress)
             Check 'bundled-skills' (@($observation.skills).Count -gt 0) (@($observation.skills) -join ', ')
-            $text = if ($observation.mainLog) { Get-Content -LiteralPath $observation.mainLog -Raw } else { '' }
-            Check 'app-starting-version' (Test-StartupLog $text $ExpectedVersion) ([string]$observation.mainLog)
+            $records = if ($observation.mainLog) { Read-LogRecords $observation.mainLog }
+            Check 'app-starting-version' (Test-StartupLog $records $ExpectedVersion) ([string]$observation.mainLog)
             # BRAND-01: the scheme the app registered for this user, and what Task Manager names.
             if ($Mutation -eq 'ForeignScheme') {
                 # Another program took the scheme after the launch; the next launch registers it again.
                 Set-ItemProperty -LiteralPath $uriKey -Name '(default)' -Value ('"' + $env:SystemRoot + '\System32\notepad.exe" "%1"')
             }
             $report.uriAfterLaunch = (Get-ItemProperty -LiteralPath $uriKey -ErrorAction SilentlyContinue).'(default)'
-            $uriRegistered = Test-InstalledUriScheme ([string]$report.uriAfterLaunch) $install
+            $uriRegistered = Test-InstalledUriScheme ([string]$report.uriAfterLaunch) $exe
             Check 'uri-scheme-registered' $uriRegistered ([string]$report.uriAfterLaunch)
             $images = @($firstLaunch.before | ForEach-Object {
                 $description = if ($_.path) { (Get-Item -LiteralPath $_.path).VersionInfo.FileDescription }
@@ -552,7 +611,7 @@ try {
             Check 'silent-uninstall' ([bool]$removed) "/S /currentuser in $seconds s; installation directory and installed-app entry removed"
             if ($cacheLock) { $cacheLock.Dispose() }
             $report.uriAfterUninstall = (Get-ItemProperty -LiteralPath $uriKey -ErrorAction SilentlyContinue).'(default)'
-            Check 'uri-scheme-removed' ($uriRegistered -and -not (Test-Path -LiteralPath 'HKCU:\Software\Classes\loginom-ai-agent')) ([string]$report.uriAfterUninstall)
+            Check 'uri-scheme-removed' ($uriRegistered -and -not (Test-Path -LiteralPath $channelResources.uriRoot)) ([string]$report.uriAfterUninstall)
             # Decision B-97 p. 2: the installer's own copy in the updater cache (hundreds of MB) goes with the app.
             Check 'updater-cache-removed' (-not (Test-Path -LiteralPath $updaterCache)) $updaterCache
             if ($Mutation -eq 'LockedUpdaterCache') { Remove-Item -LiteralPath $updaterCache -Recurse -Force -ErrorAction SilentlyContinue }
@@ -570,15 +629,9 @@ try {
             if ($cacheLock) { $cacheLock.Dispose() }
             Check 'cleanup' $false $_.Exception.Message
         }
-        $logs = Join-Path $userData 'logs'
-        $crashLogs = @(Get-ChildItem -LiteralPath $userData -Recurse -File -Filter crash.log -ErrorAction SilentlyContinue)
-        $unexpectedCrashes = @($crashLogs | Where-Object { -not (Test-CrashLog ([IO.File]::ReadAllText($_.FullName))) } | ForEach-Object { $_.FullName })
-        Check 'no-crash-events' ($unexpectedCrashes.Count -eq 0) ('unexpected content in: ' + ($unexpectedCrashes -join '; '))
+        Check-Logs $logs $existingLogs
         $dumps = @(Get-ChildItem -LiteralPath $userData -Recurse -File -Filter '*.dmp' -ErrorAction SilentlyContinue)
         Check 'no-minidumps' ($dumps.Count -eq 0) (($dumps | Select-Object -ExpandProperty FullName) -join '; ')
-        $errors = @(Get-ChildItem -LiteralPath $logs -Recurse -File -Filter '*.log' -ErrorAction SilentlyContinue |
-            Select-String -Pattern '\[(error|fatal)\]|level=(ERROR|FATAL)|uncaught|unhandled rejection|FATAL ERROR')
-        Check 'no-error-lines' ((Test-Path -LiteralPath $logs) -and $errors.Count -eq 0) (($errors | Select-Object -First 20 | ForEach-Object { "$($_.Path):$($_.LineNumber): $($_.Line)" }) -join "`n")
         foreach ($id in @('silent-install','installed-apps','install-path','verify-resources','resource-hashes','bundled-chromium','app-window','renderer-loaded','service-ready','uri-scheme-registered','process-names','silent-uninstall','uri-scheme-removed','updater-cache-removed','shortcut-removed','preserves-user-data')) {
             if (-not @($checks | Where-Object id -eq $id).Count) { Check $id $false 'Not reached; see execution/cleanup failure' }
         }

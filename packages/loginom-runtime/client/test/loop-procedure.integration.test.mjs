@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import vm from 'node:vm';
 import {configureLoopBrowser,selectLoopBodyRecord,loopSettingsSupported,readSavedLoopForBrowser} from '../lib/loop-procedure.mjs';
 import {configureSupernodeVariablesBrowser} from '../lib/supernode-procedure.mjs';
 
 const root='MF;TF-1;WizrdMCF',first=root+';LoopNodeWizard',params=root+';LoopParamsWizard';
 async function fixture(t,{loading=false,unrendered=false,mask=false,dialog=false,disabledGrid=false,foreignMask=false,forMode=false,identifiers=true}={}){
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,headless:true,chromiumSandbox,args:['--no-proxy-server']});
  t.after(()=>browser.close());const page=await browser.newPage();
  await page.route('http://loop.test/**',r=>r.fulfill({contentType:'text/html; charset=utf-8',body:`<!doctype html><meta charset="utf-8">
  <div data-tid="${root}"><div data-tid="${first}"><div id="tree" data-tid="${first};pnlNodesTree">

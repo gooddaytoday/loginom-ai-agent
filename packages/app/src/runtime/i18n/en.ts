@@ -17,6 +17,7 @@ export const dict = {
   "session.modelStop.limitLabel": "Daily limit reached — resets at {{time}}",
   "session.modelStop.limitUnknown": "Daily limit reached",
   "session.modelStop.limitUnresolved": "Daily limit reached. Model unknown, checking this connection…",
+  "prompt.skillTrial": "Trying skill “{{name}}”",
   "session.modelStop.retryLimit": "Try again",
   "session.modelStop.modelLimitUntil": "limit until {{time}}",
   "session.modelStop.modelLimitUnknown": "limit reached",
@@ -1350,6 +1351,7 @@ export const dict = {
   "session.markUnread": "Mark as unread",
 
   "session.delete.failed.title": "Failed to delete session",
+  "session.delete.treeChanged": "This conversation’s replies have changed. Try deleting again.",
   "session.delete.title": "Delete session",
   "session.delete.confirm": 'Delete session "{{name}}"?',
   "session.delete.button": "Delete session",

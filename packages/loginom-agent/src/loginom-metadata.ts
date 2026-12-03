@@ -3,7 +3,7 @@ import { ManualEdits } from "@loginom-ai-agent/loginom-host/manual-edits"
 import { LoginomReceiptIdentity } from "@loginom-ai-agent/loginom-host/loginom-result"
 import { Busy } from "@loginom-ai-agent/loginom-host/step-progress"
 import { PackageAccess } from "@loginom-ai-agent/loginom-host/package-access"
-import { Step, type StepMetadata } from "@loginom-ai-agent/loginom-host/step-state"
+import { Step, type StepFields } from "@loginom-ai-agent/loginom-host/step-state"
 import { Option, Schema } from "effect"
 import {
   LOGINOM_METADATA_FIELD_MAX_BYTES,
@@ -14,6 +14,14 @@ import {
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const id = Schema.NonEmptyString
+const stepNodeID = Schema.NonEmptyString.check(Schema.isMaxLength(256))
+const stepNode = Schema.Struct({
+  document_id: stepNodeID,
+  workflow_id: stepNodeID,
+  node_id: stepNodeID,
+  label: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(2048))),
+})
+
 const nodeIdentity = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:-]{1,128}$/))
 const guid = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 const manualEditsInput = Schema.Union([
@@ -67,6 +75,34 @@ const cell = Schema.Struct({
   timezone: Schema.optional(Schema.String),
   cell_type: Schema.optional(Schema.Union([Schema.String, Schema.Number])),
   non_finite: Schema.optional(Schema.String),
+})
+const column = Schema.Struct({
+  index: count,
+  name: Schema.String,
+  label: Schema.optional(Schema.String),
+  type: Schema.String,
+  data_kind: Schema.optional(Schema.String),
+})
+const outputDetails = Schema.Struct({
+  delivered: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("preview") }),
+    Schema.Struct({ kind: Schema.Literal("rows"), rows: Schema.Array(Schema.Array(Schema.Json)) }),
+    Schema.Struct({
+      kind: Schema.Literal("unavailable"),
+      reason: Schema.Literals(["projection_limit", "rows_redacted"]),
+    }),
+  ]),
+  sampleLimitation: Schema.optional(Schema.Literal("more_rows_not_delivered")),
+  columns: Schema.optional(Schema.Array(column)),
+  columnsLimitation: Schema.optional(Schema.Literal("projection_limit")),
+  nullColumns: Schema.optional(Schema.Array(count)),
+  input: Schema.optional(
+    Schema.Struct({
+      operationId: Schema.NonEmptyString,
+      executionId: Schema.NonEmptyString,
+      portGuid: Schema.NonEmptyString,
+    }),
+  ),
 })
 
 export const LoginomEvidence = Schema.Union([
@@ -144,6 +180,19 @@ export const PackageSchemaRef = Schema.Struct({
   workflow_id: id,
 })
 
+export const ExportMetadata = Schema.Struct({
+  artifactId: id,
+  verificationId: id,
+  name: id,
+  destination: id,
+  bytes: count,
+  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  freshnessBasis: Schema.optionalKey(
+    Schema.Literals(["native_absence_check_and_completed_execution", "explicit_replace_and_completed_native_execution"]),
+  ),
+  node: Schema.Struct({ documentId: id, workflowId: id, nodeId: id }),
+})
+
 const Upload = Schema.Struct({
   operationId: id,
   runtimeId: Schema.optional(Schema.String.check(Schema.isUUID())),
@@ -153,20 +202,31 @@ const Upload = Schema.Struct({
   issue: Schema.optional(Schema.Literals(["open_unconfirmed", "response_budget"])),
 }).check(Schema.makeFilter((upload) => loginomMetadataBytes(upload) <= LOGINOM_METADATA_FIELD_MAX_BYTES.upload))
 const isUpload = Schema.is(Upload)
+const readOutputs = Schema.Struct({ ports: Schema.Array(count), variablePorts: Schema.Array(count) })
 const extensionFields = {
   kind: Schema.Literals(["add", "configure", "execute", "export", "read", "save", "upload"]),
   upload: Upload,
   busy: Busy,
   step: Step,
+  export: ExportMetadata,
   manualEdits: ManualEdits,
+  stepNode,
   verificationStale: Schema.Boolean,
   savedPackageGraph,
   evidence: Schema.Array(LoginomEvidence),
   receiptWindow,
   verificationRequest,
+  readSelection: Schema.Struct({ ...readOutputs.fields, defaults: Schema.optional(readOutputs) }),
   packageAccess: PackageAccess,
   packageVariables: LoginomPackageVariables,
   agentCopy,
+  outputConfiguration: Schema.Union([
+    Schema.Struct({ kind: Schema.Literal("confirmed"), readback: Schema.Json }),
+    Schema.Struct({
+      kind: Schema.Literal("unavailable"),
+      reason: Schema.Literals(["configuration_not_confirmed", "projection_limit"]),
+    }),
+  ]),
   package_schema: PackageSchemaRef,
 }
 const fields = {
@@ -189,19 +249,12 @@ const fields = {
       columnCount: count,
       preview: Schema.optional(
         Schema.Struct({
-          schema: Schema.Array(
-            Schema.Struct({
-              index: count,
-              name: Schema.String,
-              label: Schema.optional(Schema.String),
-              type: Schema.String,
-              data_kind: Schema.optional(Schema.String),
-            }),
-          ),
+          schema: Schema.Array(column),
           sample: Schema.Array(Schema.Array(cell)).check(Schema.isMaxLength(10)),
           sampleComplete: Schema.Boolean,
         }),
       ),
+      details: Schema.optional(outputDetails),
     }),
   ),
   error: Schema.Struct({
@@ -255,6 +308,7 @@ export type LoginomMetadataInput = {
   operation?: Pick<LoginomMetadata, "operationId" | "state">
   host?: unknown
   agent?: LoginomMetadataFields
+  duplicateArtifactId?: string
 }
 
 const decodeIdentity = Schema.decodeUnknownOption(LoginomReceiptIdentity)
@@ -323,21 +377,21 @@ function readFields(value: Record<string, unknown>, extensionOnly = false) {
 export function decodeLoginomMetadata(
   value: unknown,
   input?: LoginomMetadataInput,
-  writeStep?: typeof StepMetadata.Type,
+  writeStep?: typeof StepFields.Type,
 ): LoginomMetadata | undefined {
   const base = Option.getOrUndefined(decodeIdentity(value))
+  const manualOperationId = input?.operation?.operationId ?? base?.operationId
   const hostFields: Record<string, unknown> =
     typeof input?.host === "object" && input.host !== null ? { ...input.host } : {}
   const { error: runtimeError, ...host } = hostFields
   let result: { _meta?: Record<string, unknown> } = {}
-  // A blocked write names the original operation, which can differ from the current call.
-  if (
-    base &&
-    (!writeStep || writeStep.operationId === base.operationId) &&
-    typeof value === "object" &&
-    value !== null
-  ) {
+  if (base && typeof value === "object" && value !== null) {
     const { accepted, dropped, omitted } = readFields(value as Record<string, unknown>)
+    if (input?.duplicateArtifactId && Array.isArray(accepted.files)) {
+      const files = accepted.files.filter((file) => file.artifactId !== input.duplicateArtifactId)
+      if (files.length) accepted.files = files
+      else delete accepted.files
+    }
     const terminalFailure =
       base.state === "settled" &&
       (accepted.status === "FAILED" || accepted.status === "AMBIGUOUS" || accepted.status === "NOT_APPLIED")
@@ -352,12 +406,14 @@ export function decodeLoginomMetadata(
     })
   }
   if (writeStep) {
-    result = withLoginomMetadata(result, { receipt: writeStep, step: writeStep.step })
+    result = withLoginomMetadata(result, { ...writeStep })
   }
   for (const source of [host, input?.agent]) {
     if (typeof source !== "object" || source === null) continue
     const { accepted, dropped, omitted } = readFields({ ...source }, true)
-    if (!base && !writeStep && !input?.operation && "manualEdits" in source) {
+    // A blocked write keeps its original step identity. The current call can
+    // show its manual-edit notice in text without attributing it to that step.
+    if ("manualEdits" in source && (!manualOperationId || (writeStep && manualOperationId !== writeStep.operationId))) {
       delete accepted.manualEdits
       delete accepted.verificationStale
     }

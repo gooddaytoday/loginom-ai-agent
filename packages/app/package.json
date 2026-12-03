@@ -28,7 +28,7 @@
     "test:e2e:built": "PLAYWRIGHT_BUILD=1 playwright test",
     "test:e2e:gate:b": "playwright test --config playwright.gate-b.config.ts",
     "test:e2e:local": "playwright test",
-    "test:e2e:gate": "playwright test --config e2e/gate/playwright.config.ts",
+    "test:e2e:gate": "node e2e/gate/preflight.mjs && playwright test --config e2e/gate/playwright.config.ts",
     "test:components": "playwright test --config playwright.components.config.ts",
     "test:components:ui": "playwright test --config playwright.components.config.ts --ui",
     "test:e2e:ui": "playwright test --ui",
@@ -40,6 +40,7 @@
   "devDependencies": {
     "@happy-dom/global-registrator": "20.0.11",
     "@hona/strobe": "catalog:",
+    "@loginom-ai-agent/loginom-agent": "workspace:*",
     "@opencode/protocol": "workspace:*",
     "@playwright/test": "catalog:",
     "@sentry/vite-plugin": "catalog:",

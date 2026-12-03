@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { Status } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { initial, transition, view } from "./machine"
+import type { RemotePackageSelection } from "./contract"
+import { initial, initialVariables, transition, transitionVariables, view, type VariablesSnapshot } from "./machine"
 
 const fresh = {
   revision: 0,
@@ -14,7 +15,7 @@ const fresh = {
   recoveryPending: false,
 } satisfies Status
 
-function form(status: Status = fresh) {
+function form(status: Status & { reachable?: boolean } = fresh) {
   const loaded = transition(initial, { type: "target", available: true, now: 0 }).state
 
   return transition(loaded, { type: "status", now: 1000, attempt: loaded.attempt, result: { ok: true, value: status } })
@@ -25,7 +26,65 @@ function check(state = form()) {
   return transition(state, { type: "submit", submit: "check", now: 1000 })
 }
 
+test("the connection indicator follows Loginom reachability while the host stays ready", () => {
+  const ready: Status = { ...fresh, state: "ready", generation: 1 }
+  const outage = form({ ...ready, reachable: false })
+
+  expect(view(outage).status?.state).toBe("ready")
+  expect(view(outage)).toMatchObject({ reachable: false })
+
+  const checking = transition(outage, { type: "refresh", now: 2000, background: true }).state
+  const value = { ...ready, reachable: true }
+
+  const late = transition(checking, {
+    type: "status", attempt: outage.attempt, now: 2001, result: { ok: true, value },
+  }).state
+
+  expect(view(late)).toMatchObject({ reachable: false })
+
+  const restored = transition(checking, {
+    type: "status", attempt: checking.attempt, now: 2002, result: { ok: true, value },
+  }).state
+
+  expect(view(restored)).toMatchObject({ reachable: true })
+})
+
 const validation = { ok: true, value: { validationId: "checked", expiresAt: 5000 } } as const
+
+test("closing and reopening package variables discards the previous reply", () => {
+  const entry = {
+    kind: "loginom",
+    package: { name: "Report.lgp", path: "/user/Report.lgp", folder: "/user", size: 12, modified: "2026-11-30" },
+    connection: { server: "local", key: "account", generation: 1 },
+  } satisfies RemotePackageSelection
+
+  const snapshot = {
+    source: "saved",
+    definitionsCoverage: "complete",
+    defaultsCoverage: "complete",
+    usagesCoverage: "partial",
+    definitions: [],
+    defaults: [],
+    usages: [],
+    truncated: false,
+  } satisfies VariablesSnapshot
+
+  const first = new AbortController()
+  const second = new AbortController()
+  const started = transitionVariables(initialVariables, { type: "open", entry, attempt: first })
+  const closed = transitionVariables(started, { type: "close" })
+  const stale = { type: "settled", attempt: first, snapshot } as const
+
+  expect(transitionVariables(closed, stale).kind).toBe("closed")
+  const reopened = transitionVariables(closed, { type: "open", entry, attempt: second })
+
+  expect(transitionVariables(reopened, stale).kind).toBe("loading")
+  expect(transitionVariables(reopened, { type: "settled", attempt: second, snapshot })).toMatchObject({
+    kind: "ready",
+    snapshot,
+  })
+  expect(transitionVariables(reopened, { type: "settled", attempt: second, snapshot: null }).kind).toBe("unavailable")
+})
 
 test("an empty password belongs to the password field unless passwordless was selected", () => {
   const state = form()
@@ -47,6 +106,7 @@ test("settings still ask for a new password after activation fails with a lost k
     secretServiceKeyMissing: true,
     pendingNotice: "failed-activation",
   })
+
   expect(view(state)).toMatchObject({ message: "secretServiceKeyMissing", draft: { password: "", noPassword: false } })
   const submitted = check(state)
   expect(submitted.effects).toEqual([])

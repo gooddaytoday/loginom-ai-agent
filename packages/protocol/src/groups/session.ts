@@ -261,6 +261,33 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.get("experimental.session.tree.get", "/api/experimental/session/:sessionID/tree", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ sessionIDs: Schema.Array(Session.ID) }),
+        error: SessionNotFoundError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.tree.get",
+          summary: "Get session tree IDs",
+          description: "Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.delete("experimental.session.tree.remove", "/api/experimental/session/:sessionID/tree", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({ confirmedSessionIDs: Schema.Array(Session.ID) }),
+        success: HttpApiSchema.NoContent,
+        error: [SessionNotFoundError, ConflictError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.tree.remove",
+          summary: "Delete a checked session tree",
+          description: "Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.post("session.fork", "/api/session/:sessionID/fork", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ before: SessionMessage.ID.pipe(Schema.optional) }),

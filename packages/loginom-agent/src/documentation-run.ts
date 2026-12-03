@@ -1,9 +1,16 @@
 import { execFile } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rmdir, stat, unlink } from "node:fs/promises"
-import { basename, extname, isAbsolute, join } from "node:path"
+import { copyFile, link, mkdir, mkdtemp, readFile, realpath, rmdir, stat, unlink, writeFile } from "node:fs/promises"
+import { basename, extname, isAbsolute, join, posix } from "node:path"
 import { promisify } from "node:util"
+import type { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
+import { PackageName } from "@loginom-ai-agent/loginom-host/package-upload"
+import type { Plugin } from "@opencode/plugin"
 import { Global } from "@opencode/util/global"
+import { Schema } from "effect"
+import { ServiceHost } from "./host"
+import { documentationDownload } from "./permissions"
 
 export async function xdgDocuments(home: string, config: string) {
   const contents = await readFile(join(config, "user-dirs.dirs"), "utf8").catch(() => "")
@@ -38,39 +45,58 @@ async function documentsDirectory() {
   return xdgDocuments(home, config && isAbsolute(config) ? config : join(home, ".config"))
 }
 
-async function runDirectory(documents: string | undefined, profile: string) {
-  const create = async (root: string) => {
-    await mkdir(root, { recursive: true })
-    return mkdtemp(join(await realpath(root), `${new Date().toISOString().slice(0, 10)} — Документировать пакет-`))
-  }
+async function newRunPath(root: string) {
+  await mkdir(root, { recursive: true })
+  const date = new Date().toISOString().slice(0, 10)
+  return join(await realpath(root), `${date} — Документировать пакет-${randomBytes(8).toString("hex")}`)
+}
 
-  if (documents && isAbsolute(documents)) {
-    const directory = await stat(documents)
-      .then(() => create(join(documents, "Loginom AI Agent", "Без проекта")))
-      .catch(() => undefined)
-    if (directory) return directory
-  }
-  return create(join(profile, "documentation-runs"))
+type Copy = { directory: string; filename: string }
+type Preparation = {
+  signal?: AbortSignal
+  reserve?: (copy: Copy) => Promise<void>
+  folders?: { documents: typeof documentsDirectory; profile: string }
 }
 
 export async function prepareDocumentation(
-  packagePath: string,
-  signal?: AbortSignal,
-  folders = { documents: documentsDirectory, profile: Global.Path.data },
+  input: string | StoredPackage,
+  {
+    signal,
+    reserve,
+    folders = { documents: documentsDirectory, profile: Global.Path.data },
+  }: Preparation = {},
 ) {
   signal?.throwIfAborted()
-  if (!isAbsolute(packagePath) || extname(packagePath).toLowerCase() !== ".lgp")
-    throw Error("PACKAGE_DOCS_LGP_REQUIRED")
-  const source = await realpath(packagePath)
-  if (extname(source).toLowerCase() !== ".lgp" || !(await stat(source)).isFile())
-    throw Error("PACKAGE_DOCS_LGP_REQUIRED")
-  const filename = basename(packagePath)
+  const source = typeof input === "string" ? await localPackage(input) : undefined
+  const filename = typeof input === "string" ? basename(input) : posix.basename(input.path)
+  if (typeof input !== "string" && !Schema.is(PackageName)(filename)) throw Error("PACKAGE_DOCS_LGP_REQUIRED")
   const documents = await folders.documents().catch(() => undefined)
-  signal?.throwIfAborted()
-  const directory = await runDirectory(documents, folders.profile)
+  async function create(directory: string, fallback = false) {
+    signal?.throwIfAborted()
+    await reserve?.({ directory, filename })
+    signal?.throwIfAborted()
+    try {
+      await mkdir(directory, { mode: 0o700 })
+      return true
+    } catch (error) {
+      if (fallback) return false
+      throw error
+    }
+  }
+
+  const preferred = documents && isAbsolute(documents)
+    ? await stat(documents)
+        .then(() => newRunPath(join(documents, "Loginom AI Agent", "Без проекта")))
+        .catch(() => undefined)
+    : undefined
+  let directory = preferred
+  if (!directory || !(await create(directory, true))) {
+    directory = await newRunPath(join(folders.profile, "documentation-runs"))
+    await create(directory)
+  }
   try {
     signal?.throwIfAborted()
-    await copyFile(source, join(directory, filename), constants.COPYFILE_EXCL)
+    if (source) await copyFile(source, join(directory, filename), constants.COPYFILE_EXCL)
     signal?.throwIfAborted()
     return { directory, filename }
   } catch (error) {
@@ -79,7 +105,71 @@ export async function prepareDocumentation(
   }
 }
 
-export async function discardDocumentation(copy: { directory: string; filename: string }) {
+async function localPackage(packagePath: string) {
+  if (!isAbsolute(packagePath) || extname(packagePath).toLowerCase() !== ".lgp")
+    throw Error("PACKAGE_DOCS_LGP_REQUIRED")
+  const source = await realpath(packagePath)
+  if (extname(source).toLowerCase() !== ".lgp" || !(await stat(source)).isFile())
+    throw Error("PACKAGE_DOCS_LGP_REQUIRED")
+  return source
+}
+
+export async function downloadDocumentation(
+  ctx: Plugin.Context,
+  input: StoredPackage,
+  run: { sessionID: string; directory: string; filename: string; language: "ru" | "en" },
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  const russian = run.language === "ru"
+  const permission = await ctx.permission.ask({
+    sessionID: run.sessionID,
+    action: documentationDownload,
+    resources: [input.path],
+    save: [],
+    metadata: { requireUserDecision: true, input: { file: input.path, destination: run.directory } },
+  })
+  if (permission.effect === "deny") throw Error("PACKAGE_DOCS_DOWNLOAD_DENIED")
+  if (permission.effect === "ask") {
+    // The wizard's Access screen already collected the user's decision for this copy.
+    await ctx.permission.reply({
+      sessionID: run.sessionID,
+      requestID: permission.id,
+      decision: signal.aborted ? "reject" : "once",
+      notice: signal.aborted ? undefined : russian
+        ? `Разрешено один раз скачать «${run.filename}» из Loginom`
+        : `Allowed downloading “${run.filename}” from Loginom once`,
+    })
+  }
+  signal.throwIfAborted()
+  const encoded = await ServiceHost.downloadPackage(input, signal)
+  signal.throwIfAborted()
+  if (typeof encoded !== "string") throw Error("PACKAGE_DOCS_DOWNLOAD_UNAVAILABLE")
+  const staging = await mkdtemp(join(run.directory, ".lgp-"))
+  const temporary = join(staging, "package")
+  try {
+    await writeFile(temporary, Buffer.from(encoded, "base64"), { flag: "wx", mode: 0o600, signal })
+    signal.throwIfAborted()
+    await link(temporary, join(run.directory, run.filename))
+  } finally {
+    await discardDocumentation({ directory: staging, filename: "package" })
+  }
+  signal.throwIfAborted()
+  await ctx.session.synthetic({
+    sessionID: run.sessionID,
+    text: "",
+    description: russian
+      ? `Приложение скачало «${run.filename}» из Loginom`
+      : `The app downloaded “${run.filename}” from Loginom`,
+    metadata: { noticePlacement: "separate" },
+    resume: false,
+  })
+}
+
+export async function discardDocumentation(copy: Copy) {
+  const directory = await realpath(copy.directory).catch(ignoreMissing)
+  if (directory === undefined) return
+  if (directory !== copy.directory) throw Error("PACKAGE_DOCS_DIRECTORY_CHANGED")
   await unlink(join(copy.directory, copy.filename)).catch(ignoreMissing)
   await rmdir(copy.directory).catch(ignoreMissing)
 }

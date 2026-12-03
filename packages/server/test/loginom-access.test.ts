@@ -33,6 +33,7 @@ import { OpenAIChat } from "../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../ai/src/testing"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { skillDraftMarker } from "../../loginom-agent/src/conversation-skill"
 import { Dashboard } from "../../loginom-agent/src/dashboard"
 import { ServiceHost } from "../../loginom-agent/src/host"
 import { temporaryData } from "../../loginom-agent/test/fixture/temporary-data"
@@ -399,20 +400,31 @@ it.live(
       const sessionID = yield* test.create("package copy permissions")
       yield* test.skills
       const at = `location[directory]=${encodeURIComponent(test.directory)}`
-      const input = { sessionID, operationId: crypto.randomUUID() }
-      const call = () => test.post(`/api/rpc/loginom.package-copy/save-version?${at}`, { input })
-      const allowed = yield* call()
-      expect(yield* Effect.promise(() => allowed.json())).toMatchObject({ _tag: "RpcError", type: "state_check_required" })
-      expect(host.requests("packageCopy")).toMatchObject([{ action: "save-version", operationId: input.operationId }])
+      const revision = "a".repeat(64)
+      const operationId = crypto.randomUUID()
+      const requests = [
+        { action: "save-version", revision },
+        { action: "save-version", operationId },
+        { action: "check-save", revision, copyPath: "/user/copy.lgp" },
+      ]
+      const post = ({ action, ...target }: typeof requests[number]) =>
+        test.post(`/api/rpc/loginom.package-copy/${action}?${at}`, { input: { sessionID, ...target } })
+      for (const request of requests) {
+        const response = yield* post(request)
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "RpcError", type: "state_check_required" })
+      }
+      expect(host.requests("packageCopy")).toMatchObject(requests)
       yield* test.sessions.setPermissions({
         sessionID,
         permissions: table.filter(({ kind }) => kind === "save").map(({ action, resource }) => ({
           action, resource, effect: "deny" as const,
         })),
       })
-      const denied = yield* call()
-      expect(yield* Effect.promise(() => denied.json())).toMatchObject({ _tag: "RpcError", type: "access_denied" })
-      expect(host.requests("packageCopy")).toHaveLength(1)
+      for (const request of requests) {
+        const response = yield* post(request)
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ _tag: "RpcError", type: "access_denied" })
+      }
+      expect(host.requests("packageCopy")).toHaveLength(requests.length)
     }).pipe(Effect.provideService(Flag.Overrides, undefined)),
   timeout,
 )
@@ -1285,6 +1297,24 @@ const dashboardOptions = (dashboard: boolean, host?: ReturnType<typeof scriptedH
 
 describe("loginom.product dashboard profile (G1, B2.9b)", () => {
   it.live(
+    "a dashboard refuses a skill draft request before the model or the conversation history",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* boot(undefined, dashboardOptions(true))
+        const sessionID = yield* test.create("dashboard")
+        const exit = yield* test.sessions
+          .prompt({ sessionID, text: script({ text: "end" }), metadata: { [skillDraftMarker]: true } })
+          .pipe(Effect.exit)
+
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isFailure(exit)) expect(String(Cause.squash(exit.cause))).toContain(denied)
+        expect(yield* test.sessions.messages({ sessionID })).toEqual([])
+        expect(yield* test.requests(sessionID)).toEqual([])
+      }).pipe(Effect.provideService(Flag.Overrides, undefined)),
+    timeout,
+  )
+
+  it.live(
     "a dashboard Location offers only its tools before any grant, leases no Host, sees no MCP server; skills, attachments and the wizard keep its base",
     () =>
       Effect.gen(function* () {
@@ -1418,10 +1448,17 @@ describe("loginom.product skill sources (G6) and direct skill activation (U3)", 
       Effect.gen(function* () {
         const test = yield* boot(undefined, { sources: true, files: sources })
         const listed = yield* test.skills
+        // package-docs is served under its virtual URI; the content must still be the packaged file's body.
+        const source = (name: string) =>
+          name === "package-docs" ? "skill://package-docs/SKILL.md" : path.join(test.resources, "skills", name, "SKILL.md")
         expect(listed.filter(product).map((skill) => [skill.id, skill.name, skill.path])).toEqual(
-          expect.arrayContaining(
-            bundled.map((name) => [name, name, path.join(test.resources, "skills", name, "SKILL.md")]),
-          ),
+          expect.arrayContaining(bundled.map((name) => [name, name, source(name)])),
+        )
+        const packaged = yield* Effect.promise(() =>
+          fs.readFile(path.join(test.resources, "skills", "package-docs", "SKILL.md"), "utf8"),
+        )
+        expect(listed.find((skill) => skill.id === "package-docs")?.content).toBe(
+          packaged.slice(packaged.indexOf("\n---\n") + 5),
         )
         expect(listed.filter(product)).toHaveLength(bundled.length)
         expect(JSON.stringify(listed)).not.toContain("IMPOSTOR")

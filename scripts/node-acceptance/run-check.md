@@ -700,13 +700,24 @@ At that boundary, the runner verifies package close, logout and runtime ACK,
 applies the edit in a separate browser, reopens the package to confirm it, and
 resumes the same chat in a new CLI process. For `"output_mode":"ports"`, the
 runner checks native port receipts against the expected graph and values.
-A partial receipt requires a verified read from the same saved node. After
-CLI shutdown, package close, logout and runtime ACK, the runner checks the
-turn's v1 savedFileRead version against the segment's last Save receipt. The
-cold reader verifies modification time, size and SHA-256 for the reopened file
-before executing or reading any port. A direct cold-reader call with
-`case_port_node_ids` also requires a Save version. A missing or changed version
-reports `UNKNOWN`. After a cold reader fails, queued reads that did not run
+An intermediate turn with required node types or a partial port receipt needs
+a verified reopen before the next turn can overwrite its Save. The runner
+verifies CLI shutdown, package close, logout and runtime ACK, then reopens the
+Save to check the required types and read any partial ports. It then resumes
+the same chat.
+At the end of the chain or before a manual edit, it also checks intermediate
+ports against the latest Save if the target GUIDs and saved Component and
+Engine hashes match across all intervening Saves. The final read matches the
+saved node by GUID and checks the expected port and values. Node labels and
+required graph types are checked on their own turn. A missing required type in
+the confirmed Save fails that turn before continuation. A successful comparison
+records `FINAL_SAVED_PACKAGE_PORT_MATCH`. A changed or unavailable fingerprint
+selects the result from the original turn. A mismatch in the selected read
+reports `FAIL`. The cold reader verifies modification time, size and SHA-256
+for the reopened file before executing or reading any port. A direct
+cold-reader call with `case_port_node_ids` also requires a Save version.
+A missing or changed version of the file being read reports `UNKNOWN`.
+After a cold reader fails, queued reads that did not run
 report `UNKNOWN` as well. If SIGTERM cancels the chain, all pending reads
 report `UNKNOWN` with reason `LIVE_CHAIN_CANCELLED`. Unconfirmed shutdown makes
 affected turns `UNKNOWN`.

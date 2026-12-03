@@ -3,6 +3,7 @@ import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import {
   Address,
+  ConnectionProbe,
   ConnectionSettingsRpc,
   settingsAddress,
   type Candidate,
@@ -44,6 +45,7 @@ export function connectionSettings(
       hasPassword: view.hasPassword,
       state: view.state,
       ...(view.application ? { application: view.application } : {}),
+      ...(view.browser ? { browser: view.browser } : {}),
       failed: !!view.failure || view.state === "recoverable-error" || view.browser?.state === "failed",
       ...(view.failure === "LOGINOM_CREDENTIAL_KEY_MISSING" ? { secretServiceKeyMissing: true } : {}),
       ...(publicStandDisabled ? { publicStandDisabled: true } : {}),
@@ -79,6 +81,10 @@ export function connectionSettings(
       if (startup === "starting") return { ok: true, state: "starting" }
       if (typeof startup === "object") return { ok: false, issue: "unavailable", reason: startup.reason }
       return input?.retryProfile ? status("connection.read", {}, "unavailable") : settledStatus()
+    },
+    async probe(_input, { signal }) {
+      if (!ServiceHost.connected()) return { reachable: false }
+      return Schema.decodeUnknownSync(ConnectionProbe)(await request("connection.probe", {}, 4500, signal))
     },
     async check(candidate: Candidate, context: { signal: AbortSignal }) {
       try {
