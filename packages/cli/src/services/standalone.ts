@@ -1,13 +1,15 @@
+import { LegacyMigrationFailure } from "@opencode/schema/legacy-migration-failure"
 import { ServerUsername } from "@opencode/schema/server-username"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Deferred, Effect, Fiber, Schema, Stream } from "effect"
+import { Deferred, Effect, Fiber, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { selfCommand } from "../util/process"
 
 const Ready = Schema.Struct({ url: Schema.String })
 const decodeReady = Schema.decodeUnknownPromise(Schema.fromJsonString(Ready))
+const decodeMigrationFailure = Schema.decodeUnknownOption(Schema.fromJsonString(LegacyMigrationFailure))
 
 type Options = {
   readonly command?: ReadonlyArray<string>
@@ -67,18 +69,18 @@ const makeEndpoint = Effect.fn("cli.standalone.endpoint")(
         Effect.gen(function* () {
           if (yield* Deferred.isDone(readyLine)) return
           const code = yield* proc.exitCode.pipe(Effect.option)
-          const reason = (yield* Fiber.join(stderr).pipe(Effect.orElseSucceed(() => "")))
-            .split("\n")
+          const lines = (yield* Fiber.join(stderr).pipe(Effect.orElseSucceed(() => ""))).trimEnd().split("\n")
+          const migrationFailure = Option.getOrUndefined(decodeMigrationFailure(lines.at(-1)))
+          if (migrationFailure) lines.pop()
+          const reason = lines
             .filter((line) => !/^\s+at /.test(line))
             .join("\n")
             .trim()
           if (code._tag === "Some" && code.value !== 0) process.exitCode = code.value
-          yield* Deferred.fail(
-            readyLine,
-            new Error(
-              `Standalone server exited before reporting readiness${code._tag === "Some" ? ` (code ${code.value})` : ""}${reason ? `: ${reason}` : ""}`,
-            ),
+          const error = new Error(
+            `Standalone server exited before reporting readiness${code._tag === "Some" ? ` (code ${code.value})` : ""}${reason ? `: ${reason}` : ""}`,
           )
+          yield* Deferred.fail(readyLine, migrationFailure ? Object.assign(error, migrationFailure) : error)
         }),
       ),
       Effect.ensuring(Deferred.fail(readyLine, new Error("Standalone server exited before reporting readiness"))),

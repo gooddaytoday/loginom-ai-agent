@@ -32,19 +32,24 @@ const pid = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0x7fffffff 
 const decodeOwner = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ pid, nonce: Schema.String, service: Schema.Boolean })),
 )
-const decodeLegacyOwner = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
+const LegacyOwner = Schema.Struct({
+  format: Schema.Literal("loginom-cli-writer"),
+  version: Schema.Literal(1),
+  pid,
+  nonce: Schema.String,
+  start: Schema.Number,
+  host: Schema.String,
+  platform: Schema.String,
+  machine: Schema.optionalKey(Schema.NonEmptyString),
+  linux: Schema.optionalKey(
     Schema.Struct({
-      format: Schema.Literal("loginom-cli-writer"),
-      version: Schema.Literal(1),
-      pid,
-      nonce: Schema.String,
-      host: Schema.String,
-      platform: Schema.String,
-      linux: Schema.optionalKey(Schema.Struct({ namespace: Schema.String })),
+      boot: Schema.String.check(Schema.isPattern(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)),
+      namespace: Schema.NonEmptyString,
+      ticks: Schema.String.check(Schema.isPattern(/^\d+$/)),
     }),
   ),
-)
+})
+const decodeLegacyOwner = Schema.decodeUnknownOption(Schema.fromJsonString(LegacyOwner))
 
 /**
  * Applies the CLI profile to this process and to every process it starts: the absolute `LOGINOM_AI_AGENT_CLI_PROFILE`,
@@ -105,34 +110,55 @@ export class Busy extends Error {
   constructor(
     readonly root: string,
     readonly owner?: { readonly pid: number; readonly service?: boolean; readonly host?: string },
+    detail?: string,
   ) {
     const process = owner ? ` (pid ${owner.pid}${owner.host ? ` on ${owner.host}, 0.4.x writer` : ""})` : ""
-    super(`PROFILE_BUSY: the CLI profile ${root} is open in another process${process}`)
+    const state = owner || !detail ? `is open in another process${process}` : "is locked"
+    super(`PROFILE_BUSY: the CLI profile ${root} ${state}${detail ? `. ${detail}` : ""}`)
   }
 }
 
 /**
- * Takes `.writer`, the latch of 0.4: a directory created exclusively, with an `owner` file. One server writes a profile at
- * a time: its database, its Loginom Host and its session executions. A latch whose owner process is gone is taken over,
- * unlike in 0.4: v2 stops its service with SIGKILL after the stop budget and exits on its shutdown deadline without
- * finalizers. A 0.4.x owner with a local pid can also be reclaimed. An unrecognised owner, one whose pid belongs to
- * another host or namespace, or a reused pid keeps the profile busy.
+ * Takes the profile's writer latch, shared with the 0.4 CLI. A 0.4.x latch can be reclaimed on Linux after checking
+ * the owner's machine and process identity and confirming that its run has finished (design §6.3).
  */
 export async function take(root: string, service: boolean, retry = true): Promise<{ release(): Promise<void> }> {
   const lock = path.join(root, ".writer")
+  const ownerFile = path.join(lock, "owner")
   const nonce = randomUUID()
+  const next = JSON.stringify({ pid: process.pid, nonce, service })
   if (await fsp.mkdir(lock, { mode: 0o700 }).then(() => true, existing)) {
-    await fsp.writeFile(path.join(lock, "owner"), JSON.stringify({ pid: process.pid, nonce, service }), {
-      flag: "wx",
-      mode: 0o600,
-    })
+    await fsp.writeFile(ownerFile, next, { flag: "wx", mode: 0o600 })
     return { release: () => release(lock, nonce) }
   }
-  const text = await fsp.readFile(path.join(lock, "owner"), "utf8").catch(() => undefined)
-  if (text === undefined) throw new Busy(root)
+  const manual = `confirm that no process is using this profile before removing ${lock} and retrying.`
+  const text = await fsp.readFile(ownerFile, "utf8").catch((error: unknown) => {
+    if (code(error) === "ENOENT") return undefined
+    throw new Busy(root, undefined, `The writer latch owner cannot be read. First ${manual}`)
+  })
+  if (text === undefined)
+    throw new Busy(root, undefined, `The writer latch has no owner file. Wait for any startup to finish, or ${manual}`)
   const owner = Option.getOrUndefined(Option.orElse(decodeOwner(text), () => decodeLegacyOwner(text)))
-  if (!retry || !owner || ("host" in owner && !(await localLegacyOwner(owner))) || !gone(owner.pid))
-    throw new Busy(root, owner)
+  if (!retry || !owner) throw new Busy(root, owner)
+  if ("host" in owner) {
+    const problem = await legacyRecoveryProblem(root, owner).catch(() => "The 0.4.x processes could not be checked.")
+    if (problem) throw new Busy(root, owner, `${problem} Stop remaining processes, then retry. If needed, ${manual}`)
+    // The 0.4 CLI uses the same exclusive claim while replacing its owner.
+    const claim = path.join(lock, "takeover")
+    await fsp.writeFile(claim, next, { flag: "wx", mode: 0o600 }).catch((error: unknown) => {
+      if (code(error) !== "EEXIST" && code(error) !== "ENOENT") throw error
+      throw new Busy(root, owner, `The writer latch is being taken over. Wait and retry. If needed, ${manual}`)
+    })
+    try {
+      if ((await fsp.readFile(ownerFile, "utf8")) !== text) throw new Busy(root, owner)
+      await fsp.rename(claim, ownerFile)
+    } catch (error) {
+      await fsp.unlink(claim)
+      throw error
+    }
+    return { release: () => release(lock, nonce) }
+  }
+  if (!gone(owner.pid)) throw new Busy(root, owner)
   await clear(lock, text, root)
   return take(root, service, false)
 }
@@ -159,10 +185,85 @@ async function release(lock: string, nonce: string) {
   await fsp.rmdir(lock)
 }
 
-async function localLegacyOwner(owner: { host: string; platform: string; linux?: { namespace: string } }) {
-  if (owner.host !== os.hostname() || owner.platform !== process.platform) return false
-  if (!owner.linux) return true
-  return (await fsp.readlink("/proc/self/ns/pid").catch(() => undefined)) === owner.linux.namespace
+async function legacyRecoveryProblem(root: string, owner: typeof LegacyOwner.Type) {
+  const unverified = "The 0.4.x owner and its run cannot be verified on this machine."
+  if (
+    process.platform !== "linux" ||
+    owner.platform !== process.platform ||
+    owner.host !== os.hostname() ||
+    !owner.machine ||
+    !owner.linux
+  )
+    return unverified
+  const machine =
+    (await fsp.readFile("/etc/machine-id", "utf8").catch(() => "")).trim() ||
+    (await fsp.readFile("/var/lib/dbus/machine-id", "utf8")).trim()
+  const [boot, namespace, self] = await Promise.all([
+    fsp.readFile("/proc/sys/kernel/random/boot_id", "utf8"),
+    fsp.readlink("/proc/self/ns/pid"),
+    fsp.readlink("/proc/self"),
+  ])
+  if (!boot.trim() || owner.machine !== machine || owner.linux.namespace !== namespace || self !== String(process.pid))
+    return unverified
+  const previous = await linuxProcess(owner.pid)
+  if (previous?.ticks === owner.linux.ticks && owner.linux.boot === boot.trim() && !previous.exited)
+    return "The 0.4.x owner is still running."
+  const inside = (value: string) => value === root || value.startsWith(root + path.sep)
+  for (const entry of await fsp.readdir("/proc")) {
+    if (!/^\d+$/.test(entry)) continue
+    const pid = Number(entry)
+    if (pid === process.pid || pid <= 1) continue
+    const proc = `/proc/${pid}`
+    try {
+      if ((await fsp.stat(proc)).uid !== process.getuid?.()) continue
+      const stat = await linuxProcess(pid)
+      if (!stat || stat.exited) continue
+      const args = (await fsp.readFile(`${proc}/cmdline`, "utf8")).split("\0")
+      const browser = args.find((arg) => arg.startsWith("--user-data-dir="))?.slice("--user-data-dir=".length)
+      const runtime = args.slice(1).some((arg) => arg.endsWith("-entry.mjs") || path.basename(arg) === "node-host.mjs")
+      if (browser && inside(browser)) return `A browser still uses the profile (pid ${pid}).`
+      if (
+        !runtime &&
+        !browser &&
+        !/^(?:chrome|chromium|chrome-headless-shell|headless_shell)$/.test(path.basename(args[0] ?? ""))
+      )
+        continue
+      const [cwd, environment] = await Promise.all([
+        fsp.readlink(`${proc}/cwd`),
+        fsp.readFile(`${proc}/environ`, "utf8"),
+      ])
+      const directories = environment
+        .split("\0")
+        .map((arg) => /^(?:LOGINOM_AI_AGENT_CLI_ROOT|TMPDIR|TMP|TEMP)=(\/.*)$/.exec(arg)?.[1])
+        .filter((directory) => directory !== undefined)
+      if (browser && path.isAbsolute(browser)) directories.push(browser)
+      if (inside(cwd) || directories.some(inside)) return `A process still uses the profile (pid ${pid}).`
+      // The old CLI could give Node a symlink to its temporary directory.
+      for (const directory of directories) {
+        const resolved = await fsp.realpath(directory).catch((error: unknown) => {
+          if (code(error) === "ENOENT") return undefined
+          throw error
+        })
+        if (resolved && inside(resolved)) return `A process still uses the profile (pid ${pid}).`
+      }
+    } catch (error) {
+      if (code(error) !== "ENOENT" && code(error) !== "ESRCH") throw error
+      const current = await linuxProcess(pid)
+      if (current && !current.exited) throw error
+    }
+  }
+}
+
+async function linuxProcess(pid: number) {
+  const stat = await fsp.readFile(`/proc/${pid}/stat`, "utf8").catch((error: unknown) => {
+    if (code(error) === "ENOENT" || code(error) === "ESRCH") return undefined
+    throw error
+  })
+  if (stat === undefined) return
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+  const ticks = fields[19]
+  if (!fields[0] || !ticks || !/^\d+$/.test(ticks)) throw new Error("PROFILE_OWNER_UNREADABLE")
+  return { ticks, exited: fields[0] === "Z" || fields[0] === "X" }
 }
 
 function gone(pid: number) {

@@ -109,6 +109,11 @@ export function backupPath(source: string) {
 export function guard(file: string, recoverUnrecorded = false) {
   if (file === ":memory:") return Effect.void
   return Effect.gen(function* () {
+    // A configured directory with no migration artifacts uses the ordinary failed-start lifecycle.
+    const directory = yield* Effect.try(() => statSync(file, { throwIfNoEntry: false })?.isDirectory()).pipe(
+      Effect.orElseSucceed(() => false),
+    )
+    if (directory && !existsSync(attemptPath(file)) && !interrupted(file, backupPath(file))) return
     const backup = backupPath(file)
     const recorded = attemptPath(file)
     if (!existsSync(file) && !interrupted(file, backup) && !existsSync(recorded)) return
