@@ -1484,8 +1484,8 @@ test("CLI setup writes the Host cache before saving; check and the next process 
     const cachePath = join(root, "resource-verification.json")
     await rm(cachePath, { force: true })
     await host.request("connection.verify-resources", {})
-    await expect(host.request("connection.settings.check", candidate)).rejects.toThrow("LOGINOM_LOGIN_UNAVAILABLE")
-    const checked = (await host.request("connection.settings.check", onlineCandidate)) as { validationId: string }
+    await expect(host.request("connection.check", candidate)).rejects.toThrow("LOGINOM_LOGIN_UNAVAILABLE")
+    const checked = (await host.request("connection.check", onlineCandidate)) as { validationId: string }
     const beforeSave = await readFile(join(root, "startup-phases.jsonl"), "utf8")
     expect(await host.request("connection.save", { revision: 0, validationId: checked.validationId })).toMatchObject({
       generation: 1,
