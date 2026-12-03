@@ -9,17 +9,14 @@ import { TextField } from "@opencode/ui/text-field"
 import { DialogBody, DialogHeader, DialogTitle, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { RedirectPasteForm } from "@opencode/ui/redirect-paste"
 import { TextInput } from "@opencode/ui/text-input"
-import { BuiltinProviderSetup, type ProviderSetup } from "@opencode/plugin/gui/builtin"
+import type { ProviderSetup } from "@opencode/plugin/gui/builtin"
 import {
   type Component,
-  createEffect,
   createMemo,
-  createSignal,
   createUniqueId,
   For,
   type JSX,
   Match,
-  onCleanup,
   onMount,
   Show,
   Switch,
@@ -28,7 +25,6 @@ import { createStore } from "solid-js/store"
 import { useParams } from "@solidjs/router"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
-import { usePluginHost } from "@/runtime/plugin/host"
 import { useServerSDK } from "@/runtime/server/client"
 import { consoleProviderName } from "@/providers/catalog/console"
 import { useIntegrations } from "@/providers/catalog/integrations"
@@ -46,6 +42,7 @@ import { connectMethods, selectProviderConnectView, type ProviderConnectMethod }
 import type { ProviderFormInput, ProviderFormView } from "./form-machine"
 import { ConsoleAuthorization } from "./console"
 import { DialogChatGPTPlanWelcome } from "./chatgpt-welcome"
+import { useProviderSetups } from "./setups"
 import { authServerName, RemoteAuthNotice } from "./remote"
 import { providerAccounts } from "@/settings/providers/accounts"
 import { AccountNameInput } from "@/settings/providers/account-name"
@@ -96,8 +93,6 @@ export const DialogConnectProvider: Component<{
   const dialog = useDialog()
   const params = useParams()
   const sdk = useServerSDK()
-  const host = usePluginHost()
-  const setups = () => host.list(BuiltinProviderSetup)
 
   const [welcome, setWelcome, , welcomeReady] = persisted(
     Persist.global("chatgpt-plan-welcome.v1"),
@@ -117,7 +112,8 @@ export const DialogConnectProvider: Component<{
   })
 
   const view = controller.view
-  const setup = createMemo(() => setups().find((entry) => entry.id === controller.setup().id))
+  const setups = useProviderSetups(() => controller.location?.directory)
+  const setup = createMemo(() => setups.visible().find((entry) => entry.id === controller.setup().id))
   const frame = () => (setup() ? "provider" : view().frame)
   const consoleSelected = () => view().provider === CONSOLE_INTEGRATION
   let focusHost: HTMLDivElement | undefined
@@ -262,10 +258,12 @@ export const DialogConnectProvider: Component<{
                 fallback={
                   <ProviderPicker
                     directory={props.directory}
-                    setups={setups()}
+                    setups={setups.visible()}
+                    preferFirst={setups.first}
                     onSelect={(id) => {
-                      if (setups().some((entry) => entry.id === id)) controller.dispatchSetup({ type: "opened", id })
-                      else controller.select(id)
+                      const entry = setups.entries().find((entry) => entry.id === id)
+                      if (!entry) controller.select(id)
+                      else if (setups.visible().includes(entry)) controller.dispatchSetup({ type: "opened", id })
                     }}
                     onPrepare={holdFocus}
                   />
@@ -299,36 +297,12 @@ const POPULAR = ["opencode", "opencode-go", "openai", "github-copilot", "anthrop
 function ProviderPicker(props: {
   directory?: string
   setups: readonly ProviderSetup[]
+  preferFirst: (id: string) => boolean
   onSelect: (provider: string) => void
   onPrepare?: () => void
 }) {
   const integrations = useIntegrations(() => props.directory)
   const language = useLanguage()
-  const sdk = useServerSDK()
-  const [preferred, setPreferred] = createSignal<Record<string, boolean>>({})
-
-  createEffect(() => {
-    const lifetime = new AbortController()
-    const directory = props.directory
-
-    setPreferred({})
-
-    onCleanup(() => lifetime.abort())
-
-    for (const entry of props.setups) {
-      void entry
-        .preferFirst?.(
-          () => sdk.api,
-          directory,
-          lifetime.signal,
-          (first) => {
-            if (!lifetime.signal.aborted) setPreferred((current) => ({ ...current, [entry.id]: first }))
-          },
-          sdk.event.listen,
-        )
-        .catch(() => undefined)
-    }
-  })
 
   const [store, setStore] = createStore<{
     filter: string
@@ -376,12 +350,12 @@ function ProviderPicker(props: {
   })
 
   const groups = () => [
-    { title: "", items: () => actions().filter((row) => preferred()[row.id] === true) },
+    { title: "", items: () => actions().filter((row) => props.preferFirst(row.id)) },
     { title: language.t("dialog.provider.connected"), items: connected },
     { title: language.t("dialog.provider.group.popular"), items: popular },
     {
       title: language.t("dialog.provider.group.services"),
-      items: () => [...actions().filter((row) => preferred()[row.id] !== true), ...services()],
+      items: () => [...actions().filter((row) => !props.preferFirst(row.id)), ...services()],
     },
   ]
 

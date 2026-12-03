@@ -8,6 +8,8 @@ import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { GraphNotices, readManualEdits } from "./graph-notices"
 import { copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
+import { ExportCard } from "./export-card"
+import { confirmedExport } from "./export-receipt"
 import { readStepNode, type StepNode } from "./package-schema/contract"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
@@ -34,7 +36,7 @@ const modes = ["compact", "detailed"] as const
 
 type OpenNode = ReturnType<typeof setupPackageSchema>["openNode"]
 
-type StepConfirmation = (sessionKey: string, id: string) => boolean
+export type StepConfirmation = (sessionKey: string, id: string) => boolean
 
 type OutputSelection = {
   current(turn: string): string | undefined
@@ -288,6 +290,8 @@ function Step(
 
   const running = () => !props.stopped && !failed() && (props.status === "streaming" || props.status === "running")
 
+  const receipt = createMemo(() => (failed() ? undefined : confirmedExport(props.tool, props.status, props.metadata)))
+
   const progress = createMemo(() =>
     running() ? Option.getOrUndefined(decodeProgress(props.metadata.loginomStep)) : undefined,
   )
@@ -330,6 +334,8 @@ function Step(
 
       return hostFailureTitle(ctx, props.metadata.loginomHostError) ?? failureTitle(ctx, facts())
     }
+
+    if (receipt()) return ctx.t("export.step")
 
     if (!running())
       return loginomStepPhrase(ctx, outcome(), {
@@ -467,6 +473,15 @@ function Step(
         <p role="status" class="ps-7">
           {ctx.t("failure.retried")}
         </p>
+      </Show>
+      <Show when={receipt()}>
+        {(file) => (
+          <ExportCard
+            receipt={file()}
+            nodeLabel={facts()?.node?.guid === file().node.nodeId ? facts()?.node?.label : undefined}
+            sessionKey={props.sessionKey}
+          />
+        )}
       </Show>
       <Show when={output()}>
         {(receipt) => (
