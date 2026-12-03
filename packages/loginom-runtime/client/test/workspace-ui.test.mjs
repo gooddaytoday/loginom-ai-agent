@@ -9,6 +9,8 @@ import { createObservationPages } from '../lib/observation-pages.mjs';
 import { makeWorkspaceUiCode, validateUiAction, validateNodeUiAction, workspaceUiCapability, makeBlockingWindowDiagnosticCode } from '../lib/workspace-ui.mjs';
 import { assertActionOutcome } from '../lib/action-catalog.mjs';
 import { NODE_TYPES } from '../lib/node-contracts.mjs';
+import { createNodeProcedure } from '../lib/node-procedure.mjs';
+import { readImportDefinitionPages } from '../lib/import-definition-pages.mjs';
 
 import {Page,Element,Document,build,origin,clone,fixtureClock,scriptGraphFixture} from './support/workspace-ui-fixture.mjs';
 
@@ -9026,6 +9028,45 @@ test('prepared 1000-column import keeps page refs and rejects hidden or sensitiv
  assert.match(overflow.error.message,/limit: elements, stage: import_definitions/);
  assert.match(overflow.error.message,/reduce the number of source columns before retrying/);
  assert.ok(overflow.trace.some(entry=>entry.event==='ui_scan_limit'&&entry.limit_kind==='elements'&&entry.scan_stage==='import_definitions'));
+});
+
+test('import definition paging explains the read-only refusal from a 1001-column wizard',async()=>{
+ const page=new Page({clock:fixtureClock().Date});
+ importCoverageFixture(page,1001);
+ const node={document_id:'doc',workflow_id:'wf',node_id:'node'};
+ const binding={document_id:'doc',node,workflow_ref:{workflow_id:'wf',prefix:'MF;TF-1',
+  tab_tid:'MF;cntMain;cntWorkspace;Workspace;t.br;tb-1',navigation_path:[{tid:'flow',label:'Scenario'}]}};
+ const evaluate=page.evaluate.bind(page);
+ page.evaluate=async (fn,arg)=>arg?.document_id===binding.document_id&&arg?.node?.node_id===node.node_id
+  ? {...node,verified:true,surface:'wizard'} : evaluate(fn,arg);
+ const journal=[];
+ let browserRefusal;
+ const channel=createNodeProcedure({operation:{id:'import-limit',deadline:10000,action:{action_key:'node.apply',revision:'1'}},
+  preparedNodeContext:binding,targetOrigin:origin,targetBuild:build,now:()=>1,
+  record:async entry=>{journal.push(entry);return structuredClone(entry);},
+  execute:async code=>{
+   browserRefusal=clone(await vm.runInContext('('+code+')',page.context)(page));
+   return {...browserRefusal,error:{...browserRefusal.error,message:'arbitrary browser content'}};
+  }});
+ const advice=/reduce the number of source columns before retrying/i;
+ await assert.rejects(readImportDefinitionPages(channel),error=>{
+  assert.equal(browserRefusal.status,'NOT_APPLIED');
+  assert.equal(browserRefusal.effect_possible,false);
+  assert.equal(browserRefusal.error.code,'UI_SCAN_LIMIT');
+  assert.match(browserRefusal.error.message,advice);
+  assert.match(error.message,advice);
+  assert.doesNotMatch(error.message,/arbitrary browser content/);
+  assert.equal(error.nodeObservationRefusal.error.code,'UI_SCAN_LIMIT');
+  assert.match(error.nodeObservationRefusal.error.message,advice);
+  assert.equal(error.nodeObservationRefusal.effect_possible,false);
+  return true;
+ });
+ const refused=journal.find(entry=>entry.phase==='node_observation_refused');
+ assert.equal(refused.stage,'roots');
+ assert.match(refused.outcome.error.message,advice);
+ assert.ok(refused.outcome.trace.some(e=>e.event==='ui_scan_limit'&&e.limit_kind==='elements'&&e.scan_stage==='import_definitions'));
+ assert.doesNotMatch(JSON.stringify(refused),/arbitrary browser content/);
+ assert.deepEqual(page.events,[]);
 });
 
 test('wide import configuration and recovery avoid checking the full guards on preview cells',async()=>{
