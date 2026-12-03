@@ -279,25 +279,153 @@ test.each([
   }
 })
 
-test("refreshes the transcript when a stream fragment arrives with a missing ordinal", async () => {
+test.each(["tool start", "text start", "step end", "next step start"] as const)(
+  "restores finalized parts when a reconnect read overlaps with %s",
+  async (duringRead) => {
+    const sessionID = "ses_refresh"
+    const assistantMessageID = "msg_answer"
+    const message = { sessionID, assistantMessageID }
+    const agent = "build"
+    const model = { providerID: "test", id: "gate" }
+    const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+    const first = { type: "text" as const, text: "Hello" }
+    const second = { type: "text" as const, text: "Second." }
+    const tool = { ...message, id: "call_check" }
+    const completedTool = { type: "tool" as const, id: tool.id, state: { status: "completed" as const } }
+    const readStarted = Promise.withResolvers<void>()
+    const snapshot = Promise.withResolvers<SessionMessageAssistant[]>()
+    let reads = 0
+    const setup = transcriptFixture(() => {
+      if (++reads === 1) return []
+      readStarted.resolve()
+      return snapshot.promise
+    })
+    const durable = (seq: number) => ({
+      id: `evt_${seq}`,
+      created: seq,
+      durable: { aggregateID: sessionID, seq, version: 1 as const },
+    })
+    const start: OpenCodeEvent = {
+      ...durable(1),
+      type: "session.step.started",
+      data: { ...message, agent, model, started: 1 },
+    }
+    const end: OpenCodeEvent = {
+      ...durable(6),
+      type: "session.step.ended",
+      data: { ...message, finish: "stop", cost: 0, tokens },
+    }
+
+    try {
+      await setup.data.session.message.sync(sessionID)
+      setup.emit(start)
+      setup.emit({ ...durable(2), type: "session.text.started", data: { ...message, ordinal: 0 } })
+      setup.emit({
+        id: "evt_delta",
+        created: 3,
+        type: "session.text.delta",
+        data: { ...message, ordinal: 0, delta: "Hel" },
+      })
+
+      setup.data.session.message.invalidate(sessionID)
+      const syncing = setup.data.session.message.sync(sessionID)
+      await readStarted.promise
+      if (duringRead === "tool start")
+        setup.emit({ ...durable(4), type: "session.tool.input.started", data: { ...tool, name: "check" } })
+      if (duringRead === "text start")
+        setup.emit({ ...durable(4), type: "session.text.started", data: { ...message, ordinal: 1 } })
+      if (duringRead === "step end") setup.emit(end)
+      if (duringRead === "next step start")
+        setup.emit({
+          ...durable(6),
+          type: "session.step.started",
+          data: { sessionID, assistantMessageID: "msg_next", agent, model, started: 6 },
+        })
+
+      const content: SessionMessageAssistant["content"] = [first]
+      if (duringRead === "step end" || duringRead === "next step start")
+        content.push(
+          {
+            ...completedTool,
+            name: "check",
+            time: { created: 2, ran: 3, completed: 4 },
+            state: { status: "completed", input: {}, content: [{ type: "text", text: "Passed." }] },
+          },
+          second,
+        )
+      snapshot.resolve([
+        {
+          id: assistantMessageID,
+          type: "assistant",
+          agent,
+          model,
+          time: { created: 1, firstToken: 2 },
+          metadata: { instructionSources: ["project"] },
+          content,
+        },
+      ])
+      await syncing
+
+      if (duringRead === "tool start") {
+        setup.emit({ ...durable(5), type: "session.tool.called", data: { ...tool, input: {}, executed: false } })
+        setup.emit({
+          ...durable(7),
+          type: "session.tool.success",
+          durable: { ...durable(7).durable, version: 2 },
+          data: { ...tool, content: [{ type: "text", text: "Passed." }], executed: false },
+        })
+      }
+      if (duringRead === "text start")
+        setup.emit({ ...durable(7), type: "session.text.ended", data: { ...message, ordinal: 1, text: second.text } })
+
+      if (duringRead === "step end" || duringRead === "next step start") {
+        expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+          time: { firstToken: 2, completed: 6 },
+          metadata: { instructionSources: ["project"] },
+          content: [first, completedTool, second],
+        })
+      } else {
+        expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+          content: [first, duringRead === "tool start" ? completedTool : second],
+        })
+      }
+      if (duringRead === "next step start")
+        expect(setup.data.session.message.get(sessionID, "msg_next")).toMatchObject({
+          type: "assistant",
+          time: { created: 6 },
+        })
+      expect(reads).toBe(2)
+    } finally {
+      snapshot.resolve([])
+      setup.dispose()
+    }
+  },
+)
+
+test.each(["open", "finalized"] as const)("reconciles delayed deltas with a recovered %s fragment", async (phase) => {
   const sessionID = "ses_refresh"
   const assistantMessageID = "msg_answer"
   const message = { sessionID, assistantMessageID }
   const content = [
     { type: "text" as const, text: "First." },
-    { type: "text" as const, text: "Second." },
+    { type: "text" as const, text: phase === "open" ? "" : "Second." },
   ]
+  const recovering = Promise.withResolvers<void>()
+  const snapshot = Promise.withResolvers<typeof content>()
   let fetched = 0
-  const setup = transcriptFixture(() => [
-    {
-      id: assistantMessageID,
-      type: "assistant",
-      agent: "build",
-      model: { providerID: "test", id: "gate" },
-      time: { created: 1 },
-      content: ++fetched === 1 ? [] : content,
-    },
-  ])
+  const setup = transcriptFixture(async () => {
+    if (++fetched > 1) recovering.resolve()
+    return [
+      {
+        id: assistantMessageID,
+        type: "assistant",
+        agent: "build",
+        model: { providerID: "test", id: "gate" },
+        time: { created: 1 },
+        content: fetched === 1 ? [] : await snapshot.promise,
+      },
+    ]
+  })
 
   try {
     await setup.data.session.message.sync(sessionID)
@@ -309,13 +437,34 @@ test("refreshes the transcript when a stream fragment arrives with a missing ord
       data: { ...message, ordinal: 1 },
     })
     expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({ content: [] })
+    await recovering.promise
+    for (const [i, delta] of ["Sec", "ond"].entries())
+      setup.emit({
+        id: `evt_delta_${i}`,
+        created: 5 + i,
+        type: "session.text.delta",
+        data: { ...message, ordinal: 1, delta },
+      })
+    snapshot.resolve(content)
     await wait(() => {
       const answer = setup.data.session.message.get(sessionID, assistantMessageID)
       return answer?.type === "assistant" && answer.content.length === 2
     })
-    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({ content })
+    setup.emit({
+      id: "evt_period",
+      created: 7,
+      type: "session.text.delta",
+      data: { ...message, ordinal: 1, delta: "." },
+    })
+    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+      content: [
+        { type: "text", text: "First." },
+        { type: "text", text: "Second." },
+      ],
+    })
     expect(fetched).toBe(2)
   } finally {
+    snapshot.resolve([])
     setup.dispose()
   }
 })

@@ -77,37 +77,77 @@ function assistantFragment<Kind extends FragmentKind>(
   return content.find((part): part is Fragment<Kind> => part.type === kind && position++ === ordinal)
 }
 
-function mergeAssistantSnapshot(snapshot: SessionMessageInfo, live: SessionMessageInfo | undefined) {
-  if (snapshot.type !== "assistant" || live?.type !== "assistant" || snapshot.time.completed !== undefined)
-    return snapshot
-  if (live.time.created < snapshot.time.created) return snapshot
-
-  // The HTTP read can predate starts that were already delivered to this client.
-  if (live.time.created > snapshot.time.created || live.time.completed !== undefined) return live
-
-  for (const [index, part] of snapshot.content.entries()) {
-    const streamed = live.content[index]
-    if (!streamed) break
-    if (part.type !== streamed.type || (part.type === "tool" && streamed.type === "tool" && part.id !== streamed.id))
-      return snapshot
+function assistantParts(content: AssistantPart[]) {
+  const parts = new Map<string, AssistantPart>()
+  let text = 0
+  let reasoning = 0
+  for (const part of content) {
+    const id = part.type === "tool" ? `tool:${part.id}` : `${part.type}:${part.type === "text" ? text++ : reasoning++}`
+    parts.set(id, part)
   }
-  if (live.content.length > snapshot.content.length) return live
+  return parts
+}
 
-  let content: AssistantPart[] | undefined
-  for (const [index, part] of snapshot.content.entries()) {
-    const streamed = live.content[index]
-    // The projected text is empty until its end event. Keep deltas received in the meantime.
-    if (part.type === "text" && !part.text && streamed?.type === "text" && streamed.text)
-      (content ??= [...snapshot.content])[index] = streamed
+const toolProgress = { streaming: 0, running: 1, completed: 2, error: 2 }
+
+function mergeAssistantPart(snapshot: AssistantPart, live: AssistantPart) {
+  if (snapshot.type === "text" && live.type === "text") return snapshot.text ? snapshot : live
+  if (snapshot.type === "reasoning" && live.type === "reasoning")
+    return snapshot.time?.completed === undefined ? live : snapshot
+  if (snapshot.type === "tool" && live.type === "tool") {
+    const projected = toolProgress[snapshot.state.status]
+    const streamed = toolProgress[live.state.status]
+    if (streamed > projected) return live
+    // Keep progress events and streamed input that have not been projected.
     if (
-      part.type === "reasoning" &&
-      part.time?.completed === undefined &&
-      streamed?.type === "reasoning" &&
-      (streamed.text || streamed.time?.completed !== undefined)
+      streamed === projected &&
+      (snapshot.state.status === "running" || (snapshot.state.status === "streaming" && !snapshot.state.input))
     )
-      (content ??= [...snapshot.content])[index] = streamed
+      return live
   }
-  return content ? { ...snapshot, content } : snapshot
+  return snapshot
+}
+
+function mergeAssistantSnapshot(
+  snapshot: SessionMessageInfo,
+  live: SessionMessageInfo | undefined,
+  deltas?: Map<string, string>,
+) {
+  if (snapshot.type !== "assistant" || live?.type !== "assistant") return snapshot
+  if (live.time.created > snapshot.time.created) return live
+  if (live.time.created < snapshot.time.created || snapshot.time.completed !== undefined) {
+    deltas?.clear()
+    return snapshot
+  }
+
+  // The snapshot includes parts missed by SSE. Parts only seen by SSE started after this read.
+  const parts = assistantParts(snapshot.content)
+  for (const [id, streamed] of assistantParts(live.content)) {
+    const projected = parts.get(id)
+    parts.set(id, projected ? mergeAssistantPart(projected, streamed) : streamed)
+  }
+  // Open snapshot fragments do not contain the deltas received while the gap was being read.
+  for (const [id, delta] of deltas ?? []) {
+    const part = parts.get(id)
+    if (!part || part.type === "tool") continue
+    if (!part.text && (part.type === "text" || part.time?.completed === undefined))
+      parts.set(id, { ...part, text: delta })
+    deltas?.delete(id)
+  }
+  const content = [...parts.values()]
+  if (live.time.completed === undefined) return { ...snapshot, content }
+  return {
+    ...snapshot,
+    ...live,
+    time: {
+      ...live.time,
+      firstToken: live.time.firstToken ?? snapshot.time.firstToken,
+      streamed: live.time.streamed ?? snapshot.time.streamed,
+    },
+    metadata: live.metadata ? { ...snapshot.metadata, ...live.metadata } : snapshot.metadata,
+    snapshot: live.snapshot ? { ...snapshot.snapshot, ...live.snapshot } : snapshot.snapshot,
+    content,
+  }
 }
 
 type PendingPatch = {
@@ -417,6 +457,7 @@ export function createData(config: CreateDataInput) {
   )
   const messageIndex = new Map<string, Map<string, number>>()
   const finalizedText = new WeakSet<SessionMessageAssistantText>()
+  const pendingFragmentDeltas = new WeakMap<SessionMessageAssistant, Map<string, string>>()
   const omitFiles = () =>
     typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
   const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
@@ -653,10 +694,18 @@ export function createData(config: CreateDataInput) {
       ref: { sessionID: string; assistantMessageID: string; ordinal: number },
       kind: Kind,
       fn: (part: Fragment<Kind>) => void,
+      delta?: string,
     ) {
       message.editAssistantContent(ref.sessionID, ref.assistantMessageID, (assistant) => {
         const part = assistantFragment(assistant.content, kind, ref.ordinal)
         if (part) return fn(part)
+        if (delta) {
+          const owner = unwrap(assistant)
+          const deltas = pendingFragmentDeltas.get(owner) ?? new Map<string, string>()
+          const id = `${kind}:${ref.ordinal}`
+          deltas.set(id, (deltas.get(id) ?? "") + delta)
+          pendingFragmentDeltas.set(owner, deltas)
+        }
         settle(`session.message:${ref.sessionID}`, () => refreshTranscript(ref.sessionID))
       })
     },
@@ -1136,6 +1185,7 @@ export function createData(config: CreateDataInput) {
             // A snapshot can already contain the step this event would open.
             if (event.data.started <= existing.time.created) return
             // The runner only retries in the same assistant message before it has produced output.
+            pendingFragmentDeltas.delete(unwrap(existing))
             existing.agent = event.data.agent
             existing.model = event.data.model
             existing.retry = undefined
@@ -1214,10 +1264,15 @@ export function createData(config: CreateDataInput) {
         message.startFragment(event.data, { type: "text", text: "" })
         return
       case "session.text.delta":
-        message.editFragment(event.data, "text", (text) => {
-          if (finalizedText.has(unwrap(text))) return
-          text.text += event.data.delta
-        })
+        message.editFragment(
+          event.data,
+          "text",
+          (text) => {
+            if (finalizedText.has(unwrap(text))) return
+            text.text += event.data.delta
+          },
+          event.data.delta,
+        )
         return
       case "session.text.ended":
         message.editFragment(event.data, "text", (text) => {
@@ -1301,10 +1356,15 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.reasoning.delta":
-        message.editFragment(event.data, "reasoning", (reasoning) => {
-          if (reasoning.time?.completed !== undefined) return
-          reasoning.text += event.data.delta
-        })
+        message.editFragment(
+          event.data,
+          "reasoning",
+          (reasoning) => {
+            if (reasoning.time?.completed !== undefined) return
+            reasoning.text += event.data.delta
+          },
+          event.data.delta,
+        )
         return
       case "session.reasoning.ended":
         message.editFragment(event.data, "reasoning", (reasoning) => {
@@ -2047,7 +2107,9 @@ export function createData(config: CreateDataInput) {
             )
             const messages = fetched.map((item) => {
               const position = positions?.get(item.id)
-              return mergeAssistantSnapshot(item, position === undefined ? undefined : live[position])
+              const streamed = position === undefined ? undefined : live[position]
+              const deltas = streamed?.type === "assistant" ? pendingFragmentDeltas.get(unwrap(streamed)) : undefined
+              return mergeAssistantSnapshot(item, streamed, deltas)
             })
             for (const item of local) messages.push(item)
             // The transcript only holds delivered input, so a pending row it contains missed its
