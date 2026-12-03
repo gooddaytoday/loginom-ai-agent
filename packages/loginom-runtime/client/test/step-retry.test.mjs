@@ -125,6 +125,20 @@ const recoverReply=original=>({content:[{type:'text',text:JSON.stringify({
   recovery_operation_id:recoveryArgs.recovery_operation_id,output:{resolution:'released_after_proof',original_outcome:original},
 })}]});
 
+test('a proved node release can be the first terminal reply after a running step',async()=>{
+  const f=fixture();
+  const {step}=f.retry.admit(apply,{operation_id:'write'});
+  const running={state:'running',operation_id:'write'};
+  await f.retry.finish(apply,recoveryArgs,{structuredContent:running},step,signal);
+  const original={operation_id:'write',action_key:'node.apply',status:'FAILED',effect_possible:true,cleanup_complete:true,
+    output:{checkpoint_kind:'local_node_released'}};
+  f.receipts.set('write',original);
+  const result=await f.retry.finish('dock_operation_recover',recoveryArgs,recoverReply(original),undefined,signal);
+  assert.deepEqual(result._meta.loginomFields.step,
+    {outcome:'released',retryAvailable:false,reason:'partial_effect',persistence:'unknown',save:null});
+  assert.ok(f.retry.admit(save,checkpoint)?.step);
+});
+
 test('confirmed cleanup permits a fresh operation and keeps the edited draft blocked for its original ID',async()=>{
   let edited=true;
   const f=fixture({beforeObserve:(_window,id)=>edited&&id==='write'
@@ -159,6 +173,7 @@ for(const variant of ['released','direct','without_cleanup','mismatching_save','
       :recoverReply(original);
   const finished=await f.retry.finish('dock_operation_recover',recoveryArgs,reply,undefined,signal);
   const status=finished._meta.loginomFields.step;
+  assert.equal(status.outcome,'check_required');
   assert.equal(status.retryAvailable,false);
   assert.equal(status.persistence,'unknown');
   const saveAttempt=f.retry.admit(save,checkpoint);

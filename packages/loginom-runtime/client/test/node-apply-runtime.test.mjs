@@ -18,7 +18,7 @@ import {prepareImportBinding,settleImportBindingBeforeTarget} from '../lib/impor
 import {actions} from './support/executor-fixture.mjs';
 import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {compactActionResult,compactNodeResult} from '../lib/user-results.mjs';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createExecutionJournal} from '../lib/execution-journal.mjs';
@@ -492,7 +492,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
    if(decorateCancel)close.addEventListener('focus',()=>close.classList.add('x-btn-focus'));
    close.onclick=()=>{
     const dialog=document.createElement('div');dialog.id='confirm-close';dialog.setAttribute('role','dialog');
-    const yes=document.createElement('button');yes.id='yes';yes.textContent='Да';yes.onclick=()=>{dialog.remove();root.remove();};
+    const yes=document.createElement('button');yes.id='yes';yes.textContent='Да';
+    yes.onclick=()=>{dialog.remove();globalThis.returnToGraph(false,false);};
     const no=document.createElement('button');no.id='no';no.textContent='Нет';no.onclick=()=>dialog.remove();
     dialog.append(yes,no);document.body.append(dialog);
    };
@@ -535,9 +536,10 @@ test('step guard reads the original retained node window through CLI and RPC', {
     ui.ids.set(replacement,'manual-wizard');
     replacement.querySelector('input').value='42';
    };
-   globalThis.finishManually=(nodeRemoved)=>{
+   globalThis.returnToGraph=(nodeRemoved,keepDraft=true)=>{
     const graph=document.querySelector('[data-tid$=";cmpDiagram"]');
-    if(!nodeRemoved)graph.dataset.savedCondition=root.querySelector('#condition').value;
+    graph.toggleAttribute('data-node-present',!nodeRemoved);
+    if(!nodeRemoved&&keepDraft)graph.dataset.savedCondition=root.querySelector('#condition').value;
     graph.style.cssText='width:100px;height:100px';
     card.Controller.FController=Object.assign(new ModelForm(),{FDiagram:{FmxGraph:{container:graph}}});
     root.remove();
@@ -547,7 +549,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
    };
   },{binding,build,sessionId});
   const runCode=code=>vm.runInNewContext('('+code+')')(page);
-  let openReceipt,reads=0,manuallyFinished=false;
+  let openReceipt,reads=0,onSettledGraph=false;
   const observations=[];
   const f=fixture({execute:runCode,retainedWorkspace:{origin,pathname:'/app',sessionId,expectedBuild:build},wrapDrivers:(ctx,drivers)=>{
    f.handler.configure=async()=>{
@@ -595,6 +597,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
        return ${JSON.stringify(outcome)};
      })()`,ctx.receiptOptions(id,action_key,'release:'+action.ref)));
      if(result.status!=='SUCCEEDED')throw Error(result.error.message);
+     if(action.ref==='yes')onSettledGraph=true;
     },
    };
    return {...drivers,...(supportsRecovery?{releasePending:(_state,{signal})=>releasePendingNode({operation:ctx.operation,
@@ -626,10 +629,10 @@ test('step guard reads the original retained node window through CLI and RPC', {
    if(reads===2&&(fault==='manual_input'||recoverEdited))await page.locator('#condition').evaluate(input=>{input.value='42';});
    const continuation=id&&f.runtime.stepContinuationWindow(id);
    const readSettledGraph=async(page,{request})=>({...request,complete:true,interaction_ready:true,links:[],foreign_links:[],
-    nodes:await page.locator('[data-saved-condition]').count()===1
+    nodes:await page.locator('[data-node-present]').count()===1
       ?[{ref:{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,node_id:'new'},locked:false}]:[]});
    const value=await runCode(makeWorkspaceStepCode({loginomUrl:origin+'/app',build,sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
-    types:{},readGraph:manuallyFinished?readSettledGraph:readGraph,inspectState:true,continuation}));
+    types:{},readGraph:onSettledGraph?readSettledGraph:readGraph,inspectState:true,continuation}));
    observations.push(value.output);
    return value.output;
   },busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
@@ -648,8 +651,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
   await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
   if(deletedBeforeCheck){
    await page.locator('#condition').fill('42');
-   await page.evaluate(()=>globalThis.finishManually(true));
-   manuallyFinished=true;
+   await page.evaluate(()=>globalThis.returnToGraph(true));
+   onSettledGraph=true;
    await assertManualRelease();
    return;
   }
@@ -659,7 +662,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
   else if(pageEdit&&(beforeRecovery||earlyPage))await editCondition();
   else if(roundTrip&&beforeRecovery)await editOtherPage();
   else if(earlyInput||beforeRecovery)await page.locator('#condition').fill('42');
-  const recover=()=>f.runtime.recover(r.operation_id,{strategy:'abandon_operation',recoveryOperationId:'recover',signal});
+  const recoveryArgs={...args,strategy:'abandon_operation',recovery_operation_id:'recover'};
+  const recover=()=>f.runtime.recover(r.operation_id,{strategy:recoveryArgs.strategy,recoveryOperationId:recoveryArgs.recovery_operation_id,signal});
   if(beforeRecovery||duringRecovery){
    await assert.rejects(recover,/Keep the manual changes/);
    assert.equal(await page.locator('#confirm-close').count(),duringRecovery?1:0);
@@ -669,16 +673,31 @@ test('step guard reads the original retained node window through CLI and RPC', {
    if(reorder)assert.match(await page.locator('.x-grid-row').first().innerText(),/Second/);
    assert.ok(guard.admit('dock_node_resume',args).blocked);
    if(uncaptured){
-    await page.evaluate(()=>globalThis.finishManually(false));
-    manuallyFinished=true;
+    await page.evaluate(()=>globalThis.returnToGraph(false));
+    onSettledGraph=true;
     await assertManualRelease();
    }
    return;
   }
   if(unchangedRecovery){
-   assert.equal((await recover()).status,'SUCCEEDED');
+   const recovered=await recover();
+   assert.equal(recovered.status,'SUCCEEDED');
+   assert.equal(recovered.output.resolution,'released_after_proof');
+   assert.equal(recovered.output.original_outcome.cleanup_complete,true);
    assert.equal(await page.locator('#wizard').count(),0);
    assert.equal(await page.locator('#confirm-close').count(),0);
+   assert.equal(await page.locator('[data-saved-condition]').count(),0);
+   const result=await guard.finish('dock_operation_recover',recoveryArgs,reply(recovered),undefined,signal);
+   const checked=await guard.check(r.operation_id,signal);
+   if(focusedCancel&&process.env.LOGINOM_DOCK_TEST_RELEASE_OUTPUT)
+    await writeFile(process.env.LOGINOM_DOCK_TEST_RELEASE_OUTPUT,JSON.stringify({result,checked}));
+   const step={outcome:'released',reason:'partial_effect',retryAvailable:false,persistence:'unknown',save:null};
+   assert.equal(result.structuredContent.output.resolution,'released_after_proof');
+   assert.deepEqual(result._meta.loginomFields.step,step);
+   assert.equal(checked.state,'observed');
+   assert.equal(checked.resumeAvailable,undefined);
+   assert.deepEqual(checked.step,step);
+   assert.ok(guard.admit('dock_action_run',{operation_id:'new-save',action_key:'package.save_checkpoint'}).step);
    return;
   }
   const inspect=await f.runtime.inspect({operationId:r.operation_id});
@@ -720,8 +739,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
   if(recoverEdited){
    assert.ok(guard.admit('dock_node_resume',args).blocked);
    await assertEditedRecoveryRefused();
-   await page.evaluate(deleted=>globalThis.finishManually(deleted),nodeRemoved);
-   manuallyFinished=true;
+   await page.evaluate(deleted=>globalThis.returnToGraph(deleted),nodeRemoved);
+   onSettledGraph=true;
    await assertManualRelease();
    return;
   }

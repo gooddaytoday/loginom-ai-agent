@@ -150,6 +150,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const holdReadback = join(directory, "hold-readback")
   const readbackStarted = join(directory, "readback-started")
   const readbackClosed = join(directory, "readback-closed")
+  const releaseProbe = process.env.LOGINOM_DOCK_TEST_RELEASE_OUTPUT
+  const chromiumRelease = releaseProbe ? await readFile(releaseProbe, "utf8") : "null"
   await Promise.all(Object.values(savedCopies).map(file => writeFile(file, "previous saved copy")))
   await writeFile(entry, `
     import {writeFileSync} from 'node:fs';
@@ -175,6 +177,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     import { compareSavedPackageGraph, readSavedPackageFacts } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/saved-package-graph.mjs")).href)};
     import { loginomSaveMetadata, withSavedPackageGraph } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/user-results.mjs")).href)};
     const owner = randomUUID(), receipts = new Map();
+    const chromiumRelease = JSON.parse(${JSON.stringify(chromiumRelease)});
     const savedCopies = ${JSON.stringify(savedCopies)};
     const expectedCopy = Buffer.from(${JSON.stringify(expectedCopy.toString("base64"))}, 'base64');
     const firstReadReplacements = new Map(${JSON.stringify([
@@ -319,6 +322,19 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
             output:{state:'resolved',cleanup_confirmed:true}},
           _meta:{loginomFields:{operationId:original,state:'settled',step:step(original,'released','node_removed')}},
         });
+      }
+      if (input.name === 'dock_operation_recover' && path === ${JSON.stringify(target)}
+          && ['apply','cancelled-wizard-direct'].includes(operationID)) {
+        const probe = operationID === 'apply' ? chromiumRelease : null;
+        const confirmed = step(operationID,'released','partial_effect');
+        receipts.set(operationID,probe?.checked.step??confirmed);
+        const result = probe?.result??{
+          structuredContent:{operation_id:operationID,action_key:'operation.recover',status:'SUCCEEDED',
+            output:{resolution:'released_after_proof'}},
+          _meta:{loginomFields:{operationId:operationID,state:'settled',step:confirmed}},
+        };
+        // Without reply provenance, Continue must check the original runtime before settling.
+        return operationID === 'apply' ? reply({result,recoveryPending:false}) : answer(result);
       }
       if (input.name === 'dock_operation_recover') return answer({control:input.name,id:operationID},true);
       if (['dock_node_stop','dock_node_cancel'].includes(input.name)) return answer({control:input.name,id:input.arguments.operation_id});
@@ -556,6 +572,17 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         _meta: { loginomFields: { step: { outcome: "released", reason: "node_removed" } } },
       })
     expect(await write("save-after-removal-inspect")).toMatchObject({ saved: true })
+    const cancelWizard = (operation_id: string) => call("one", "dock_operation_recover", {
+      operation_id, strategy: "abandon_operation", recovery_operation_id: "recover",
+    })
+    expect(await call("one", "dock_node_apply", { operation_id: "apply" })).toEqual({ state: "running" })
+    expect(await cancelWizard("apply")).toMatchObject({ structuredContent: { output: { resolution: "released_after_proof" } } })
+    const continued = await checkBeforeContinue()
+    const savedAfterCancel = await write("save-after-cancel-check").catch((error: unknown) => error)
+    expect({ continued, savedAfterCancel }).toMatchObject({ continued: { ready: true }, savedAfterCancel: { saved: true } })
+    expect(await call("one", "dock_node_apply", { operation_id: "cancelled-wizard-direct" })).toEqual({ state: "running" })
+    await cancelWizard("cancelled-wizard-direct")
+    expect(await write("save-after-cancel-direct")).toMatchObject({ saved: true })
     await expect(write("partial")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect(await checkBeforeContinue()).toEqual({ ready: false })
     const unknown = await check()
@@ -650,6 +677,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await check("chat", "committed")).toMatchObject({ status: "applied", step: { outcome: "completed", save: { path: target } } })
     expect(await check("chat", "removed-node")).toMatchObject({ status: "released", step: { reason: "node_removed" } })
     expect(await check("chat", "removed-node-by-inspect")).toMatchObject({ status: "released", step: { reason: "node_removed" } })
+    expect(await check("chat", "apply")).toMatchObject({ status: "released",
+      step: { reason: "partial_effect", retryAvailable: false, persistence: "unknown", save: null } })
     expect(await check("third-chat", "undelivered")).toMatchObject({ status: "applied", step: { outcome: "completed", persistence: "saved_through" } })
     await prepare("one", "chat")
     expect(await call("one", "dock_workspace_observe")).toEqual({ path: target, reconnected: true })
@@ -657,6 +686,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
       .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", ...readbackEffects,
         "unrelated-to-copy", "different-write-after-rollback", "committed", "save-after-node-removal", "save-after-removal-inspect",
+        "save-after-cancel-check", "save-after-cancel-direct",
         "partial", "unrelated", "undelivered", "dead", "restart-save", "restart-replaced",
         "restart-foreign", "restart-edited", "restart-extra-module", "restart-changed-module", "restart-missing-module"])
     await writeFile(holdReadback, "")

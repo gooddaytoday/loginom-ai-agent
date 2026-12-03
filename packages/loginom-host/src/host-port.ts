@@ -1062,9 +1062,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 || result.writeVerdict === "not_applied" && (!write.copyRetryKey || write.status !== "unknown")))
                 await writes.finish(write, result.writeVerdict)
             }
-            const inspectedRelease = input.name === "dock_operation_inspect" && verdict === "released"
+            const checkedRelease = (input.name === "dock_operation_inspect" || input.name === "dock_operation_recover")
+              && verdict === "released"
               && step?.operationId === requestedOperationId
-            if (!write && (input.name === "dock_node_wait" || inspectedRelease) && step && verdict && !result.recoveryPending) {
+            if (!write && (input.name === "dock_node_wait" || checkedRelease) && step && verdict && !result.recoveryPending) {
               const entry = writes.find(run.chat, undefined, step.operationId)
               if (entry?.status === "unknown" && entry.receipt.fresh && entry.generation === lease.generation &&
                 (verdict !== "released" || entry.effect === "node") &&

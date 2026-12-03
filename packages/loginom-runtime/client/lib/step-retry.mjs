@@ -27,6 +27,8 @@ export function withStepFields(reply, fields) {
 
 const saveMismatch=receipt=>receipt?.error?.code==='SAVE_RESULT_MISMATCH';
 const failedWithCleanup=receipt=>receipt?.status==='FAILED'&&receipt.cleanup_complete===true&&!saveMismatch(receipt);
+const provedNodeRelease=(step,receipt)=>!step.save&&failedWithCleanup(receipt)&&receipt.action_key==='node.apply'
+  &&receipt.output?.checkpoint_kind==='local_node_released';
 const noEffect=receipt=>!saveMismatch(receipt)&&['NOT_APPLIED','FAILED'].includes(receipt?.status)
   &&receipt.effect_possible===false&&receipt.cleanup_complete===true;
 // Declining the exact overwrite prompt proves that Save did not write the file.
@@ -166,7 +168,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
         step.reason='unknown_write';
       }
       if(step.outcome==='check_required'){
-        if(failedWithCleanup(current)&&!unsettled()&&step.reason!=='graph_conflict')
+        if(failedWithCleanup(current)&&!unsettled()&&step.reason!=='graph_conflict'&&!provedNodeRelease(step,current))
           step.reason='partial_effect';
         else blocked=step;
       }
@@ -185,7 +187,7 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(released||name==='dock_operation_inspect'&&(step.retainedDraftChanged||step.releasedReceipt===current&&current
         ||offersResume(reply,id)||advice?.some(next=>next.tool==='dock_operation_inspect'))){
         await check(id,signal);
-        if(step.outcome==='released'&&inspectReleasedDraft)
+        if(name==='dock_operation_inspect'&&step.outcome==='released'&&inspectReleasedDraft)
           reply=await inspectReleasedDraft(id,signal).catch(()=>reply);
       }
     }
@@ -249,6 +251,8 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
         delete step.reason;
       }else{
         step.reason='partial_effect';
+        // A release proves the workspace can accept new writes. The original effect remains uncertain.
+        if(provedNodeRelease(step,released))step.outcome='released';
         blocked=undefined;
       }
     }
