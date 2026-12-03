@@ -40,7 +40,7 @@ import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInv
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
 import { createPackageStateReader, ownsAllPages, packageQuitTarget, packageTarget, readPackageState as readOwnedPackage } from './package-state.mjs';
 import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
-import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageRead,readSavedPackageFacts,savedGraphMessage,savedPackageReadRejected,savedPackageReleaseState} from './saved-package-graph.mjs';
+import {compareSavedPackageGraph,makeSavedPackageGraphCode,makeSavedPackageReleaseCode,parseSavedPackageRead,readSavedPackageFacts,savedGraphMessage,savedNodeSettings,savedPackageReadRejected,savedPackageReleaseState} from './saved-package-graph.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {createPackageCopy, packageCopyPath, PackageCopyError} from './package-copy.mjs';
@@ -1221,6 +1221,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                     const {graphs,evidence,fileExists,packageGraphMatch}=await readSavedPackageFacts({file,before});
                     admission.savedFile={fileExists,evidence,packageGraphMatch};
                     if(!graphs||!before) throw Error('Saved graph comparison unavailable');
+                    if(evidence?.file) {
+                      await recordExecution({phase:'saved_package_node_settings_observed',operation_id:savedOutcome.operation_id,
+                        file_version:evidence.file,nodes:savedNodeSettings(graphs)}).catch(()=>{});
+                    }
                     const graph=await compareSavedPackageGraph({bytes:file.bytes,graphs,before,intendedLabels});
                     admission.savedGraph={...identity,status:'compared',...graph};
                   } catch {

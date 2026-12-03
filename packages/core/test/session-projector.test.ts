@@ -646,6 +646,41 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("restores the first old idle marker's start from durable execution events", () =>
+    Effect.gen(function* () {
+      yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+
+      yield* TestClock.setTime(10)
+      yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
+      yield* TestClock.setTime(20)
+      yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "shutdown" })
+      yield* TestClock.setTime(30)
+      yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
+      yield* TestClock.setTime(40)
+      const first = yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID })
+
+      yield* TestClock.setTime(50)
+      yield* bus.publish(SessionEvent.Execution.Started, { sessionID })
+      yield* TestClock.setTime(60)
+      const second = yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID })
+
+      const [latest] = yield* store.messages({ sessionID, limit: 1 })
+      expect(latest?.id).toBe(SessionMessage.ID.fromEvent(second.id))
+      expect(latest?.metadata?.executionStartedAt).toBeUndefined()
+      for (const messages of [store.messages, store.messagesWithRefs]) {
+        const [later, initial] = yield* messages({ sessionID })
+        expect(later?.metadata?.executionStartedAt).toBeUndefined()
+        expect(initial).toMatchObject({
+          id: SessionMessage.ID.fromEvent(first.id),
+          type: "idle",
+          metadata: { executionStartedAt: 10 },
+        })
+      }
+    }),
+  )
+
   it.effect("updates only the newest incomplete assistant projection", () =>
     Effect.gen(function* () {
       const db = yield* seedSession()
