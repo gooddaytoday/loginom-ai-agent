@@ -9,18 +9,22 @@ function docsOnly(input, separator) {
   return paths.split(separator).every((path) => path.startsWith('docs/') || path.endsWith('.md'));
 }
 
-function docsOnlyPush(input, remote) {
+function docsOnlyPush(input, destination) {
   if (!input || git(['rev-parse', '--is-shallow-repository']) !== 'false\n') return false;
   const options = ['--name-only', '--no-renames', '--ignore-submodules=none', '-z'];
   let hasChanges = false;
+  let baseline;
   for (const line of input.replace(/\n$/, '').split('\n')) {
     const update = /^\S+ ([0-9a-f]{40}|[0-9a-f]{64}) \S+ ([0-9a-f]{40}|[0-9a-f]{64})$/.exec(line);
     if (!update) return false;
     if (/^0+$/.test(update[1])) continue;
     const head = `${update[1]}^{commit}`;
     const base = /^0+$/.test(update[2]) ? undefined : `${update[2]}^{commit}`;
-    const revisions = base ? [`${base}..${head}`] : newRefRevisions(head, remote);
-    if (!revisions) return false;
+    if (!base) {
+      baseline ??= advertisedBaseline(destination);
+      if (!baseline) return false;
+    }
+    const revisions = base ? [`${base}..${head}`] : [head, ...baseline];
 
     // History catches reverted changes. The tip diff also catches paths lost in a force push.
     const history = git(['log', '--format=', '--no-show-signature', '--full-history', '--diff-merges=first-parent', '--root',
@@ -34,14 +38,27 @@ function docsOnlyPush(input, remote) {
   return hasChanges;
 }
 
-function newRefRevisions(head, remote) {
-  if (!remote || !/^[\w.-]+$/.test(remote)) return;
-  const known = git(['for-each-ref', '--format=%(objectname)', `refs/remotes/${remote}/`]);
-  if (!known) return;
-  return [head, ...known.trimEnd().split('\n').map((oid) => `^${oid}^{commit}`)];
+function advertisedBaseline(destination) {
+  // Avoid consulting another remote if Git would reinterpret the actual push URL.
+  if (!destination || git(['ls-remote', '--get-url', '--', destination]) !== `${destination}\n`) return;
+  const advertised = git(['ls-remote', '--heads', '--', destination], {
+    timeout: 5000,
+    env: {...process.env, GIT_TERMINAL_PROMPT: '0'},
+  });
+  if (!advertised) return;
+  const heads = advertised.trimEnd().split('\n').map((line) => line.split('\t')[0]);
+  if (!heads.every((oid) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid))) return;
+
+  const local = git(['rev-list', '--no-walk', '--ignore-missing', '--stdin'], {
+    input: `${heads.join('\n')}\n`,
+    env: {...process.env, GIT_NO_LAZY_FETCH: '1'},
+    timeout: 5000,
+  });
+  if (!local) return;
+  return local.trimEnd().split('\n').map((oid) => `^${oid}`);
 }
 
-function git(args) {
-  const result = spawnSync('git', args, {encoding: 'utf8'});
+function git(args, options) {
+  const result = spawnSync('git', args, {encoding: 'utf8', ...options});
   return result.status === 0 ? result.stdout : undefined;
 }

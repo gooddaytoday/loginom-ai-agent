@@ -22,7 +22,7 @@ if (process.versions.bun !== expectedBunVersion) {
 }
 '
 scope_status=0
-printf '%s' "$push_input" | node scripts/git-hooks/pre-push-needs-typecheck.mjs --push "$1" || scope_status=$?
+printf '%s' "$push_input" | node scripts/git-hooks/pre-push-needs-typecheck.mjs --push "$2" || scope_status=$?
 if [ "$scope_status" -eq 10 ]; then
   echo "Docs-only push detected: skipping typecheck (secret scan passed)"
   exit 0

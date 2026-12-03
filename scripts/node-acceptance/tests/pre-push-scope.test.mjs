@@ -54,8 +54,8 @@ case "$1" in
 esac
 `, {mode: 0o755});
 
-  const push = (input, {workflow = '', scannerStatus = 0} = {}) => {
-    const result = spawnSync('sh', [hook, 'origin'], {
+  const push = (input, {workflow = '', scannerStatus = 0, destination = 'missing.git'} = {}) => {
+    const result = spawnSync('sh', [hook, 'origin', destination], {
       cwd, input, encoding: 'utf8', env: {
         ...process.env, PATH: `${join(cwd, 'bin')}:${process.env.PATH}`,
         LOGINOM_NODE_WORKFLOW: workflow, SCANNER_STATUS: String(scannerStatus),
@@ -94,7 +94,7 @@ test('pre-push checks all pushed commits and passes original input to the scanne
   assert.equal(checked.stdout, 'run secrets push origin\nbun version check\nturbo typecheck --concurrency=2\n');
 });
 
-test('new refs use the named remote baseline and every update contributes to the decision', (t) => {
+test('new refs use the advertised baseline and every update contributes to the decision', (t) => {
   const {git, write, commit, push} = fixture(t);
   write('src.mjs', 'existing remote code');
   const base = commit('src.mjs');
@@ -106,14 +106,16 @@ test('new refs use the named remote baseline and every update contributes to the
   const docsRef = update(docs, zero, 'docs');
   assert.match(push(docsRef).stdout, /turbo typecheck --concurrency=2/);
 
-  git('update-ref', 'refs/remotes/origin/main', base);
-  assert.match(push(docsRef).stdout, /Docs-only push detected:/);
+  const destination = './remote.git';
+  git('init', '--bare', '-q', destination);
+  git(`--git-dir=${destination}`, 'fetch', '-q', '.', `${base}:refs/heads/main`);
+  assert.match(push(docsRef, {destination}).stdout, /Docs-only push detected:/);
 
   // Splitting this path on newlines would produce two apparent documentation paths.
   const codePath = 'draft.md\ndocs/extensionless';
   write(codePath, 'code');
   const code = commit(codePath);
-  const checked = push(docsRef + update(code, docs, 'code').trimEnd());
+  const checked = push(docsRef + update(code, docs, 'code').trimEnd(), {destination});
   assert.equal(checked.status, 0, checked.stderr);
   assert.match(checked.stdout, /turbo typecheck --concurrency=2/);
 
@@ -124,7 +126,33 @@ test('new refs use the named remote baseline and every update contributes to the
   commit('root.mjs');
   write('README.md', 'documentation');
   const unrelated = commit('README.md');
-  assert.match(push(update(unrelated, zero, 'unrelated')).stdout, /turbo typecheck --concurrency=2/);
+  assert.match(push(update(unrelated, zero, 'unrelated'), {destination}).stdout, /turbo typecheck --concurrency=2/);
+});
+
+test('a stale tracking ref cannot hide code missing from the actual push destination', (t) => {
+  const {git, write, commit, push} = fixture(t);
+  write('README.md', 'existing documentation');
+  const base = commit('README.md');
+  write('src.mjs', 'code on a branch removed from the push destination');
+  const code = commit('src.mjs');
+  write('docs/index.tsv', 'new documentation');
+  const docs = commit('docs/index.tsv');
+  for (const remote of ['fetch.git', 'push.git']) {
+    git('init', '--bare', '-q', remote);
+    git(`--git-dir=${remote}`, 'fetch', '-q', '.', `${base}:refs/heads/base`, `${code}:refs/heads/main`);
+  }
+  git('remote', 'add', 'origin', './fetch.git');
+  git('remote', 'set-url', '--push', 'origin', './push.git');
+  git('fetch', '-q', 'origin');
+  const destination = git('remote', 'get-url', '--push', 'origin');
+  const input = update(docs, '0'.repeat(base.length));
+  assert.match(push(input, {destination}).stdout, /Docs-only push detected:/);
+
+  git('--git-dir=push.git', 'update-ref', '-d', 'refs/heads/main');
+  assert.equal(git('rev-parse', 'refs/remotes/origin/main'), code);
+  const checked = push(input, {destination});
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.match(checked.stdout, /turbo typecheck --concurrency=2/);
 });
 
 test('force pushes and unknown ranges typecheck the configured packages', (t) => {
