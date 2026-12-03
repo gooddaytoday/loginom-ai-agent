@@ -93,10 +93,16 @@
         ".github/**", ".husky/**", "script/**", "nix/**", "patches/**", "turbo.json", ".gitignore", ".gitleaksignore",
         ".gitattributes", ".dockerignore", ".oxlintrc.json", "install", "packages/*/script/**", "packages/*/scripts/**", "packages/desktop/electron*.ts",
         "packages/desktop/electron-builder.config.ts", "packages/desktop/electron-builder.config.test.ts",
-        "packages/cli/bin/**", "strobe.json"
+        "packages/cli/bin/**", "strobe.json", "packages/desktop/package.json"
       ],
       "note": "LAB-2354: Turbo passes the pinned Node path to the Desktop credential migration test. Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT.",
       "notes": {
+        ".github/workflows/loginom-release.yml": "LAB-3265: build and verify the 0.5.0 Desktop and CLI kit, then sign the prod feed in the release environment.",
+        "packages/desktop/package.json": "LAB-3265: use the installed ASAR reader to check version and identity inside release artifacts.",
+        "packages/desktop/script/pack.ts": "LAB-3265: retain updater metadata and blockmaps alongside the final packages.",
+        "script/build-windows.ps1": "LAB-3265: collect NSIS metadata and its blockmap from the same package build.",
+        "script/update-feed.ts": "LAB-3265: verify product channel and read-only delivery checksums.",
+        "script/release-notes.ts": "LAB-3265: state the supported 0.4.x transitions in the 0.5.0 release notes.",
         ".github/workflows/loginom-e2e.yml": "LAB-3008: run both Loginom browser gates, tabs and package diagrams, and Desktop window tests on GitHub-hosted Linux for oc2-migration. The upstream browser matrix stays gated in check-test.yml. LAB-3233: cover the full Chromium project in two shards and run the Chromium touch scroll project separately.",
         ".github/workflows/test.yml": "LAB-3233: run the app client's package test script on oc2-migration. LAB-3302: typecheck app e2e tests on pushes and pull requests to oc2-migration. LAB-3283: run both client test variants for pushes and pull requests on oc2-migration.",
         "patches/app-builder-lib@26.15.7.patch": "LAB-2918: allow Windows packaging to name the update cache independently of the app package name.",
@@ -106,9 +112,9 @@
         "packages/desktop/script/pack.ts": "LAB-3268: carry the configured publisher into the update metadata of prepackaged Windows applications. LAB-3262: allow macOS certificate signing when explicitly configured, with the 0.4 ad-hoc defaults for candidates. LAB-3267: omit empty macOS signing secrets from electron-builder's environment and finalize the DMG before copying the installer bytes to the candidate.",
         "packages/desktop/script/windows-installer.test.ts": "LAB-2918: execute URI cleanup with handlers owned by this executable and by a sibling executable.",
         "packages/cli/script/build.ts": "LAB-2826: exclude the Windows ia32 ffi-rs optional binding from the x64 and arm64 Bun executables. LAB-3107: bake the standalone browser recovery build flag into the CLI.",
-        ".github/workflows/loginom-linux.yml": "LAB-3086: verify the standalone CLI's product name and version. LAB-3262: build and check the planned version and channel and load the built-in feeds and S3 read keys together for an approved tag push.",
-        ".github/workflows/loginom-macos.yml": "LAB-3086: verify the standalone CLI's product name and version. LAB-3262: load the built-in feeds and S3 read keys together for an approved tag push and keep the candidate's ad-hoc signature. LAB-3267: finalize, hash and verify both macOS installers in the candidate job.",
-        ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version. LAB-3262: pass the planned version and channel through the package and smoke checks and load the built-in feeds and S3 read keys together for an approved tag push. LAB-3268: receive Azure signing secrets on release tags, record the signing policy and verify the final installer and installed payload.",
+        ".github/workflows/loginom-linux.yml": "LAB-3086: verify the standalone CLI's product name and version. LAB-3262: build and check the planned version and channel and load the built-in feeds and S3 read keys together for an approved tag push. LAB-3265: pass the planned version, channel and updater metadata.",
+        ".github/workflows/loginom-macos.yml": "LAB-3086: verify the standalone CLI's product name and version. LAB-3262: load the built-in feeds and S3 read keys together for an approved tag push and keep the candidate's ad-hoc signature. LAB-3267: finalize, hash and verify both macOS installers in the candidate job. LAB-3265: collect final DMG, ZIP and their feed files with optional Developer ID signing.",
+        ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version. LAB-3262: pass the planned version and channel through the package and smoke checks and load the built-in feeds and S3 read keys together for an approved tag push. LAB-3268: receive Azure signing secrets on release tags, record the signing policy and verify the final installer and installed payload. LAB-3265: collect the final NSIS feed files with optional Authenticode signing.",
         ".github/workflows/loginom-release.yml": "LAB-3262: validate the tag against the locked Desktop version and require the protected release environment's LOGINOM_RELEASE_* feed settings before starting the three tagged builds. LAB-3268: pass the Windows signing secrets to the tagged build and verify the kit against the release environment. LAB-3267: pass the six macOS signing secrets to the reusable workflow.",
         "script/update-feed.ts": "LAB-3262: validate the read-only mirror configuration and derive its public feed URL for tagged builds.",
         "script/set-version.ts": "LAB-3262: keep the root and Desktop versions and lockfile in sync, and check them before building a release candidate.",
@@ -123,7 +129,8 @@
       "paths": ["packages/gui-plugins/README.md", "packages/gui-plugins/src/wsl/**",
         "packages/gui-plugins/src/loginom-gui/wsl-*.ts", "packages/gui-plugins/src/wsl-*.ts",
         "packages/gui-plugins/src/update-feed.ts", "packages/gui-plugins/src/update-proxy.ts", "packages/gui-plugins/src/update-request.ts", "packages/gui-plugins/src/shell-escape.ts",
-        "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"]
+        "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"],
+      "note": "LAB-3265: apply the Desktop network mode and machine feed policy to downloads of the standalone CLI for WSL."
     },
     {
       "id": "CAT-03",
@@ -145,7 +152,8 @@
         "packages/gui-plugins/src/updater/whats-new.tsx", "packages/desktop/src/renderer/platform/notifications.ts",
         "packages/desktop/src/renderer/platform/notifications.test.ts", "packages/cli/src/services/updater.ts",
         "packages/cli/test/updater-install.test.ts"
-      ]
+      ],
+      "note": "LAB-3265: validate the signed product channel and apply the network mode and machine update policy before Desktop checks and downloads."
     },
     {
       "id": "CAT-05",

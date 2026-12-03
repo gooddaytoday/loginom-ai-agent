@@ -142,6 +142,9 @@ try {
     $installers = @(Get-ChildItem -LiteralPath (Join-Path $repo "dist/desktop") -Filter "*-win-x64.exe" -File)
     if ($installers.Count -ne 1) { throw "Expected one Desktop installer, found $($installers.Count)" }
     Copy-Item -LiteralPath $installers[0].FullName -Destination $desktopOutput
+    Get-ChildItem -LiteralPath (Join-Path $repo "dist/desktop") -File |
+      Where-Object { $_.Name -eq "latest.yml" -or $_.Name -eq ($installers[0].Name + ".blockmap") } |
+      Copy-Item -Destination $desktopOutput
   }
 
   if ($Product -in @("Cli", "Both")) {

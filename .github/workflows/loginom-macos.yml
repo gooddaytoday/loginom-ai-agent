@@ -127,6 +127,11 @@ jobs:
         run: bun run --cwd packages/cli build --skip-install --skip-web-ui
       - name: Build Desktop
         env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           NODE_OPTIONS: --max-old-space-size=4096
           LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_API || '' }}
           LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_DOWNLOAD || '' }}
@@ -158,7 +163,7 @@ jobs:
           bun packages/loginom-host/script/verify-cli-candidate.ts "$check" "$GITHUB_WORKSPACE"
           app=$(ls -d packages/desktop/dist/mac-arm64/*.app)
           bun packages/desktop/script/check-macos-signature.ts "$PWD/$app"
-          cp dist/desktop/*.dmg dist/desktop/*.zip "$RUNNER_TEMP/candidate/"
+          cp dist/desktop/*.dmg dist/desktop/*.zip dist/desktop/*.blockmap dist/desktop/latest-mac.yml "$RUNNER_TEMP/candidate/"
           bun packages/desktop/scripts/release/candidate.ts prepare --platform macos \
             --version "$LOGINOM_AI_AGENT_VERSION" --channel "$LOGINOM_AI_AGENT_CHANNEL" \
             --downloads "$RUNNER_TEMP/candidate" --work "$RUNNER_TEMP/work" --output "$RUNNER_TEMP/release"

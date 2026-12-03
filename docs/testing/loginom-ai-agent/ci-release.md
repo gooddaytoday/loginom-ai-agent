@@ -15,20 +15,19 @@
 
 - Запуск: `workflow_dispatch` (кандидат любого ref), push в `oc2-migration` при изменении самого workflow, трёх платформенных
   workflow или `packages/desktop/scripts/release/**`, push тега `v*` (тег обязан быть `v<версия packages/desktop/package.json>`).
-  Выпуск, подпись метаданных обновлятора Desktop, зеркало S3 и draft — этап G, отдельная команда владельца.
+  Доставка в GitHub Releases и зеркало S3 выполняется отдельно по команде владельца.
 - `plan` читает версию Desktop; `linux`, `windows`, `macos` вызывают `loginom-linux.yml`, `loginom-windows.yml`,
-  `loginom-macos.yml` через `workflow_call` (macOS получает `version`). Отдельный push Linux убран: Linux собирается один раз внутри этого запуска.
-- `verify-linux/-windows/-macos` на своём раннере скачивают артефакты (`loginom-linux-x64-*`, `loginom-windows-<run_id>`,
-  `loginom-macos15-arm64-<run_number>`) и запускают `packages/desktop/scripts/release/candidate.ts prepare`: полезная нагрузка
+  `loginom-macos.yml` через `workflow_call`. Linux и macOS собираются один раз внутри этого запуска.
+- `verify-linux` и `verify-windows` скачивают артефакты на своих раннерах. На macOS `candidate.ts prepare` выполняется в job сборки и подписи. Полезная нагрузка
   берётся из самого установщика (DEB `dpkg-deb`, NSIS `7z`, ZIP `ditto`), `git archive HEAD` даёт `*-source.tar.gz`,
   `write-manifest.ts` пишет `release-manifest.json` (`windows-`, `macos-`), `verify-artifact.ts` сверяет SHA256 каждого установщика с манифестом.
 - **G5**: `candidate.ts g5` проверяет `cli-manifest.json` распакованного CLI и дерево ресурсов Desktop, затем убирает файл
   (`host/node-host.mjs` у CLI, управляемый Node у Desktop) и требует красной проверки, возвращает файл и требует зелёной.
   Шаг «G5 mutation» запускает то же с `--undamaged` и ждёт ненулевой код: контроль умеет краснеть. На Linux дополнительно `cli-resources.test.ts`
   (на других системах он пропускается, их комплектность проверяет `candidate.ts g5` на настоящем архиве).
-- `collect` скачивает `loginom-release-*`, `sums.ts` сверяет файлы с тремя манифестами и пишет `SHA256SUMS.txt`; итог — артефакт `loginom-candidate-<sha>` (14 дней).
-- `sign-wsl` после `collect` запускается при push тега `v*` в основном репозитории. Задача берёт `LOGINOM_UPDATES_SIGNING_KEY` из Environment `release`, подписывает `.sha256` Linux CLI и заново пишет `SHA256SUMS.txt`. Итоговый артефакт `loginom-signed-<sha>` содержит `.sha256.sig`. Сборки веток и ручной запуск кандидата не используют секрет.
-- Не входит: `.rpm` (манифест его не знает), `latest*.yml` и blockmap (лента — этап G), матрица DEB `linux-matrix.json`
+- `collect` скачивает проверенные комплекты трёх платформ. `sums.ts` сверяет манифесты, три `latest*.yml` и blockmap, затем пишет `SHA256SUMS.txt` для `loginom-candidate-<sha>` (14 дней).
+- `sign-feed` после `collect` запускается при push тега `v*` в основном репозитории. Задача берёт `LOGINOM_UPDATES_SIGNING_KEY` из Environment `release`, подписывает три Desktop YAML и `.sha256` Linux CLI, затем проверяет подписанный комплект `loginom-signed-<sha>`.
+- За пределами комплекта остаются `.rpm` и матрица DEB `linux-matrix.json`
   (`script/release-notes.ts` вызывает этап G и по-прежнему требует её).
 
 ## Последний проверенный выпуск

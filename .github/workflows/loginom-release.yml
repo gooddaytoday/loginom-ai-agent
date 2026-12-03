@@ -32,6 +32,9 @@ on:
       - package.json
       - bun.lock
       - script/set-version.ts
+      - packages/desktop/script/pack.ts
+      - packages/product/src/update-signature.ts
+      - script/build-windows.ps1
       - script/update-feed.ts
       - script/release-notes.ts
 
@@ -270,9 +273,14 @@ jobs:
           path: ${{ runner.temp }}/macos
       - name: Collect verified macOS release assets
         run: |
-          cp "$RUNNER_TEMP/macos/"*.{dmg,zip,tar.gz,sha256} "$RUNNER_TEMP/candidate/"
+          cp "$RUNNER_TEMP/macos/"*.{dmg,zip,tar.gz,sha256,blockmap} "$RUNNER_TEMP/macos/latest-mac.yml" "$RUNNER_TEMP/candidate/"
           cp "$RUNNER_TEMP/macos/macos-release-manifest.json" "$RUNNER_TEMP/macos/"static-{dmg,zip}.json "$RUNNER_TEMP/candidate/"
       # Every file the three manifests list must have the hash its manifest holds; then SHA256SUMS.txt covers them all.
+      - name: Test release and updater contracts on an isolated source
+        working-directory: packages/desktop
+        run: >-
+          bun test ./scripts/release/candidate.test.ts
+          ../gui-plugins/src/updater/signed-feed.test.ts ../../script/wsl-update-feed.test.ts
       - name: Write SHA256SUMS.txt
         run: |
           bun packages/desktop/scripts/release/sums.ts "$RUNNER_TEMP/candidate"
@@ -284,8 +292,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  sign-wsl:
-    name: Sign WSL release metadata
+  sign-feed:
+    name: Sign the prod release feed
     if: github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'
     needs: [plan, collect]
     environment: release
@@ -305,7 +313,7 @@ jobs:
         with:
           name: loginom-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/candidate
-      - name: Sign WSL archive checksum
+      - name: Sign Desktop metadata and the WSL archive checksum
         env:
           LOGINOM_UPDATES_SIGNING_KEY: ${{ secrets.LOGINOM_UPDATES_SIGNING_KEY }}
           VERSION: ${{ needs.plan.outputs.version }}
@@ -314,9 +322,9 @@ jobs:
             echo "::error::Missing required environment secret LOGINOM_UPDATES_SIGNING_KEY"
             exit 1
           fi
-          bun script/update-feed.ts sign-wsl --assets "$RUNNER_TEMP/candidate" --version "$VERSION"
-      - name: Regenerate SHA256SUMS.txt including the signature
-        run: bun packages/desktop/scripts/release/sums.ts "$RUNNER_TEMP/candidate"
+          bun script/update-feed.ts sign-release --assets "$RUNNER_TEMP/candidate" --version "$VERSION" --min-supported 0.4.4
+      - name: Verify the signed kit and write SHA256SUMS.txt
+        run: bun packages/desktop/scripts/release/sums.ts "$RUNNER_TEMP/candidate" --signed
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: loginom-signed-${{ github.sha }}
