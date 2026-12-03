@@ -102,7 +102,7 @@
         "packages/dashboard/script/build.ts": "LAB-2918: compress the injected Studio script within the existing 17000-byte limit.",
         "patches/vite@8.2.4.patch": "LAB-2586: keep preserved JSX parseable when the dev dependency scan expands import.meta.glob.",
         "packages/desktop/electron-builder.config.ts": "LAB-2814: let AppRun select the Chromium sandbox when launching from the AppImage desktop entry. LAB-2918: set the Windows URI and updater cache per channel, preserving the 0.4 production identity. LAB-3267: preserve the ad-hoc macOS default and enable Developer ID and notarization only with release credentials.",
-        "packages/desktop/script/pack.ts": "LAB-3267: finalize the macOS DMG before copying the installer bytes to the candidate.",
+        "packages/desktop/script/pack.ts": "LAB-3267: omit empty macOS signing secrets from electron-builder's environment and finalize the DMG before copying the installer bytes to the candidate.",
         "packages/desktop/script/windows-installer.test.ts": "LAB-2918: execute URI cleanup with handlers owned by this executable and by a sibling executable.",
         "packages/cli/script/build.ts": "LAB-2826: exclude the Windows ia32 ffi-rs optional binding from the x64 and arm64 Bun executables.",
         ".github/workflows/loginom-linux.yml": "LAB-3086: verify the standalone CLI's product name and version.",

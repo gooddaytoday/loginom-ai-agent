@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { getConfig } from "../../electron-builder.config"
-import { finalizeMacDmg, macSigning } from "./mac-signing"
+import { finalizeMacDmg, macBuilderEnv, macSigning } from "./mac-signing"
 import { verifyMacApplicationSignature } from "./verify-macos"
 
 const secrets = {
@@ -15,16 +15,27 @@ const secrets = {
   APPLE_APP_SPECIFIC_PASSWORD: "fixture",
 }
 
-test("Mac packaging skips Developer ID with empty secrets and enables it only for a complete release configuration", () => {
+test("Mac packaging omits empty CI secrets in electron-builder and requires a complete release configuration", () => {
   const old = { ...process.env }
   try {
     process.env.LOGINOM_AI_AGENT_TARGET = "darwin-arm64"
-    for (const name of Object.keys(secrets)) delete process.env[name]
-    expect(getConfig().mac).toMatchObject({ identity: "-", notarize: false })
-    expect(getConfig().dmg.sign).toBe(false)
+    for (const value of [undefined, ""]) {
+      for (const name of Object.keys(secrets)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+
+      expect(getConfig().mac).toMatchObject({ identity: "-", notarize: false })
+      expect(getConfig().dmg.sign).toBe(false)
+      const builderEnv = macBuilderEnv()
+      for (const name of Object.keys(secrets)) expect(builderEnv).not.toHaveProperty(name)
+      expect(builderEnv.LOGINOM_AI_AGENT_TARGET).toBe("darwin-arm64")
+    }
+
     Object.assign(process.env, { CSC_LINK: secrets.CSC_LINK })
     expect(() => getConfig()).toThrow("Incomplete macOS signing configuration")
     Object.assign(process.env, secrets)
+    expect(macBuilderEnv()).toMatchObject(secrets)
     expect(getConfig().mac).toMatchObject({
       identity: "Fixture (FIXTURE123)",
       notarize: true,

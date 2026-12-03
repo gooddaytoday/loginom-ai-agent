@@ -23,6 +23,15 @@ export function macSigning(env = process.env) {
   return { status: "developer-id", identity, teamId, notarized: true } as const
 }
 
+export function macBuilderEnv(env = process.env) {
+  const builderEnv = { ...env }
+  // GitHub sets missing secrets to empty strings. electron-builder treats an empty CSC_LINK as a path.
+  for (const name of secretNames) {
+    if (builderEnv[name] === "") delete builderEnv[name]
+  }
+  return builderEnv
+}
+
 export function isDeveloperId(identity: string, teamId: string) {
   return (
     /^[A-Z0-9]{10}$/.test(teamId) &&

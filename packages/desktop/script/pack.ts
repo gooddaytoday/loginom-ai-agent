@@ -3,7 +3,7 @@ import { $ } from "bun"
 import { cp, mkdir, readdir, rm } from "node:fs/promises"
 import path from "node:path"
 import { Product } from "@loginom-ai-agent/product"
-import { finalizeMacDmg, macSigning } from "../scripts/release/mac-signing"
+import { finalizeMacDmg, macBuilderEnv, macSigning } from "../scripts/release/mac-signing"
 import { getConfig } from "../electron-builder.config"
 import { getCurrentCli, resolveChannel } from "./utils"
 
@@ -48,7 +48,7 @@ if (!app && os === "linux") {
 
 if (!app && os === "mac") {
   const signing = macSigning()
-  await $`bunx electron-builder ${flags}`
+  await $`bunx electron-builder ${flags}`.env(macBuilderEnv())
   const parent = path.join("dist", cli.cpu === "arm64" ? "mac-arm64" : "mac")
   const bundles = (await readdir(parent)).filter((file) => file.endsWith(".app"))
 
