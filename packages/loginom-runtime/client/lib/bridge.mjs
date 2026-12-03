@@ -784,7 +784,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               interruptedOpen = true;
               return withLoginomMetadata({isError:true,content:[{type:'text',
                 text:'Loginom lost its connection while opening the saved package. Retry the read after Loginom becomes reachable.'}]},
-              {operationId:workspace.operation_id,state:'settled',status:'FAILED',kind:'read',phase:'open_interrupted'});
+              {kind:'read',receipt:{operationId:workspace.operation_id,state:'settled',status:'FAILED',phase:'open_interrupted'}});
             }
             if(localPackageUpload&&workspace.status!=='READY')throw Error('Local package opening was not verified: '+workspace.reason);
           }
@@ -842,7 +842,7 @@ export async function createBridge(config, session, { browserTransport: managedB
             }
             return ready && !reply.isError && preparationRequest.intent === 'open_package'
               && isReadCall({name:'dock_prepare',arguments:args,packageArtifact:privatePackage}) && !copyAction
-              ? withLoginomMetadata(reply, {operationId:workspace.operation_id,state:'settled',status:'SUCCEEDED',kind:'read'})
+              ? withLoginomMetadata(reply, {kind:'read',receipt:{operationId:workspace.operation_id,state:'settled',status:'SUCCEEDED'}})
               : reply;
           }
           return { content: [{ type: 'text', text: JSON.stringify({

@@ -170,6 +170,20 @@ const execute = async (fixture, options = {}, clock = Date) => runInNewContext(m
   compatibility: { profile_id: 'tested-ui', loginom_build: build, platform: 'macos', browser: 'chromium' }, platform: 'darwin', ...options,
 }), {Date:clock})(fixture.page);
 
+test('a saved read reports a foreign page before starting outage observation', async () => {
+  const origin = 'http://foreign.example';
+  const page = {
+    url: () => origin + '/app',
+    evaluate: async () => ({ origin, pathname: '/app' }),
+  };
+  const result = await execute({page}, {
+    intent:'open_package', packagePath:'/user/example.lgp', recoverInterruptedRead:true,
+  });
+
+  assert.equal(result.status, 'NOT_READY');
+  assert.equal(result.reason, 'FOREIGN_PAGE');
+});
+
 for (const [label, workflow, read, origin, reason] of [
   ['saved read in an empty workspace', false, true, 'http://loginom.example', 'LOGINOM_DISCONNECTED'],
   ['saved read with an existing draft', true, true, 'http://loginom.example', 'DEADLINE'],

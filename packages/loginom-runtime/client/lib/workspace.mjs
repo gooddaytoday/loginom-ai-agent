@@ -335,6 +335,7 @@ async function prepareWorkspace(page, options) {
     return value;
   };
   let connectionLost = false;
+  let watchingRequestFailures = false;
   const requestFailed = request => {
     if (['fetch','xhr'].includes(request.resourceType()) && request.url().startsWith(options.origin + '/')
         && /^net::ERR_(?:CONNECTION_(?:REFUSED|RESET|CLOSED|ABORTED)|EMPTY_RESPONSE|INCOMPLETE_CHUNKED_ENCODING|INTERNET_DISCONNECTED|NETWORK_CHANGED)$/
@@ -851,7 +852,10 @@ async function prepareWorkspace(page, options) {
         const submitted=await inspect('open_submit');
         if(submitted.error)return result('NOT_READY',submitted.error);
         stage = 'package_open_click';
-        if (options.recoverInterruptedRead) page.on('requestfailed', requestFailed);
+        if (options.recoverInterruptedRead) {
+          page.on('requestfailed', requestFailed);
+          watchingRequestFailures = true;
+        }
         await tid('OpenDialogForm;btnOpen').click({timeout:remaining()});
       }
       }
@@ -918,7 +922,7 @@ async function prepareWorkspace(page, options) {
     }
     return result('NOT_READY','PREPARATION_INTERRUPTED',extra);
   } finally {
-    if (options.recoverInterruptedRead) page.off('requestfailed', requestFailed);
+    if (watchingRequestFailures) page.off('requestfailed', requestFailed);
   }
 }
 
