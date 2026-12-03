@@ -75,9 +75,11 @@
         "packages/session-ui/src/timeline/projection.ts",
         "packages/session-ui/src/timeline-next/projection.ts",
         "packages/session-ui/src/timeline-next/tools/tool-display.tsx",
-        "packages/session-ui/src/tools/tool-renderer.tsx"
+        "packages/session-ui/src/tools/tool-renderer.tsx",
+        "packages/ui/src/actions/focus.ts"
       ],
       "notes": {
+        "packages/ui/src/actions/focus.ts": "LAB-3366: Keep focus on a card while its action is unavailable and transfer it when the next primary action is rendered.",
         "packages/plugin/src/gui/builtin.ts": "LAB-3366: Expose editor focus to built-in composer contributions.",
         "packages/session-ui/src/timeline-next/projection.ts": "LAB-3029 (#64565): compute current reasoning visibility when rows are built, keeping the Loginom projection rules.",
         "packages/app/component-tests/plugin-host.spec.ts": "LAB-3010 aligns the exact Russian expectations for editing a dashboard from a conversation.",
@@ -539,7 +541,7 @@
         "packages/app/e2e/utils/loginom-windows.ts": "C3.7b: simulate first save and schema replacement for the active package window alongside the confirmed copy path fixtures. LAB-3165: explicitly return 501 in the scenario with no windows RPC.",
         "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2394: pass the stopped flag to built-in renderer matching. C3.23: scope display edits to each message and tool call. LAB-2708: preserve the session key used by recovery alongside upload projection. LAB-2226: bind failure notices to the renderer's plugin context.",
         "packages/app/e2e/regression/timeline-stream.spec.ts": "LAB-2394: verify stopped Loginom steps with a receipt or progress metadata and preserve failures with the shell cancellation message. LAB-2620: align compaction, animation, and Save fixtures with the current protocol, DOM, and JSON types. LAB-2622 waits for the subagent indicator animations to pause before taking their midpoint. LAB-3233: Start with an unfinished text part so deltas grow the streamed row. Keep adjacent patches in an open assistant step and advance the retry start timestamp. LAB-3283: verify that the live reply remains accessible alongside tool output. LAB-3010 aligns the Russian expectations for step details, Save verification, and node output, including sample timeouts. LAB-3010 scroll to each virtualized failure before checking its full text, and verify wrapping, horizontal overflow, and vertical clipping at 390 px.",
-        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2594: verifies recovery for independent reads, equivalent output selections, competing rejections and timeouts without receipts. LAB-2708: verifies late Execute evidence in the timeline and the attention mark on the Desktop project conversation. LAB-2226: verifies manual edits, schema navigation, and Save rename notices. LAB-2942: stream read retry results in one browser test and seed nonmatching receipts in independent browser tests. LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label. LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label. LAB-2986: verify the consequences, cancellation and confirmation of restoring a package version, the full title on hover, and the wording for forking and the run result. Keep the card busy during confirmation in both timelines and restore focus on cancellation. Verify the visible, accessible fork explanation appears once. LAB-2844: checks the released step after node removal at desktop and narrow widths. LAB-3233: Verify that replayed text for a completed reply leaves the package confirmation open. Deliver retry and inspection receipts within an open assistant step. LAB-3241 verifies that interrupted Loginom Save and copy preparation expose explicit acceptance and continuation asks the model to reread the package. Verify the copy card at 1440 and 390 pixels. Verify that acceptance appears only after the user checks the write outcome, including after reload. LAB-3010 aligns the exact Russian expectations for package changes and manual edits. LAB-3366: Verify focus after recovery and package restoration at both widths.",
+        "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2594: verifies recovery for independent reads, equivalent output selections, competing rejections and timeouts without receipts. LAB-2708: verifies late Execute evidence in the timeline and the attention mark on the Desktop project conversation. LAB-2226: verifies manual edits, schema navigation, and Save rename notices. LAB-2942: stream read retry results in one browser test and seed nonmatching receipts in independent browser tests. LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label. LAB-2232: replays metadata from a confirmed Loginom Save over the existing timeline fixture and checks package changes, adaptive details, the empty-diff fallback, filter bounds, and the Union component label. LAB-2986: verify the consequences, cancellation and confirmation of restoring a package version, the full title on hover, and the wording for forking and the run result. Keep the card busy during confirmation in both timelines and restore focus on cancellation. Verify the visible, accessible fork explanation appears once. LAB-2844: checks the released step after node removal at desktop and narrow widths. LAB-3233: Verify that replayed text for a completed reply leaves the package confirmation open. Deliver retry and inspection receipts within an open assistant step. LAB-3241 verifies that interrupted Loginom Save and copy preparation expose explicit acceptance and continuation asks the model to reread the package. Verify the copy card at 1440 and 390 pixels. Verify that acceptance appears only after the user checks the write outcome, including after reload. LAB-3010 aligns the exact Russian expectations for package changes and manual edits. LAB-3366: Verify focus after recovery and package restoration at both widths, including the recovery card's role and accessible name and focus during retry admission.",
         "packages/app/e2e/regression/session-header.spec.ts": "LAB-2559: check the header with a minimal session fixture and cover the location collapse order with the timeline detail switch from PR #1512 visible. LAB-2592 uses a short transcript and waits for actual scrolling in the desktop drag test. LAB-2685 opens the rename fixture directly, waits for the rename response, and uses the shared app-ready assertion after reload. C3.7b: show unread variables before first save, use the conversation Location, close with the package, and select root and nested nodes without rereading the schema at both viewport sizes. LAB-3233: Use pane widths that distinguish all stages of header collapse. LAB-3283: exercise worktree-name collapse at 920 px with the Files and steps button visible. LAB-2764 checks the worktree label in the wide Loginom Desktop header.",
         "packages/app/src/session/session-identity-header.tsx": "LAB-2764 (В-54): give managed projects a direct header action while keeping location details on the avatar and preserving the worktree label when it fits. Expose the header width to the responsive identity layout.",
         "packages/app/src/session/screen.tsx": "LAB-2764: show the clickable ancestor trail in the existing mobile location bar.",
@@ -588,11 +590,7 @@
         "packages/ui/src/context/dialog-machine.test.ts",
         "packages/ui/src/context/dialog-machine.ts",
         "packages/ui/src/overlays/dialog/dialog.tsx"
-      ],
-      "notes": {
-        "packages/app/e2e/regression/loginom-close-conversation.spec.ts": "LAB-3366: Verify focus after conversation selection and narrow drawer dismissal.",
-        "packages/app/src/shell/titlebar/titlebar.tsx": "LAB-3366: Restore focus to the tabs drawer's trigger and show its keyboard focus outline."
-      }
+      ]
     },
     {
       "id": "CAT-34",
@@ -722,7 +720,8 @@
         "packages/app/src/runtime/server/runtime.tsx": "LAB-3214: gather close decisions for all requested session trees and distinguish a successful checked DELETE from an idempotent 404 before running post-removal decisions (file classified in CAT-22).",
         "packages/app/src/runtime/server/sync.tsx": "LAB-3214: evict a forgotten project from the visible project inventory and its query cache.",
         "packages/app/e2e/regression/session-header.spec.ts": "C1.4b and LAB-2986: exercise sidebar menus, pinning and the full title on both window widths.",
-        "packages/app/e2e/regression/loginom-close-conversation.spec.ts": "C1.4b and S10-11: verify that cancelling the unsaved package decision from the sidebar keeps the session (file classified in CAT-36). LAB-3214: verify that a failed DELETE keeps clean and unsaved packages open, that partial progress is shown, and that package cleanup failures after DELETE can be dismissed before the project dialog returns. LAB-3319: wait for the mobile drawer to finish closing before reopening it after cancellation.",
+        "packages/app/e2e/regression/loginom-close-conversation.spec.ts": "C1.4b and S10-11: verify that cancelling the unsaved package decision from the sidebar keeps the session (file classified in CAT-36). LAB-3214: verify that a failed DELETE keeps clean and unsaved packages open, that partial progress is shown, and that package cleanup failures after DELETE can be dismissed before the project dialog returns. LAB-3319: wait for the mobile drawer to finish closing before reopening it after cancellation. LAB-3366: Verify focus after conversation selection and narrow drawer dismissal.",
+        "packages/app/src/shell/titlebar/titlebar.tsx": "LAB-3366: Restore focus to the tabs drawer's trigger and show its keyboard focus outline.",
         "packages/app/e2e/utils/settings-wsl.fixture.tsx": "C1.4b: simulate the sidebar change lock for desktop browser tests (file classified in CAT-14). LAB-3214: simulate project folder checks and removal.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-3214: model checked session removal returning 503 and successful project forgetting.",
         "packages/app/e2e/utils/mock-server.ts": "LAB-3214: apply successful deletes to fixture inventories and simulate a checked deletion outage.",
@@ -749,14 +748,10 @@
         "packages/app/src/shell/state/layout.test.ts", "packages/app/vite.config.ts",
         "packages/plugin/src/gui/host-apis.ts",
         "packages/ui/src/context/dialog.tsx",
-        "packages/ui/src/actions/focus.ts",
         "packages/app/src/runtime/platform/pwa.ts", "packages/app/test-browser/pwa-route.test.ts",
         "packages/app/src/runtime/plugin/pages.tsx",
         "packages/app/component-tests/plugin-host.fixture.tsx", "packages/app/component-tests/plugin-host.spec.ts"
-      ],
-      "notes": {
-        "packages/ui/src/actions/focus.ts": "LAB-3366: Keep focus on a card while its action is unavailable and transfer it when the next primary action is rendered."
-      }
+      ]
     },
     {
       "id": "CAT-16",
@@ -1029,7 +1024,7 @@
         "packages/app/e2e/utils/mock-server.ts": "LAB-3165: answer background product reads without a package or Host, apply the server's directory and workspace routing rules to scoped RPCs, and honor explicit scenario overrides.",
         "packages/app/e2e/utils/timeline.ts": "LAB-2697: emit the typed execution interruption in the stop-continuation fixture.",
         "packages/app/e2e/utils/loginom-package-changes.ts": "LAB-2697: return distinct publication receipts across isolated tabs and represent a running continuation and its stop, with assistant errors or idle markers.",
-        "packages/app/e2e/regression/loginom-schema.spec.ts": "C3.21b: open both comparison modes from the confirmed Loginom Save fixture, verify revision ownership, mark encoding-only edits and return to the changes after saving. LAB-2986: verify the minimum text size of graph status marks.",
+        "packages/app/e2e/regression/loginom-schema.spec.ts": "C3.21b: open both comparison modes from the confirmed Loginom Save fixture, verify revision ownership, mark encoding-only edits and return to the changes after saving. LAB-2986: verify the minimum text size of graph status marks. LAB-3366: Verify that Escape from the comparison diagram restores focus to its opener at both widths.",
         "packages/app/e2e/regression/session-timeline-tool-projection.spec.ts": "LAB-2697: exercise publication-bound mutations, recovery from two tabs, and hide the previous card’s actions during a continuation and restore them after a stop in both timelines.",
         "packages/app/src/settings/settings.css": "LAB-2613: keep the scroll timeline valid in the build and clear the sidebar's wheel containment and fades when the list fits after resizing. LAB-2985: remove the unused skill documentation link styles.",
         "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",

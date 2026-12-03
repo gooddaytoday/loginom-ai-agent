@@ -150,12 +150,43 @@ test("selecting a node on a short phone brings its details into view", async ({ 
   await expect(page.getByText("Имя файла/URL", { exact: true })).toBeInViewport({ ratio: 1 })
   await page.screenshot({ path: testInfo.outputPath("loginom-schema-390-inspector.png") })
 })
+
+for (const width of [1440, 390]) {
+  test(`focus after actions: Escape from the comparison diagram returns to its opener at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    const { card, sessionID } = await setupPackageChanges(page, { review: "changes", width })
+    const opener = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
+    await opener.press("Enter")
+    await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
+
+    const status = Promise.withResolvers<void>()
+    await page.route("**/api/rpc/loginom.package-copy/status*", async (route) => {
+      await status.promise
+      await route.fallback()
+    })
+
+    try {
+      await page.keyboard.press("Escape")
+      await expect(page).toHaveURL(sessionHref(sessionID))
+      await expect(card).toHaveAttribute("aria-busy", "true")
+      await expect(page.getByRole("textbox", { name: "Промпт", exact: true })).toBeFocused()
+      status.resolve()
+      await expect(opener).toBeFocused()
+      await page.screenshot({ path: testInfo.outputPath(`comparison-focus-${width}.png`), animations: "disabled" })
+    } finally {
+      status.resolve()
+    }
+  })
+}
+
 for (const width of [1280, 390]) {
   test(`opens both diagram modes from a published Save review at ${width}px`, async ({ page }, testInfo) => {
     const { card, calls, sessionID, version, revision, savedRecordID } = await setupPackageChanges(page, {
       review: "changes",
       width,
     })
+
     const recorded = "Настройки и связи"
     const group = "Выручка по регионам"
     const input = /^Вход «Входной источник данных» /
@@ -163,9 +194,11 @@ for (const width of [1280, 390]) {
     await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
     const row = card.getByRole("listitem").filter({ has: page.getByText(group, { exact: true }) })
     await row.getByText(recorded, { exact: true }).click()
+
     const beforeAfter = width === 390
       ? ["Было: ← «Фильтр по дате»", "Стало: ← «Проверка пустых значений»"]
       : ["← «Фильтр по дате»", "← «Проверка пустых значений»"]
+
     await expect(row.getByRole("row", { name: input }).getByRole("cell")).toHaveText(beforeAfter, { useInnerText: true })
     await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
 
@@ -202,9 +235,11 @@ for (const width of [1280, 390]) {
       await expect(withChanges).toHaveAttribute("aria-pressed", "true")
       await expect(changed.getByRole("button", { name: "Импорт продаж" })).toHaveAttribute("aria-pressed", "true")
     }
+
     await schema.getByRole("button", { name: "Вернуться к разговору" }).click()
     await expect(page).toHaveURL(sessionHref(sessionID))
     await expect(card).toBeVisible()
+
     if (width === 1280) {
       await card.getByRole("button", { name: "Отменить сохранение" }).click()
       await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()

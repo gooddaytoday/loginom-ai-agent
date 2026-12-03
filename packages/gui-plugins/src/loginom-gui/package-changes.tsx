@@ -66,7 +66,7 @@ export function PackageChangesCard(props: {
   session: MountedSession
   actionsOnly?: boolean
   onSaved?: () => void
-  openSchema?: (session: MountedSession, changes: ChangesWithSchema) => void
+  openSchema?: (session: MountedSession, changes: ChangesWithSchema, button: HTMLButtonElement) => void
 }) {
   const ctx = usePlugin<typeof definition>()
   const card = () => props.changes
@@ -80,6 +80,7 @@ export function PackageChangesCard(props: {
 
       if (!tab?.pending && tab?.server.client === owner.server.client && tab.location?.directory === owner.directory)
         return owner
+
       return
     }
 
@@ -282,6 +283,7 @@ export function PackageChangesCard(props: {
 
       if (controller.signal.aborted) return
       send({ kind: "success", outcome: result })
+
       if ((action === "save" || action === "checkSave") && result.kind === "saved") props.onSaved?.()
     } catch (error) {
       if (state().kind === "confirming") {
@@ -418,14 +420,25 @@ export function PackageChangesCard(props: {
             </Match>
           </Switch>
           <Show when={!props.actionsOnly && (diagram() || webUrl(card().schemaUrl))}>
-            <Button size="small" onClick={() => {
+            <Button
+              id={`loginom-changes-schema-${card().turnID}`}
+              size="small"
+              onClick={(event) => {
                 const current = session()
                 const schemaDiff = diagram()
+
+                if (current && schemaDiff) {
+                  props.openSchema?.(current, { ...card(), schemaDiff }, event.currentTarget)
+
+                  return
+                }
+
                 const url = webUrl(card().schemaUrl)
-                if (current && schemaDiff) props.openSchema?.(current, { ...card(), schemaDiff })
-                else if (url) ctx.system.openExternal(url)
-              }}>
-                {ctx.t("changes.schema")}
+
+                if (url) ctx.system.openExternal(url)
+              }}
+            >
+              {ctx.t("changes.schema")}
             </Button>
           </Show>
           <Show when={["draft", "saved", "replaced", "restored"].includes(outcome().kind)}>

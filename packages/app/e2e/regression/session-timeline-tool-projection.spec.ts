@@ -1634,9 +1634,13 @@ const readyConnection = {
 }
 
 const retryReadInput = { source_operation_id: "configure-orders", execution: "existing", read: { ports: [0] } }
+
 const retryReadNode = { guid: "orders", label: "Orders", type: "imports.text" }
+
 const readReceipt = { v: 1, operationId: "new-read", kind: "read", phase: "read", node: retryReadNode }
+
 const runningRead = { loginomPending: true, loginom: { ...readReceipt, state: "running" } }
+
 const completedRead = { loginom: { ...readReceipt, state: "settled", status: "SUCCEEDED" } }
 
 function retryReadHistory(): SessionMessageInfo[] {
@@ -1772,6 +1776,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
     { operation_id: "new-read" },
     { metadata: completedRead },
   )
+
   const waited = { id: "msg_loginom_retried_wait", parentID: retryID, created: 1700000006000 }
   const wait = assistantMessage([], waited)
   const pollEvents = [stepStarted(wait), ...partUpdated({ ...poll, messageID: waited.id }), messageUpdated(wait)]
@@ -1825,6 +1830,7 @@ for (const { reason, metadata, execution } of unconfirmedReadResults) {
       id: "msg_loginom_retry_request",
       created: 1700000004000,
     })
+
     retry.metadata = {
       displayText: "Запрос на повтор отправлен",
       loginomRetry: "prt_loginom_read_second",
@@ -1848,6 +1854,66 @@ for (const { reason, metadata, execution } of unconfirmedReadResults) {
     await expect(
       page.locator("[data-titlebar-tab]:visible").getByRole("img", { name: "Шаг Loginom требует внимания" }),
     ).toBeVisible()
+  })
+}
+
+for (const width of [1440, 390]) {
+  test(`focus after actions: holds focus while retrying a failed read at ${width}px`, async ({ page }, testInfo) => {
+    const probe = Promise.withResolvers<boolean>()
+    const prompt = Promise.withResolvers<void>()
+    let holdProbe = false
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      reducedMotion: true,
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_connection_read_first", readTool, "error", {}),
+          toolPart("prt_connection_read_second", readTool, "error", {}),
+        ]),
+      ],
+      async onRpc({ rpcID, method }) {
+        if (rpcID === "loginom.connection" && method === "probe")
+          return { output: { reachable: holdProbe ? await probe.promise : true } }
+      },
+    })
+    await page.route((url) => url.pathname === `/api/session/${sessionID}/prompt`, async (route) => {
+      await prompt.promise
+      await route.fulfill({ status: 503, json: { message: "Temporary prompt refusal" } })
+    })
+
+    const retry = page.getByRole("button", { name: "Повторить шаг", exact: true })
+
+    const card = page.locator("section").filter({
+      has: page.getByRole("heading", { name: "Шаг не выполнен", exact: true }),
+    })
+
+    const focusedCard = card.and(page.locator(":focus"))
+    await expect(retry).toBeEnabled()
+
+    try {
+      holdProbe = true
+      await retry.press("Enter")
+      await expect(retry).toBeDisabled()
+      expect.soft(await focusedCard.count()).toBe(1)
+
+      holdProbe = false
+      probe.resolve(true)
+      await expect(page.getByText("Ждём результат повтора…", { exact: true })).toBeVisible()
+      expect.soft(await focusedCard.count()).toBe(1)
+      await page.screenshot({ path: testInfo.outputPath(`retry-focus-${width}.png`), animations: "disabled" })
+
+      prompt.resolve()
+      await expect(page.getByText("Не удалось отправить запрос на повтор шага.", { exact: true })).toBeVisible()
+      await expect(retry).toBeEnabled()
+      await expect(retry).toBeFocused()
+    } finally {
+      holdProbe = false
+      probe.resolve(false)
+      prompt.resolve()
+    }
   })
 }
 
@@ -3034,6 +3100,7 @@ for (const { width, copy, focusOnly } of [
 
       const prompt = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String, text: Schema.String }))
       const admitted = Promise.withResolvers<ReturnType<typeof prompt>>()
+
       const timeline = await setupTimeline(page, {
         locale: "ru",
         viewport: { width, height: 900 },
@@ -3113,6 +3180,7 @@ for (const { width, copy, focusOnly } of [
         onPrompt: ({ body }) => {
           const entry = prompt(body)
           prompts.push(entry.text)
+
           if (focusOnly) admitted.resolve(entry)
         },
       })
@@ -3128,11 +3196,25 @@ for (const { width, copy, focusOnly } of [
       await expect(accept).toBeEnabled()
       expect(checks).toBe(1)
       await expect(page.getByText(blocked, { exact: true })).toBeVisible()
+
       if (focusOnly) {
-        const recoveryCard = page.getByRole("status").filter({ has: page.getByText(resolved, { exact: true }) })
         await expect.soft(accept).toBeFocused()
         await accept.press("Enter")
+        const recoveryCard = page.locator("section").filter({ has: page.getByText(resolved, { exact: true }) })
         await expect(recoveryCard).toBeFocused()
+        const cdp = await page.context().newCDPSession(page)
+
+        try {
+          const { root } = await cdp.send("DOM.getDocument")
+          const { nodeId } = await cdp.send("DOM.querySelector", { nodeId: root.nodeId, selector: ":focus" })
+          const { nodes } = await cdp.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false })
+          expect(nodes).toMatchObject([{ role: { value: "group" }, name: { value: "Содержимое файла принято" } }])
+        } finally {
+          await cdp.detach()
+        }
+
+        await expect(recoveryCard.getByRole("status")).toContainText(resolved)
+        await page.screenshot({ path: testInfo.outputPath(`recovery-focus-${width}.png`), animations: "disabled" })
         await proceed.press("Enter")
         await expect.poll(() => prompts).toHaveLength(1)
         const interruption = page.getByRole("region", { name: "Ход прерван", exact: true })
@@ -3145,8 +3227,10 @@ for (const { width, copy, focusOnly } of [
         ])
         await expect(interruption).toHaveCount(0)
         await expect(page.getByRole("textbox", { name: "Промпт", exact: true })).toBeFocused()
+
         return
       }
+
       await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
       await proceed.click()
       await expect(page.getByText("Не удалось подтвердить исход записи в Loginom.")).toBeVisible()
@@ -3501,11 +3585,14 @@ for (const scope of ["workspace", "local"] as const) {
   test(`Loginom: checks and continues writes through the session RPC (${scope})`, async ({ page }, testInfo) => {
     const root = await mkdtemp(join(tmpdir(), "loginom-write-recovery-"))
     const entry = fileURLToPath(new URL("../utils/loginom-write-recovery-backend.ts", import.meta.url))
+
     const backend = spawn("bun", [entry, sessionID, scope], {
       env: isolatedEnv(root, { TMPDIR: root }),
       stdio: ["ignore", "ignore", "inherit", "ipc"],
     })
+
     const exited = once(backend, "exit")
+
     try {
       const [message] = await Promise.race([
         once(backend, "message", { signal: AbortSignal.timeout(15_000) }),
@@ -3513,9 +3600,11 @@ for (const scope of ["workspace", "local"] as const) {
           throw Error(`Loginom RPC fixture exited during startup (${code})`)
         }),
       ])
+
       const { directory, url } = Schema.decodeUnknownSync(
         Schema.Struct({ directory: Schema.String, url: Schema.String }),
       )(message)
+
       const responses: { method: string; status: number; sessionHeader: string | undefined }[] = []
       const prompts: unknown[] = []
       await setupTimeline(page, {
@@ -3561,8 +3650,10 @@ for (const scope of ["workspace", "local"] as const) {
         },
         onRpc: ({ rpcID, method }) => {
           if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
           if (rpcID === "loginom.appVerified" && method === "summary")
             return { output: { facts: [], notVerified: [] } }
+
           if (rpcID === "loginom.package-state" && method === "snapshot")
             return {
               output: {

@@ -3,7 +3,7 @@ import { Page, builtinContext } from "@opencode/plugin/gui/builtin"
 import { Button } from "@opencode/ui/button"
 import { focusElement } from "@opencode/ui/focus"
 import { uuid } from "@opencode/util/uuid"
-import { Option } from "effect"
+import { Option, Predicate } from "effect"
 import { createMemo, createResource, lazy, onCleanup, onMount, Suspense } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
@@ -19,6 +19,7 @@ const pageID = "package-schema"
 const SchemaPage = lazy(() => import("./page"))
 
 type SchemaPreview = { client: ServerRef["client"]; snapshot: Extract<Snapshot, { source: "saved" }> }
+
 type ComparisonVisit = { session: MountedSession; client: ServerRef["client"]; changes: ChangesWithSchema }
 
 function packageWorkflow(state: State) {
@@ -46,44 +47,62 @@ function workflowKey(node: StepNode) {
 const openerSelector = "[data-loginom-schema-opener]"
 
 function schemaOpener(button: HTMLButtonElement) {
+  const id = button.id
+
+  if (id) return () => button.isConnected ? button : button.ownerDocument.getElementById(id)
+
   const part = button.closest("[data-timeline-part-id]")
-  const id = part?.getAttribute("data-timeline-part-id")
+  const partID = part?.getAttribute("data-timeline-part-id")
 
-  if (!part || !id) return () => button
+  if (!part || !partID) return () => button
   const index = Array.from(part.querySelectorAll(openerSelector)).indexOf(button)
-  const selector = `[data-timeline-part-id="${CSS.escape(id)}"] ${openerSelector}`
+  const selector = `[data-timeline-part-id="${CSS.escape(partID)}"] ${openerSelector}`
 
-  return () => button.isConnected ? button : document.querySelectorAll<HTMLButtonElement>(selector)[index]
+  return () => button.isConnected ? button : button.ownerDocument.querySelectorAll<HTMLButtonElement>(selector)[index]
 }
 
 function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   ctx.add(Style, styles)
   const { router, timeline } = builtinContext(ctx)
+
   const visits = new Map<string, {
     request: SessionRequest
     preview?: SchemaPreview
     comparison?: ComparisonVisit
     opener?: { path: string; find: ReturnType<typeof schemaOpener> }
   }>()
+
   const visitAt = (path: string) => visits.get(new URLSearchParams(path.split("?", 2)[1]).get("visit") ?? "")
   let previousPath: string | undefined
 
   createKeyed(router.path, (path) => {
     const opener = previousPath && visitAt(previousPath)?.opener
     previousPath = path
+
     if (!opener || opener.path !== path) return
 
-    // The conversation can remount its timeline after the route has changed.
+    // The composer can take its default focus while the timeline reloads the card.
     const restore = () => {
-      if (router.path() !== path || document.activeElement !== document.body || focusElement(opener.find())) stop()
+      const active = document.activeElement
+      const claimed = active && active !== document.body && !active.matches('[data-component="composer-editor"]')
+
+      if (router.path() !== path || claimed || focusElement(opener.find())) stop()
     }
+
+    const interaction = ["keydown", "pointerdown", "beforeinput"]
+
     const stop = () => {
       observer.disconnect()
-      document.removeEventListener("focusin", stop)
+      document.removeEventListener("focusin", restore)
+
+      for (const event of interaction) document.removeEventListener(event, stop, true)
     }
+
     const observer = new MutationObserver(restore)
     observer.observe(document.body, { childList: true, subtree: true })
-    document.addEventListener("focusin", stop)
+    document.addEventListener("focusin", restore)
+
+    for (const event of interaction) document.addEventListener(event, stop, true)
     queueMicrotask(restore)
     onCleanup(stop)
   })
@@ -107,19 +126,23 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
 
   function readSchema(request: SessionRequest, signal: AbortSignal) {
     const key = JSON.stringify([request.serverID, request.sessionID])
+
     const start = () => {
       signal.throwIfAborted()
+
       return fetchSchema(request, signal)
     }
 
     // The managed window accepts one schema read at a time, including reads from a previous revision.
     const result = Promise.resolve(pending.get(key)).then(start, start)
+
     const done = () => {
       if (pending.get(key) === result) pending.delete(key)
     }
 
     pending.set(key, result)
     void result.then(done, done)
+
     return result
   }
 
@@ -428,10 +451,10 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
 
   return {
     preview,
-    openChanges: (session: MountedSession, changes: ChangesWithSchema) =>
-      open(session, {}, { comparison: { session, client: session.server.client, changes } }),
+    openChanges: (session: MountedSession, changes: ChangesWithSchema, button: HTMLButtonElement) =>
+      open(session, {}, { comparison: { session, client: session.server.client, changes }, button }),
     openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview, button?: HTMLButtonElement) =>
-      open(session, typeof node === "string" ? { targetGuid: node } : { node }, { preview, button }),
+      open(session, Predicate.isString(node) ? { targetGuid: node } : { node }, { preview, button }),
     canOpen(sessionKey: string | undefined, node: StepNode) {
       const target = availabilityTarget()
       const value = availability.latest
