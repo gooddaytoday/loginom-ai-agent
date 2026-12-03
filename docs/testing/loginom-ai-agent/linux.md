@@ -49,6 +49,8 @@ test -x packages/cli/dist/cli-linux-x64-baseline/bin/opencode
 ```
 
 В `LOGINOM_AI_AGENT_BROWSER_SOURCE` укажите каталог с полным Chromium.
+В `LOGINOM_AI_AGENT_NODE_SOURCE` укажите `bin/node` из полного дистрибутива
+Node.js. Сборка ищет npm рядом с ним по пути `../lib/node_modules/npm/bin/npm-cli.js`.
 
 Штатный installer зависимости Electron подготавливает её `dist`, необходимый release manifest. Упаковщик скачивает собственный Electron отдельно и не заменяет этот шаг.
 
