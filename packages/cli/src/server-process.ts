@@ -117,7 +117,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       const { LegacyMigrate } = yield* Effect.promise(() => import("@opencode/server/legacy-migrate"))
       yield* LegacyMigrate.guard(databasePath(global.data))
       // Loginom AI Agent (B2.7a2, B2.7a2b): a built product CLI takes the resources next to its binary, or stops here.
-      if (profile) yield* CliResources.apply()
+      const browserRecovery = profile ? yield* CliResources.apply() : false
       // Loginom AI Agent (B2.7a10b): as in 0.4, glob and grep find the resources' rg on PATH before core downloads one.
       if (process.env.LOGINOM_AI_AGENT_RESOURCES)
         withBundledRipgrep(process.env, process.env.LOGINOM_AI_AGENT_RESOURCES)
@@ -143,6 +143,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
           ServiceHost.start({
             data: profile?.root ?? global.data,
             resources: process.env.LOGINOM_AI_AGENT_RESOURCES,
+            browserRecovery,
             network,
             networkSettings: settings.handlers,
           }),
