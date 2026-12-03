@@ -6,7 +6,7 @@ import { Option, Schema } from "effect"
 import { Loginom } from "../loginom"
 import { Address, settingsAddress } from "../settings-rpc"
 import { Product } from "@loginom-ai-agent/product"
-import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { isLoopback } from "@loginom-ai-agent/product/loopback"
 import { connectionStore, type ActiveConnection, type ConnectionIdentity } from "./connection-store"
 import type { recoveryStore } from "./recovery-store"
 
@@ -674,7 +674,7 @@ async function probeLoginom(address: string, signal: AbortSignal, allowedOrigins
   let url = new URL(saved)
   for (let hop = 0; hop < 4; hop++) {
     signal.throwIfAborted()
-    if (allowedOrigins && !NetworkMode.isLoopback(url) && !allowedOrigins.includes(url.origin)) return false
+    if (allowedOrigins && !isLoopback(url) && !allowedOrigins.includes(url.origin)) return false
     const get = url.protocol === "https:" ? getHttps : getHttp
     // Loginom Chromium connects directly. A per-request agent avoids Node's global proxy.
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
