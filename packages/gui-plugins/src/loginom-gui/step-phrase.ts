@@ -69,12 +69,20 @@ export const decodeTableRead = Function.flow(decodeEvidence, (evidence) =>
   Option.filter(evidence, (fact) => fact.kind === "tableRead"),
 )
 
-function savedPath(facts?: Facts) {
+export function savedPackagePath(facts?: Facts) {
   for (const item of facts?.evidence ?? []) {
     const fact = Option.getOrUndefined(decodeEvidence(item))
 
     if (fact?.kind === "saved") return fact.path
   }
+}
+
+export function confirmedSavedPackagePath(facts: Facts) {
+  const evidence = facts.evidence?.flatMap((item) => Option.toArray(decodeEvidence(item))) ?? []
+  const presence = evidence.findLast((item) => item.kind === "savedFilePresence")
+
+  if (presence?.fileExists === true && evidence.some((item) => item.kind === "reopenedGraphRead"))
+    return savedPackagePath(facts)
 }
 
 export function nativeFailure(facts?: Facts) {
@@ -126,7 +134,22 @@ export function loginomStepPhrase(
   const phrase =
     "kind" in input ? evidenceTitle(copy, input, options?.savePathConfirmed) : completedTitle(copy, input, options?.pending)
 
-  return options?.lowercase ? phrase.replace(/^\p{Lu}/u, (first) => first.toLowerCase()) : phrase
+  return options?.lowercase ? lowercaseInitial(phrase) : phrase
+}
+
+/** Names a settled action when the receipt supplies enough detail to fold it into a turn summary. */
+export function loginomSummaryPhrase(copy: Copy, input: ReturnType<typeof decodeFacts>) {
+  const facts = Option.getOrUndefined(input)
+
+  if (facts?.state !== "settled" || facts.status !== "SUCCEEDED") return
+
+  const phrase = actionTitle(copy, facts)
+
+  if (phrase) return lowercaseInitial(phrase)
+}
+
+function lowercaseInitial(phrase: string) {
+  return phrase.replace(/^\p{Lu}/u, (first) => first.toLowerCase())
 }
 
 function evidenceTitle(copy: Copy, evidence: Evidence, savePathConfirmed?: true) {
@@ -158,21 +181,27 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
 
   if (facts?.status !== "SUCCEEDED") return copy.t("step.done")
 
+  return actionTitle(copy, facts) ?? copy.t(facts.kind === "save" ? "step.save.unnamed" : "step.done")
+}
+
+function actionTitle(copy: Copy, facts: Facts) {
   const name = facts.node?.label
   const kind = operation(facts)
 
   switch (kind) {
     case "upload": {
       const upload = completedUpload(facts)
+
       if (upload) return uploadPhrase(copy, upload)
       break
     }
+
     case "import":
       return copy.t("step.import")
     case "save": {
-      const path = savedPath(facts)
+      const path = savedPackagePath(facts)
 
-      if (!path) return copy.t("step.save.unnamed")
+      if (!path) return
 
       const separator = path.lastIndexOf("/")
 
@@ -199,11 +228,9 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
       break
     }
   }
-
-  return copy.t("step.done")
 }
 
-export function hostFailureTitle(copy: Copy, error: unknown) {
+export function hostFailureTitle(copy: Copy, error?: string) {
   switch (error) {
     case "LOGINOM_CALL_BUSY":
       return copy.t("failure.host.busy")
@@ -276,7 +303,7 @@ export function failureTitle(copy: Copy, facts?: Facts) {
 export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>, graphEditsShown = false) {
   if (!facts) return []
 
-  const path = savedPath(facts)
+  const path = savedPackagePath(facts)
   const omittedEdits = graphEditsShown ? undefined : facts.manualEdits?.omitted
 
   const evidence = (facts.evidence ?? []).flatMap((item) => {

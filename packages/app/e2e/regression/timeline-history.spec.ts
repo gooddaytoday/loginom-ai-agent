@@ -25,6 +25,9 @@ import { openSession } from "../utils/workspace"
 
 test.use({ serviceWorkers: "block" })
 
+// Loginom step recovery reads its own history alongside the transcript.
+const recoveryHistoryLimit = 100
+
 test.describe("timeline history", () => {
   test("keeps the scroll surface attached while a file card rechecks on window focus", async ({ page }) => {
     const history = historyMessages(18)
@@ -250,10 +253,14 @@ test.describe("timeline history", () => {
     await openSession(page, {
       name: "HistoryRestore",
       sessions: [{ id }, { id: other, directory: "C:/OpenCode/HistoryOther" }],
-      pageMessages: (session, _limit, before) => {
+      onMessages: ({ sessionID, before, limit, phase }) => {
+        if (sessionID === id && limit !== recoveryHistoryLimit && phase === "start") requests.push(before)
+      },
+      pageMessages: (session, limit, before) => {
         if (session === other)
           return { items: [userMessage([textPart("prt_other", "Other session")], { id: "msg_other" })] }
-        requests.push(before)
+
+        if (limit === recoveryHistoryLimit) return { items: messages }
 
         if (before === "oldest") return { items: messages.slice(0, 1) }
 
@@ -447,15 +454,18 @@ test.describe("timeline history", () => {
         sessionStatus: { [sessionID]: { type: "busy" } },
         viewport: { width: 646, height: 1385 },
         beforeMessagesResponse: (request) => (request.before ? history.promise : Promise.resolve()),
-        onMessages: (request) => {
-          requests.push(request)
-          sequence.push(`messages:${request.phase}:${request.before ?? "latest"}`)
+        onMessages: ({ before, limit, phase }) => {
+          if (limit === recoveryHistoryLimit) return
+
+          requests.push({ before, phase })
+          sequence.push(`messages:${phase}:${before ?? "latest"}`)
+
+          if (phase === "start") pages.push({ before, limit })
         },
         onMessage: (request) => roots.push(request),
         message: (requested, messageID) =>
           requested === sessionID ? messages.find((item) => item.id === messageID) : undefined,
         pageMessages: (_, limit, before) => {
-          pages.push({ before, limit })
           const end = before ? messages.findIndex((message) => message.id === before) : messages.length
           const start = Math.max(0, end - limit)
 
@@ -568,9 +578,10 @@ test.describe("timeline history", () => {
       await page.setViewportSize({ width: 1440, height: 900 })
       await mockStressTimeline(page, {
         sessions: [session],
+        onMessages: ({ before, limit, phase }) => {
+          if (limit !== recoveryHistoryLimit && phase === "start") requests.push(before)
+        },
         beforeMessagesResponse: async ({ before }) => {
-          requests.push(before)
-
           if (!before) return
           const gate = gates.find((gate) => gate.before === before)
 
@@ -579,6 +590,7 @@ test.describe("timeline history", () => {
           await gate.release.promise
         },
         pageMessages: (_, limit, before) => {
+          if (limit === recoveryHistoryLimit) return { items: messages }
           expect(limit).toBe(before ? 20 : 40)
           const end = before ? messages.findIndex((message) => message.id === before) : messages.length
           const start = Math.max(0, end - limit)

@@ -198,6 +198,27 @@ test("diagnostics keeps the unsent composer model for status and download and ex
   await page.screenshot({ path: testInfo.outputPath("diagnostics-session-narrow.png") })
 })
 
+for (const width of [1440, 390]) {
+  test(`appearance offers a theme selector without upstream documentation (${width})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await mockWorkspace(page, { name: "Appearance", seed: { locale: "ru" } })
+    await page.goto("/settings")
+
+    const settings = page.getByTestId("settings-screen")
+
+    if (width === 390) {
+      await settings.getByRole("button", { name: "Общие", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: "Внешний вид", exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: "Внешний вид", exact: true }).click()
+    }
+
+    await expect(settings.getByRole("heading", { name: "Внешний вид", exact: true })).toBeVisible()
+    await expect(settings.locator('[data-action="settings-theme"]')).toBeEnabled()
+    await expect(settings.locator('a[href*="opencode.ai"]')).toHaveCount(0)
+  })
+}
+
 for (const { width, height, mode, scenario } of [
   { width: 1440, height: 900, mode: "resume", scenario: "resumes the original session (1440)" },
   { width: 390, height: 844, mode: "resume", scenario: "resumes the original session (390)" },
@@ -1164,6 +1185,54 @@ function open(page: Page, input: Partial<WorkspaceInput> = {}) {
 }
 
 const loginomPassword = "fixture-wrong-password"
+
+test("Loginom saves a new account after a slow check and ignores the superseded check", async ({ page }) => {
+  const fixture = loginomSettingsFixture()
+  await page.clock.install()
+
+  const form = await openLoginomSettings(page, (request) => {
+    const reply = fixture.onRpc?.(request)
+
+    if (request.rpcID !== "loginom.connection" || request.method !== "save") return reply
+
+    return {
+      output: {
+        ok: true,
+        value: { ...fixture.status, revision: 8, generation: 5, username: "reviewer", folder: "/reviewer", hasPassword: false },
+      },
+    }
+  })
+
+  await expect(form.getByText("Connected as analyst · folder /analyst", { exact: true })).toBeVisible()
+  const checkPath = /\/api\/rpc\/loginom\.connection\/check(?:\?|$)/
+  const held = await holdRoute(page, checkPath, { method: "POST" })
+
+  try {
+    await form.getByRole("button", { name: "Check", exact: true }).click()
+    const previous = await held.arrived
+    const canceled = page.waitForEvent("requestfailed", { predicate: (request) => request === previous })
+    await form.getByRole("textbox", { name: "Username", exact: true }).fill("reviewer")
+    await canceled
+    await expect(form.getByRole("alert")).toHaveCount(0)
+    await form.getByText("No password required", { exact: true }).click()
+
+    const replacement = page.waitForRequest((request) => request.method() === "POST" && checkPath.test(request.url()))
+    const save = form.getByRole("button", { name: "Save", exact: true })
+    await save.click()
+    await replacement
+    await page.clock.fastForward(61_000)
+    await expect(save).toBeDisabled()
+  } finally {
+    held.release()
+  }
+
+  await expect(form.getByText("Connected as reviewer · folder /reviewer", { exact: true })).toBeVisible()
+  await expect(form.getByRole("alert")).toHaveCount(0)
+  expect(fixture.checks).toContainEqual({
+    input: { revision: 7, url: loginomAddress, username: "reviewer", password: { operation: "empty" } },
+  })
+  expect(fixture.saves).toEqual([{ input: { revision: 7, validationId: "fixture-validation" } }])
+})
 
 test("Loginom settings recover from a cold Location, a slow Host and one dropped status request", async ({ page }) => {
   let registered = false
@@ -4065,6 +4134,73 @@ test("providers: a policy edit refreshes the open picker and disables its old ke
   await provider.click()
   await expect(page.getByRole("dialog", { name: "Connect OpenAI", exact: true })).toBeVisible()
 })
+
+for (const surface of ["settings", "connect dialog"]) {
+  test(`providers: ${surface} offers custom setup after the Location plugin activates`, async ({ page }) => {
+    let active = false
+
+    const coldResponse = () =>
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/rpc/loginom.model-server/catalogAvailable" &&
+          response.status() === 400,
+      )
+
+    const { settings, push } = await open(page, {
+      integrations: [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] }],
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.model-server" && method === "catalogAvailable")
+          return active ? { output: { ok: true, value: true, connectAllowed: true } } : { unavailable: "rpc" }
+      },
+    })
+
+    const coldSettings = coldResponse()
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+    await coldSettings
+
+    if (surface === "connect dialog") {
+      const coldDialog = coldResponse()
+      await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
+      await coldDialog
+    }
+
+    active = true
+    await push([
+      { id: "evt_model_server_plugin_active", created: 1, type: "plugin.updated", location: { directory }, data: {} },
+    ])
+    const view = surface === "settings" ? settings : page.getByRole("dialog", { name: "Connect provider", exact: true })
+    await expect(view.getByText("Custom server (OpenAI-compatible)", { exact: true })).toBeVisible()
+  })
+
+  test(`providers: ${surface} hides custom setup when policy denies it`, async ({ page }) => {
+    let connectAllowed = true
+
+    const { settings, push } = await open(page, {
+      integrations: [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] }],
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID !== "loginom.model-server" || method !== "catalogAvailable") return
+
+        if (connectAllowed) return { output: { ok: true, value: true } }
+
+        return { output: { ok: true, value: true, connectAllowed } }
+      },
+    })
+
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+
+    if (surface === "connect dialog")
+      await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
+
+    const view = surface === "settings" ? settings : page.getByRole("dialog", { name: "Connect provider", exact: true })
+    const customServer = view.getByText("Custom server (OpenAI-compatible)", { exact: true })
+    await expect(customServer).toBeVisible()
+
+    connectAllowed = false
+    await push([{ id: "evt_custom_server_denied", created: 1, type: "config.updated", location: { directory }, data: {} }])
+    await expect(customServer).toHaveCount(0)
+    await expect(view.getByText("OpenAI", { exact: true })).toBeVisible()
+  })
+}
 
 test("providers: settings and the connect dialog list popular providers in the same order", async ({ page }) => {
   const popular = [

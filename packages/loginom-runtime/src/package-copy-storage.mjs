@@ -53,10 +53,35 @@ export function packageCopyStorage(page, {url, account}) {
       finally { await handle.dispose(); }
     }
   }
-  async function removeStagedCopy(part, expected) {
-    if (await digest(part) !== expected) throw uncertain();
-    await evaluate('delete', part);
-    if (await evaluate('exists', part)) throw uncertain();
+  async function restoreStagedCopy(part, tombstone) {
+    try {
+      await evaluate('move', tombstone, {target:part});
+    } catch (error) {
+      if (error instanceof PackageCopyError && (error.code === 'path_exists' ||
+          error.code === 'state_check_required' && await evaluate('exists', part) && await evaluate('exists', tombstone)))
+        throw new PackageCopyError('rollback_path_occupied', {path:part});
+      throw error;
+    }
+  }
+  async function reconcileCapturedStage(part, expected, tombstone) {
+    const captured = await digest(tombstone).catch(error => {
+      // Publication cannot produce a stage larger than the package limit.
+      if (error instanceof PackageCopyError && error.code === 'package_too_large') return false;
+      throw error;
+    });
+    if (captured === null || captured === expected) return captured;
+    await restoreStagedCopy(part, tombstone);
+    throw uncertain();
+  }
+  async function removeStagedCopy(part, expected, tombstone) {
+    if (!await evaluate('exists', tombstone)) {
+      if (await digest(part) !== expected) throw uncertain();
+      await evaluate('move', part, {target:tombstone});
+    } else if (await evaluate('exists', part)) throw uncertain();
+    // Verify what MoveFile captured. All later deletes address the private name.
+    if (await reconcileCapturedStage(part, expected, tombstone) === null) throw uncertain();
+    await evaluate('delete', tombstone);
+    if (await evaluate('exists', tombstone) || await evaluate('exists', part)) throw uncertain();
   }
   async function publicationBytes(source, expected, recordID) {
     const current = await read(source, MAX_PACKAGE_SIZE);
@@ -66,7 +91,7 @@ export function packageCopyStorage(page, {url, account}) {
     if (publication.bytes.length > MAX_PACKAGE_SIZE) throw new PackageCopyError('package_too_large');
     return publication;
   }
-  async function publishStaged(target, expected, part, signal, stage, verify) {
+  async function publishStaged(target, expected, part, tombstone, signal, stage, verify) {
     try {
       await stage();
     } catch (error) {
@@ -85,7 +110,7 @@ export function packageCopyStorage(page, {url, account}) {
       // can release this admission for another try.
       if (!(error instanceof PackageCopyError && error.noEffect === true)) throw uncertain();
       try {
-        await removeStagedCopy(part, expected);
+        await removeStagedCopy(part, expected, tombstone);
       } catch { throw uncertain(); }
       throw error;
     }
@@ -99,8 +124,8 @@ export function packageCopyStorage(page, {url, account}) {
     busy: path => evaluate('busy', path),
     ensureDirectory: path => evaluate('directory', path),
     workspace: path => evaluate('workspace', path),
-    copy(source, target, expected, part, signal) {
-      return publishStaged(target, expected, part, signal, () => evaluate('copy', source, {target:part}),
+    copy(source, target, expected, part, tombstone, signal) {
+      return publishStaged(target, expected, part, tombstone, signal, () => evaluate('copy', source, {target:part}),
         async () => await digest(source) === expected);
     },
     async preparePublication(source, expected, recordID) {
@@ -112,8 +137,8 @@ export function packageCopyStorage(page, {url, account}) {
         prefix.update(publication.bytes.subarray(offset - PUBLICATION_CHUNK, offset));
         prefixHashes.push(prefix.copy().digest('hex'));
       }
-      return {hash:publication.hash, prefixHashes, publish(target, part, signal) {
-        return publishStaged(target, publication.hash, part, signal, async () => {
+      return {hash:publication.hash, prefixHashes, publish(target, part, tombstone, signal) {
+        return publishStaged(target, publication.hash, part, tombstone, signal, async () => {
           const handle = await page.evaluateHandle(native, {...input, mode:'create', path:part});
           try {
             const opened = await handle.evaluate(value => value?.error ?? !!value?.stream);
@@ -141,6 +166,7 @@ export function packageCopyStorage(page, {url, account}) {
       return publication.hash === hash && staged.size < publication.bytes.length &&
         createHash('sha256').update(publication.bytes.subarray(0, staged.size)).digest('hex') === partHash;
     },
+    reconcileCapturedStage,
     removeStagedCopy,
     async remove(path, expected, part, {resume = false} = {}) {
       const publicHash = await digest(path);

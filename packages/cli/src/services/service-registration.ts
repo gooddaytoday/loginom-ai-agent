@@ -43,7 +43,13 @@ const liveOwner = Effect.fnUntraced(function* (file: string) {
   return { info: info.value, text }
 })
 
-const occupied = (owner: Info) => Effect.fail(new Error(`Managed service PID ${owner.pid} still owns its registration`))
+export class Occupied extends Error {
+  constructor(owner: Info) {
+    super(`Managed service PID ${owner.pid} still owns its registration`)
+  }
+}
+
+const occupied = (owner: Info) => Effect.fail(new Occupied(owner))
 
 // Verify the old address before this process can bind it. Publication checks the same registration under the lock.
 export const prepareStartup = Effect.fnUntraced(function* (file: string) {

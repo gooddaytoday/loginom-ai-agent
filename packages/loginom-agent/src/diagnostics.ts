@@ -93,7 +93,7 @@ export async function diagnostics(
   return {
     async status(input, { signal }) {
       const resources = ServiceHost.diagnosticsProfile()?.resources
-      const [{ status }, help, catalog] = await Promise.all([
+      const [{ status }, help, { catalog }] = await Promise.all([
         snapshot(input, signal),
         helpAvailable(resources, signal),
         bundled(resources),
