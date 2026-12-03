@@ -7,8 +7,9 @@
 }
 
 .toast-v2 {
+  --toast-close-size: 20px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 20px;
+  grid-template-columns: minmax(0, 1fr) var(--toast-close-size);
   column-gap: 12px;
   row-gap: 12px;
   width: 320px;
@@ -32,7 +33,7 @@
     box-shadow 160ms ease-out;
 
   &:has(> [data-icon]) {
-    grid-template-columns: 16px minmax(0, 1fr) 20px;
+    grid-template-columns: 16px minmax(0, 1fr) var(--toast-close-size);
   }
 
   &:focus-visible {
@@ -93,10 +94,10 @@
     grid-row: 1;
     position: static;
     align-self: start;
-    width: 20px;
-    height: 20px;
-    min-width: 20px;
-    min-height: 20px;
+    width: var(--toast-close-size);
+    height: var(--toast-close-size);
+    min-width: var(--toast-close-size);
+    min-height: var(--toast-close-size);
     padding: 0;
     border: 0;
     border-radius: 4px;
@@ -229,6 +230,7 @@
   }
 
   .toast-v2 {
+    --toast-close-size: 24px;
     width: 100%;
   }
 }

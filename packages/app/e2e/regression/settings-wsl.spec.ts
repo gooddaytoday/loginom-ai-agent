@@ -1,3 +1,5 @@
+import { expectTargetSize, narrowViewports } from "../utils/narrow-layout"
+import { mockWorkspace } from "../utils/workspace"
 import { expect, test } from "@playwright/test"
 import { NO_PROVIDER, REMOTE_SERVER, SERVER, project } from "../utils/app"
 import { mockOpenCodeServer } from "../utils/mock-server"
@@ -88,3 +90,39 @@ test("a narrow WSL row unlocks the setup command after stopping and lets the use
   await page.getByRole("menuitem", { name: "Запустить сервер" }).click()
   await expect(page.getByLabel("WSL actions")).toHaveText("update:Ubuntu,stop:wsl:Ubuntu,start:wsl:Ubuntu")
 })
+
+for (const viewport of narrowViewports) {
+  test(`narrow layout: an update error clears the settings header at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await mockWorkspace(page, { name: "Обновления" })
+    await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({
+      server: SERVER, mode: "stopped", updater: "Фикстура не может проверить обновления.", "grouped-settings": "", locale: "ru",
+    })}`)
+    const settings = page.getByTestId("settings-screen")
+    const back = settings.getByRole("button", { name: "Назад в приложение", exact: true })
+    const sections = settings.getByRole("button", { name: "Общие", exact: true })
+    await settings.getByRole("button", { name: "Проверить сейчас", exact: true }).click()
+
+    const notice = page.getByRole("listitem").filter({ hasText: "Запрос не выполнен" })
+    const dismiss = notice.getByRole("button", { name: "Закрыть", exact: true })
+    await dismiss.click({ trial: true })
+    await expect(notice).toBeInViewport()
+
+    const toast = await notice.boundingBox()
+
+    if (!toast) throw new Error("Missing error notification bounds")
+
+    for (const control of [back, sections]) {
+      const header = await control.boundingBox()
+
+      if (!header) throw new Error("Missing settings header control bounds")
+
+      expect.soft(toast.y).toBeGreaterThanOrEqual(header.y + header.height)
+    }
+
+    await expectTargetSize(dismiss)
+    await back.click({ trial: true })
+    await sections.click({ trial: true })
+  })
+}
