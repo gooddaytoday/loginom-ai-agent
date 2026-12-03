@@ -56,10 +56,11 @@ for(const fault of ['none','transport','pending','receipt','action','phase','tra
   operation.nodeApply.pending.phase=fault==='phase'?'finish':'input_mapping';
   operation.nodeApply.request.target={type};
   operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key:'node.input_port.open.internal'};
+  operation.releaseDraftKey='draft/apply:n7';
   operation.transportUncertain=fault==='transport';
   operation.receipt={state:fault==='pending'?'pending':'completed',receipt:{
    operation_id:fault==='receipt'?'foreign':'apply:n7',action_key:fault==='action'?'ui.act':'node.input_port.open.internal',
-   status:'AMBIGUOUS',phase:'port_open',effect_possible:true,cleanup_complete:false,
+   status:'AMBIGUOUS',action_revision:'1',phase:'port_open',effect_possible:true,cleanup_complete:false,
    output:{verified:false,cleanup_complete:false},error:{code:'OUTPUT_PORT_OPEN_UNCONFIRMED'},
    trace:fault==='trace'?[]:[{event:'input_port_reserved',port_guid:'port',native_index:0},
     {event:'input_port_open_issued',port_guid:'port'},{event:'input_port_open_returned'}]}};
@@ -79,7 +80,8 @@ for(const fault of ['none','transport','pending','receipt','action','phase','tra
    assert.equal(release,reconciliations===2);
    assert.equal(opening.port_guid,'port');
    if(fault==='owner')throw Error('Opened port wizard owner differs');
-   return {verified:true,opening_operation_id:'apply:n7',port_guid:fault==='port-guid'?'foreign':'port',port:0,native_index:0};
+   return {verified:true,opening_operation_id:'apply:n7',port_guid:fault==='port-guid'?'foreign':'port',port:0,native_index:0,
+    surface:release?'graph':'wizard'};
   };
   if(fault==='graph')operation.nodeTargetAdapter.observe=async()=>({...graphOf(),complete:false});
   if(fault==='close-lost')ui.channel.perform=async()=>{throw Error('Close reply lost');};
@@ -321,7 +323,7 @@ test('release refuses a graph that changes between quiet reads',async()=>{
  await assert.rejects(release(stopped({graph}),surface().channel),/graph changed/);
 });
 for(const python of [false,true])test('browser recovery proves an already quiet graph without claiming a cleanup effect, Python='+python,async()=>{
- const s=surface(),operation=stopped();
+ const s=surface(),operation=stopped();let provedInput=false;
  operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key:'ui.act'};
  operation.receipt={state:'completed',receipt:{operation_id:'apply:n7',action_key:'ui.act',cleanup_complete:false}};
  if(python){
@@ -332,11 +334,16 @@ for(const python of [false,true])test('browser recovery proves an already quiet 
   Object.assign(operation.receipt.receipt,{action_key:operation.lastReceipt.action_key,action_revision:'1',phase:'port_open',
    status:'SUCCEEDED',effect_possible:true,cleanup_complete:true,output:{...node,verified:true,direction:'input',port:0,
     native_index:0,port_guid:'port',opening_operation_id:'apply:n7'}});
+  s.channel.reconcileInputPortOpening=async(reference,expected,options)=>{
+   assert.equal(reference.operation_id,'apply:n7');
+   assert.deepEqual(expected,{surface:'wizard',port:0,native_index:0,port_guid:'port'});
+   assert.deepEqual(options,{release:true});provedInput=true;
+  };
  }
  const proof=await verifyRecoveredPendingNode({operation,channel:s.channel,readReceipt:async()=>operation.receipt});
  assert.equal(proof.verified,true);assert.equal(proof.cleanup_complete,true);assert.equal(proof.effect_possible,false);
  assert.deepEqual(proof.cleanup,{wizard_closed:false,read_view_restored:false,views_returned:false});
- assert.equal(operation.receipt.receipt.cleanup_complete,python);assert.deepEqual(s.gestures,[]);
+ assert.equal(provedInput,python);assert.deepEqual(s.gestures,[]);
 });
 test('browser recovery refuses an unsafe native surface without a cleanup gesture',async()=>{
  for(const options of [{wizard:true},{views:true},{locked:true},{dialog:true},{mask:true},{menu:true},
@@ -385,7 +392,7 @@ test('browser recovery refuses a graph that changes after manual cleanup',async(
 const request=()=>({operation_id:'apply',contract_revision:'1.0.0',document_id:'doc',workflow_ref:workflow,
  target:{kind:'new',type:'imports.text',label:'Source',position:{x:320,y:280}},inputs:[],mode:'delimited',parameters:{},mappings:[],finish:'execute',
  read:{ports:[],sample_rows:0,require_exact_numbers:false},budgets:{configure_ms:10000,execute_ms:10000,total_ms:30000}});
-function fixture({release:releaseDriver,type='imports.text',browserRecovery=false,receiptSequence,protectOperation,execute=async()=>{throw Error('Unexpected public transport');}}={}) {
+function fixture({release:releaseDriver,type='imports.text',browserRecovery=false,receiptSequence,protectOperation,retainedWorkspace,execute=async()=>{throw Error('Unexpected public transport');}}={}) {
  const calls=[],events=[],graph={complete:true,document_id:'doc',workflow_ref:workflow,nodes:[],links:[],foreign_links:[]};
  const adapter={observe:async()=>structuredClone(graph),preflight:async()=>{},positionMatches:(n,p)=>JSON.stringify(n.position)===JSON.stringify(p),
   reconcile:async()=>({verified:true,cleanup_complete:true}),mutate:async e=>{calls.push(e.kind);if(e.kind==='create')graph.nodes.push({ref:node,
@@ -399,7 +406,7 @@ function fixture({release:releaseDriver,type='imports.text',browserRecovery=fals
   ...(releaseDriver?{releasePending:async state=>{calls.push('release:'+state.pending.phase);return releaseDriver(state);}}:{})};
  const handler={revision:'1',modes:['delimited'],validate:()=>{},configure:ok('configure')};
  let context;
- const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,execute,browserRecovery,receiptSequence,protectOperation,
+ const runtime=createActionRuntime({pinned:{actions,selectors:new Map(),pins:{}},allowCandidate:true,execute,browserRecovery,receiptSequence,protectOperation,retainedWorkspace,
   nodeTargetAdapterFactory:()=>adapter,nodeApplyHandlers:new Map([[type,handler]]),nodeApplyDriverFactory:value=>{context=value;return drivers;},
   onRecord:async e=>{events.push(e);return e;}});
  return {runtime,calls,events,drivers,handler,adapter,context:()=>context};
@@ -547,6 +554,10 @@ for(const fault of [null,'foreign wizard','lost browser reply','changed connecti
  if(!fault)assert.equal(released.output.original_outcome.output.configuration.status,'discarded');
 });
 
+const retainedWorkspace={origin:'http://test',pathname:'/app',expectedBuild:'7.4.2',sessionId:'session'};
+const checksDraft=code=>code.includes("action_key:'workspace.step'")&&code.includes('verifyRetainedDraft');
+const unchangedDraft={status:'SUCCEEDED',output:{draft:true}};
+
 for(const [type,stage,port,nativeIndex] of [
  ['exports.text','wizard',0,0],['exports.excel','wizard',0,0],['exports.lgd','wizard',0,0],
  ['transform.sorting','wizard',0,0],['transform.join_data','wizard',1,2],
@@ -571,7 +582,8 @@ for(const foreign of [false,true])test('abandon_operation after '+type+' input '
   }
   return s;
  };
- const f=fixture({type,execute:async code=>{
+ const f=fixture({type,retainedWorkspace,execute:async code=>{
+  if(checksDraft(code))return unchangedDraft;
   assert.ok(code.includes('"receipt_read":true'));
   return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',operation_id:'apply',phase:'observed',
    effect_possible:false,error:null,trace:[],output:{state:'completed',receipt}};
@@ -609,11 +621,29 @@ for(const foreign of [false,true])test('abandon_operation after '+type+' input '
  assert.equal(f.calls.filter(c=>c==='mapping').length,1);assert.equal(receipt.cleanup_complete,clean);
 });
 
-for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu','manual-unseen-menu','ownerless-menu','manual-ownerless-menu'])test('Sort can reopen its exact port after a stopped '+stage+' is released',async()=>{
+for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu','manual-unseen-menu','ownerless-menu','manual-ownerless-menu','closed-input-wizard','reopened-input-wizard'])test('original port release: '+stage,async()=>{
  const wizard=stage.endsWith('wizard'),manual=stage.startsWith('manual-'),binding={document_id:'doc',workflow_ref:workflow,node};
  const unseen=stage.includes('unseen'),ownerless=stage.includes('ownerless');
+ const reopenedInput=stage==='reopened-input-wizard',closedInput=stage==='closed-input-wizard';
+ const type=reopenedInput||closedInput?'exports.text':'transform.sorting';
  const native=portOpeningFixture('input',{binding,origin:'http://test',operationId:'apply:n7'});
- native.node.FIconCls='bg-vendor-icon-sorting';
+ native.node.FIconCls=type==='exports.text'?'bg-vendor-icon-exporttextfile':'bg-vendor-icon-sorting';
+ if(type==='exports.text'){
+  const group=native.portTree.ParentNode,collection={FItems:[native.portTree],FParentNode:group};
+  group.ParentNode.FInputPortsRootNode=group;group.FSubNodes=collection;
+  native.portTree.FCollection=collection;
+ }
+ if(stage==='wizard'){
+  const evaluate=native.page.evaluate;
+  native.page.evaluate=async(fn,arg)=>{
+   const outcome=await evaluate(fn,arg);
+   if(arg.mode==='finish'&&outcome.verified){
+    native.page.evaluate=evaluate;
+    throw Error('Original wizard was witnessed but its browser reply was lost');
+   }
+   return outcome;
+  };
+ }
  if(stage==='manual-menu')native.graph.FPortContextMenu.hide=()=>{};
  const rightClick=native.page.mouse.click;
  if(unseen||ownerless){
@@ -632,8 +662,7 @@ for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu',
    if(!wizard&&options.trial){assert.equal(native.menu.visible,true);throw Error('Configure trial refused');}
    await click(options);
    if(!options.trial){
-    if(manual)throw Error('Configure click returned an error');
-    native.task.deadline=Date.now()-1;
+    if(manual||closedInput||reopenedInput)throw Error('Configure click returned an error');
    }
   };
   return locator;
@@ -650,35 +679,78 @@ for(const stage of ['menu','wizard','manual-menu','manual-wizard','unseen-menu',
  const receipt={status:failed.status,action_key:'node.input_port.open.internal',action_revision:'1',operation_id:'apply:n7',
   phase:'port_open',effect_possible:failed.effect_possible,cleanup_complete:failed.cleanup_complete,output:failed,
   error:{code:'OUTPUT_PORT_OPEN_UNCONFIRMED',message:failed.error},trace:failed.trace};
+ const originalWizardTree=native.card.Controller.Node.data.node;
  const closeNative=()=>{
+  const activeRoot=native.card.Controller.FController.FView?.el?.dom;
+  if(activeRoot)activeRoot.visible=false;
   native.wizard.FView.el.dom.visible=false;native.card.Controller.FController=native.graph;
   native.card.Controller.Node.data.node=originalWorkflow;native.flags.loading=0;
  };
- if(manual||ownerless){native.menu.visible=false;closeNative();}
- const ui=surface({wizard:wizard&&!manual,variableMapping:wizard&&!manual}),observe=ui.channel.observe,perform=ui.channel.perform;
+ if(manual||ownerless||closedInput||reopenedInput){native.menu.visible=false;closeNative();}
+ let editedWizard;
+ if(reopenedInput){
+  const oldRoot=native.wizard.FView.el.dom;
+  const newRoot=native.el(oldRoot.tid);
+  editedWizard=Object.assign(Object.create(Object.getPrototypeOf(native.wizard)),{
+   FModelSocket:{},FView:{el:{dom:newRoot}},draft:'manual value'});
+  native.card.Controller.FController=editedWizard;
+  native.card.Controller.Node.data.node=originalWizardTree;
+  const query=native.document.querySelectorAll;
+  native.document.querySelectorAll=selector=>query(selector).filter(element=>element!==oldRoot);
+ }
+ const open=wizard&&!manual&&!closedInput;
+ const ui=surface({wizard:open,variableMapping:open}),quietUI=surface(),observe=ui.channel.observe,perform=ui.channel.perform;
  ui.channel.observe=async options=>{
   if(options.quietGraph&&(unseen||ownerless))assert.equal(original.phase,'menu_issued');
-  const state=await observe(options);
+  const state=await (reopenedInput&&native.card.Controller.FController===native.graph?quietUI.channel.observe(options):observe(options));
   if(state.wizard.status==='observed')state.prepared_node_context.input_port={
    direction:'input',port:0,native_index:0,port_guid:'port',opening_operation_id:'apply:n7'};
   return state;
  };
- ui.channel.perform=async options=>{await perform(options);closeNative();};
+ ui.channel.perform=async options=>{
+  await perform(options);
+  if(editedWizard)editedWizard.draft=null;
+  closeNative();
+ };
  const channel=createNodeProcedure({operation:{id:'apply',deadline:Date.now()+10000,
   action:{action_key:'node.apply',revision:'1'}},preparedNodeContext:binding,targetOrigin:'http://test',targetBuild:'7.4.2',
   record:async e=>e,execute:code=>vm.runInNewContext('('+code+')',{Date})(native.page)});
  ui.channel.reconcileInputPortOpening=(...args)=>channel.reconcileInputPortOpening(...args);
- const f=fixture({type:'transform.sorting',execute:async()=>({status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',
-  operation_id:'apply',phase:'observed',effect_possible:false,error:null,trace:[],output:{state:'completed',receipt}}),
+ const f=fixture({type,browserRecovery:reopenedInput,retainedWorkspace,execute:async code=>{
+  if(checksDraft(code))return unchangedDraft;
+  return {status:'SUCCEEDED',action_key:'operation.receipt',action_revision:'1',
+   operation_id:'apply',phase:'observed',effect_possible:false,error:null,trace:[],output:{state:'completed',receipt}};
+ },
  release:()=>{const release=manual?verifyRecoveredPendingNode:releasePendingNode;
   return release({operation:f.context().operation,channel:ui.channel,readReceipt:f.context().readReceipt,deadline:Date.now()+10000});}});
  f.drivers.mapPorts=async()=>{
   f.context().operation.lastReceipt={id:'apply:n7',operation_id:'apply:n7',action_key:receipt.action_key};
+  if(closedInput||reopenedInput){
+   f.context().operation.transportUncertain=true;
+   throw Error('MCP lost the opening reply');
+  }
   throw new NodeProcedureStepError(receipt);
  };
- const apply=request();apply.target.type='transform.sorting';f.runtime.startNodeApply(apply);
+ const apply=request();apply.target.type=type;f.runtime.startNodeApply(apply);
  assert.equal((await f.runtime.waitNodeApply('apply',{timeoutMs:1000})).outcome.output.pending_phase,'input_mapping');
+ if(closedInput||reopenedInput)assert.deepEqual((await f.runtime.inspect({operationId:'apply'})).output.recovery_options,['abandon_operation']);
  const result=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-sort'});
+ if(reopenedInput){
+  assert.equal(result.error?.code,'NODE_RELEASE_REFUSED',JSON.stringify(result));
+  assert.equal(native.card.Controller.FController,editedWizard);
+  assert.equal(editedWizard.draft,'manual value');
+  assert.deepEqual(ui.gestures,[]);
+  assert.equal(f.runtime.hasUnsettledWork(),true);
+  assert.throws(()=>f.runtime.assertPreparationAllowed());
+  assert.equal((await f.runtime.browserRecoveryHandoff('apply')).stopped,false);
+  closeNative();
+  const afterUserClose=await f.runtime.recover('apply',{strategy:'abandon_operation',recoveryOperationId:'release-after-manual-close'});
+  assert.equal(afterUserClose.status,'SUCCEEDED',JSON.stringify(afterUserClose));
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.deepEqual(ui.gestures,[]);
+  return;
+ }
+ if(closedInput)assert.deepEqual(ui.gestures,[]);
  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
  assert.equal(f.runtime.hasUnsettledWork(),false);
  f.runtime.assertPreparationAllowed();
@@ -851,7 +923,7 @@ for(const fault of [
   assert.deepEqual(expected,{surface:'wizard',port:0,native_index:0,
    port_guid:['wrong-success-port','wrong-ambiguous-port'].includes(fault)?'other-port':'port'});
   if(release){
-   assert.deepEqual(ui.gestures,[{verb:'click',ref:'ui-close'}]);
+   assert.deepEqual(ui.gestures,closes?[{verb:'click',ref:'ui-close'}]:[]);
    finalized++;
    return {verified:true,...port,surface:'graph',phase:'released'};
   }
@@ -859,7 +931,8 @@ for(const fault of [
   if(quiet)throw Error('Opened port wizard owner differs');
   return {verified:true,...port,surface:'wizard'};
  };
- const f=fixture({type:'programming.python',execute:async code=>{
+ const f=fixture({type:'programming.python',retainedWorkspace,execute:async code=>{
+  if(checksDraft(code))return unchangedDraft;
   assert.ok(code.includes('"receipt_read":true'));assert.ok(code.includes('"receipt_id":"apply:n7"'));
   assert.ok(code.includes('"receipt_signature":"opening-signature"'));
   return {status:'SUCCEEDED',action_key:'operation.inspect',action_revision:'1',operation_id:'apply',phase:'observed',
@@ -897,7 +970,7 @@ for(const fault of [
  }
  assert.equal(f.runtime.hasUnsettledWork(),!canRelease);
  assert.deepEqual(ui.gestures,closes?[{verb:'click',ref:'ui-close'}]:[]);
- assert.equal(finalized,fault==='none'?1:0);
+ assert.equal(finalized,closes||fault==='already-closed'?1:0);
 });
 
 for(const fault of [null,'foreign','transport','cleanup'])test('JSON configure refusal releases only its own settled draft: '+fault,async()=>{

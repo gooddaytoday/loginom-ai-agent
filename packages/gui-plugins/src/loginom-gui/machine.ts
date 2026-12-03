@@ -242,7 +242,9 @@ export function transitionUpload(state: UploadState, event: UploadEvent): Upload
 
 type Draft = { url: string; username: string; password: string; noPassword: boolean }
 
-type Form = { status: Status; draft: Draft }
+type ConnectionStatus = Status & { reachable?: boolean }
+
+type Form = { status: ConnectionStatus; draft: Draft }
 
 type SavedIdentity = Pick<Status, "revision" | "url" | "username" | "hasPassword"> & { kind: "save" }
 
@@ -270,7 +272,7 @@ type Event =
   | { type: "application"; revision: number; generation: number; now: number }
   | { type: "edit"; patch: Partial<Draft> }
   | { type: "submit"; submit: "check" | "save"; now: number }
-  | { type: "status"; attempt: number; result: StatusResult | undefined; now: number }
+  | { type: "status"; attempt: number; result: StatusResult | { ok: true; value: ConnectionStatus } | undefined; now: number }
   | { type: "saved"; attempt: number; result: StatusResult; now: number }
   | { type: "recovered"; attempt: number; result: StatusResult | undefined; now: number }
   | { type: "checked"; attempt: number; result: CheckResult }
@@ -294,7 +296,7 @@ export const statusPollDelay = 1_000
 
 export const initial: State = { type: "unavailable", attempt: 0 }
 
-function form(status: Status): Form {
+function form(status: ConnectionStatus): Form {
   return {
     status,
     draft: {
@@ -674,13 +676,16 @@ export function view(state: State) {
   const form = "draft" in state ? state : undefined
   const issue = state.type === "editing" || state.type === "unavailable" ? state.issue : undefined
 
+  const connected = form?.status.state === "ready" && !form.status.browserFailed && !form.status.recoveryPending
+    ? form.status
+    : undefined
+
   return {
     draft: form?.draft,
     status: form?.status,
     awaitingActivation: "submitted" in state && !!state.submitted,
-    connected: form?.status.state === "ready" && !form.status.browserFailed && !form.status.recoveryPending
-      ? form.status
-      : undefined,
+    connected,
+    reachable: connected?.reachable === true,
     message: message(state),
     pendingCleanupFailed: form?.status.pendingCleanupFailed,
     canAcknowledge: state.type === "editing" && !!state.status.pendingNotice,

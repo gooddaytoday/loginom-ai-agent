@@ -31,7 +31,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Option, Schema } from "effect"
 import { local, type Profile } from "./access"
-import { exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
+import { confirmedLocalExport, exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
 import { exactScanReceipt } from "./file-profile-core"
 import { ServiceHost } from "./host"
 import { changedCheckedSource, improvementKey } from "./package-check"
@@ -419,7 +419,9 @@ export async function dockTools(input: {
     const fields: Readonly<Record<string, unknown>> = Option.getOrUndefined(decodeHostFields(result._meta?.loginomFields)) ?? {}
     const { export: candidate, ...host } = fields
     const file = !result.isError && task ? Option.getOrUndefined(decodeExport(candidate)) : undefined
-    const recorded = file ? input.recordExport(call.sessionID, task, exportRecord(file)) : undefined
+    const recorded = file
+      ? input.recordExport(call.sessionID, task, exportRecord(file), confirmedLocalExport(file, result._meta?.outputFiles))
+      : undefined
     const schemaRef = name === "dock_prepare" ? decodeSchemaRef(host) : undefined
     if (schemaRef?._tag === "Some" && forwarded.intent !== "existing_workflow") {
       // A new package supersedes the previous local file. Storage failure does not invalidate the prepared window.

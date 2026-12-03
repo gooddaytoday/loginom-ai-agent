@@ -345,7 +345,7 @@ export default function CatalogPage() {
                       when={isReady(item)}
                       fallback={<span class="text-sm font-medium">{t("catalog.soon")}</span>}
                     >
-                      <span class="text-xs text-v2-text-text-muted">{t("catalog.included")}</span>
+                      <span class="text-xs text-v2-text-text-muted">{t("catalog.available")}</span>
                     </Show>
                   </div>
                 </article>

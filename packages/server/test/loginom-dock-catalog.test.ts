@@ -13,6 +13,7 @@ import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Location } from "@opencode/schema/location"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Skill } from "@opencode/schema/skill"
@@ -1107,9 +1108,14 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
     () =>
       Effect.gen(function* () {
         const destination = "/server/exports/отчёт.csv"
+        const localPath = path.join((yield* tmpdirScoped("loginom-export-local-")).path, "отчёт.csv")
         const longDestination = "/server/exports/" + Array(9).fill("界".repeat(75)).join("/") + "/отчёт.csv"
         expect(Buffer.byteLength(longDestination)).toBe(2064)
         const step = { outcome: "completed", retryAvailable: false, persistence: "step_unsaved", save: null }
+        const manualEdits = {
+          edits: [{ kind: "node_renamed", guid: "node-first", from: "Старый экспорт", to: "Выгрузка отчёта" }],
+          omitted: 0,
+        }
         const started = Promise.withResolvers<void>()
         const finish = Promise.withResolvers<void>()
         const busyStarted = Promise.withResolvers<void>()
@@ -1185,9 +1191,10 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                   {
                     ...reply,
                     _meta: {
-                      outputFiles: [{ artifact_id: file.artifact_id, path: "/runtime/private.csv", name }],
+                      outputFiles: [{ artifact_id: file.artifact_id, path: localPath, name }],
                       loginomFields: {
                         step,
+                        ...(id === "first" && tool === "dock_node_resume" ? { manualEdits, verificationStale: true } : {}),
                         export: {
                           artifactId: file.artifact_id,
                           verificationId: file.verification_id,
@@ -1257,6 +1264,8 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           state: "settled",
           status: "SUCCEEDED",
           step,
+          manualEdits,
+          verificationStale: true,
           files: [{ artifactId: "artifact-first", name: "отчёт.csv", bytes: 24 }],
           export: {
             artifactId: "artifact-first",
@@ -1288,7 +1297,36 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect(yield* test.call("/api/rpc/loginom.appVerified/summary", {
           input: { sessionID: id, promptID: active.id },
         })).toMatchObject({ status: 200, body: { output: { facts: [] } } })
+        const lookup = (sessionID: string, name = "отчёт.csv", inputSessionID = sessionID) =>
+          test.call(`/api/experimental/rpc/session/${sessionID}/loginom.exports/localFile`, {
+            input: { sessionID: inputSessionID, artifactId: "artifact-first", name },
+          })
+        expect(yield* lookup(id)).toEqual({ status: 200, body: { output: { path: localPath } } })
+        expect(yield* lookup(id, "другой.csv")).toEqual({ status: 200, body: { output: null } })
+        expect(yield* test.call("/api/rpc/loginom.exports/localFile", {
+          input: { sessionID: id, artifactId: "artifact-first", name: "отчёт.csv" },
+        })).toMatchObject({ status: 400, body: { type: "rpc.invalid_input" } })
+
+        const source = yield* test.call(`/api/experimental/session/${id}/export?sanitize=false`)
+        expect(source.status).toBe(200)
+        const imported = Session.ID.create()
+        const user = source.body.data.messages.find((message: { id: string }) => message.id === active.id)
+        const assistant = source.body.data.messages.find((message: { id: string }) => message.id === calls[1].messageID)
+        const importedPrompt = SessionMessage.ID.create()
+        expect(yield* test.call("/api/experimental/session/import", {
+          info: { ...source.body.data.info, id: imported },
+          location: source.body.data.info.location,
+          messages: [
+            { ...user, id: importedPrompt },
+            { ...assistant, id: SessionMessage.ID.create(), metadata: { ...assistant.metadata, parentID: importedPrompt } },
+          ],
+        })).toMatchObject({ status: 200 })
+        expect((yield* test.calls(imported)).find((call) => call.name === "loginom_dock_node_resume")?.state)
+          .toMatchObject({ metadata: { outputFiles: [{ artifact_id: "artifact-first", path: localPath }] } })
+        expect(yield* lookup(imported)).toEqual({ status: 200, body: { output: null } })
+        expect(yield* lookup(imported, "отчёт.csv", id)).toMatchObject({ status: 400 })
         const forked = yield* test.sessions.fork({ sessionID: id })
+        expect(yield* lookup(forked.id)).toEqual({ status: 200, body: { output: null } })
         const copied = yield* test.sessions.messages({ sessionID: forked.id, order: "asc", type: "user" })
         expect(copied).toHaveLength(messages.length)
         const forkedCalls = yield* test.calls(forked.id)

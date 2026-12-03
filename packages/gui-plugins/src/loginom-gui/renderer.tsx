@@ -39,6 +39,7 @@ import { transitionDashboard, type DashboardState, type DashboardStore } from ".
 import { transitionImproveRequests, type ImproveRequest } from "./machine"
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
+import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
 import setupPackageSchema from "./package-schema/renderer"
 import { modelServerSetupID } from "./model-server-setup"
@@ -130,6 +131,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const protection = createStepProtection(() => ctx.sessions.current())
   const packageSchema = setupPackageSchema(ctx)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
+  registerFilesAndSteps(ctx)
   setupPackageChanges(ctx, packageSchema)
   closeConversation(ctx)
   registerNodeContext(ctx)

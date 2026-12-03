@@ -41,6 +41,27 @@ const contributors = "https://api.github.com/repos/anomalyco/opencode/contributo
 
 test.use({ serviceWorkers: "block" })
 
+for (const width of [1440, 390]) {
+  test(`appearance offers a theme selector without upstream documentation (${width})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await mockWorkspace(page, { name: "Appearance", seed: { locale: "ru" } })
+    await page.goto("/settings")
+
+    const settings = page.getByTestId("settings-screen")
+
+    if (width === 390) {
+      await settings.getByRole("button", { name: "Общие", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: "Внешний вид", exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: "Внешний вид", exact: true }).click()
+    }
+
+    await expect(settings.getByRole("heading", { name: "Внешний вид", exact: true })).toBeVisible()
+    await expect(settings.locator('[data-action="settings-theme"]')).toBeEnabled()
+    await expect(settings.locator('a[href*="opencode.ai"]')).toHaveCount(0)
+  })
+}
+
 for (const { width, height, mode, scenario } of [
   { width: 1440, height: 900, mode: "resume", scenario: "resumes the original session (1440)" },
   { width: 390, height: 844, mode: "resume", scenario: "resumes the original session (390)" },
@@ -856,9 +877,9 @@ test("network settings fit a 390 px window and show the default port fallback", 
     .click()
   await expect(screen.getByText("Системный · настройки Windows")).toBeVisible()
   await expect(screen.getByText("Текущий порт — 28288")).toBeVisible()
-  await expect(
-    screen.getByText("Сохранённый порт 28289 недоступен. Служба использует порт по умолчанию 28288."),
-  ).toBeVisible()
+  const status = screen.getByText("Сохранённый порт 28289 недоступен. Служба использует порт по умолчанию 28288.")
+  await expect(status).toBeVisible()
+  expect(await status.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(12)
   const panel = screen.getByRole("tabpanel")
   await expect
     .poll(() =>
@@ -908,6 +929,14 @@ test("network settings confirm a saved port using status after the save request 
   } finally {
     stall.resolve()
   }
+})
+
+test("opening settings from a conversation focuses its first field", async ({ page }) => {
+  await openSession(page, { name: "Settings from conversation" })
+  await page.keyboard.press("Control+,")
+  const settings = page.getByTestId("settings-screen")
+  const layout = settings.getByRole("group", { name: "Interface layout" })
+  await expect(layout.getByRole("radio", { checked: true })).toBeFocused()
 })
 
 test("profile instructions retain an unsaved draft after a failed save and enforce the UTF-8 limit", async ({ page }, testInfo) => {
@@ -4148,12 +4177,19 @@ test("providers: the Russian dialog lists other providers and warns when saving 
   await picker.getByRole("region", { name: "Остальные", exact: true }).getByText(title, { exact: true }).click()
 
   const form = page.getByRole("dialog", { name: title, exact: true })
+  await expect(
+    form.getByText("Сервер принимает запросы в том же формате, что и OpenAI.", { exact: false }),
+  ).toBeVisible()
   await form.getByLabel("Адрес", { exact: true }).fill(address)
-  await form.getByLabel("Ключ (необязательно)", { exact: true }).fill("1234567")
+  const key = form.getByLabel("Ключ API (необязательно)", { exact: true })
+  await expect(key).toHaveAccessibleDescription("Если сервер требует ключ, возьмите его в настройках сервера или у его администратора.")
+  await key.fill("1234567")
   await form.getByRole("button", { name: "Найти модели", exact: true }).click()
   await expect(form.getByRole("radio", { name: "alpha", exact: true })).toBeChecked()
   await form.getByRole("button", { name: "Подключить", exact: true }).click()
-  await expect(page.getByText("Короткий ключ не защищается при выводе ошибок", { exact: true })).toBeVisible()
+  const notice = page.getByText("Короткий ключ не защищается при выводе ошибок", { exact: true })
+  await expect(notice).toBeVisible()
+  await expect.poll(() => notice.evaluate((element) => element.getBoundingClientRect().top)).toBeLessThan(160)
 })
 
 test("providers: a partial custom server removal explains the failure and can be retried", async ({ page }) => {
