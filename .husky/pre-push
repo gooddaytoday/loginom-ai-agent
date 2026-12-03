@@ -1,6 +1,9 @@
 #!/bin/sh
 set -e
-bun run secrets push "$1"
+# Keep Git's stdin intact for the scanner and the scope check, including trailing newlines.
+push_input=$(cat && printf '.')
+push_input=${push_input%.}
+printf '%s' "$push_input" | bun run secrets push "$1"
 # Check if bun version matches package.json
 # keep in sync with packages/script/src/index.ts semver qualifier
 bun -e '
@@ -18,6 +21,12 @@ if (process.versions.bun !== expectedBunVersion) {
   console.warn(`Warning: Bun version ${process.versions.bun} differs from expected ${expectedBunVersion}`);
 }
 '
+scope_status=0
+printf '%s' "$push_input" | node scripts/git-hooks/pre-push-needs-typecheck.mjs --push "$1" || scope_status=$?
+if [ "$scope_status" -eq 10 ]; then
+  echo "Docs-only push detected: skipping typecheck (secret scan passed)"
+  exit 0
+fi
 if [ "${LOGINOM_NODE_WORKFLOW:-}" = cli ]; then
   export PATH="$PWD/packages/opencode/node_modules/.bin:$PATH"
   echo "Checking CLI packages: Core, Agent, Host"
@@ -25,5 +34,5 @@ if [ "${LOGINOM_NODE_WORKFLOW:-}" = cli ]; then
   (cd packages/opencode && bun typecheck)
   (cd packages/loginom-host && bun typecheck)
 else
-  bun typecheck
+  bun turbo typecheck --concurrency=2
 fi
