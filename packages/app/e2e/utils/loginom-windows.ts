@@ -3,6 +3,7 @@ import type { OpenCodeEvent } from "@opencode/client/promise"
 import { Predicate } from "effect"
 import { pageMessagesFrom, seed, SERVER, sessionHref, T0 } from "./app"
 import { packageNodeGuids, savedPackageFixture } from "./loginom-schema"
+import { MockUnsupported } from "./mock-api"
 import type { MockServerConfig } from "./mock-server"
 import { fixture, mockStressTimeline } from "./session-fixture"
 
@@ -228,7 +229,10 @@ export async function openLoginomWindowFixture(
         return { output: { snapshot: schemaAvailable ? savedPackageFixture : null } }
       }
 
-      if (!options.noWindowList && rpcID === "loginom.windows" && method === "list") return { output: windows }
+      if (rpcID === "loginom.windows" && method === "list")
+        return options.noWindowList
+          ? new MockUnsupported({ message: "The mock server has no loginom.windows.list RPC" })
+          : { output: windows }
     },
   })
 

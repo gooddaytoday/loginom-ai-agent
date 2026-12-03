@@ -50,7 +50,7 @@ export const incumbent = Effect.fn("service.incumbent")(function* (
 /** Ensure a healthy, compatible local service is running. */
 export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOptions = {}) {
   const timing = ensureTiming(options)
-  const pool = contenderPool(timing)
+  const pool = contenderPool(timing, options.parallelStarts)
   let timeouts: { readonly info: Info; readonly count: number } | undefined
   let announced = false
   const announce = (reason: "missing" | "version-mismatch", previousVersion?: string) =>
@@ -65,7 +65,7 @@ export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOpti
     const env = yield* Effect.tryPromise(() => PtyHandoff.environment(options.file ?? fallback(), options.env))
     return yield* Effect.try({
       try: () => {
-        return spawnServiceContender(command, args, env)
+        return spawnServiceContender(command, args, env, options.onStderrLine)
       },
       catch: (cause) => new Error("Failed to start server", { cause }),
     })
