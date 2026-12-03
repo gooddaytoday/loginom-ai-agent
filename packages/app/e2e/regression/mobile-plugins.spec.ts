@@ -1,3 +1,4 @@
+import { expectTargetSize, narrowViewports } from "../utils/narrow-layout"
 import { expect, test, type Page, type Request } from "@playwright/test"
 import { sessionHref } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
@@ -313,3 +314,14 @@ test("summary drawer dismisses by backdrop, Escape, and drag", async ({ page }) 
     await expect(more).toBeFocused()
   }
 })
+
+for (const viewport of narrowViewports) {
+  test(`narrow layout: All files has extra target height at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await mockStressTimeline(page)
+    await page.goto(sessionHref(fixture.targetID))
+    await openFiles(page)
+    const files = page.locator('[data-slot="session-mobile-files"]')
+    await expectTargetSize(files.getByRole("button", { name: "All files", exact: true }), 28)
+  })
+}

@@ -1,3 +1,4 @@
+import { expectTargetSize, expectTextToFit, narrowViewports } from "../utils/narrow-layout"
 import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
 import { Schema } from "effect"
@@ -5262,5 +5263,28 @@ for (const viewport of [
         .poll(() => main.evaluate((element) => element.scrollWidth - element.clientWidth))
         .toBeLessThanOrEqual(1)
     }
+  })
+}
+
+for (const viewport of narrowViewports) {
+  test(`narrow layout: interface mode names fit at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await mockWorkspace(page, { name: "Interface modes", seed: { locale: "ru" } })
+    await page.goto("/settings")
+    const modes = page.getByRole("group", { name: "Вид интерфейса", exact: true })
+    await modes.scrollIntoViewIfNeeded()
+
+    for (const name of ["Вкладки сверху", "Вкладки сбоку"]) {
+      await expectTextToFit(modes.getByText(name, { exact: true }))
+    }
+  })
+
+  test(`narrow layout: more providers has a full-size target at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await mockWorkspace(page, { name: "Providers", seed: { locale: "ru" } })
+    await page.goto("/settings?tab=providers")
+    const more = page.getByRole("button", { name: "Показать больше провайдеров", exact: true })
+    await more.scrollIntoViewIfNeeded()
+    await expectTargetSize(more)
   })
 }

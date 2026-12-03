@@ -1,3 +1,4 @@
+import { expectTextToFit, narrowViewports } from "../utils/narrow-layout"
 import type { OpenCodeEvent } from "@opencode/client/promise"
 import { expect, test, type Page } from "@playwright/test"
 import {
@@ -804,3 +805,28 @@ test("sidebar search shrinks with results while its field stays anchored through
   await expect.poll(async () => (await geometry()).inputTop).toBeCloseTo(initial.inputTop, 0)
   await expect(input).toBeFocused()
 })
+
+for (const viewport of narrowViewports) {
+  test(`narrow layout: conversation search shows distinguishing title endings at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const titles = [1, 2].map((number) => `Продажи по регионам и категориям товаров · выгрузка ${number}`)
+    const sessions = titles.map((title, index) => ({ id: `ses_search_sales_${index}`, title }))
+    await mockWorkspace(page, { name: "Сводка продаж", sessions, seed: { locale: "ru", tabs: [] } })
+    await page.goto("/")
+    await expect(page.getByRole("button", { name: "Вкладки", exact: true })).toBeVisible()
+    await page.keyboard.press("ControlOrMeta+Shift+F")
+    const dialog = page.getByRole("dialog")
+    await dialog.getByRole("combobox").fill("Продажи по регионам")
+
+    for (const title of titles) {
+      const result = dialog.getByRole("option", { name: new RegExp(title) })
+      await expect(result).toBeInViewport({ ratio: 1 })
+      const label = result.getByText(title, { exact: true })
+      await expectTextToFit(label)
+      const lines = await label.evaluate(
+        (element) => element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight),
+      )
+      expect(lines).toBeLessThanOrEqual(2)
+    }
+  })
+}

@@ -37,7 +37,7 @@ export default function SessionMobileFiles(props: { session: MountedSession; scr
     <div data-slot="session-mobile-files" data-browsing={browsing()} class="flex h-full min-h-0 flex-col">
       <div data-slot="session-mobile-files-header" class="relative flex h-10 shrink-0 items-center">
         <Button
-          size="small"
+          size="normal"
           variant="ghost"
           class="shrink-0 mx-2"
           onClick={() => shared.filter.setBrowsing(props.session.key, true)}
