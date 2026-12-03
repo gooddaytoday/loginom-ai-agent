@@ -90,7 +90,7 @@ export { registerWindowRpc } from "./browser-window"
 export { registerPackageReferencesRpc } from "./package-references"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
-export { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
+export { isModelServerID, modelServerIDFamily } from "@loginom-ai-agent/loginom-host/model-server-id"
 export { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
 
 export const instructionsKey = "profile-instructions"
