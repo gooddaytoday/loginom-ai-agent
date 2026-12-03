@@ -228,6 +228,29 @@ try {
   перенаправление на запрещённый origin. У второго двойника ожидается 0
   обращений. Не используйте счётчики `probe` как результат полной проверки.
 
+### Самостоятельные команды подключения CLI
+
+Остановите службу CLI, чтобы она освободила профиль. В изолированной сети
+подготовьте двойника Loginom вне loopback и отдельный контрольный на loopback.
+Для `loginom check --headless --format=json` заранее сохраните подключение к
+каждому двойнику в своём профиле при `online`. Для
+`loginom setup --headless --format=json --stdin-json` передайте URL текущего
+двойника и тестовые учётные данные через stdin. При каждом вызове фиксируйте
+код выхода, состояние или код ответа и дельту запросов у этого двойника.
+
+| Действующий режим | Адрес Loginom | `loginom check` | `loginom setup` | Запросы у двойника на один вызов |
+| --- | --- | --- | --- | --- |
+| `online` | Вне loopback | 0, `LOGINOM_CONNECTION_VALID` | 0, `ready` | Есть `POST /login` |
+| `intranet`, точный origin в `allowedDestinations` | Вне loopback | 0, `LOGINOM_CONNECTION_VALID` | 0, `ready` | Есть `POST /login` |
+| `intranet`, origin отсутствует в допуске | Вне loopback | 1, `LOGINOM_LOGIN_UNAVAILABLE` | 1, `LOGINOM_LOGIN_UNAVAILABLE` | 0 DNS, TCP и HTTP |
+| `device` | Вне loopback | 1, `LOGINOM_LOGIN_UNAVAILABLE` | 1, `LOGINOM_LOGIN_UNAVAILABLE` | 0 DNS, TCP и HTTP |
+| Ошибка политики, действующий режим `device` | Вне loopback | 1, `LOGINOM_LOGIN_UNAVAILABLE` | 1, `LOGINOM_LOGIN_UNAVAILABLE` | 0 DNS, TCP и HTTP |
+| `online`, оба случая `intranet`, `device` и ошибка политики | Loopback | 0, `LOGINOM_CONNECTION_VALID` | 0, `ready` | Есть `POST /login` |
+
+При отсутствующем файле выберите строку по действующему режиму профиля.
+После отказа `setup` проверьте, что `loginom status --format=json` показывает
+прежнюю ревизию и адрес. Снимайте счётчики отдельно для каждой команды.
+
 ### Смена политики при работающей службе
 
 Запишите PID службы и начните с `online`. Откройте терминал и начните
