@@ -82,7 +82,25 @@ test("E9 · Черновик из каталога сохраняет сообщ
     const source = page.getByRole("button", { name: /Шлюз C · e9/ })
     await expect(source).toBeVisible()
     await gateScreenshot(page, info, "e9-picker")
+    const visibleBefore = await gate.sessions()
+    const archivedBefore = await gate.sessions("?archived=true")
+    const prompted = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    await page.route(/\/api\/session\/[^/]+\/prompt$/, async (route) => {
+      prompted.resolve()
+      await release.promise
+      await route.continue()
+    }, { times: 1 })
     await source.click()
+
+    try {
+      await prompted.promise
+      expect(await gate.sessions()).toEqual(visibleBefore)
+      expect(await gate.sessions("?archived=true")).toEqual(archivedBefore)
+    } finally {
+      release.resolve()
+    }
+
     await expect(page.getByRole("textbox", { name: "Название", exact: true })).toHaveValue(gateSkill.draft.name)
     await expect(page.getByRole("textbox", { name: "Когда агент его применяет", exact: true })).toHaveValue(
       gateSkill.draft.description,

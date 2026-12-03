@@ -164,6 +164,14 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
     editor,
     model,
     submit,
+    async sessions(query = "") {
+      const response = await page.request.get(`${ready.origin}/api/session${query}`)
+      await expect(response).toBeOK()
+
+      return Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) }))(
+        await response.json(),
+      ).data
+    },
     async messages() {
       const response = await page.request.get(`${ready.origin}/api/session/${ready.session}/message?limit=200`)
       await expect(response).toBeOK()
