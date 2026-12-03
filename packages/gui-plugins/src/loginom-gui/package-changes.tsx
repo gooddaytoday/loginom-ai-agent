@@ -5,7 +5,7 @@ import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
 import { For, Match, Show, Switch, createMemo, getOwner, onCleanup, onMount, runWithOwner } from "solid-js"
 import type definition from "./index"
-import { canRecover, loadedOutcome, type Action, type Outcome, type Replacement } from "./package-changes-machine"
+import { canRecover, loadedOutcome, transition, type Action, type Event, type Outcome, type Replacement, type State } from "./package-changes-machine"
 import { createPackageChangeActions, type PackageChangeActions } from "./package-changes-model"
 import { comparisonRows, nodeRows, packageChangeDiagram, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
@@ -74,10 +74,19 @@ export function PackageChangesCard(props: {
   const ctx = usePlugin<typeof definition>()
   const cardOwner = getOwner()
   const card = () => props.changes
-  const pendingReplacement = () => props.replacements.pending(props.session, card())
-  const submitted = pendingReplacement()
-  const actions = submitted ?? props.actions ?? createPackageChangeActions()
-  const { state, send } = actions
+  const actions = props.actions ?? createPackageChangeActions()
+  const { state, send, setState } = actions
+  const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
+
+  const pendingReplacement = () => {
+    const request = replacementRequest()
+
+    return request !== undefined && request.result() === undefined
+  }
+
+  function applyReplacement(result: State) {
+    setState({ ...result, openFailed: state().openFailed })
+  }
 
   const session = () => {
     if (props.actionsOnly) {
@@ -104,8 +113,14 @@ export function PackageChangesCard(props: {
 
     if (state().kind === "confirming") send({ kind: "cancel" })
   })
+
+  createKeyed(() => replacementRequest()?.result(), applyReplacement)
+
   onMount(() => {
-    if (!submitted) send({ kind: "refresh" })
+    send({ kind: "refresh" })
+
+    if (state().outcome.kind === "pendingReplace") void readStatus()
+
     createKeyed(
       () => state().kind === "loading",
       () => void readStatus(),
@@ -114,6 +129,7 @@ export function PackageChangesCard(props: {
 
   async function readStatus() {
     const owner = props.session
+    const observedReplacement = replacementRequest()
 
     try {
       const { copyPath, revision } = card()
@@ -123,7 +139,10 @@ export function PackageChangesCard(props: {
       })
 
       if (controller.signal.aborted) return
-      send({ kind: "loaded", outcome: loadedOutcome(decodeStatus(reply)) })
+      const outcome = loadedOutcome(decodeStatus(reply))
+
+      props.replacements.reconcile(observedReplacement, outcome)
+      send({ kind: "loaded", outcome })
     } catch {
       if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
     }
@@ -304,7 +323,27 @@ export function PackageChangesCard(props: {
         }
       })()
 
-      if (action === "replace") props.replacements.track(current, card(), actions, work)
+      if (action === "replace") {
+        const settle = props.replacements.track(current, card())
+
+        const finish = (event: Event) => {
+          if (ctx.signal.aborted) return
+
+          settle(transition(actionState, event))
+
+          // A diagram visit can keep the originating action state after this card unmounts.
+          if (controller.signal.aborted) send(event)
+        }
+
+        void work.then(
+          (outcome) => finish({ kind: "success", outcome }),
+          (error) => finish({
+            kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error)), action), replacement,
+          }),
+        )
+
+        return
+      }
 
       const result = await work
 

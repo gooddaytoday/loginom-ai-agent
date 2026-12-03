@@ -6,6 +6,7 @@ export function createPackageChangeActions() {
 
   return {
     state,
+    setState,
     send: (event: Event) => setState((value) => transition(value, event)),
   }
 }

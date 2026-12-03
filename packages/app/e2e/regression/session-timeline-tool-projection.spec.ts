@@ -725,7 +725,11 @@ for (const reload of [false, true]) {
 
 for (const newTimeline of [false, true]) {
   test(`keeps the confirmation active when final reply text is replayed (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
-    const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, { newTimeline })
+    const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, {
+      newTimeline,
+      width: page.viewportSize()?.width,
+    })
+
     const replace = card.getByRole("button", { name: "Заменить исходный…" })
     const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
     const backgroundCard = page.getByRole("region", { name: "Изменения пакета", includeHidden: true })
@@ -841,6 +845,80 @@ for (const newTimeline of [false, true]) {
         expect(calls).toEqual([request])
         await card.scrollIntoViewIfNeeded()
         await page.screenshot({ path: testInfo.outputPath("package-changes-replaced.png"), animations: "disabled" })
+      })
+    }
+
+    for (const failedReplaceResponse of ["disconnect", "unavailable"] as const) {
+      test(`keeps an uncertain replacement after viewing the schema (${failedReplaceResponse}, ${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+        const response = Promise.withResolvers<void>()
+        const state = packageChangesState()
+
+        const { card, calls, copy, original, backup, backupRecordID, revision, sessionID, statusReads, timeline } =
+          await setupPackageChanges(page, {
+            newTimeline,
+            openReply: "new-text",
+            review: "changes",
+            width,
+            failedReplaceResponse,
+            beforeReplaceResponse: () => response.promise,
+            state,
+          })
+
+        const replace = card.getByRole("button", { name: "Заменить исходный…" })
+        const resume = card.getByRole("button", { name: "Завершить замену" })
+        const schema = page.getByRole("main").filter({ has: page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" }) })
+        const schemaCard = schema.getByRole("region", { name: "Изменения пакета" })
+        const returnToConversation = schema.getByRole("button", { name: "Вернуться к разговору" })
+        const openSchema = card.getByRole("button", { name: "Посмотреть на схеме" })
+        const request = { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }
+
+        try {
+          await replace.click()
+          await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+            .getByRole("button", { name: "Заменить", exact: true }).click()
+          await expect.poll(() => calls).toEqual([request])
+          await timeline.send(partUpdated(textPart(finalPartID, "Сценарий продаж обновлён.", finalMessageID)))
+          await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeVisible()
+
+          await expect(replace).toBeDisabled()
+        } finally {
+          response.resolve()
+        }
+
+        await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+        await expect(resume).toBeEnabled()
+        const readsBeforeSchema = statusReads()
+
+        await openSchema.click()
+        await expect(schemaCard.getByRole("button", { name: "Завершить замену" })).toBeEnabled()
+        await expect.poll(statusReads).toBeGreaterThan(readsBeforeSchema)
+        const readsOnSchema = statusReads()
+
+        await returnToConversation.click()
+        await expect.poll(statusReads).toBeGreaterThan(readsOnSchema)
+        await expect(resume).toBeEnabled()
+        await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+        await expect(replace).toHaveCount(0)
+        expect(calls).toEqual([request])
+
+        await card.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath("package-changes-uncertain.png"), animations: "disabled" })
+        await openSchema.click()
+        await expect(schemaCard.getByRole("button", { name: "Завершить замену" })).toBeEnabled()
+
+        if (failedReplaceResponse === "disconnect") {
+          await returnToConversation.click()
+          state.outcome = { kind: "replaced", path: original, backupPath: backup, recordID: backupRecordID }
+          await openSchema.click()
+        } else {
+          await schemaCard.getByRole("button", { name: "Завершить замену" }).click()
+        }
+
+        await expect(schemaCard.getByRole("status")).toContainText(backup)
+        await returnToConversation.click()
+        await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
+        await expect(resume).toHaveCount(0)
+        expect(calls).toEqual(failedReplaceResponse === "disconnect" ? [request] : [request, request])
       })
     }
   }

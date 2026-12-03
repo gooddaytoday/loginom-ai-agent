@@ -102,6 +102,7 @@ export async function setupPackageChanges(
     // The session reports idle before the final assistant reply arrives.
     openReply?: "empty-text" | "new-text"
     beforeReplaceResponse?: () => Promise<void>
+    failedReplaceResponse?: "disconnect" | "unavailable"
     changed?: boolean
     legacySchemaUrl?: boolean
     saveDenied?: "policy" | "folder"
@@ -374,6 +375,20 @@ export async function setupPackageChanges(
     },
   })
 
+  if (options.failedReplaceResponse) {
+    await page.route((url) => url.pathname.endsWith("/loginom.package-copy/replace-original"), async (route) => {
+      const input = Option.getOrUndefined(decodeRequest(route.request().postDataJSON()))?.input
+
+      calls.push({ method: "replace-original", input })
+
+      if (options.beforeReplaceResponse) await options.beforeReplaceResponse()
+
+      if (options.failedReplaceResponse === "disconnect") return route.abort("connectionreset")
+
+      await route.fulfill({ status: 503, json: { message: "Подтверждение потеряно." } })
+    }, { times: 1 })
+  }
+
   return {
     card: page.getByRole("region", { name: "Изменения пакета" }),
     calls,
@@ -407,6 +422,7 @@ export async function setupPackageChanges(
     },
     sessionID,
     version,
+    original,
     backup,
     copy,
     revision,
