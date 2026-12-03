@@ -43,6 +43,21 @@ export function windowsSigner(executable: string) {
 
 if (import.meta.main) {
   const policy = windowsSigning()
-  await Bun.write(process.argv[2], JSON.stringify(policy, null, 2) + "\n")
+  const [output, candidate] = process.argv.slice(2)
+  if (output === "--verify") {
+    if (!candidate) throw Error("Required: --verify <windows-signing.json>")
+    const actual: unknown = await Bun.file(candidate).json()
+    if (
+      !actual ||
+      typeof actual !== "object" ||
+      !("status" in actual) ||
+      !("identity" in actual) ||
+      actual.status !== policy.status ||
+      actual.identity !== policy.identity
+    )
+      throw Error("RELEASE_WINDOWS_SIGNING_MISMATCH")
+  } else {
+    await Bun.write(output, JSON.stringify(policy, null, 2) + "\n")
+  }
   console.log(policy.status === "none" ? policy.note : "signing: authenticode")
 }

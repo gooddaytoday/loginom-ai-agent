@@ -14,7 +14,14 @@ on:
       feed:
         description: Validated built-in feed URL for a tagged release
         type: string
+    # Required mappings can be empty until release signing is provisioned.
     secrets:
+      AZURE_TRUSTED_SIGNING_ENDPOINT: { required: true }
+      AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: { required: true }
+      AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE: { required: true }
+      AZURE_CLIENT_ID: { required: true }
+      AZURE_TENANT_ID: { required: true }
+      AZURE_CLIENT_SECRET: { required: true }
       LOGINOM_UPDATES_S3_READ_ACCESS_KEY:
         required: false
       LOGINOM_UPDATES_S3_READ_SECRET_KEY:
@@ -183,7 +190,7 @@ jobs:
           AZURE_CLIENT_ID: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets.AZURE_CLIENT_ID || '' }}
           AZURE_TENANT_ID: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets.AZURE_TENANT_ID || '' }}
           AZURE_CLIENT_SECRET: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets.AZURE_CLIENT_SECRET || '' }}
-          LOGINOM_WINDOWS_PUBLISHER: ${{ vars.LOGINOM_WINDOWS_PUBLISHER }}
+          LOGINOM_WINDOWS_PUBLISHER: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && vars.LOGINOM_WINDOWS_PUBLISHER || '' }}
           LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
           LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
         run: |

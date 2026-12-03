@@ -19,8 +19,10 @@ test("the published signing policy is explicit without credentials and incomplet
   const root = await mkdtemp(join(tmpdir(), "loginom-signing-policy-"))
   try {
     const policy = join(root, "windows-signing.json")
-    const run = (values: Record<string, string>) =>
-      Bun.spawnSync([process.execPath, script, policy], { env: { ...process.env, ...unsignedEnv, ...values } })
+    const run = (values: Record<string, string>, ...options: string[]) =>
+      Bun.spawnSync([process.execPath, script, ...options, policy], {
+        env: { ...process.env, ...unsignedEnv, ...values },
+      })
     const unsigned = run({})
     expect(unsigned.exitCode).toBe(0)
     expect(unsigned.stdout.toString().trim()).toBe("signing: none (как 0.4.5)")
@@ -30,7 +32,29 @@ test("the published signing policy is explicit without credentials and incomplet
       notarized: false,
       note: "signing: none (как 0.4.5)",
     })
-    expect(run({ AZURE_CLIENT_SECRET: "fixture" }).exitCode).not.toBe(0)
+    const signedEnv = { ...fakeSecrets, LOGINOM_WINDOWS_PUBLISHER: "Fixture publisher" }
+    const partial = { AZURE_CLIENT_SECRET: fakeSecrets.AZURE_CLIENT_SECRET }
+    const rejected = run(partial)
+    expect(rejected.exitCode).not.toBe(0)
+    expect(rejected.stderr.toString()).toContain("Incomplete Windows Artifact Signing configuration")
+    expect(run(partial, "--verify").exitCode).not.toBe(0)
+    expect(run({}, "--verify").exitCode).toBe(0)
+
+    const mismatched = run(signedEnv, "--verify")
+    expect(mismatched.exitCode).not.toBe(0)
+    expect(mismatched.stderr.toString()).toContain("RELEASE_WINDOWS_SIGNING_MISMATCH")
+
+    const signed = run(signedEnv)
+    expect(signed.exitCode).toBe(0)
+    expect(signed.stdout.toString().trim()).toBe("signing: authenticode")
+    expect(await Bun.file(policy).json()).toEqual({
+      status: "authenticode",
+      identity: signedEnv.LOGINOM_WINDOWS_PUBLISHER,
+      notarized: false,
+    })
+    expect(run(signedEnv, "--verify").exitCode).toBe(0)
+    expect(run({ ...signedEnv, LOGINOM_WINDOWS_PUBLISHER: "Other publisher" }, "--verify").exitCode).not.toBe(0)
+    expect(run({}, "--verify").exitCode).not.toBe(0)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

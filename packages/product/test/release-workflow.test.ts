@@ -160,12 +160,12 @@ describe("loginom-release workflow", () => {
     }
   })
 
-  test.each(platforms)("%s receives the tagged feed and only the S3 read keys", (platform) => {
+  test.each(platforms)("%s receives the tagged feed and its S3 read keys", (platform) => {
     expect(doc.jobs.plan.outputs.feed).toBe("${{ steps.release-config.outputs.feed }}")
     const call = doc.jobs[platform]
     expect(call.with.feed).toBe("${{ needs.plan.outputs.feed }}")
     const keys = ["LOGINOM_UPDATES_S3_READ_ACCESS_KEY", "LOGINOM_UPDATES_S3_READ_SECRET_KEY"]
-    expect(Object.keys(call.secrets).sort()).toEqual(keys)
+    expect(Object.keys(call.secrets).filter((key) => key.startsWith("LOGINOM_UPDATES_")).sort()).toEqual(keys)
     for (const key of keys) {
       expect(call.secrets[key]).toBe("${{ needs.plan.outputs.feed != '' && secrets." + key + " || '' }}")
     }
@@ -191,6 +191,39 @@ describe("loginom-release workflow", () => {
       const recipients = build.steps.filter((step: { env?: NodeJS.ProcessEnv }) => step.env?.[key])
       expect(recipients.map((step: { name: string }) => step.name)).toEqual([desktopStep[platform]])
       expect(recipients[0].env[key]).toBe("${{ secrets." + key + " }}")
+    }
+  })
+
+  test("only tagged Windows builds and their policy check receive Azure signing credentials", () => {
+    const windows = Bun.YAML.parse(read(".github/workflows/loginom-windows.yml")) as typeof doc
+    const names = [
+      "AZURE_TRUSTED_SIGNING_ENDPOINT",
+      "AZURE_TRUSTED_SIGNING_ACCOUNT_NAME",
+      "AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE",
+      "AZURE_CLIENT_ID",
+      "AZURE_TENANT_ID",
+      "AZURE_CLIENT_SECRET",
+    ]
+    const tag = "github.repository == 'gooddaytoday/loginom-ai-agent' && startsWith(github.ref, 'refs/tags/v')"
+    const call = doc.jobs.windows
+    const declarations = windows.on.workflow_call.secrets
+    const build = windows.jobs["build-package-test"]
+    const buildStep = build.steps.find((step: { name?: string }) => step.name === "Build Desktop and CLI from a clean checkout")
+    const verify = doc.jobs["verify-windows"]
+    const check = verify.steps.find((step: { name?: string }) => step.name === "Check the configured Windows signing policy")
+    expect(Object.keys(call.secrets).filter((name) => name.startsWith("AZURE_")).sort()).toEqual([...names].sort())
+    expect(build.env.LOGINOM_WINDOWS_RELEASE).toBe("${{ " + tag + " }}")
+    expect(verify.environment).toBe("${{ " + tag + " && 'release' || 'windows-candidate' }}")
+    expect(check.if).toBe(tag)
+    expect(check.run).toContain('windows-signing.ts --verify "$INPUT/windows-signing.json"')
+    expect(stepNames("verify-windows").indexOf(check.name)).toBeLessThan(
+      stepNames("verify-windows").indexOf("Write the manifest and verify every installer against it"),
+    )
+    for (const name of names) {
+      expect(call.secrets[name]).toBe("${{ " + tag + " && secrets." + name + " || '' }}")
+      expect(declarations[name]).toEqual({ required: true })
+      expect(buildStep.env[name]).toBe("${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets." + name + " || '' }}")
+      expect(check.env[name]).toBe("${{ secrets." + name + " }}")
     }
   })
 
