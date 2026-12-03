@@ -64,6 +64,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
 
     if (selected?.model) input.model = selected.model
 
+    const headers = input.sessionID ? { "x-opencode-session": input.sessionID } : undefined
     const timeout = AbortSignal.any([
       signal,
       AbortSignal.timeout(effect.type === "status" && effect.check ? 245_000 : 12_000),
@@ -73,7 +74,9 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
       void Promise.try(async () => {
         const directory = selected?.directory ?? (await profileDirectory(server, timeout))
 
-        return directory ? rpc?.status({ ...input, check: effect.check }, { location: { directory }, signal: timeout }) : undefined
+        return directory
+          ? rpc?.status({ ...input, check: effect.check }, { location: { directory }, headers, signal: timeout })
+          : undefined
       })
         .then(
           (status) => dispatch({ type: "status", attempt: effect.attempt, status }),
@@ -86,7 +89,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
 
     void Promise.try(async () => {
       const directory = selected?.directory ?? (await profileDirectory(server, timeout))
-      const content = directory && (await rpc?.report(input, { location: { directory }, signal: timeout }))
+      const content = directory && (await rpc?.report(input, { location: { directory }, headers, signal: timeout }))
       signal.throwIfAborted()
 
       if (!content) throw new Error("REPORT_UNAVAILABLE")

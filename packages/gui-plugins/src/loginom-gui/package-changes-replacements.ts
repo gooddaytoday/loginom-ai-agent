@@ -19,6 +19,12 @@ export function createReplacementRequests() {
 
   function settle(request: Request, result: State) {
     if (!requests().includes(request)) return
+
+    // A confirmed journal outcome can settle this request before its RPC returns.
+    const previous = request.result()
+
+    if (previous && previous.outcome.kind !== "pendingReplace") return
+
     request.publish(result)
 
     // Keep an uncertain receipt, including its exact retry selection, across mounts.
@@ -44,7 +50,7 @@ export function createReplacementRequests() {
       return (result: State) => settle(request, result)
     },
     reconcile(request: Request | undefined, outcome: Outcome) {
-      if (request?.result()?.outcome.kind !== "pendingReplace") return
+      if (!request) return
 
       if (outcome.kind === "replaced" || outcome.kind === "restored") settle(request, { kind: "ready", outcome })
     },
