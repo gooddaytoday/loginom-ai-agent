@@ -9,7 +9,7 @@ type AppToastOptions = Omit<ToastOptions, "icon"> & {
   icon?: IconProps["name"]
 }
 
-export function ToastRegion() {
+export function ToastRegion(props: { settingsOpen: boolean }) {
   const language = useLanguage()
 
   // A write can fail before this region mounts, so the notice waits in storage state until shown once.
@@ -27,7 +27,7 @@ export function ToastRegion() {
     <Toast.Region
       position={language.direction() === "rtl" ? "top-left" : "top-right"}
       offset={{ top: 64, left: 32, right: 32 }}
-      mobileOffset={{ top: 96, left: 16, right: 16 }}
+      mobileOffset={{ top: props.settingsOpen ? 96 : 64, left: 16, right: 16 }}
       swipeDirections={["top"]}
     />
   )

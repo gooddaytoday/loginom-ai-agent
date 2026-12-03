@@ -792,6 +792,7 @@
       ],
       "note": "The shared product network policy (CAT-07) controls public stand availability in the Loginom settings RPC.",
       "notes": {
+        "packages/app/src/shell/shell.tsx": "LAB-3372: Pass the active Settings state to the toast region so narrow toasts clear its navigation.",
         "packages/app/src/session/route.tsx": "LAB-2708: pass the visible transcript and owning session key to built-in tool renderers.",
         "packages/app/src/session/timeline/tool-renderers.tsx": "LAB-2708: retain latest-call identity for the connection card and the session key for step recovery.",
         "packages/plugin/src/gui/builtin.ts": "LAB-2708: retain the built-in connection and step recovery slots together.",
@@ -995,7 +996,7 @@
         "packages/gui-plugins/src/loginom-gui/package-changes-machine.ts": "LAB-2986: keep confirmation as a busy state and start the write only after acceptance.",
         "packages/gui-plugins/src/loginom-gui/model-server.tsx": "LAB-2986: explain the custom server API key at the input.",
         "packages/gui-plugins/src/loginom-gui/catalog-page.tsx": "LAB-2986: mark bundled entries as available.",
-        "packages/app/src/shell/notifications/toast.tsx": "LAB-2986: place application toasts below the titlebar, away from composer controls. LAB-3372: Keep narrow application toasts below the Settings header.",
+        "packages/app/src/shell/notifications/toast.tsx": "LAB-2986: place application toasts below the titlebar, away from composer controls. LAB-3372: Move narrow toasts below the header while Settings is active.",
         "packages/app/e2e/user-story/model-stop.spec.ts": "LAB-2986: expect the accepted Russian wording for a stopped agent. LAB-2386: verify that three conversation deletion confirmations release the composer when message lookups are slow.",
         "packages/server/test/loginom-package-variables.test.ts": "C3.7b HTTP coverage for schema and variables RPCs in one Location, including generation checks on stored projections.",
         "packages/client/src/promise/api.ts": "LAB-2987: define a local fetch hint for callers that need the app's longer response-header budget.",

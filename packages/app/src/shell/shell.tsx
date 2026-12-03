@@ -331,7 +331,7 @@ export default function Layout(props: ParentProps) {
           Last in order, so it stays below a bottom titlebar (also order-last, but earlier in the DOM). */}
       <div data-slot="composer-touch-bar-mount" class="order-last shrink-0" />
       <PluginSlot at="window.bottom" input={{}} />
-      <ToastRegion />
+      <ToastRegion settingsOpen={settings.active()} />
       <UploadToastHost />
     </div>
   )
