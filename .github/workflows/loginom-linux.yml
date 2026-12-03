@@ -14,6 +14,14 @@ on:
         description: Installation channel (dev, beta or prod)
         type: string
         default: dev
+      feed:
+        description: Validated built-in feed URL for a tagged release
+        type: string
+    secrets:
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY:
+        required: false
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY:
+        required: false
   workflow_dispatch:
 
 permissions:
@@ -48,6 +56,12 @@ jobs:
     env:
       LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
       LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ inputs.feed }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ inputs.feed != '' && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API || '' }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ inputs.feed != '' && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD || '' }}
+      LOGINOM_UPDATES_S3_ENDPOINT: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_ENDPOINT || '' }}
+      LOGINOM_UPDATES_S3_REGION: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_REGION || '' }}
+      LOGINOM_UPDATES_S3_BUCKET: ${{ inputs.feed != '' && vars.LOGINOM_UPDATES_S3_BUCKET || '' }}
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -128,6 +142,8 @@ jobs:
         env:
           # electron-vite bundles the whole backend into the main process; give V8 room for that bundle.
           NODE_OPTIONS: --max-old-space-size=6144
+          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
+          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
         run: bun run build
 
       - name: Desktop tests under a virtual display

@@ -45,7 +45,7 @@ describe("loginom-release workflow", () => {
     const version = JSON.parse(read("packages/desktop/package.json")).version
     const directory = await mkdtemp(join(tmpdir(), "loginom-release-plan-"))
     try {
-      const step = doc.jobs.plan.steps.at(-1).run
+      const step = doc.jobs.plan.steps.find((step: { id?: string }) => step.id === "version").run
       const output = join(directory, "output")
       const plan = (tag: string) =>
         Bun.spawnSync(["bash", "-e", "-c", step], {
@@ -111,9 +111,92 @@ describe("loginom-release workflow", () => {
     expect(doc.jobs.collect.steps.map((step: any) => step.with?.pattern).filter(Boolean)).toEqual(["loginom-release-*"])
   })
 
+  test.skipIf(process.platform === "win32")("a tagged plan requires GitHub and S3 and exports the mirror URL", async () => {
+    const root = resolve(import.meta.dir, "../../..")
+    const directory = await mkdtemp(join(tmpdir(), "loginom-release-feed-"))
+    try {
+      const step = doc.jobs.plan.steps.find((step: { id?: string }) => step.id === "release-config")
+      expect(step.if).toBe("github.event_name == 'push' && github.ref_type == 'tag'")
+      const output = join(directory, "output")
+      const head = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: root }).stdout.toString().trim()
+      const run = (overrides: NodeJS.ProcessEnv = {}) =>
+        Bun.spawnSync(["bash", "-e", "-c", step.run], {
+          cwd: root,
+          env: {
+            ...process.env,
+            GITHUB_REF_TYPE: "tag",
+            GITHUB_REF_NAME: "v" + JSON.parse(read("packages/desktop/package.json")).version,
+            GITHUB_OUTPUT: output,
+            LOGINOM_UPDATES_VERIFIED_SHA: head,
+            LOGINOM_UPDATES_FEEDS_OFF: "",
+            LOGINOM_AI_AGENT_UPDATE_FEED: "",
+            LOGINOM_AI_AGENT_UPDATE_GITHUB_API: "https://api.example.test/releases",
+            LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: "https://downloads.example.test/releases",
+            LOGINOM_UPDATES_S3_ENDPOINT: "https://s3.example.test",
+            LOGINOM_UPDATES_S3_REGION: "ru-central-1",
+            LOGINOM_UPDATES_S3_BUCKET: "updates-test",
+            LOGINOM_UPDATES_S3_READ_ACCESS_KEY: "tenant:fixture",
+            LOGINOM_UPDATES_S3_READ_SECRET_KEY: "fixture",
+            ...overrides,
+          },
+        })
+      for (const overrides of [
+        { LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: "" },
+        { LOGINOM_UPDATES_S3_READ_SECRET_KEY: "" },
+        { LOGINOM_UPDATES_S3_READ_ACCESS_KEY: "", LOGINOM_UPDATES_S3_READ_SECRET_KEY: "" },
+        { LOGINOM_UPDATES_FEEDS_OFF: "true" },
+        { LOGINOM_UPDATES_VERIFIED_SHA: "" },
+      ]) {
+        expect(run(overrides).exitCode).toBe(1)
+        expect(await Bun.file(output).exists()).toBe(false)
+      }
+      expect(run().exitCode).toBe(0)
+      expect(await Bun.file(output).text()).toBe("enabled=true\nfeed=https://updates-test.s3.example.test/\n")
+      await rm(output)
+      expect(run({ LOGINOM_AI_AGENT_UPDATE_FEED: "https://mirror.example.test/update/" }).exitCode).toBe(0)
+      expect(await Bun.file(output).text()).toBe("enabled=true\nfeed=https://mirror.example.test/update/\n")
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test.each(platforms)("%s receives the tagged feed and only the S3 read keys", (platform) => {
+    expect(doc.jobs.plan.outputs.feed).toBe("${{ steps.release-config.outputs.feed }}")
+    const call = doc.jobs[platform]
+    expect(call.with.feed).toBe("${{ needs.plan.outputs.feed }}")
+    const keys = ["LOGINOM_UPDATES_S3_READ_ACCESS_KEY", "LOGINOM_UPDATES_S3_READ_SECRET_KEY"]
+    expect(Object.keys(call.secrets).sort()).toEqual(keys)
+    for (const key of keys) {
+      expect(call.secrets[key]).toBe("${{ needs.plan.outputs.feed != '' && secrets." + key + " || '' }}")
+    }
+    const builder = Bun.YAML.parse(read(`.github/workflows/loginom-${platform}.yml`)) as typeof doc
+    const build = builder.jobs[platform === "windows" ? "build-package-test" : platform]
+    expect(build.env.LOGINOM_AI_AGENT_UPDATE_FEED).toBe("${{ inputs.feed }}")
+    for (const variable of [
+      "LOGINOM_AI_AGENT_UPDATE_GITHUB_API",
+      "LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD",
+      "LOGINOM_UPDATES_S3_ENDPOINT",
+      "LOGINOM_UPDATES_S3_REGION",
+      "LOGINOM_UPDATES_S3_BUCKET",
+    ]) {
+      expect(build.env[variable]).toBe("${{ inputs.feed != '' && vars." + variable + " || '' }}")
+    }
+    const desktopStep = {
+      linux: "Build Desktop",
+      windows: "Build Desktop and CLI from a clean checkout",
+      macos: "Build and pack Desktop",
+    }
+    for (const key of keys) {
+      expect(build.env[key]).toBeUndefined()
+      const recipients = build.steps.filter((step: { env?: NodeJS.ProcessEnv }) => step.env?.[key])
+      expect(recipients.map((step: { name: string }) => step.name)).toEqual([desktopStep[platform]])
+      expect(recipients[0].env[key]).toBe("${{ secrets." + key + " }}")
+    }
+  })
+
   test("signs only verified tag builds in the release environment", () => {
     const { ["sign-wsl"]: signing, ...candidate } = doc.jobs
-    expect(JSON.stringify(candidate)).not.toContain("secrets.")
+    expect(JSON.stringify(candidate)).not.toContain("secrets.LOGINOM_UPDATES_SIGNING_KEY")
     expect(signing.needs).toEqual(["plan", "collect"])
     expect(signing.if).toBe(
       "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'",
