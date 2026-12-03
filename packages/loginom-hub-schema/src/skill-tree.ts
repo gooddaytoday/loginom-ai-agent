@@ -41,30 +41,51 @@ export function matchesSkillTree(item: Item, files: SkillTree) {
 }
 
 export async function readSkillTree(item: Item, zip: Uint8Array): Promise<SkillTree> {
-  if (item.kind !== "skill" || zip.byteLength > zipLimit) throw new Error("Invalid Hub skill archive")
-  const expected = new Map(item.files.map(([path, , size]) => [path, size]))
+  if (item.kind !== "skill") throw new Error("Invalid Hub skill archive")
+  const tree = await readArchive(item, zip)
+  const files = [...tree].map(([path, bytes]) => ({ path, text: utf8.decode(bytes) }))
+  if (!matchesSkillTree(item, files)) throw new Error("Invalid Hub skill tree")
+  return files.toSorted((a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md"))
+}
+
+export async function readScenarioTree(item: Item, zip: Uint8Array) {
+  const packagePath = item.files.find(([path]) => /\.lgp$/iu.test(path))?.[0]
+  if (item.kind !== "scenario" || item.files.length !== 2 || !packagePath) throw new Error("Invalid Hub scenario archive")
+  const tree = await readArchive(item, zip)
+  const bytes = tree.get(packagePath)
+  const readmeBytes = tree.get("README.md")
+  if (!bytes?.length || !readmeBytes) throw new Error("Incomplete Hub scenario")
+  const readme = utf8.decode(readmeBytes)
+  if (!readme.trim() || readme.includes("\u0000")) throw new Error("Invalid Hub scenario README")
+  return { packagePath, readme, bytes }
+}
+
+async function readArchive(item: Item, zip: Uint8Array) {
+  if (zip.byteLength > zipLimit || !validPaths(item.files) || item.tree !== treeDigest(item.files))
+    throw new Error("Invalid Hub archive")
+  const expected = new Map(item.files.map(([path, hash, size]) => [path, { hash, size }]))
   // zip.js reads the backing buffer directly, while Node Buffers may be pooled slices.
   const reader = new ZipReader(new Uint8ArrayReader(new Uint8Array(zip)))
-  const files = []
+  const files = new Map<string, Uint8Array>()
   try {
     for await (const entry of reader.getEntriesGenerator()) {
-      const size = expected.get(entry.filename)
+      const file = expected.get(entry.filename)
       const mode = (entry.externalFileAttributes >>> 16) & 0o170000
       if (
-        size === undefined ||
+        !file ||
         entry.directory ||
         entry.encrypted ||
         entry.executable ||
         (mode !== 0 && mode !== 0o100000) ||
         (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) ||
-        entry.uncompressedSize !== size ||
-        size > entry.compressedSize * 100 ||
-        (entry.filename === "SKILL.md" && size >= instructionsLimit) ||
+        entry.uncompressedSize !== file.size ||
+        file.size > entry.compressedSize * 100 ||
+        (entry.filename === "SKILL.md" && file.size >= instructionsLimit) ||
         !entry.getData
       )
-        throw new Error("Invalid Hub skill entry")
+        throw new Error("Invalid Hub archive entry")
 
-      const bytes = new Uint8Array(size)
+      const bytes = new Uint8Array(file.size)
       let offset = 0
       await entry.getData(
         new WritableStream<Uint8Array>({
@@ -75,13 +96,13 @@ export async function readSkillTree(item: Item, zip: Uint8Array): Promise<SkillT
         }),
         { checkSignature: true, useWebWorkers: false },
       )
-      if (offset !== size) throw new Error("Invalid Hub skill file size")
-      files.push({ path: entry.filename, text: utf8.decode(bytes) })
+      if (offset !== file.size || sha256(bytes) !== file.hash) throw new Error("Invalid Hub archive file")
+      files.set(entry.filename, bytes)
       expected.delete(entry.filename)
     }
   } finally {
     await reader.close()
   }
-  if (!matchesSkillTree(item, files)) throw new Error("Invalid Hub skill tree")
-  return files.toSorted((a, b) => Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md"))
+  if (expected.size) throw new Error("Incomplete Hub archive")
+  return files
 }

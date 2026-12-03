@@ -10,6 +10,8 @@ import { bundledItems, kinds, tabs, tiers, type Kind, type Tab, type Tier } from
 import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
 import { HubDetail } from "./hub-detail"
+import { HubScenario } from "./hub-scenario"
+import type { RemotePackageSelection } from "./contract"
 
 const chip =
   "rounded-md border border-v2-border-border-muted px-2.5 py-1.5 text-sm hover:bg-v2-background-bg-layer-02 aria-pressed:bg-v2-background-bg-layer-02 aria-pressed:font-semibold"
@@ -93,7 +95,7 @@ export function CatalogDetail(props: {
   )
 }
 
-export default function CatalogPage() {
+export default function CatalogPage(props: { openPackage: (selection: RemotePackageSelection) => void }) {
   const ctx = usePlugin<typeof definition>()
   const { t, ui } = ctx
   const router = builtinContext(ctx).router
@@ -246,6 +248,20 @@ export default function CatalogPage() {
   const open = (item: CatalogItem) => {
     if ("publisher" in item) {
       const server = profile.server()
+      if (item.kind === "scenario") {
+        ctx.dialogs.open((dialog) => (
+          <HubScenario
+            item={item}
+            server={() => profile.server() === server ? server : undefined}
+            close={dialog.close}
+            openPackage={(selection) => {
+              dialog.close()
+              props.openPackage(selection)
+            }}
+          />
+        ))
+        return
+      }
       const online = tab() === "catalog"
       const { id, tier, version } = item
       const installed = installationFor(item)
@@ -442,7 +458,8 @@ export default function CatalogPage() {
                     </p>
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <ui.Button onClick={() => open(item)}>
-                        {t(hub && (hub.kind !== "skill" || (tab() === "installed" && installed()?.status !== "ready"))
+                        {t(hub && ((hub.kind !== "skill" && hub.kind !== "scenario") ||
+                          (tab() === "installed" && installed()?.status !== "ready"))
                           ? "catalog.hub.details"
                           : `catalog.use.${item.kind}`)}
                       </ui.Button>

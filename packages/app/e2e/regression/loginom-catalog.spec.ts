@@ -11,6 +11,103 @@ const mockModel = {
   default: { providerID: "test", modelID: "catalog" },
 }
 
+const scenarioTitle = "Профилирование таблиц"
+const scenarioName = `${scenarioTitle}.lgp`
+const previewInput = { id: "profile-tables", version: "1.2.0", generation: 1 }
+const scenarioPackage = new URL("../../../loginom-host/test/fixtures/package-docs/demo.lgp", import.meta.url)
+
+for (const width of [1440, 390]) {
+  test(`opens a signed Hub scenario in My folder at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 })
+    await withHubCatalog(async (hub) => {
+      await openDraft(page, {
+        name: "SignedScenario",
+        provider: mockModel,
+        seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+        onRpc: hub.onRpc,
+      })
+      const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: scenarioTitle, exact: true }) })
+      const dialog = page.getByRole("dialog", { name: scenarioTitle })
+      const confirmation = `Скопировать «${scenarioName}» в «Мою папку» в Loginom`
+      const label = dialog.getByText(confirmation, { exact: true })
+      const confirm = dialog.getByRole("checkbox", { name: confirmation })
+      const copy = dialog.getByRole("button", { name: "Загрузить копию и открыть" })
+      const openPreview = async () => {
+        await page.goto("/page/loginom-gui/catalog")
+        await card.getByRole("button", { name: "Открыть", exact: true }).click()
+        await expect(dialog.getByText("Показывает распределения и типы полей.", { exact: false })).toBeVisible()
+        await expect(dialog.getByText("Подключённый Loginom 7.4.2 совместим.")).toBeVisible()
+        await expect(dialog.getByText("Loginom >=7.4.2", { exact: true })).toBeVisible()
+        await expect(copy).toBeDisabled()
+      }
+
+      await page.goto("/page/loginom-gui/catalog")
+      await expect(card).toContainText("Готовый сценарий")
+      await card.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "scenario-card")
+
+      await openPreview()
+      await label.scrollIntoViewIfNeeded()
+      await expect(copy).toBeInViewport()
+      await gateScreenshot(page, info, "scenario-confirmation")
+      await dialog.getByRole("button", { name: "Отмена" }).click()
+      expect((await hub.scenarioCopy()).status).toBe(404)
+
+      await openPreview()
+      await label.click()
+      await expect(confirm).toBeChecked()
+      await copy.click()
+      await expect(page.getByRole("heading", { name: scenarioName, exact: true })).toBeVisible()
+      await expect(page.getByText(`/user/${scenarioName}`, { exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Калькулятор", exact: true })).toBeVisible()
+      await gateScreenshot(page, info, "scenario-opened")
+      const saved = await hub.scenarioCopy()
+      expect(saved.status).toBe(200)
+      const before = Buffer.from(await saved.arrayBuffer())
+      expect(before).toEqual(await readFile(scenarioPackage))
+
+      await openPreview()
+      await label.click()
+      await expect(confirm).toBeChecked()
+      await copy.click()
+      await expect(dialog.getByRole("alert")).toContainText("уже есть пакет с таким именем")
+      await gateScreenshot(page, info, "scenario-name-taken")
+      expect(Buffer.from(await (await hub.scenarioCopy()).arrayBuffer())).toEqual(before)
+    }, true)
+  })
+}
+
+test("refuses a withdrawn scenario and never replays an uncertain upload", async () => {
+  await withHubCatalog(async (hub) => {
+    const ticket = async () => {
+      const response = await hub.request("previewScenario", previewInput)
+      expect(response.status).toBe(200)
+      const { output } = Schema.decodeUnknownSync(Schema.Struct({
+        output: Schema.Struct({ ticket: Schema.String }),
+      }))(await response.json())
+      return output.ticket
+    }
+
+    const uncertain = { ticket: await ticket(), folder: "/user" }
+    const otherFolder = await hub.request("openScenario", { ...uncertain, folder: "/common" })
+    expect(otherFolder.ok).toBe(false)
+    const otherLocation = await hub.request("openScenario", uncertain, "other")
+    expect(await otherLocation.json()).toMatchObject({ type: "preview" })
+    await hub.loseUploadReply()
+    const opened = await hub.request("openScenario", uncertain)
+    expect(await opened.json()).toMatchObject({ type: "uncertain" })
+    expect(await (await hub.request("openScenario", uncertain)).json()).toMatchObject({ type: "preview" })
+    expect(Buffer.from(await (await hub.scenarioCopy()).arrayBuffer())).toEqual(await readFile(scenarioPackage))
+
+    const reviewed = await ticket()
+    await hub.publish("withdrawn-scenario")
+    expect(await (await hub.request("openScenario", { ticket: reviewed, folder: "/user" })).json()).toMatchObject({
+      type: "revoked",
+    })
+    expect((await hub.request("previewScenario", previewInput)).ok).toBe(false)
+  }, true)
+})
+
 test("the catalog filters bundled actions and skills and resets filters when switching sections", async ({ page }) => {
   await mockWorkspace(page, {
     name: "Catalog",
@@ -336,3 +433,4 @@ test("an open Hub preview cannot install a version withdrawn by signed metadata"
     })
   })
 })
+import { readFile } from "node:fs/promises"

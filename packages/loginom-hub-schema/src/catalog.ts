@@ -161,3 +161,7 @@ export function latestCards(cards: readonly Card[]) {
   }
   return [...latest.values()]
 }
+
+export function loginomCompatibility(version: string | undefined, range: string | undefined) {
+  if (version && semver.valid(version)) return { version, supported: !range || semver.satisfies(version, range) }
+}

@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
-import { join } from "node:path"
+import { join, posix } from "node:path"
 import {
   Card,
   itemPath,
@@ -13,7 +13,8 @@ import {
   type ItemRole,
 } from "@loginom-ai-agent/loginom-hub-schema"
 import { sha256, treeDigest } from "@loginom-ai-agent/loginom-hub-schema/digest"
-import { readSkillTree, type SkillTree } from "@loginom-ai-agent/loginom-hub-schema/skill-tree"
+import { readScenarioTree, readSkillTree, type SkillTree } from "@loginom-ai-agent/loginom-hub-schema/skill-tree"
+import { PackageName } from "@loginom-ai-agent/loginom-host/package-upload"
 import { Flock } from "@opencode/util/flock"
 import { Metadata, MetadataKind, type TargetFile } from "@tufjs/models"
 import { Schema } from "effect"
@@ -84,6 +85,12 @@ type OnlineCatalog = {
 }
 
 export type OnlineSkill = { item: Item; card: HubCard; files: SkillTree }
+export type OnlineScenario = {
+  card: HubCard
+  name: string
+  readme: string
+  bytes: Uint8Array
+}
 
 type SignedTarget = { item: Item; card: HubCard; target: TargetFile }
 type OnlineResult<A> = { status: "ready"; value: A } | Exclude<CatalogResult, { status: "ready" }>
@@ -103,15 +110,36 @@ export async function readOnlineSkill<A>(
     const path = itemPath(selection.tier, selection)
     const entry = targets.get(path)
     if (!entry || entry.item.kind !== "skill" || !cards.includes(entry.card) || !allowed(entry.card)) return
-    const { card, item, target } = entry
-    const file = await update.downloadTarget(target, join(dir, "skill.zip"))
-    const bytes = await readFile(file)
-    if (bytes.length !== card.size || sha256(bytes) !== target.hashes.sha256) throw new Error("Invalid Hub skill archive")
-    const files = await readSkillTree(item, bytes)
+    const { card, item } = entry
+    const files = await readSkillTree(item, await downloadArchive(entry, update, dir))
     signal.throwIfAborted()
     return prepare({ card, item, files })
   })
   return result.status === "ready" ? result.value : undefined
+}
+
+export async function readOnlineScenario<A>(
+  input: OnlineCatalog,
+  selection: Pick<HubCard, "id" | "version">,
+  prepare: (scenario: OnlineScenario) => A,
+) {
+  const result = await withOnlineCatalog(input, async ({ cards, targets, update }, dir, signal) => {
+    const entry = targets.get(itemPath("loginom", selection))
+    if (!entry || entry.item.kind !== "scenario" || !cards.includes(entry.card)) return
+    const { packagePath, readme, bytes } = await readScenarioTree(entry.item, await downloadArchive(entry, update, dir))
+    const name = posix.basename(packagePath)
+    if (!Schema.is(PackageName)(name)) return
+    signal.throwIfAborted()
+    return prepare({ card: entry.card, name, readme, bytes })
+  })
+  return result.status === "ready" ? result.value : undefined
+}
+
+async function downloadArchive({ card, target }: SignedTarget, update: Updater, dir: string) {
+  const file = await update.downloadTarget(target, join(dir, "target.zip"))
+  const bytes = await readFile(file)
+  if (bytes.length !== card.size || sha256(bytes) !== target.hashes.sha256) throw new Error("Invalid Hub archive")
+  return bytes
 }
 
 export async function withOnlineCatalog<A>(

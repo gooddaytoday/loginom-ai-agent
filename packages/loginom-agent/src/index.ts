@@ -23,6 +23,7 @@ import {
 import { ResumeWriteCheck, ResumeWriteResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { Plugin } from "@opencode/plugin"
+import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
@@ -83,6 +84,25 @@ import { OwnSkillsRpc } from "./own-skills-contract"
 import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 
 export { hubSkillsProfile, ownSkillsProfile }
+
+const uploadPackage: RpcHandlers<typeof UploadRpc>["upload"] = async (input, call) => {
+  try {
+    const result = await ServiceHost.uploadPackage(input, call.signal)
+    if (Schema.is(Package)(result)) return result
+  } catch (error) {
+    call.signal.throwIfAborted()
+    if (error instanceof Error && error.message === "LOGINOM_GENERATION_UNAVAILABLE")
+      return call.error("connection_changed", "Loginom connection changed")
+    if (error instanceof Error && error.message === "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN")
+      return call.error("name_taken", "Package name is already in use")
+    if (error instanceof Error && error.message === "LOGINOM_SESSION_LIMIT")
+      return call.error("session_limit", "All Loginom sessions are in use")
+    if (error instanceof Error && [
+      "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN", "LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_LOGOUT_UNCONFIRMED",
+    ].includes(error.message)) return call.error("uncertain", "Package upload or cleanup not confirmed")
+  }
+  return call.error("unavailable", "Package upload not confirmed")
+}
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
 import { LoginomWorkRpc } from "./work-contract"
 
@@ -236,6 +256,7 @@ export default (
         if (!options.terminalDisabled) return true
         return !card.needs.internet && (card.tier !== "community" || options.skillPolicy(id, true) === "allow")
       },
+      uploadPackage,
     )
     const ownSkills = await options.bindOwnSkills(ctx, (id) => {
       if (options.skillPolicy(id, false) === "deny") return false
@@ -1006,26 +1027,7 @@ export default (
         return call.error("unreadable_package", "The saved package could not be read in Loginom", {})
       },
     })
-    await ctx.rpc.register(UploadRpc, {
-      async upload(input, call) {
-        try {
-          const result = await ServiceHost.uploadPackage(input, call.signal)
-          if (Schema.is(Package)(result)) return result
-        } catch (error) {
-          call.signal.throwIfAborted()
-          if (error instanceof Error && error.message === "LOGINOM_GENERATION_UNAVAILABLE")
-            return call.error("connection_changed", "Loginom connection changed")
-          if (error instanceof Error && error.message === "LOGINOM_PACKAGE_UPLOAD_NAME_TAKEN")
-            return call.error("name_taken", "Package name is already in use")
-          if (error instanceof Error && error.message === "LOGINOM_SESSION_LIMIT")
-            return call.error("session_limit", "All Loginom sessions are in use")
-          if (error instanceof Error && [
-            "LOGINOM_PACKAGE_UPLOAD_UNCERTAIN", "LOGINOM_RUNTIME_CLEANUP_FAILED", "LOGINOM_LOGOUT_UNCONFIRMED",
-          ].includes(error.message)) return call.error("uncertain", "Package upload or cleanup not confirmed")
-        }
-        return call.error("unavailable", "Package upload not confirmed")
-      },
-    })
+    await ctx.rpc.register(UploadRpc, { upload: uploadPackage })
     await ctx.rpc.register(writeOutcome, {
       check: async (input, call) => {
         await bound(input.sessionID)

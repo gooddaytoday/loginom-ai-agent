@@ -1,10 +1,11 @@
 import { once } from "node:events"
 import { constants } from "node:fs"
-import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { randomUUID } from "node:crypto"
 import { createServer, type ServerResponse } from "node:http"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, posix, resolve } from "node:path"
-import { text } from "node:stream/consumers"
+import { buffer, text } from "node:stream/consumers"
 import release from "../../../product/loginom-release.json"
 import { writeHelp } from "../../../loginom-runtime/client/test/support/help-fixture.mjs"
 
@@ -26,7 +27,16 @@ export async function loginomConnectionFixture(
     await mkdir(join(resources, "bin"), { recursive: true })
     const copy = { mode: constants.COPYFILE_FICLONE }
     await cp(node, join(resources, "bin/node"), { ...copy, dereference: true })
-    await cp(dirname(browser), join(resources, "browsers"), { ...copy, recursive: true })
+    const sandbox = join(dirname(browser), "chrome-sandbox")
+    const sandboxMode = await stat(sandbox).catch(() => undefined)
+    const installedSandbox = sandboxMode?.uid === 0 && (sandboxMode.mode & 0o4000) !== 0
+    await cp(dirname(browser), join(resources, "browsers"), {
+      ...copy,
+      recursive: true,
+      filter: (source) => !installedSandbox || source !== sandbox,
+    })
+    // A non-root copy loses ownership of the installed SUID helper.
+    if (installedSandbox) await symlink(sandbox, join(resources, "browsers", "chrome-sandbox"))
     await symlink(resolve(import.meta.dir, "../../../loginom-runtime"), join(resources, "runtime"))
     await writeHelp(join(resources, "help"))
     await writeFile(
@@ -64,10 +74,11 @@ export async function loginomConnectionFixture(
 
 export async function serveLoginomConnection(options: {
   packages?: Readonly<Record<string, { file: string; name: string }>>
+  uploadDirectory?: string
   onOpen?: (path: string) => void
   beforeLoginReply?: (username: string) => Promise<void>
 } = {}) {
-  const packages = options.packages && new Map(Object.entries(options.packages))
+  const packages = options.packages || options.uploadDirectory ? new Map(Object.entries(options.packages ?? {})) : undefined
   const directories = new Set(["/common", "/first-user", "/second-user", ...Array.from(packages?.keys() ?? [], posix.dirname)])
   const moves: { source: string; target: string; response: "sent" | "dropped" }[] = []
   const mutations: ("copy" | "move")[] = []
@@ -160,6 +171,25 @@ export async function serveLoginomConnection(options: {
       const file = ownerPath(searchParams.get("path"))
       if (file && file === unreadable && request.method !== "POST") return response.writeHead(503).end()
       const pkg = file && packages.get(file)
+      const uploadDirectory = options.uploadDirectory
+      if (uploadDirectory && file && posix.dirname(file) === `/${owner}` && /\/\.loginom-agent-[\w-]+\.part$/u.test(file)) {
+        if (request.method === "POST" && operation === "stage") {
+          if (pkg) return response.writeHead(409).end()
+          const staged = join(uploadDirectory, randomUUID())
+          void writeFile(staged, "", { flag: "wx" }).then(() => {
+            packages.set(file, { file: staged, name: posix.basename(file) })
+            response.writeHead(204).end()
+          }, () => response.writeHead(500).end())
+          return
+        }
+        if (pkg && (request.method === "PUT" || request.method === "DELETE")) {
+          const finish = request.method === "PUT"
+            ? buffer(request).then((bytes) => appendFile(pkg.file, bytes))
+            : rm(pkg.file).then(() => packages.delete(file))
+          void finish.then(() => response.writeHead(204).end(), () => response.writeHead(500).end())
+          return
+        }
+      }
       if (!file || !pkg) return response.writeHead(404).end()
       if (request.method === "POST") {
         const target = ownerPath(searchParams.get("target"))
@@ -184,7 +214,7 @@ export async function serveLoginomConnection(options: {
       const download = searchParams.get("download") === "1"
       if (request.method === "HEAD") {
         void stat(pkg.file).then(
-          ({ size }) => response.writeHead(200, { "Content-Length": size }).end(),
+        ({ size }) => response.writeHead(200, { "Content-Length": size }).end(),
           () => response.writeHead(500).end(),
         )
         return
@@ -226,6 +256,7 @@ export async function serveLoginomConnection(options: {
       sessions,
       moves,
       mutations,
+      packageFile: (path: string) => packages?.get(path)?.file,
       disconnectNextMove() {
         dropNextMoveReply = true
       },
@@ -344,6 +375,16 @@ const packagesScript = `
     };
     const storage = {
       FileInfoList: fileInfoList,
+      async CreateFile(path) {
+        const url = "/package?" + new URLSearchParams({ path, operation: "stage" });
+        if (!(await fetch(url, { method: "POST" })).ok) return null;
+        return {
+          async WriteBuffer(bytes) {
+            if (!(await fetch(url, { method: "PUT", body: bytes })).ok) throw Error("Unable to stage bytes");
+          },
+        };
+      },
+      DeleteFile: (path) => fetch(downloadURL(path), { method: "DELETE" }).then(response => response.ok),
       async FileExists(path) {
         const response = await fetch(downloadURL(path), { method: "HEAD" });
         if (!response.ok && response.status !== 404) throw Error("File state unavailable");
@@ -355,7 +396,8 @@ const packagesScript = `
       MoveFile: (path, target) => mutate("move", path, target),
       async GetFileInfo(path) {
         const response = await fetch(downloadURL(path), { method: "HEAD" });
-        return response.ok ? { Size: Number(response.headers.get("Content-Length")) } : null;
+        if (!response.ok && response.status !== 404) throw Error("File state unavailable");
+        return response.ok ? { Size: Number(response.headers.get("Content-Length")), Time: "2026-01-01T00:00:00.000Z" } : null;
       },
       async OpenFile(path, mode) {
         if (mode !== bg.TBGFileOpenMode.fomRead) return null;

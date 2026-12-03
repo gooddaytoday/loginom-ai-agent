@@ -18,7 +18,14 @@ const presets = {
 
 type Build = Parameters<typeof buildCatalog>[0]
 
-export function testCatalog(historyFile: string) {
+export const scenario = {
+  id: "profile-tables",
+  version: presets.version,
+  name: "Профилирование таблиц.lgp",
+  readme: "# Профилирование\nПоказывает распределения и типы полей.\n",
+}
+
+export function testCatalog(historyFile: string, scenarioBytes?: Uint8Array) {
   const signers = {
     root: signer(),
     timestamp: signer(),
@@ -30,7 +37,7 @@ export function testCatalog(historyFile: string) {
     revocations: signer(),
   }
   const backupRootKey = signer().publicKey
-  const entries: Build["entries"] = [
+  const entries: Build["entries"][number][] = [
     {
       tier: "loginom",
       item: {
@@ -104,6 +111,21 @@ export function testCatalog(historyFile: string) {
       },
     },
   ]
+  if (scenarioBytes) {
+    entries.push({
+      tier: "loginom",
+      item: {
+        ...presets,
+        id: scenario.id,
+        kind: "scenario",
+        title: "Профилирование таблиц",
+        summary: "Готовый пакет для анализа таблиц.",
+        description: "Профиль полей, распределения и сводка по типам данных.",
+        publisher: "Loginom",
+      },
+      files: { "README.md": Buffer.from(scenario.readme), [scenario.name]: scenarioBytes },
+    })
+  }
   const build = (version: number, patch: Partial<Build> & { foreignVerifiedKey?: boolean } = {}) =>
     buildCatalog({
       entries,

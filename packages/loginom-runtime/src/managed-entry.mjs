@@ -224,6 +224,11 @@ function reserveBrowserCall() {
   return { controller, schemaRead }
 }
 
+async function readLoginomVersion(page) {
+  const version = await page.evaluate(() => globalThis.bg?.app?.Version ?? null).catch(() => undefined)
+  if (typeof version === "string" && version.length <= 110 && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/u.test(version)) return version
+}
+
 async function handle(message) {
   if (!message || typeof message !== "object" || typeof message.id !== "string" || typeof message.operation !== "string") return
   try {
@@ -308,8 +313,8 @@ async function handle(message) {
           clientRevision: resources.manifestHash, actionManifestDigest: resources.manifest.actionManifestSha256 } }),
       }
       if (input.validation === true) {
-        await loginBrowser({ ...login, validationLogout })
-        send({ id: message.id, result: { checked: true, protocol: 1, generation: input.generation } })
+        const loginomVersion = await loginBrowser({ ...login, validationLogout, readAuthenticated: readLoginomVersion })
+        send({ id: message.id, result: { checked: true, protocol: 1, generation: input.generation, loginomVersion } })
         return
       }
       if (packageReader) {
@@ -496,6 +501,7 @@ async function handle(message) {
           manifestHash: resources.manifestHash,
           browserHash: resources.browserHash,
           clientRevision: session.metadata.clientRevision,
+          loginomVersion: await readLoginomVersion(authenticated.page),
         },
       })
       if (input.observeWindow === true && !login.headless && state.windowPage) {

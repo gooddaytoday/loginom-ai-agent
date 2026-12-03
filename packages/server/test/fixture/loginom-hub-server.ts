@@ -1,15 +1,21 @@
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { Effect } from "effect"
-import { testCatalog } from "../../../loginom-agent/test/fixture/hub"
+import { Effect, Schema } from "effect"
+import { ServiceHost } from "../../../loginom-agent/src/host"
+import { scenario, testCatalog } from "../../../loginom-agent/test/fixture/hub"
+import { buildNodeHost } from "../../../loginom-host/script/build-node-host"
+import { Loginom } from "../../../loginom-host/src/loginom"
+import { loginomConnectionFixture } from "../../../loginom-host/test/fixtures/loginom-connection"
 import { serveRoutes } from "./routes"
 
-const [root, model] = Bun.argv.slice(2)
+const [root, model, includeScenario] = Bun.argv.slice(2)
 if (!root || model !== "test/hub" || !process.send) throw new Error("Expected an isolated Hub test profile")
 const closed = Promise.withResolvers<void>()
 process.once("disconnect", closed.resolve)
 
-const build = testCatalog(join(root, "hub-versions.sqlite"))
+const packageFile = new URL("../../../loginom-host/test/fixtures/package-docs/demo.lgp", import.meta.url)
+const packageBytes = includeScenario ? await readFile(packageFile) : undefined
+const build = testCatalog(join(root, "hub-versions.sqlite"), packageBytes)
 await build(1)
 const valid = await build(2)
 const broken = await build(3)
@@ -21,6 +27,9 @@ const revoked = await build(6, {
 const restored = await build(7)
 const withdrawnCommunity = await build(8, {
   revoked: [{ tier: "community", id: "clean-data", versions: ["1.2.0"], reason: "Withdrawn", date: "2026-11-18" }],
+})
+const withdrawnScenario = await build(9, {
+  revoked: [{ tier: "loginom", id: scenario.id, versions: [scenario.version], reason: "Withdrawn", date: "2026-11-18" }],
 })
 broken.files.set("metadata/3.verified.json", Buffer.from("damaged"))
 const damagedArchive = new Map(withdrawnCommunity.files)
@@ -39,9 +48,13 @@ const releases = new Map([
   ["withdrawn-community", withdrawnCommunity.files],
   ["damaged-archive", damagedArchive],
   ["damaged-revocations", damagedRevocations],
+  ["withdrawn-scenario", withdrawnScenario.files],
 ])
 
-const resources = join(root, "resources")
+const uploadDirectory = join(root, "loginom-uploads")
+if (includeScenario) await mkdir(uploadDirectory)
+const loginom = includeScenario ? await loginomConnectionFixture({ uploadDirectory }) : undefined
+const resources = loginom?.resources ?? join(root, "resources")
 const directory = join(root, "workspace")
 const otherDirectory = join(root, "other-workspace")
 await Promise.all([
@@ -56,8 +69,16 @@ let files = valid.files
 const hub = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
-  fetch(request) {
+  async fetch(request) {
     const path = new URL(request.url).pathname
+    if (path === "/fixture/scenario-copy" && request.method === "GET") {
+      const file = loginom?.packageFile(`/first-user/${scenario.name}`)
+      return file ? new Response(await readFile(file)) : new Response(null, { status: 404 })
+    }
+    if (path === "/fixture/lose-upload-reply" && request.method === "POST" && loginom) {
+      loginom.disconnectNextMove()
+      return new Response(null, { status: 204 })
+    }
     const release = releases.get(path.slice("/fixture/".length))
     if (path.startsWith("/fixture/") && request.method === "POST" && release) {
       files = release
@@ -72,11 +93,25 @@ const networkFetch = globalThis.fetch
 globalThis.fetch = Object.assign((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
   const url = new URL(input instanceof Request ? input.url : input)
   if (url.origin === "https://hub.loginom.ai") return networkFetch(new URL(url.pathname, hub.url), init)
-  if (url.origin === hub.url.origin) return networkFetch(input, init)
+  if (url.origin === hub.url.origin || (loginom && url.origin === new URL(loginom.url).origin)) return networkFetch(input, init)
   return Promise.reject(new Error("Unexpected request outside the Hub fixture"))
 }, networkFetch)
 
 try {
+  if (loginom) {
+    process.env.LOGINOM_AI_AGENT_HEADLESS = "1"
+    await buildNodeHost(join(resources, "host"))
+    await ServiceHost.start({ data: join(root, "data"), resources, network: "online" })
+    const request = ServiceHost.connectionSettings.request
+    await request("connection.verify-resources", {}, 60_000)
+    const { validationId } = Schema.decodeUnknownSync(Loginom.Validation)(await request("connection.check", {
+      revision: 0,
+      url: loginom.url,
+      username: "first-user",
+      password: { operation: "replace", value: "fixture-password" },
+    }, 60_000))
+    await request("connection.save", { revision: 0, validationId }, 60_000)
+  }
   await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -119,5 +154,9 @@ try {
   )
 } finally {
   globalThis.fetch = networkFetch
-  await hub.stop(true)
+  try {
+    if (loginom) await ServiceHost.close()
+  } finally {
+    await Promise.all([hub.stop(true), loginom?.close()])
+  }
 }

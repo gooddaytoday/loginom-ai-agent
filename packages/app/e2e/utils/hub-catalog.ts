@@ -3,9 +3,11 @@ import { once } from "node:events"
 import { mkdtemp, mkdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
 import { isolatedEnv } from "../../../cli/test/fixture/environment"
+import { MockRpcError } from "./mock-api"
 import type { MockServerConfig } from "./mock-server"
 import { APP_READY_TIMEOUT } from "./waits"
 
@@ -26,11 +28,14 @@ export async function withHubCatalog(
   run: (fixture: {
     onRpc: NonNullable<MockServerConfig["onRpc"]>
     request: (method: string, input: Schema.JsonObject, location?: "other") => Promise<Response>
+    scenarioCopy: () => Promise<Response>
+    loseUploadReply: () => Promise<void>
     publish: (name:
       | "recovered" | "broken" | "foreign" | "rollback" | "revoked" | "restored"
-      | "withdrawn-community" | "damaged-archive" | "damaged-revocations"
+      | "withdrawn-community" | "damaged-archive" | "damaged-revocations" | "withdrawn-scenario"
     ) => Promise<void>
   }) => Promise<void>,
+  scenario = false,
 ) {
   const root = await mkdtemp(join(tmpdir(), "loginom-hub-browser-"))
 
@@ -38,7 +43,7 @@ export async function withHubCatalog(
     const tmp = join(root, "tmp")
     await mkdir(tmp)
 
-    const child = spawn("bun", [backend, root, "test/hub"], {
+    const child = spawn("bun", [backend, root, "test/hub", ...(scenario ? ["scenario"] : [])], {
       cwd: root,
       stdio: ["ignore", "ignore", "inherit", "ipc"],
       env: isolatedEnv(root, {
@@ -53,7 +58,7 @@ export async function withHubCatalog(
       }),
     })
 
-    const closed = once(child, "close")
+    const closed = once(child, "exit")
     const started = once(child, "message", { signal: AbortSignal.timeout(APP_READY_TIMEOUT) })
 
     try {
@@ -64,8 +69,9 @@ export async function withHubCatalog(
         }),
       ])
 
-      function rpc(method: string, body: ReturnType<typeof rpcBody>, directory: string) {
+      function rpc(method: string, body: ReturnType<typeof rpcBody>, directory: string, rpcID = "loginom.hub-catalog") {
         const url = new URL(method, fixture.rpc)
+        url.pathname = `/api/rpc/${rpcID}/${method}`
         url.searchParams.set("location[directory]", directory)
 
         return fetch(url, {
@@ -78,12 +84,23 @@ export async function withHubCatalog(
       await run({
         request: (method, input, location) =>
           rpc(method, { input }, location === "other" ? fixture.otherDirectory : fixture.directory),
+        scenarioCopy: () => fetch(new URL("fixture/scenario-copy", fixture.hub)),
+        async loseUploadReply() {
+          const response = await fetch(new URL("fixture/lose-upload-reply", fixture.hub), { method: "POST" })
+          if (!response.ok) throw new Error("Unable to drop the fixture upload reply")
+        },
         async onRpc({ rpcID, method, body }) {
-          if (rpcID !== "loginom.hub-catalog") return
+          if (rpcID !== "loginom.hub-catalog" && (!scenario || !["loginom.connection", "loginom.package"].includes(rpcID)))
+            return
 
-          const response = await rpc(method, rpcBody(body), fixture.directory)
+          const response = await rpc(method, rpcBody(body), fixture.directory, rpcID)
 
-          if (!response.ok) throw new Error(`Hub RPC answered HTTP ${response.status}: ${await response.text()}`)
+          if (!response.ok) {
+            const data = Schema.decodeUnknownSync(Schema.Struct({
+              type: Schema.String, message: Schema.String, data: Schema.optionalKey(Schema.Unknown),
+            }))(await response.json())
+            return new MockRpcError(data)
+          }
 
           return Schema.decodeUnknownSync(Schema.Struct({ output: Schema.Unknown }))(await response.json())
         },
@@ -94,7 +111,20 @@ export async function withHubCatalog(
         },
       })
     } finally {
-      child.kill()
+      if (scenario && child.connected) {
+        child.disconnect()
+        const timer = new AbortController()
+        try {
+          await Promise.race([
+            closed,
+            delay(10_000, undefined, { signal: timer.signal }).then(() => child.kill("SIGKILL")),
+          ])
+        } finally {
+          timer.abort()
+        }
+      } else {
+        child.kill()
+      }
       await closed
     }
   } finally {
