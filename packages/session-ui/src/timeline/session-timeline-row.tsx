@@ -117,11 +117,14 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
     set: (key: string, open: boolean) => void
     patchGroupKeys?: Map<string, string>
   }
+  /** Whether the host disclosed the turn's activity groups together. */
+  activityOpen?: (userMessageID: string) => true | undefined
   centered?: Accessor<boolean>
   padding?: Accessor<string>
   anchor?: (messageID: string) => string | undefined
   /** Scrolls to and expands the tool call named by its ID or by the shell ID a backgrounded shell call reports. */
   revealPart?: (target: string) => boolean
+  renderTurnResult?: (row: Accessor<TimelineRow.AssistantPart | TimelineRow.Worked>, settled: Accessor<boolean>) => JSX.Element
 }) {
   const i18n = useI18n()
   const data = useData()
@@ -438,7 +441,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
               input.disclosure.value(`patch:${path}`) ?? input.timelineDetail?.().edit.details === "expanded"
             }
             onFileOpenChange={(path, open) => input.disclosure.set(`patch:${path}`, open)}
-            open={input.disclosure.value(key()) === true}
+            open={(input.disclosure.value(key()) ?? input.activityOpen?.(row().userMessageID)) === true}
             busy={
               phase(row().userMessageID).live &&
               input.projection.lastAssistantGroupKey().get(row().userMessageID) === row().group.key
@@ -467,7 +470,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
       return (
         <SessionReadToolGroup
           tools={tools()}
-          open={input.disclosure.value(row().group.key)}
+          open={input.disclosure.value(row().group.key) ?? input.activityOpen?.(row().userMessageID)}
           onOpenChange={(open) => input.disclosure.set(row().group.key, open)}
           onSizeChange={onSizeChange}
         />
@@ -1249,9 +1252,12 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
       return (
         <Frame row={current()}>
           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
-            <div data-slot="session-turn-assistant-content" aria-hidden={hideLiveAssistantContent()}>
-              {content}
-            </div>
+            <Show when={!current().resultOnly}>
+              <div data-slot="session-turn-assistant-content" aria-hidden={hideLiveAssistantContent()}>
+                {content}
+              </div>
+            </Show>
+            {input.renderTurnResult?.(current, () => phase(current().userMessageID).settled)}
           </div>
         </Frame>
       )
@@ -1340,6 +1346,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
               user={input.projection.messageByID().get(id())}
               steps={input.projection.assistantMessagesByParent().get(id()) ?? emptyAssistantMessages}
               instructions={current().instructions}
+              summarized={current().summarized}
               grouped={input.work?.grouped(id())}
               detail={input.timelineDetail?.()}
               open={input.disclosure.value(disclosureKey()) ?? false}
@@ -1347,6 +1354,7 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
             >
               {input.work?.render(id(), onSizeChange)}
             </WorkedRow>
+            {input.renderTurnResult?.(current, () => phase(id()).settled)}
           </div>
         </Frame>
       )

@@ -8,6 +8,7 @@
 //   close <port> <output>                                            the renderer closes its window, as the user does
 import assert from "node:assert/strict"
 import { once } from "node:events"
+import { readFileSync } from "node:fs"
 import { readFile, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { join, resolve } from "node:path"
@@ -124,9 +125,15 @@ const commands = {
   },
 }
 
-// The service's catalog lists exactly the skills of the installed manifest from the installed skills directory; a
-// user's skill of the same name elsewhere does not stand in for one.
-export function checkBundledSkills(manifest, catalog, resources) {
+// The service's catalog lists exactly the skills of the installed manifest, each with the body of its installed
+// SKILL.md; a user's skill of the same name elsewhere does not stand in for one. package-docs has the virtual path
+// skill://package-docs/SKILL.md because the service serves its references from memory.
+export function checkBundledSkills(
+  manifest,
+  catalog,
+  resources,
+  installed = (name) => readFileSync(join(resources, "skills", name, "SKILL.md"), "utf8"),
+) {
   const expected = manifest.files
     .flatMap((file) => /^skills\/([^/]+)\/SKILL\.md$/.exec(file.path)?.slice(1) ?? [])
     .sort()
@@ -135,18 +142,31 @@ export function checkBundledSkills(manifest, catalog, resources) {
   assert.equal(new Set(expected).size, expected.length, "Duplicate manifest skill")
   const key = (path) => path.replaceAll("\\", "/").toLowerCase()
   const root = key(resources).replace(/\/+$/, "") + "/skills/"
-  const bundled = catalog.filter((skill) => key(skill.path).startsWith(root))
+  const bundled = catalog.filter(
+    (skill) =>
+      key(skill.path).startsWith(root) || (key(skill.path).startsWith("skill://") && expected.includes(skill.name)),
+  )
   const actual = bundled.map((skill) => skill.name).sort()
 
   assert.deepEqual(actual, expected, "Service bundled skill names/count differ from the installed manifest")
   assert.ok(
     bundled.every(
-      (skill) => key(skill.path) === `${root}${skill.name.toLowerCase()}/skill.md` && skill.content?.trim(),
+      (skill) =>
+        [`${root}${skill.name.toLowerCase()}/skill.md`, `skill://${skill.name.toLowerCase()}/skill.md`].includes(
+          key(skill.path),
+        ) &&
+        skill.content?.trim() &&
+        skill.content === body(installed(skill.name)),
     ),
-    "A bundled skill must come from its own installed SKILL.md and have content",
+    "A bundled skill must come from its own installed SKILL.md and have its content",
   )
 
   return { expected, actual }
+}
+
+// The service shows a skill without its frontmatter, matched as the Host does (packages/loginom-host/src/bundled-skills.ts).
+function body(text) {
+  return text.slice((/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(text) ?? [""])[0].length)
 }
 
 // Every page of a v2 list, following cursor.next.

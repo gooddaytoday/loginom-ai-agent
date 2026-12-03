@@ -23,7 +23,14 @@ export function ToastRegion() {
     })
   })
 
-  return <Toast.Region />
+  return (
+    <Toast.Region
+      position={language.direction() === "rtl" ? "top-left" : "top-right"}
+      offset={{ top: 64, left: 32, right: 32 }}
+      mobileOffset={{ top: 64, left: 16, right: 16 }}
+      swipeDirections={["top"]}
+    />
+  )
 }
 
 function showAppToast(options: AppToastOptions | string) {

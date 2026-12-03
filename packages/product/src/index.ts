@@ -54,6 +54,10 @@ export function productSlug(channel: keyof typeof Product.channels) {
   return channel === "prod" ? Product.slug : `${Product.slug}-${channel}`
 }
 
+export function desktopScheme(channel: keyof typeof Product.channels, platform: string) {
+  return platform === "win32" ? productSlug(channel) : Product.scheme
+}
+
 export function productName(channel: keyof typeof Product.channels) {
   if (channel === "prod") return Product.name
   return `${Product.name} ${channel === "beta" ? "Beta" : "Dev"}`

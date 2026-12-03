@@ -2,40 +2,46 @@ import type { SessionMessageInfo } from "@opencode/client/promise"
 import { Timeline, TimelineRow } from "@opencode/session-ui/timeline/projection"
 import { Predicate } from "effect"
 
-function isStep(row: TimelineRow.TimelineRow, messages: ReadonlyMap<string, SessionMessageInfo>) {
-  if (Predicate.isTagged(row, "Notice")) {
-    const message = messages.get(row.messageID)
-
-    return (
-      message?.type === "skill" || (message?.type === "system" && message.metadata?.notice === "permission-replied")
-    )
-  }
+function isStep(
+  row: TimelineRow.TimelineRow,
+  messages: ReadonlyMap<string, SessionMessageInfo>,
+  keepToolVisible?: (turnID: string, toolID: string) => boolean,
+) {
+  if (Predicate.isTagged(row, "Notice")) return messages.get(row.messageID)?.type === "skill"
 
   if (!Predicate.isTagged(row, "AssistantPart")) return false
 
-  if (row.group.type !== "part") return true
+  const refs = row.group.type === "part" ? [row.group.ref] : row.group.refs
+  const parts = refs.map((ref) => Timeline.resolveContent(messages.get(ref.messageID), ref.partID))
 
-  const part = Timeline.resolveContent(messages.get(row.group.ref.messageID), row.group.ref.partID)
+  if (parts.some((part) => part?.type === "tool" && keepToolVisible?.(row.userMessageID, part.id))) return false
 
-  return part?.type === "tool" || part?.type === "reasoning"
+  const [part] = parts
+  return row.group.type !== "part" || part?.type === "tool" || part?.type === "reasoning"
 }
 
 export function groupWorkedSteps(
   rows: TimelineRow.TimelineRow[],
   messages: ReadonlyMap<string, SessionMessageInfo>,
   liveTurn: string | undefined,
+  keepToolVisible?: (turnID: string, toolID: string) => boolean,
 ) {
   const turns = new Map<string, { key: string; steps: TimelineRow.TimelineRow[] }>()
   const parents = new Map<string, string>()
 
   const visible = rows.filter((row) => {
-    if (Predicate.isTagged(row, "Worked") && row.instructions && row.userMessageID !== liveTurn) {
+    if (
+      Predicate.isTagged(row, "Worked") &&
+      row.instructions &&
+      row.userMessageID !== liveTurn &&
+      !row.summarized
+    ) {
       turns.set(row.userMessageID, { key: TimelineRow.key(row), steps: [] })
     }
 
     const group = turns.get(row.userMessageID)
 
-    if (!group || !isStep(row, messages)) return true
+    if (!group || !isStep(row, messages, keepToolVisible)) return true
     group.steps.push(row)
     parents.set(TimelineRow.key(row), group.key)
 

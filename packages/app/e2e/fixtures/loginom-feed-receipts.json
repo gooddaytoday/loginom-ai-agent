@@ -3,8 +3,10 @@
     "node, failure": "#1471 c67339391b7faacd6d96b2628eaebc3c76a58259: nodeResultReply, loginomFeedMetadata",
     "output": "#1504 e887158b278e68369950078ff137099851e02ace: nodeResultReply, loginomFeedMetadata",
     "save": "#1484 632435e9c0a3a14b7d7099440a1a44406add82b8: loginomSaveMetadata",
+    "restCheckpoint": "executor.test.mjs REST save fixture: package.save_checkpoint, loginomSaveMetadata, withLoginomMetadata",
     "node, output, failure, save": "#1471 c67339391b7faacd6d96b2628eaebc3c76a58259: withLoginomMetadata, decodeLoginomMetadata",
     "waiting, configuring, reading": "#1471 c67339391b7faacd6d96b2628eaebc3c76a58259: withStepProgress",
+    "saveGraph": "#1477 merge 2a01380c4b41627d691b41e5c78057af018a3385: compareSavedPackageGraph, loginomSaveMetadata, withSavedPackageGraph, dockToolResult",
     "busyStart, busyEnd": "#1487: createProtectedOperation",
     "stalled, resumed, waitingRecently": "#1460: withStepProgress with a simulated clock",
     "nativeNodeFailure": "#1514 e883d3c378: loginomFeedMetadata; composed with #1471 withLoginomMetadata",
@@ -178,6 +180,28 @@
       "confirmedSequence": 2
     },
     "status": "SUCCEEDED"
+  },
+  "restCheckpoint": {
+    "v": 1,
+    "operationId": "checkpoint",
+    "state": "settled",
+    "status": "SUCCEEDED",
+    "kind": "save",
+    "evidence": [
+      {
+        "kind": "saved",
+        "path": "/user/data/packages/continued.lgp"
+      },
+      {
+        "kind": "reopenedGraphRead",
+        "nodeCount": 2,
+        "scope": "activeWorkflow"
+      },
+      {
+        "kind": "savedFilePresence",
+        "fileExists": true
+      }
+    ]
   },
   "waiting": {
     "version": 1,
@@ -460,5 +484,45 @@
       "status": "AMBIGUOUS"
     },
     "isError": true
+  },
+  "saveGraph": {
+    "v": 1,
+    "operationId": "save-fixture",
+    "state": "settled",
+    "kind": "save",
+    "savedPackageGraph": {
+      "saveOperationId": "save-fixture",
+      "packagePath": "/user/Продажи.lgp",
+      "status": "compared",
+      "scope": "activeWorkflow",
+      "savedLabels": [
+        {
+          "nodeId": "4527f5b0-c77f-4fcc-91be-fccae0406581",
+          "label": "Левое"
+        }
+      ],
+      "changes": [
+        {
+          "kind": "node_renamed",
+          "nodeId": "4527f5b0-c77f-4fcc-91be-fccae0406581",
+          "before": "Слияние",
+          "saved": "Левое",
+          "observedBeforeSave": "Слияние",
+          "repair": {
+            "label": "Попросить исправить",
+            "prompt": "Проверьте, можно ли восстановить имя \"Слияние\" у узла 4527f5b0-c77f-4fcc-91be-fccae0406581, сейчас сохранённого как \"Левое\"."
+          }
+        }
+      ],
+      "uncheckedSorting": [],
+      "renameAttribution": "unconfirmed"
+    },
+    "evidence": [
+      {
+        "kind": "saved",
+        "path": "/user/Продажи.lgp"
+      }
+    ],
+    "status": "SUCCEEDED"
   }
 }

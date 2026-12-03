@@ -11,7 +11,9 @@ import { hostError } from "../src/errors"
 import { Loginom } from "../src/loginom"
 import { launchNodeHost } from "../src/node-client"
 import { transport } from "../src/transport"
+import { verifyProductionHost } from "../script/verify-production-host"
 import { stageHeldKnowledge } from "./fixtures/knowledge"
+import { serveLoginomConnection } from "./fixtures/loginom-connection"
 
 const directory = await mkdtemp(join(tmpdir(), "connection-switch-"))
 const resources = join(directory, "resources")
@@ -75,9 +77,11 @@ beforeAll(async () => {
     ["release", "loginom-release.yml", "con08-fixture"],
     ["production", "loginom-windows.yml", "build-package-test"],
     ["fixture", "loginom-windows.yml", "con08-fixture"],
+    ["linux-fixture", "", ""],
   ]) {
     const child = Bun.spawn(
-      [process.execPath, join(import.meta.dir, "../script/build-node-host.ts"), join(directory, build)],
+      [process.execPath, join(import.meta.dir, "../script/build-node-host.ts"), join(directory, build),
+        ...(build === "linux-fixture" ? ["--connection-fixture"] : [])],
       {
         env: {
           ...process.env,
@@ -100,7 +104,38 @@ beforeAll(async () => {
 
 afterAll(() => rm(directory, { recursive: true, force: true }))
 
-async function profile(mode: string, build: "production" | "fixture") {
+test("the Loginom fixture completes one move before dropping its reply", async () => {
+  const file = join(import.meta.dir, "fixtures/package-docs/demo.lgp")
+  const source = "/first-user/scenario.lgp"
+  const target = "/first-user/published.lgp"
+  const fixture = await serveLoginomConnection({ packages: { [source]: { file, name: "scenario" } } })
+  try {
+    const login = await fetch(new URL("/login", fixture.url), {
+      method: "POST",
+      body: new URLSearchParams({ username: "first-user", password: "fixture-password" }),
+    })
+    expect(login.status).toBe(204)
+    const headers = { cookie: fixture.logins[0].cookie }
+    function packageURL(values: Record<string, string>) {
+      return new URL(`/package?${new URLSearchParams(values)}`, fixture.url)
+    }
+    fixture.disconnectNextMove()
+    await expect(fetch(packageURL({ path: source, operation: "move", target }), { method: "POST", headers })
+      .then((response) => response.text())).rejects.toThrow()
+    expect((await fetch(packageURL({ path: source }), { method: "HEAD", headers })).status).toBe(404)
+    expect((await fetch(packageURL({ path: target }), { method: "HEAD", headers })).status).toBe(503)
+    fixture.restoreFileReads()
+    const published = await fetch(packageURL({ path: target, download: "1" }), { headers })
+    expect(published.status).toBe(200)
+    expect(new Uint8Array(await published.arrayBuffer())).toEqual(new Uint8Array(await readFile(file)))
+    expect(fixture.moves).toEqual([{ source, target, response: "dropped" }])
+    expect(fixture.mutations).toEqual(["move"])
+  } finally {
+    await fixture.close()
+  }
+})
+
+async function profile(mode: string, build: "production" | "fixture" | "linux-fixture") {
   const root = join(directory, mode)
   const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
   await store.stage(original)
@@ -115,7 +150,7 @@ async function profile(mode: string, build: "production" | "fixture") {
       environment: { ...process.env, [flag]: "1" },
       onConnectionApplication,
     })
-  return { store, launch, fault: join(root, "con08-fault") }
+  return { store, launch, fault: join(root, "con08-fault"), helpAuth: join(root, "con03-help-auth") }
 }
 
 type Owner = Awaited<ReturnType<typeof launchNodeHost>>
@@ -268,11 +303,16 @@ test.each([
 
 test("production ignores the CON-08 marker and commits only after replacement readiness", async () => {
   const f = await profile("production-profile", "production")
-  for (const build of ["local", "release", "production"])
-    expect(await Bun.file(join(directory, build, "node-host.mjs")).text()).not.toContain("con08-fault")
+  for (const build of ["local", "release", "production"]) {
+    await expect(verifyProductionHost(join(directory, build, "node-host.mjs"))).resolves.toBeUndefined()
+  }
+  await expect(verifyProductionHost(join(directory, "linux-fixture", "node-host.mjs"))).rejects.toThrow(
+    "RELEASE_CON08_FIXTURE_PRESENT",
+  )
   const owner = await f.launch()
   try {
     await owner.request("connection.ready", {})
+    await writeFile(f.helpAuth, "")
     const candidate = await validate(owner, 1)
     await writeFile(f.fault, "start")
     await writeFile(gate, "")
@@ -287,6 +327,24 @@ test("production ignores the CON-08 marker and commits only after replacement re
     expect(await saving).toMatchObject({ state: "ready", generation: 2, url: replacement.url })
     expect(await f.store.read()).toMatchObject({ generation: 2, url: replacement.url })
     expect(await readFile(f.fault, "utf8")).toBe("start")
+    expect(await Bun.file(f.helpAuth).exists()).toBe(true)
+  } finally {
+    await owner.close()
+  }
+}, 15_000)
+
+test("the locally built fixture rejects one Help check without changing the saved connection", async () => {
+  const f = await profile("help-auth-profile", "linux-fixture")
+  const owner = await f.launch()
+  try {
+    await owner.request("connection.ready", {})
+    await writeFile(f.helpAuth, "")
+    await expect(validate(owner, 1)).rejects.toThrow("LOGINOM_KNOWLEDGE_AUTH_FAILED")
+    expect(await f.store.read()).toEqual(original)
+    await openRun(owner, "after-help-refusal")
+    await readHelp(owner, "after-help-refusal", 1)
+    await owner.request("release", { run: "after-help-refusal" })
+    await expect(validate(owner, 1)).resolves.toMatchObject({ revision: 1 })
   } finally {
     await owner.close()
   }

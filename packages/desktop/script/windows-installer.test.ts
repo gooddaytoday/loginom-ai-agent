@@ -19,6 +19,7 @@ async function harness() {
   const compiler = await getMakeNsisPath(config.toolsets?.nsis, config.nsis?.customNsisBinary)
   const plugins = await getNsisPluginsPath(config.toolsets?.nsis, config.nsis?.customNsisResources)
   const dir = await mkdtemp(path.join(os.tmpdir(), "opencode-installer-"))
+  const protocol = `loginom-installer-test-${crypto.randomUUID()}`
   // electron-builder generates the command-line flags such as ${isUpdated}.
   const flags = new NsisScriptGenerator()
   flags.flags(["updated"])
@@ -55,6 +56,7 @@ LangString appRunning \${LANG_ENGLISH} "running"
 LangString appClosing \${LANG_ENGLISH} "closing"
 LangString appCannotBeClosed \${LANG_ENGLISH} "cannot close"
 !define APP_EXECUTABLE_FILENAME "OpenCode.exe"
+!define PRODUCT_FILENAME "${protocol}"
 !define APP_ID "com.loginom.aiagent"
 !define APP_FILENAME "@loginom-ai-agentdesktop"
 !define UNINSTALL_FILENAME "Uninstall OpenCode.exe"
@@ -75,7 +77,7 @@ SectionEnd
     return exe
   }
 
-  return { dir, run, compile, cleanup: () => rm(dir, { recursive: true, force: true }) }
+  return { dir, protocol, run, compile, cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
 windows(
@@ -123,6 +125,57 @@ windows(
       expect(await acl(".")).toBe(parent)
       expect(await acl("unrelated.txt")).toBe(unrelated)
     } finally {
+      await installer.cleanup()
+    }
+  },
+  120_000,
+)
+
+windows(
+  "uninstaller removes only the URI handler of this executable",
+  async () => {
+    const installer = await harness()
+    const root = `HKCU\\Software\\Classes\\${installer.protocol}`
+    const key = `${root}\\shell\\open\\command`
+    const directory = path.join(installer.dir, "installed app")
+
+    try {
+      await mkdir(directory)
+      const fixture = path.join(installer.dir, "protocol.reg")
+
+      const cleanup = await installer.compile(
+        "protocol-cleanup",
+        `  StrCpy $INSTDIR "$EXEDIR\\installed app"
+  !insertmacro removeProtocolKey`,
+      )
+
+      // NSIS resolves an existing path, and customUnInstall runs before deleting the installed files.
+      await copyFile(cleanup, path.join(directory, "OpenCode.exe"))
+      await copyFile(cleanup, path.join(directory, "another.exe"))
+
+      for (const { executable, keepsHandler } of [
+        { executable: "OpenCode.exe", keepsHandler: false },
+        { executable: "another.exe", keepsHandler: true },
+      ]) {
+        const command = `"${path.join(directory, executable)}" "%1"`
+        await Bun.write(
+          fixture,
+          Buffer.from(
+            `\uFEFFWindows Registry Editor Version 5.00\r\n\r\n[${key.replace("HKCU", "HKEY_CURRENT_USER")}]\r\n@=${JSON.stringify(command)}\r\n`,
+            "utf16le",
+          ),
+        )
+        expect((await installer.run(["reg.exe", "import", fixture])).code).toBe(0)
+        const registered = await installer.run(["reg.exe", "query", key, "/ve"])
+        expect(registered.stdout).toContain(command)
+        expect((await installer.run([cleanup])).code).toBe(0)
+        const found = await installer.run(["reg.exe", "query", root, "/s"])
+        expect(found.code, executable).toBe(keepsHandler ? 0 : 1)
+
+        if (keepsHandler) expect(found.stdout).toContain(command)
+      }
+    } finally {
+      await installer.run(["reg.exe", "delete", root, "/f"])
       await installer.cleanup()
     }
   },

@@ -41,12 +41,15 @@ const providerIDFor = (address: string) => `${providerPrefix}${createHash("sha25
 
 function withoutSecretIDs(ids: readonly string[], key?: string) {
   const secret = key?.trim()
-  return secret && secret.length >= modelServerSecretMinLength ? ids.filter((id) => !id.includes(secret)) : ids
+  if (!secret || secret.length < modelServerSecretMinLength) return ids
+  const matchesSecret = new RegExp(RegExp.escape(secret), "iu")
+  return ids.filter((id) => !matchesSecret.test(id))
 }
 
 export function modelServerHandlers(options: {
   catalogAvailable: Effect.Effect<boolean>
-  allowed: (id: string) => Effect.Effect<boolean>
+  /** Without an address-derived ID, reports whether the setup action can be offered. */
+  allowed: (id?: string) => Effect.Effect<boolean>
   save: (
     id: string,
     provider: ConfigProvider.Info,
@@ -55,7 +58,10 @@ export function modelServerHandlers(options: {
   remove: (id: string) => Effect.Effect<"modelServerRemoveProfileFailed" | undefined, unknown>
 }) {
   return {
-    catalogAvailable: () => Effect.map(options.catalogAvailable, (value) => ({ ok: true, value }) as const),
+    catalogAvailable: () =>
+      Effect.gen(function* () {
+        return { ok: true, value: yield* options.catalogAvailable, connectAllowed: yield* options.allowed() } as const
+      }),
     discover: (input) =>
       Effect.gen(function* () {
         const baseURL = addressOf(input.address)

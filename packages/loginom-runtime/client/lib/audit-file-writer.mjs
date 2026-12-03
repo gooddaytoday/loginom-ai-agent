@@ -1,40 +1,66 @@
 import { fork } from 'node:child_process';
-import { once } from 'node:events';
+import { on } from 'node:events';
 import { constants } from 'node:fs';
 import { copyFile, lstat, open, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const noFollow = constants.O_NOFOLLOW ?? 0;
 const appendFlags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | noFollow;
+let idleWriter;
+
+process.on('beforeExit', () => {
+  const writer = idleWriter;
+  idleWriter = undefined;
+  if (!writer?.connected) return;
+  writer.ref();
+  writer.disconnect();
+});
+
+function startWriter() {
+  const writer = fork(fileURLToPath(import.meta.url), [], {
+    execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    serialization: 'advanced', windowsHide: true,
+  });
+  writer.on('error', () => {});
+  return writer;
+}
 
 export async function writeAuditFile({ operation, paths, data, signal = AbortSignal.timeout(30_000), unref = false }) {
   signal.throwIfAborted();
-  const writer = fork(fileURLToPath(import.meta.url), [operation, ...paths], {
-    execArgv: [], stdio: [data === undefined ? 'ignore' : 'pipe', 'ignore', 'ignore', 'ipc'],
-    serialization: 'advanced', windowsHide: true,
-  });
+  const writer = !unref && idleWriter?.connected ? idleWriter : startWriter();
+  if (writer === idleWriter) idleWriter = undefined;
+  const replies = on(writer, 'message', { signal, close: ['disconnect', 'exit'] });
   if (unref) {
     writer.unref();
     writer.channel.unref();
+  } else {
+    writer.ref();
+    writer.channel.ref();
   }
-  let result;
-  writer.once('message', value => { result = value; });
   const kill = () => {
     writer.kill('SIGKILL');
-    writer.stdin?.destroy();
     writer.channel?.unref();
     writer.unref();
   };
   signal.addEventListener('abort', kill, { once: true });
+  let reusable = false;
   try {
-    const exited = once(writer, 'close', { signal });
-    writer.stdin?.on('error', () => {});
-    writer.stdin?.end(data);
-    const [code] = await exited;
+    writer.send({ operation, paths, data }, error => { if (error) kill(); });
+    const reply = await replies.next();
     signal.throwIfAborted();
-    if (code !== 0 || result === undefined) throw Error('Audit file write failed');
-    return result;
-  } finally { signal.removeEventListener('abort', kill); }
+    if (reply.done) throw Error('Audit file write failed');
+    reusable = !unref;
+    return reply.value[0];
+  } finally {
+    signal.removeEventListener('abort', kill);
+    await replies.return();
+    // A busy writer belongs to one request so its deadline cannot cancel another write.
+    if (reusable && writer.connected && !idleWriter?.connected) {
+      idleWriter = writer;
+      writer.channel.unref();
+      writer.unref();
+    } else kill();
+  }
 }
 
 export function discardAuditFiles(...paths) {
@@ -64,7 +90,8 @@ async function stageJournal(path, draft, previous, line) {
   } finally { await handle.close(); }
 }
 
-async function write(operation, [path, draft, previous], data) {
+async function write(operation, paths, data) {
+  const [path, draft, previous] = paths;
   switch (operation) {
     case 'append': {
       const handle = await open(path, appendFlags, 0o600);
@@ -79,6 +106,9 @@ async function write(operation, [path, draft, previous], data) {
       await writeFile(draft, data, { mode: 0o600, flag: 'wx', flush: true });
       break;
     }
+    case 'remove':
+      await Promise.all(paths.map(file => rm(file, { force: true })));
+      break;
     default:
       throw Error('Unknown audit file write');
   }
@@ -90,20 +120,8 @@ if (import.meta.main) {
   const ownerGone = () => process.kill(process.pid, 'SIGKILL');
   process.once('disconnect', ownerGone);
   if (!process.connected) ownerGone();
-  try {
-    const [operation, ...paths] = process.argv.slice(2);
-    let result;
-    if (operation === 'remove') {
-      await Promise.all(paths.map(path => rm(path, { force: true })));
-      result = true;
-    } else {
-      const chunks = [];
-      for await (const chunk of process.stdin) chunks.push(chunk);
-      result = await write(operation, paths, Buffer.concat(chunks));
-    }
+  for await (const [{ operation, paths, data }] of on(process, 'message')) {
+    const result = await write(operation, paths, data);
     await new Promise((resolve, reject) => process.send(result, error => error ? reject(error) : resolve()));
-  } finally {
-    process.removeListener('disconnect', ownerGone);
-    if (process.connected) process.disconnect();
   }
 }

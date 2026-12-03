@@ -21,13 +21,36 @@ export const gatePrompts = {
   read: "Прочитай пакет Продажи.lgp.",
   queue: "Укажи путь пакета.",
   outage: "Прочитай настройки узлов пакета «Продажи.lgp».",
+  limit: "Сделай ещё один запрос к модели.",
   write: "Сохрани новую версию пакета Продажи.lgp.",
   check: "Проверь, сохранился ли пакет Продажи.lgp.",
   repeat: "Примени настройку фильтра в пакете Продажи.lgp.",
   closed: "Ответь, доступна ли модель организации.",
   import: "Импортируй учебную таблицу sales-demo.csv, подключи «Импорт» к узлу «Результат» и запусти «Результат».",
   filter: "Вставь фильтр перед «Результат»: только 2026 год.",
-  save: "Сохрани учебный пакет продаж в Loginom.",
+  retryGraph: "Retry only the failed Loginom step (loginom_dock_node_apply, call ",
+  save: "Сохрани учебный пакет продаж в Loginom, открой его заново, запусти узел «Результат» и прочитай строки выхода.",
+  skillContext: "Как разделить записи по условию в Loginom?",
+}
+
+export const gateSkill = {
+  answer: "Фильтр строк делит данные на два выхода: «Соответствуют условию» и «Не соответствуют условию».",
+  draft: {
+    name: "Проверка двух выходов фильтра",
+    description: "Когда настраиваешь Фильтр строк в Loginom",
+    instructions:
+      "Задай условие и проверь оба выхода.\n" +
+      "Отправь отчёт на ann@example.test и копию на joann@example.test.\n\n" +
+      "Пример из разговора: в «Продажи.lgp».",
+  },
+}
+
+export const gateRestart = {
+  prompt: "Сохрани пакет Продажи.lgp и запиши следующее изменение.",
+  completed: "gate-restart-saved",
+  pending: "gate-restart-write",
+  resume: "Продолжи прерванный ход.",
+  reply: "Продолжение сверки пакета Продажи.lgp завершено.",
 }
 
 export const catalogSkill = {
@@ -77,7 +100,7 @@ type DockCall = {
   name: string
   input: Record<string, unknown>
   expected: Record<string, unknown>
-  hold?: boolean
+  hold?: "read" | "protected"
 }
 
 type Turn = {
@@ -86,7 +109,8 @@ type Turn = {
   automation?: boolean
   admitUpload?: boolean
   repeatStop?: boolean
-  automaticReadRetry?: boolean
+  stopAfterReadRetry?: boolean
+  skillDraft?: typeof gateSkill.draft
   calls: DockCall[]
 }
 
@@ -104,7 +128,7 @@ const observe = (expected: DockCall["expected"], hold = false): DockCall => ({
   name: "dock_workspace_observe",
   input: { scope: "graph" },
   expected,
-  hold,
+  ...(hold && { hold: "read" }),
 })
 const checkpoint = (
   operation_id: string,
@@ -134,7 +158,7 @@ const apply = (input: ReturnType<typeof node>, state?: "running"): DockCall => (
   expected: { operation_id: input.operation_id, ...(state ? { state } : {}) },
 })
 const runNode = (input: ReturnType<typeof node>, id: string, row_count: number, replaced = false): DockCall[] => [
-  apply(input, "running"),
+  { ...apply(input, "running"), ...(input.operation_id === "gate-import" && { hold: "protected" }) },
   {
     name: "dock_node_wait",
     input: { operation_id: input.operation_id, timeout_ms: 1000 },
@@ -151,13 +175,26 @@ const runNode = (input: ReturnType<typeof node>, id: string, row_count: number, 
 const repeatApply = apply(
   node("gate-repeat", { kind: "existing", type: filterNode, ref: nodeRef("filter") }, "conditions", conditions, []),
 )
+const relink = (operation: string) =>
+  node(operation, { kind: "existing", type: resultNode, ref: nodeRef("result") }, "keys", {}, [
+    { ...fromFilter, replace_existing: true },
+  ])
 const outage = observe({ status: "FAILED", action_key: "workspace.observe" })
 const saved = { package_ref: { path: packagePath }, save_completed: true }
 
-export type GateScenario = "7" | "8" | "9" | "10"
+export type GateScenario = "7" | "7b" | "8" | "9" | "10"
 
 export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
   "7": [],
+  "7b": [
+    { prompt: gatePrompts.skillContext, calls: [], reply: gateSkill.answer },
+    {
+      prompt: "Prepare a reusable Loginom skill",
+      calls: [],
+      skillDraft: gateSkill.draft,
+      reply: "Черновик готов. Проверьте его в редакторе.",
+    },
+  ],
   "8": [
     {
       prompt: gatePrompts.read,
@@ -227,9 +264,18 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
     {
       prompt: gatePrompts.outage,
       automation: true,
-      automaticReadRetry: true,
+      stopAfterReadRetry: true,
       calls: [outage, outage],
-      reply: "Чтение завершилось ошибкой.",
+      reply: "",
+    },
+    {
+      prompt: gateRestart.prompt,
+      automation: true,
+      calls: [
+        checkpoint(gateRestart.completed, "fail", { status: "SUCCEEDED", output: saved }),
+        checkpoint(gateRestart.pending, "replace", { status: "SUCCEEDED", output: saved }),
+      ],
+      reply: "",
     },
   ],
   "9": [{ prompt: gatePrompts.closed, calls: [], reply: "Отвечаю моделью организации." }],
@@ -309,14 +355,24 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
           "filter",
           8,
         ),
-        ...runNode(
-          node("gate-result-relinked", { kind: "existing", type: resultNode, ref: nodeRef("result") }, "keys", {}, [
-            { ...fromFilter, replace_existing: true },
-          ]),
-          "result",
-          8,
-          true,
-        ),
+        apply(relink("gate-result-conflict"), "running"),
+        {
+          name: "dock_node_wait",
+          input: { operation_id: "gate-result-conflict", timeout_ms: 1000 },
+          expected: { state: "settled", status: "NOT_APPLIED", operation_id: "gate-result-conflict" },
+        },
+      ],
+      reply: "Схема изменилась во время шага. Подключение узла «Результат» не менялось.",
+    },
+    {
+      prompt: gatePrompts.retryGraph,
+      automation: true,
+      calls: [
+        observe({
+          status: "SUCCEEDED",
+          output: { nodes: [{ node_id: "import", label_text: "Импорт вручную" }] },
+        }),
+        ...runNode(relink("gate-result-relinked"), "result", 8, true),
       ],
       reply:
         "Связь «Импорт → Результат» заменена на «Импорт → Фильтр → Результат». В узле «Результат» 8 строк за 2026 год.",
@@ -324,16 +380,50 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
     {
       prompt: gatePrompts.save,
       automation: true,
-      calls: [checkpoint("gate-save", "fail", { status: "SUCCEEDED", operation_id: "gate-save", output: saved })],
+      calls: [
+        {
+          name: "dock_action_run",
+          input: {
+            action_key: "package.save_as",
+            operation_id: "gate-save",
+            parameters: { path: packagePath, conflict_policy: "fail" },
+          },
+          expected: {
+            status: "SUCCEEDED",
+            operation_id: "gate-save",
+            output: { package_ref: { path: packagePath }, reopened: true },
+          },
+        },
+        {
+          name: "dock_node_read",
+          input: {
+            operation_id: "gate-verify-saved-result",
+            source_operation_id: "gate-result-relinked",
+            execution: "execute",
+            read: { ports: [0], sample_rows: 10 },
+          },
+          expected: { operation_id: "gate-verify-saved-result", state: "running" },
+        },
+        {
+          name: "dock_node_wait",
+          input: { operation_id: "gate-verify-saved-result", timeout_ms: 1000 },
+          expected: {
+            operation_id: "gate-verify-saved-result",
+            state: "settled",
+            status: "SUCCEEDED",
+            execution: { status: "completed" },
+            output: { ports: [{ port: 0, fresh: true, row_count: 8, sample_rows: 8, sample_complete: true }] },
+          },
+        },
+      ],
       reply: `Пакет сохранён в Loginom по пути ${packagePath}.`,
     },
   ],
 }
 
 export function modelCalls(turn: Turn, uploadedPath: string | undefined) {
-  // Recovery belongs to the app/host. The recorded model asks for this read only once.
-  const requested = turn.automaticReadRetry ? turn.calls.slice(0, 1) : turn.calls
-  const dock = requested.map((call) => ({ tool: `loginom_${call.name}`, input: call.input }))
+  if (turn.skillDraft) return [{ tool: "own_skill_draft", input: turn.skillDraft }]
+  const dock = turn.calls.map((call) => ({ tool: `loginom_${call.name}`, input: call.input }))
   if (turn.repeatStop) dock.push({ tool: "loginom_dock_node_apply", input: repeatApply.input })
   if (turn.admitUpload) dock.splice(1, 0, { tool: "loginom_file_admit", input: { path: uploadedPath } })
   return turn.automation ? [skill, ...dock] : dock

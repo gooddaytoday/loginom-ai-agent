@@ -21,7 +21,11 @@ import {
 } from "./gate-scenarios"
 
 const [root, id] = process.argv.slice(2)
-if (!root || !process.send || (id !== "first" && id !== "documentation" && id !== "instructions")) {
+if (
+  !root ||
+  !process.send ||
+  (id !== "first" && id !== "publicConnection" && id !== "documentation" && id !== "instructions")
+) {
   throw Error("Expected a gate profile and scenario")
 }
 const disconnected = Promise.withResolvers<void>()
@@ -32,6 +36,7 @@ const packages = path.resolve(import.meta.dir, "../../..")
 const example = path.join(packages, "loginom-host/test/fixtures/package-docs/demo.lgp")
 const documentationFile = path.basename(gateLoginom.documentationPath)
 const documentation = id === "documentation"
+const connected = documentation || id === "instructions"
 const loginom = await loginomConnectionFixture({
   packages: {
     [salesPackage.path]: { file: example, name: salesPackage.name },
@@ -61,23 +66,9 @@ const model = scriptedModel(steps)
 const wizardModel = documentation ? scriptedModel(wizardSteps) : undefined
 try {
   await mkdir(directory)
-  if (documentation) {
-    // The current wizard accepts a previously downloaded copy from Loginom.
-    const login = await fetch(new URL("/login", loginom.url), {
-      method: "POST",
-      body: new URLSearchParams({ username: gateLoginom.username, password: gateLoginom.password }),
-    })
-    const cookie = login.headers.getSetCookie()[0]?.split(";", 1)[0]
-    if (!login.ok || !cookie) throw Error("Loginom fixture rejected the download account")
-    const source = new URL("/package", loginom.url)
-    source.search = new URLSearchParams({ path: gateLoginom.documentationPath, download: "1" }).toString()
-    const response = await fetch(source, { headers: { cookie } })
-    if (!response.ok) throw Error(`Loginom fixture could not download the package (${response.status})`)
-    await Bun.write(path.join(directory, documentationFile), response)
-    await fetch(new URL("/logout", loginom.url), { method: "POST", headers: { cookie } })
-  }
+  if (documentation) await cp(example, path.join(directory, documentationFile))
   await buildNodeHost(path.join(resources, "host"))
-  if (id !== "first") {
+  if (connected) {
     const skills = path.join(resources, "skills")
     await cp(path.join(packages, "product/skills"), skills, { recursive: true })
     await buildPackageDocs(path.join(skills, "package-docs/scripts"))
@@ -101,7 +92,7 @@ try {
   process.env.LOGINOM_AI_AGENT_HEADLESS = "1"
   await ServiceHost.start({ data: path.join(root, "data"), resources })
   await ServiceHost.connectionSettings.request("connection.status", {})
-  if (id !== "first") {
+  if (connected) {
     const request = ServiceHost.connectionSettings.request
     const revision = 0
     await request("connection.verify-resources", {}, 60_000)

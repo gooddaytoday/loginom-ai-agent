@@ -61,18 +61,28 @@ export const decodeProgress = Schema.decodeUnknownOption(Progress)
 
 type Facts = Option.Option.Value<ReturnType<typeof decodeFacts>>
 
+type Evidence = typeof LoginomEvidence.Type
+
 const decodeEvidence = Schema.decodeUnknownOption(LoginomEvidence)
 
 export const decodeTableRead = Function.flow(decodeEvidence, (evidence) =>
   Option.filter(evidence, (fact) => fact.kind === "tableRead"),
 )
 
-function savedPath(facts?: Facts) {
+export function savedPackagePath(facts?: Facts) {
   for (const item of facts?.evidence ?? []) {
     const fact = Option.getOrUndefined(decodeEvidence(item))
 
     if (fact?.kind === "saved") return fact.path
   }
+}
+
+export function confirmedSavedPackagePath(facts: Facts) {
+  const evidence = facts.evidence?.flatMap((item) => Option.toArray(decodeEvidence(item))) ?? []
+  const presence = evidence.findLast((item) => item.kind === "savedFilePresence")
+
+  if (presence?.fileExists === true && evidence.some((item) => item.kind === "reopenedGraphRead"))
+    return savedPackagePath(facts)
 }
 
 export function nativeFailure(facts?: Facts) {
@@ -118,12 +128,50 @@ function operation(facts?: Facts) {
 /** Formats the outcome of a completed call, for either a step row or a turn summary. */
 export function loginomStepPhrase(
   copy: Copy,
-  input: ReturnType<typeof decodeFacts>,
-  options?: { pending?: boolean; lowercase?: boolean },
+  input: ReturnType<typeof decodeFacts> | Evidence,
+  options?: { pending?: boolean; lowercase?: boolean; savePathConfirmed?: true },
 ) {
-  const phrase = completedTitle(copy, input, options?.pending)
+  const phrase =
+    "kind" in input ? evidenceTitle(copy, input, options?.savePathConfirmed) : completedTitle(copy, input, options?.pending)
 
-  return options?.lowercase ? phrase.replace(/^\p{Lu}/u, (first) => first.toLowerCase()) : phrase
+  return options?.lowercase ? lowercaseInitial(phrase) : phrase
+}
+
+/** Names a settled action when the receipt supplies enough detail to fold it into a turn summary. */
+export function loginomSummaryPhrase(copy: Copy, input: ReturnType<typeof decodeFacts>) {
+  const facts = Option.getOrUndefined(input)
+
+  if (facts?.state !== "settled" || facts.status !== "SUCCEEDED") return
+
+  const phrase = actionTitle(copy, facts)
+
+  if (phrase) return lowercaseInitial(phrase)
+}
+
+function lowercaseInitial(phrase: string) {
+  return phrase.replace(/^\p{Lu}/u, (first) => first.toLowerCase())
+}
+
+function evidenceTitle(copy: Copy, evidence: Evidence, savePathConfirmed?: true) {
+  switch (evidence.kind) {
+    case "tableRead":
+      return copy.t(evidence.executionId ? "verified.resultRead" : "verified.tableRead", {
+        rowsRead: evidence.rowsRead,
+        rowCount: evidence.rowCount,
+      })
+    case "executed":
+      return copy.t(`verified.executed.${evidence.scope}`)
+    case "saved":
+      return savePathConfirmed ? copy.t("verified.saved", { path: evidence.path }) : copy.t("verified.saveCompleted")
+    case "reopenedGraphRead":
+      return copy.t(`verified.reopenedGraphRead.${evidence.scope}`, { nodeCount: evidence.nodeCount })
+    case "savedFilePresence":
+      if (evidence.fileExists === null) return copy.t("verified.savedFilePresence.unknown")
+
+      return copy.t(evidence.fileExists ? "verified.savedFilePresence.found" : "verified.savedFilePresence.missing")
+    case "savedFileRead":
+      return copy.t("verified.savedFileRead", { nodeCount: evidence.nodeCount })
+  }
 }
 
 function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pending = false) {
@@ -133,21 +181,27 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
 
   if (facts?.status !== "SUCCEEDED") return copy.t("step.done")
 
+  return actionTitle(copy, facts) ?? copy.t(facts.kind === "save" ? "step.save.unnamed" : "step.done")
+}
+
+function actionTitle(copy: Copy, facts: Facts) {
   const name = facts.node?.label
   const kind = operation(facts)
 
   switch (kind) {
     case "upload": {
       const upload = completedUpload(facts)
+
       if (upload) return uploadPhrase(copy, upload)
       break
     }
+
     case "import":
       return copy.t("step.import")
     case "save": {
-      const path = savedPath(facts)
+      const path = savedPackagePath(facts)
 
-      if (!path) return copy.t("step.save.unnamed")
+      if (!path) return
 
       const separator = path.lastIndexOf("/")
 
@@ -174,11 +228,9 @@ function completedTitle(copy: Copy, input: ReturnType<typeof decodeFacts>, pendi
       break
     }
   }
-
-  return copy.t("step.done")
 }
 
-export function hostFailureTitle(copy: Copy, error: unknown) {
+export function hostFailureTitle(copy: Copy, error?: string) {
   switch (error) {
     case "LOGINOM_CALL_BUSY":
       return copy.t("failure.host.busy")
@@ -248,11 +300,11 @@ export function failureTitle(copy: Copy, facts?: Facts) {
   return action
 }
 
-export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>) {
+export function stepDetails(copy: Copy, facts?: Facts, shownPorts?: ReadonlySet<string>, graphEditsShown = false) {
   if (!facts) return []
 
-  const path = savedPath(facts)
-  const omittedEdits = facts.manualEdits?.omitted
+  const path = savedPackagePath(facts)
+  const omittedEdits = graphEditsShown ? undefined : facts.manualEdits?.omitted
 
   const evidence = (facts.evidence ?? []).flatMap((item) => {
     const fact = Option.getOrUndefined(decodeEvidence(item))
