@@ -15,7 +15,7 @@ const fresh = {
   recoveryPending: false,
 } satisfies Status
 
-function form(status: Status = fresh) {
+function form(status: Status & { reachable?: boolean } = fresh) {
   const loaded = transition(initial, { type: "target", available: true, now: 0 }).state
 
   return transition(loaded, { type: "status", now: 1000, attempt: loaded.attempt, result: { ok: true, value: status } })
@@ -25,6 +25,29 @@ function form(status: Status = fresh) {
 function check(state = form()) {
   return transition(state, { type: "submit", submit: "check", now: 1000 })
 }
+
+test("the connection indicator follows Loginom reachability while the host stays ready", () => {
+  const ready: Status = { ...fresh, state: "ready", generation: 1 }
+  const outage = form({ ...ready, reachable: false })
+
+  expect(view(outage).status?.state).toBe("ready")
+  expect(view(outage)).toMatchObject({ reachable: false })
+
+  const checking = transition(outage, { type: "refresh", now: 2000, background: true }).state
+  const value = { ...ready, reachable: true }
+
+  const late = transition(checking, {
+    type: "status", attempt: outage.attempt, now: 2001, result: { ok: true, value },
+  }).state
+
+  expect(view(late)).toMatchObject({ reachable: false })
+
+  const restored = transition(checking, {
+    type: "status", attempt: checking.attempt, now: 2002, result: { ok: true, value },
+  }).state
+
+  expect(view(restored)).toMatchObject({ reachable: true })
+})
 
 const validation = { ok: true, value: { validationId: "checked", expiresAt: 5000 } } as const
 

@@ -380,7 +380,7 @@ export default function CatalogPage() {
                   <p class="text-xs leading-4 text-v2-text-text-muted">{t("catalog.noEvidence")}</p>
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <ui.Button onClick={() => open(item)}>{t(`catalog.use.${item.kind}`)}</ui.Button>
-                    <span class="text-xs text-v2-text-text-muted">{t("catalog.included")}</span>
+                    <span class="text-xs text-v2-text-text-muted">{t("catalog.available")}</span>
                   </div>
                 </article>
               )}
