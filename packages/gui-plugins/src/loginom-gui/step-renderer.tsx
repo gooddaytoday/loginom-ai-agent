@@ -4,7 +4,7 @@ import { Icon } from "@opencode/ui/icon"
 import { Spinner } from "@opencode/ui/spinner"
 import { Option, Predicate } from "effect"
 import { createMemo, createResource, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
-import { createKeyed, usePlugin, type Plugin } from "@opencode/plugin/gui"
+import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { GraphNotices, readManualEdits } from "./graph-notices"
 import { copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
@@ -84,11 +84,11 @@ export function registerSteps(
     },
   }
 
-  const renderDetail = () => (
+  const renderDetail = (layout = "flex") => (
     <div
       role="group"
       aria-label={ctx.t("detail.label")}
-      class="ms-4 flex w-fit rounded-md bg-v2-overlay-simple-overlay-hover p-0.5 md:ms-6"
+      class={`w-fit shrink-0 rounded-md bg-v2-overlay-simple-overlay-hover p-0.5 ${layout}`}
     >
       <For each={modes}>
         {(mode) => (
@@ -106,7 +106,17 @@ export function registerSteps(
     </div>
   )
 
-  ctx.add(BuiltinSlot, { at: "session.header.below", order: -1, render: renderDetail })
+  ctx.add(Slot, {
+    at: "session.header",
+    order: 5,
+    render: () => renderDetail("hidden @min-[56rem]/session-header:flex"),
+  })
+  ctx.add(BuiltinSlot, {
+    at: "session.header.below",
+    order: -1,
+    render: () => renderDetail("ms-6 hidden @max-[56rem]/session-header:flex"),
+  })
+  ctx.add(BuiltinSlot, { at: "session.header.mobile", render: () => renderDetail() })
 
   ctx.add(ToolRenderer, {
     tool: "loginom_*",
