@@ -188,6 +188,22 @@ for (const width of [1440, 390]) {
   })
 }
 
+test("a signed Hub scenario reports unknown compatibility and opens without a Loginom version", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await withHubCatalog(async (hub) => {
+    await openDraft(page, { name: "ScenarioUnknownVersion", provider: mockModel, onRpc: hub.onRpc })
+    await page.goto("/page/loginom-gui/catalog")
+    await page.getByRole("article").filter({ has: page.getByRole("heading", { name: scenarioTitle, exact: true }) })
+      .getByRole("button", { name: "Open", exact: true }).click()
+    const dialog = page.getByRole("dialog", { name: scenarioTitle })
+    await expect(dialog.getByText("The connected Loginom version is unknown. Check it against the requirements above.")).toBeVisible()
+    await gateScreenshot(page, info, "scenario-version-unknown")
+    await dialog.getByText(`Copy “${scenarioName}” to My folder in Loginom`, { exact: true }).click()
+    await dialog.getByRole("button", { name: "Upload a copy and open" }).click()
+    await expect(page.getByText(`/user/${scenarioName}`, { exact: true })).toBeVisible()
+  }, { scenario: "scenario-without-version" })
+})
+
 test("retries a Hub scenario upload after a successful check finds My folder empty", async ({ page }) => {
   await withHubCatalog(async (hub) => {
     const calls: string[] = []

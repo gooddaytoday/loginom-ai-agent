@@ -72,7 +72,9 @@ const releases = new Map([
 
 const uploadDirectory = join(root, "loginom-uploads")
 if (includeScenario) await mkdir(uploadDirectory)
-const loginom = includeScenario ? await loginomConnectionFixture({ uploadDirectory }) : undefined
+const loginom = includeScenario
+  ? await loginomConnectionFixture({ uploadDirectory, version: includeScenario === "scenario-without-version" ? null : undefined })
+  : undefined
 const resources = loginom?.resources ?? join(root, "resources")
 const buildOffline = offlineCatalog(join(root, "offline-versions.sqlite"), 20)
 const older = await buildOffline(1)

@@ -37,7 +37,7 @@ export async function withHubCatalog(
       | "withdrawn-community" | "damaged-archive" | "damaged-revocations" | "incompatible" | "withdrawn-scenario"
     ) => Promise<void>
   }) => Promise<void>,
-  options: { scenario?: boolean; closed?: boolean; channel?: string; flags?: string } = {},
+  options: { scenario?: boolean | "scenario-without-version"; closed?: boolean; channel?: string; flags?: string } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "loginom-hub-browser-"))
 
@@ -45,7 +45,8 @@ export async function withHubCatalog(
     const tmp = join(root, "tmp")
     await mkdir(tmp)
 
-    const child = spawn("bun", [backend, root, "test/hub", options.closed ? "device" : "online", options.channel ?? "dev", ...(options.scenario ? ["scenario"] : [])], {
+    const scenarioMode = options.scenario === true ? "scenario" : options.scenario
+    const child = spawn("bun", [backend, root, "test/hub", options.closed ? "device" : "online", options.channel ?? "dev", ...(scenarioMode ? [scenarioMode] : [])], {
       cwd: root,
       stdio: ["ignore", "ignore", "inherit", "ipc"],
       env: isolatedEnv(root, {

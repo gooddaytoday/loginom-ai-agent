@@ -75,6 +75,7 @@ export async function loginomConnectionFixture(
 export async function serveLoginomConnection(options: {
   packages?: Readonly<Record<string, { file: string; name: string }>>
   uploadDirectory?: string
+  version?: string | null
   onOpen?: (path: string) => void
   beforeNavigationReply?: () => Promise<void>
   beforeLoginReply?: (username: string) => Promise<void>
@@ -102,7 +103,7 @@ export async function serveLoginomConnection(options: {
     if (request.method === "GET" && path === "/app/") {
       const reply = () => response
         .writeHead(200, { "Content-Type": "text/html" })
-        .end(loginPage.replace("/* package support */", packages ? packagesScript : ""))
+        .end(loginPage.replace("/* package support */", packages ? packagesScript(options.version) : ""))
       if (options.beforeNavigationReply) {
         void options.beforeNavigationReply().then(reply, () => response.destroy())
         return
@@ -333,7 +334,7 @@ const loginPage = `<!doctype html>
 
 // A Loginom workspace and its native Open dialog. The browser sees the
 // package only after the authenticated server returns its metadata.
-const packagesScript = `
+const packagesScript = (version: string | null = "7.4.2") => `
   function addPackageControls() {
     const control = (parent, tid, label, tag = "button") => {
       const element = document.createElement(tag);
@@ -363,7 +364,7 @@ const packagesScript = `
     class PackageTreeNode {}
     const active = { Controller: { Node: { data: {} } } };
     const main = window.bg.app.Application.FInstance.FMainForm;
-    Object.assign(window.bg.app, { Version: "7.4.2", PackageTreeNode });
+    Object.assign(window.bg.app, { Version: ${JSON.stringify(version)}, PackageTreeNode });
     const fileInfoList = {
       GetDirectoryItems: () => [],
       async GetFileInfoItemsEx(folder) {
