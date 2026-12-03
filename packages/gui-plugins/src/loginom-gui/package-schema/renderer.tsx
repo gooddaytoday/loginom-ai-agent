@@ -7,6 +7,7 @@ import { Option, Predicate } from "effect"
 import { createMemo, createResource, lazy, onCleanup, onMount, Suspense } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
+import type { ReplacementRequests } from "../package-changes-replacements"
 import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
 import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
 import { createSchemaModel } from "./model"
@@ -61,7 +62,7 @@ function schemaOpener(button: HTMLButtonElement) {
   return () => button.isConnected ? button : button.ownerDocument.querySelectorAll<HTMLButtonElement>(selector)[index]
 }
 
-function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements: ReplacementRequests) {
   ctx.add(Style, styles)
   const { router, timeline } = builtinContext(ctx)
 
@@ -297,6 +298,12 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
     render() {
       const visit = () => visitAt(router.path())
 
+      const comparisonActions = () => {
+        const session = visit()?.comparison?.session
+
+        if (session) return { session, replacements }
+      }
+
       const model = createSchemaModel(async (request, signal) => {
         signal.throwIfAborted()
 
@@ -402,7 +409,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
             <SchemaPage
               {...model}
               t={ctx.t}
-              comparisonSession={visit()?.comparison?.session}
+              comparisonActions={comparisonActions()}
               packageCopy={verifiedCopy}
               copyPackage={() => void copyPackage()}
               copyText={(text) => void copyText(ctx, text)}

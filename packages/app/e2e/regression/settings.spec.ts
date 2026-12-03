@@ -42,6 +42,68 @@ const contributors = "https://api.github.com/repos/anomalyco/opencode/contributo
 
 test.use({ serviceWorkers: "block" })
 
+for (const { locale, width, version } of [
+  { locale: "ru", width: 1440, version: undefined },
+  { locale: "ru", width: 390, version: undefined },
+  { locale: "en", width: 1440, version: undefined },
+  ...[360, 390, 1440].map((width) => ({ locale: "ru", width, version: "0.0.0-dev-202612031234-dev" })),
+  { locale: "ru", width: 360, version: "0.5.0-beta.202612031234.123456" },
+]) {
+  const expectedVersion = version ?? "0.5.0"
+
+  test(`desktop updates show the entire version ${expectedVersion} (${locale}, ${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 })
+    await mockWorkspace(page, { name: "Desktop Updates", sessions: [], seed: { locale } })
+
+    const query = new URLSearchParams({
+      server: SERVER,
+      mode: "stopped",
+      locale,
+      "updater-state": JSON.stringify({ status: "idle" }),
+      "updater-check-result": JSON.stringify({ status: "up-to-date" }),
+    })
+
+    if (version) query.set("updater-version", version)
+
+    await page.goto(`/e2e/utils/settings-wsl.html?${query}`)
+
+    const russian = locale === "ru"
+    const updates = page.getByRole("region", { name: russian ? "Обновления" : "Updates", exact: true })
+
+    await expect(updates.getByText(expectedVersion, { exact: true })).toBeVisible()
+    await updates.getByRole("button", { name: russian ? "Проверить сейчас" : "Check now", exact: true }).click()
+
+    const toast = page.getByTestId(/^toast-v2-/).filter({
+      hasText: russian ? "У вас последняя версия" : "You have the latest version",
+    })
+
+    const versionText = toast.getByText(expectedVersion)
+
+    await expect(versionText).toBeVisible()
+
+    const overflow = await versionText.evaluate((text) => {
+      const toast = text.closest('[data-testid^="toast-v2-"]')
+
+      if (!toast) throw new Error("Missing update toast")
+
+      const card = toast.getBoundingClientRect()
+      const label = text.getBoundingClientRect()
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      const content = range.getBoundingClientRect()
+
+      return Math.max(
+        Math.max(card.left, label.left) - content.left,
+        content.right - Math.min(card.right, label.right),
+        Math.max(card.top, label.top) - content.top,
+        content.bottom - Math.min(card.bottom, label.bottom),
+      )
+    })
+
+    expect(overflow, "version text extends outside the visible toast").toBeLessThanOrEqual(1)
+  })
+}
+
 test("diagnostics flags a disconnected catalog but treats a starting Loginom Host as neutral", async ({ page }, testInfo) => {
   const checks: unknown[] = []
   await mockWorkspace(page, {
@@ -1377,6 +1439,7 @@ test("Loginom settings recover from a cold Location, a slow Host and one dropped
     plugins: () => (registered ? [loginomProductPlugin] : []),
     onRpc(request) {
       if (request.rpcID === "loginom.connection" && request.method === "probe") return fixture.onRpc?.(request)
+
       if (request.rpcID !== "loginom.connection" || request.method !== "status") return
 
       if (!registered) {

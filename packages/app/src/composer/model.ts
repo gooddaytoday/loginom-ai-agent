@@ -33,10 +33,10 @@ import { appendPrompt, isAttachment, promptLength } from "./prompt-parts"
 import { isCommentItem, type Prompt } from "./state"
 import type { PromptHistoryComment } from "./history/entry"
 import { createComposerHistory } from "./history/store"
-import { createComposerSubmit } from "./submit"
+import { createComposerSubmit, submissionText } from "./submit"
 import { composerSubmitView } from "./machine"
 import { useAttachmentDestination } from "./attachments/destination"
-import { parseClientSlashCommand } from "./client-slash-command"
+import { parseClientSlashCommand, parseSlashCommand } from "./client-slash-command"
 
 export type ComposerModel = ComposerEditorModel & {
   readonly draft: object
@@ -47,6 +47,7 @@ export type ComposerModel = ComposerEditorModel & {
     customFile(file: { filename: string; mime: string }): boolean
   }
   readonly modelStatus?: { text: string; changeModel?: true; retry?: () => void }
+  readonly slashDisabledReason?: string
 }
 
 const sendFailedTitle = {
@@ -117,14 +118,8 @@ export function createComposerModel(
     return prompt.context.items().filter(isCommentItem).length
   })
 
-  const blank = createMemo(() => {
-    const text = prompt
-      .current()
-      .map((part) => ("content" in part ? part.content : ""))
-      .join("")
-
-    return text.trim().length === 0 && attachments().length === 0 && commentCount() === 0
-  })
+  const draftText = createMemo(() => submissionText(prompt.current()))
+  const blank = createMemo(() => draftText().trim().length === 0 && attachments().length === 0 && commentCount() === 0)
 
   const stopping = createMemo(() => adapter.working() && blank())
 
@@ -296,6 +291,16 @@ export function createComposerModel(
         type: "builtin" as const,
       })),
   ])
+
+  const slashDisabledReason = createMemo(() => {
+    if (mode() !== "normal") return
+
+    const name = parseSlashCommand(draftText())?.name
+
+    if (!name) return
+    return command.options.find((item) => item.slash === name && item.disabled && item.slashDisabledReason)
+      ?.slashDisabledReason
+  })
 
   const commands = createMemo<ComposerSuggestion[]>(() => [
     ...slashCommands().map((item) => ({
@@ -592,7 +597,7 @@ export function createComposerModel(
               }
             : undefined,
         onSubmit: (submitOptions) => {
-          if (!available()) return
+          if (!available() || slashDisabledReason()) return
           const queue = options?.queue
 
           if (queue?.undoing()) return
@@ -672,6 +677,7 @@ export function createComposerModel(
 
   Object.defineProperties(model, {
     model: { get: () => adapter.controls().model },
+    slashDisabledReason: { get: slashDisabledReason },
     modelStatus: {
       get: () => {
         if (freeModelLimits.unresolved().length)
