@@ -201,9 +201,16 @@ try {
       }),
     ),
   )
+} catch (error) {
+  console.error("Gate backend startup or server failed:", error)
+  process.exitCode = 1
+  if (process.connected) process.disconnect?.()
 } finally {
   try {
     await ServiceHost.close()
+  } catch (error) {
+    console.error("Gate Host cleanup failed:", error)
+    process.exitCode = 1
   } finally {
     await Promise.all([loginom.close(), model.server.stop(true), wizardModel?.server.stop(true)])
   }

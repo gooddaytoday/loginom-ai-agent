@@ -217,7 +217,7 @@
         "packages/session-ui/src/timeline/worked.ts", "packages/session-ui/src/timeline/worked-row.tsx",
         "packages/ui/src/i18n/en.ts", "packages/ui/src/i18n/ru.ts",
         "packages/app/e2e/gate/scenarios-1-2-4.gate.ts", "packages/app/e2e/utils/gate-scenarios.ts",
-        "packages/app/e2e/utils/gate.ts",
+        "packages/app/e2e/utils/gate.ts", "packages/app/e2e/utils/gate-backend.ts",
         "packages/core/src/session.ts", "packages/core/src/session/projector.ts", "packages/schema/src/session-event.ts",
         "packages/core/src/plugin/product.ts", "packages/core/src/plugin/host.ts", "packages/core/src/plugin/storage.ts",
         "packages/protocol/openapi.json", "packages/client/src/effect/api/api.ts", "packages/client/src/promise/generated/types.ts",
@@ -227,7 +227,9 @@
         "packages/app/src/session/timeline/virtualizer.tsx": "LAB-3029 (#64565): mount each virtual row with the matching projection row and preserve selection restoration.",
         "packages/app/component-tests/timeline-virtualizer.fixture.tsx": "LAB-3029 (#64565): exercise rows leaving or changing during reconciliation.",
         "packages/core/src/session/instruction-entry.ts": "LAB-3124: reuse context block rendering for live profile instructions, preserving source attribution after request hooks. LAB-2985: also record the file instruction source when it reaches the prepared system prompt.",
-        "packages/app/e2e/gate/scenarios-1-2-4.gate.ts": "LAB-3124: recover from an unavailable instructions service and verify the applied label in a conversation created before saving profile rules. Register the one-shot read failure alongside the renderer proxy on the browser context so it cannot interrupt in-flight asset routing.",
+        "packages/app/e2e/gate/scenarios-1-2-4.gate.ts": "LAB-3124: recover from an unavailable instructions service and verify the applied label in a conversation created before saving profile rules. Register the one-shot read failure alongside the renderer proxy on the browser context so it cannot interrupt in-flight asset routing. LAB-3206: capture each documentation permission and time the first answer in the instructions scenario.",
+        "packages/app/e2e/utils/gate.ts": "LAB-3206: retain backend diagnostics and fail the gate on an unsuccessful backend exit after readiness.",
+        "packages/app/e2e/utils/gate-backend.ts": "LAB-3206: report backend startup and Host shutdown errors independently.",
         "packages/server/test/loginom-instructions.test.ts": "LAB-3124: verify current profile rules after editing or clearing in an existing conversation with a legacy snapshot, in forks and children, and across request kinds. LAB-2985: verify delivery of distinct settings and file instruction sources, including when a hook removes the settings instructions."
       }
     },

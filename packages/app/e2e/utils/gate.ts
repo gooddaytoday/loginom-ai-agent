@@ -1,10 +1,11 @@
-import { expect, type Page, type TestInfo } from "@playwright/test"
+import { expect, test, type Page, type TestInfo } from "@playwright/test"
 import { Schema } from "effect"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { finished } from "node:stream/promises"
 import { isolatedEnv } from "../../../cli/test/fixture/environment"
 import { Status } from "../../../loginom-host/src/settings-rpc"
 import { draftHref, seed } from "./app"
@@ -45,7 +46,10 @@ export async function withGate(
       }),
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     })
-    const exited = once(child, "exit")
+    // Disconnecting IPC ourselves can leave Node's child "close" event pending even after exit.
+    const exited = Promise.all([once(child, "exit"), child.stderr && finished(child.stderr)]).then(
+      ([outcome]) => outcome,
+    )
     let stderr = ""
     child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
       stderr += chunk
@@ -69,11 +73,12 @@ export async function withGate(
         openedPackages.push(message.path)
       }
     })
+    let failed = false
     try {
       const { url, loginomURL } = await Promise.race([
         ready.promise,
-        exited.then(([code]) => {
-          throw Error(`Gate backend exited (${code})\n${stderr}`)
+        exited.then(([code, signal]) => {
+          throw Error(`Gate backend exited before readiness (${signal ?? code})\n${stderr}`)
         }),
       ])
       await page.context().route(/^https?:\/\/(?!127\.0\.0\.1:\d+\/)/, (route) => route.abort())
@@ -139,9 +144,17 @@ export async function withGate(
       })
       await page.goto(new URL(draftHref("gate"), url).href)
       await run({ url, loginomURL, directory, requests, openedPackages, publicChecks })
+    } catch (error) {
+      failed = true
+      throw error
     } finally {
       if (child.connected) child.disconnect()
-      await exited
+      const [code, signal] = await exited
+      if (code !== 0 || signal) {
+        const message = `Gate backend exited (${signal ?? code})\n${stderr}`
+        if (!failed) throw Error(message)
+        await test.info().attach("gate-backend-stderr", { body: message, contentType: "text/plain" })
+      }
     }
   } finally {
     await rm(root, { recursive: true, force: true })

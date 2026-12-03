@@ -118,14 +118,21 @@ test("Сценарий 2. Описать пакет для коллеги", asyn
       const structure = /^\.work\/package-docs\/Качество данных-[a-f0-9]{8}\/structure\.json$/
       const report = /^\.work\/package-docs\/Качество данных-[a-f0-9]{8}\/report\.md$/
       for (const resource of [structure, report, pdf, word]) {
-        const file = dock.getByText(resource, { exact: true })
-        await expect(details).toBeVisible()
-        await expect(file).toBeHidden()
-        await details.click()
-        await expect(file).toBeVisible()
-        if (resource === structure) await gateScreenshot(page, info, "2-documentation-permission")
-        await approve.click()
-        await expect(file).toBeHidden()
+        await test.step(`Разрешение на запись ${resource}`, async () => {
+          const file = dock.getByText(resource, { exact: true })
+          await expect(approve).toBeVisible()
+          await info.attach("Запрошенные ресурсы", {
+            body: (await dock.locator('[data-slot="permission-patterns"] code').allTextContents()).join("\n"),
+            contentType: "text/plain",
+          })
+          await expect(details).toBeVisible()
+          await expect(file).toBeHidden()
+          await details.click()
+          await expect(file).toBeVisible()
+          if (resource === structure) await gateScreenshot(page, info, "2-documentation-permission")
+          await approve.click()
+          await expect(file).toBeHidden()
+        })
       }
       await expect(page.getByText(answer, { exact: true })).toBeVisible({ timeout: 45_000 })
       const pdfPath = path.join(directory, pdf)
@@ -264,10 +271,12 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
     const skill = page.getByRole("button", { name: "Использовано 1 Навык", exact: true })
     const loginomStep = page.getByText("Выполнил шаг в Loginom", { exact: true })
     const answer = page.getByText(gateScenarios.instructions.answer, { exact: true })
-    await sendGatePrompt(page, existingConversation.first.prompt)
-    await expect(page.getByText(existingConversation.first.answer, { exact: true })).toBeVisible()
-    await expect(summary).toHaveCount(0)
-    await expect(page).toHaveURL(/\/session\//)
+    await test.step("Открыть разговор и дождаться первого ответа", async () => {
+      await sendGatePrompt(page, existingConversation.first.prompt)
+      await expect(page.getByText(existingConversation.first.answer, { exact: true })).toBeVisible()
+      await expect(summary).toHaveCount(0)
+      await expect(page).toHaveURL(/\/session\//)
+    })
     const existing = page.url()
 
     await test.step("Сохранить правила отдела в настройках инструкций", async () => {
