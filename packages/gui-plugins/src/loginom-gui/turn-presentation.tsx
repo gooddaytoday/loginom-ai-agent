@@ -37,17 +37,13 @@ function transient(error: Error | RpcError | RpcInternalError) {
   )
 }
 
-function carriesExport(call: SessionMessageAssistantTool) {
-  return call.state.status === "completed" && !!confirmedExport(call.name, call.state.status, call.state.metadata)
-}
-
 function showsResult(call: SessionMessageAssistantTool) {
   if (call.state.status !== "completed") return false
 
   const metadata = call.state.metadata
   const facts = Option.getOrUndefined(decodeFacts(metadata?.loginom))
 
-  if (carriesExport(call) || completedUpload(facts)) return true
+  if (confirmedExport(call.name, call.state.status, metadata) || completedUpload(facts)) return true
 
   if (call.name === "loginom_dock_operation_inspect" && facts?.state === "settled" && facts.status === "SUCCEEDED")
     return true
@@ -57,7 +53,14 @@ function showsResult(call: SessionMessageAssistantTool) {
   return output !== undefined && (output.ports.length > 0 || output.reads.length > 0)
 }
 
-function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: StepConfirmation) {
+type Context = Parameters<Plugin.Setup<typeof definition>>[0]
+
+function setup(
+  ctx: Pick<Context, "servers" | "locale" | "t"> & {
+    add(registry: typeof TurnPresentation, value: TurnPresentation): void
+  },
+  confirmed: StepConfirmation,
+) {
   const exportReads = Semaphore.makeUnsafe(1)
   const backgroundReads = Semaphore.makeUnsafe(1)
 
@@ -70,32 +73,63 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
       ),
     )
 
-    const useExportLane = createMemo(
-      () =>
-        requested() ||
-        props.messages.some((message) => message.content.some((part) => part.type === "tool" && carriesExport(part))),
-    )
+    const receiptsKey = createMemo(() => {
+      const artifacts = new Set<string>()
 
-    const prompts = createMemo(() => props.promptIDs, [], {
-      equals: (left, right) => left.length === right.length && left.every((id, index) => id === right[index]),
+      for (const message of props.messages) {
+        for (const part of message.content) {
+          if (part.type !== "tool" || part.state.status !== "completed") continue
+
+          const receipt = confirmedExport(part.name, part.state.status, part.state.metadata)
+
+          if (receipt) artifacts.add(receipt.artifactId)
+        }
+      }
+
+      if (artifacts.size) return JSON.stringify([...artifacts].sort())
     })
 
-    const exports = createLatest(
-      () => {
-        const client = ctx.servers.get(props.serverID)?.client
+    const useExportLane = createMemo(() => requested() || receiptsKey() !== undefined)
 
-        if (!client || !props.sessionID) return
+    const promptsKey = createMemo(() => props.promptIDs.join("\n"))
+
+    const readKey = createMemo(
+      () => {
+        const { serverID, sessionID } = props
+        const client = ctx.servers.get(serverID)?.client
+
+        if (!client || !sessionID) return
 
         return {
           client,
-          serverID: props.serverID,
-          sessionID: props.sessionID,
+          serverID,
+          sessionID,
           messageID: props.messageID,
-          promptIDs: prompts(),
+          promptIDs: props.promptIDs,
+          promptsKey: promptsKey(),
+          receiptsKey: receiptsKey(),
           reads: useExportLane() ? exportReads : backgroundReads,
         }
       },
-      ({ client, serverID, sessionID, messageID, promptIDs, reads }, signal) => {
+      undefined,
+      {
+        equals: (left, right) =>
+          left === right ||
+          (left !== undefined &&
+            right !== undefined &&
+            left.client === right.client &&
+            left.serverID === right.serverID &&
+            left.sessionID === right.sessionID &&
+            left.messageID === right.messageID &&
+            left.promptsKey === right.promptsKey &&
+            left.receiptsKey === right.receiptsKey &&
+            left.reads === right.reads),
+      },
+    )
+
+    const exports = createLatest(
+      readKey,
+      ({ client, serverID, sessionID, messageID, promptIDs, promptsKey, reads }, signal) => {
         const read = Effect.tryPromise({
           try: async (requestSignal) => {
             const files = new Map<string, { name: string }>()
@@ -130,7 +164,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
               serverID,
               sessionID,
               messageID,
-              promptsKey: promptIDs.join("\n"),
+              promptsKey,
               summary: found ? { files: [...files.values()], incomplete } : undefined,
             }
           },
@@ -165,7 +199,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
         result.serverID !== props.serverID ||
         result.sessionID !== props.sessionID ||
         result.messageID !== props.messageID ||
-        result.promptsKey !== prompts().join("\n")
+        result.promptsKey !== promptsKey()
       )
         return
 

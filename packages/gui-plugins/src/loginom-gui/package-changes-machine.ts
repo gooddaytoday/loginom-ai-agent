@@ -32,7 +32,7 @@ type Event =
   | { kind: "start"; action: Action }
   | { kind: "confirmed" }
   | { kind: "cancel" }
-  | { kind: "failure"; failure: Failure; replacement?: Replacement }
+  | { kind: "failure"; failure: Failure }
   | { kind: "success"; outcome: Outcome }
   | { kind: "loaded"; outcome: Outcome }
   | { kind: "open" }
@@ -129,12 +129,6 @@ export function transition(state: State, event: Event): State {
 
       if (state.action === "undo" && outcome.kind === "saved")
         outcome = { kind: "pendingUndo", path: outcome.path, recordID: outcome.recordID }
-
-      if (state.action === "replace" && event.replacement)
-        outcome = { kind: "pendingReplace", selection: event.replacement }
-
-      if (state.action === "restore" && outcome.kind === "replaced")
-        outcome = { kind: "pendingRestore", backupPath: outcome.backupPath, recordID: outcome.recordID }
     }
 
     return { ...ready, outcome, failure: event.failure }
