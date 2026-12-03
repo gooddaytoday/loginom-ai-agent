@@ -11,6 +11,7 @@ import {
   type Recovery,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Schema } from "effect"
 import { ServiceHost } from "./host"
@@ -30,12 +31,13 @@ const pendingOutcomes = new Map<string, NonNullable<Status["pendingOutcome"]>>([
 
 export function connectionSettings(
   request: Request = ServiceHost.connectionSettings.request,
-  { publicStandDisabled = false } = {},
+  { publicStandDisabled = false }: { publicStandDisabled?: boolean | (() => Promise<boolean>) } = {},
 ) {
-  const readStatus = (reply: unknown): Status => {
+  const readStatus = async (reply: unknown): Promise<Status> => {
     const view = Schema.decodeUnknownSync(Loginom.View)(reply)
     if (view.failure === "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE") throw Error(view.failure)
     const pendingOutcome = view.failure && pendingOutcomes.get(view.failure)
+    const disabled = typeof publicStandDisabled === "function" ? await publicStandDisabled() : publicStandDisabled
     return {
       revision: view.revision,
       generation: view.generation,
@@ -48,7 +50,7 @@ export function connectionSettings(
       ...(view.browser ? { browser: view.browser } : {}),
       failed: !!view.failure || view.state === "recoverable-error" || view.browser?.state === "failed",
       ...(view.failure === "LOGINOM_CREDENTIAL_KEY_MISSING" ? { secretServiceKeyMissing: true } : {}),
-      ...(publicStandDisabled ? { publicStandDisabled: true } : {}),
+      ...(disabled ? { publicStandDisabled: true } : {}),
       ...(view.browser?.state === "failed" ? { browserFailed: true } : {}),
       recoveryPending: !!view.recoveries?.length,
       ...(view.recoveries?.length ? { recoveryToken: recoveryToken(view.recoveries) } : {}),
@@ -64,7 +66,7 @@ export function connectionSettings(
     signal?: AbortSignal,
   ) => {
     try {
-      const value = readStatus(await request(method, input, method === "connection.read" ? 30_000 : undefined, signal))
+      const value = await readStatus(await request(method, input, method === "connection.read" ? 30_000 : undefined, signal))
       return { ok: true as const, value }
     } catch (error) {
       return {
@@ -84,14 +86,23 @@ export function connectionSettings(
     },
     async probe(_input, { signal }) {
       if (!ServiceHost.connected()) return { reachable: false }
-      return Schema.decodeUnknownSync(ConnectionProbe)(await request("connection.probe", {}, 4500, signal))
+      const { network, input, lifetime } = await connectionAdmission(signal)
+      try {
+        const reply = await request("connection.probe", input, 4500, lifetime)
+        return lifetime.aborted ? { reachable: false } : Schema.decodeUnknownSync(ConnectionProbe)(reply)
+      } catch (error) {
+        if (network?.outbound.aborted) return { reachable: false }
+        throw error
+      }
     },
     async check(candidate: Candidate, context: { signal: AbortSignal }) {
       try {
         if (!Schema.is(Address)(candidate.url)) return { ok: false, issue: "invalidAddress" }
+        const { network, input, lifetime } = await connectionAdmission(context.signal)
         const { validationId, expiresAt } = Schema.decodeUnknownSync(Loginom.Validation)(
-          await request("connection.settings.check", candidate, 240_000, context.signal),
+          await request("connection.settings.check", { ...candidate, ...input, networkMode: network?.mode }, 240_000, lifetime),
         )
+        lifetime.throwIfAborted()
         return { ok: true, value: { validationId, expiresAt } }
       } catch (error) {
         return { ok: false, issue: issue(error, "checkFailed") }
@@ -111,13 +122,23 @@ export function connectionSettings(
         signal.throwIfAborted()
         const reply = await request("connection.recover", { revision: input.revision, ids }, undefined, signal)
 
-        return { ok: true, value: readStatus(reply) }
+        return { ok: true, value: await readStatus(reply) }
       } catch (error) {
         return { ok: false, issue: issue(error, "recoverFailed") }
       }
     },
   } satisfies RpcHandlers<typeof ConnectionSettingsRpc>
   return { ...rpc, settledStatus }
+}
+
+async function connectionAdmission(signal: AbortSignal) {
+  const network = await ServiceHost.networkSnapshot()
+  const allowedOrigins = network && NetworkMode.origins(network)
+  return {
+    network,
+    input: allowedOrigins ? { allowedOrigins } : {},
+    lifetime: network ? AbortSignal.any([signal, network.outbound]) : signal,
+  }
 }
 
 function issue(error: unknown, fallback: Issue): Issue {

@@ -635,6 +635,12 @@ export function createComposerModel(
       draft: prompt.identity,
       isNewSession: adapter.kind === "new-session",
       server: server.key,
+      get model() {
+        const selection = adapter.controls().model.selection
+        const key = selection.key()
+
+        return key && selection.current() ? { providerID: key.providerID, modelID: key.modelID } : undefined
+      },
       get files() {
         return controller.attachments().filter((part) => part.type === "path")
       },

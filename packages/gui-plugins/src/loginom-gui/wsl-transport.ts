@@ -2,10 +2,12 @@ import { addAbortListener } from "node:events"
 import { join } from "node:path"
 import { Readable } from "node:stream"
 import { Product } from "@loginom-ai-agent/product"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { session } from "electron"
 import { updateProxy } from "../update-proxy"
 import { updateRequest } from "../update-request"
-import { readUpdateSettings, updatePolicyPath, UpdateHttpError, UpdateTransportError } from "../update-feed"
+import { readUpdateSettings, UpdateHttpError, UpdateTransportError } from "../update-feed"
 import { downloadWslRelease } from "./wsl-release"
 
 export async function fetchWslRelease(input: {
@@ -13,9 +15,14 @@ export async function fetchWslRelease(input: {
   destination: string
   signal: AbortSignal
   systemProxyEnabled: boolean
+  config: string
 }) {
+  const policy = await MachinePolicy.read(input.signal)
+  const network = await NetworkMode.read(input.config, policy)
+  if (network !== "online") throw Error("WSL_CLI_RELEASE_UNAVAILABLE")
   const { sources } = readUpdateSettings({
-    policyPath: updatePolicyPath(process.platform, process.env.ProgramData),
+    policy,
+    network,
     s3Path: join(process.resourcesPath, "updates-s3.json"),
     feed: Product.updateFeed,
     github: Product.updateGithub,

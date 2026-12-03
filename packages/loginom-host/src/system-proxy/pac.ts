@@ -12,12 +12,12 @@ export type PacProxy = {
   ambiguous: boolean
 }
 
-export async function loadPacScript(url: string) {
+export async function loadPacScript(url: string, signal?: AbortSignal) {
   const abort = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
-      readPacScript(url, abort.signal),
+      readPacScript(url, signal ? AbortSignal.any([signal, abort.signal]) : abort.signal),
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => {
           abort.abort()
@@ -42,7 +42,8 @@ async function readPacScript(url: string, signal: AbortSignal) {
     signal.throwIfAborted()
     return readPacText(createReadStream(file, { signal }))
   }
-  const response = await fetch(url, { signal })
+  const init: RequestInit & { proxy: false } = { signal, proxy: false }
+  const response = await fetch(url, init)
   if (!response.ok || !response.body) return
   return readPacText(responseChunks(response.body))
 }

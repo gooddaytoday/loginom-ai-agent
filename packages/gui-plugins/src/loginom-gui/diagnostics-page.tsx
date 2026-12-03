@@ -7,9 +7,14 @@ import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-j
 import { reportName, ReportSave } from "./contract"
 import { initial, transition, view } from "./diagnostics-machine"
 import type definition from "./index"
+import type { registerDiagnostics } from "./diagnostics"
 import { profileDirectory, profileService } from "./profile-service"
 
-export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["render"]>[0], "workspace">) {
+export default function DiagnosticsPage(
+  props: Pick<Parameters<SettingsPage["render"]>[0], "workspace"> & {
+    policyNotice: ReturnType<typeof registerDiagnostics>
+  },
+) {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
   const { router } = builtinContext(ctx)
@@ -125,6 +130,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
 
   function detail(id: ReturnType<typeof page>["rows"][number]["id"]) {
     const item = page().status
+    const network = props.policyNotice.network()
 
     switch (id) {
       case "loginom":
@@ -144,6 +150,9 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
 
         return `${ctx.t(item.catalog.bundled ? "diagnostics.catalogBundledReady" : "diagnostics.catalogBundledMissing")} ${ctx.t("diagnostics.catalogHint")}`
       case "policy": {
+        const error = network?.policyError
+        if (error) return ctx.t(`network.policy.${error.reason}`, { file: error.file })
+        if (network?.policyFile) return ctx.t("diagnostics.policyValid", { file: network.policyFile })
         if (!item) return ctx.t("diagnostics.unknown")
 
         if (item.policy.state === "invalid") {
@@ -157,13 +166,12 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
       }
 
       case "network": {
-        if (!item?.network) return ctx.t("diagnostics.unknown")
-
-        return ctx.t(item.network === "device" ? "diagnostics.device" : "diagnostics.online")
+        const mode = item?.network ?? network?.mode
+        return mode ? ctx.t(`network.mode.${mode}`) : ctx.t("diagnostics.unknown")
       }
 
       case "service":
-        return ctx.t(item ? "diagnostics.serviceReady" : "diagnostics.serviceHint")
+        return ctx.t(item || network ? "diagnostics.serviceReady" : "diagnostics.serviceHint")
       case "journal":
         return ctx.t("diagnostics.journalHint")
     }
@@ -222,7 +230,14 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
           )}
         </Show>
         <div class="flex flex-wrap gap-2">
-          <ui.Button variant="contrast" disabled={!page().canCheck} onClick={() => dispatch({ type: "check" })}>
+          <ui.Button
+            variant="contrast"
+            disabled={!page().canCheck}
+            onClick={() => {
+              props.policyNotice.refresh()
+              dispatch({ type: "check" })
+            }}
+          >
             {ctx.t(page().checking ? "checking" : "diagnostics.check")}
           </ui.Button>
           <ui.Button disabled={!page().canSave} onClick={() => dispatch({ type: "save", available: saveAvailable() })}>

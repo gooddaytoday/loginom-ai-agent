@@ -1,8 +1,10 @@
 import { Schema } from "effect"
 import { Ipc } from "./core.js"
 
+const management = { managed: Schema.optionalKey(Schema.Literal(true)) }
+
 /**
- * The updater's state, the same in every window.
+ * The updater's state, the same in every window. The optional managed flag indicates a machine update setting.
  * - `disabled`: this build does not update itself.
  * - `idle`: no check has run yet.
  * - `checking`: a check is running.
@@ -14,15 +16,15 @@ import { Ipc } from "./core.js"
  * - `error`: the last check or download failed with `message`.
  */
 export const UpdaterState = Schema.Union([
-  Schema.Struct({ status: Schema.Literal("disabled") }),
-  Schema.Struct({ status: Schema.Literal("idle") }),
-  Schema.Struct({ status: Schema.Literal("checking") }),
-  Schema.Struct({ status: Schema.Literal("downloading"), version: Schema.String }),
-  Schema.Struct({ status: Schema.Literal("ready"), version: Schema.String }),
-  Schema.Struct({ status: Schema.Literal("download-required"), version: Schema.String }),
-  Schema.Struct({ status: Schema.Literal("up-to-date") }),
-  Schema.Struct({ status: Schema.Literal("installing"), version: Schema.String }),
-  Schema.Struct({ status: Schema.Literal("error"), message: Schema.String }),
+  Schema.Struct({ ...management, status: Schema.Literal("disabled") }),
+  Schema.Struct({ ...management, status: Schema.Literal("idle") }),
+  Schema.Struct({ ...management, status: Schema.Literal("checking") }),
+  Schema.Struct({ ...management, status: Schema.Literal("downloading"), version: Schema.String }),
+  Schema.Struct({ ...management, status: Schema.Literal("ready"), version: Schema.String }),
+  Schema.Struct({ ...management, status: Schema.Literal("download-required"), version: Schema.String }),
+  Schema.Struct({ ...management, status: Schema.Literal("up-to-date") }),
+  Schema.Struct({ ...management, status: Schema.Literal("installing"), version: Schema.String }),
+  Schema.Struct({ ...management, status: Schema.Literal("error"), message: Schema.String }),
 ])
 
 /** The updater's state; see `UpdaterState`. */

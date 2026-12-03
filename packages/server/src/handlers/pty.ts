@@ -1,4 +1,5 @@
 import { Pty } from "@opencode/core/pty"
+import { PluginProduct } from "@opencode/core/plugin/product"
 import { PtyProtocol } from "@opencode/core/pty/protocol"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import { Location } from "@opencode/core/location"
@@ -43,7 +44,9 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
             pty.create({
               ...ctx.payload,
               cwd: ctx.payload.cwd || location.directory,
-            }),
+            }).pipe(Effect.catchTag("Pty.DisabledError", () =>
+              new ForbiddenError({ message: PluginProduct.terminalClosedMessage }),
+            )),
           )
         }),
       )
