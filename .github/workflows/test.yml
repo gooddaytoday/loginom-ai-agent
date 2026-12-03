@@ -518,6 +518,12 @@ jobs:
         working-directory: script
         run: bun test ./update-feed.test.ts
 
+      - name: Test Studio merge gate
+        working-directory: scripts/studio-capabilities
+        run: |
+          python3 -B -m unittest -v
+          "$LOGINOM_AI_AGENT_TEST_NODE" --test ../node-acceptance/tests/required-checks.test.mjs
+
       - name: Run unit tests
         timeout-minutes: 30
         # The resume acceptance driver observes its owned X11 windows even when
