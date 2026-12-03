@@ -212,5 +212,5 @@ export function comparisonRows(comparison: PackageChanges["comparison"]) {
 
   if (original.table.executionId !== original.run.executionId || copy.table.executionId !== copy.run.executionId) return
 
-  return { original: original.table.rowCount, copy: copy.table.rowCount }
+  return { original: original.table.rowCount, copy: copy.table.rowCount, outputName: comparison.outputName }
 }

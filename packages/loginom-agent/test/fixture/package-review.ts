@@ -1,5 +1,6 @@
 import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from "@zip.js/zip.js"
 import { projectPackageReview } from "@loginom-ai-agent/loginom-host/package-review-project"
+import type { PackageRun } from "@loginom-ai-agent/loginom-host/package-review"
 import { dockToolResult } from "../../src/dock"
 
 export async function reviewPackageFile(nodes: string, links: string) {
@@ -147,7 +148,16 @@ export async function publishReviewFixture(scenario: Scenario, sessionID: string
     newLinks,
   )
 
-  return publishPackagePair(original, copy, sessionID, turnID)
+  const run = (executionId: string, rowCount: number): typeof PackageRun.Type => ({
+    run: { kind: "executed", scope: "workspace", executionId },
+    table: { kind: "tableRead", executionId, rowCount },
+  })
+
+  return publishPackagePair(original, copy, sessionID, turnID, scenario === "changes" ? {
+    original: run("original-execution", 120),
+    copy: run("copy-execution", 108),
+    output: { node: "FILTER", port: "{FILTER-OUT}" },
+  } : undefined)
 }
 
 async function editReferencePackage(task: string, before: string, after: string) {
@@ -177,13 +187,17 @@ async function editReferencePackage(task: string, before: string, after: string)
   }
 }
 
-export async function publishPackagePair(original: string, copy: string, sessionID: string, turnID: string) {
+export async function publishPackagePair(
+  original: string, copy: string, sessionID: string, turnID: string,
+  comparison?: { original: typeof PackageRun.Type; copy: typeof PackageRun.Type; output: { node: string; port: string } },
+) {
   const review = await projectPackageReview({
     original,
     copy,
     revision: "9".repeat(64),
     originalPath: "/analyst/Продажи.lgp",
     copyPath: "/analyst/Копии агента/Продажи — правка агента.lgp",
+    ...(comparison ? { comparison } : {}),
   })
   return dockToolResult(
     {

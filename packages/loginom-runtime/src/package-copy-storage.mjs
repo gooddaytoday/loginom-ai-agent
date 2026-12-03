@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { PackageCopyError } from '../client/lib/package-copy.mjs';
+import { PackageCopyError, packageCopyPath } from '../client/lib/package-copy.mjs';
 import { packagePublication } from './package-copy-source.mjs';
 
 const uncertain = () => new PackageCopyError('state_check_required');
@@ -14,7 +14,9 @@ export function packageCopyStorage(page, {url, account}) {
     const result = await page.evaluate(native, {...input, mode, path, ...extra});
     if (result?.error) {
       const data = result.error === 'package_busy' ? {packagePath:path, kind:'other_loginom_session'}
-        : result.error === 'path_exists' ? {path:extra?.target ?? path} : {};
+        : result.error === 'path_exists' ? {path:extra?.target ?? path}
+        : result.error === 'access_denied' && mode === 'move' && packageCopyPath(extra?.target) ? {path:extra.target}
+        : {};
       const error = new PackageCopyError(result.error, data);
       error.noEffect = result.noEffect === true;
       throw error;
@@ -142,7 +144,7 @@ export function packageCopyStorage(page, {url, account}) {
           const handle = await page.evaluateHandle(native, {...input, mode:'create', path:part});
           try {
             const opened = await handle.evaluate(value => value?.error ?? !!value?.stream);
-            if (opened === 'access_denied') throw new PackageCopyError(opened);
+            if (opened === 'access_denied') throw new PackageCopyError(opened, {path:target});
             if (opened !== true) throw uncertain();
             for (let offset = 0; offset < publication.bytes.length; offset += PUBLICATION_CHUNK) {
               const encoded = publication.bytes.subarray(offset, offset + PUBLICATION_CHUNK).toString('base64');
