@@ -15,17 +15,40 @@ const valid = await build(2)
 const broken = await build(3)
 const foreign = await build(4, { foreignVerifiedKey: true })
 const recovered = await build(5)
+const revoked = await build(6, {
+  revoked: [{ tier: "verified", id: "review-columns", versions: ["1.2.0"], reason: "Withdrawn", date: "2026-11-18" }],
+})
+const restored = await build(7)
+const withdrawnCommunity = await build(8, {
+  revoked: [{ tier: "community", id: "clean-data", versions: ["1.2.0"], reason: "Withdrawn", date: "2026-11-18" }],
+})
 broken.files.set("metadata/3.verified.json", Buffer.from("damaged"))
+const damagedArchive = new Map(withdrawnCommunity.files)
+const damagedRevocations = new Map(withdrawnCommunity.files)
+for (const path of withdrawnCommunity.files.keys()) {
+  if (path.startsWith("targets/loginom/describe-metrics/")) damagedArchive.set(path, Buffer.from("damaged"))
+  if (path.endsWith(".revoked.json")) damagedRevocations.set(path, Buffer.from("damaged"))
+}
 const releases = new Map([
   ["recovered", recovered.files],
   ["broken", broken.files],
   ["foreign", foreign.files],
   ["rollback", valid.files],
+  ["revoked", revoked.files],
+  ["restored", restored.files],
+  ["withdrawn-community", withdrawnCommunity.files],
+  ["damaged-archive", damagedArchive],
+  ["damaged-revocations", damagedRevocations],
 ])
 
 const resources = join(root, "resources")
 const directory = join(root, "workspace")
-await Promise.all([mkdir(join(resources, "hub"), { recursive: true }), mkdir(directory, { recursive: true })])
+const otherDirectory = join(root, "other-workspace")
+await Promise.all([
+  mkdir(join(resources, "hub"), { recursive: true }),
+  mkdir(directory, { recursive: true }),
+  mkdir(otherDirectory, { recursive: true }),
+])
 await writeFile(join(resources, "hub", "root.json"), valid.root)
 process.env.LOGINOM_AI_AGENT_RESOURCES = resources
 
@@ -78,12 +101,14 @@ try {
           },
         })
         yield* routes.pluginsLoaded(directory)
+        yield* routes.pluginsLoaded(otherDirectory)
         const api = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => routes.handler(request) })
         try {
           process.send?.({
             rpc: new URL("api/rpc/loginom.hub-catalog/list", api.url).href,
             hub: hub.url.href,
             directory,
+            otherDirectory,
           })
           yield* Effect.promise(() => closed.promise)
         } finally {

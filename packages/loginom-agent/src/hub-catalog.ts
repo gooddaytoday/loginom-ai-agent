@@ -13,7 +13,7 @@ import {
   type ItemRole,
 } from "@loginom-ai-agent/loginom-hub-schema"
 import { sha256, treeDigest } from "@loginom-ai-agent/loginom-hub-schema/digest"
-import { readSkillTree } from "@loginom-ai-agent/loginom-hub-schema/skill-tree"
+import { readSkillTree, type SkillTree } from "@loginom-ai-agent/loginom-hub-schema/skill-tree"
 import { Flock } from "@opencode/util/flock"
 import { Metadata, MetadataKind, type TargetFile } from "@tufjs/models"
 import { Schema } from "effect"
@@ -80,7 +80,10 @@ type OnlineCatalog = {
   profile: string
   online: boolean
   signal: AbortSignal
+  onRevocations?: (withdrawn: ReadonlySet<string>) => void
 }
+
+export type OnlineSkill = { item: Item; card: HubCard; files: SkillTree }
 
 type SignedTarget = { item: Item; card: HubCard; target: TargetFile }
 type OnlineResult<A> = { status: "ready"; value: A } | Exclude<CatalogResult, { status: "ready" }>
@@ -90,12 +93,13 @@ export async function readOnlineCatalog(input: OnlineCatalog): Promise<CatalogRe
   return result.status === "ready" ? { status: "ready", cards: result.value } : result
 }
 
-export async function readOnlineSkill(
+export async function readOnlineSkill<A>(
   input: OnlineCatalog,
   selection: Pick<HubCard, "tier" | "id" | "version">,
   allowed: (card: HubCard) => boolean,
+  prepare: (skill: OnlineSkill) => A,
 ) {
-  const result = await withOnlineCatalog(input, async ({ cards, targets, update }, dir) => {
+  const result = await withOnlineCatalog(input, async ({ cards, targets, update }, dir, signal) => {
     const path = itemPath(selection.tier, selection)
     const entry = targets.get(path)
     if (!entry || entry.item.kind !== "skill" || !cards.includes(entry.card) || !allowed(entry.card)) return
@@ -103,14 +107,16 @@ export async function readOnlineSkill(
     const file = await update.downloadTarget(target, join(dir, "skill.zip"))
     const bytes = await readFile(file)
     if (bytes.length !== card.size || sha256(bytes) !== target.hashes.sha256) throw new Error("Invalid Hub skill archive")
-    return { card, item, files: await readSkillTree(item, bytes) }
+    const files = await readSkillTree(item, bytes)
+    signal.throwIfAborted()
+    return prepare({ card, item, files })
   })
   return result.status === "ready" ? result.value : undefined
 }
 
-async function withOnlineCatalog<A>(
+export async function withOnlineCatalog<A>(
   input: OnlineCatalog,
-  use: (catalog: Awaited<ReturnType<typeof verifyCatalog>>, dir: string) => Promise<A>,
+  use: (catalog: Awaited<ReturnType<typeof verifyCatalog>>, dir: string, signal: AbortSignal) => Promise<A>,
 ): Promise<OnlineResult<A>> {
   if (!input.online) return { status: "disabled" }
   if (!input.trustedRoot) return { status: "unconfigured" }
@@ -141,10 +147,9 @@ async function withOnlineCatalog<A>(
           fetcher.checkpoint = checkpoint
           // Keep the accepted roles even if validation fails or the caller leaves.
           const catalog = await verifyCatalog(dir, input.baseURL, fetcher).finally(checkpoint)
+          input.onRevocations?.(catalog.withdrawn)
           signal.throwIfAborted()
-          const value = await use(catalog, dir)
-          signal.throwIfAborted()
-          return { status: "ready", value }
+          return { status: "ready", value: await use(catalog, dir, signal) }
         } finally {
           await rm(dir, { recursive: true, force: true })
         }
@@ -218,10 +223,10 @@ async function verifyCatalog(dir: string, baseURL: URL, fetcher: CatalogFetcher)
   )
     throw new Error("Invalid Hub revocation target")
   const path = await update.downloadTarget(revoked, join(dir, "revoked.json"))
-  const withdrawn = decodeRevocations(JSON.parse(await readFile(path, "utf8")))
-  const hidden = new Set(
-    withdrawn.flatMap(({ tier, id, versions }) => versions.map((version) => itemPath(tier, { id, version }))),
+  const revocationList = decodeRevocations(JSON.parse(await readFile(path, "utf8")))
+  const withdrawn = new Set(
+    revocationList.flatMap(({ tier, id, versions }) => versions.map((version) => itemPath(tier, { id, version }))),
   )
-  const cards = latestCards([...entries].filter(([path]) => !hidden.has(path)).map(([, entry]) => entry.card))
-  return { cards, targets: entries, update }
+  const cards = latestCards([...entries].filter(([path]) => !withdrawn.has(path)).map(([, entry]) => entry.card))
+  return { cards, targets: entries, update, withdrawn }
 }

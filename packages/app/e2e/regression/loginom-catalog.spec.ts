@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import { Schema } from "effect"
 import { SERVER, draftHref, project } from "../utils/app"
 import { withHubCatalog } from "../utils/hub-catalog"
 import { gateScreenshot } from "../utils/loginom-gate"
@@ -225,12 +226,12 @@ for (const width of [1440, 390]) {
       const draft = page.locator('[data-component="composer-editor"]')
 
       const startDraft = async (id: string, title: string) => {
-        await page.getByRole("dialog", { name: "Готово", exact: true }).getByRole("button", { name: start }).click()
+        await page.getByRole("dialog", { name: "Done", exact: true }).getByRole("button", { name: start }).click()
         const folder = page.getByRole("dialog", { name: "Открыть проект", exact: true })
         await expect(draft.or(folder)).toBeVisible()
 
         if (await folder.isVisible()) await folder.getByRole("button", { name: "Выбрать папку", exact: true }).click()
-        await expect(draft).toContainText(`Помоги применить навык «${title}».`)
+        await expect(draft).toContainText(`Help me use the “${title}” skill.`)
         await expect(draft.locator(`[data-id="${id}"]`)).toBeVisible()
       }
 
@@ -240,17 +241,17 @@ for (const width of [1440, 390]) {
       await expect(reviewed.getByRole("checkbox")).toHaveCount(0)
       await reviewed.getByText("Check types and column names.", { exact: false }).scrollIntoViewIfNeeded()
       await gateScreenshot(page, info, "verified-preview")
-      await reviewed.getByRole("button", { name: "Установить", exact: true }).click()
-      const done = page.getByRole("dialog", { name: "Готово", exact: true })
+      await reviewed.getByRole("button", { name: "Install", exact: true }).click()
+      const done = page.getByRole("dialog", { name: "Done", exact: true })
       await expect(done.getByRole("heading", { name: verified })).toBeVisible()
       await gateScreenshot(page, info, "verified-done")
       await startDraft("verified.review-columns", verified)
       await page.goto("/page/loginom-gui/catalog")
 
       const detail = await open(community)
-      const install = detail.getByRole("button", { name: "Установить", exact: true })
+      const install = detail.getByRole("button", { name: "Install", exact: true })
       const consent = detail.getByRole("checkbox")
-      const consentLabel = detail.getByText(/^Понимаю: Loginom это/)
+      const consentLabel = detail.getByText(/^I understand that Loginom did not review this skill/)
 
       await expect(install).toBeDisabled()
       await consentLabel.scrollIntoViewIfNeeded()
@@ -273,8 +274,65 @@ for (const width of [1440, 390]) {
 
       for (const title of [verified, community]) {
         const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: title }) })
-        await expect(card.getByText("1.2.0 · Установлено")).toBeVisible()
+        await expect(card.getByText("1.2.0 · Installed")).toBeVisible()
       }
     })
   })
 }
+
+test("an open Hub preview cannot install a version withdrawn by signed metadata", async () => {
+  await withHubCatalog(async (hub) => {
+    const preview = Schema.decodeUnknownSync(Schema.Struct({
+      output: Schema.Struct({ ticket: Schema.String }),
+    }))
+
+    const catalog = Schema.decodeUnknownSync(Schema.Struct({
+      output: Schema.Struct({ status: Schema.String, cards: Schema.Array(Schema.Struct({ id: Schema.String })) }),
+    }))
+
+    const selection = { tier: "verified", id: "review-columns", version: "1.2.0" }
+
+    const first = preview(await (await hub.request("preview", selection)).json()).output.ticket
+    const second = preview(await (await hub.request("preview", selection)).json()).output.ticket
+
+    const community = preview(await (await hub.request("preview", {
+      tier: "community", id: "clean-data", version: "1.2.0",
+    })).json()).output.ticket
+
+    const official = { tier: "loginom", id: "describe-metrics", version: "1.2.0" }
+    const pinned = preview(await (await hub.request("preview", official)).json()).output.ticket
+
+    await hub.publish("revoked")
+    const refreshed = catalog(await (await hub.request("list", {}, "other")).json()).output
+
+    expect(refreshed.status).toBe("ready")
+    expect(refreshed.cards.map(({ id }) => id)).not.toContain(selection.id)
+    const refused = await hub.request("install", { ticket: first, accepted: false })
+
+    expect(refused.status).not.toBe(200)
+    expect(await refused.json()).toMatchObject({ type: "revoked" })
+    expect(await (await hub.request("installed", {}, "other")).json()).toMatchObject({ output: { skills: [] } })
+
+    await hub.publish("restored")
+    const restored = catalog(await (await hub.request("list", {}, "other")).json()).output
+
+    expect(restored.cards.map(({ id }) => id)).toContain(selection.id)
+    expect(await (await hub.request("install", { ticket: second, accepted: false })).json()).toMatchObject({ type: "revoked" })
+
+    await hub.publish("withdrawn-community")
+    expect(await (await hub.request("install", { ticket: community, accepted: true })).json()).toMatchObject({
+      type: "revoked",
+    })
+    await hub.publish("damaged-revocations")
+    expect(await (await hub.request("install", { ticket: pinned, accepted: false })).json()).toMatchObject({
+      type: "invalid",
+    })
+    expect(await (await hub.request("installed", {})).json()).toMatchObject({ output: { skills: [] } })
+
+    await hub.publish("damaged-archive")
+    expect(await (await hub.request("preview", official)).json()).toMatchObject({ type: "invalid" })
+    expect(await (await hub.request("install", { ticket: pinned, accepted: false })).json()).toMatchObject({
+      output: { skillID: "loginom.describe-metrics", status: "ready" },
+    })
+  })
+})

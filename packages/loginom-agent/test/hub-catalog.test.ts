@@ -70,6 +70,7 @@ async function fixture() {
       { baseURL, profile, online: true, trustedRoot, signal: AbortSignal.timeout(10_000) },
       { tier: "community", id: "clean-data", version: "1.2.0" },
       () => true,
+      (skill) => skill,
     ),
     async [Symbol.asyncDispose]() {
       server.closeAllConnections()

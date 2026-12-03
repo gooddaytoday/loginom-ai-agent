@@ -16,6 +16,7 @@ const ready = Schema.decodeUnknownSync(
     rpc: Schema.String,
     hub: Schema.String,
     directory: Schema.String,
+    otherDirectory: Schema.String,
   }),
 )
 
@@ -24,7 +25,11 @@ const rpcBody = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Json }))
 export async function withHubCatalog(
   run: (fixture: {
     onRpc: NonNullable<MockServerConfig["onRpc"]>
-    publish: (name: "recovered" | "broken" | "foreign" | "rollback") => Promise<void>
+    request: (method: string, input: Schema.JsonObject, location?: "other") => Promise<Response>
+    publish: (name:
+      | "recovered" | "broken" | "foreign" | "rollback" | "revoked" | "restored"
+      | "withdrawn-community" | "damaged-archive" | "damaged-revocations"
+    ) => Promise<void>
   }) => Promise<void>,
 ) {
   const root = await mkdtemp(join(tmpdir(), "loginom-hub-browser-"))
@@ -59,18 +64,24 @@ export async function withHubCatalog(
         }),
       ])
 
+      function rpc(method: string, body: ReturnType<typeof rpcBody>, directory: string) {
+        const url = new URL(method, fixture.rpc)
+        url.searchParams.set("location[directory]", directory)
+
+        return fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      }
+
       await run({
+        request: (method, input, location) =>
+          rpc(method, { input }, location === "other" ? fixture.otherDirectory : fixture.directory),
         async onRpc({ rpcID, method, body }) {
           if (rpcID !== "loginom.hub-catalog") return
 
-          const url = new URL(method, fixture.rpc)
-          url.searchParams.set("location[directory]", fixture.directory)
-
-          const response = await fetch(url, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify(rpcBody(body)),
-          })
+          const response = await rpc(method, rpcBody(body), fixture.directory)
 
           if (!response.ok) throw new Error(`Hub RPC answered HTTP ${response.status}: ${await response.text()}`)
 

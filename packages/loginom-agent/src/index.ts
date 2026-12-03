@@ -222,11 +222,6 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const { catalog, packageDocsReferences } = await bundled(resources)
-    const ownSkills = await options.bindOwnSkills(ctx, (id) => {
-      if (options.skillPolicy(id, false) === "deny") return false
-      if (!id.startsWith("file.")) return true
-      return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
-    })
     const hubSkills = options.bindHubSkills(
       {
         baseURL: new URL(Product.hub.url),
@@ -242,6 +237,11 @@ export default (
         return !card.needs.internet && (card.tier !== "community" || options.skillPolicy(id, true) === "allow")
       },
     )
+    const ownSkills = await options.bindOwnSkills(ctx, (id) => {
+      if (options.skillPolicy(id, false) === "deny") return false
+      if (!id.startsWith("file.")) return true
+      return !options.terminalDisabled || options.skillPolicy(id, true) === "allow"
+    })
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
       apply(editor, catalog, packageDocsReferences)
