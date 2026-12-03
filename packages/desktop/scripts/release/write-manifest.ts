@@ -6,6 +6,7 @@ import { $ } from "bun"
 import { Schema } from "effect"
 import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-agent/product"
 import { decodeManifest, fileHash, hash, WindowsSigning } from "./manifest"
+import { macSigning } from "./mac-signing"
 import pins from "../../../product/loginom-release.json"
 
 const args = parseArgs({
@@ -35,7 +36,9 @@ const policyFile = args["windows-signing"]
 if ((platform === "win32") !== !!policyFile) throw Error("Windows manifests require --windows-signing <file>")
 const signing = policyFile
   ? Schema.decodeUnknownSync(WindowsSigning, { onExcessProperty: "error" })(await Bun.file(policyFile).json())
-  : { status: mac ? "ad-hoc" : "unsigned", identity: mac ? "-" : null, notarized: false }
+  : mac
+    ? macSigning()
+    : { status: "unsigned", identity: null, notarized: false }
 const channel = args.channel as "dev" | "beta" | "prod"
 const target = args.target as "linux-x64" | "win32-x64" | "darwin-arm64"
 const root = resolve(import.meta.dir, "../../../..")
@@ -231,5 +234,6 @@ const manifest = decodeManifest({
 const body = JSON.stringify(manifest, null, 2) + "\n"
 await writeFile(args.output, body)
 await writeFile(args.output + ".sha256", hash(body) + "\n")
-const signingNote = manifest.signing.status === "none" ? manifest.signing.note : `signing: ${manifest.signing.status}`
-console.log(`Wrote ${args.output}: ${artifacts.length} hashed artifacts; ${signingNote}`)
+const signingReport = manifest.signing.status === "none" ? manifest.signing.note : `signing: ${manifest.signing.status}`
+console.log(`Wrote ${args.output}: ${artifacts.length} hashed artifacts; ${signingReport}`)
+if (mac && process.env.GITHUB_STEP_SUMMARY) await Bun.write(process.env.GITHUB_STEP_SUMMARY, signingReport + "\n")
