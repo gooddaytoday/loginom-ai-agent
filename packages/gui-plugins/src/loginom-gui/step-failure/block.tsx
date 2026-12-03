@@ -26,6 +26,8 @@ export default function Block(props: {
   busy: boolean
   retry?: Retry
   state: State
+  readingAcceptances: boolean
+  accepted: () => void
   update: (state: State) => void
 }) {
   const ctx = usePlugin<typeof definition>()
@@ -132,6 +134,7 @@ export default function Block(props: {
 
   const canAccept = () =>
     !!acceptWriteID() &&
+    !(reaccept() && props.readingAcceptances) &&
     !props.busy &&
     props.state.kind !== "checking" &&
     connection() === "ready" &&
@@ -147,6 +150,7 @@ export default function Block(props: {
     const options = { signal, location: props.session.location, headers: { "x-opencode-session": sessionID } }
     const previous = checked()
     const byCall = props.failure.kind === "write" && props.failure.byCall
+    const failure = props.failure
     const conflict = reaccept()
     let result: Check = previous ?? { kind: "unknown", operationId }
 
@@ -154,14 +158,21 @@ export default function Block(props: {
 
     const response = await (
       writeID
-        ? rpc.accept({ sessionID, writeID }, options)
+        ? rpc.accept({
+          sessionID,
+          writeID,
+          ...(conflict && { conflict: { messageID: failure.messageID, callID: failure.id } }),
+        }, options)
         : rpc.check(byCall ? { sessionID, callID: props.failure.id } : { sessionID, operationId }, options)
     ).catch(() => undefined)
 
     const decoded = await WriteOutcomeRpc.methods.check.output["~standard"].validate(response)
 
-    if (!decoded.issues && operation() === operationId &&
-        (conflict ? decoded.value.writeID === conflict : byCall || decoded.value.operationId === operationId)) {
+    const matches = !decoded.issues && props.failure.messageID === failure.messageID &&
+      props.failure.id === failure.id && operation() === operationId &&
+      (conflict ? decoded.value.writeID === conflict : byCall || decoded.value.operationId === operationId)
+
+    if (matches) {
       const { status, step, acceptAvailable } = decoded.value
       const acceptWriteID = acceptAvailable ? decoded.value.writeID : undefined
       result =
@@ -179,8 +190,11 @@ export default function Block(props: {
 
     if (lifetime.signal.aborted) return
 
-    if (writeID && (decoded.issues || result.kind !== "resolved_by_user"))
-      ctx.toast.show({ title: ctx.t("failure.acceptFailed"), variant: "error" })
+    if (writeID) {
+      if (matches && result.kind === "resolved_by_user") props.accepted()
+      else ctx.toast.show({ title: ctx.t("failure.acceptFailed"), variant: "error" })
+    }
+
     dispatch({ type: "checked", result })
   }
 
@@ -229,8 +243,10 @@ export default function Block(props: {
 
   const copyError = async () => {
     const failure = props.failure
+
     const code = failure.kind === "read" ? "LOGINOM_READ_FAILED"
       : reaccept() ? "LOGINOM_ACCEPTED_FILE_CHANGED" : "LOGINOM_WRITE_OUTCOME_CHECK_REQUIRED"
+
     const text = ctx.t(failure.kind === "read" ? readMessage() : reaccept() ? "failure.fileChanged" : "failure.write")
 
     const ok = await ctx.system.copy(`${code}: ${text}`).then(

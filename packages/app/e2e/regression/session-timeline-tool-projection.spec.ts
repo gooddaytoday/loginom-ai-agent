@@ -1,5 +1,5 @@
 import { decodeLoginomMetadata, type LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 import type { JsonValue, OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Schema } from "effect"
@@ -2995,6 +2995,144 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
   })
 }
 
+function saveConflict(callID: string, writeID: string) {
+  return toolPart(callID, "loginom_dock_action_run", "error", { action_key: "package.save_checkpoint" }, {
+    error: "LOGINOM_ACCEPTED_FILE_CHANGED",
+    metadata: {
+      loginomHostError: "LOGINOM_ACCEPTED_FILE_CHANGED",
+      loginomFileConflict: { writeID, contents: "save" },
+    },
+  })
+}
+
+for (const newTimeline of [false, true]) {
+  for (const width of [1440, 390]) {
+    const layout = `${newTimeline ? "new" : "classic"}, ${width}px`
+    const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
+    const callID = "prt_reused_conflict"
+    const messageID = "msg_first_conflict"
+    const secondSession = "ses_other_conflict"
+    const acceptedHeading = (page: Page) => page.getByRole("heading", { name: "Содержимое файла принято" })
+    const acceptAgain = (page: Page) => page.getByRole("button", { name: "Принять текущее содержимое заново", exact: true })
+
+    const open = async (page: Page, openSessionID = sessionID) => {
+      const user = userMessage()
+      const first = assistantMessage([saveConflict(callID, writeID)], { id: messageID })
+      const history = [user, first]
+      const calls: { sessionID: string; messageID: string; callID: string }[] = []
+
+      const setup = (target: Page, id = openSessionID) => setupTimeline(target, {
+        locale: "ru",
+        settings: { newTimeline },
+        viewport: { width, height: 900 },
+        openSessionID: id,
+        sessions: [session(), session({ id: secondSession, title: "Второй разговор" })],
+        tabs: [sessionID, secondSession],
+        onSessionTreeRemove: (id) => id === sessionID,
+        pageMessages: (id) => ({ items: id === sessionID ? history : [user, first] }),
+        onRpc({ rpcID, method, body }) {
+          if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
+          if (rpcID === "loginom.package-state" && method === "snapshot")
+            return { output: { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null } }
+
+          if (rpcID !== "loginom.write-outcome") return
+
+          const input = Schema.decodeUnknownSync(Schema.Struct({
+            input: Schema.Struct({
+              sessionID: Schema.String,
+              conflict: Schema.optional(Schema.Struct({ messageID: Schema.String, callID: Schema.String })),
+            }),
+          }))(body).input
+
+          if (method === "accept") {
+            calls.push({ sessionID: input.sessionID, ...(input.conflict ?? { messageID, callID }) })
+
+            return { output: { writeID, status: "resolved_by_user" } }
+          }
+
+          if (method === "acceptedCalls")
+            return { output: { acceptedCalls: calls.filter((call) => call.sessionID === input.sessionID) } }
+        },
+      })
+
+      return { history, setup, timeline: await setup(page) }
+    }
+
+    test(`Loginom r5 shows a new conflict when another message reuses the call ID (${layout})`, async ({ page }, testInfo) => {
+      const { history, timeline } = await open(page)
+      await acceptAgain(page).click()
+      await expect(acceptedHeading(page)).toBeVisible()
+
+      const identity = { id: "msg_second_conflict", created: 1700000004000 }
+      const part = saveConflict(callID, writeID)
+      const started = stepStarted(assistantMessage([], identity))
+      const events = partUpdated({ ...part, messageID: identity.id })
+      const next = assistantMessage([part], identity)
+      history.push(next)
+      await timeline.send([started, ...events, messageUpdated(next)])
+
+      await expect(acceptAgain(page)).toBeEnabled()
+      await acceptAgain(page).scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath("new-conflict.png"), animations: "disabled" })
+      await acceptAgain(page).click()
+      await expect(acceptedHeading(page)).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath("new-conflict-accepted.png"), animations: "disabled" })
+    })
+
+    test(`Loginom r5 shares Host acceptances across tabs and conversations (${layout})`, async ({ page, context }) => {
+      const { setup } = await open(page)
+      const other = await context.newPage()
+      const peer = await context.newPage()
+      await setup(other, secondSession)
+      await setup(peer, sessionID)
+      await expect(acceptAgain(peer)).toBeEnabled()
+      await expect(acceptAgain(other)).toBeEnabled()
+
+      await acceptAgain(page).click()
+      await expect(acceptedHeading(page)).toBeVisible()
+      await expect.soft(acceptedHeading(peer)).toBeVisible()
+      await expect(acceptAgain(other)).toBeEnabled()
+      await acceptAgain(other).click()
+      await expect(acceptedHeading(other)).toBeVisible()
+
+      await page.reload()
+      await expect(acceptedHeading(page)).toBeVisible()
+      await expect(acceptAgain(page)).toHaveCount(0)
+    })
+
+    test(`Loginom r5 leaves no acceptance in the profile after conversation deletion (${layout})`, async ({ page, context }) => {
+      const { timeline } = await open(page)
+      await acceptAgain(page).click()
+      await expect(acceptedHeading(page)).toBeVisible()
+
+      await page.goto("/")
+      const row = page.locator('[data-component="home-session-row"]').filter({ hasText: session().title })
+      await row.click({ button: "right" })
+      await page.getByRole("menuitem", { name: "Удалить…", exact: true }).click()
+      await page.getByRole("dialog", { name: "Удалить разговор" })
+        .getByRole("button", { name: "Удалить разговор" }).click()
+      await expect(row).toHaveCount(0)
+      const directory = session().location?.directory
+
+      if (!directory) throw Error("Expected a fixture directory")
+      await timeline.send({
+        id: "evt_conflict_conversation_deleted",
+        created: 1700000010000,
+        type: "session.deleted",
+        durable: { aggregateID: sessionID, seq: 1, version: 2 },
+        location: { directory },
+        data: { sessionID },
+      })
+      await page.reload()
+
+      const storage = await context.storageState({ indexedDB: true })
+      expect(JSON.stringify(storage)).not.toContain("acceptedFileConflicts")
+      await expect(acceptedHeading(page)).toHaveCount(0)
+    })
+  }
+}
+
 for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
   { width: 1440, copy: false },
   { width: 390, copy: false },
@@ -3009,7 +3147,7 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
     saveAs
       ? `Loginom recovers the next Save after reaccepting a conflict (${newTimeline ? "new" : "classic"}, ${width}px)`
       : "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
-    async ({ page }, testInfo) => {
+    async ({ page, browser }, testInfo) => {
       const operationId = copy ? "interrupted-copy-prepare" : "interrupted-save"
       const nextOperationId = "next-uncertain-save"
       const lookUpByCall = width === 390 && !copy
@@ -3020,7 +3158,8 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
       let acceptRequests = 0
       let nextChecks = 0
       const messageID = "msg_interrupted_save"
-      const acceptedCalls = [{ callID: "prt_interrupted_save", messageID }]
+      const acceptedCalls = [{ sessionID, callID: "prt_interrupted_save", messageID }]
+      const conflictCall = { sessionID, messageID: "msg_new_save_conflict", callID: "prt_new_save_conflict" }
 
       const blocked = copy
         ? "Исход подготовки копии неизвестен. Текущее содержимое копии и исходника, если он есть, станет исходным для дальнейших изменений."
@@ -3038,7 +3177,6 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
             displayText: Schema.String,
             comments: Schema.Array(Schema.Never),
             attachments: Schema.Array(Schema.Never),
-            loginomAcceptedCalls: Schema.optional(Schema.Array(Schema.Struct({ callID: Schema.String, messageID: Schema.String }))),
           }),
         }),
       )
@@ -3081,7 +3219,7 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
         },
       ]
 
-      const timeline = await setupTimeline(page, {
+      const setup = (target: Page) => setupTimeline(target, {
         locale: "ru",
         viewport: { width, height: 900 },
         reducedMotion: true,
@@ -3100,6 +3238,8 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
 
           if (rpcID !== "loginom.write-outcome") return
 
+          if (method === "acceptedCalls") return { output: { acceptedCalls: accepted ? acceptedCalls : [] } }
+
           if (method === "checkBeforeContinue") {
             if (!accepted) return { output: { ready: false } }
             const flags = copy ? { resolvedCopyByUser: true } : { resolvedByUser: true }
@@ -3111,6 +3251,8 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
             expect(body).toMatchObject({ input: { sessionID, writeID } })
             acceptRequests++
             accepted = true
+
+            if (acceptRequests === 2) acceptedCalls.push(conflictCall)
           } else if (method === "check") {
             if (Schema.is(Schema.Struct({ input: Schema.Struct({ operationId: Schema.Literal(nextOperationId) }) }))(body)) {
               expect(body).toMatchObject({ input: { sessionID, operationId: nextOperationId } })
@@ -3142,12 +3284,12 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
             displayText: sent.metadata.displayText,
             comments: [...sent.metadata.comments],
             attachments: [...sent.metadata.attachments],
-            loginomAcceptedCalls: (sent.metadata.loginomAcceptedCalls ?? []).map((call) => ({ ...call })),
           }
           history.push(message)
         },
       })
 
+      const timeline = await setup(page)
       const accept = page.getByRole("button", { name: "Принять текущее содержимое", exact: true })
       const acceptAgain = page.getByRole("button", { name: "Принять текущее содержимое заново", exact: true })
       const check = page.getByRole("button", { name: "Проверить состояние", exact: true })
@@ -3252,7 +3394,6 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
                 displayText: metadata.displayText,
                 comments: [...metadata.comments],
                 attachments: [...metadata.attachments],
-                loginomAcceptedCalls: (metadata.loginomAcceptedCalls ?? []).map((call) => ({ ...call })),
               },
             },
           },
@@ -3262,7 +3403,6 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
       const continued = page.getByText("Продолжить прерванный ход", { exact: true })
       await expect(continued).toBeVisible()
       await expect(check).toHaveCount(0)
-      expect(continuation.metadata.loginomAcceptedCalls).toEqual(acceptedCalls)
       await expect(acceptAgain).toHaveCount(0)
       await expect(acceptedHeading).toHaveCount(0)
       await page.reload()
@@ -3305,13 +3445,22 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
         history.push(assistantMessage([nextSave], { id: "msg_next_uncertain_save", parentID: id, created: 1700000015000 }))
         await page.reload()
         await expect(check).toBeEnabled()
-        await expect(acceptAgain).toHaveCount(0)
-        await check.scrollIntoViewIfNeeded()
-        await page.screenshot({ path: testInfo.outputPath("next-save-after-reload.png"), animations: "disabled" })
-        await check.click()
-        await expect(page.getByRole("heading", { name: "Шаг применён" })).toBeVisible()
-        await expect(acceptAgain).toHaveCount(0)
-        expect(nextChecks).toBe(1)
+        const fresh = await browser.newPage({ baseURL: testInfo.project.use.baseURL })
+
+        try {
+          await setup(fresh)
+          const nextCheck = fresh.getByRole("button", { name: "Проверить состояние", exact: true })
+          await expect(nextCheck).toBeEnabled()
+          await nextCheck.scrollIntoViewIfNeeded()
+          await fresh.screenshot({ path: testInfo.outputPath("next-save-after-reload.png"), animations: "disabled" })
+          await nextCheck.click()
+          await expect(fresh.getByRole("heading", { name: "Шаг применён" })).toBeVisible()
+          await expect(fresh.getByRole("button", { name: "Принять текущее содержимое заново", exact: true })).toHaveCount(0)
+          expect(nextChecks).toBe(1)
+          await fresh.screenshot({ path: testInfo.outputPath("next-save-checked.png"), animations: "disabled" })
+        } finally {
+          await fresh.close()
+        }
       }
     },
   )
@@ -3666,11 +3815,12 @@ for (const [scope, width, newTimeline] of [
         }),
       ])
 
-      const { directory, url, writeID, otherDirectorySessionID, otherWorkspaceSessionID } = Schema.decodeUnknownSync(
+      const { directory, url, writeID, conflict, otherDirectorySessionID, otherWorkspaceSessionID } = Schema.decodeUnknownSync(
         Schema.Struct({
           directory: Schema.String,
           url: Schema.String,
           writeID: Schema.String,
+          conflict: Schema.Struct({ messageID: Schema.String, callID: Schema.String }),
           otherDirectorySessionID: Schema.String,
           otherWorkspaceSessionID: Schema.String,
         }),
@@ -3695,7 +3845,7 @@ for (const [scope, width, newTimeline] of [
                 metadata: { loginom: { v: 1, operationId: "browser-recovery", state: "settled", step: unknownWriteStep } },
               },
             ),
-          ]),
+          ], { id: "msg_browser_recovery" }),
           {
             id: "msg_loginom_restart",
             type: "idle",
@@ -3773,17 +3923,55 @@ for (const [scope, width, newTimeline] of [
 
       expect(await hostCalls()).toEqual([acceptedInput])
 
+      sessionRpc.pathname = sessionRpc.pathname.replace(/accept$/, "acceptedCalls")
+      const snapshot = await page.request.post(sessionRpc.href, { data: { input: { sessionID } } })
+      expect(snapshot.status()).toBe(200)
+      expect(await snapshot.json()).toMatchObject({
+        output: { acceptedCalls: [{ sessionID, messageID: "msg_browser_recovery", callID: "prt_browser_recovery" }] },
+      })
+
+      const mismatchedSnapshot = await page.request.post(sessionRpc.href, {
+        data: { input: { sessionID: otherDirectorySessionID } },
+      })
+
+      expect(mismatchedSnapshot.status()).toBe(400)
+
       await expect(page.getByRole("heading", { name: "Ход прерван" })).toBeVisible()
       const resume = page.getByRole("button", { name: "Продолжить", exact: true })
       await resume.click()
       await expect.poll(() => prompts).toMatchObject([{ metadata: { displayText: "Продолжить прерванный ход" } }])
       await expect(resume).toBeDisabled()
       await page.screenshot({ path: testInfo.outputPath(`write-continue-${scope}-${width}.png`), animations: "disabled" })
-      expect(responses).toEqual([
+      expect(responses).toContainEqual({ method: "acceptedCalls", status: 200, sessionHeader: sessionID })
+      expect(responses.filter((response) => response.method !== "acceptedCalls")).toEqual([
         { method: "check", status: 200, sessionHeader: sessionID },
         { method: "accept", status: 200, sessionHeader: sessionID },
         { method: "checkBeforeContinue", status: 200, sessionHeader: sessionID },
       ])
+
+      sessionRpc.pathname = sessionRpc.pathname.replace(/acceptedCalls$/, "accept")
+
+      const wrongCall = await page.request.post(sessionRpc.href, {
+        data: { input: { ...acceptedInput, conflict: { ...conflict, callID: "missing-call" } } },
+      })
+
+      expect(await wrongCall.json()).toMatchObject({ output: { status: "unknown" } })
+      expect(await hostCalls()).toEqual([acceptedInput])
+
+      const reaccept = await page.request.post(sessionRpc.href, { data: { input: { ...acceptedInput, conflict } } })
+
+      expect(await reaccept.json()).toMatchObject({ output: { status: "resolved_by_user" } })
+      expect(await hostCalls()).toEqual([acceptedInput, { ...acceptedInput, conflict }])
+
+      sessionRpc.pathname = sessionRpc.pathname.replace(/accept$/, "acceptedCalls")
+      const afterReaccept = await page.request.post(sessionRpc.href, { data: { input: { sessionID } } })
+
+      expect(await afterReaccept.json()).toMatchObject({
+        output: { acceptedCalls: [
+          { sessionID, messageID: "msg_browser_recovery", callID: "prt_browser_recovery" },
+          { sessionID, ...conflict },
+        ] },
+      })
     } finally {
       if (backend.connected) backend.disconnect()
       await exited.catch(() => {})

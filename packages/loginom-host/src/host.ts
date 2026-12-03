@@ -16,7 +16,7 @@ import { connectionStore, type ActiveConnection } from "./connection/connection-
 import type { CredentialCodec } from "./connection/credentials"
 import { recoveryStore } from "./connection/recovery-store"
 import { AcceptedTarget, FileObservation, SavedCopyDigest, stepWriteVerdict, writeOutcomes, writeStep, type WriteRecord } from "./connection/write-outcomes"
-import { StepCheckResult, StepOperationId, type WriteOutcomeResult } from "./step-state"
+import { type WriteCallRef, StepCheckResult, StepOperationId, type WriteOutcomeResult } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { hostException } from "./errors"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
@@ -1427,6 +1427,7 @@ export async function createLoginomHost(options: {
       entry: WriteRecord,
       signal?: AbortSignal,
       accept = false,
+      conflict?: typeof WriteCallRef.Type,
     ): Promise<typeof WriteOutcomeResult.Type & { observation: typeof StepCheckResult.Type }> {
       signal?.throwIfAborted()
       const observation = { state: "unavailable", retryAvailable: false } as const
@@ -1450,7 +1451,7 @@ export async function createLoginomHost(options: {
               (entry.status === "unknown" && copy.beginWriteID === entry.id && !copy.publicationAccepted &&
                 targets[0].file.sha256 === copy.baseline))))
           throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
-        await writes.accept(entry, targets, copy?.pendingID)
+        await writes.accept(entry, targets, copy?.pendingID, conflict)
         return { ...accepted, acceptAvailable: true }
       }
       try {

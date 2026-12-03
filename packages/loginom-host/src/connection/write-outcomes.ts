@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { Schema } from "effect"
 import { uncertainCall } from "../errors"
-import { Step, StepOperationId, unknownWriteStep, WriteVerdict } from "../step-state"
+import { Step, StepOperationId, unknownWriteStep, WriteCallRef, WriteVerdict } from "../step-state"
 
 export { SavedCopyReadback, WriteOutcomeInput, WriteOutcomeResult, WriteVerdict } from "../step-state"
 
@@ -50,6 +50,7 @@ const Record = Schema.Struct({
   priorAcceptance: Schema.optional(id),
   acceptedTargets: Schema.optional(Schema.Array(AcceptedTarget)),
   acceptedPublication: Schema.optional(Schema.String),
+  reacceptedCalls: Schema.optional(Schema.Array(WriteCallRef)),
   checkedTargets: Schema.optional(Schema.Array(Schema.Struct({ path, acceptance: id, acceptedAt: Schema.Number }))),
   createdAt: Schema.Number,
   settledAt: Schema.optional(Schema.Number),
@@ -190,7 +191,7 @@ export async function writeOutcomes(
   }
   await prune(Date.now())
   return {
-    async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance" | "acceptedTargets" | "acceptedPublication" | "checkedTargets" | "dispatchedAt" | "changedPath">) {
+    async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance" | "acceptedTargets" | "acceptedPublication" | "reacceptedCalls" | "checkedTargets" | "dispatchedAt" | "changedPath">) {
       await prune(Date.now())
       // Package Copy can explicitly resume its own durable runtime journal.
       // Every other active or unknown write still participates in admission.
@@ -264,6 +265,9 @@ export async function writeOutcomes(
       const fileConflict = accepted.chat === entry.chat ? { writeID: accepted.id, contents } : undefined
       return { path, file: target.file, fileConflict }
     }),
+    acceptedCalls: (chat: string) => [...entries.values()]
+      .filter((entry) => entry.chat === chat && entry.status === "resolved_by_user")
+      .flatMap((entry) => [{ messageID: entry.turn, callID: entry.call }, ...entry.reacceptedCalls ?? []]),
     resumeAcceptances(chat: string) {
       const accepted = [...entries.values()].filter((entry) => entry.chat === chat && entry.status === "resolved_by_user")
       const resets = latestResets()
@@ -275,7 +279,6 @@ export async function writeOutcomes(
       return {
         savedFile: current.some((entry) => entry.effect === "save"),
         packageCopy: current.some((entry) => entry.effect === "package"),
-        calls: accepted.map((entry) => ({ messageID: entry.turn, callID: entry.call })),
       }
     },
     canReaccept(entry: WriteRecord) {
@@ -285,9 +288,21 @@ export async function writeOutcomes(
         ![...entries.values()].some((other) => other.id !== entry.id && other.server === entry.server &&
           (active.has(other.id) || other.status === "unknown") && overlaps(other, paths))
     },
-    accept(entry: WriteRecord, acceptedTargets: readonly (typeof AcceptedTarget.Type)[], acceptedPublication?: string) {
-      const settledAt = eventTime()
-      return put({ ...entry, status: "resolved_by_user", step: writeStep("resolved_by_user"), acceptedTargets, acceptedPublication, settledAt })
+    accept(
+      entry: WriteRecord,
+      acceptedTargets: readonly (typeof AcceptedTarget.Type)[],
+      acceptedPublication?: string,
+      conflict?: typeof WriteCallRef.Type,
+    ) {
+      return put({
+        ...entry,
+        status: "resolved_by_user",
+        step: writeStep("resolved_by_user"),
+        acceptedTargets,
+        acceptedPublication,
+        settledAt: eventTime(),
+        ...(conflict && { reacceptedCalls: [...entry.reacceptedCalls ?? [], conflict] }),
+      })
     },
     reserveCheck(entry: WriteRecord) {
       if (active.has(entry.id) || entries.get(entry.id) !== entry) return false

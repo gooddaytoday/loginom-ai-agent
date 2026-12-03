@@ -7,7 +7,9 @@ export const AcceptedFileConflict = Schema.Struct({
   contents: Schema.Literals(["save", "copy"]),
 })
 export const ResumeWriteCheck = Schema.Struct({ sessionID: Schema.NonEmptyString })
-export const AcceptedWriteCall = Schema.Struct({ messageID: Schema.NonEmptyString, callID: Schema.NonEmptyString })
+export const WriteCallRef = Schema.Struct({ messageID: Schema.NonEmptyString, callID: Schema.NonEmptyString })
+export const AcceptedWriteCall = Schema.Struct({ ...ResumeWriteCheck.fields, ...WriteCallRef.fields })
+export const WriteAcceptances = Schema.Struct({ acceptedCalls: Schema.Array(AcceptedWriteCall) })
 export const ResumeWriteResult = Schema.Struct({
   ready: Schema.Boolean,
   resolvedByUser: Schema.optional(Schema.Boolean),
@@ -33,7 +35,11 @@ export const WriteOutcomeInput = Schema.Struct({
   callID: Schema.optional(Schema.NonEmptyString),
   operationId: Schema.optional(StepOperationId),
 })
-export const WriteOutcomeAccept = Schema.Struct({ sessionID: Schema.NonEmptyString, writeID: Schema.NonEmptyString })
+export const WriteOutcomeAccept = Schema.Struct({
+  ...ResumeWriteCheck.fields,
+  writeID: Schema.NonEmptyString,
+  conflict: Schema.optional(WriteCallRef),
+})
 export const WriteVerdict = Schema.Literals(["applied", "not_applied", "released", "unknown", "resolved_by_user"])
 export const SavedCopyReadback = Schema.Literals(["unchanged", "changed", "observed", "unavailable"])
 export const WriteOutcomeResult = Schema.Struct({

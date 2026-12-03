@@ -39,11 +39,14 @@ test("a fresh file conflict offers reacceptance after Continue retired the origi
     type: "user",
     time: { created: 3 },
     text: "Продолжи прерванный ход.",
-    metadata: { loginomAcceptedCalls: [{ messageID: original.id, callID: original.id + "-save" }] },
   }
 
   const interrupted = [original, continued]
-  const current = (messages: SessionMessageInfo[]) => currentRecovery(recoveryHistory(messages), () => ({ kind: "idle" }))
+
+  const current = (messages: SessionMessageInfo[]) => currentRecovery(
+    recoveryHistory(messages, undefined, [], (failure) => failure.messageID === original.id && failure.id === "interrupted-save"),
+    () => ({ kind: "idle" }),
+  )
 
   expect(current(interrupted)).toBeUndefined()
   expect(current([...interrupted, saveError("unscoped", 4, "LOGINOM_ACCEPTED_FILE_CHANGED", {})])).toBeUndefined()
@@ -71,12 +74,15 @@ test("recovery restores the latest unresolved Save and ignores only the accepted
     type: "user",
     time: { created: 5 },
     text: "Продолжи прерванный ход.",
-    metadata: { loginomAcceptedCalls: [{ messageID: accepted.id, callID: "accepted-save" }] },
   }
 
   const second = uncertain("second", 6)
   const latest = uncertain("latest", 8, "first")
-  const current = (messages: SessionMessageInfo[]) => currentRecovery(recoveryHistory(messages), () => ({ kind: "idle" }))
+
+  const current = (messages: SessionMessageInfo[]) => currentRecovery(
+    recoveryHistory(messages, undefined, [], (failure) => failure.messageID === accepted.id && failure.id === "accepted-save"),
+    () => ({ kind: "idle" }),
+  )
 
   expect(current([first, accepted, continued])).toMatchObject({ failure: { id: "first-save" } })
   expect(current([first, accepted, continued, second])).toMatchObject({ failure: { id: "second-save" } })

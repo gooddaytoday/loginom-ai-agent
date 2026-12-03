@@ -497,7 +497,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   let host = await launch()
   const check = (sessionID = "chat", operationId?: string) => host.request("loginom.write-outcome.check", { sessionID, operationId })
   const accept = (sessionID: string, writeID: string) => host.request("loginom.write-outcome.accept", { sessionID, writeID })
-  const acceptedCalls = [{ messageID: "msg_current", callID: "tool-call" }]
+  const acceptedCallsFor = (sessionID: string) => [{ sessionID, messageID: "msg_current", callID: "tool-call" }]
   const checkBeforeContinue = (sessionID = "chat") => host.request("loginom.write-outcome.checkBeforeContinue", { sessionID })
   const call = (run: string, name: string, args: object = {}, timeout?: number) => host.request("call", { run, name, args,
     userMessage: "msg_original", invocation: { turn: "msg_current", call: "tool-call" } }, timeout)
@@ -829,7 +829,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       path, file: { sha256: createHash("sha256").update(expectedCopy).digest("hex"),
         size: expectedCopy.length, time: Date.parse("2026-12-02T00:00:00.000Z") },
     })))
-    expect(await checkBeforeContinue(q3Session)).toEqual({ ready: true, resolvedCopyByUser: true, acceptedCalls })
+    expect(await checkBeforeContinue(q3Session)).toEqual({ ready: true, resolvedCopyByUser: true, acceptedCalls: acceptedCallsFor(q3Session) })
     const q3Journal = packageCopyJournal(join(root, "runtime"), connection, createHash("sha256").update(q3Session).digest("hex"))
     const oldBackup = "/fixture/old-rollback-backup.lgp"
     const backupID = "7".repeat(64)
@@ -877,7 +877,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await expect(copyCall("q3-original-returned")).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
     await rm(q3.sourceFile)
     expect(await copyCall("q3-next")).toMatchObject({ path: q3.copy })
-    expect(await checkBeforeContinue(q3Session)).toEqual({ ready: true, acceptedCalls })
+    expect(await checkBeforeContinue(q3Session)).toEqual({ ready: true, acceptedCalls: acceptedCallsFor(q3Session) })
     expect(await check(q3Session, "second-copy")).toMatchObject({ status: "resolved_by_user", acceptAvailable: true })
     await writeFile(q3.sourceFile, expectedCopy)
     await host.request("release", { run: "q3" })
@@ -917,7 +917,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
           sha256: createHash("sha256").update(expectedCopy).digest("hex"),
           size: expectedCopy.length, time: Date.parse("2026-12-02T00:00:00.000Z") } },
       ])
-      expect(await checkBeforeContinue(session)).toEqual({ ready: true, resolvedCopyByUser: true, acceptedCalls })
+      expect(await checkBeforeContinue(session)).toEqual({ ready: true, resolvedCopyByUser: true, acceptedCalls: acceptedCallsFor(session) })
 
       if (pending) {
         await writeFile(item.sourceFile, expectedCopy)
@@ -1053,7 +1053,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       expect(await accept(id, result.writeID)).toMatchObject({
         status: "resolved_by_user", step: { outcome: "check_required", persistence: "unknown", retryAvailable: false },
       })
-      expect(await checkBeforeContinue(id)).toEqual({ ready: true, resolvedByUser: true, acceptedCalls })
+      expect(await checkBeforeContinue(id)).toEqual({ ready: true, resolvedByUser: true, acceptedCalls: acceptedCallsFor(id) })
       const record = JSON.parse(await readFile(join(root, "write-outcomes", result.writeID + ".json"), "utf8"))
       expect(record.acceptedTargets).toEqual([{ path, file: {
         sha256: createHash("sha256").update(expectedCopy).digest("hex"),
@@ -1069,7 +1069,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     for (const { id, path, file } of acceptanceCases) {
       await writeFile(unsizedReadback, id.endsWith("-unsized") ? path : "")
       expect(await check(id, id)).toMatchObject({ status: "resolved_by_user", acceptAvailable: true })
-      expect(await checkBeforeContinue(id)).toEqual({ ready: true, resolvedByUser: true, acceptedCalls })
+      expect(await checkBeforeContinue(id)).toEqual({ ready: true, resolvedByUser: true, acceptedCalls: acceptedCallsFor(id) })
       const run = "after-" + id
       await prepare(run, id.startsWith("replaced-") ? id : run, path)
       if (id === "replaced-sized") {
@@ -1089,7 +1089,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         await host.close()
         host = await launch()
         await host.request("connection.ready", {})
-        expect(await checkBeforeContinue(id)).toEqual({ ready: true, acceptedCalls })
+        expect(await checkBeforeContinue(id)).toEqual({ ready: true, acceptedCalls: acceptedCallsFor(id) })
         await prepare(run, id, path)
         await writeFile(file, "external changes after saving to the alternate path")
         await expect(write("accepted-next-reject-source", run)).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
@@ -1100,7 +1100,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         await expect(call(run, "dock_action_run", {
           action_key: "package.save_as", operation_id: "uncertain-after-accept", parameters: { path: alternatePath },
         })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-        expect(await checkBeforeContinue(id)).toEqual({ ready: true, acceptedCalls })
+        expect(await checkBeforeContinue(id)).toEqual({ ready: true, acceptedCalls: acceptedCallsFor(id) })
         expect(await check(id, "uncertain-after-accept")).toMatchObject({ status: "not_applied" })
       }
       if (id.startsWith("restart-")) {
@@ -1114,11 +1114,32 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         expect(await readFile(file)).toEqual(modified)
         const writeID = accepts.get(id)
         if (!writeID) throw Error("Missing acceptance reference")
-        expect(await accept(id, writeID)).toMatchObject({ status: "resolved_by_user", acceptAvailable: true })
+        const conflict = { messageID: "msg_file_conflict", callID: "tool-call" }
+        expect(await host.request("loginom.write-outcome.accept", { sessionID: id, writeID, conflict }))
+          .toMatchObject({ status: "resolved_by_user", acceptAvailable: true })
+
+        await host.request("release", { run })
+        await host.close()
+        host = await launch()
+        await host.request("connection.ready", {})
+        expect(await host.request("loginom.write-outcome.acceptedCalls", { sessionID: id })).toEqual({
+          acceptedCalls: [
+            { sessionID: id, messageID: "msg_current", callID: "tool-call" },
+            { sessionID: id, ...conflict },
+          ],
+        })
+        expect(await host.request("loginom.write-outcome.acceptedCalls", { sessionID: "different-chat" }))
+          .toEqual({ acceptedCalls: [] })
+        await prepare(run, id, path)
       }
       expect(await write("accepted-next-" + id, run)).toMatchObject({ saved: true })
       expect(await readFile(file, "utf8")).toBe("new saved contents")
-      expect(await checkBeforeContinue(id)).toEqual({ ready: true, acceptedCalls })
+      expect(await checkBeforeContinue(id)).toEqual({
+        ready: true,
+        acceptedCalls: id.startsWith("restart-")
+          ? [...acceptedCallsFor(id), { sessionID: id, messageID: "msg_file_conflict", callID: "tool-call" }]
+          : acceptedCallsFor(id),
+      })
       expect(await check(id, id)).toMatchObject({ status: "resolved_by_user", acceptAvailable: false })
       expect(await write("accepted-next-again-" + id, run)).toMatchObject({ saved: true })
       await host.request("release", { run })

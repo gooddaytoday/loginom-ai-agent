@@ -14,7 +14,7 @@ import {
   type OriginCall as StepOrigin,
   type WriteFailure as StepWriteFailure,
 } from "@loginom-ai-agent/loginom-agent/step-attempts"
-import { AcceptedFileConflict, AcceptedWriteCall, type Step } from "@loginom-ai-agent/loginom-host/step-state"
+import { AcceptedFileConflict, type Step } from "@loginom-ai-agent/loginom-host/step-state"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Option, Schema } from "effect"
@@ -54,12 +54,10 @@ type History = {
 
 const retrySource = Schema.decodeUnknownOption(Schema.NonEmptyString)
 
-const acceptedCalls = Schema.decodeUnknownOption(Schema.Array(AcceptedWriteCall))
-
 const fileConflict = Schema.decodeUnknownOption(AcceptedFileConflict)
 
-export function matchesAcceptedCall(call: typeof AcceptedWriteCall.Type, failure: Failure) {
-  return call.callID === failure.id && call.messageID === failure.messageID
+export function failureKey(failure: Failure) {
+  return JSON.stringify([failure.kind, failure.messageID, failure.id, failure.kind === "write" && failure.operationId])
 }
 
 function conflictFailure({ result, messageID }: Attempt): WriteFailure | undefined {
@@ -89,8 +87,9 @@ function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failur
       }
     }
 
-    writes.delete(failure.operationId)
-    writes.set(failure.operationId, failure)
+    const key = failure.reaccept ? failureKey(failure) : failure.operationId
+    writes.delete(key)
+    writes.set(key, failure)
 
     return
   }
@@ -157,7 +156,7 @@ function recoverTurn(
   const result = matched?.result
 
   if (result && succeeded(result)) {
-    if (original?.failure.kind === "write") writes.delete(original.failure.operationId)
+    if (original?.failure.kind === "write") writes.delete(original.failure.reaccept ? failureKey(original.failure) : original.failure.operationId)
 
     return { confirmed: result.id, current }
   }
@@ -197,6 +196,7 @@ export function recoveryHistory(
   messages: readonly SessionMessageInfo[],
   older?: ReadonlyMap<string, OriginCall>,
   preceding: readonly RecoveryMessage[] = [],
+  accepted: (failure: WriteFailure) => boolean = () => false,
 ): History {
   const confirmed = new Set<string>()
   const attempted = new Set<string>()
@@ -229,13 +229,8 @@ export function recoveryHistory(
 
     if (turn.missing) missing.push(turn.missing)
 
-    const accepted = Option.getOrUndefined(acceptedCalls(message.metadata?.loginomAcceptedCalls))
-
-    if (accepted?.length) {
-      for (const [operationId, failure] of writes) {
-        if (failure.contents && accepted.some((call) => matchesAcceptedCall(call, failure)))
-          writes.delete(operationId)
-      }
+    for (const [key, failure] of writes) {
+      if (failure.contents && accepted(failure)) writes.delete(key)
     }
 
     user = message
@@ -287,7 +282,7 @@ export function currentRecovery(history: History, state: (failure: Failure) => S
 
   const current = history.current
 
-  if (current?.failure.kind === "write" && current.failure.operationId === unresolved.operationId) return current
+  if (current && failureKey(current.failure) === failureKey(unresolved)) return current
 
   return { failure: unresolved }
 }

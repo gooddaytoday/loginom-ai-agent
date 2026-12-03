@@ -26,7 +26,7 @@ function completedStep(messages: readonly SessionMessageInfo[]) {
 
 export function registerTurnInterruption(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
-  failure: Pick<ReturnType<typeof registerStepFailure>, "contentsToCheck" | "acceptedCalls">,
+  failure: Pick<ReturnType<typeof registerStepFailure>, "contentsToCheck" | "hasAcceptedCalls">,
 ) {
   ctx.add(BuiltinSlot, {
     at: "session.timeline.end",
@@ -117,10 +117,11 @@ export function registerTurnInterruption(
             const [flow, setFlow] = createStore<{ state: State }>({ state: { kind: "ready" } })
             const view = createMemo(() => interruptionView(flow.state))
             const contentsToCheck = () => failure.contentsToCheck(input.session.key)
+
             const visibleError = () => {
               const error = view().error
 
-              if (error === "check" && !contentsToCheck() && failure.acceptedCalls(input.session.key).length) return
+              if (error === "check" && !contentsToCheck() && failure.hasAcceptedCalls(input.session.key)) return
 
               return error
             }
@@ -185,7 +186,6 @@ export function registerTurnInterruption(
 
               if (next.kind !== "sending" || next.attempt !== attempt) return
 
-              const acceptedCalls = checked?.acceptedCalls ?? failure.acceptedCalls(input.session.key)
               const accepted = await client.session
                 .prompt(
                   {
@@ -200,7 +200,6 @@ export function registerTurnInterruption(
                       displayText: ctx.t("interruption.promptLabel"),
                       comments: [],
                       attachments: [],
-                      ...(acceptedCalls.length && { loginomAcceptedCalls: acceptedCalls.map(({ messageID, callID }) => ({ messageID, callID })) }),
                     },
                   },
                   { signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]) },
