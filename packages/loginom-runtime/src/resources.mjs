@@ -18,10 +18,15 @@ export async function verifyResources(root, { nodeVersion = process.versions.nod
   const metadata = value => Object.fromEntries(metadataKeys
     .map(key => [key === 'mtimeNs' ? 'mtime' : key === 'ctimeNs' ? 'ctime' : key === 'birthtimeNs' ? 'birthtime' : key, String(value[key]) ]));
   const same = (a,b) => a && b && ['dev','ino','size','mtime','ctime','birthtime'].every(key => typeof a[key] === 'string' && a[key] === b[key]);
+  const sameStats = (a, b) => a.ino !== 0n && metadataKeys.every(key => typeof a[key] === 'bigint' && a[key] === b[key]);
   const manifestPath = join(directory, 'resource-manifest.json');
-  const installation = metadata(await stat(manifestPath, { bigint: true }));
-  const bytes = await readFile(manifestPath);
-  const digest = createHash('sha256').update(bytes).digest('hex');
+  const manifestStat = await stat(manifestPath, { bigint: true });
+  const installation = metadata(manifestStat);
+  const fromInventory = !forceHash && manifestHash !== undefined && inventory?.get('resource-manifest.json');
+  const captured = fromInventory?.manifestBytes && fromInventory.sha256 === manifestHash &&
+    sameStats(manifestStat, fromInventory.stats) ? fromInventory : undefined;
+  const bytes = captured?.manifestBytes ?? await readFile(manifestPath);
+  const digest = captured?.sha256 ?? createHash('sha256').update(bytes).digest('hex');
   if (manifestHash !== undefined && manifestHash !== digest) throw Error('LOGINOM_RESOURCE_HASH_MISMATCH');
   const manifest = JSON.parse(bytes);
   if (manifest.protocol !== 1 || manifest.nodeVersion !== nodeVersion || !Array.isArray(manifest.files)
@@ -58,8 +63,7 @@ export async function verifyResources(root, { nodeVersion = process.versions.nod
         // The CLI already resolved and hashed this path. Check that it is still the same regular file.
         if (inventoried?.direct && item.link === undefined && item.directory === undefined) {
           const current = lstatSync(path, { bigint: true });
-          if (current.isFile() && current.ino !== 0n && metadataKeys.every(key =>
-            typeof current[key] === 'bigint' && current[key] === inventoried.stats[key])) {
+          if (current.isFile() && sameStats(current, inventoried.stats)) {
             if (inventoried.sha256 !== item.sha256) throw Error('LOGINOM_RESOURCE_HASH_MISMATCH');
             if (cachePath) files[item.path] = { ...metadata(current), sha256: item.sha256 };
             verification.cachedFiles++;

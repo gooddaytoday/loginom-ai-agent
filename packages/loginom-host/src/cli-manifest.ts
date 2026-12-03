@@ -33,11 +33,7 @@ const manifest = Schema.Struct({
 const filename = "cli-manifest.json"
 const resourcePrefix = "resources/loginom/"
 const resourceDirectory = join("resources", "loginom") + sep
-const browserResource = Schema.Struct({
-  browser: Schema.String,
-  browserSha256: Schema.String,
-  files: Schema.Array(Schema.Struct({ path: Schema.String, sha256: Schema.String })),
-})
+const resourceManifest = `${resourcePrefix}resource-manifest.json`
 
 // Shared by build/installer verification and the installed runtime resolver.
 export async function writeCliManifest(root: string, info: typeof metadata.Type) {
@@ -90,39 +86,33 @@ export async function verifyCliManifest(
     binary,
     ...(info.platform === "darwin" ? ["resources/loginom/bin/loginom-keychain"] : []),
     "resources/loginom/host/node-host.mjs",
-    "resources/loginom/resource-manifest.json",
+    resourceManifest,
     `resources/loginom/bin/${info.platform === "win32" ? "node.exe" : "node"}`,
   ]) {
     if (!entries.has(required)) throw new Error("LOGINOM_MANIFEST_INCOMPLETE")
   }
   if (resourceInventory) {
     const resources = join(root, "resources/loginom")
-    const resource = Schema.decodeUnknownOption(Schema.fromJsonString(browserResource))(
-      await readFile(join(resources, "resource-manifest.json"), "utf8"),
-    )
-    if (Option.isNone(resource)) throw new Error("LOGINOM_MANIFEST_BROWSER_INCOMPLETE")
-    const { browser, browserSha256, files } = resource.value
-    const executable = entries.get(`resources/loginom/${browser}`)
+    const verified = await verifyResources(resources, {
+      nodePath: join(resources, "bin", info.platform === "win32" ? "node.exe" : "node"),
+      nodeVersion: release.nodeVersion,
+      manifestHash: entries.get(resourceManifest)?.sha256,
+      inventory: resourceInventory,
+    }).catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new Error(`LOGINOM_MANIFEST_BROWSER_INCOMPLETE: ${reason}`, { cause: error })
+    })
+    const { browser, browserSha256 } = verified.manifest
+    const executable = entries.get(`${resourcePrefix}${browser}`)
     if (
       !browser.startsWith("browsers/chromium-") ||
       !executable ||
       executable.link !== undefined ||
       executable.sha256 !== browserSha256 ||
       (info.platform !== "win32" && (executable.mode & 0o111) === 0) ||
-      !files.some((file) => file.path === browser && file.sha256 === browserSha256)
+      verified.browserHash !== browserSha256
     )
       throw new Error("LOGINOM_MANIFEST_BROWSER_INCOMPLETE")
-    try {
-      await verifyResources(resources, {
-        nodePath: join(resources, "bin", info.platform === "win32" ? "node.exe" : "node"),
-        nodeVersion: release.nodeVersion,
-        manifestHash: entries.get(`${resourcePrefix}resource-manifest.json`)?.sha256,
-        inventory: resourceInventory,
-      })
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      throw new Error(`LOGINOM_MANIFEST_BROWSER_INCOMPLETE: ${reason}`, { cause: error })
-    }
   }
   if (info.platform === "win32" && info.arch === "x64") await verifyWindowsPayload(root, entries)
   if (info.platform === "linux") await verifyProductSkills(join(root, "resources/loginom"))
@@ -232,13 +222,18 @@ async function inventory(root: string, resources?: Map<string, InventoriedResour
       const link = info.isSymbolicLink() ? readlinkSync(path) : undefined
       const stats = resourceStat && (link === undefined ? resourceStat : statSync(path, { bigint: true }))
       const hash = createHash("sha256")
+      const manifestBytes = key === resourceManifest && stats?.isFile() ? await readFile(path) : undefined
       // macOS app frameworks contain directory symlinks. Record the link text;
       // target files are inventoried through their real directory, never twice.
-      if (link !== undefined && (stats ?? statSync(path)).isDirectory()) hash.update(link)
+      if (manifestBytes) hash.update(manifestBytes)
+      else if (link !== undefined && (stats ?? statSync(path)).isDirectory()) hash.update(link)
       else for await (const chunk of createReadStream(path)) hash.update(chunk)
       const sha256 = hash.digest("hex")
-      if (stats && target.startsWith(resourceDirectory))
-        resources?.set(key.slice(resourcePrefix.length), { sha256, stats, direct: link === undefined })
+      if (stats && target.startsWith(resourceDirectory)) {
+        const resource: InventoriedResource = { sha256, stats, direct: link === undefined }
+        if (manifestBytes) resource.manifestBytes = manifestBytes
+        resources?.set(key.slice(resourcePrefix.length), resource)
+      }
       files.push({
         path: key,
         sha256,

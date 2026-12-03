@@ -34,8 +34,8 @@ test("resource verification reuses current inventory hashes and reads missing or
       files.push({ path, sha256: createHash("sha256").update(content).digest("hex") })
     }
     const [node, browser] = files
-    await writeFile(
-      join(root, "resource-manifest.json"),
+    const manifestPath = join(root, "resource-manifest.json")
+    const manifestBytes = Buffer.from(
       JSON.stringify({
         protocol: 1,
         nodeVersion: process.versions.node,
@@ -44,18 +44,27 @@ test("resource verification reuses current inventory hashes and reads missing or
         files,
       }),
     )
+    await writeFile(manifestPath, manifestBytes)
+    const manifestHash = createHash("sha256").update(manifestBytes).digest("hex")
     const inventory = new Map([
+      [
+        "resource-manifest.json",
+        { sha256: manifestHash, stats: await stat(manifestPath, { bigint: true }), direct: true, manifestBytes },
+      ],
       [
         browser.path,
         { sha256: browser.sha256, stats: await stat(join(root, browser.path), { bigint: true }), direct: true },
       ],
     ])
-    const options = { nodePath: join(root, node.path), inventory }
+    const options = { nodePath: join(root, node.path), inventory, manifestHash }
     assert.deepEqual((await verifyResources(root, options)).verification, {
       mode: "partial",
       hashedFiles: 1,
       cachedFiles: 1,
     })
+    await writeFile(manifestPath, `${manifestBytes} `)
+    await assert.rejects(verifyResources(root, options), /LOGINOM_RESOURCE_HASH_MISMATCH/)
+    await writeFile(manifestPath, manifestBytes)
     await writeFile(join(root, "replacement"), "changed fixture")
     await rename(join(root, "replacement"), join(root, browser.path))
     await assert.rejects(verifyResources(root, options), /LOGINOM_RESOURCE_HASH_MISMATCH/)
