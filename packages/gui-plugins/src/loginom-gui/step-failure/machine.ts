@@ -53,7 +53,9 @@ type History = {
 }
 
 const retrySource = Schema.decodeUnknownOption(Schema.NonEmptyString)
+
 const acceptedCalls = Schema.decodeUnknownOption(Schema.Array(AcceptedWriteCall))
+
 const fileConflict = Schema.decodeUnknownOption(AcceptedFileConflict)
 
 export function matchesAcceptedCall(call: typeof AcceptedWriteCall.Type, failure: Failure) {
@@ -363,6 +365,7 @@ export function canRetry(failure: Failure, state: State, retry?: Retry) {
 
 export function needsCheck(failure: Failure, state: State, retry?: Retry) {
   const check = checkedOperation(failure, state)?.kind
+
   return (
     failure.kind === "write" &&
     !failure.reaccept &&

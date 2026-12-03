@@ -1619,9 +1619,13 @@ const readyConnection = {
 }
 
 const retryReadInput = { source_operation_id: "configure-orders", execution: "existing", read: { ports: [0] } }
+
 const retryReadNode = { guid: "orders", label: "Orders", type: "imports.text" }
+
 const readReceipt = { v: 1, operationId: "new-read", kind: "read", phase: "read", node: retryReadNode }
+
 const runningRead = { loginomPending: true, loginom: { ...readReceipt, state: "running" } }
+
 const completedRead = { loginom: { ...readReceipt, state: "settled", status: "SUCCEEDED" } }
 
 function retryReadHistory(): SessionMessageInfo[] {
@@ -1757,6 +1761,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
     { operation_id: "new-read" },
     { metadata: completedRead },
   )
+
   const waited = { id: "msg_loginom_retried_wait", parentID: retryID, created: 1700000006000 }
   const wait = assistantMessage([], waited)
   const pollEvents = [stepStarted(wait), ...partUpdated({ ...poll, messageID: waited.id }), messageUpdated(wait)]
@@ -1810,6 +1815,7 @@ for (const { reason, metadata, execution } of unconfirmedReadResults) {
       id: "msg_loginom_retry_request",
       created: 1700000004000,
     })
+
     retry.metadata = {
       displayText: "Запрос на повтор отправлен",
       loginomRetry: "prt_loginom_read_second",
@@ -3036,6 +3042,7 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
           }),
         }),
       )
+
       const prompts: ReturnType<typeof prompt>[] = []
 
       const history: SessionMessageInfo[] = [
@@ -3073,6 +3080,7 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
           interruption: { reason: "restart" },
         },
       ]
+
       const timeline = await setupTimeline(page, {
         locale: "ru",
         viewport: { width, height: 900 },
@@ -3095,6 +3103,7 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
           if (method === "checkBeforeContinue") {
             if (!accepted) return { output: { ready: false } }
             const flags = copy ? { resolvedCopyByUser: true } : { resolvedByUser: true }
+
             return { output: { ready: true, acceptedCalls, ...(!savedAs && flags) } }
           }
 
@@ -3106,8 +3115,10 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
             if (Schema.is(Schema.Struct({ input: Schema.Struct({ operationId: Schema.Literal(nextOperationId) }) }))(body)) {
               expect(body).toMatchObject({ input: { sessionID, operationId: nextOperationId } })
               nextChecks++
+
               return { output: { operationId: nextOperationId, status: "applied" } }
             }
+
             checks++
             expect(body).toMatchObject({
               input: lookUpByCall || copy ? { sessionID, callID: "prt_interrupted_save" } : { sessionID, operationId },
@@ -3143,15 +3154,19 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
       const proceed = page.getByRole("button", { name: "Продолжить", exact: true })
       await expect(check).toBeEnabled()
       const interruption = page.locator("section").filter({ has: page.getByRole("heading", { name: "Ход прерван" }) })
+
       const instruction = interruption.getByText(
         copy ? /^Сначала проверьте состояние подготовки копии/ : /^Сначала проверьте состояние сохранения/,
       )
+
       await expect(instruction).toBeVisible()
+
       if (!lookUpByCall) {
         const step = page.locator('[data-timeline-part-id="prt_interrupted_save"]')
         await expect(step.getByText("Не удалось подтвердить исход записи в Loginom", { exact: true })).toBeVisible()
         await expect(step.getByText("LOGINOM_CALL_UNCERTAIN", { exact: true })).toHaveCount(0)
       }
+
       await expect(accept).toHaveCount(0)
       expect(checks).toBe(0)
       await check.click()
@@ -3177,9 +3192,11 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
         path: testInfo.outputPath((copy ? "copy" : "save") + "-accepted-" + width + ".png"),
         animations: "disabled",
       })
+
       if (saveAs) {
         const path = "/fixture/another-package.lgp"
         const operationId = "confirmed-save-as"
+
         const save = toolPart(
           "prt_confirmed_save_as",
           "loginom_dock_action_run",
@@ -3189,29 +3206,37 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
             v: 1, operationId, state: "settled", status: "SUCCEEDED", kind: "save", evidence: [{ kind: "saved", path }],
           } } },
         )
+
         history.splice(-1, 0, assistantMessage([save], { id: "msg_confirmed_save_as", created: 1700000009000 }))
         savedAs = true
       }
+
       await page.reload()
       await expect(check).toBeEnabled()
       await expect(acceptAgain).toHaveCount(0)
       expect(checks).toBe(1)
+
       if (!saveAs) {
         await check.click()
         await expect(page.getByText(resolved, { exact: true })).toBeVisible()
         await expect(acceptAgain).toBeEnabled()
         expect(checks).toBe(2)
       }
+
       await proceed.click()
+
       const continuePrompt =
         "Продолжи прерванный ход. Сначала проверь текущее состояние в Loginom и не повторяй подтверждённые изменения."
+
       const acceptedPrompt = copy
         ? "Исход прежней подготовки копии неизвестен. Пользователь принял текущее содержимое копии и исходника, если он доступен. Сначала прочитай пакет заново."
         : "Исход прежнего сохранения неизвестен. Пользователь принял текущее содержимое файла. Сначала прочитай пакет заново."
+
       await expect.poll(() => prompts.map(({ text }) => text)).toEqual([
         saveAs ? continuePrompt : `${continuePrompt} ${acceptedPrompt}`,
       ])
       const [continuation] = prompts
+
       if (!continuation) throw new Error("Continue was not sent")
       const { id, text, metadata } = continuation
       await timeline.send([
@@ -3276,6 +3301,7 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
           error: "LOGINOM_CALL_UNCERTAIN",
           metadata: { loginom: { v: 1, operationId: nextOperationId, state: "settled", step: unknownWriteStep } },
         })
+
         history.push(assistantMessage([nextSave], { id: "msg_next_uncertain_save", parentID: id, created: 1700000015000 }))
         await page.reload()
         await expect(check).toBeEnabled()
@@ -3624,11 +3650,14 @@ for (const [scope, width, newTimeline] of [
   test(`Loginom: checks, accepts and continues writes through the session RPC (${scope}, ${layout}, ${width}px)`, async ({ page }, testInfo) => {
     const root = await mkdtemp(join(tmpdir(), "loginom-write-recovery-"))
     const entry = fileURLToPath(new URL("../utils/loginom-write-recovery-backend.ts", import.meta.url))
+
     const backend = spawn("bun", [entry, sessionID, scope], {
       env: isolatedEnv(root, { TMPDIR: root }),
       stdio: ["ignore", "ignore", "inherit", "ipc"],
     })
+
     const exited = once(backend, "exit")
+
     try {
       const [message] = await Promise.race([
         once(backend, "message", { signal: AbortSignal.timeout(15_000) }),
@@ -3636,6 +3665,7 @@ for (const [scope, width, newTimeline] of [
           throw Error(`Loginom RPC fixture exited during startup (${code})`)
         }),
       ])
+
       const { directory, url, writeID, otherDirectorySessionID, otherWorkspaceSessionID } = Schema.decodeUnknownSync(
         Schema.Struct({
           directory: Schema.String,
@@ -3645,6 +3675,7 @@ for (const [scope, width, newTimeline] of [
           otherWorkspaceSessionID: Schema.String,
         }),
       )(message)
+
       const responses: { method: string; status: number; sessionHeader: string | undefined }[] = []
       const prompts: unknown[] = []
       await setupTimeline(page, {
@@ -3691,8 +3722,10 @@ for (const [scope, width, newTimeline] of [
         },
         onRpc: ({ rpcID, method }) => {
           if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
           if (rpcID === "loginom.appVerified" && method === "summary")
             return { output: { facts: [], notVerified: [] } }
+
           if (rpcID === "loginom.package-state" && method === "snapshot")
             return {
               output: {
@@ -3720,19 +3753,24 @@ for (const [scope, width, newTimeline] of [
       await page.screenshot({ path: testInfo.outputPath(`write-accept-${scope}-${width}.png`), animations: "disabled" })
 
       const callsURL = new URL("/fixture/accept-calls", url).href
+
       const hostCalls = async () => {
         const response = await page.request.get(callsURL)
         expect(response.status()).toBe(200)
+
         return response.json()
       }
+
       const acceptedInput = { sessionID, writeID }
       expect(await hostCalls()).toEqual([acceptedInput])
       const sessionRpc = new URL(`/api/experimental/rpc/session/${sessionID}/loginom.write-outcome/accept`, url)
+
       for (const foreignSession of [otherDirectorySessionID, otherWorkspaceSessionID]) {
         const denied = await page.request.post(sessionRpc.href, { data: { input: { sessionID: foreignSession, writeID } } })
         expect(denied.status()).toBe(400)
         expect(await denied.json()).toMatchObject({ type: "invalid_session" })
       }
+
       expect(await hostCalls()).toEqual([acceptedInput])
 
       await expect(page.getByRole("heading", { name: "Ход прерван" })).toBeVisible()

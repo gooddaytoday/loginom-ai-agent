@@ -23,6 +23,7 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
     const state = outcomes[`${key}\n${failureKey(failure)}`]
 
     if (state) return state
+
     if (failure.kind === "write" && failure.reaccept &&
         acceptedFileConflicts.value[key]?.some((call) => matchesAcceptedCall(call, failure)))
       return { kind: "idle", check: { kind: "resolved_by_user", operationId: failure.operationId } }

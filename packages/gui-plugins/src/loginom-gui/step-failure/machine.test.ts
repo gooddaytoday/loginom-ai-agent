@@ -33,6 +33,7 @@ test("a fresh file conflict offers reacceptance after Continue retired the origi
   const original = saveError("interrupted", 1, "LOGINOM_CALL_UNCERTAIN", {
     loginom: { v: 1, operationId: "interrupted", state: "settled", step: unknownWriteStep },
   })
+
   const continued: SessionMessageInfo = {
     id: "continued",
     type: "user",
@@ -40,15 +41,18 @@ test("a fresh file conflict offers reacceptance after Continue retired the origi
     text: "Продолжи прерванный ход.",
     metadata: { loginomAcceptedCalls: [{ messageID: original.id, callID: original.id + "-save" }] },
   }
+
   const interrupted = [original, continued]
   const current = (messages: SessionMessageInfo[]) => currentRecovery(recoveryHistory(messages), () => ({ kind: "idle" }))
 
   expect(current(interrupted)).toBeUndefined()
   expect(current([...interrupted, saveError("unscoped", 4, "LOGINOM_ACCEPTED_FILE_CHANGED", {})])).toBeUndefined()
+
   const conflict = (id: string, created: number) => saveError(id, created, "LOGINOM_ACCEPTED_FILE_CHANGED", {
     loginomHostError: "LOGINOM_ACCEPTED_FILE_CHANGED",
     loginomFileConflict: { writeID, contents: "save" },
   })
+
   expect(current([...interrupted, conflict("first", 4), conflict("latest", 6)])).toMatchObject({
     failure: { id: "latest-save", messageID: "latest", reaccept: writeID },
   })
@@ -58,8 +62,10 @@ test("recovery restores the latest unresolved Save and ignores only the accepted
   const uncertain = (id: string, created: number, operationId = id) => saveError(id, created, "LOGINOM_CALL_UNCERTAIN", {
     loginom: { v: 1, operationId, state: "settled", step: unknownWriteStep },
   })
+
   const first = uncertain("first", 1)
   const accepted = uncertain("accepted", 3)
+
   const continued: SessionMessageInfo = {
     id: "continued",
     type: "user",
@@ -67,6 +73,7 @@ test("recovery restores the latest unresolved Save and ignores only the accepted
     text: "Продолжи прерванный ход.",
     metadata: { loginomAcceptedCalls: [{ messageID: accepted.id, callID: "accepted-save" }] },
   }
+
   const second = uncertain("second", 6)
   const latest = uncertain("latest", 8, "first")
   const current = (messages: SessionMessageInfo[]) => currentRecovery(recoveryHistory(messages), () => ({ kind: "idle" }))
