@@ -197,6 +197,28 @@ export function PackageChangesCard(props: {
 
   const ready = () => state().kind === "ready" && !pendingReplacement() && journal() !== "checking"
   const freshActions = () => journal() === "fresh" && !pendingReplacement()
+  let cardElement: HTMLElement | undefined
+  let finishFocus: ReturnType<typeof holdActionFocus> | undefined
+
+  const holdFocus = (button?: HTMLButtonElement) => {
+    finishFocus = holdActionFocus(cardElement, button)
+  }
+
+  const canRestoreFocus = () => ready() && !editing() && !!session()
+
+  // The action and the journal can settle independently. Wait until the card's controls render again.
+  createKeyed(canRestoreFocus, () => {
+    const finish = finishFocus
+
+    if (!finish) return
+
+    queueMicrotask(() => {
+      if (controller.signal.aborted || finishFocus !== finish || !canRestoreFocus()) return
+
+      finishFocus = undefined
+      finish()
+    })
+  })
 
   const disabled = (action?: Action) => {
     const value = state()
@@ -215,7 +237,7 @@ export function PackageChangesCard(props: {
 
     if (!current || editing() || !ready()) return
 
-    const finishFocus = holdActionFocus(cardElement, button)
+    holdFocus(button)
     send({ kind: "open" })
 
     try {
@@ -227,12 +249,8 @@ export function PackageChangesCard(props: {
       if (!controller.signal.aborted) send({ kind: "opened", ok: decodeRestored(reply).path === path })
     } catch {
       if (!controller.signal.aborted) send({ kind: "opened", ok: false })
-    } finally {
-      finishFocus()
     }
   }
-
-  let cardElement: HTMLElement | undefined
 
   async function act(action: Action) {
     const current = session()
@@ -240,7 +258,8 @@ export function PackageChangesCard(props: {
     if (!current || !ready() || disabled(action)) return
 
     let actionState = transition(state(), { kind: "start", action })
-    let finishFocus = actionState.kind === "working" ? holdActionFocus(cardElement) : undefined
+
+    if (actionState.kind === "working") holdFocus()
     setState(actionState)
 
     try {
@@ -270,7 +289,7 @@ export function PackageChangesCard(props: {
           return
         }
 
-        finishFocus = holdActionFocus(cardElement)
+        holdFocus()
         actionState = send({ kind: "confirmed" })
       }
 
@@ -375,8 +394,6 @@ export function PackageChangesCard(props: {
       }
 
       send({ kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))) })
-    } finally {
-      finishFocus?.()
     }
   }
 
@@ -458,7 +475,15 @@ export function PackageChangesCard(props: {
         {status()}
       </p>
       <Show when={journal() === "failed"}>
-        <Button size="small" class="justify-self-start" onClick={() => void readStatus()}>
+        <Button
+          size="small"
+          class="justify-self-start"
+          data-primary-action
+          onClick={() => {
+            holdFocus()
+            void readStatus()
+          }}
+        >
           {ctx.t("changes.retryStatus")}
         </Button>
       </Show>

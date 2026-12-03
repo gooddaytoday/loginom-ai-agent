@@ -16,7 +16,7 @@ import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json
 import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
 // Captured from the projection functions in #1471 (c67339391b) and #1504 (e887158b27).
 import loginomReceipts from "../utils/loginom-feed-receipts.json" with { type: "json" }
-import { sessionHref } from "../utils/app"
+import { holdRoute, sessionHref } from "../utils/app"
 import { finalMessageID, finalPartID, packageChangesState, setupPackageChanges } from "../utils/loginom-package-changes"
 import {
   assistantMessage,
@@ -317,6 +317,69 @@ for (const width of [1440, 390]) {
       expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Посмотреть в Loginom" })
     } finally {
       open.resolve()
+    }
+  })
+
+  test(`focus after actions: restores the open button after a concurrent journal refresh at ${width}px`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { width })
+    const button = card.getByRole("button", { name: "Посмотреть в Loginom", exact: true })
+    await expect(button).toBeEnabled()
+
+    const refusal = Promise.withResolvers<void>()
+    const opened = Promise.withResolvers<void>()
+    await page.route(/\/loginom\.package-copy\/open(?:\?|$)/, async (route) => {
+      opened.resolve()
+      await refusal.promise
+      await route.fulfill({ status: 503, json: { message: "Open refused" } })
+    })
+    const journal = await holdRoute(page, /\/loginom\.package-copy\/status(?:\?|$)/)
+
+    try {
+      await button.press("Enter")
+      await opened.promise
+      await expect(card).toBeFocused()
+
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await journal.arrived
+      refusal.resolve()
+      await expect(card.getByRole("alert")).toHaveText("Не удалось открыть пакет в Loginom.")
+      await expect(button).toBeDisabled()
+      await expect(card).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+      await page.screenshot({ path: testInfo.outputPath(`open-journal-focus-${width}.png`), animations: "disabled" })
+
+      journal.release()
+      await expect(button).toBeEnabled()
+      await expect(button).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Посмотреть в Loginom" })
+    } finally {
+      refusal.resolve()
+      journal.release()
+    }
+  })
+
+  test(`focus after actions: holds focus while retrying the package journal at ${width}px`, async ({ page }, testInfo) => {
+    const { card, failNextStatus } = await setupPackageChanges(page, { width })
+    await expect(card.getByRole("button", { name: "Посмотреть в Loginom", exact: true })).toBeEnabled()
+    await failNextStatus()
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    const retry = card.getByRole("button", { name: "Повторить проверку", exact: true })
+    await expect(retry).toBeEnabled()
+    const journal = await holdRoute(page, /\/loginom\.package-copy\/status(?:\?|$)/)
+
+    try {
+      await retry.press("Enter")
+      await journal.arrived
+      await expect(retry).toHaveCount(0)
+      expect.soft(await card.evaluate((element) => element === document.activeElement)).toBe(true)
+      expect.soft(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+      await page.screenshot({ path: testInfo.outputPath(`retry-journal-focus-${width}.png`), animations: "disabled" })
+
+      journal.release()
+      await expect(card.getByRole("button", { name: "Сохранить новой версией", exact: true })).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Сохранить новой версией" })
+    } finally {
+      journal.release()
     }
   })
 
