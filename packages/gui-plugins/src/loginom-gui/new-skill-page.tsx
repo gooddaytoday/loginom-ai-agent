@@ -23,6 +23,7 @@ import {
   type SkillForm,
 } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
+import { ConversationSkillPicker } from "./conversation-skill-picker"
 import { ConversationSkillReview } from "./conversation-skill-review"
 import type definition from "./index"
 
@@ -96,8 +97,8 @@ function SkillFormPage(props: {
       : skillForm(initial?.origin === "file" ? "file" : "scratch", initial?.draft, initial?.accepted),
   )
 
-  const sources = (): readonly SkillForm["source"][] =>
-    props.fromConversation ? ["conversation", "scratch", "file"] : ["scratch", "file"]
+  const sources: readonly SkillForm["source"][] = ["conversation", "scratch", "file"]
+  const [conversationTitle, setConversationTitle] = createSignal<string>()
 
   const draft = createMemo(() => {
     const current = form()
@@ -136,11 +137,14 @@ function SkillFormPage(props: {
 
     reading?.abort()
 
-    if (source !== "conversation") return dispatch({ type: "source", source })
+    setConversationTitle(undefined)
 
-    const draft = props.fromConversation
+    if (source === "conversation" && props.fromConversation) {
+      dispatch({ type: "conversation", draft: props.fromConversation })
+      return
+    }
 
-    if (draft) dispatch({ type: "conversation", draft })
+    dispatch({ type: "source", source })
   }
 
   async function read(files: FileList | null, directory: boolean) {
@@ -255,7 +259,7 @@ function SkillFormPage(props: {
         </header>
         <Show when={!initial}>
           <div role="group" aria-label={t("catalog.own.source")} class="flex flex-wrap gap-2">
-            <For each={sources()}>
+            <For each={sources}>
               {(source) => (
                 <button
                   type="button"
@@ -312,6 +316,15 @@ function SkillFormPage(props: {
                 </Show>
               </Show>
             </Show>
+            <Show when={form().source === "conversation" && !draft()}>
+              <ConversationSkillPicker
+                profileServer={profile.server()}
+                openDraft={(draft, title) => {
+                  setConversationTitle(title)
+                  dispatch({ type: "conversation", draft })
+                }}
+              />
+            </Show>
             <Show when={draft() && (initial || form().source !== "file" || !blocked())}>
               <form
                 class="flex flex-col gap-4 text-sm"
@@ -327,7 +340,11 @@ function SkillFormPage(props: {
                   </p>
                 </Show>
                 <Show when={form().source === "conversation"}>
-                  <p class="rounded-md bg-v2-background-bg-layer-02 p-3">{t("conversationSkill.reviewNotice")}</p>
+                  <p class="rounded-md bg-v2-background-bg-layer-02 p-3">
+                    <Show when={conversationTitle()} fallback={t("conversationSkill.reviewNotice")}>
+                      {(title) => t("conversationSkill.generatedNotice", { title: title() })}
+                    </Show>
+                  </p>
                 </Show>
                 <label class="flex flex-col gap-1 font-medium">
                   {t("catalog.own.name")}

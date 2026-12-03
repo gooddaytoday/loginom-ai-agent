@@ -147,6 +147,20 @@ export const dict = {
 } satisfies Record<keyof typeof en | `${"output.rows" | "output.columns"}.${"few" | "many"}`, string>
 
 export default {
+  "conversationSkill.source": "Из разговора",
+  "conversationSkill.waiting": "Готовим черновик навыка…",
+  "conversationSkill.failed": "Не удалось подготовить черновик навыка. Попробуйте ещё раз.",
+  "conversationSkill.reviewNotice": "Прочитайте черновик целиком: в разговор мог попасть чужой текст или данные из ваших файлов.",
+  "conversationSkill.sensitive": "Похоже на личные данные или данные из ваших файлов",
+  "conversationSkill.remove": "Убрать",
+  "conversationSkill.pick": "Из какого разговора",
+  "conversationSkill.choose": "Выбрать",
+  "conversationSkill.loading": "Загружаем разговоры…",
+  "conversationSkill.listFailed": "Не удалось загрузить разговоры.",
+  "conversationSkill.retry": "Повторить",
+  "conversationSkill.empty": "Завершённых разговоров пока нет. Можно начать с нуля.",
+  "conversationSkill.untitled": "Разговор без названия",
+  "conversationSkill.generatedNotice": "Агент составил черновик по разговору «{{title}}». Прочитайте его целиком: в разговор мог попасть чужой текст или данные из ваших файлов.",
   "close.title": "Закрыть разговор?",
   "close.message": "Пакет «{{package}}» в разговоре «{{conversation}}» не сохранён.",
   "close.untitledPackage": "Новый пакет",

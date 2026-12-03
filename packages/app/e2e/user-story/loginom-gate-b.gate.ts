@@ -48,6 +48,83 @@ async function openTrial(page: Page, editor: Locator) {
   await expect(page).toHaveURL(/\/new-session\?draftId=/)
 }
 
+test("E9 · Черновик из каталога сохраняет сообщения разговора", async ({ page, baseURL }, info) => {
+  test.setTimeout(120_000)
+  if (!baseURL) throw new Error("Missing Playwright app URL")
+  if ((page.viewportSize()?.width ?? 0) > 390) await page.setViewportSize({ width: 1440, height: 900 })
+
+  await withLoginomGate({ page, baseURL, scenario: "e9", info }, async (gate) => {
+    const conversation = page.url()
+    const button = (name: string) => page.getByRole("button", { name, exact: true })
+    const instructions = page.getByRole("textbox", { name: "Что делать", exact: true })
+    const openPicker = async () => {
+      await openCatalog(page, "Каталог")
+      await button("Создать своё").click()
+      const fromConversation = button("Из разговора")
+      await expect(fromConversation).toBeVisible()
+      await fromConversation.click()
+      await expect(page.getByRole("heading", { name: "Из какого разговора" })).toBeVisible()
+    }
+
+    await openPicker()
+    await expect(page.getByText("Завершённых разговоров пока нет. Можно начать с нуля.")).toBeVisible()
+    await gateScreenshot(page, info, "e9-empty")
+    await page.goto(conversation)
+    await expect(gate.editor).toBeEditable()
+    await gate.editor.fill(gatePrompts.skillContext)
+    await gate.submitTurn()
+    await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    const before = await gate.messages()
+    expect(JSON.stringify(before)).toContain(gatePrompts.skillContext)
+    expect(JSON.stringify(before)).toContain(gateSkill.answer)
+
+    await openPicker()
+    const source = page.getByRole("button", { name: /Шлюз C · e9/ })
+    await expect(source).toBeVisible()
+    await gateScreenshot(page, info, "e9-picker")
+    await source.click()
+    await expect(page.getByRole("textbox", { name: "Название", exact: true })).toHaveValue(gateSkill.draft.name)
+    await expect(page.getByRole("textbox", { name: "Когда агент его применяет", exact: true })).toHaveValue(
+      gateSkill.draft.description,
+    )
+    await expect(instructions).toHaveValue(gateSkill.draft.instructions)
+    await expect(instructions).toBeEditable()
+    await instructions.scrollIntoViewIfNeeded()
+    await gateScreenshot(page, info, "e9-draft")
+    expect(await gate.messages()).toEqual(before)
+
+    const remove = (value: string) => page.getByRole("listitem")
+      .filter({ has: page.getByText(value, { exact: true }) })
+      .getByRole("button", { name: "Убрать", exact: true })
+    await remove("ann@example.test").click()
+    const redacted = gateSkill.draft.instructions.replace(" на ann@example.test", "")
+    await expect(instructions).toHaveValue(redacted)
+    await expect(remove("joann@example.test")).toBeVisible()
+    await gateScreenshot(page, info, "e9-redacted")
+    await instructions.fill(redacted + "\n" + gateSkill.trialInstruction)
+
+    await button("Попробовать").click()
+    await openTrial(page, gate.editor)
+    await expect(page.getByText(`Проба навыка «${gateSkill.draft.name}»`, { exact: true })).toBeVisible()
+    await gate.submit.click()
+    await expect(page.getByText(catalogSkill.tryReply, { exact: true })).toBeVisible()
+    await gateScreenshot(page, info, "e9-trial")
+
+    await openCatalog(page, "Каталог")
+    await button("Мои").click()
+    const saved = page.getByRole("article").filter({ has: page.getByRole("heading", { name: gateSkill.draft.name }) })
+    await expect(saved.getByText("Из разговора", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Черновик", { exact: true })).toBeVisible()
+    await gateScreenshot(page, info, "e9-mine")
+    await page.reload()
+    await button("Мои").click()
+    await expect(saved).toBeVisible()
+    await page.goto(conversation)
+    await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
+    expect(await gate.messages()).toEqual(before)
+  })
+})
+
 test("7б · Сохранить навык из разговора", async ({ page, baseURL }, info) => {
   if (!baseURL) throw new Error("Missing Playwright app URL")
   await withLoginomGate({ page, baseURL, scenario: "7b", info }, async (gate) => {
@@ -56,11 +133,11 @@ test("7б · Сохранить навык из разговора", async ({ pa
     await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
     const create = page.getByRole("button", { name: "Save as skill", exact: true })
     await create.click()
-    await expect(page.getByText("Could not prepare a skill draft. Try again.", { exact: true })).toBeVisible()
+    await expect(page.getByText("Не удалось подготовить черновик навыка. Попробуйте ещё раз.", { exact: true })).toBeVisible()
     await create.click()
 
     await expect(page.getByRole("heading", { name: "Новый навык", exact: true })).toBeVisible()
-    await expect(page.getByRole("button", { name: "From conversation", exact: true })).toHaveAttribute(
+    await expect(page.getByRole("button", { name: "Из разговора", exact: true })).toHaveAttribute(
       "aria-pressed",
       "true",
     )
@@ -75,7 +152,7 @@ test("7б · Сохранить навык из разговора", async ({ pa
       page
         .getByRole("listitem")
         .filter({ has: page.getByText(value, { exact: true }) })
-        .getByRole("button", { name: "Remove", exact: true })
+        .getByRole("button", { name: "Убрать", exact: true })
 
     const save = page.getByRole("button", { name: "Сохранить черновик", exact: true })
     await remove("Продажи.lgp").click()
@@ -130,7 +207,7 @@ test("7б · Сохранить навык из разговора", async ({ pa
 
     await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
     const saved = page.getByRole("article").filter({ has: page.getByRole("heading", { name: edited, exact: true }) })
-    await expect(saved.getByText("From conversation", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Из разговора", { exact: true })).toBeVisible()
     await expect(saved.getByText("Черновик", { exact: true })).toBeVisible()
     await expect(page.getByRole("heading", { name: gateSkill.draft.name, exact: true })).toHaveCount(0)
     await page.reload()
@@ -141,7 +218,7 @@ test("7б · Сохранить навык из разговора", async ({ pa
     const revisedInstructions = savedInstructions + "\nСверь типы колонок."
     await instructions.fill(revisedInstructions)
     await page.getByRole("button", { name: "Сохранить", exact: true }).click()
-    await expect(saved.getByText("From conversation", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Из разговора", { exact: true })).toBeVisible()
     await saved.getByRole("button", { name: "Изменить", exact: true }).click()
     await expect(instructions).toHaveValue(revisedInstructions)
     await page.getByRole("main").getByRole("button", { name: "Мои", exact: true }).click()

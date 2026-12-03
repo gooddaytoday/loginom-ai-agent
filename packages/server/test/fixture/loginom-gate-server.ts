@@ -30,7 +30,7 @@ const toolFailure = Schema.decodeUnknownSync(
 )
 
 const [scenario, root, appOrigin, modelRef, gatePolicy] = Bun.argv.slice(2)
-assert(scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "9" || scenario === "10")
+assert(scenario === "7" || scenario === "7b" || scenario === "e9" || scenario === "8" || scenario === "9" || scenario === "10")
 assert(root && appOrigin && modelRef === "test/gate")
 const browserOrigin = new URL(appOrigin).origin
 assert.equal(browserOrigin, appOrigin)
@@ -215,6 +215,16 @@ await Effect.runPromise(
             new AIError({ reason: new QuotaExceededError({ message: "Daily limit reached", body: "FreeUsageLimitError" }) }),
           )
         }
+        if (scenario === "e9" && prompt?.includes(gateSkill.draft.name)) {
+          const content = request.messages.flatMap((message) => message.content.flatMap((part) =>
+            part.type === "text" ? [part.text] : [],
+          )).join("\n")
+          assert(content.includes(`<skill_content name="${gateSkill.draft.name}">`))
+          assert(content.includes(gateSkill.trialInstruction))
+          assert(content.includes("joann@example.test"))
+          assert(!content.includes(" на ann@example.test"))
+          return TestLLM.text(catalogSkill.tryReply, crypto.randomUUID())
+        }
         if (scenario === "7") {
           const guidance = request.system.map((part) => part.text).join("\n")
           const conversation = request.messages
@@ -303,7 +313,7 @@ await Effect.runPromise(
           assert.deepEqual(request.tools.map((tool) => tool.name), ["own_skill_draft"])
           const retry = history.some((message) => message.role === "user"
             && message.content.some((part) => part.type === "text" && part.text.includes(turn.prompt)))
-          if (!retry) return TestLLM.text("Черновик пока не получился.", crypto.randomUUID())
+          if (scenario === "7b" && !retry) return TestLLM.text("Черновик пока не получился.", crypto.randomUUID())
           if (!step)
             assert(answer.some((message) => message.role === "tool"
               && message.content.some((part) => part.name === "own_skill_draft" && part.result.type === "text")))

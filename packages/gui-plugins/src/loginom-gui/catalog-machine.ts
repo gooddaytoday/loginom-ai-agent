@@ -15,7 +15,7 @@ export function catalogFilters(tab: Tab): CatalogFilters {
   return { tab, query: "" }
 }
 
-type Source = "scratch" | "file"
+type Source = "scratch" | "file" | "conversation"
 
 type Fields = Pick<SkillDraft, "name" | "description" | "instructions">
 
@@ -23,6 +23,7 @@ type Selection = { draft: SkillDraft; skipped: readonly string[]; accepted: bool
 
 export type SkillForm =
   | { source: "scratch" | "conversation"; draft: SkillDraft; saving: boolean; saved?: true; issue?: "save" | "stale" }
+  | { source: "conversation"; phase: "choose"; issue?: never }
   | { source: "file"; phase: "choose" | "reading"; issue?: "file" }
   | ({ source: "file"; phase: "edit"; saving: boolean; saved?: true; issue?: "save" | "stale" } & Selection)
 
@@ -44,7 +45,11 @@ export type FormEvent =
 export function skillForm(source: Source = "scratch", draft?: SkillDraft, accepted = false): SkillForm {
   if (source === "scratch")
     return { source, draft: draft ?? { name: "", description: "", instructions: "", files: [] }, saving: false }
+
+  if (source === "conversation") return { source, phase: "choose" }
+
   if (draft) return { source, phase: "edit", draft, skipped: [], accepted, saving: false }
+
   return { source, phase: "choose" }
 }
 

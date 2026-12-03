@@ -132,7 +132,7 @@ const locale: BuiltinLocale = { locale: () => "en", direction: () => "ltr", setD
 
 const appearance: Appearance = { font: () => "monospace", mode: () => "light" }
 
-const router = { routing: () => false, path: () => "/", openPage() {} }
+const router = { routing: () => false, path: () => "/", openPage() {}, workspace: () => undefined }
 
 const keybinds: Keybinds = { keybind: () => [], keys: (bind) => bind.split("+"), matches: () => false }
 
@@ -690,6 +690,7 @@ function standIn(overrides: Partial<Interface>): Interface {
     mode: () => "dark",
     routing: () => false,
     path: () => "/",
+    workspace: () => undefined,
     page() {},
     keybind: () => [],
     matches: () => false,
