@@ -15,8 +15,8 @@ import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import type { PackageWorkflow } from "@loginom-ai-agent/loginom-host/package-schema"
 import type { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
-import { PackageRecheck } from "@loginom-ai-agent/loginom-host/package-access"
-import { CopyStatus, type CopyStatusRequest } from "@loginom-ai-agent/loginom-host/package-copy"
+import { PackageRecheck, type PackageViewRequest, PackageViewStatus } from "@loginom-ai-agent/loginom-host/package-access"
+import { CopyStatus, packageCopyReviewTimeout, type CopyStatusRequest } from "@loginom-ai-agent/loginom-host/package-copy"
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
@@ -27,6 +27,7 @@ import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
 import { PackageSnapshot } from "./package-state-contract"
+import { packageViewStartupTimeout, shortLoginShutdownTimeout } from "../../loginom-runtime/src/short-login-timeouts.mjs"
 
 export type Lease = NonNullable<Awaited<ReturnType<typeof LoginomHost.acquire>>>
 export type Connection = {
@@ -227,7 +228,7 @@ export async function packageState(sessionID: string, signal: AbortSignal) {
 }
 
 export function packageCopyStatus(input: typeof CopyStatusRequest.Type, signal: AbortSignal) {
-  return request("package-copy.status", input, 5_000, signal)
+  return request("package-copy.status", input, input.generation === undefined ? 5_000 : packageCopyReviewTimeout + 5_000, signal)
     .then(Schema.decodeUnknownSync(CopyStatus))
     .catch(() => ({ kind: "unavailable" } as const))
 }
@@ -379,6 +380,13 @@ export async function windowRequest(method: "window.place" | "window.show", inpu
   return request(method, input).catch(() => undefined)
 }
 
+export async function openPackageView(input: typeof PackageViewRequest.Type): Promise<typeof PackageViewStatus.Type> {
+  if (!connected()) return "unavailable"
+  const result = await request("window.openPackage", input, packageViewStartupTimeout + shortLoginShutdownTimeout)
+    .catch(() => undefined)
+  return Schema.is(PackageViewStatus)(result) ? result : "unavailable"
+}
+
 export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type, signal: AbortSignal): Promise<typeof WriteOutcomeResult.Type> {
   const reply = await request("loginom.write-outcome.check", input, undefined, signal)
   return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
@@ -401,8 +409,15 @@ export function close() {
   current.closing ??= (async () => {
     await Promise.all([...current.held.keys()].map(release))
     const connection = await current.ready
-    LoginomHost.disconnect()
-    await connection?.close()
+    try {
+      await connection?.close()
+    } catch (error) {
+      if (error instanceof Error && error.message === "LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
+        current.closing = undefined
+      throw error
+    } finally {
+      if (current.closing) LoginomHost.disconnect()
+    }
   })()
   return current.closing
 }
