@@ -54,6 +54,8 @@ export function loginomSettingsFixture(issue?: "knowledgeAuthFailed" | "loginUna
     switch (method) {
       case "status":
         return { output: { ok: true, value: status } }
+      case "probe":
+        return { output: { reachable: true } }
       case "check":
         checks.push(body)
 

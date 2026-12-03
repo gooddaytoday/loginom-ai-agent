@@ -2,15 +2,20 @@ export * as Wildcard from "./wildcard.js"
 
 export const caseInsensitive = () => typeof process !== "undefined" && process.platform === "win32"
 
+/** Separates the optional trailing space and wildcard from the rest of the glob. */
+export function parts(pattern: string) {
+  const normalized = pattern.replaceAll("\\", "/")
+  const optionalTail = normalized.endsWith(" *")
+  return { body: optionalTail ? normalized.slice(0, -2) : normalized, optionalTail }
+}
+
 export function match(input: string, pattern: string, ignoreCase = caseInsensitive()) {
   const normalized = input.replaceAll("\\", "/")
-  let escaped = pattern
-    .replaceAll("\\", "/")
+  const { body, optionalTail } = parts(pattern)
+  const escaped = body
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
     .replace(/\*/g, ".*")
     .replace(/\?/g, ".")
 
-  if (escaped.endsWith(" .*")) escaped = escaped.slice(0, -3) + "( .*)?"
-
-  return new RegExp("^" + escaped + "$", ignoreCase ? "si" : "s").test(normalized)
+  return new RegExp("^" + escaped + (optionalTail ? "( .*)?" : "") + "$", ignoreCase ? "si" : "s").test(normalized)
 }

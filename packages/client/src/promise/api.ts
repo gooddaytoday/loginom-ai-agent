@@ -5,6 +5,9 @@ type Client = ReturnType<typeof OpenCode.make>
 export type { RpcApi, RpcCallOptions, RpcClient, RpcEventPayload } from "./rpc.js"
 export type { SelectedEvent, SubscribeOptions } from "../shared-events.js"
 
+/** Local fetch hint for the app's long response-header budget. The app removes it before transmission. */
+export const LONG_REQUEST_HEADER = "x-opencode-long-request"
+
 export type AgentApi = Client["agent"]
 export type CommandApi = Client["command"]
 export type ConfigApi = Client["config"]
