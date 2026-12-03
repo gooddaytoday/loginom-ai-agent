@@ -1,14 +1,15 @@
-import type { HubCard, HubInstallation } from "@loginom-ai-agent/loginom-agent/hub-catalog"
+import type { HubCard, HubHistoryEntry, HubInstallation } from "@loginom-ai-agent/loginom-agent/hub-catalog"
 import type { SkillCard } from "@loginom-ai-agent/loginom-agent/own-skills"
 import { builtinContext } from "@opencode/plugin/gui/builtin"
 import { usePlugin } from "@opencode/plugin/gui"
 import { Checkbox } from "@opencode/ui/checkbox"
 import { Icon } from "@opencode/ui/icon"
-import { createMemo, createSignal, For, Show } from "solid-js"
+import { createMemo, createResource, createSignal, For, Show } from "solid-js"
 import type definition from "./index"
 import { bundledItems, kinds, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
 import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
+import { HubConfirm } from "./hub-confirm"
 import { HubDetail } from "./hub-detail"
 
 const chip =
@@ -103,6 +104,10 @@ export default function CatalogPage() {
   const [filters, setFilters] = createSignal(catalogFilters(mine ? "mine" : "catalog"))
   const [operation, setOperation] = createSignal<CatalogOperation>({ type: "idle" })
   const tab = () => filters().tab
+  const [history, historyActions] = createResource(
+    () => tab() === "history" && profile.server(),
+    async (server) => profile.requestHub(server, ({ rpc, options }) => rpc.history({}, options)).catch(() => undefined),
+  )
   const kind = () => filters().kind
   const tier = () => filters().tier
   const query = () => filters().query
@@ -130,8 +135,20 @@ export default function CatalogPage() {
     ({ card }) => card.id === item.id && card.tier === item.tier && card.version === item.version,
   )
 
+  const hubUpdates = () => {
+    const hub = profile.hub()
+
+    return hub?.status === "ready" ? (hub.updates ?? []) : []
+  }
+
+  const isUpdate = ({ id, version, tier }: HubCard) => hubUpdates().some(
+    (card) => card.id === id && card.version === version && card.tier === tier,
+  )
+
   const source = createMemo<readonly CatalogItem[]>(() => {
-    if (tab() === "mine") return []
+    if (tab() === "mine" || tab() === "history") return []
+
+    if (tab() === "updates") return hubUpdates()
 
     if (tab() === "installed")
       return [...bundledItems.filter((item) => item.installed), ...hubInstallations().map(({ card }) => card)]
@@ -175,6 +192,7 @@ export default function CatalogPage() {
   const own = createMemo(() => {
     const search = query().trim().toLocaleLowerCase()
 
+    if (tab() === "updates" || tab() === "history") return []
     if ((tier() && tier() !== "own") || (kind() && kind() !== "skill")) return []
 
     return (profile.inventory()?.skills ?? []).filter(
@@ -187,7 +205,9 @@ export default function CatalogPage() {
   const reset = () => setFilters(catalogFilters(tab()))
 
   const selectTab = (next: Tab) => {
-    if (next !== tab()) setFilters(catalogFilters(next))
+    if (next === tab()) return
+    setFilters(catalogFilters(next))
+    if (next === "updates") void profile.refreshHub()
   }
 
   async function change(skill: SkillCard, action: SkillAction, accept: boolean) {
@@ -243,10 +263,60 @@ export default function CatalogPage() {
     ))
   }
 
+  const refreshHubProfile = () => {
+    void profile.refreshInstalled()
+    void profile.refreshHub()
+    if (tab() === "history") void historyActions.refetch()
+  }
+
+  function remove(installation: HubInstallation) {
+    const server = profile.server()
+    const { tier, id, version, title } = installation.card
+
+    ctx.dialogs.open((dialog) => (
+      <HubConfirm
+        title={t("catalog.hub.removeTitle")}
+        description={t("catalog.hub.removeDescription", { name: title })}
+        action={t("catalog.hub.remove")}
+        close={dialog.close}
+        run={async (signal) => {
+          try {
+            await profile.requestHub(server, ({ rpc, options }) => rpc.remove({ tier, id, version, revision: installation.revision }, options), signal)
+          } finally {
+            refreshHubProfile()
+          }
+        }}
+      />
+    ))
+  }
+
+  function revert(entry: HubHistoryEntry) {
+    const card = entry.before
+    if (!card || !entry.canRevert) return
+    const server = profile.server()
+
+    ctx.dialogs.open((dialog) => (
+      <HubConfirm
+        title={t("catalog.hub.revertTitle")}
+        description={t("catalog.hub.revertDescription", { name: card.title, version: card.version })}
+        action={t("catalog.hub.revert")}
+        close={dialog.close}
+        run={async (signal) => {
+          try {
+            await profile.requestHub(server, ({ rpc, options }) => rpc.revert({ id: card.id, event: entry.id }, options), signal)
+          } finally {
+            refreshHubProfile()
+          }
+        }}
+      />
+    ))
+  }
+
   const open = (item: CatalogItem) => {
     if ("publisher" in item) {
       const server = profile.server()
-      const online = tab() === "catalog"
+      const updating = tab() === "updates" || (tab() === "catalog" && isUpdate(item))
+      const online = updating || tab() === "catalog"
       const { id, tier, version } = item
       const installed = installationFor(item)
 
@@ -258,14 +328,23 @@ export default function CatalogPage() {
         <HubDetail
           item={item}
           installation={installed}
+          updating={updating}
+          history={() => {
+            dialog.close()
+            selectTab("history")
+          }}
+          remove={installed ? () => {
+            dialog.close()
+            remove(installed)
+          } : undefined}
           preview={online && item.kind === "skill" && installed?.status !== "blocked"
-            ? (signal) => profile.requestHub(server, ({ rpc, options }) => rpc.preview({ id, tier, version }, options), signal)
+            ? (signal) => profile.requestHub(server, ({ rpc, options }) => rpc.preview({ id, tier, version, ...(updating && { update: true }) }, options), signal)
             : undefined}
           install={async (ticket, accepted, signal) => {
             try {
               return await profile.requestHub(server, ({ rpc, options }) => rpc.install({ ticket, accepted }, options), signal)
             } finally {
-              void profile.refreshInstalled()
+              refreshHubProfile()
             }
           }}
           start={(installation) => {
@@ -325,7 +404,39 @@ export default function CatalogPage() {
           </For>
         </div>
 
-        <div class="flex flex-col gap-3">
+        <Show when={tab() === "history"}>
+          <div class="flex flex-col gap-2">
+            <Show when={history()?.events.length} fallback={
+              <p role="status">{t(history.loading
+                ? "catalog.hub.historyReading"
+                : history()
+                  ? "catalog.hub.noHistory"
+                  : "catalog.hub.historyUnavailable")}</p>
+            }>
+              <For each={history()?.events}>
+                {(entry) => (
+                  <article class="flex flex-wrap items-center gap-3 rounded-lg border border-v2-border-border-muted p-4">
+                    <div class="min-w-0 grow basis-full break-words sm:basis-0">
+                      <h2 class="text-16-medium">{(entry.after ?? entry.before)?.title}</h2>
+                      <p class="text-xs text-v2-text-text-muted">
+                        <time dateTime={entry.date}>{new Date(entry.date).toLocaleString()}</time>
+                        {" · "}
+                        {entry.before && entry.after
+                          ? `${entry.before.version} → ${entry.after.version}`
+                          : (entry.after ?? entry.before)?.version}
+                      </p>
+                    </div>
+                    <span class="text-sm">{t(`catalog.hub.history.${entry.kind}`)}</span>
+                    <Show when={entry.canRevert}>
+                      <ui.Button onClick={() => revert(entry)}>{t("catalog.hub.revertLink")}</ui.Button>
+                    </Show>
+                  </article>
+                )}
+              </For>
+            </Show>
+          </div>
+        </Show>
+        <div class="flex-col gap-3" classList={{ flex: tab() !== "history", hidden: tab() === "history" }}>
           <input
             type="search"
             class="w-full rounded-md border border-v2-border-border-muted bg-v2-background-bg-layer-01 px-3 py-2 text-sm"
@@ -366,7 +477,7 @@ export default function CatalogPage() {
           </Show>
         </div>
 
-        <Show when={tab() === "catalog" && hubStatus()}>
+        <Show when={(tab() === "catalog" || tab() === "updates") && hubStatus()}>
           {(status) => (
             <div class="flex flex-wrap items-center gap-2 text-sm text-v2-text-text-muted" aria-live="polite">
               <p role={status() === "invalid" ? "alert" : undefined}>{t(`catalog.hub.status.${status()}`)}</p>
@@ -382,9 +493,12 @@ export default function CatalogPage() {
         </Show>
 
         <Show
-          when={items().length + own().length > 0}
+          when={items().length + own().length > 0 || (tab() === "updates" && hubStatus())}
           fallback={
-            <div class="flex flex-col items-center gap-3 rounded-lg border border-v2-border-border-muted p-6 text-center">
+            <div
+              class="flex-col items-center gap-3 rounded-lg border border-v2-border-border-muted p-6 text-center"
+              classList={{ flex: tab() !== "history", hidden: tab() === "history" }}
+            >
               <p role="status">
                 {t(
                   tab() === "mine" && profile.loading()
@@ -393,7 +507,7 @@ export default function CatalogPage() {
                       ? "catalog.own.unavailable"
                       : tier() || kind() || query().trim()
                         ? "catalog.noResults"
-                        : "catalog.empty",
+                        : tab() === "updates" ? "catalog.hub.noUpdates" : "catalog.empty",
                 )}
               </p>
               <Show when={tier() || kind() || query().trim()}>
@@ -442,7 +556,7 @@ export default function CatalogPage() {
                     </p>
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <ui.Button onClick={() => open(item)}>
-                        {t(hub && (hub.kind !== "skill" || (tab() === "installed" && installed()?.status !== "ready"))
+                        {t(hub && isUpdate(hub) ? "catalog.hub.update" : hub && (hub.kind !== "skill" || (tab() === "installed" && installed()?.status !== "ready"))
                           ? "catalog.hub.details"
                           : `catalog.use.${item.kind}`)}
                       </ui.Button>

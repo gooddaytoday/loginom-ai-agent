@@ -22,7 +22,7 @@ import {
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import { ResumeWriteCheck, ResumeWriteResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
-import { Plugin } from "@opencode/plugin"
+import { Plugin, Skill } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
 import { Session } from "@opencode/schema/session"
@@ -47,7 +47,7 @@ import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, prof
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
 import { HubCatalogRpc } from "./hub-catalog-contract"
-import { hubSkillID, hubSkillsProfile } from "./hub-skills"
+import { hubSkillID, hubSkillsProfile, type HubSkillEditor } from "./hub-skills"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
@@ -78,9 +78,9 @@ import {
   withDefaults,
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
-import { apply, bundled } from "./skills"
+import { apply, bundled, isHubSkillName } from "./skills"
 import { OwnSkillsRpc } from "./own-skills-contract"
-import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
+import { ownSkillsProfile } from "./own-skills"
 
 export { hubSkillsProfile, ownSkillsProfile }
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
@@ -186,7 +186,7 @@ export default (
     readMessage: ReadNodeOutputMessage
     bindOwnSkills: ReturnType<typeof ownSkillsProfile>
     bindHubSkills: ReturnType<typeof hubSkillsProfile>
-    registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
+    registerSkills: (apply: (editor: HubSkillEditor) => void) => Promise<void>
     skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
   },
   copiedAssistants: (sessionID: Session.ID) => AsyncIterable<readonly SessionMessage.MediaInfo[]>,
@@ -837,7 +837,14 @@ export default (
     await ctx.session.hook("prompt", async (event) => {
       await bound(event.sessionID)
       // Attachments read the skill catalog directly, before any model tool or permission hook runs.
-      if (event.prompt.skills?.some(({ id }) => !hubSkills.canInvoke(id))) await ctx.skill.reload()
+      let reloadHub = false
+      for (const attachment of event.prompt.skills ?? []) {
+        if (!isHubSkillName(attachment.id)) continue
+        const canonical = hubSkills.resolve(attachment.id)
+        reloadHub ||= canonical !== attachment.id
+        if (canonical && canonical !== attachment.id) attachment.id = Skill.ID.make(canonical)
+      }
+      if (reloadHub) await ctx.skill.reload()
       if (event.metadata?.[skillDraftMarker] === true && !skillDraftAvailable())
         throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session cannot prepare a skill draft")
       // An attached agent asks for a subagent, which a dashboard session does not run (0.4 refused its subtask).

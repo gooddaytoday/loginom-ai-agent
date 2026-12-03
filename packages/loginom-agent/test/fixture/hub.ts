@@ -118,6 +118,7 @@ export function testCatalog(historyFile: string) {
     })
 
   return Object.assign(build, {
+    entries,
     async rotateRoot(version: number, rotateOnlineKeys = false) {
       const current = Metadata.fromJSON(MetadataKind.Root, JSON.parse(Buffer.from((await build(1)).root).toString()))
       const rootSigner = signer()

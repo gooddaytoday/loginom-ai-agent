@@ -153,11 +153,13 @@ export function readItem(tier: ItemRole, raw: unknown): Item {
   return item
 }
 
+export const compareItemVersions = semver.compareBuild
+
 export function latestCards(cards: readonly Card[]) {
   const latest = new Map<string, Card>()
   for (const card of cards) {
     const previous = latest.get(card.id)
-    if (!previous || semver.compareBuild(card.version, previous.version) > 0) latest.set(card.id, card)
+    if (!previous || compareItemVersions(card.version, previous.version) > 0) latest.set(card.id, card)
   }
   return [...latest.values()]
 }

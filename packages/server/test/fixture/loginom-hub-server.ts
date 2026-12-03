@@ -29,6 +29,28 @@ for (const path of withdrawnCommunity.files.keys()) {
   if (path.startsWith("targets/loginom/describe-metrics/")) damagedArchive.set(path, Buffer.from("damaged"))
   if (path.endsWith(".revoked.json")) damagedRevocations.set(path, Buffer.from("damaged"))
 }
+const community = build.entries.find(({ item }) => item.id === "clean-data")
+const reviewed = build.entries.find(({ item }) => item.id === "review-columns")
+if (!community || !reviewed || !("review" in reviewed.item)) throw new Error("Missing lifecycle fixture entries")
+const unrelated = build.entries.filter(({ item }) => item.id !== "clean-data")
+const communityUpdate = {
+  ...community,
+  item: { ...community.item, version: "1.3.0", needs: { internet: true, loginom: false } },
+  files: { "SKILL.md": Buffer.from("HUB_UPDATED_SKILL\nCheck changed values.\n") },
+}
+const update = await build(9, { entries: [...build.entries, communityUpdate] })
+const missingPrevious = await build(10, { entries: [...unrelated, communityUpdate] })
+const promotion = await build(11, {
+  entries: [...unrelated, {
+    ...communityUpdate,
+    tier: "verified",
+    item: { ...communityUpdate.item, review: reviewed.item.review },
+  }],
+  revoked: [{
+    tier: "community", id: "clean-data", versions: ["1.2.0", "1.3.0"], reason: "Withdrawn", date: "2026-11-18",
+  }],
+})
+
 const releases = new Map([
   ["recovered", recovered.files],
   ["broken", broken.files],
@@ -39,6 +61,9 @@ const releases = new Map([
   ["withdrawn-community", withdrawnCommunity.files],
   ["damaged-archive", damagedArchive],
   ["damaged-revocations", damagedRevocations],
+  ["update", update.files],
+  ["missing-previous", missingPrevious.files],
+  ["promotion", promotion.files],
 ])
 
 const resources = join(root, "resources")
@@ -82,7 +107,7 @@ try {
       Effect.gen(function* () {
         const routes = yield* serveRoutes({
           app: { channel: "dev", version: "test" },
-          database: { path: ":memory:" },
+          database: { path: join(root, "sessions.sqlite") },
           models: { fetch: false, snapshot: false },
           fs: { filewatcher: false, fff: false },
           pluginPackages: false,

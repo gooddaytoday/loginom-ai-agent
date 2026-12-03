@@ -18,6 +18,9 @@ export function HubDetail(props: {
   installation?: HubInstallation
   preview?: (signal: AbortSignal) => Promise<HubPreview>
   install: (ticket: string, accepted: boolean, signal: AbortSignal) => Promise<HubInstallation>
+  updating: boolean
+  remove?: () => void
+  history: () => void
   start: (installation: HubInstallation) => void
   close: () => void
 }) {
@@ -78,6 +81,8 @@ export function HubDetail(props: {
     if (props.installation?.status === "ready") return props.installation
   })
 
+  const need = (required: boolean) => t(required ? "catalog.hub.change.yes" : "catalog.hub.change.no")
+
   const item = () => reviewed()?.card ?? props.item
 
   return (
@@ -87,6 +92,12 @@ export function HubDetail(props: {
       footer={
         <>
           <ui.Button onClick={props.close}>{t("catalog.close")}</ui.Button>
+          <Show when={props.remove && state().type !== "installing" && state().type !== "done"}>
+            <ui.Button onClick={() => props.remove?.()}>{t("catalog.hub.remove")}</ui.Button>
+          </Show>
+          <Show when={props.updating && state().type === "done"}>
+            <ui.Button onClick={props.history}>{t("catalog.tab.history")}</ui.Button>
+          </Show>
           <Show when={installed()}>
             {(installation) => (
               <ui.Button variant="contrast" onClick={() => props.start(installation())}>
@@ -99,7 +110,9 @@ export function HubDetail(props: {
           </Show>
           <Show when={reviewed()}>
             <ui.Button variant="contrast" disabled={!canInstall(state())} onClick={() => void install()}>
-              {t(state().type === "installing" ? "catalog.hub.installing" : "catalog.hub.install")}
+              {props.updating
+                ? t("catalog.hub.updateTo", { version: item().version })
+                : t(state().type === "installing" ? "catalog.hub.installing" : "catalog.hub.install")}
             </ui.Button>
           </Show>
         </>
@@ -113,7 +126,7 @@ export function HubDetail(props: {
               <Icon name="check" />
             </span>
             <h3 class="text-16-medium">{installed()?.card.title}</h3>
-            <p>{t("catalog.hub.added")}</p>
+            <p>{t(props.updating ? "catalog.hub.updated" : "catalog.hub.added")}</p>
           </div>
         }
       >
@@ -156,7 +169,7 @@ export function HubDetail(props: {
           <dl class="grid grid-cols-2 gap-3">
             <div>
               <dt class="font-semibold">{t("catalog.hub.version")}</dt>
-              <dd>{item().version}</dd>
+              <dd>{reviewed()?.update ? `${reviewed()?.update?.before.version} → ${item().version}` : item().version}</dd>
             </div>
             <div>
               <dt class="font-semibold">{t("catalog.hub.size")}</dt>
@@ -187,6 +200,42 @@ export function HubDetail(props: {
           <Show when={reviewed()}>
             {(preview) => (
               <section class="flex min-w-0 flex-col gap-3">
+                <Show when={preview().update}>
+                  {(update) => (
+                    <section class="rounded-md border border-v2-border-border-muted p-3">
+                      <h3 class="font-semibold">{t("catalog.hub.changes")}</h3>
+                      <dl>
+                        <dt>{t("catalog.hub.change.tier")}</dt>
+                        <dd>{t(`catalog.tier.${update().before.tier}`)} → {t(`catalog.tier.${preview().card.tier}`)}</dd>
+                        <dt>{t("catalog.hub.change.loginom")}</dt>
+                        <dd>{need(update().before.needs.loginom)} → {need(preview().card.needs.loginom)}</dd>
+                        <dt>{t("catalog.hub.change.internet")}</dt>
+                        <dd>{need(update().before.needs.internet)} → {need(preview().card.needs.internet)}</dd>
+                      </dl>
+                      <Show when={update().files.length} fallback={<p>{t("catalog.hub.change.noFiles")}</p>}>
+                        <ul class="mt-2 space-y-2">
+                          <For each={update().files}>
+                            {(file) => (
+                              <li>
+                                <span class="break-all">
+                                  {t(`catalog.hub.change.${file.kind}`)} · {visibleText(file.path)}
+                                </span>
+                                <Show when={file.before !== undefined}>
+                                  <details>
+                                    <summary class="cursor-pointer">{t("catalog.hub.change.before")}</summary>
+                                    <pre class="whitespace-pre-wrap font-mono text-xs [overflow-wrap:anywhere]">
+                                      {visibleText(file.before ?? "")}
+                                    </pre>
+                                  </details>
+                                </Show>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      </Show>
+                    </section>
+                  )}
+                </Show>
                 <div>
                   <h3 class="font-semibold">{t("catalog.hub.preview")}</h3>
                   <p>{t("catalog.hub.invisible")}</p>
@@ -211,7 +260,7 @@ export function HubDetail(props: {
                     disabled={state().type === "installing"}
                     onChange={(accepted) => send({ type: "consent", accepted })}
                   >
-                    {t("catalog.hub.consent")}
+                    {t(props.updating ? "catalog.hub.updateConsent" : "catalog.hub.consent")}
                   </Checkbox>
                 </Show>
               </section>

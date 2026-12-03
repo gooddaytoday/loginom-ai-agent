@@ -5,6 +5,8 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { readOnlineCatalog, readOnlineSkill } from "../src/hub-catalog"
+import { hubSkillState } from "../src/hub-skill-state"
+import { hubSkillsProfile } from "../src/hub-skills"
 import { testCatalog } from "./fixture/hub"
 
 async function fixture() {
@@ -41,6 +43,7 @@ async function fixture() {
   return {
     build,
     baseURL,
+    trustedRoot,
     independentRelease: () => testCatalog(join(directory, "independent.sqlite"))(1),
     profile,
     installRoot: (root: Uint8Array) => writeFile(trustedRoot, root),
@@ -285,4 +288,52 @@ test("the verified archive supplies the original text and rejects archive bytes 
   if (!archive) throw new Error("Missing test skill archive")
   hub.file(archive, Buffer.from("damaged"))
   expect(await hub.preview()).toBeUndefined()
+})
+
+test("an interrupted change preserves the legacy installation and restoration rejects altered saved bytes", async () => {
+  await using hub = await fixture()
+  const original = await hub.preview()
+  if (!original) throw new Error("Missing signed skill")
+  const selection = { tier: original.card.tier, id: original.card.id, version: original.card.version, revision: "legacy" }
+  const legacy = join(hub.profile, "installed", "community.clean-data.json")
+  await mkdir(join(hub.profile, "installed"))
+  const record = {
+    format: 1,
+    tier: original.card.tier,
+    size: original.card.size,
+    item: original.item,
+    accepted: true,
+    files: original.files,
+  }
+  await writeFile(legacy, JSON.stringify(record))
+  const state = hubSkillState(hub.profile)
+  const { active, events } = state.read(selection.id)
+  if (!active) throw new Error("Missing legacy installation")
+  const stopped = new AbortController()
+  stopped.abort()
+  await expect(state.commit(selection.id, events, { kind: "remove", before: active }, stopped.signal)).rejects.toThrow()
+
+  const bind = () => hubSkillsProfile()({
+    baseURL: hub.baseURL, profile: hub.profile, trustedRoot: hub.trustedRoot,
+  }, async () => true, () => true).handlers
+  const context = {
+    signal: AbortSignal.timeout(10_000),
+    error(...args: unknown[]): never {
+      throw new Error(String(args[0]))
+    },
+  }
+  const handlers = bind()
+  expect(await handlers.installed({}, context)).toMatchObject({
+    skills: [{ skillID: "community.clean-data", revision: "legacy", status: "ready" }],
+  })
+  expect(await handlers.history({}, context)).toEqual({ events: [] })
+  expect(await handlers.remove(selection, context)).toEqual({})
+  const removed = await bind().history({}, context)
+  expect(removed.events).toMatchObject([{ kind: "remove", canRevert: true }])
+  const event = removed.events[0]
+  if (!event) throw new Error("Missing removal")
+  await writeFile(legacy, JSON.stringify({ ...record, files: [{ path: "SKILL.md", text: "Modified on disk" }] }))
+  expect((await bind().history({}, context)).events).toMatchObject([{ kind: "remove", canRevert: false }])
+  await expect(bind().revert({ id: selection.id, event: event.id }, context)).rejects.toThrow("invalid")
+  expect(await handlers.installed({}, context)).toEqual({ skills: [], damaged: false })
 })

@@ -7,6 +7,7 @@
       "title": "User skill authoring and explicit draft skill mentions (LAB-2837)",
       "paths": [
         "packages/core/src/plugin/product.ts",
+        "packages/core/src/skill.ts",
         "packages/core/src/session/recent-text.ts",
         "packages/util/src/skill-attachment-scope.ts",
         "packages/app/src/shell/tabs/tabs.tsx",
@@ -31,7 +32,8 @@
       "note": "The product registers reference files through the internal skill service and applies the location policy. The composer records trial attachments in prompt metadata, and the transcript shows delivered skill attachments. The model request uses the trial instructions for the active prompt, and compaction leaves them out of replayable history. The public plugin contracts keep their existing shapes.",
       "notes": {
         "packages/core/src/plugin/product.ts": "LAB-3060: scope Hub preview tickets and installation reload listeners to the server so every active Location shares the installed profile.",
-        "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-3015: exercise the profile Hub RPC against locally served signed metadata and check the catalog at both viewport sizes. LAB-3060: verify skill preview, consent, installation, revocation from another Location and the English fallback pending language review.",
+        "packages/core/src/skill.ts": "LAB-3159: resolve aliases to registered skills and their reference files without duplicating them in the list.",
+        "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-3015: exercise the profile Hub RPC against locally served signed metadata and check the catalog at both viewport sizes. LAB-3060: verify skill preview, consent, installation, revocation from another Location and the English fallback pending language review. LAB-3159: cover updates, fresh consent, removal, history, restoration and a saved reference after promotion.",
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step. LAB-3012: verify the Save, post-reopen run, and table receipts below the reply at desktop and narrow widths. LAB-2926: verify the last completed step and require a confirmed write check before admitting a new prompt.",
         "packages/app/e2e/utils/loginom-gate.ts": "LAB-2926: request fixture restart and reopen the same conversation.",
         "packages/server/test/fixture/loginom-gate-graph.ts": "LAB-3012: execute the reopened teaching graph against the uploaded CSV and deliver a fresh result sample.",
