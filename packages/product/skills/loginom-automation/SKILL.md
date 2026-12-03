@@ -38,6 +38,7 @@ compatibility: Loginom AI Agent Linux Desktop и standalone CLI; Loginom 7.4.2, 
 `package_path`. Пакеты `.lgp` не регистрируются через `loginom_file_admit`.
 Если upload подтверждён, а open не удался, следуй выданному `next_step` с
 серверным путём и исходным `operation_id`; новый local-path вызов загружает новую копию.
+`existing_workflow` — только со ссылкой, выданной этим runtime, не из истории чата.
 
 ## Только загрузка файла
 
@@ -55,11 +56,12 @@ compatibility: Loginom AI Agent Linux Desktop и standalone CLI; Loginom 7.4.2, 
 
 [Save retry](references/browser.md).
 
-## Копирование файла в той же папке
+## Операции Studio
 
-После `loginom_dock_prepare` вызови `loginom_dock_storage_copy` с точным серверным `path`
-и `operation_id`. При `SUCCEEDED` сообщи `output.destination`. При неопределённом исходе
-проверь тот же ID через `loginom_dock_operation_inspect`.
+| Область | Справочник |
+| --- | --- |
+| Хранилище | [копирование файла](references/studio/storage.md) |
+| Пакеты и модули | [переход к сценарию модуля](references/studio/modules.md) |
 
 ## Пошаговая сборка
 
@@ -78,58 +80,18 @@ compatibility: Loginom AI Agent Linux Desktop и standalone CLI; Loginom 7.4.2, 
 
 ## Загрузка данных для расчёта
 
-Если небольшие файлы данных указаны путями в prompt, после подготовки зарегистрируй каждый
-через `loginom_file_admit({path: "точный путь"})`. Затем доставь
-его artifact через `loginom_dock_artifact_deliver` и импортируй подтверждённый
-destination. Несколько путей, в том числе одинаковые имена в разных каталогах,
-требуют отдельных регистраций. После повторной подготовки зарегистрируй файлы
-заново: прежние `artifact_id` использовать нельзя.
+Для импорта локальных и серверных файлов и продолжения сохранённого пакета прочитай
+[порядок загрузки и открытия](references/data-loading.md).
 
 Большой локальный файл (XLSX любого размера, CSV/TSV/TXT >16 МиБ, CLI-ссылка >10 МиБ
 или файл неизвестного размера) и «выборка → полный»: до действий выполни
 [правила больших файлов](references/large-files.md), начиная с `loginom_file_profile`, не Read/полной доставки.
-Серверный файл любого размера: storage source → автоопределение Loginom → Execute;
-N и типы — из порта. По умолчанию без скачивания. Download→cache/profile/scan —
-лишь по просьбе точной проверки, при противоречии типов/предупреждении/ошибке Execute
-или для локального sample→full. Явный запрет скачивания/доставки соблюдай; отчёт:
-«типы по автоопределению Loginom, точная проверка редких значений не выполнялась».
-Серверный или доставленный полный файл повторно не загружай; при `uncertain` не
-начинай новую загрузку и не меняй сценарий.
 Не выдавай сценарий или суммы по выборке за полный расчёт: пока полный источник не
 доставлен, прямо сообщи «полный расчёт будет после загрузки полного файла».
-После переключения на полный файл сверь полный N — число исходных записей из
-завершённого выходного порта импорта, не строки выборки и не число групп — и
-бизнес-итог; без такой сверки пиши «N не сверено» с причиной.
-
-Серверные папки без имён файлов: не проси имена у пользователя. Непосредственно перед
-импортом каждой папки вызови `dock_storage_list({path:"точная папка", pattern:"*.csv"})`
-(ссылки свежие, как у `dock_storage_source`). Один файл —
-обычный импорт по его `server_source_ref`; 2–16 файлов одной структуры — один
-`imports.text` на папку с маской: [список файлов](references/nodes/imports.text.md#file-list).
-Поля, типы и число строк каждого импорта бери из readback и порта.
-Before Export/report compare Import port types with task/source values: imported decimals must be real, not numeric strings.
-Preview can infer string from a NULL token; set null_marker, fix SAME Import `settings.columns`, reread types/values/NULL.
-
-При ошибке локального файла сообщи причину и путь из результата инструмента.
-Только при отклонённом запросе разрешения добавляй: «приложите файл — `--file`
-в CLI, вложение в Desktop/TUI». Для отсутствующего файла, каталога, ошибки прав
-ОС и явного запрета в настройках этой подсказки нет.
-
-Продолжение сохранённого пакета без успешной подготовки в текущем runtime начинай
-с `open_package` и точного пути из просьбы или подтверждённого Save.
-`existing_workflow` — только со ссылкой, выданной этим runtime, не из истории чата.
-Не создавай новый draft вместо продолжения; при pending сначала следуй recovery.
-Пакет открылся «только чтение» (открыт в другой сессии): сразу сообщи причину и предложи
-сохранить копию под новым именем (`package.save_checkpoint`, `conflict_policy:"fail"`);
-не повторяй попытки записи.
 
 ## Один расчёт цепочки
 
-Подключай новый узел к выполненному порту. Используй активный выход без
-повторного запуска источника. После переоткрытия бери текущий NodeRef.
-
-Для `variables.user/values` Done подтверждает правку через `configuration.readback`.
-Чтение сохранённых значений — по [карточке](references/nodes/variables.user.md).
+Прочитай [порядок настройки, чтения и выгрузки](references/chain-run.md).
 
 Если пользователь называет поле или колонку (`RequestId`, `Key`, `EchoPath`…),
 выходное техническое имя должно быть ровно таким, как в просьбе: без приставок
@@ -138,7 +100,7 @@ Preview can infer string from a NULL token; set null_marker, fix SAME Import `se
 
 Если пользователь просит настроить цепочку и рассчитать её один раз, сначала
 настрой узлы через `loginom_dock_node_apply` с `finish:"done"`, `read:{ports:[]}`,
-активируя нужные выходы по правилу выше. До итогового
+активируя нужные выходы по справочнику. До итогового
 расчёта подготовь все нужные пользователю показатели; не выполняй промежуточные узлы отдельно без необходимости
 активировать источник для настройки следующего узла.
 Если настройка узла (например, Фильтра, Сортировки или Слияния) отказала
@@ -150,25 +112,18 @@ patch по схеме его типа. Дождись подтверждённо
 не пересоздавай источник или ещё не созданный целевой узел. При неизвестном эффекте
 следуй recovery, не повторяй запуск.
 Последний вычисляющий узел цепочки выполни один раз через `finish:"execute"`.
-Для запрошенных значений задай нужные порты и число строк (до 100), для целой
-таблицы проверь `sample_complete:true`. Бери суммы и количества из этой квитанции.
-Не добавляй Калькулятор ради уже прочитанных итогов. Число групп и число записей проверяй отдельно.
 
-Для запрошенного CSV настрой и выполни `exports.text` от того же активного результата,
-не меняя вычисляющую цепочку. `loginom_dock_node_read` читает выход последнего
+`loginom_dock_node_read` читает выход последнего
 завершённого выполнения и ждёт идущее. Изменения внешнего файла/БД/REST не обнаруживает.
 После правки источника пользователем или замены файла укажи `execution:"execute"`.
 Не повторяй Execute вычисляющих узлов ради чтения, ответа или экспорта.
-Округление значений и дополнительные узлы для него добавляй только по явной
-просьбе пользователя; формат отображения числа сам по себе этого не требует.
 
 ## Выбор узлов
 
 Для операций ниже используй указанные штатные узлы и режимы, без замены Калькулятором или JavaScript.
 
-По умолчанию решай задачу стандартными узлами из текущего каталога, включая
-их композиции. Перед выбором JavaScript проверь, можно ли выразить каждый
-требуемый шаг доступными стандартными узлами и режимами.
+Для добавления без подключения, замены REST и удаления прочитай
+[правила правки узлов](references/chain-run.md#выбор-узлов).
 
 Перед `dock_node_apply` вызови `dock_action_describe` с типом узла и нужными `modes`: правила узла — в `guidance` карточки, параметры — в `parameter_schema`; [разметка правил](references/nodes/README.md).
 После каждого `loginom_dock_prepare` (и `open_package`) карточки сброшены: снова `dock_action_describe` с типом и `modes` перед apply.
@@ -241,16 +196,9 @@ patch по схеме его типа. Дождись подтверждённо
 | Явный JS/подтверждённый пробел | `programming.javascript` / script | [читать](references/nodes/programming.javascript.md) |
 | Узел «Python», код `.py` | `programming.python` / script | [читать](references/nodes/programming.python.md) |
 
-Новый CSV/TXT: схему из задания или проверенного образца сразу задай в `settings.columns`, иначе — [автоопределение Loginom](references/nodes/imports.text.md).
+Перед настройкой CSV/TXT прочитай [правила выбора схемы](references/data-loading.md#схема-текстового-импорта).
+
 Import edits on the SAME existing node: resend the exact parameters.source from the verified upload/storage receipt together with settings (including column/type patches). Only unchanged Execute may omit source: `parameters:{settings:{}}`. After preview_only/Close nothing is saved: send complete settings.source (encoding, first_line_as_title, rows_to_skip), settings.format (explicit decimal_separator "." or ",", never "Не задано (…)"), and columns or auto_detect_columns:"new"/"all"; returned node: target:{kind:"existing",ref:node}. Reuse the verified delivery; do not upload again.
-Превью усечено (`columns_omitted>0`): не спрашивай имена; `auto_detect_columns:"new"`
-без `columns`, все имена/типы — из readback/порта после Execute. Правки — того же узла.
-Локальный образец сверь; серверный не скачивай по умолчанию. Типы пользователя главнее.
-Исправляй наблюдённые противоречия; сохраняй ведущие нули, NULL, секунды дат.
-Сообщи итоговые типы/формат даты и пределы проверки.
-Суммы с пробелами разрядов в одиночном файле — real, если пользователь не задал строку:
-Import строкой → Калькулятор с исходным именем (карточка `imports.text`).
-Перед Export прочитай выход: real, значения и NULL сохранены; сообщи преобразование.
 
 Prevent avoidable retries:
 - Describe one node type and only needed modes: `{node_types:["imports.text"],modes:["delimited"]}`; request Save separately. This avoids `USER_RESPONSE_BUDGET`.
@@ -260,34 +208,15 @@ Prevent avoidable retries:
 - Manual Import columns require nonempty name and label, e.g. `name:"Amount",label:"Amount"`; never copy `label:null` from preview. Native auto-detection: omit columns.
 - Continuation: reuse the existing Export and its NodeRef. Only a new upstream node AND a different destination justify another Export; changing the filename alone does not.
 
-В `action_describe` одиночный `action_key` нельзя сочетать с `action_keys` или
-`node_types`. Для общей справки используй пакет, даже для одной операции Save:
-`{"action_keys":["package.save_checkpoint"],"node_types":["imports.text"]}`.
-
 Узел JavaScript разрешён только если пользователь явно попросил использовать
 именно этот узел либо подтверждена конкретная операция, недоступная стандартной
 композиции. До выбора JS прочитай границы допуска в [файле узла](references/nodes/programming.javascript.md).
 Существующие JS-узлы не удаляй автоматически.
-REST continuation, new URL/query: the request authorizes replacement, don't ask.
-New REST, unique label; delete old REST, its URL encoder, unused connection ref (no label); reconnect consumers
-(existing target, parameters:{}). No duplicate union/Calculator/Export.
-Узел удаляй только по явной просьбе пользователя: `loginom_dock_node_delete` с NodeRef
-из квитанции. Отказ (узел выполняется, заблокирован или служебный) не обходи и не повторяй;
-сообщи пользователю. Связи переподключай только по задаче.
-Подмодель или Цикл удаляются вместе с вложенными узлами: сначала спроси подтверждение.
-Для агрегатов готового JS-источника передай его NodeRef прямо в
-`variables.from_table`, `finish:"execute"`: обработчик выполнит источник.
-«Сохранить исходник» означает оставить код и данные без изменений. Не открывай
-мастер и не вызывай `loginom_dock_node_read` с `kind:"source"` или `kind:"context"`
-только ради этого; чтение кода нужно при явном запросе посмотреть или изменить код.
+Узлы удаляй только по явной просьбе пользователя. Подмодель или Цикл с вложенными узлами удаляй только после подтверждения.
 
 Путь ресурса копируй из ссылки или списка буквально: не сокращай и не набирай вручную.
 Перед первым узлом прочитай [порядок работы](references/workflow.md).
 `loginom_dock_action_run` используй только для объявленных операций сохранения.
-
-Для добавления без подключения используй `dock_node_apply` с `mode:"add_only"`,
-`target.kind:"new"`, `finish:"done"` и пустыми параметрами, входами, mappings и read.
-Для настройки укажи `target.kind:"existing"`, полученную ссылку и все нужные параметры явно.
 
 ## Браузер и владение операцией
 
