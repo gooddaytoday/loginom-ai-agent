@@ -1,5 +1,6 @@
 export * as PersistentPty from "./index.js"
 
+import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { stat } from "node:fs/promises"
 import path from "node:path"
 import { Context, Effect, Layer, Schema, Stream } from "effect"
@@ -200,6 +201,7 @@ const makeLayer = (options: Options = {}) =>
     Service,
     Effect.gen(function* () {
       const bus = yield* Bus.Service
+      const scope = yield* Effect.scope
       const global = yield* Global.Service
       const context = yield* Effect.context()
       const runFork = Effect.runForkWith(context)
@@ -217,6 +219,8 @@ const makeLayer = (options: Options = {}) =>
       const removing = new Set<Pty.ID>()
       // Controller activity selects a terminal; observer reads and pane visibility do not.
       const current = new Map<Session.ID, Pty.ID>()
+      const onlineTerminals = new Map<AbortSignal, Set<Pty.ID>>()
+      yield* Effect.addFinalizer(() => Effect.sync(() => onlineTerminals.clear()))
 
       const list = Effect.fn("PersistentPty.list")(function* (sessionID?: Session.ID) {
         const response = yield* optionalRequest(daemon, { op: "list", mode: "pty" })
@@ -249,6 +253,8 @@ const makeLayer = (options: Options = {}) =>
           ),
         )
         if (!directory) return yield* new InvalidCwdError({ cwd, message: `cwd is not a directory: ${cwd}` })
+        const online = yield* Effect.promise(ServiceHost.onlineSignal)
+        if (online?.aborted) return yield* new UnavailableError({ message: "The network policy disables the terminal" })
         const response = yield* request(
           daemon,
           {
@@ -266,9 +272,29 @@ const makeLayer = (options: Options = {}) =>
         )
         if (response.type !== "created") return yield* unexpected(response)
         const terminal = toInfo(response.process)
+        if (online) {
+          if (online.aborted) {
+            yield* remove(terminal.id).pipe(Effect.ignore)
+            return yield* new UnavailableError({ message: "The network policy disables the terminal" })
+          }
+          const terminals = onlineTerminals.get(online)
+          if (terminals) terminals.add(terminal.id)
+          else {
+            const created = new Set([terminal.id])
+            onlineTerminals.set(online, created)
+            yield* ServiceHost.networkClosed(online).pipe(
+              Effect.andThen(Effect.suspend(() => {
+                onlineTerminals.delete(online)
+                return Effect.forEach(created, (id) => remove(id).pipe(Effect.ignore), { discard: true })
+              })),
+              Effect.interruptible,
+              Effect.forkIn(scope),
+            )
+          }
+        }
         yield* bus.publish(Added, { sessionID, terminal })
         return terminal
-      })
+      }, Effect.uninterruptible)
 
       // Sends a terminal command that answers "ok"; `select` marks the terminal as its session's current one.
       const command = (id: Pty.ID, op: string, body: object, select: boolean) =>
@@ -361,6 +387,7 @@ const makeLayer = (options: Options = {}) =>
         const terminal = yield* get(id)
         const response = yield* request(daemon, { op: "terminate", id: fromID(id) })
         if (response.type !== "ok") return yield* unexpected(response)
+        for (const terminals of onlineTerminals.values()) terminals.delete(id)
         if (current.get(terminal.sessionID) === id) current.delete(terminal.sessionID)
         yield* bus.publish(Removed, { sessionID: terminal.sessionID, ptyID: id })
         return undefined

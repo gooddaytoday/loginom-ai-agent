@@ -35,8 +35,10 @@ import { registerConversationSkill } from "./conversation-skill"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
+import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
 import setupPackageSchema from "./package-schema/renderer"
+import { modelServerSetupID } from "./model-server-setup"
 import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
 import { watchPackageSelection, watchPackageVariables } from "./package-selection"
@@ -53,6 +55,7 @@ import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
 import { registerTurnInterruption } from "./turn-interruption"
 import { registerSystemProxy } from "./system-proxy"
+import setupTurnPresentation from "./turn-presentation"
 import windowSetup from "./window-renderer"
 import { registerDiagnostics } from "./diagnostics"
 import { createConnection } from "./connection"
@@ -123,14 +126,16 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const protection = createStepProtection(() => ctx.sessions.current())
   const packageSchema = setupPackageSchema(ctx)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
-  setupPackageChanges(ctx)
+  registerFilesAndSteps(ctx)
+  setupPackageChanges(ctx, packageSchema)
   closeConversation(ctx)
   registerNodeContext(ctx)
+  setupTurnPresentation(ctx, failure.confirmed)
   windowSetup(ctx)
   registerPackageWindows(ctx, () => protection.active() !== undefined, packageSchema.openNode)
 
   const connection = createConnection(ctx)
-  registerDiagnostics(ctx)
+  const policyNotice = registerDiagnostics(ctx)
 
   const Documentation = lazy(() => import("./documentation"))
   const [chatAction, setChatAction] = createSignal<ChatAction>()
@@ -195,48 +200,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const ModelServer = lazy(() => import("./model-server"))
 
   ctx.add(BuiltinProviderSetup, {
-    id: "loginom-own-model-server",
+    id: modelServerSetupID,
     get title() {
       return ctx.t("modelServerTitle")
     },
     matchesProvider: isModelServerID,
-    async preferFirst(client, directory, signal, report, listen) {
-      const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
-
-      if (signal.aborted) return
-
-      const isAvailability = Schema.is(ModelServerRpc.events.catalogAvailabilityChanged.schema)
-      let revision = 0
-
-      const refresh = async () => {
-        const requested = ++revision
-
-        const result = await client().rpc(ModelServerRpc).catalogAvailable(
-          {},
-          {
-            location: directory ? { directory } : undefined,
-            signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
-          },
-        )
-
-        if (!signal.aborted && requested === revision && result.ok) report(!result.value)
-      }
-
-      const unsubscribe = listen((event) => {
-        if (event.type === "server.connected") return void refresh().catch(() => undefined)
-
-        if (event.type !== `rpc.${ModelServerRpc.id}.catalogAvailabilityChanged`) return
-
-        if (!isAvailability(event.data)) return
-
-        revision++
-        report(!event.data.available)
-      })
-
-      signal.addEventListener("abort", unsubscribe, { once: true })
-
-      await refresh()
-    },
     removal: {
       get title() {
         return ctx.t("modelServerRemove")
@@ -469,6 +437,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     render: (input) => <PermissionPrompt {...input} />,
   })
 
+  const Diagnostics = lazy(() => import("./diagnostics-page"))
   const Instructions = lazy(() => import("./instructions"))
 
   ctx.add(SettingsPage, {
@@ -480,6 +449,20 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("title")
     },
     render: connection.renderSettings,
+  })
+  ctx.add(SettingsPage, {
+    id: "diagnostics",
+    group: "application",
+    order: 40,
+    icon: "checklist",
+    get title() {
+      return ctx.t("diagnostics.title")
+    },
+    render: (input) => (
+      <Suspense>
+        <Diagnostics workspace={input.workspace} policyNotice={policyNotice} />
+      </Suspense>
+    ),
   })
 
   if (ctx.desktop) {

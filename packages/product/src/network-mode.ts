@@ -2,7 +2,7 @@ export * as NetworkMode from "./network-mode"
 
 import fs from "node:fs/promises"
 import path from "node:path"
-import { Option, Schema } from "effect"
+import { Effect, Option, Schema, Semaphore } from "effect"
 import { parse, type ParseError } from "jsonc-parser"
 import { MachinePolicy } from "./policy"
 import { Info, LegacyInfo } from "./service-config"
@@ -31,6 +31,51 @@ export async function read(config: string, policy?: MachinePolicy.Result): Promi
 
 const serviceConfig = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Union([Info, LegacyInfo])))
 
+export function live(config: string, readPolicy = MachinePolicy.read) {
+  const gate = Semaphore.makeUnsafe(1)
+  let online = new AbortController()
+
+  const refresh = async (signal: AbortSignal) => {
+    const policy = await readPolicy(signal)
+    const mode = await read(config, policy)
+    if (mode !== "online") online.abort()
+    else if (online.signal.aborted) online = new AbortController()
+    return { mode, policy, online: online.signal }
+  }
+
+  return {
+    snapshot: () => Effect.runPromise(gate.withPermit(Effect.promise(refresh))),
+    save: (mode: Mode) =>
+      Effect.runPromise(
+        gate.withPermit(
+          Effect.gen(function* () {
+            const { policy } = yield* Effect.promise(refresh)
+            if (managedMode(policy) !== undefined) return "managed" as const
+            const result = yield* Effect.tryPromise(() =>
+              save(config, mode, async () => managedMode(await readPolicy()) === undefined),
+            ).pipe(
+              Effect.map((saved) => saved ? "saved" as const : "managed" as const),
+              Effect.orElseSucceed(() => "unavailable" as const),
+            )
+            const current = yield* Effect.promise(refresh)
+            return managedMode(current.policy) === undefined ? result : "managed"
+          }),
+        ),
+      ),
+  }
+}
+
+export type Live = ReturnType<typeof live>
+
+export function closed(signal: AbortSignal) {
+  return Effect.callback<void>((resume) => {
+    if (signal.aborted) return resume(Effect.void)
+    const abort = () => resume(Effect.void)
+    signal.addEventListener("abort", abort, { once: true })
+    return Effect.sync(() => signal.removeEventListener("abort", abort))
+  })
+}
+
 export async function readService(config: string, filename: string, policy: MachinePolicy.Result): Promise<Mode> {
   const locked = managedMode(policy)
 
@@ -47,13 +92,15 @@ export function managedMode(policy: MachinePolicy.Result) {
   if (policy.kind === "valid") return policy.fields.network
 }
 
-export async function save(config: string, network: Mode) {
+export async function save(config: string, network: Mode, canWrite?: () => Promise<boolean>) {
   await fs.mkdir(config, { recursive: true })
   const temporary = await fs.mkdtemp(path.join(config, ".network-"))
   try {
     const source = path.join(temporary, preferenceFile)
     await fs.writeFile(source, JSON.stringify({ network }) + "\n", { mode: 0o600 })
+    if (canWrite && !(await canWrite())) return false
     await fs.rename(source, path.join(config, preferenceFile))
+    return true
   } finally {
     await fs.rm(temporary, { recursive: true, force: true })
   }

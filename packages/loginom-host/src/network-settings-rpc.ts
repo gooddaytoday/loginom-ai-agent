@@ -17,7 +17,7 @@ export const ProxySource = Schema.Literals([
 const ProxyStatus = Schema.Struct({ source: ProxySource, hosts: Schema.Array(Schema.String) })
 export type ProxyStatus = typeof ProxyStatus.Type
 
-const Mode = Schema.Literals(["online", "intranet", "device"])
+export const Mode = Schema.Literals(["online", "intranet", "device"])
 export type Mode = typeof Mode.Type
 const Network = Schema.Struct({
   mode: Mode,

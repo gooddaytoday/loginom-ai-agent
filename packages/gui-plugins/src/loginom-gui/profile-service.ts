@@ -14,10 +14,11 @@ export function profileService(ctx: Context) {
 }
 
 export async function profileDirectory(server: ReturnType<typeof profileService>, signal: AbortSignal) {
-  return (
+  const directory =
     server?.data.location.default().directory ||
     (await server?.client.location.get({}, { signal }).catch(() => undefined))?.directory
-  )
+
+  return signal.aborted ? undefined : directory
 }
 
 export async function profileNetwork(server: NonNullable<ReturnType<typeof profileService>>, signal: AbortSignal) {

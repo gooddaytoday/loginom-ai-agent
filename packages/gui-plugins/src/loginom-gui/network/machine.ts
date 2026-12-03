@@ -107,7 +107,7 @@ export function transition(state: State, event: Event): Transition {
       if (state.type !== "saving-mode" || event.attempt !== attempt) return { state }
       const { draft, mode, status } = state
 
-      if (!event.result) {
+      if (!event.result || event.result === "managed") {
         const next = attempt + 1
         return {
           state: { ...state, type: "reconciling-mode", attempt: next },
@@ -117,7 +117,7 @@ export function transition(state: State, event: Event): Transition {
 
       if (event.result !== "saved") return { state: { type: "ready", attempt, draft, status, modeIssue: event.result } }
 
-      const network = status.network && { ...status.network, preference: mode }
+      const network = status.network && { ...status.network, mode, preference: mode }
 
       return { state: { type: "ready", attempt, draft, status: { ...status, network } } }
     }

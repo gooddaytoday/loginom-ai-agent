@@ -84,7 +84,7 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
         expect((await settings.status({}, location)).port).toEqual({ current, saved, editable: true, maximum })
         expect(await settings.saveMode({ mode: "intranet" }, location)).toBe("saved")
         expect((await settings.status({}, location)).network).toEqual({
-          mode: "online",
+          mode: "intranet",
           preference: "intranet",
           locked: false,
         })
@@ -116,6 +116,129 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
     await close(occupied)
   }
 }, 60_000)
+
+// Use a disposable Linux container with a dedicated tmpfs mounted at the real policy directory.
+test.skipIf(process.env.LOGINOM_AI_AGENT_TEST_POLICY_TMPFS !== "1")(
+  "a running service applies and releases a protected machine policy and cancels active operations",
+  async () => {
+    const file = MachinePolicy.filePath(process.platform)
+    const directory = path.dirname(file)
+    const mounts = (await fs.readFile("/proc/self/mountinfo", "utf8")).split("\n")
+    expect(mounts.some((line) => line.split(" ")[4] === directory && line.split(" - ")[1]?.startsWith("tmpfs "))).toBe(true)
+    expect(await fs.readdir(directory)).toEqual([])
+
+    const root = await temporary("cli-live-machine-policy-")
+    const started = Promise.withResolvers<void>()
+    const cancelled = Promise.withResolvers<void>()
+    let requests = 0
+    const catalog = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        requests++
+        if (requests > 1) return Response.json({})
+        return new Response(new ReadableStream({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode("{"))
+            started.resolve()
+          },
+          cancel() {
+            cancelled.resolve()
+          },
+        }))
+      },
+    })
+    const deploy = async (mode: NetworkMode.Mode, permissions = 0o644) => {
+      const temporary = path.join(directory, "next.json")
+      await fs.writeFile(temporary, JSON.stringify({ network: mode }), { mode: permissions })
+      await fs.chmod(temporary, permissions)
+      await fs.rename(temporary, file)
+    }
+    const query = `location[directory]=${encodeURIComponent(root)}`
+    const location = { location: { directory: root } }
+
+    try {
+      await serve(root, async (call, client) => {
+        await active(call, root)
+        const settings = client.rpc(Definition)
+        const status = async () => (await settings.status({}, location)).network
+        const terminal = async () =>
+          (await call("POST", `/api/rpc/loginom.permission/terminalPolicy?${query}`, { input: {} })).output
+        const probe = async () =>
+          (await call("POST", `/api/rpc/loginom.model-server/catalogAvailable?${query}`, { input: {} })).output
+        const session = (await call("POST", "/api/session", { location: { directory: root } })).data.id
+        const shell = `/api/session/${session}/shell`
+        const persistent = `/api/experimental/session/${session}/terminal`
+        const pty = `/api/pty?${query}`
+
+        expect(await status()).toMatchObject({ mode: "online", locked: false })
+        expect(await terminal()).toEqual({ disabled: false })
+        await started.promise
+        const running = call("POST", shell, { command: "touch running; exec sleep 60" })
+        void running.catch(() => undefined)
+        const deadline = Date.now() + 10_000
+        while (!(await Bun.file(path.join(root, "running")).exists()) && Date.now() < deadline) await Bun.sleep(25)
+        expect(await Bun.file(path.join(root, "running")).exists()).toBe(true)
+        await call("POST", pty, { command: "/bin/sh", args: ["-c", "exec sleep 60"] })
+        await call("POST", persistent, {
+          command: "/bin/sh", args: ["-c", "exec sleep 60"], env: {}, title: "Open",
+        })
+        expect((await call("GET", persistent)).data).toHaveLength(1)
+
+        await deploy("device")
+        await Promise.race([Promise.all([cancelled.promise, running]), Bun.sleep(8_000).then(() => {
+          throw Error("The catalog request or shell did not stop")
+        })])
+        await expect(call("POST", shell, { command: "echo closed" })).rejects.toThrow("403")
+        await expect(call("POST", persistent, { args: [], env: {}, title: "Closed" })).rejects.toThrow("503")
+        await expect(call("POST", pty, { command: "/bin/sh" })).rejects.toThrow("403")
+        expect(await status()).toEqual({ mode: "device", locked: true, policyFile: file })
+        expect(await terminal()).toEqual({ disabled: true })
+        expect(await settings.saveMode({ mode: "intranet" }, location)).toBe("managed")
+        expect(await probe()).toMatchObject({ ok: true, value: false })
+        expect((await call("GET", pty)).data).toEqual([])
+        const removedBy = Date.now() + 8_000
+        while ((await call("GET", persistent)).data.length && Date.now() < removedBy) await Bun.sleep(25)
+        expect((await call("GET", persistent)).data).toEqual([])
+        expect(requests).toBe(1)
+
+        await deploy("online", 0o666)
+        expect(await status()).toMatchObject({
+          mode: "device",
+          locked: true,
+          policyError: { file, reason: "permissions" },
+        })
+        expect(await terminal()).toEqual({ disabled: true })
+
+        const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: {} })
+        expect(JSON.parse(report.output)).toMatchObject({
+          network: "device",
+          policy: "invalid",
+          policyDetails: { file, reason: "permissions" },
+        })
+
+        await deploy("online")
+        expect(await status()).toEqual({ mode: "online", locked: true, policyFile: file })
+        expect(await terminal()).toEqual({ disabled: false })
+        expect(await probe()).toMatchObject({ ok: true, value: true })
+        expect(requests).toBe(2)
+        await call("POST", shell, { command: "echo reopened" })
+        await fs.unlink(file)
+        expect(await status()).toEqual({ mode: "online", locked: false, preference: "online" })
+        const outcomes = await Promise.all([
+          settings.saveMode({ mode: "intranet" }, location),
+          status(),
+        ])
+        expect(outcomes[0]).toBe("saved")
+        expect(await status()).toEqual({ mode: "intranet", locked: false, preference: "intranet" })
+      }, { LOGINOM_AI_AGENT_MODELS_URL: catalog.url.href.replace(/\/$/, "") }, ["--service", "--port", "0"])
+    } finally {
+      await catalog.stop(true)
+      await fs.rm(file, { force: true })
+    }
+  },
+  45_000,
+)
 
 test("starting the same managed service after saving a different port keeps the registered owner", async () => {
   const root = await temporary("cli-network-single-owner-")
@@ -485,7 +608,123 @@ function close(server: net.Server) {
 }
 
 describe("product defaults of the server", () => {
-  test("all working directories use the server's startup terminal policy until restart", async () => {
+  test("diagnostics and the report use the effective default when no model is configured", async () => {
+    const root = await temporary("cli-network-fallback-diagnostics-")
+    const project = path.join(root, "project")
+    await fs.mkdir(project)
+    const service = scriptedModel([{ text: "Fixture answer" }])
+    const provider = stub(service.url).stub
+    await Bun.write(path.join(root, "config", "loginom-ai-agent.json"), JSON.stringify({
+      network: "device",
+      providers: { test: { ...provider, models: { "only-model": { name: "Fixture model" } } } },
+    }))
+
+    try {
+      const { value, requests } = await serve(root, async (call) => {
+        await active(call, project)
+        const query = `location[directory]=${encodeURIComponent(project)}`
+        const sessionID = (await call("POST", "/api/session", { location: { directory: project } })).data.id
+        await call("POST", `/api/session/${sessionID}/prompt`, { text: "Reply with the fixture answer." })
+        await call("POST", `/api/experimental/session/${sessionID}/wait`, {})
+        const status = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { sessionID, check: true } })
+        const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: {} })
+        return { status: status.output, report: JSON.parse(report.output) }
+      })
+
+      expect(requests).toEqual([])
+      expect(service.requests).toEqual(expect.arrayContaining([expect.objectContaining({ model: "only-model" })]))
+      expect(value.status).toMatchObject({ model: { id: "test/only-model", available: true } })
+      expect(value.report).toMatchObject({ model: "test/only-model" })
+    } finally {
+      await service.server.stop(true)
+    }
+  }, 60_000)
+
+  test("diagnostics and the report use the model selected for the supplied session", async () => {
+    const root = await temporary("cli-network-session-diagnostics-")
+    const project = path.join(root, "project")
+    const otherProject = path.join(root, "other-project")
+    await fs.mkdir(project)
+    await fs.mkdir(otherProject)
+    const service = scriptedModel([{ text: "Fixture answer" }])
+    const provider = stub(service.url).stub
+    await Bun.write(path.join(root, "config", "loginom-ai-agent.json"), JSON.stringify({
+      network: "device",
+      model: "test/review-default",
+      providers: { test: { ...provider, models: {
+        "review-default": { name: "Fixture default" },
+        "review-selected": { name: "Fixture selected" },
+      } } },
+    }))
+
+    try {
+      const { value, requests } = await serve(root, async (call) => {
+        await active(call, project)
+        const query = `location[directory]=${encodeURIComponent(project)}`
+        const sessionID = (await call("POST", "/api/session", { location: { directory: project } })).data.id as string
+        await call("POST", `/api/session/${sessionID}/model`, { model: { providerID: "test", id: "review-selected" } })
+        await call("POST", `/api/session/${sessionID}/prompt`, { text: "Reply with the fixture answer." })
+        await call("POST", `/api/experimental/session/${sessionID}/wait`, {})
+        const selected = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { sessionID, check: true } })
+        const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: { sessionID } })
+        const profile = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { check: false } })
+        const model = { providerID: "test", modelID: "review-preview" }
+        const preview = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { sessionID, model, check: true } })
+        const previewReport = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: { sessionID, model } })
+        await active(call, otherProject)
+        const otherQuery = `location[directory]=${encodeURIComponent(otherProject)}`
+        const unrelated = await call("POST", `/api/rpc/loginom.diagnostics/report?${otherQuery}`, { input: { sessionID, model } })
+        return {
+          selected: selected.output,
+          report: JSON.parse(report.output),
+          profile: profile.output,
+          preview: preview.output,
+          previewReport: JSON.parse(previewReport.output),
+          unrelated: JSON.parse(unrelated.output),
+        }
+      })
+      expect(requests).toEqual([])
+      expect(service.requests).toEqual(expect.arrayContaining([expect.objectContaining({ model: "review-selected" })]))
+      expect(value.selected).toMatchObject({ model: { id: "test/review-selected", available: true } })
+      expect(value.report).toMatchObject({ model: "test/review-selected" })
+      expect(value.profile).toMatchObject({ model: { id: "test/review-default", available: true } })
+      expect(value.preview).toMatchObject({ model: { id: "test/review-preview", available: false } })
+      expect(value.previewReport).toMatchObject({ model: "test/review-preview" })
+      expect(value.unrelated).toMatchObject({ model: null })
+    } finally {
+      await service.server.stop(true)
+    }
+  }, 60_000)
+
+  test("the diagnostics report masks an effective provider config key without contacting the provider", async () => {
+    const root = await temporary("cli-network-diagnostics-")
+    const project = path.join(root, "project")
+    await fs.mkdir(project)
+    const key = "fixture-provider-config-value"
+    const provider = stub("http://127.0.0.1:9/v1").stub
+    const model = `test/${key}`
+    await Bun.write(path.join(root, "config", "loginom-ai-agent.json"), JSON.stringify({
+      network: "device",
+      model,
+      providers: { test: { ...provider, settings: { ...provider.settings, apiKey: key }, models: { [key]: { name: "Fixture" } } } },
+    }))
+
+    const result = await serve(root, async (call) => {
+      await active(call, project)
+      const query = `location[directory]=${encodeURIComponent(project)}`
+      const status = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { check: false } })
+      expect(status.output).toMatchObject({ model: { id: model, available: true } })
+      const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: {} })
+      const preview = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, {
+        input: { model: { providerID: "test", modelID: encodeURIComponent(key + "/") } },
+      })
+      return { report: JSON.parse(report.output), preview: JSON.parse(preview.output) }
+    })
+    expect(result.requests).toEqual([])
+    expect(result.value).toMatchObject({ report: { model: "[redacted]" }, preview: { model: "[redacted]" } })
+  }, 60_000)
+
+  test("all working directories see the live terminal policy", async () => {
     const root = await temporary("cli-terminal-mode-")
     const first = path.join(root, "first")
     const second = path.join(root, "second")
@@ -512,19 +751,13 @@ describe("product defaults of the server", () => {
     const closed = await serve(root, async (call) => {
       expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
       await write("online")
+      expect(await policy(call, first)).toEqual({ disabled: false, effect: "ask" })
+      expect(await policy(call, second)).toEqual({ disabled: false, effect: "ask" })
+      await write("intranet")
       expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
       expect(await policy(call, second)).toEqual({ disabled: true, effect: "deny" })
-    })
+    }, { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" })
     expect(closed.requests).toEqual([])
-
-    await serve(
-      root,
-      async (call) => {
-        expect(await policy(call, first)).toEqual({ disabled: false, effect: "ask" })
-        expect(await policy(call, second)).toEqual({ disabled: false, effect: "ask" })
-      },
-      { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" },
-    )
   }, 60_000)
 
   test("«Только этот компьютер» repeats S6 without a request off loopback", async () => {
@@ -543,9 +776,14 @@ describe("product defaults of the server", () => {
     try {
       const result = await serve(root, async (call) => {
         await active(call, project)
-        const models = (await call("GET", `/api/model?location[directory]=${encodeURIComponent(project)}`)).data as {
+        const query = `location[directory]=${encodeURIComponent(project)}`
+        const models = (await call("GET", `/api/model?${query}`)).data as {
           providerID: string
         }[]
+        const diagnostics = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, {
+          input: { check: false },
+        })
+        expect(diagnostics.output).toMatchObject({ model: { id: "stub/stub-model", available: true } })
         const session = (await call("POST", "/api/session", { location: { directory: project } })).data.id as string
         await call("POST", `/api/session/${session}/prompt`, { text: "Make a todo list" })
         await call("POST", `/api/experimental/session/${session}/wait`, {})
@@ -572,7 +810,7 @@ describe("product defaults of the server", () => {
     await fs.mkdir(project)
     await Bun.write(
       path.join(saved, "loginom-ai-agent.json"),
-      JSON.stringify({ network: "device", providers: stub("http://127.0.0.1:9/v1") }),
+      JSON.stringify({ network: "device", model: "stub/missing", providers: stub("http://127.0.0.1:9/v1") }),
     )
     const free = net.createServer()
     await new Promise<void>((resolve) => free.listen(0, "127.0.0.1", resolve))
@@ -586,18 +824,34 @@ describe("product defaults of the server", () => {
       root,
       async (call) => {
         await active(call, project)
-        const models = (await call("GET", `/api/model?location[directory]=${encodeURIComponent(project)}`)).data as {
+        const query = `location[directory]=${encodeURIComponent(project)}`
+        const models = (await call("GET", `/api/model?${query}`)).data as {
           providerID: string
         }[]
-        return models.map((item) => item.providerID)
+        const diagnostics = await call("POST", `/api/rpc/loginom.diagnostics/status?${query}`, { input: { check: false } })
+        const fallback = await call("GET", `/api/model/default?${query}`)
+        const report = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: {} })
+        return {
+          models: models.map((item) => item.providerID),
+          status: diagnostics.output,
+          fallback: fallback.data,
+          report: JSON.parse(report.output),
+        }
       },
       {},
       ["--service"],
     )
     expect(result.requests).toEqual([])
     // The server read the moved config (its provider is listed) and offers no free model.
-    expect(result.value).toContain("stub")
-    expect(result.value).not.toContain("opencode")
+    expect(result.value.models).toContain("stub")
+    expect(result.value.models).not.toContain("opencode")
+    expect(result.value.fallback).toMatchObject({ providerID: "stub", id: "stub-model" })
+    expect(result.value.status).toMatchObject({
+      network: "device",
+      model: { id: "stub/missing", available: false },
+      catalog: { bundled: false, source: "notConnected" },
+    })
+    expect(result.value.report).toMatchObject({ model: "stub/missing" })
   }, 60_000)
 
   test("«Интернет» by default asks the model catalog and answers with OpenCode's free model", async () => {

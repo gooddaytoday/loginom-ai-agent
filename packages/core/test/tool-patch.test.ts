@@ -392,6 +392,7 @@ describe("PatchTool", () => {
               ).toMatchObject({
                 status: "completed",
                 content: [{ type: "text", text: "Success. Updated the following files:\nA created.txt\nM moved.txt" }],
+                metadata: { createdFiles: ["created.txt"] },
               })
               expect(yield* exists(source)).toBe(false)
               expect(yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "moved.txt"), "utf8"))).toBe("after\n")
@@ -1284,8 +1285,17 @@ describe("PatchTool", () => {
                   registry,
                   call("*** Begin Patch\n*** Add File: existing.txt\n+replacement\n*** End Patch"),
                 ),
-              ).toMatchObject({ status: "completed" })
+              ).toMatchObject({ status: "completed", metadata: { createdFiles: [] } })
               expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("replacement\n")
+              expect(
+                yield* executeTool(
+                  registry,
+                  call(
+                    "*** Begin Patch\n*** Delete File: existing.txt\n*** Add File: existing.txt\n+rewritten\n*** End Patch",
+                  ),
+                ),
+              ).toMatchObject({ status: "completed", metadata: { createdFiles: [] } })
+              expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("rewritten\n")
             }),
           ),
         ),
@@ -1305,7 +1315,7 @@ describe("PatchTool", () => {
               registry,
               call("*** Begin Patch\n*** Add File: appeared.txt\n+replacement\n*** End Patch"),
             ),
-          ).toMatchObject({ status: "completed" })
+            ).toMatchObject({ status: "completed", metadata: { createdFiles: [] } })
           expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("replacement\n")
         }),
       )

@@ -97,7 +97,7 @@ export async function readPreparedNodeContext(page, binding) {
           ||o.node.data!==o.nodeData||o.port.data!==o.portData||o.port.FGuid!==o.portGuid||o.node.data!==nodeTree.FModelNode
           ||o.port.data!==portTree.FModelNodePort||o.port.parent!==o.node||o.port.FPortIndex!==undefined&&o.port.FPortIndex!==o.nativeIndex
           ||!collectionInput&&portTree.FIndex!==wizardIndex||!o.enginePort||(input||o.kind==='variables'?model.FModelSocket:model.FModelEnginePort)!==o.enginePort||model.FModelNode
-          ||roots.length!==1||model.FView?.el?.dom!==roots[0])return reject('wizard_model');
+          ||roots.length!==1||model.FView?.el?.dom!==roots[0]||o.wizardRoot&&o.wizardRoot!==roots[0])return reject('wizard_model');
         outputPort={direction:input?'input':'output',port:o.portIndex,native_index:o.nativeIndex,wizard_index:wizardIndex,port_guid:o.port.FGuid,opening_operation_id:o.operation_id,node_icon_class:o.node.FIconCls};
         // Breadcrumb overflow may hide the node itself. Retain context only
         // when every rendered component still owns this exact indexed input opening.
