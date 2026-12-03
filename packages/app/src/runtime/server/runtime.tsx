@@ -271,11 +271,13 @@ function createServerController(
     let timer: ReturnType<typeof setTimeout> | undefined
     let delay = 1_000
     let state: UnresolvedLimitState = unresolvedLimitInitial
+    const requestSignal = () => AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
 
     const resolve = async () => {
       const { sessionID, messageID, failedAt, retryAfterMs } = failure
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])
-      const message = await sdk.api.session.message.get({ sessionID, messageID }, { signal }).catch(() => undefined)
+      const message = await sdk.api.session.message
+        .get({ sessionID, messageID }, { signal: requestSignal() })
+        .catch(() => undefined)
 
       if (controller.signal.aborted) return
 
@@ -284,7 +286,7 @@ function createServerController(
       // Only the conversation endpoint can confirm deletion. A missing message can appear on a later read.
       const conversationMissing =
         !message &&
-        (await sdk.api.session.get({ sessionID }, { signal }).then(
+        (await sdk.api.session.get({ sessionID }, { signal: requestSignal() }).then(
           () => false,
           (error) => isSessionNotFoundError(error) && error.sessionID === sessionID,
         ))
