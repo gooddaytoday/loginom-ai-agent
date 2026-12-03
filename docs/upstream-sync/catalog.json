@@ -85,7 +85,7 @@
       "id": "CAT-01",
       "title": "Manifests and lockfile",
       "paths": ["bun.lock", "**/package.json"],
-      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks. LAB-2918: the Studio dashboard shell uses the shared Desktop channel URI mapping and a build-only compressor to fit its size budget. LAB-3125: export policy-backed provider setup observation from the private GUI plugins package. LAB-2985: export the shared todo reader from session-ui."
+      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks. LAB-2918: the Studio dashboard shell uses the shared Desktop channel URI mapping and a build-only compressor to fit its size budget. LAB-3125: export policy-backed provider setup observation from the private GUI plugins package. LAB-2985: export the shared todo reader from session-ui. LAB-3264: set the product and Desktop release version to 0.5.0."
     },
     {
       "id": "CAT-02",
@@ -94,7 +94,7 @@
         ".github/**", ".husky/**", "script/**", "nix/**", "patches/**", "turbo.json", ".gitignore", ".gitleaksignore",
         ".gitattributes", ".dockerignore", ".oxlintrc.json", "install", "packages/*/script/**", "packages/*/scripts/**", "packages/desktop/electron*.ts",
         "packages/desktop/electron-builder.config.ts", "packages/desktop/electron-builder.config.test.ts",
-        "packages/cli/bin/**", "strobe.json", "packages/desktop/package.json"
+        "packages/cli/bin/**", "strobe.json"
       ],
       "note": "LAB-2354: Turbo passes the pinned Node path to the Desktop credential migration test. Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT.",
       "notes": {
@@ -128,8 +128,7 @@
       "paths": ["packages/gui-plugins/README.md", "packages/gui-plugins/src/wsl/**",
         "packages/gui-plugins/src/loginom-gui/wsl-*.ts", "packages/gui-plugins/src/wsl-*.ts",
         "packages/gui-plugins/src/update-feed.ts", "packages/gui-plugins/src/update-proxy.ts", "packages/gui-plugins/src/update-request.ts", "packages/gui-plugins/src/shell-escape.ts",
-        "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"],
-      "note": "LAB-3265: apply the Desktop network mode and machine feed policy to downloads of the standalone CLI for WSL."
+        "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"]
     },
     {
       "id": "CAT-03",
@@ -150,9 +149,13 @@
         "packages/gui-plugins/src/updater/signed-feed*.ts", "packages/desktop/src/main/plugin/storage.test.ts",
         "packages/gui-plugins/src/updater/whats-new.tsx", "packages/desktop/src/renderer/platform/notifications.ts",
         "packages/desktop/src/renderer/platform/notifications.test.ts", "packages/cli/src/services/updater.ts",
-        "packages/cli/test/updater-install.test.ts"
+        "packages/cli/test/updater-install.test.ts",
+        "packages/gui-plugins/src/updater/{action.ts,actions.tsx,contract.ts,machine.ts,manual-download.ts,renderer.tsx,section.tsx,i18n/{en,ru}.ts}",
+        "packages/plugin/src/gui/updater.ts",
+        "packages/app/src/entry.tsx", "packages/app/e2e/regression/settings.spec.ts",
+        "packages/app/e2e/utils/settings-wsl.{fixture.tsx,html}"
       ],
-      "note": "LAB-3265: validate the signed product channel and apply the network mode and machine update policy before Desktop checks and downloads."
+      "note": "LAB-3264: Desktop resolves its update network and feed from the configured profile and machine policy. Report disabled reasons and update states over IPC, restrict managed downloads to the policy origin and directory, and verify manual installers before revealing the file. LAB-3265: validate the signed product channel and restrict automatic and manual download fallback to the same signed release."
     },
     {
       "id": "CAT-05",

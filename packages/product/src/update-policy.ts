@@ -1,8 +1,13 @@
 export type UpdateChannel = "stable" | "unstable"
-export type UpdateAdminPolicy = { updates?: "on" | "off"; channel?: UpdateChannel; feedUrl?: string }
+export type UpdateAdminPolicy = {
+  updates?: "on" | "off"
+  channel?: UpdateChannel
+  feedUrl?: string
+  network?: "online" | "device"
+}
 
 export class UpdateAdminPolicyError extends Error {
-  constructor(readonly field: "document" | "updates" | "channel" | "feedUrl") {
+  constructor(readonly field: "document" | "updates" | "channel" | "feedUrl" | "network") {
     super("LOGINOM_UPDATE_POLICY_INVALID")
   }
 }
@@ -19,6 +24,9 @@ export function parseUpdateAdminPolicy(value: unknown): UpdateAdminPolicy {
   const updates = "updates" in value ? value.updates : undefined
   const channel = "channel" in value ? value.channel : undefined
   const feedUrl = "feedUrl" in value ? value.feedUrl : undefined
+  const network = "network" in value ? value.network : undefined
+  if (network !== undefined && network !== "online" && network !== "device")
+    throw new UpdateAdminPolicyError("network")
   if (updates !== undefined && updates !== "on" && updates !== "off") throw new UpdateAdminPolicyError("updates")
   if (channel !== undefined && channel !== "stable" && channel !== "unstable") throw new UpdateAdminPolicyError("channel")
   if (feedUrl !== undefined) {
@@ -29,5 +37,5 @@ export function parseUpdateAdminPolicy(value: unknown): UpdateAdminPolicy {
       throw new UpdateAdminPolicyError("feedUrl")
     }
   }
-  return { updates, channel, feedUrl }
+  return { updates, channel, feedUrl, network }
 }

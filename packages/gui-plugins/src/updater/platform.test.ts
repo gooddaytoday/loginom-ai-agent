@@ -141,11 +141,18 @@ function cancelled(target: FakeSession | undefined, urls: string[]) {
 
 test("UPDATE-01: the updater session refuses requests and redirects outside a machine-policy feed", async () => {
   const scope = Scope.makeUnsafe()
-  const sources: UpdateSource[] = [policy]
+  let source: UpdateSource = policy
 
   const platform = await Effect.runPromise(
     make(
-      async () => [...sources],
+      async () => ({
+        channel: "stable",
+        feed: source.kind === "policy" ? source.feed : undefined,
+        network: "online",
+        blocked: undefined,
+        enabled: true,
+        sources: [source],
+      }),
       "prod",
       () => false,
     ).pipe(Scope.provide(scope)),
@@ -164,7 +171,7 @@ test("UPDATE-01: the updater session refuses requests and redirects outside a ma
   ])
   expect(cancelled(updater, [...inside, ...outside])).toEqual(outside)
 
-  sources[0] = github
+  source = github
   requests.length = 0
   network.reply = (url) => {
     if (url === `${github.api}/latest`)

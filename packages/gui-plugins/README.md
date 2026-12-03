@@ -494,7 +494,11 @@ The updater's actions branch on the state its main entry pushes and still answer
 ```tsx
 // Main missing (not loaded yet, failed, or not on this platform) answers that nothing can check or install.
 const act = (name: "check" | "install") =>
-  dispatchWindow({ type: "action.requested", action: name, available: state() !== undefined })
+  dispatchWindow({
+    type: "action.requested",
+    action: name,
+    available: state() !== undefined && state()?.status !== "disabled",
+  })
 ```
 
 The pairing settings page waits for its main side only where it needs it. Pairing codes come from the local server's `ServerRef`, so they never wait for main; remote access and the display setting render only while main is active, so the page never offers a switch that cannot answer:
