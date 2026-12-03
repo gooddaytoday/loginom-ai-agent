@@ -79,6 +79,7 @@ function assistantFragment<Kind extends FragmentKind>(
 
 function assistantParts(content: AssistantPart[]) {
   const parts = new Map<string, AssistantPart>()
+  // Text ordinals assume the server never drops an empty streamed part from the transcript.
   let text = 0
   let reasoning = 0
   for (const part of content) {
@@ -457,7 +458,15 @@ export function createData(config: CreateDataInput) {
   )
   const messageIndex = new Map<string, Map<string, number>>()
   const finalizedText = new WeakSet<SessionMessageAssistantText>()
-  const pendingFragmentDeltas = new WeakMap<SessionMessageAssistant, Map<string, string>>()
+  const pendingFragmentDeltas = new Map<string, Map<string, Map<string, string>>>()
+  onCleanup(() => pendingFragmentDeltas.clear())
+
+  function discardFragmentDeltas(sessionID: string, messageID: string) {
+    const pending = pendingFragmentDeltas.get(sessionID)
+    pending?.delete(messageID)
+    if (pending?.size === 0) pendingFragmentDeltas.delete(sessionID)
+  }
+
   const omitFiles = () =>
     typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
   const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
@@ -700,11 +709,12 @@ export function createData(config: CreateDataInput) {
         const part = assistantFragment(assistant.content, kind, ref.ordinal)
         if (part) return fn(part)
         if (delta) {
-          const owner = unwrap(assistant)
-          const deltas = pendingFragmentDeltas.get(owner) ?? new Map<string, string>()
+          const pending = pendingFragmentDeltas.get(ref.sessionID) ?? new Map<string, Map<string, string>>()
+          const deltas = pending.get(ref.assistantMessageID) ?? new Map<string, string>()
           const id = `${kind}:${ref.ordinal}`
           deltas.set(id, (deltas.get(id) ?? "") + delta)
-          pendingFragmentDeltas.set(owner, deltas)
+          pending.set(ref.assistantMessageID, deltas)
+          pendingFragmentDeltas.set(ref.sessionID, pending)
         }
         settle(`session.message:${ref.sessionID}`, () => refreshTranscript(ref.sessionID))
       })
@@ -740,6 +750,9 @@ export function createData(config: CreateDataInput) {
   function publishTranscript(sessionID: string, messages: SessionMessageInfo[], snapshots: SessionMessageInfo[]) {
     const positions = new Map(messages.map((item, index) => [item.id, index]))
     messageIndex.set(sessionID, positions)
+    pendingFragmentDeltas.get(sessionID)?.forEach((deltas, id) => {
+      if (deltas.size === 0 || !positions.has(id)) discardFragmentDeltas(sessionID, id)
+    })
     setStore("session", "message", sessionID, reconcile(messages))
     const published = store.session.message[sessionID] ?? []
 
@@ -820,6 +833,7 @@ export function createData(config: CreateDataInput) {
     const pending = store.session.pending[sessionID]?.filter((item) => outbox.has(item.id)) ?? []
     const messages = store.session.message[sessionID]?.filter((item) => outbox.has(item.id)) ?? []
     messageIndex.delete(sessionID)
+    pendingFragmentDeltas.delete(sessionID)
     if (messages.length) messageIndex.set(sessionID, new Map(messages.map((item, index) => [item.id, index])))
     setStore(
       "session",
@@ -868,6 +882,7 @@ export function createData(config: CreateDataInput) {
     activeUpdates?.set(sessionID, undefined)
     store.session.pending[sessionID]?.forEach((item) => outbox.delete(item.id))
     messageIndex.delete(sessionID)
+    pendingFragmentDeltas.delete(sessionID)
     sync.invalidate(`session:${sessionID}`)
     sync.invalidate(`session.family:${sessionID}`)
     sync.invalidate(`session.pending:${sessionID}`)
@@ -1185,7 +1200,7 @@ export function createData(config: CreateDataInput) {
             // A snapshot can already contain the step this event would open.
             if (event.data.started <= existing.time.created) return
             // The runner only retries in the same assistant message before it has produced output.
-            pendingFragmentDeltas.delete(unwrap(existing))
+            discardFragmentDeltas(event.data.sessionID, existing.id)
             existing.agent = event.data.agent
             existing.model = event.data.model
             existing.retry = undefined
@@ -1202,6 +1217,7 @@ export function createData(config: CreateDataInput) {
           }
           const currentAssistant = message.activeAssistant(draft)
           if (currentAssistant) {
+            discardFragmentDeltas(event.data.sessionID, currentAssistant.id)
             currentAssistant.retry = undefined
             currentAssistant.time.completed = event.created
           }
@@ -1229,6 +1245,7 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.step.ended": {
+        discardFragmentDeltas(event.data.sessionID, event.data.assistantMessageID)
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.time.completed = event.created
           assistant.finish = event.data.finish
@@ -1241,6 +1258,7 @@ export function createData(config: CreateDataInput) {
         return
       }
       case "session.step.failed":
+        discardFragmentDeltas(event.data.sessionID, event.data.assistantMessageID)
         // A budget refusal means the cached usage limits are out of date, which is what the refusal sends people to.
         if (
           event.location &&
@@ -1470,7 +1488,10 @@ export function createData(config: CreateDataInput) {
         message.update(event.data.sessionID, (draft, index) => {
           const position = draft.findIndex((item) => item.id >= event.data.to)
           if (position === -1) return
-          for (const item of draft.splice(position)) index.delete(item.id)
+          for (const item of draft.splice(position)) {
+            index.delete(item.id)
+            discardFragmentDeltas(event.data.sessionID, item.id)
+          }
         })
         return
       case "session.compaction.delta":
@@ -2108,7 +2129,7 @@ export function createData(config: CreateDataInput) {
             const messages = fetched.map((item) => {
               const position = positions?.get(item.id)
               const streamed = position === undefined ? undefined : live[position]
-              const deltas = streamed?.type === "assistant" ? pendingFragmentDeltas.get(unwrap(streamed)) : undefined
+              const deltas = pendingFragmentDeltas.get(sessionID)?.get(item.id)
               return mergeAssistantSnapshot(item, streamed, deltas)
             })
             for (const item of local) messages.push(item)
