@@ -307,6 +307,8 @@ for (const width of [1440, 900, 390]) {
           if (request.rpcID === "loginom.connection" && request.method === "status")
             return { output: { ok: true, value: stand } }
 
+          if (request.rpcID === "loginom.connection" && request.method === "probe") return { output: { reachable: true } }
+
           if (request.rpcID === "loginom.appVerified" && request.method === "summary")
             return { output: { facts: [], notVerified: [] } }
 

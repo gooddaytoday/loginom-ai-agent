@@ -586,7 +586,10 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await write("save-after-cancel-direct")).toMatchObject({ saved: true })
     await expect(write("partial")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect(await checkBeforeContinue()).toEqual({ ready: false })
-    expect(await check()).toMatchObject({ status: "unknown", writeID: expect.any(String),
+    const pendingSave = await check()
+    if (!pendingSave || typeof pendingSave !== "object" || !("writeID" in pendingSave) ||
+        typeof pendingSave.writeID !== "string") throw Error("Missing pending Save write ID")
+    expect(pendingSave).toMatchObject({ status: "unknown",
       step: { outcome: "check_required", reason: "unknown_write", retryAvailable: false } })
     expect(await copy()).toEqual(uncertainCopy)
     await expect(call("one", "dock_prepare", { intent: "open_package", package_path: target,
@@ -598,7 +601,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await writeFile(reconnect, "online")
     await host.request("connection.ready", {})
     expect(await call("one", "dock_workspace_observe")).toEqual({ path: target, reconnected: true })
-    expect(await check()).toMatchObject({ status: "unknown", writeID: expect.any(String),
+    expect(await check()).toMatchObject({ status: "unknown", writeID: pendingSave.writeID,
       step: { outcome: "check_required", reason: "partial_effect", retryAvailable: false } })
     expect(await host.request("checkStepState", { sessionID: "chat", operationId: "partial" })).toMatchObject({
       state: "observed", retryAvailable: false, step: { outcome: "check_required", reason: "partial_effect" },

@@ -4,8 +4,10 @@ import os from "node:os"
 import path from "node:path"
 import { Effect } from "effect"
 import { writeCliManifest } from "@loginom-ai-agent/loginom-host/cli-manifest"
+import release from "../../product/loginom-release.json"
 import { copyProductSkillsFixture } from "../../loginom-host/test/fixtures/product-skills"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
+import { CliProfile } from "../src/profile"
 import { CliResources } from "../src/resources"
 import { LOGINOM_AI_AGENT_VERSION } from "../src/version"
 import { isolatedEnv } from "./fixture/environment"
@@ -105,6 +107,76 @@ describe.skipIf(process.platform !== "linux")("serve of the product CLI", () => 
     expect(result.url).toBeDefined()
   }, 60_000)
 
+  test.each([
+    { enabled: true, browser: "present", explicitResources: false, expected: true },
+    { enabled: true, browser: "omitted", explicitResources: false, expected: undefined },
+    { enabled: true, browser: "missing chrome", explicitResources: false, expected: undefined },
+    { enabled: true, browser: "missing icudtl.dat", explicitResources: false, expected: undefined },
+    { enabled: true, browser: "resized icudtl.dat", explicitResources: false, expected: undefined },
+    { enabled: true, browser: "changed icudtl.dat", explicitResources: false, expected: undefined },
+    { enabled: false, browser: "omitted", explicitResources: false, expected: false },
+    { enabled: true, browser: "present", explicitResources: true, expected: false },
+  ])("built, serve gates Host browser recovery: %p", async ({ enabled, browser, explicitResources, expected }) => {
+    const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
+    if (!node) throw Error("LOGINOM_AI_AGENT_TEST_NODE_REQUIRED")
+    const { executable, resources, root } = await artifact(process.execPath)
+    const hostNode = path.join(resources, "bin/node")
+    await fs.unlink(hostNode)
+    await fs.link(node, hostNode).catch(() => fs.copyFile(node, hostNode))
+    await Bun.write(path.join(resources, "host/node-host.mjs"), `
+      import { writeFileSync } from 'node:fs'
+      import { join } from 'node:path'
+      writeFileSync(new URL('host-spawned', import.meta.url), '')
+      process.on('message', (m) => {
+        if (m.method === 'start') {
+          writeFileSync(join(m.input.root, 'browser-recovery.json'), JSON.stringify(m.input.browserRecovery ?? null))
+          process.send({ id: m.id, result: { protocol: 1, ready: true, pid: process.pid } })
+        }
+        if (m.method === 'close') process.send({ id: m.id, result: { closed: true } }, () => process.disconnect())
+      })
+    `)
+    const browserPath = "browsers/chromium-fixture/chrome-linux64/chrome"
+    const browserBytes = "Chromium fixture"
+    const icuPath = path.join(resources, path.dirname(browserPath), "icudtl.dat")
+    const icuBytes = "ICU fixture"
+    if (browser !== "omitted") {
+      await Bun.write(path.join(resources, browserPath), browserBytes)
+      await Bun.write(icuPath, icuBytes)
+      await fs.chmod(path.join(resources, browserPath), 0o755)
+    }
+    await manifests(
+      root,
+      enabled,
+      browser === "omitted" ? undefined : {
+        browser: browserPath,
+        browserSha256: Bun.CryptoHasher.hash("sha256", browserBytes, "hex"),
+      },
+    )
+    const damage = new Map([
+      ["missing chrome", () => fs.rm(path.join(resources, browserPath))],
+      ["missing icudtl.dat", () => fs.rm(icuPath)],
+      ["resized icudtl.dat", () => fs.writeFile(icuPath, "short")],
+      ["changed icudtl.dat", () => fs.writeFile(icuPath, "x".repeat(icuBytes.length))],
+    ]).get(browser)
+    if (damage) {
+      // The outer inventory agrees with disk. The inner manifest still describes the complete bundle.
+      await damage()
+      await writeArtifactManifest(root, enabled)
+    }
+    const result = await serve(executable, enabled, explicitResources ? resources : undefined)
+    expect(await Bun.file(path.join(resources, "host/host-spawned")).exists()).toBe(expected !== undefined)
+    if (expected === undefined) {
+      expect(result.stderr).toContain("LOGINOM_BUNDLE_INCOMPLETE")
+      expect(result.stderr).toContain("LOGINOM_MANIFEST_BROWSER_INCOMPLETE")
+      expect(result.url).toBeUndefined()
+      expect(result.code).not.toBe(0)
+      expect(await Bun.file(path.join(result.profile, "loginom/browser-recovery.json")).exists()).toBe(false)
+      return
+    }
+    if (!result.url) throw new Error(result.stderr)
+    expect(await Bun.file(path.join(result.profile, "loginom/browser-recovery.json")).json()).toBe(expected)
+  }, 60_000)
+
   test("built, serve refuses an artifact with a changed product skill", async () => {
     const skill = path.join(built.root, "resources/loginom/skills/loginom-automation/SKILL.md")
     const original = await fs.readFile(skill)
@@ -137,15 +209,26 @@ async function artifact(binary?: string) {
 }
 
 // The resource inventory and the artifact manifest, as `build-cli.ts` writes them.
-async function manifests(root: string) {
+async function manifests(root: string, browserRecovery?: boolean, browser?: { browser: string; browserSha256: string }) {
   const resources = path.join(root, "resources", "loginom")
   await Bun.write(
     path.join(resources, "resource-manifest.json"),
-    JSON.stringify({ protocol: 1, files: await resourceInventory(resources) }),
+    JSON.stringify({
+      protocol: 1,
+      node: "bin/node",
+      nodeVersion: release.nodeVersion,
+      ...browser,
+      files: await resourceInventory(resources),
+    }),
   )
+  await writeArtifactManifest(root, browserRecovery)
+}
+
+async function writeArtifactManifest(root: string, browserRecovery?: boolean) {
   await writeCliManifest(root, {
     version: LOGINOM_AI_AGENT_VERSION,
     channel: "dev",
+    browserRecovery,
     platform: process.platform,
     arch: process.arch,
     sourceCommit: "a".repeat(40),
@@ -171,16 +254,21 @@ async function expectRefused(root: string, reason: string) {
 }
 
 // `serve --port 0` of the product CLI entry in a fresh profile: the URL once it listens, or its exit code and stderr.
-async function serve(executable: string) {
+async function serve(executable: string, browserRecovery?: boolean, resources?: string) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "cli-resources-serve-")))
   roots.push(root)
   // The CLI entry needs the preload from this package's bunfig.toml.
-  const child = Bun.spawn([executable, path.join(cli, "src/loginom-cli.ts"), "serve", "--port", "0"], {
+  const profile = path.join(root, "profile")
+  const paths = CliProfile.apply(isolatedEnv(root, { LOGINOM_AI_AGENT_CLI_PROFILE: profile }))
+  await Bun.write(path.join(paths.config, "loginom-ai-agent.json"), JSON.stringify({ model: "test/no-model" }))
+  const define = browserRecovery === undefined ? [] : ["--define", `LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY=${browserRecovery}`]
+  const child = Bun.spawn([executable, ...define, path.join(cli, "src/loginom-cli.ts"), "serve", "--port", "0"], {
     cwd: cli,
     env: isolatedEnv(root, {
-      LOGINOM_AI_AGENT_CLI_PROFILE: path.join(root, "profile"),
+      LOGINOM_AI_AGENT_CLI_PROFILE: profile,
+      LOGINOM_AI_AGENT_BROWSER_RECOVERY: "1",
       LOGINOM_AI_AGENT_PASSWORD: "cli-resources-test",
-      LOGINOM_AI_AGENT_RESOURCES: undefined,
+      LOGINOM_AI_AGENT_RESOURCES: resources,
     }),
     stdout: "pipe",
     stderr: "pipe",
@@ -194,7 +282,7 @@ async function serve(executable: string) {
     if (!url) continue
     child.kill("SIGTERM")
     await child.exited
-    return { url, code: undefined, stderr: await stderr }
+    return { url, profile, code: undefined, stderr: await stderr }
   }
-  return { url: undefined, code: await child.exited, stderr: await stderr }
+  return { url: undefined, profile, code: await child.exited, stderr: await stderr }
 }
