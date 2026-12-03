@@ -137,16 +137,22 @@
     {
       "id": "CAT-04",
       "title": "Upstream endpoints: updates, installer, sharing",
+      "notes": {
+        "packages/gui-plugins/src/updater/section.tsx": "LAB-3371 shows the installed app version in Desktop update settings.",
+        "packages/gui-plugins/src/updater/actions.tsx": "LAB-3371 shows the installed version in the successful check notification. The number uses the wrapping description."
+      },
       "paths": [
         "packages/gui-plugins/src/updater/main.ts", "packages/gui-plugins/src/updater/platform.ts",
         "packages/gui-plugins/src/updater/signed-feed*.ts", "packages/desktop/src/main/plugin/storage.test.ts",
         "packages/gui-plugins/src/updater/whats-new.tsx", "packages/desktop/src/renderer/platform/notifications.ts",
         "packages/desktop/src/renderer/platform/notifications.test.ts", "packages/cli/src/services/updater.ts",
         "packages/cli/test/updater-install.test.ts",
-        "packages/gui-plugins/src/updater/actions.tsx", "packages/gui-plugins/src/updater/section.tsx",
-        "packages/gui-plugins/src/updater/i18n/en.ts", "packages/gui-plugins/src/updater/i18n/ru.ts"
+        "packages/gui-plugins/src/updater/{action.ts,actions.tsx,contract.ts,machine.ts,manual-download.ts,renderer.tsx,section.tsx,i18n/{en,ru}.ts}",
+        "packages/plugin/src/gui/updater.ts",
+        "packages/app/src/entry.tsx", "packages/app/e2e/regression/settings.spec.ts",
+        "packages/app/e2e/utils/settings-wsl.{fixture.tsx,html}"
       ],
-      "note": "LAB-3371 shows the installed app version in Desktop update settings and in the successful check notification. The Settings browser regression drives a successful check through the Desktop fixture."
+      "note": "LAB-3264: Desktop resolves its update network and feed from the configured profile and machine policy. Report disabled reasons and update states over IPC, restrict managed downloads to the policy origin and directory, and verify manual installers before revealing the file. LAB-3265: validate the signed product channel and restrict automatic and manual download fallback to the same signed release."
     },
     {
       "id": "CAT-05",

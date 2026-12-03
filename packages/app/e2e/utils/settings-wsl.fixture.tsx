@@ -3,6 +3,8 @@ import { createMemo, Show } from "solid-js"
 import { createStore, unwrap } from "solid-js/store"
 import { render } from "solid-js/web"
 import type { Bridge, BridgeMessage } from "@opencode/plugin/gui/host"
+import { UpdaterState } from "@opencode/plugin/gui/updater"
+import { Schema } from "effect"
 import type { SshItem, SshState } from "../../../gui-plugins/src/ssh/contract"
 import type { WslServerRuntime, WslServersState } from "../../../gui-plugins/src/wsl/contract"
 import { AppBaseProviders, AppInterface } from "../../src/app"
@@ -35,10 +37,14 @@ export function mount(input: {
   distros?: string | null
   /** Holds the distribution refresh job while inspecting disabled dialog controls. */
   busy?: string | null
-  /** Enables the updater Ipc. Use "up-to-date" for a successful check or pass an error message. */
+  /** Enables the updater Ipc; check and install reject with this message, which may be empty. */
   updater?: string | null
+  updaterState?: string | null
+  updaterCheckResult?: string | null
+  updaterDownloadError?: string | null
   groupedSettings?: boolean
   loginomWindow?: string | null
+  updaterVersion?: string | null
 }) {
   const root = document.getElementById("root")
 
@@ -50,6 +56,14 @@ export function mount(input: {
   const held = Promise.withResolvers<void>()
   const distros = input.distros?.split(",").filter(Boolean) ?? []
   const cliVersion = input.cli === "current" ? "current" : "old"
+
+  const updaterState = input.updaterState
+    ? Schema.decodeUnknownSync(Schema.fromJsonString(UpdaterState))(input.updaterState)
+    : undefined
+
+  const updaterCheckResult = input.updaterCheckResult
+    ? Schema.decodeUnknownSync(Schema.fromJsonString(UpdaterState))(input.updaterCheckResult)
+    : updaterState
 
   const storage = (name?: string) => {
     const item = (key: string) => (name ? `${name}:${key}` : key)
@@ -282,10 +296,22 @@ export function mount(input: {
           }
         }
 
-        if (request.ipc === "updater" && input.updater != null) {
-          if (input.updater === "up-to-date" && request.method === "check") return { status: "up-to-date" }
+        if (request.ipc === "updater" && input.updater != null) throw new Error(input.updater)
 
-          throw new Error(input.updater)
+        if (request.ipc === "updater" && updaterState) {
+          if (request.method === "download") {
+            const { version } = Schema.decodeUnknownSync(Schema.Struct({ version: Schema.String }))(request.input)
+
+            setStore("calls", (calls) => [...calls, `updater:download:${version}`])
+
+            if (input.updaterDownloadError != null) throw Error(input.updaterDownloadError)
+
+            return
+          }
+
+          setStore("calls", (calls) => [...calls, `updater:${request.method}`])
+
+          return request.method === "check" ? updaterCheckResult : null
         }
 
         const method = methods.get(request.ipc)?.[request.method]
@@ -303,6 +329,8 @@ export function mount(input: {
         if (ipc === "loginom-gui.window" && input.loginomWindow) return { available: true }
 
         if (ipc === "updater" && input.updater != null) return { available: true, state: { status: "idle" } }
+
+        if (ipc === "updater" && updaterState) return { available: true, state: updaterState }
 
         if (ipc === "wsl" || ipc === "ssh") return { available: true, state: snapshot(ipc) }
 
@@ -332,7 +360,7 @@ export function mount(input: {
 
     const platform: Platform = {
       platform: "desktop",
-      version: input.updater === "up-to-date" ? "2.3.0" : undefined,
+      version: updaterState && "0.5.0",
       os: "windows",
       windowID: "settings-wsl-test",
       openExternal: (url) => {
@@ -345,6 +373,8 @@ export function mount(input: {
     }
 
     if (input.storage === "async") platform.storage = storage
+
+    if (updaterState && input.updaterVersion) platform.version = input.updaterVersion
 
     function Interface() {
       const pluginServers = usePluginServers()
@@ -364,8 +394,10 @@ export function mount(input: {
     return (
       <PlatformProvider value={platform}>
         <AppBaseProviders locale={input.groupedSettings || input.loginomWindow ? "ru" : input.locale}>
-          <div hidden={input.groupedSettings || !!input.loginomWindow}>
-            <output aria-label={input.loginomWindow ? "Loginom actions" : "WSL actions"}>{store.calls.join(",")}</output>
+          <div hidden={input.groupedSettings || !!input.loginomWindow || !!updaterState}>
+            <output aria-label={updaterState ? "Updater actions" : input.loginomWindow ? "Loginom actions" : "WSL actions"}>
+              {store.calls.join(",")}
+            </output>
             {/* The WSL plugin's main side going away, as on a reload or failure, and coming back. */}
             <label>
               <input

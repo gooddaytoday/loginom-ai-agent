@@ -9,7 +9,7 @@ export default {
   "action.reload": "Reload to update",
   "action.reloading": "Reloading…",
   "toast.latest.title": "You're up to date",
-  "toast.latest.versionTitle": "You have the latest version {{version}}",
+  "toast.latest.desktopTitle": "You have the latest version",
   "toast.latest.description": "You're running the latest version of Loginom AI Agent.",
   "migration.title": "Move from Beta to Stable",
   "migration.description":

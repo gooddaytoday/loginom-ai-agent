@@ -7,7 +7,7 @@ export default {
   "action.download": "Скачать Loginom AI Agent",
   "action.installing": "Установка…",
   "toast.latest.title": "У вас последняя версия",
-  "toast.latest.versionTitle": "У вас последняя версия {{version}}",
+  "toast.latest.desktopTitle": "У вас последняя версия",
   "toast.latest.description": "Вы используете последнюю версию Loginom AI Agent.",
   "migration.title": "Перейти с Beta на Stable",
   "migration.description":

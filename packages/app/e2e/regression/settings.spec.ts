@@ -42,22 +42,65 @@ const contributors = "https://api.github.com/repos/anomalyco/opencode/contributo
 
 test.use({ serviceWorkers: "block" })
 
-for (const { locale, width, section, action, toast } of [
-  { locale: "ru", width: 1440, section: "Обновления", action: "Проверить сейчас", toast: "У вас последняя версия" },
-  { locale: "ru", width: 390, section: "Обновления", action: "Проверить сейчас", toast: "У вас последняя версия" },
-  { locale: "en", width: 1440, section: "Updates", action: "Check now", toast: "You have the latest version" },
+for (const { locale, width, version } of [
+  { locale: "ru", width: 1440, version: undefined },
+  { locale: "ru", width: 390, version: undefined },
+  { locale: "en", width: 1440, version: undefined },
+  ...[360, 390, 1440].map((width) => ({ locale: "ru", width, version: "0.0.0-dev-202612031234-dev" })),
+  { locale: "ru", width: 360, version: "0.5.0-beta.202612031234.123456" },
 ]) {
-  test(`desktop updates show the current version in Settings and after a check (${locale}, ${width}px)`, async ({ page }) => {
-    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+  const expectedVersion = version ?? "0.5.0"
+
+  test(`desktop updates show the entire version ${expectedVersion} (${locale}, ${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 })
     await mockWorkspace(page, { name: "Desktop Updates", sessions: [], seed: { locale } })
-    const query = new URLSearchParams({ server: SERVER, mode: "stopped", locale, updater: "up-to-date" })
+
+    const query = new URLSearchParams({
+      server: SERVER,
+      mode: "stopped",
+      locale,
+      "updater-state": JSON.stringify({ status: "idle" }),
+      "updater-check-result": JSON.stringify({ status: "up-to-date" }),
+    })
+
+    if (version) query.set("updater-version", version)
+
     await page.goto(`/e2e/utils/settings-wsl.html?${query}`)
 
-    const updates = page.getByRole("region", { name: section, exact: true })
+    const russian = locale === "ru"
+    const updates = page.getByRole("region", { name: russian ? "Обновления" : "Updates", exact: true })
 
-    await expect(updates.getByText("2.3.0", { exact: true })).toBeVisible()
-    await updates.getByRole("button", { name: action, exact: true }).click()
-    await expect(page.getByText(`${toast} 2.3.0`, { exact: true })).toBeVisible()
+    await expect(updates.getByText(expectedVersion, { exact: true })).toBeVisible()
+    await updates.getByRole("button", { name: russian ? "Проверить сейчас" : "Check now", exact: true }).click()
+
+    const toast = page.getByTestId(/^toast-v2-/).filter({
+      hasText: russian ? "У вас последняя версия" : "You have the latest version",
+    })
+
+    const versionText = toast.getByText(expectedVersion)
+
+    await expect(versionText).toBeVisible()
+
+    const overflow = await versionText.evaluate((text) => {
+      const toast = text.closest('[data-testid^="toast-v2-"]')
+
+      if (!toast) throw new Error("Missing update toast")
+
+      const card = toast.getBoundingClientRect()
+      const label = text.getBoundingClientRect()
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      const content = range.getBoundingClientRect()
+
+      return Math.max(
+        Math.max(card.left, label.left) - content.left,
+        content.right - Math.min(card.right, label.right),
+        Math.max(card.top, label.top) - content.top,
+        content.bottom - Math.min(card.bottom, label.bottom),
+      )
+    })
+
+    expect(overflow, "version text extends outside the visible toast").toBeLessThanOrEqual(1)
   })
 }
 
