@@ -713,7 +713,7 @@ for (const reload of [false, true]) {
 }
 
 for (const newTimeline of [false, true]) {
-  test(`keeps the confirmation active while the final reply is updated (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
+  test(`keeps the confirmation active when final reply text is replayed (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
     const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, { newTimeline })
     const replace = card.getByRole("button", { name: "Заменить исходный…" })
     const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
@@ -732,8 +732,10 @@ for (const newTimeline of [false, true]) {
     await replace.click()
     await expect(dialog).toBeVisible()
     await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
-    await timeline.send(partUpdated({ ...textPart(finalPartID, "Сценарий продаж обновлён."), messageID: finalMessageID }))
-    await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeAttached()
+    const staleReply = "Сценарий продаж обновлён."
+    await timeline.send(partUpdated(textPart(finalPartID, staleReply, finalMessageID)))
+    await expect(page.getByText("Внёс изменения в копию пакета.", { exact: true })).toBeAttached()
+    await expect(page.getByText(staleReply, { exact: true })).toHaveCount(0)
     await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
     expect(calls).toEqual([])
     await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
@@ -1727,11 +1729,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   const step = assistantMessage([], result)
   const read = retryReadPart(runningRead)
   await timeline.transport.waitForConnection()
-  await timeline.send([
-    stepStarted(step),
-    ...partUpdated({ ...read, messageID: result.id }),
-    messageUpdated(step),
-  ])
+  await timeline.send([stepStarted(step), ...partUpdated({ ...read, messageID: result.id })])
   await timeline.waitForPart(read.id)
   await expect(pending).toBeVisible()
   await expect(succeeded).toHaveCount(0)
@@ -1746,7 +1744,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   )
   const pollEvents = partUpdated({ ...poll, messageID: result.id })
   history.push(assistantMessage([read, poll], result))
-  await timeline.send(pollEvents)
+  await timeline.send([...pollEvents, messageUpdated(step)])
   await expect(succeeded).toBeVisible()
   const receiptRow = page.locator('[data-timeline-part-id="prt_loginom_read_poll"]')
   await expect(receiptRow.getByText("Вы повторили шаг", { exact: true })).toBeVisible()
@@ -2519,7 +2517,12 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
   await expect(page.locator('[data-timeline-part-id="prt_hidden_execute"]')).toHaveCount(0)
   expect(loadedOlderPage).toBe(0)
 
-  await timeline.send(partUpdated({ ...inspection("prt_cold_resolved", operationId), messageID: latest.id }))
+  const resolved = assistantMessage([], { id: "msg_cold_resolved", created: 1700000004000 })
+  await timeline.send([
+    stepStarted(resolved),
+    ...partUpdated({ ...inspection("prt_cold_resolved", operationId), messageID: resolved.id }),
+    messageUpdated(resolved),
+  ])
   await expect(page.locator('[data-timeline-part-id="prt_cold_resolved"]')).toBeVisible()
   await expect(button).toHaveCount(0)
   await expect(attention).toHaveCount(0)
@@ -2645,8 +2648,10 @@ test("Loginom: never offers a successful historical write retry again", async ({
   await page.reload()
   await expect(page.getByRole("button", { name: "Проверить состояние", exact: true })).toBeEnabled()
   await expect(page.locator('[data-timeline-part-id="prt_old_not_applied"]')).toHaveCount(0)
-  await timeline.send(
-    partUpdated({
+  const resolved = assistantMessage([], { id: "msg_new_resolution", created: 1700000006000 })
+  await timeline.send([
+    stepStarted(resolved),
+    ...partUpdated({
       ...toolPart(
         "prt_new_resolution",
         "loginom_dock_operation_inspect",
@@ -2656,9 +2661,10 @@ test("Loginom: never offers a successful historical write retry again", async ({
           metadata: { loginom: { v: 1, operationId: "other-unresolved", state: "settled", status: "SUCCEEDED" } },
         },
       ),
-      messageID: latest.id,
+      messageID: resolved.id,
     }),
-  )
+    messageUpdated(resolved),
+  ])
 
   await expect(page.locator('[data-timeline-part-id="prt_new_resolution"]')).toBeVisible()
   await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)

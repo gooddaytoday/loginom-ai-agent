@@ -353,11 +353,23 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
       }, testInfo) => {
         const second = "ses_gesture_destination"
         const content = Array.from({ length: 60 }, (_, index) => `Read output ${index}.`).join("\n\n")
+        const secondAssistant = "msg_gesture_destination_reply"
+        const secondPart = "prt_gesture_destination_stream"
+        const source = [userMessage(), assistantMessage([textPart("prt_session_gesture", content)], { completed: false })]
+        const destination = [
+          userMessage(undefined, { id: "msg_gesture_destination_prompt" }),
+          assistantMessage(
+            [textPart("prt_gesture_destination_history", content, secondAssistant), textPart(secondPart, "", secondAssistant)],
+            { id: secondAssistant, parentID: "msg_gesture_destination_prompt", completed: false },
+          ),
+        ]
 
         const fixture = await setupTimeline(page, {
           tabs: [sessionID, second],
           sessions: [session(), session({ id: second, title: "Second gesture session" })],
-          messages: [userMessage(), assistantMessage([textPart("prt_session_gesture", content)], { completed: false })],
+          messages: source,
+          pageMessages: (id) => ({ items: id === second ? destination : source }),
+          sessionStatus: { [sessionID]: { type: "busy" }, [second]: { type: "busy" } },
           viewport: { width, height: 900 },
         })
 
@@ -411,8 +423,9 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
         await oldRoot.dispose()
 
         const delta = partDelta(
-          "prt_session_gesture",
-          `\n\n${Array.from({ length: 30 }, (_, index) => `Newly streamed ${index}.`).join("\n\n")}`,
+          secondPart,
+          Array.from({ length: 30 }, (_, index) => `Newly streamed ${index}.`).join("\n\n"),
+          secondAssistant,
         )
 
         if (delta.type !== "session.text.delta") throw new Error("Expected a text delta")
@@ -679,7 +692,7 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
                         "prt_target_reading",
                         Array.from({ length: 25 }, (_, index) => `Reading ${index}.`).join("\n\n"),
                       ),
-                      textPart("prt_target_heading", "Heading text"),
+                      textPart("prt_target_heading", ""),
                     ],
                 { completed: false },
               ),
@@ -692,6 +705,7 @@ for (const device of ["Pixel 7", "iPhone 13"]) {
           const hidden = page.locator(`${thumbSelector}[data-visible="false"]`)
           const heading = page.locator(`[data-timeline-part-id="${renderedPartID("prt_target_heading")}"]`)
           const last = detach === "scroll" ? page.getByText("Part 79.", { exact: true }) : heading
+          if (detach === "stream") await fixture.send(partDelta("prt_target_heading", "Heading text"))
           await expect(last).toBeVisible({ timeout: APP_READY_TIMEOUT })
           await expect(last).toBeInViewport()
           await page.evaluate(() => document.fonts.ready)
