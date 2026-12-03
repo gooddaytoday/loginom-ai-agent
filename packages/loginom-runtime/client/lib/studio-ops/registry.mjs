@@ -1,0 +1,22 @@
+import {storageCopyOp} from './storage-copy.mjs';
+import {moduleScenarioOp} from './module-scenario.mjs';
+
+export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp]);
+const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
+export const findStudioOp = name => byTool.get(name) ?? null;
+
+// Studio receipt reads and module navigation cannot approve a reconnect gesture.
+export function withConnectedStudio(code,binding) {
+  if (!binding) throw Error('Prepare the Loginom storage binding first');
+  return `async page=>{
+    const connected=await page.evaluate(b=>{
+      const prep=globalThis.__loginomDockPreparationV1,app=globalThis.bg?.app;
+      const main=app?.Application?.FInstance?.FMainForm,conn=main?.FMapTree?.FServerConnection;
+      return prep?.document===document && prep.id===b.document_id && location.origin===b.origin
+        && app?.Version===b.loginom_build && conn?.Connected===true && conn.UserName===b.loginom_account
+        && main.FReconnecting!==true && !prep.connectionGuard?.get(b.session_id)?.pending;
+    },${JSON.stringify(binding)});
+    if (!connected) throw Error('Original Studio connection unavailable');
+    return (${code})(page);
+  }`;
+}

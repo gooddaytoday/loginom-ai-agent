@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+
+const origin='https://studio.example';
+const prefix='MF;TF-1';
+const tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';
+const base='Сервер>Пакеты>Пакет';
+const crumbTid=path=>prefix+';cnrNaviMode;b.s_'+path;
+const moduleTid=prefix+';PackageListForm;headercontainer;title_Контроль';
+const targetTid=prefix+';ListViewForm;MapTreeForm;colNavigation_'+base+'>Контроль>Сценарий';
+const graphTid=prefix+';ModelForm;cmpDiagram';
+
+export function modulePage({lostClick=false,duplicate=false,changeOwner=false}={}) {
+  class PackageTreeNode {}
+  class WorkFlowTreeNode {}
+  class ModelForm {}
+  const pkg=new PackageTreeNode(), module={ParentNode:pkg}, targetModule={ParentNode:pkg};
+  const source=Object.assign(new WorkFlowTreeNode(),{ParentNode:module});
+  const target=Object.assign(new WorkFlowTreeNode(),{ParentNode:targetModule});
+  module.FWorkflowNode=source;
+  targetModule.FWorkflowNode=target;
+  const connection={Connected:true, Session:{}, UserName:'worker',FRemoteSession:{}};
+  const tabController={Node:{data:{node:source}},FController:new ModelForm()};
+  const tabEl=element(tabTid,'',true);
+  const pkgCrumb=element(crumbTid(base),'Пакет',false,pkg);
+  const moduleCard=element(moduleTid,'Контроль');
+  const scenarioRow=element(targetTid,'Сценарий');
+  const graph=element(graphTid);
+  tabController.FController.FDiagram={FmxGraph:{container:graph}};
+  const fixedCrumbs=[element(crumbTid('Сервер'),'Сервер'),element(crumbTid('Сервер>Пакеты'),'Пакеты'),pkgCrumb];
+  const unitCrumb=element(crumbTid(base+'>Модуль1'),'Модуль1',false,module);
+  const targetCrumb=element(crumbTid(base+'>Контроль'),'Контроль',false,targetModule);
+  const labels=[...fixedCrumbs,unitCrumb,element(crumbTid(base+'>Модуль1>Сценарий'),'Сценарий',false,source)];
+  const workflowRef={workflow_id:'old',tab_tid:tabTid,prefix,navigation_path:labels.map(({tid,textContent})=>({tid,label:textContent}))};
+
+  let controls=[...labels,graph];
+  const gestures=[];
+  function element(tid,textContent='',active=false,node=null) {
+    return {tid,id:tid,textContent,node,isConnected:true,getAttribute:()=>tid, getBoundingClientRect:()=>({width:20,height:20}),
+      classList:{contains:()=>active}};
+  }
+  const document={querySelectorAll(selector){
+    const elems=[tabEl,...controls];
+    if(selector.startsWith('[data-tid^='))return elems.filter(e=>e.tid.startsWith(JSON.parse(selector.slice(11,-1))));
+    if(selector.startsWith('[data-tid='))return elems.filter(e=>e.tid===JSON.parse(selector.slice(10,-1)));
+    return [];
+  }};
+  const state={id:'doc',document,receipts:new Map([['open',{phase:'verified',workflowId:'old',
+    packageNode:pkg,tab:tabEl,crumbs:workflowRef.navigation_path,stepWorkflowNode:source,
+    stepSession:{connection,nativeSession:connection.Session,account:connection.UserName,remote:connection.FRemoteSession},
+    request:JSON.stringify({session:'session',intent:'new_draft',packagePath:null,workflowRef:null})
+  }]])};
+  const ctx=vm.createContext({document,location:{origin,pathname:'/app/'},getComputedStyle:()=>({visibility:'visible',display:'block'}),
+    __loginomDockPreparationV1:state, Ext:{getCmp(id){
+      const e=[tabEl,...controls].find(item=>item.id===id);
+      return e&&{el:{dom:e},_node:{data:{node:e.node}}};
+    }},bg:{app:{Version:'7.4.2',PackageTreeNode,WorkFlowTreeNode,ModelForm,
+      Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection},Items:{Workspace:{getActiveTab:()=>({Controller:tabController})}}}}}
+    }}});
+  const setNode=node=>{tabController.Node.data.node=node;};
+  const gesture=(tid,options)=>{
+    if(options.trial){if(changeOwner&&tid===moduleTid)connection.UserName='changed';return;}
+    gestures.push(tid);
+    switch(tid){
+      case pkgCrumb.tid:
+        setNode(pkg);
+        controls=[...fixedCrumbs,moduleCard,...(duplicate?[element(moduleTid,moduleCard.textContent)]:[])];
+        break;
+      case moduleTid:
+        setNode(targetModule);
+        controls=[...fixedCrumbs,targetCrumb,scenarioRow];
+        break;
+      case targetTid:
+        setNode(target);
+        controls=[...fixedCrumbs,targetCrumb,element(crumbTid(base+'>Контроль>Сценарий'),'Сценарий',false,target),graph];
+        if(lostClick)throw Error('Click acknowledgement lost');
+        break;
+      default:
+        assert.fail('Unexpected UI gesture');
+    }
+  };
+  const page={evaluate:(fn,input)=>{ctx.input=input;return vm.runInContext('('+fn.toString()+')(input)',ctx);},
+    locator:selector=>{
+      const tid=JSON.parse(selector.slice(10,-1));
+      const e=[tabEl,...controls].find(item=>item.tid===tid);
+      return {elementHandle:async()=>Object.assign(e,{click:async options=>gesture(tid,options),dblclick:async options=>gesture(tid,options),dispose:async()=>{}})};
+    },waitForTimeout:async()=>{}};
+  const prepared={status:'READY',target:{loginom_build:'7.4.2'},operation_id:'open',document_id:'doc',loginom_account:'worker',
+    workflow_ref:workflowRef,package_ref:{path:null,persisted:false},created_draft:true};
+  const metadata={sessionId:'session',workspaceReady:true,workflowRef,
+    workspacePreparation:{operation_id:'open',identity:JSON.stringify({operation_id:'open',intent:'new_draft'}),state:prepared}};
+  return {page,metadata,state,gestures,origin,expectedGestures:[pkgCrumb.tid,moduleTid,targetTid]};
+}

@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {createBridge} from '../lib/bridge.mjs';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {createActionRuntime} from '../lib/executor.mjs';
+import {STUDIO_OPS, findStudioOp} from '../lib/studio-ops/registry.mjs';
+import {createUserWorkflowBindings} from '../lib/user-workflow.mjs';
+import {modulePage} from './support/module-scenario-page.mjs';
+
+const op = findStudioOp('dock_module_scenario_open');
+const request = {operation_id:'switch',module_label:'Контроль'};
+
+test('the local catalog exposes a unique module operation in the user profile without storage directories', () => {
+  assert.equal(new Set(STUDIO_OPS.map(op=>op.tool.name)).size, STUDIO_OPS.length);
+  assert.equal(new Set(STUDIO_OPS.map(op=>op.action.action_key)).size, STUDIO_OPS.length);
+  assert.equal(op.action.action_key,'module.scenario.open');
+  assert.equal(op.enabled({userProfile:true,config:{}}),true);
+  assert.equal(op.enabled({userProfile:false,config:{}}),false);
+  assert.equal(findStudioOp('dock_storage_copy').enabled({userProfile:true,config:{}}),false);
+  assert.equal(findStudioOp('browser_run_code_unsafe'),null);
+});
+
+function fixture(options={}) {
+  const ui=modulePage(options);
+  const records=[], bindings=createUserWorkflowBindings();
+  bindings.remember(ui.metadata.workspacePreparation.state);
+  const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map()},
+    studioWorkspace:{metadata:ui.metadata,loginomUrl:ui.origin+'/app/',remember:state=>bindings.remember(state),save:async()=>{}},
+    onRecord:async event=>records.push(event),
+    execute:async code=>{
+      if(code.includes('function workspaceUiCapability('))return {action_key:'workspace.observe',action_revision:'1',
+        operation_id:'read-ui',phase:'observed',status:'SUCCEEDED',effect_possible:false,error:null,trace:[],
+        output:{origin:ui.origin,loginom_build:'7.4.2',authenticated:true,workflow_ref:ui.metadata.workflowRef,ui:{elements:[]}}};
+      const result=await runInNewContext(code)(ui.page);
+      if(options.lostReply&&code.includes('function browserReceipt(')&&!code.includes('"receipt_read":true'))throw Error('MCP reply lost');
+      return structuredClone(result);
+    }});
+  return {...ui,runtime,records,bindings};
+}
+
+test('MOD-05 opens the exact module, publishes its new workflow and supersedes the source',async()=>{
+  const f=fixture();
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'SUCCEEDED',JSON.stringify(result));
+  assert.deepEqual(f.gestures,f.expectedGestures);
+  const ref=result.output.workflow_ref;
+  assert.equal(ref.navigation_path.at(-2).label,request.module_label);
+  assert.notEqual(ref.workflow_id,'old');
+  assert.equal(f.state.receipts.get('open').phase,'superseded');
+  assert.equal(f.metadata.workflowRef.workflow_id,ref.workflow_id);
+  assert.equal(f.bindings.expandNodeDelete({document_id:'doc',workflow_ref:ref}).workflow_ref.workflow_id,ref.workflow_id);
+  assert.throws(()=>f.bindings.expandNodeDelete({document_id:'doc',workflow_ref:{workflow_id:'old'}}),/UNKNOWN_PREPARED_WORKFLOW/);
+  assert.deepEqual(f.records.map(r=>r.phase),['studio_op_admitted','studio_op_completed']);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+});
+
+test('inspection reconciles a lost MCP reply, publishes once, and an older replay cannot change the active workflow', async()=>{
+  const f=fixture({lostReply:true});
+  const first=await f.runtime.runStudioOp(op,request);
+  assert.equal(first.status,'AMBIGUOUS');
+  assert.equal(first.cleanup_complete,false);
+  assert.ok(f.records.some(e=>e.phase==='studio_op_unconfirmed' && e.operation_id==='switch' && e.outcome.status==='AMBIGUOUS'));
+  assert.equal(f.metadata.workflowRef.workflow_id,'old');
+  assert.equal(f.runtime.hasActiveWork(),true);
+  assert.throws(()=>f.runtime.assertPreparationAllowed(),/uncertain/);
+  const currentOperation=await f.runtime.inspect();
+  assert.equal(currentOperation.output.state,'pending');
+  assert.equal(f.metadata.workflowRef.workflow_id,'old');
+  const inspected=await f.runtime.inspect({operationId:request.operation_id});
+  assert.equal(inspected.output.state,'resolved');
+  assert.equal(inspected.output.outcome.status,'SUCCEEDED');
+  const current=inspected.output.outcome.output.workflow_ref.workflow_id;
+  assert.equal(f.metadata.workflowRef.workflow_id,current);
+  for(const name of ['inspect','retry']){
+    const replay=name==='inspect'?await f.runtime.inspect({operationId:request.operation_id}):await f.runtime.runStudioOp(op,request);
+    assert.equal(replay.status,'SUCCEEDED');
+  }
+  assert.deepEqual(f.gestures,f.expectedGestures);
+});
+
+test('a lost final gesture stays pending until explicit recovery observes the exact target; no gesture is repeated', async()=>{
+  const f=fixture({lostClick:true});
+  assert.equal((await f.runtime.runStudioOp(op,request)).status,'AMBIGUOUS');
+  assert.equal(f.metadata.workspaceReady,true);
+  assert.equal(f.metadata.workspacePreparation.operation_id,'open');
+  const held=await f.runtime.inspect({operationId:'switch'});
+  assert.equal(held.output.state,'pending');
+  assert.deepEqual(held.output.recovery_options,['accept_observed_state']);
+  await assert.rejects(()=>f.runtime.recover('switch',{recoveryOperationId:'escape',strategy:'restore_control'}));
+  await assert.rejects(()=>f.runtime.recover('switch',{recoveryOperationId:'bad',strategy:'accept_observed_state',observationId:'stale'}));
+  const observation=await f.runtime.observe({scope:'all'});
+  const args={recoveryOperationId:'proof',strategy:'accept_observed_state',observationId:observation.output.observation_id};
+  const verified=await f.runtime.recover('switch',args);
+  assert.equal(verified.status,'SUCCEEDED',JSON.stringify(verified));
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.deepEqual(await f.runtime.recover('switch',args),verified);
+  assert.equal(f.metadata.workflowRef.workflow_id,verified.output.workflow_ref.workflow_id);
+  assert.deepEqual(f.gestures,f.expectedGestures);
+});
+
+test('inspection cannot publish a successful lost reply after the native account changes',async()=>{
+  const f=fixture({lostReply:true});
+  assert.equal((await f.runtime.runStudioOp(op,request)).status,'AMBIGUOUS');
+  f.state.receipts.get('open').stepSession.connection.UserName='changed';
+  const inspected=await f.runtime.inspect({operationId:'switch'});
+  assert.equal(inspected.output.state,'pending');
+  assert.equal(f.metadata.workflowRef.workflow_id,'old');
+  assert.deepEqual(f.gestures,f.expectedGestures);
+});
+
+test('already on the exact module is a verified no-op',async()=>{
+  const f=fixture(), before=f.metadata.workspacePreparation;
+  const result=await f.runtime.runStudioOp(op,{...request,module_label:'Модуль1'});
+  assert.equal(result.status,'SUCCEEDED');
+  assert.equal(result.effect_possible,false);
+  assert.deepEqual(f.gestures,[]);
+  assert.equal(f.metadata.workspacePreparation,before);
+});
+
+for (const options of [{duplicate:true},{changeOwner:true}]) test('MOD-05 stops before the next gesture when '+Object.keys(options)[0],async()=>{
+  const f=fixture(options);
+  assert.equal((await f.runtime.runStudioOp(op,request)).status,'AMBIGUOUS');
+  assert.deepEqual(f.gestures,f.expectedGestures.slice(0,1));
+  assert.equal(f.metadata.workflowRef.workflow_id,'old');
+  assert.equal(f.runtime.hasUnsettledWork(),true);
+  const observed=await f.runtime.observe({});
+  await assert.rejects(()=>f.runtime.recover('switch',{strategy:'accept_observed_state',recoveryOperationId:'proof',
+    observationId:observed.output.observation_id}),/does not prove/);
+  assert.equal(f.runtime.hasUnsettledWork(),true);
+  assert.deepEqual(f.gestures,f.expectedGestures.slice(0,1));
+});
+
+test('the MCP route gates preparation, preserves its structured receipt and retains the host lease until inspection',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'studio-module-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const ui=modulePage();
+  const release=JSON.parse(await readFile(new URL('../../../product/loginom-release.json',import.meta.url),'utf8'));
+  const browser=new Server({name:'studio-fixture',version:'1'},{capabilities:{tools:{}}});
+  browser.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:'browser_run_code_unsafe',inputSchema:{type:'object'}}]}));
+  browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
+    const code=params.arguments.code;
+    const value=await runInNewContext(code)(ui.page);
+    if(code.includes('function browserReceipt(')&&!code.includes('"receipt_read":true'))throw Error('Studio reply was lost');
+    return {content:[{type:'text',text:JSON.stringify(value)}]};
+  });
+  const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
+  const client=new Client({name:'module-agent',version:'1'});
+  const metadata={...ui.metadata,workspaceReady:false,client:'test',clientRevision:'d'.repeat(64),skillRevision:'a'.repeat(64),
+    targetIdentity:{loginom_build:'7.4.2'},storageBinding:{origin:ui.origin,session_id:'session',document_id:'doc',loginom_build:'7.4.2',loginom_account:'worker'}};
+  let bridge;
+  try {
+    await browser.connect(serverTransport);
+    bridge=await createBridge({mode:'executor-replay',resultProfile:'user-v1',bundledCatalog:true,
+      loginomUrl:ui.origin+'/app/',stateDir:directory,storageDirectories:{inputs:'/user',packages:'/user',exports:'/user'},
+      actionManifestUri:release.actionManifestUri,actionManifestSha256:release.actionManifestSha256},
+      {directory,metadata,artifactStore:await createArtifactStore({directory:join(directory,'input')}),save:async()=>{}},{browserTransport});
+    const [agentTransport,bridgeTransport]=InMemoryTransport.createLinkedPair();
+    await Promise.all([bridge.server.connect(bridgeTransport),client.connect(agentTransport)]);
+    const call=(name,args)=>client.callTool({name,arguments:args});
+    const catalog=await client.listTools();
+    assert.deepEqual(catalog.tools.find(t=>t.name===op.tool.name).inputSchema.required,['operation_id','module_label']);
+    const blocked=await call(op.tool.name,request);
+    assert.equal(blocked.isError,true);
+    assert.match(blocked.content[0].text,/NOT_READY/);
+    metadata.workspaceReady=true;
+    const invalid=await call(op.tool.name,{operation_id:'switch',module_name:'Контроль'});
+    assert.equal(invalid.isError,true);
+    assert.deepEqual(ui.gestures,[]);
+    const switched=await call(op.tool.name,request);
+    assert.deepEqual(JSON.parse(switched.content[0].text),switched.structuredContent);
+    assert.equal(switched.structuredContent.status,'AMBIGUOUS');
+    assert.equal(bridge.hasActiveWork(),true);
+    assert.equal(bridge.hasUnsettledWork(),true);
+    const refused=await call('dock_operation_recover',{operation_id:'switch',strategy:'restore_control',recovery_operation_id:'escape'});
+    assert.equal(JSON.parse(refused.content[0].text).error.code,'REQUEST_REJECTED');
+    const inspected=await call('dock_operation_inspect',{operation_id:'switch'});
+    assert.equal(JSON.parse(inspected.content[0].text).output.outcome.status,'SUCCEEDED',JSON.stringify(inspected));
+    assert.equal(bridge.hasUnsettledWork(),false);
+    assert.equal(metadata.workflowRef.navigation_path.at(-2).label,'Контроль');
+    assert.deepEqual(ui.gestures,ui.expectedGestures);
+  }finally{await client.close();await bridge?.close();await browser.close();}
+});

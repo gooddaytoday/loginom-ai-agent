@@ -34,7 +34,7 @@ import { createUserWorkflowBindings, userNodeTool, userActionTool, userActionInv
 import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBinding, parsePackageCleanupResult } from './package-cleanup.mjs';
 import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
-import {storageCopyTool} from './storage-copy.mjs';
+import {STUDIO_OPS, findStudioOp, withConnectedStudio} from './studio-ops/registry.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 
@@ -272,6 +272,8 @@ export async function createBridge(config, session, { browserTransport: managedB
         cacheDirectory:join(session.directory,'server-cache'),
         ...(replay?createCandidateNodeSupport({targetOrigin:config.loginomUrl?new URL(config.loginomUrl).origin:undefined,targetBuild:pinned.compatibility?.loginom_build,storageDirectories:config.storageDirectories,redactor}):{}),
         getStorageBinding: () => session.metadata.storageBinding ?? null,
+        studioWorkspace: {metadata:session.metadata, loginomUrl:config.loginomUrl,
+          remember:state=>userWorkflows.remember(state), save:()=>session.save(catalog)},
         getPreparationReceipt: operationId => {
           const preparation=session.metadata.workspacePreparation;
           return operationId===preparation?.operation_id&&session.metadata.workspaceReady===true
@@ -284,9 +286,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         ...(userProfile && config.storageDirectories && reauthenticateReload ? {
           reopenNodePackage: input => reopenNodePackage({...input,saveWorkspace:()=>session.save(catalog)}),
         } : {}),
-        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, ...options } = {}) => {
+        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, studioReadOnlyConnection, ...options } = {}) => {
         const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
-          code: config.storageDirectories ? withStorageIdentity(code, session.metadata.storageBinding, options.storageSession, onPendingReconnect) : code,
+          code: !config.storageDirectories ? code : studioReadOnlyConnection ? withConnectedStudio(code, session.metadata.storageBinding)
+            : withStorageIdentity(code, session.metadata.storageBinding, options.storageSession, onPendingReconnect),
         } }, undefined, options);
         try{return parseCapabilityResult(response,{redactor});}
         catch(error){
@@ -300,11 +303,11 @@ export async function createBridge(config, session, { browserTransport: managedB
       } });
     }
     const groups = selectToolGroups(config.mode ?? 'classic', {
-      remoteTools, browserTools,
+      remoteTools:remoteTools.filter(tool=>!findStudioOp(tool.name)), browserTools:browserTools.filter(tool=>!findStudioOp(tool.name)),
       commonLocalTools: [diagnosticTool, clipboardTool, prepareTool],
       executorLocalTools: [diagnosticTool, prepareTool, workspaceObserveTool, ...(actionRuntime?.tools ?? [])],
     });
-    const storageCopyEnabled = actionRuntime && userProfile && config.storageDirectories;
+    const enabledStudioOps = actionRuntime ? STUDIO_OPS.filter(op => op.enabled({userProfile, config})) : [];
     if (userProfile) {
       groups.remote=groups.remote.filter(tool=>['find','search','read','grep','glob','list','tree'].includes(tool.name));
       groups.local=groups.local.filter(tool=>!['dock_ui_action','dock_artifact_upload','dock_artifact_verify'].includes(tool.name))
@@ -315,7 +318,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               cleanup_complete:userResultSchema.properties.cleanup_complete},
             additionalProperties:false,oneOf:[userResultSchema,javascriptSourceReceiptSchema,javascriptContextReceiptSchema]}:userResultSchema}:isServerDownloadTool(tool.name)?{...tool,outputSchema:userResultSchema}:userActionTool(tool));
     }
-    if (storageCopyEnabled) groups.local.push(storageCopyTool);
+    groups.local.push(...enabledStudioOps.map(op => op.tool));
     const catalog = combineCatalogs(groups);
     const describeTool=catalog.tools.find(tool=>tool.name==='dock_action_describe');
     if (actionRuntime) {
@@ -326,7 +329,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         if(catalog.tools.some(t=>t.name===name))catalog.routes.set(name,'action');
       for(const tool of actionRuntime.tools.filter(tool=>isNodeApiTool(tool.name)))catalog.routes.set(tool.name,'action');
       for(const tool of actionRuntime.tools.filter(tool=>isServerDownloadTool(tool.name)))catalog.routes.set(tool.name,'action');
-      if (storageCopyEnabled) catalog.routes.set(storageCopyTool.name, 'action');
+      for (const op of enabledStudioOps) catalog.routes.set(op.tool.name, 'action');
     }
     await session.save(catalog);
     // The recovery lease is a temporary part of the catalog outside its hashed static tools.
@@ -601,12 +604,12 @@ export async function createBridge(config, session, { browserTransport: managedB
           }) }] };
         }
         if (owner === 'action') {
-          if (request.params.name === storageCopyTool.name) return await dockGate(storageCopyTool.name, async () => {
+          const studioOp = findStudioOp(request.params.name);
+          if (enabledStudioOps.includes(studioOp)) return await dockGate(studioOp.tool.name, async () => {
             requirePreparedWorkspace(session.metadata);
             const args = request.params.arguments ?? {};
-            validateActionParameters(storageCopyTool.inputSchema, args);
-            const outcome = await actionRuntime.copyStorage(args, {signal: extra.signal});
-            await logResult(storageCopyTool.name, outcome);
+            const outcome = await actionRuntime.runStudioOp(studioOp, args, {signal: extra.signal});
+            await logResult(studioOp.tool.name, outcome);
             const result = compactActionResult(outcome);
             return {...actionReply(result, {userProfile}), structuredContent: result};
           });
@@ -967,7 +970,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           const reply=actionReply(failure,{userProfile});
           // A rejected request is not a job snapshot. Preserve its recovery data
           // as an MCP error; outputSchema applies to successful tool responses.
-          if(isNodeApiTool(request.params.name)||isServerDownloadTool(request.params.name)||request.params.name===storageCopyTool.name)reply.isError=true;
+          if(isNodeApiTool(request.params.name)||isServerDownloadTool(request.params.name)||findStudioOp(request.params.name))reply.isError=true;
           return reply;
         }
         return { isError: true, content: [{ type: 'text', text: message }] };

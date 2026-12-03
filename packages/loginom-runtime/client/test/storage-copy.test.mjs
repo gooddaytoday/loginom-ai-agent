@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {createActionRuntime} from '../lib/executor.mjs';
+import {findStudioOp} from '../lib/studio-ops/registry.mjs';
+
+const copy = findStudioOp('dock_storage_copy');
 
 const path = '/user/sales/sales.csv';
 const destination = '/user/sales/sales — копия.csv';
@@ -63,7 +66,7 @@ function fixture({occupied = false, racing = false, corrupt = false, lostReply =
 
 test('FILES-01 verifies the original bytes and the new file in the same folder', async () => {
   const {runtime, files, contents, calls, streams} = fixture();
-  const result = await runtime.copyStorage(request);
+  const result = await runtime.runStudioOp(copy, request);
   assert.equal(result.status, 'SUCCEEDED');
   assert.equal(result.output.destination, destination);
   assert.equal(result.output.bytes_verified, true);
@@ -75,17 +78,17 @@ test('FILES-01 verifies the original bytes and the new file in the same folder',
   assert.ok(calls.slice(0, write).some(([method, value]) => method === 'stat' && value === path));
   assert.ok(calls.slice(write + 1).some(([method, value]) => method === 'stat' && value === destination));
   assert.equal(streams.size, 0);
-  assert.deepEqual(await runtime.copyStorage(request), result);
+  assert.deepEqual(await runtime.runStudioOp(copy, request), result);
   assert.equal(calls.filter(([method]) => method === 'copy').length, 1);
 });
 
 test('FILES-01 refuses foreign paths and leaves existing files intact even on a race', async () => {
   const foreign = fixture();
-  await assert.rejects(() => foreign.runtime.copyStorage({...request, path: '/another/sales.csv'}), /selected Loginom directory/);
+  await assert.rejects(() => foreign.runtime.runStudioOp(copy, {...request, path: '/another/sales.csv'}), /selected Loginom directory/);
   assert.deepEqual(foreign.calls, []);
   for (const options of [{occupied: true}, {racing: true}]) {
     const {runtime, files, contents, calls, streams} = fixture(options);
-    const result = await runtime.copyStorage(request);
+    const result = await runtime.runStudioOp(copy, request);
     assert.equal(result.status, 'NOT_APPLIED');
     assert.equal(result.error.code, 'STORAGE_COPY_DESTINATION_EXISTS');
     assert.equal(result.effect_possible, false);
@@ -98,10 +101,10 @@ test('FILES-01 refuses foreign paths and leaves existing files intact even on a 
 
 test('FILES-01 inspects a lost reply using the original receipt without dispatching a second copy', async () => {
   const {runtime, calls} = fixture({lostReply: true});
-  const result = await runtime.copyStorage(request);
+  const result = await runtime.runStudioOp(copy, request);
   assert.equal(result.status, 'AMBIGUOUS');
   assert.equal(runtime.hasUnsettledWork(), true);
-  await assert.rejects(() => runtime.copyStorage({...request, operation_id: 'second-copy'}), /pending/);
+  await assert.rejects(() => runtime.runStudioOp(copy, {...request, operation_id: 'second-copy'}), /pending/);
   const inspected = await runtime.inspect({operationId: request.operation_id});
   assert.equal(inspected.output.outcome.status, 'SUCCEEDED');
   assert.equal(inspected.output.outcome.output.destination, destination);
@@ -111,7 +114,7 @@ test('FILES-01 inspects a lost reply using the original receipt without dispatch
 
 test('FILES-01 does not confirm a copy with different bytes', async () => {
   const {runtime, calls, streams} = fixture({corrupt: true});
-  const result = await runtime.copyStorage(request);
+  const result = await runtime.runStudioOp(copy, request);
   assert.equal(result.status, 'AMBIGUOUS');
   assert.equal(result.output.bytes_verified, undefined);
   assert.equal(streams.size, 0);

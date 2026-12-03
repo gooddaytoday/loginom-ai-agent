@@ -4,7 +4,7 @@ import {browserDownloadsPath} from './browser-downloads.mjs';
 import {journalCopy} from './execution-journal.mjs';
 import {readSavedPackageState} from './package-persistence.mjs';
 import {requireStorageDestination,requireExportDestination,storageTidSuffix,createServerSourceRegistry,createServerDownloadRegistry,requireServerDownloadFormat,serverDownloadTools,storageListPattern,listStorageDirectory,readStorageDestination} from './storage-policy.mjs';
-import {storageCopyAction,storageCopyBrowserCode,storageCopyPaths} from './storage-copy.mjs';
+import {STUDIO_OPS} from './studio-ops/registry.mjs';
 import {preflightExcelExportDestination} from './exports-excel-procedure.mjs';
 import {buildNodeReadRequest,NODE_READ_MODE} from './node-read-contract.mjs';
 import {resolveArtifactUploadConflict} from './artifact-upload-conflict.mjs';
@@ -45,7 +45,7 @@ const operationInspectTool = { name: 'dock_operation_inspect',
   inputSchema: { type: 'object', properties: { operation_id: identifier }, additionalProperties: false },
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } };
 const operationRecoverTool = { name: 'dock_operation_recover',
-  description: 'Recover in the same session: complete_link connects the existing added input; restore_control confirms cleanup of a completed call; accept_observed_state resolves an uncertain generic UI gesture after a fresh observation. abandon_operation explicitly stops pursuing a completed operation after inspecting its fresh state, so a mistaken request or changed goal can be corrected with new actions. Its original outcome remains unsuccessful; it does not undo effects or verify the goal. Both observation strategies require observation_id and confirmed browser completion/cleanup. For a stopped dock_node_apply operation, abandon_operation is the only strategy and takes no observation_id: Dock itself proves that the node rests unlocked on an unchanged quiet graph (it may cancel only that node\'s own wizard draft or output Table view), never repeats the stopped gesture, and returns the node with its configuration/execution status and next_step. operation_id is the original pending ID; recovery_operation_id is a NEW unique request ID (for example repair-001). Inspect first, verify and continue.',
+  description: 'Recover in the same session: complete_link connects the existing added input; restore_control confirms cleanup of a completed call; accept_observed_state resolves an uncertain generic UI gesture after a fresh observation. abandon_operation explicitly stops pursuing a completed operation after inspecting its fresh state, so a mistaken request or changed goal can be corrected with new actions. Its original outcome remains unsuccessful; it does not undo effects or verify the goal. Both observation strategies require observation_id and confirmed browser completion/cleanup. For an uncertain module switch, accept_observed_state uses the observation_id of the original tab and proves its exact native target without repeating any navigation. For a stopped dock_node_apply operation, abandon_operation is the only strategy and takes no observation_id: Dock itself proves that the node rests unlocked on an unchanged quiet graph (it may cancel only that node\'s own wizard draft or output Table view), never repeats the stopped gesture, and returns the node with its configuration/execution status and next_step. operation_id is the original pending ID; recovery_operation_id is a NEW unique request ID (for example repair-001). Inspect first, verify and continue.',
   inputSchema: { type: 'object', properties: { operation_id: identifier, recovery_operation_id: identifier,
     observation_id: identifier, strategy: { type: 'string', enum: ['complete_link', 'restore_control', 'accept_observed_state', 'abandon_operation'] } }, required: ['operation_id', 'recovery_operation_id', 'strategy'], additionalProperties: false },
   annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } };
@@ -2183,7 +2183,7 @@ export function parseCapabilityResult(response,{redactor}={}) {
 
 export function createActionRuntime({ pinned, execute, artifactStore, allowCandidate = false, onRecord = async () => {}, redactor, now = Date.now, targetBuild = pinned?.compatibility?.loginom_build, targetOrigin, getNodeContractPins = () => pinned.pins, nodeTargetAdapterFactory = createNodeTargetBrowserAdapter,
   javascriptSourceAdapterFactory = createJavascriptManagedSourceAdapter,
-  nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null,
+  nodeApplyHandlers = new Map(), nodeApplyDriverFactory, getStorageBinding = () => null, getPreparationReceipt = () => null, studioWorkspace,
   browserRecovery = false, probePreparedPage, reopenNodePackage, cacheDirectory, serverSourceCache = true }) {
   if (!pinned?.actions || !pinned?.selectors) throw new Error('A verified pinned action catalog is required');
   const executeBrowser=execute;
@@ -2445,12 +2445,35 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       phase, parameters: structuredClone(operation.parameters), checkpoint: structuredClone(operation.checkpoint ?? null),
       deadline_at: operation.deadline ?? null, ...(outcome ? { outcome: structuredClone(outcome) } : {}) });
   };
-  const validateCopyReceipt = (operation, outcome) => {
-    if (outcome.action_revision !== storageCopyAction.revision) throw Error('Copy receipt revision differs');
-    if (outcome.status !== 'SUCCEEDED') return;
-    validateActionParameters(storageCopyAction.output_schema, outcome.output, 'output');
-    if (outcome.output.source !== operation.parameters.path || outcome.output.destination !== operation.checkpoint.destination
-      || outcome.cleanup_complete !== true || outcome.effect_possible !== true) throw Error('Copy receipt does not verify the admitted paths and cleanup');
+  const validateStudioReceipt = (operation, outcome) => {
+    if (outcome.operation_id !== operation.id || outcome.action_key !== operation.action.action_key
+      || outcome.action_revision !== operation.action.revision || typeof outcome.cleanup_complete !== 'boolean'
+      || !['SUCCEEDED','NOT_APPLIED','AMBIGUOUS'].includes(outcome.status)
+      || (outcome.status === 'NOT_APPLIED' && outcome.effect_possible)) throw Error('Studio operation receipt differs');
+    if (outcome.status === 'SUCCEEDED') {
+      validateActionParameters(operation.action.output_schema, outcome.output, 'output');
+      if (!outcome.cleanup_complete) throw Error('Studio operation cleanup unconfirmed');
+    }
+    operation.studioOp.validateReceipt(operation, outcome);
+  };
+  const verifyStudioTarget = async (operation,signal) => {
+    const proof=assertActionOutcome(await execute(operation.studioOp.verifyCode({...operation.browserTask,
+      operationId:operation.id,deadline:now()+5000}),{signal,timeout:6000,studioReadOnlyConnection:true}));
+    validateStudioReceipt(operation,proof);
+    if (proof.status!=='SUCCEEDED') throw Error('The active graph does not prove the requested module scenario');
+    return proof;
+  };
+  const settleStudioOp = async (operation, outcome, phase) => {
+    validateStudioReceipt(operation, outcome);
+    await remember(operation, phase, outcome);
+    if (outcome.status === 'SUCCEEDED' && outcome.effect_possible) {
+      await operation.studioOp.publish?.(operation, outcome, studioWorkspace);
+    }
+    operation.outcome = outcome;
+    operation.transportUncertain = false;
+    operation.cleanupConfirmed = outcome.cleanup_complete;
+    if (operation.cleanupConfirmed && outcome.status !== 'AMBIGUOUS') pending = null;
+    return outcome;
   };
   const readReceipt = async (operation,reference=operation.lastReceipt) => {
     if (!reference) return { state: 'missing' };
@@ -2458,13 +2481,17 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       receipt_id: reference.id, receipt_signature: reference.signature, receipt_read: true, operation_id: operation.id })})`;
     // Leave time for the original Loginom reconnect guard to return its verdict.
     const value = await execute(code, { timeout: filterReconnectPending(operation) ? 20000 : 10000,
+      ...(operation.studioOp ? {studioReadOnlyConnection:true} : {}),
       ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) });
     assertActionOutcome(value);
+    if (operation.studioOp && (value.action_key !== 'operation.inspect' || value.action_revision !== '1'
+      || value.operation_id !== operation.id || value.status !== 'SUCCEEDED' || value.effect_possible))
+      throw Error('Studio inspection receipt identity differs');
     const state = value.output;
     if (state?.state === 'completed') {
       const receipt = assertActionOutcome(state.receipt);
       if (receipt.operation_id !== reference.operation_id || receipt.action_key !== reference.action_key) throw new Error('Recovered browser receipt has a different identity');
-      if (operation.action === storageCopyAction) validateCopyReceipt(operation, receipt);
+      if (operation.studioOp) validateStudioReceipt(operation, receipt);
       else if (receipt.action_key === operation.action.action_key && receipt.status === 'SUCCEEDED' && operation.action.output_schema) {
         validateActionParameters(operation.action.output_schema, receipt.output, 'output');
       }
@@ -2716,7 +2743,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   };
   const reconcilePending = async signal => {
     const operation = pending;
-    if (operation.action === storageCopyAction && running) return operation.outcome ?? failed(operation, 'STORAGE_COPY_RUNNING', 'The original copy is still running');
+    if (operation.studioOp && running) return operation.outcome ?? failed(operation, 'OPERATION_STILL_PENDING', 'The original Studio operation is still running');
     if(operation.action.capability==='node.apply')return inspectApply(operation,signal);
     if(operation.action.capability==='node.target.internal'){try{return await inspectTarget(operation);}catch(error){return failed(operation,'RECONCILIATION_FAILED',String(error.message));}}
     if (running && operation.action.capability === 'node.configure_text_import.v1') {
@@ -2729,6 +2756,20 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const state=verification.raw ? {state:'completed',receipt:verification.raw} : await readReceipt(operation);
         if(state.state!=='completed')return failed(operation,'OPERATION_STILL_PENDING','The download receipt has not confirmed browser completion');
         await finishArtifactVerification(operation,verification,state.receipt);
+      }
+      if (operation.studioOp) {
+        if (!operation.transportUncertain) return operation.outcome;
+        running = true;
+        try {
+          const state = await readReceipt(operation);
+          if (state.state !== 'completed') return failed(operation, 'OPERATION_STILL_PENDING', 'The original Studio receipt is not complete');
+          if (operation.studioOp.verifyCode && state.receipt.status==='SUCCEEDED' && state.receipt.effect_possible) {
+            const proof=await verifyStudioTarget(operation,signal);
+            if (fingerprint('target',proof.output)!==fingerprint('target',state.receipt.output))
+              throw Error('The active module differs from the original receipt');
+          }
+          return await settleStudioOp(operation, state.receipt, 'receipt_recovered');
+        } finally { running = false; }
       }
       if (operation.transportUncertain) {
         const state = await readReceipt(operation);
@@ -2748,7 +2789,6 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           pending = null; return operation.outcome;
         }
       }
-      if (operation.action === storageCopyAction) return operation.outcome;
       if(operation.cleanupConfirmed===false && operation.verification?.byteOutcome?.output?.bytes_verified===true)
         return failed(operation,'TRANSFER_FINALIZATION_PENDING','Verified bytes are retained; transfer cleanup has not completed');
       if (['package.save_as', 'package.save_checkpoint'].includes(operation.action.action_key)
@@ -2954,8 +2994,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     base.unshift({ tool: 'dock_operation_inspect', arguments: { operation_id: operation.id },
       required_fields: [], requires: [], provides: ['completion_receipt', 'cleanup_state'] });
-    if (operation.action === storageCopyAction) return {recovery_options: [], next_steps: operation.transportUncertain ? [base[0]] : [],
-      next_step: {instruction: 'Verify the original and the copy in Studio. Keep the original operation ID and never repeat an unconfirmed copy.'}};
+    if (operation.studioOp?.verifyCode && !running && !operation.transportUncertain && operation.outcome?.status==='AMBIGUOUS')
+      return {recovery_options:['accept_observed_state'], next_steps:[base[1],{tool:'dock_operation_recover',
+        arguments:{operation_id:operation.id,strategy:'accept_observed_state'},required_fields:['observation_id','recovery_operation_id'],
+        instruction:'Observe the current tab, then verify the exact requested module scenario. This never repeats navigation.'}]};
+    if (operation.studioOp) return {recovery_options: [], next_steps: operation.transportUncertain ? [base[0]] : [],
+      next_step: {instruction: operation.studioOp.inspectInstruction}};
     if(saveConnectionPending(operation))return {recovery_options:[],next_steps:[{...base[0],
       instruction:'The original Save awaits native session recovery. Repeat dock_operation_inspect with this SAME operation_id; each inspection waits up to 10 seconds for the original reconnect. Continue inspecting while connection recovery is pending within the original operation deadline. Do not repeat Save, use workspace observation or stop after the first reconnect timeout. Save completion and cleanup must be reconciled from the original receipt.'}]};
     if(operation.action.capability==='node.apply'&&operation.nodeApply?.pending?.phase==='open'
@@ -3300,7 +3344,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           next_steps:[{tool:'dock_action_describe',instruction:'Request selected node_types and modes for complete rules. This is the retained preparation receipt, not a fresh workspace observation.'}]},error:null,trace:[]};
     }
     if (operationId && !operation) throw new Error('Operation is not known in this session');
-    if (!operation || pending !== operation) return view(operation);
+    if (!operation || pending !== operation || !operationId && operation.studioOp?.verifyCode) return view(operation);
     return view(operation, await reconcilePending(signal));
   };
   const nodeResumeRefusal='Resume requires the original inspected node checkpoint without an unresolved phase';
@@ -3382,39 +3426,33 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return session;
   }});
   const runtime=Object.freeze({
-    async copyStorage(request, {signal} = {}) {
+    async runStudioOp(op, request, {signal} = {}) {
       signal?.throwIfAborted();
+      if (!STUDIO_OPS.includes(op)) throw Error('Unknown local Studio operation');
+      validateActionParameters(op.tool.inputSchema, request);
       const id = request.operation_id;
       checkId(id);
-      const binding = getStorageBinding();
-      const paths = storageCopyPaths(request.path, binding);
-      const signature = fingerprint(storageCopyAction.action_key, [binding, paths]);
+      const prepared = op.prepare(request, {getStorageBinding, studioWorkspace});
+      const signature = fingerprint(op.action.action_key, prepared.browserTask);
       const previous = operations.get(id);
-      if (previous?.action === storageCopyAction && previous.signature === signature && previous.outcome) {
-        return structuredClone(previous.outcome);
-      }
-      if (previous || auxiliary.has(id) || nodeJobs.has(id) || sourceReads.has(id)) throw Error('Copy operation ID conflicts with an existing operation');
-      if (pending || running || nodeJobs.unsettled || sourceReads.unsettled || delivery.unsettled) throw Error('Resolve the pending Dock operation before copying');
+      if (previous?.studioOp === op && previous.outcome
+        && (previous.signature === signature || op.matchesPublished?.(previous, prepared))) return structuredClone(previous.outcome);
+      if (previous || auxiliary.has(id) || nodeJobs.has(id) || sourceReads.has(id) || getPreparationReceipt(id)) throw Error('Studio operation ID conflicts with an existing operation');
+      if (pending || running || nodeJobs.unsettled || sourceReads.unsettled || delivery.unsettled) throw Error('Resolve the pending Dock operation first');
 
-      const operation = {id, action: storageCopyAction, signature, parameters: {path: paths.source}, checkpoint: {destination: paths.destination}};
+      const operation = {id, action: op.action, studioOp: op, signature, ...prepared};
       operations.set(id, operation);
       running = true;
       pending = operation;
       try {
-        operation.deadline = now() + 60_000;
-        await remember(operation, 'copy_admitted');
+        operation.deadline = now() + op.action.timeout_ms;
+        await remember(operation, 'studio_op_admitted');
         signal?.throwIfAborted();
-        const code = storageCopyBrowserCode({binding, ...paths, operationId: id, deadline: operation.deadline});
+        const code = op.browserCode({...prepared.browserTask, operationId: id, deadline: operation.deadline});
+        observations.clear();
         const receipt = receiptOptions(operation, id, operation.action.action_key, signature);
-        const outcome = assertActionOutcome(await execute(withBrowserReceipt(code, {...receipt, operation_id: id}), {signal, timeout: 65_000}));
-        if (outcome.operation_id !== id || outcome.action_key !== operation.action.action_key) {
-          throw Error('Copy receipt identity differs');
-        }
-        validateCopyReceipt(operation, outcome);
-        await remember(operation, 'copy_completed', outcome);
-        operation.outcome = outcome;
-        operation.cleanupConfirmed = outcome.cleanup_complete === true;
-        if (operation.cleanupConfirmed && outcome.status !== 'AMBIGUOUS') pending = null;
+        const outcome = assertActionOutcome(await execute(withBrowserReceipt(code, {...receipt, operation_id: id}), {signal, timeout: op.action.timeout_ms + 5000, studioReadOnlyConnection:!!op.verifyCode}));
+        await settleStudioOp(operation, outcome, 'studio_op_completed');
         return structuredClone(outcome);
       } catch (error) {
         if (!operation.lastReceipt) {
@@ -3423,7 +3461,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           throw error;
         }
         operation.transportUncertain = true;
-        operation.outcome = failed(operation, 'STORAGE_COPY_UNCONFIRMED', 'Inspect the original copy operation before proceeding. Its outcome is uncertain.');
+        operation.outcome = {...failed(operation, op.uncertainCode, op.inspectInstruction), cleanup_complete:false};
+        // The admission and Page receipt still retain the operation if diagnostics fail.
+        try { await remember(operation, 'studio_op_unconfirmed', operation.outcome); } catch {}
         return structuredClone(operation.outcome);
       } finally { running = false; }
     },
@@ -3888,7 +3928,23 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       if (operations.has(recoveryOperationId)) throw new Error('Recovery ID conflicts with an existing operation');
       const operation = operations.get(operationId);
       if (!operation || pending !== operation) throw new Error('Recovery requires the pending operation of this session');
-      if (operation.action === storageCopyAction) throw Error('Inspect the original storage copy without repeating it');
+      if (operation.studioOp) {
+        if (!operation.studioOp.verifyCode || strategy !== 'accept_observed_state' || running || operation.transportUncertain)
+          throw Error(operation.studioOp.inspectInstruction);
+        const snapshot=observations.get(observationId), source=operation.checkpoint;
+        if (snapshot?.operation?.operation_id!==operation.id || snapshot.operation.state!=='pending'
+          || snapshot.authenticated!==true || snapshot.origin!==source.origin || snapshot.loginom_build!==source.build
+          || snapshot.workflow_ref?.tab_tid!==source.workflowRef.tab_tid || snapshot.workflow_ref.prefix!==source.workflowRef.prefix)
+          throw Error('Observe the original module tab before verifying its state');
+        running=true;
+        try {
+          const proof=await verifyStudioTarget(operation,signal);
+          await settleStudioOp(operation,proof,'studio_op_recovered');
+          const result={...proof,recovery_operation_id:recoveryOperationId};
+          auxiliary.set(recoveryOperationId,{signature,outcome:structuredClone(result)});
+          return result;
+        } finally { running=false; }
+      }
       if(operation.action.capability==='node.target.internal')throw new Error('Use the enclosing node procedure to resume this internal phase');
       if(operation.action.capability==='node.apply')return releaseApply(operation,{strategy,recoveryOperationId,signature,signal});
       if(operation.action.capability==='artifact.upload')throw new Error(operation.cleanupConfirmed!==false
@@ -3978,7 +4034,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       signal?.throwIfAborted();
       const browserOptions=(limit=35000)=>{
         signal?.throwIfAborted();const timeout=Math.min(limit,deadlineAt===undefined?limit:deadlineAt-now());
-        if(timeout<1)throw Error('Observation deadline elapsed');return {signal,timeout};
+        if(timeout<1)throw Error('Observation deadline elapsed');return {signal,timeout,...(pending?.studioOp ? {studioReadOnlyConnection:true} : {})};
       };
       if (scope !== undefined && !['bootstrap', 'all', 'palette', 'graph', 'dialogs', 'roots', 'wizard'].includes(scope)) throw new Error('Unknown observation scope');
       if (cursor !== undefined && (typeof cursor !== 'string' || !cursor || scope !== undefined)) throw new Error('Use cursor alone to continue the original observation scope');
@@ -4048,6 +4104,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         return structuredClone(previous.outcome);
       }
       if (operations.has(operationId)) throw new Error('UI operation ID conflicts with an existing operation');
+      if(pending?.studioOp)throw Error(pending.studioOp.inspectInstruction);
       if(pending?.action.capability==='node.apply')throw new Error('The original node phase must be verified before any UI repair');
       if(pending?.action.capability==='artifact.upload') {
         if(running || pending.transportUncertain || !pending.cleanupConfirmed)

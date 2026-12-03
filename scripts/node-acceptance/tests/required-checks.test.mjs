@@ -73,7 +73,8 @@ test('studio-ops changes preserve the default live-ui scenarios required by othe
 
 for(const path of ['packages/opencode/src/tool.ts','packages/protocol/src/index.ts',
  'packages/loginom-host/src/host-port.ts','packages/loginom-runtime/executor/schemas/action-catalog.schema.json',
- 'packages/loginom-runtime/client/lib/node-contracts.mjs']) test(`public/agent stop: ${path}`,t=>{
+ 'packages/loginom-runtime/client/lib/node-contracts.mjs','packages/loginom-runtime/client/lib/bridge.mjs',
+ 'packages/loginom-runtime/client/lib/executor.mjs']) test(`public/agent stop: ${path}`,t=>{
  const r=repo(t);r.commit(path);const row=rows(r.list()).find(x=>x.includes('main-chat-approval'));
  assert.ok(row);assert.match(row,/стоп: нужно разрешение основного чата/);
  assert.equal(row.split('|')[2].trim(),'—');

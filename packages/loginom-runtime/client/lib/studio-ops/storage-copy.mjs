@@ -1,7 +1,7 @@
 import {posix} from 'node:path';
-import {requireStorageDestination} from './storage-policy.mjs';
+import {requireStorageDestination} from '../storage-policy.mjs';
 
-export const storageCopyTool = {
+const storageCopyTool = {
   name: 'dock_storage_copy',
   description: 'Copy one existing Loginom server file into its own folder, adding “ — копия” before its extension. Supply its exact absolute path in your assigned inputs directory. Requires a free copy name. Use the confirmed destination from the result. Inspect the original operation if its outcome is uncertain.',
   inputSchema: {
@@ -14,8 +14,8 @@ export const storageCopyTool = {
   annotations: {readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false},
 };
 
-export const storageCopyAction = {
-  action_key: 'storage.copy', revision: '1', capability: 'storage.copy',
+const storageCopyAction = {
+  action_key: 'storage.copy', revision: '1', capability: 'storage.copy', timeout_ms: 60_000,
   output_schema: {
     type: 'object', additionalProperties: false, required: ['source', 'destination', 'bytes', 'bytes_verified'],
     properties: {source: {type: 'string'}, destination: {type: 'string'},
@@ -23,7 +23,7 @@ export const storageCopyAction = {
   },
 };
 
-export function storageCopyPaths(path, binding) {
+function storageCopyPaths(path, binding) {
   if (!binding) throw Error('Prepare Loginom before copying a server file');
   const source = requireStorageDestination(path, binding.directories, 'inputs');
   const extension = posix.extname(source);
@@ -31,7 +31,7 @@ export function storageCopyPaths(path, binding) {
   return {source, destination: requireStorageDestination(destination, binding.directories, 'inputs')};
 }
 
-export function storageCopyBrowserCode(task) {
+function storageCopyBrowserCode(task) {
   return `(${copyInBrowser.toString()})(page, ${JSON.stringify(task)})`;
 }
 
@@ -146,3 +146,22 @@ async function copyInBrowser(page, task) {
       effect_possible: effectPossible, cleanup_complete: cleanupComplete, trace: []};
   }, task);
 }
+
+export const storageCopyOp = {
+  tool: storageCopyTool,
+  action: storageCopyAction,
+  enabled: ({userProfile, config}) => userProfile && Boolean(config.storageDirectories),
+  prepare(request, {getStorageBinding}) {
+    const binding = getStorageBinding();
+    const paths = storageCopyPaths(request.path, binding);
+    return {parameters: {path: paths.source}, checkpoint: {destination: paths.destination}, browserTask: {binding, ...paths}};
+  },
+  browserCode: storageCopyBrowserCode,
+  validateReceipt(operation, outcome) {
+    if (outcome.status === 'SUCCEEDED' && (outcome.output.source !== operation.parameters.path
+      || outcome.output.destination !== operation.checkpoint.destination || !outcome.effect_possible))
+      throw Error('Copy receipt does not verify the admitted paths');
+  },
+  uncertainCode: 'STORAGE_COPY_UNCONFIRMED',
+  inspectInstruction: 'Verify the original and the copy in Studio. Keep the original operation ID and never repeat an unconfirmed copy.',
+};

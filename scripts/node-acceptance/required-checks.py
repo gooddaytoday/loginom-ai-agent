@@ -30,7 +30,7 @@ RULES = (
     (('packages/opencode/**', 'packages/protocol/**', 'packages/schema/**',
       'packages/loginom-host/src/host-port.ts', 'packages/loginom-runtime/executor/schemas/**',
       'packages/client/src/generated*/**', C + 'node-contracts.*', C + 'effect-contracts.mjs',
-      C + 'node-read-contract.mjs', C + 'node-result-schema.mjs'), ('main-chat-approval',), ()),
+      C + 'node-read-contract.mjs', C + 'node-result-schema.mjs', C + 'bridge.mjs', C + 'executor.mjs'), ('main-chat-approval',), ()),
     ((C + '*read*.mjs', C + '*output*.mjs', C + '*context*.mjs', C + 'node-*.mjs',
       C + 'workspace*.mjs', C + 'ui*.mjs', C + 'observ*.mjs', C + 'native*.mjs',
       C + 'bridge.mjs', 'packages/loginom-runtime/src/connection-check.mjs'), ('live-ui',), ()),
