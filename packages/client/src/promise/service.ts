@@ -29,7 +29,7 @@ export async function discover(options: DiscoverOptions = {}) {
 export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
   const timing = ensureTiming(options)
   const deadline = Date.now() + timing.promiseTimeout
-  const pool = contenderPool(timing)
+  const pool = contenderPool(timing, options.parallelStarts)
   let timeouts: { readonly info: Info; readonly count: number } | undefined
   let announced = false
 

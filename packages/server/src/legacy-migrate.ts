@@ -23,6 +23,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { LegacyMigrationFailureCode } from "@opencode/schema/legacy-migration-failure"
 import { ProjectID } from "@opencode/schema/project-id"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Flock } from "@opencode/util/flock"
@@ -59,6 +60,17 @@ export type Result =
 
 export class MigrateError extends Error {}
 
+class StartupError extends MigrateError {
+  readonly code = LegacyMigrationFailureCode
+
+  constructor(readonly source: string, cause: MigrateError) {
+    super(
+      `The Loginom AI Agent 0.3.9/0.4 database ${source} could not be migrated, so the server does not start: ${cause.message}`,
+      { cause },
+    )
+  }
+}
+
 const SIDECARS = ["-wal", "-shm"]
 
 /** Where the original goes when the new database takes its path. */
@@ -70,24 +82,31 @@ export function backupPath(source: string) {
  * Runs before the server opens its database: a 0.3.9/0.4 database at that path is migrated first, because the v2
  * schema migrations would drop its sessions and report success (spike S4), and a failed migration stops the start.
  * Anything else passes through to the server as before: a v2 or missing database, a file that does not read as a
- * database at all, the in-memory one, and the Node build, which cannot read the legacy file.
+ * database at all, the in-memory one, and the Node build, which cannot read the legacy file. A backup without
+ * the primary file means replacement was interrupted and must not be followed by creation of an empty database.
  */
 export function guard(file: string) {
-  if (file === ":memory:" || typeof Bun === "undefined" || !existsSync(file)) return Effect.void
+  if (file === ":memory:" || typeof Bun === "undefined") return Effect.void
   return Effect.gen(function* () {
+    const backup = backupPath(file)
+    if (!existsSync(file)) {
+      if (existsSync(backup))
+        return yield* Effect.fail(
+          new StartupError(backup, new MigrateError(`The replacement database ${file} is missing`)),
+        )
+
+      return
+    }
+
     const sqlite = yield* Effect.promise(() => import("bun:sqlite"))
     if (!(yield* readOnly(sqlite.Database, file, isLegacy).pipe(Effect.orElseSucceed(() => false)))) return
-    const result = yield* run({ source: file, target: file, backup: backupPath(file) })
+    const hadBackup = existsSync(backup)
+    const result = yield* run({ source: file, target: file, backup }).pipe(
+      Effect.mapError((error) => new StartupError(!hadBackup && existsSync(backup) ? backup : file, error)),
+    )
     if (result.status === "migrated")
       yield* Effect.logWarning("migrated a Loginom AI Agent 0.3.9/0.4 database before opening it", result.summary)
-  }).pipe(
-    Effect.mapError(
-      (error) =>
-        new MigrateError(
-          `The Loginom AI Agent 0.3.9/0.4 database ${file} could not be migrated, so the server does not start: ${error.message}`,
-        ),
-    ),
-  )
+  })
 }
 
 export function run(input: Input): Effect.Effect<Result, MigrateError, Global.Service> {

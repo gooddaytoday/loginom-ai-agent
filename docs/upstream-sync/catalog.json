@@ -39,7 +39,8 @@
         "packages/server/test/fixture/loginom-gate-runtime.ts": "LAB-2925: tie the graph check and retry receipts to their own node operations and report retry availability after confirming the conflicting write had no effect and cleanup completed. LAB-3012: project the verified Save As and post-reopen node receipts in scenario 10. LAB-2926: model a lost Save reply and inspect the retained receipt during continuation.",
         "packages/server/test/fixture/loginom-gate-server.ts": "LAB-2926: run the production restart sweep with an unsettled write and require the application-side check before the loopback model can answer.",
         "packages/server/test/fixture/loginom-gate-scenarios.ts": "LAB-2925: drive the graph retry through the failed-step prompt sent by the recovery button. LAB-3012: request Save As and a fresh run and table read of the reopened result in scenario 10. LAB-2926: save the package and interrupt the next write after dispatch.",
-        "packages/app/src/runtime/i18n/ru.ts": "LAB-2986: name the agent that stopped and use the accepted wording for the fork command.",
+        "packages/app/src/runtime/i18n/en.ts": "LAB-3292: add the Desktop database migration recovery copy.",
+        "packages/app/src/runtime/i18n/ru.ts": "LAB-2986: name the agent that stopped and use the accepted wording for the fork command. LAB-3292: give Russian instructions for recovering from a failed database migration.",
         "packages/app/e2e/regression/loginom-catalog.spec.ts": "LAB-2986: verify availability on bundled cards and the label of the review submission for own skills."
       }
     },
@@ -390,6 +391,11 @@
         "packages/desktop/src/main/service/background-service-machine.test.ts"
       ],
       "notes": {
+        "packages/client/src/service.ts": "LAB-3292: let callers opt out of competing service starts.",
+        "packages/client/src/effect/service.ts": "LAB-3292: honor the competing-start option in the Effect client.",
+        "packages/client/src/promise/service.ts": "LAB-3292: honor the competing-start option in the Promise client.",
+        "packages/desktop/src/main/service/background-service.ts": "LAB-3292: use a single contender and decode the migration error from service stderr.",
+        "packages/desktop/src/main/service/background-service-machine.ts": "LAB-3292: keep the migration failure for the lifetime of the Desktop connection.",
         "packages/client/package.json": "LAB-3228: run client tests with both the default and browser Solid store conditions.",
         "packages/cli/src/services/service-registration.ts": "LAB-2976: distinguish a live owner's registration conflict so the contender can recognize an incumbent published during startup.",
         "packages/cli/test/service.test.ts": "LAB-2976: publish a competing registration after the contender's missed probe and check that it leaves the incumbent running.",
@@ -571,7 +577,7 @@
         "packages/desktop/src/main/lifecycle/index.ts": "LAB-2869: close the renderer windows before stopping the service on quit so they release their event streams and pending requests.",
         "packages/desktop/src/main/loginom/quit-packages.ts": "LAB-2856: retry inventory while the Location RPC registers. After approval of incomplete inventory, keep the final quit barrier for every Runtime outside the unreadable conversations.",
         "packages/app/src/runtime/i18n/desktop-native.ts": "LAB-2856: add the quit-without-checking label, with Russian copy in CAT-25.",
-        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection. LAB-3236: distinguish a running service from an exited process awaiting reaping on Linux."
+        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection. LAB-3236: distinguish a running service from an exited process awaiting reaping on Linux. LAB-3292: launch a built renderer with a damaged v1 profile and exercise the data folder, diagnostics archive and quit actions."
       }
     },
     {
@@ -580,6 +586,9 @@
       "note": "Plugin inventory is ready without waiting for the bundled CLI; setup still resolves the CLI before starting a main plugin (LAB-2276).",
       "paths": ["packages/desktop/**"],
       "notes": {
+        "packages/desktop/src/main/ipc-handlers/app.ts": "LAB-3292: send the typed migration failure and its data folder to the renderer.",
+        "packages/desktop/src/shared/ipc-rpc/app.ts": "LAB-3292: describe the migration failure in the startup RPC.",
+        "packages/desktop/src/renderer/desktop-app.tsx": "LAB-3292: show the migration recovery screen for the reported startup failure.",
         "packages/desktop/src/main/constants.ts": "LAB-2918: select the URI scheme for the desktop channel and platform.",
         "packages/desktop/src/main/lifecycle/environment.ts": "LAB-2918: register the desktop channel URI scheme.",
         "packages/desktop/src/main/lifecycle/deep-link.ts": "LAB-2918: accept the channel URI from the command line on Windows at both cold and warm starts.",
@@ -1026,6 +1035,9 @@
         "packages/client/src/solid/data.ts", "packages/**"
       ],
       "notes": {
+        "packages/cli/src/index.ts": "LAB-3292: write a typed migration failure as the final stderr line while retaining the original error.",
+        "packages/client/src/service-contender.ts": "LAB-3292: allow callers to start one contender at a time.",
+        "packages/client/test/service-contender-pool.test.ts": "LAB-3292: cover a single slow contender and retention of its failure.",
         "packages/core/src/tool/plugin/patch.ts": "LAB-2985: record newly created patch targets independently of the patch command and diff status.",
         "packages/core/test/tool-patch.test.ts": "LAB-2985: distinguish a newly created patch target from replacement, including a target written during permission approval.",
         "packages/loginom-agent/src/loginom-metadata.ts": "LAB-2985: decode the export freshness evidence when present in the receipt.",

@@ -5,8 +5,10 @@ import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { after, before, test } from "node:test"
 import { promisify } from "node:util"
+import { TextWriter, Uint8ArrayReader, ZipReader } from "@zip.js/zip.js"
 import { _electron, expect } from "@playwright/test"
 
 const desktop = resolve(import.meta.dirname, "../..")
@@ -86,7 +88,7 @@ after(async () => {
   if (build) await rm(build, { recursive: true, force: true })
 })
 
-async function launch(t, { failStartup = false, missingCli = false } = {}) {
+async function launch(t, { failStartup = false, missingCli = false, prepareProfile } = {}) {
   const profile = await mkdtemp(join(build, "p-"))
   const home = join(profile, "home")
   // Chromium places a Unix-domain socket below TMPDIR, so keep the path short.
@@ -97,6 +99,7 @@ async function launch(t, { failStartup = false, missingCli = false } = {}) {
   await Promise.all([home, tmp, runtime, userData].map((directory) => mkdir(directory, { mode: 0o700 })))
   // An existing Desktop profile starts at Home instead of creating an onboarding draft.
   await writeFile(join(userData, "loginom-ai-agent.settings"), "{}")
+  await prepareProfile?.(profile)
 
   const app = await _electron.launch({
     executablePath: require("electron"),
@@ -121,6 +124,7 @@ async function launch(t, { failStartup = false, missingCli = false } = {}) {
       LOGINOM_AI_AGENT_DESKTOP_REMOTE_DEBUGGING_PORT: "0",
       ...(missingCli ? {} : { LOGINOM_AI_AGENT_DESKTOP_CLI_DEV: join(build, "cli") }),
       LOGINOM_AI_AGENT_VERSION: version,
+      LOGINOM_AI_AGENT_DISABLE_CHANNEL_DB: "1",
       LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "1",
       LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "1",
       LOGINOM_AI_AGENT_CONFIG_CONTENT: JSON.stringify({
@@ -258,6 +262,87 @@ test("startup-failure: the window explains why the local service did not start",
   await expectWindow(page.getByRole("textbox", { name: /^(Error Details|Детали ошибки)$/ })).toHaveValue(
     new RegExp(startupFailure),
   )
+})
+
+test("legacy migration failure shows the original database and supports recovery without retrying", async (t) => {
+  let directory
+  let source
+  let original
+
+  const { app, page, home, servicePids } = await launch(t, {
+    async prepareProfile(profile) {
+      directory = join(profile, "data", "loginom-ai-agent-dev")
+      source = join(directory, "loginom-ai-agent.db")
+      await mkdir(directory, { recursive: true })
+      const fixture = await readFile(join(cli, "../server/test/fixture/legacy/0.4.sql"), "utf8")
+      const db = new DatabaseSync(source)
+
+      try {
+        db.exec(fixture)
+        db.exec("ALTER TABLE session DROP COLUMN title")
+      } finally {
+        db.close()
+      }
+
+      original = await readFile(source)
+    },
+  })
+
+  const heading = page.getByRole("heading", { name: "Не удалось перенести данные из прежней версии" })
+  await expectWindow(heading).toBeVisible()
+  await expectWindow(page.getByText("Данные прежней версии не изменены.")).toBeVisible()
+  await expectWindow(page.getByText(source, { exact: true })).toBeVisible()
+  await expectWindow(page.getByRole("link", { name: "Как вернуться на 0.4.x" })).toHaveAttribute(
+    "href",
+    /\/docs\/release\/upgrade-from-0\.4\.md#/,
+  )
+  const buttons = page.getByRole("button")
+  await expectWindow(buttons).toHaveText(["Выгрузить диагностику", "Открыть папку данных", "Закрыть"])
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    await expectWindow(buttons.last()).toBeInViewport()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  }
+
+  await app.evaluate(({ app, shell }, home) => {
+    app.setPath("downloads", home)
+    // The test display has no file manager. Observe the actual OS handoff.
+    shell.openPath = async (target) => {
+      globalThis.migrationOpenedFolder = target
+
+      return ""
+    }
+
+    shell.showItemInFolder = (target) => {
+      globalThis.migrationExportedArchive = target
+    }
+  }, home)
+
+  await page.getByRole("button", { name: "Открыть папку данных" }).click()
+  await expect.poll(() => app.evaluate(() => globalThis.migrationOpenedFolder)).toBe(directory)
+
+  await page.getByRole("button", { name: "Выгрузить диагностику" }).click()
+  await expectWindow(page.getByRole("status")).toContainText("Диагностика сохранена")
+  const archive = await app.evaluate(() => globalThis.migrationExportedArchive)
+  const zip = new ZipReader(new Uint8ArrayReader(Uint8Array.from(await readFile(archive))))
+
+  try {
+    const logs = (await zip.getEntries()).filter((entry) => !entry.directory && entry.filename.endsWith(".log"))
+    const contents = await Promise.all(logs.map((entry) => entry.getData(new TextWriter())))
+    expect(contents.join("\n")).toContain("no such column: title")
+  } finally {
+    await zip.close()
+  }
+
+  // Reload requests startup again through IPC but must only show the previous failure.
+  await page.reload()
+  await expectWindow(heading).toBeVisible()
+  expect((await readFile(servicePids, "utf8")).trim().split("\n")).toHaveLength(1)
+  expect(await readFile(source)).toEqual(original)
+  const desktop = app.process()
+  await page.getByRole("button", { name: "Закрыть", exact: true }).click()
+  await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
 })
 
 async function checkQuit(t, exercise) {

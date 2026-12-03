@@ -214,6 +214,31 @@ describe("LegacyMigrate", () => {
     expect(await fs.readdir(dir.path)).toEqual(["loginom-ai-agent.db"])
   })
 
+  test.each(["before replacement", "after moving the original to backup"])(
+    "startup reports the preserved 0.4 database %s",
+    async (stage) => {
+      await using dir = await tmpdir("loginom-migrate-")
+      const source = path.join(dir.path, "loginom-ai-agent.db")
+      const backup = LegacyMigrate.backupPath(source)
+      const originalFile = stage === "before replacement" ? source : backup
+      await restoreLegacy("0.4", originalFile)
+      if (originalFile === source) {
+        using db = new Database(source)
+        db.run("ALTER TABLE session DROP COLUMN title")
+      }
+      const original = await hash(originalFile)
+
+      const exit = await Effect.runPromiseExit(LegacyMigrate.guard(source).pipe(Effect.provide(tempGlobalLayer)))
+
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
+        code: "LEGACY_MIGRATION_FAILED",
+        source: originalFile,
+      })
+      expect(await hash(originalFile)).toBe(original)
+      expect(await fs.readdir(dir.path)).toEqual([path.basename(originalFile)])
+    },
+  )
+
   test("a session that cannot be copied rolls the whole migration back", async () => {
     await using dir = await tmpdir("loginom-migrate-")
     const source = path.join(dir.path, "loginom-ai-agent.db")
