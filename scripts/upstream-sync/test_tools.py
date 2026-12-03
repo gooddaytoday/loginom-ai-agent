@@ -736,6 +736,22 @@ class CatalogCheckPending(CatalogCase):
         self.assertIn("duplicate ids in catalog.json: CAT-01", out)
         self.assertIn("duplicate ids in catalog.md: CAT-01", out)
 
+    def test_duplicate_json_keys_are_rejected_with_their_location(self):
+        fx = self.seed()
+        cases = [
+            ('"entries": [], "entries": [{"id": "CAT-01", "paths": ["a.txt"]}]', "catalog.json", "entries"),
+            ('"entries": [{"id": "CAT-01", "paths": ["b.txt"], "paths": ["a.txt"]}]', "CAT-01", "paths"),
+            ('"entries": [{"id": "CAT-01", "paths": ["a.txt"], "notes": {"a.txt": "first", "a.txt": "second"}}]',
+             "CAT-01", "a.txt"),
+        ]
+        for entries, location, key in cases:
+            with self.subTest(key=key):
+                fx.write("docs/upstream-sync/catalog.json", f'{{"against": "{self.upstream}", {entries}}}')
+                code, out = self.check()
+                self.assertEqual(code, 1, out)
+                self.assertIn(location, out)
+                self.assertIn(f"duplicate JSON key {key!r}", out)
+
     def test_an_entry_without_files_is_stale_unless_it_is_pending(self):
         self.seed()
         self.entries({"id": "CAT-02", "paths": ["b.txt"]})

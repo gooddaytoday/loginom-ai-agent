@@ -58,6 +58,7 @@ export const dict = {
   "step.label": "Шаг Loginom",
   "step.running": "Работаю в Loginom…",
   "step.stopped": "Шаг остановлен",
+  "step.windowRestarted": "Окно Loginom перезапущено",
   "step.done": "Выполнил шаг в Loginom",
   "step.pending": "Получил промежуточный результат Loginom",
   "step.import": "Прочитал таблицу",
