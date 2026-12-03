@@ -166,6 +166,13 @@ export function Composer(props: {
           </>
         }
       />
+      <Show when={!props.readOnly && props.model.slashDisabledReason}>
+        {(reason) => (
+          <div role="status" class="text-sm text-v2-text-text-base">
+            {reason()}
+          </div>
+        )}
+      </Show>
     </div>
   )
 }

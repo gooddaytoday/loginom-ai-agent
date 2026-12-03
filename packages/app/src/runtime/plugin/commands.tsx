@@ -28,6 +28,7 @@ export function PluginCommands() {
         follows: item.value.follows,
         slash: item.value.slash?.name,
         slashArguments: item.value.slash?.arguments,
+        slashDisabledReason: item.value.slashDisabledReason,
         slashAfter: item.value.slash?.after,
         suggested: item.value.suggested,
         featured: item.value.featured,
