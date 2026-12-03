@@ -149,8 +149,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   >()
 
   const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
-  const [checked, setChecked] = createSignal<PackageInput>()
+  const [checked, setChecked] = createSignal<{ source: PackageInput; conversation?: CheckConversation }>()
   const router = builtinContext(ctx).router
+  const checkTarget = () => new URLSearchParams(router.path().split("?", 2)[1]).has("source") ? undefined : checked()
 
   const [improveRequests, setImproveRequests] = createSignal<readonly ImproveRequest[]>([])
 
@@ -268,7 +269,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         },
         acceptsFile: true,
         run(input) {
-          setChecked(input)
+          setChecked({ source: input })
           router.openPage("check-package")
         },
       }))
@@ -356,7 +357,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     render: () => (
       <Suspense>
         <Check
-          source={new URLSearchParams(router.path().split("?", 2)[1]).has("source") ? undefined : checked()}
+          source={checkTarget()?.source}
+          candidate={checkTarget()?.conversation}
           show={packageSchema.openChecked}
           improve={improve}
         />
@@ -547,7 +549,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
   })
 
-  const run = (action: PackageAction, selection: RemotePackageSelection) => {
+  const run = (action: PackageAction, selection: RemotePackageSelection, conversation?: CheckConversation) => {
     const { package: entry, connection } = selection
     history.update((draft) => {
       const items = draft.accounts[connection.key]
@@ -556,7 +558,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
     })
 
-    action.run(selection)
+    if (action.id === checkAction.id && conversation) {
+      setChecked({ source: selection, conversation })
+      router.openPage("check-package")
+    } else action.run(selection)
   }
 
   registerComposer(ctx, {

@@ -13,6 +13,7 @@ import { Tooltip } from "@opencode/ui/tooltip"
 import { getDirectory, getFilename } from "@opencode/util/path"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
 import { checkAction, improveAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
+import type { CheckConversation } from "./package-check/machine"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { watchPackageSelection } from "./package-selection"
@@ -34,7 +35,7 @@ export function registerComposer(
     opened: Accessor<{ server: string; sessionID: string; selection: RemotePackageSelection } | undefined>
     clearOpened(): void
     showDiagram(selection: PackageSelection): void
-    run(action: PackageAction, selection: RemotePackageSelection): void
+    run(action: PackageAction, selection: RemotePackageSelection, conversation?: CheckConversation): void
   },
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
@@ -272,8 +273,11 @@ export function registerComposer(
                 actions={packages.actions()}
                 run={async (action) => {
                   const entry = item()
+                  const current = input.isNewSession ? undefined : ctx.sessions.current()
 
                   if (!(await guard.verify(entry)) || selection() !== entry) return
+
+                  if (current && ctx.sessions.current()?.visit !== current.visit) return
 
                   if (action.id === improveAction.id) {
                     const prompt = ctx.t("composerImprovePrompt", { path: JSON.stringify(entry.package.path) })
@@ -293,7 +297,7 @@ export function registerComposer(
                     }
                   }
 
-                  packages.run(action, entry)
+                  packages.run(action, entry, current && current.server.id === entry.connection.server ? current : undefined)
                 }}
                 diagram={() => {
                   reading?.abort()

@@ -13,6 +13,7 @@ const codes = new Set([
   "DASHBOARD_CANCELLED",
   "LOGINOM_RUNTIME_CLEANUP_FAILED",
   "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED",
+  "LOGINOM_EXPORT_PLAN_UNAVAILABLE",
   "LOGINOM_COPY_ROLLBACK_UNCONFIRMED",
   "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED",
   "LOGINOM_REPLY_INVALID",
@@ -102,6 +103,7 @@ export function hostError(value: unknown) {
 }
 
 const reasons: Record<string, string> = {
+  LOGINOM_EXPORT_PLAN_UNAVAILABLE: "Не удалось определить выгрузки для выбранного узла. Сверка запуском не выполнена.",
   LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED: "Освобождение источника образца ещё не подтверждено. Повторите вызов для проверки. Не закрывайте браузер, не сохранив пакет.",
   LOGINOM_COPY_ROLLBACK_UNCONFIRMED: "Не удалось подтвердить удаление временного файла копии. Следующая операция записи снова проверит состояние файла.",
   LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED: "Исходный путь временного файла копии занят. Оба файла сохранены.",

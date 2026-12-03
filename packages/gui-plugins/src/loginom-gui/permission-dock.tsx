@@ -36,6 +36,8 @@ const decodeCopy = Schema.decodeUnknownOption(
   }),
 )
 
+const decodeExports = Schema.decodeUnknownOption(Schema.NonEmptyArray(Schema.String))
+
 const isString = Schema.is(Schema.String)
 
 const isNotice = Schema.is(Schema.String.check(Schema.isMaxCodePoints(Permission.NoticeMaxLength)))
@@ -73,6 +75,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
   const save = scope === "scopeSave" && request.action !== "dashboard_publish"
   const copying = scope === "scopePackageCopy"
   const copy = copying ? Option.getOrUndefined(decodeCopy(request.metadata?.input)) : undefined
+  const exports = scope === "scopeExport" ? Option.getOrUndefined(decodeExports(request.metadata?.loginomExports)) : undefined
   const uploadingPackage = isPackageUpload(request)
   const descriptionKey = permissionDescription(request)
   const uploading = descriptionKey === "permissionUploadData"
@@ -224,7 +227,14 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       kind="permission"
       header={
         <>
-          <strong class="block px-3 py-2 text-sm">{copying && request.message ? request.message : ctx.t("permissionTitle", { action: description })}</strong>
+          <strong class="block px-3 py-2 text-sm">{(copying || exports) && request.message ? request.message : ctx.t("permissionTitle", { action: description })}</strong>
+          <Show when={exports}>
+            {(nodes) => (
+              <ul class="mx-3 mb-2 max-h-[20vh] list-disc overflow-auto break-words ps-4 text-sm" data-scrollable>
+                <For each={nodes()}>{(label) => <li>{label}</li>}</For>
+              </ul>
+            )}
+          </Show>
           <Show when={copy}>
             {(target) => (
               <dl class="mx-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
@@ -270,7 +280,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
               </div>
             )}
           </Show>
-          <Show when={!copying && request.message}>
+          <Show when={!copying && !exports && request.message}>
             <p class="m-0 max-h-[12vh] overflow-auto px-3 text-sm" data-scrollable>
               {request.message}
             </p>

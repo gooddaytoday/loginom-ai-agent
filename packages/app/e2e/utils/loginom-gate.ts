@@ -40,6 +40,8 @@ const readStatus = Schema.decodeUnknownSync(
       local: Schema.String, remote: Schema.String, clean: Schema.String,
       storageCalls: Schema.Array(Schema.String), modelRequests: Schema.Int, hostAcquisitions: Schema.Int,
       copyExists: Schema.Boolean,
+      comparisonExport: Schema.Boolean,
+      memoWritten: Schema.Boolean,
     })),
     improve: Schema.optional(Schema.Struct({
     calls: Schema.Array(Schema.String), original: Schema.String, copy: Schema.String,
@@ -184,11 +186,32 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
 
       return readStatus(await response.json())
     },
-    async controlCheck(action: "hold" | "change-package" | "change-connection" | "reuse-copy") {
+    async controlCheck(action: "hold" | "change-package" | "change-connection" | "reuse-copy" | "compare-exports") {
       await expect(await page.request.post(ready.origin + "/__gate/check/" + action)).toBeOK()
     },
     async waitForConversation(sessionID: string) {
       await expect(await page.request.post(ready.origin + "/api/experimental/session/" + sessionID + "/wait")).toBeOK()
+    },
+    async checkConversation(sessionID: string, path: string) {
+      const session = await page.request.get(new URL("/api/session/" + sessionID, ready.origin).href)
+      await expect(session).toBeOK()
+
+      const { directory } = Schema.decodeUnknownSync(Schema.Struct({
+        data: Schema.Struct({ location: Schema.Struct({ directory: Schema.String }) }),
+      }))(await session.json()).data.location
+
+      const url = new URL("/api/rpc/loginom.runner/startCheck", ready.origin)
+      url.searchParams.set("location[directory]", directory)
+
+      const response = await page.request.post(url.href, {
+        data: { input: { sessionID, source: { kind: "loginom", path, generation: 1 }, goal: "structure", locale: "ru" } },
+      })
+
+      await expect(response).toBeOK()
+
+      return Schema.decodeUnknownSync(Schema.Struct({ output: Schema.Struct({ granted: Schema.Boolean }) }))(
+        await response.json(),
+      ).output.granted
     },
     async waitForHostStep() {
       await expect(await page.request.get(ready.origin + "/__gate/step", { timeout: 0 })).toBeOK()

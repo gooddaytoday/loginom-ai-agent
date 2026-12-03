@@ -40,7 +40,7 @@ import { needsCheckedCopy } from "../../loginom-runtime/client/lib/write-outcome
 import { permissionFailure, type localFiles } from "./local-file"
 import { decodeLoginomMetadata, ExportMetadata, PackageSchemaRef, type LoginomMetadataInput } from "./loginom-metadata"
 import { manualEditNotice } from "./manual-edits"
-import { copyQuestion } from "./permissions"
+import { copyQuestion, exportsQuestion } from "./permissions"
 import { rememberSavedPackage } from "./package-schema"
 import { visiblePackageAccess } from "./package-access"
 import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
@@ -333,6 +333,20 @@ export async function dockTools(input: {
     }).catch((error) => {
       throw packagePath ? permissionFailure(resolve(directory, packagePath), error) : error
     })
+    const approvedReadExports = name === "dock_node_read" && args.execution === "execute"
+      ? await lease.planReadExports(args, task, call.signal).catch((error) => {
+          throw dockHostFailure(error, lease.generation)
+        })
+      : undefined
+    if (approvedReadExports?.length) {
+      await input.files.ask(call, {
+        action: "loginom_dock_node_apply",
+        resources: [...new Set(approvedReadExports.map(({ type }) => type))],
+        save: [],
+        metadata: exportsQuestion(approvedReadExports),
+      })
+    }
+
     const forwarded = { ...args }
     const packageSource = packagePermission && packagePath
       ? await (async () => {
@@ -405,6 +419,7 @@ export async function dockTools(input: {
         },
         { turn: call.messageID, call: call.id },
         checkedSource && { path: checkedSource.path, sha256: checkedSource.sha256 },
+        approvedReadExports,
       )
       .finally(() => publishing)
       .then(decodeReply)

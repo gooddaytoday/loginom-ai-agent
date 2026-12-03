@@ -33,8 +33,10 @@ const steps = ["docs.parameters", "docs.access", "docs.execution", "docs.result"
 
 const goals: readonly CheckGoal[] = ["structure", "repetition", "names"]
 
-function reportFrom(history: Awaited<ReturnType<OpenCodeClient["session"]["context"]>>) {
+function reportFrom(history: Awaited<ReturnType<OpenCodeClient["session"]["context"]>>, latestTurn: boolean) {
   for (const message of history.toReversed()) {
+    if (latestTurn && message.type === "user") break
+
     if (message.type !== "assistant") continue
 
     for (const part of message.content.toReversed()) {
@@ -54,6 +56,7 @@ function reportFrom(history: Awaited<ReturnType<OpenCodeClient["session"]["conte
 
 export default function PackageCheck(props: {
   source?: PackageInput
+  candidate?: CheckConversation
   show: (conversation: CheckConversation, finding: CheckedFinding) => void
   improve: (conversation: CheckConversation, report: CheckReport) => void
 }) {
@@ -133,6 +136,7 @@ export default function PackageCheck(props: {
     const target = server()
     const item = source()
     const chosen = model()
+    const candidate = props.candidate
 
     if (!target || !item || !chosen || panel() !== "access") return
 
@@ -176,30 +180,42 @@ export default function PackageCheck(props: {
 
       signal.throwIfAborted()
 
-      const session = await target.client.session.create(
-        { title: `${t("check.title")} · ${name()}`, agent: "build", location, model: chosen },
-        request(15_000),
+      const start = (sessionID: string, directory: string) => runner.startCheck(
+        { sessionID, source: checked, goal: checkGoal, locale: ctx.locale.locale().startsWith("ru") ? "ru" : "en" },
+        { location: { directory }, ...request(160_000) },
       )
 
-      signal.throwIfAborted()
-      dispatch({ type: "created", attempt, conversation: { id: session.id, server: target, directory } })
+      let run: CheckConversation | undefined
 
-      const admitted = await runner.startCheck(
-        {
-          sessionID: session.id,
-          source: checked,
-          goal: checkGoal,
-          locale: ctx.locale.locale().startsWith("ru") ? "ru" : "en",
-        },
-        { location, ...request(160_000) },
-      )
+      if (checked.kind === "loginom" && candidate?.server.id === target.id) {
+        const current = await target.client.session.get({ sessionID: candidate.id }, request(15_000)).catch(() => undefined)
 
-      if (!admitted.granted) throw Error("PACKAGE_CHECK_SCOPE_DENIED")
+        if (current?.model?.providerID === chosen.providerID && current.model.id === chosen.id &&
+            (await start(candidate.id, candidate.directory)).granted) run = candidate
+      }
+
+      const reused = !!run
+
+      if (run) dispatch({ type: "created", attempt, conversation: run })
+      else {
+        signal.throwIfAborted()
+
+        const session = await target.client.session.create(
+          { title: `${t("check.title")} · ${name()}`, agent: "build", location, model: chosen },
+          request(15_000),
+        )
+
+        run = { id: session.id, server: target, directory }
+        signal.throwIfAborted()
+        dispatch({ type: "created", attempt, conversation: run })
+
+        if (!(await start(run.id, run.directory)).granted) throw Error("PACKAGE_CHECK_SCOPE_DENIED")
+      }
 
       signal.throwIfAborted()
       dispatch({ type: "admitted", attempt })
-      await target.client.experimental.session.wait({ sessionID: session.id }, request(300_000))
-      const report = reportFrom(await target.client.session.context({ sessionID: session.id }, request(15_000)))
+      await target.client.experimental.session.wait({ sessionID: run.id }, request(300_000))
+      const report = reportFrom(await target.client.session.context({ sessionID: run.id }, request(15_000)), reused)
 
       dispatch({ type: "finished", attempt, report })
     } catch {

@@ -1,6 +1,7 @@
 import { actionReply } from './action-reply.mjs';
 import {nodeResultReply} from './node-result-reply.mjs';
 import {packageComparisons} from './package-comparison.mjs';
+import {nodeReadExports} from './node-read-exports.mjs';
 import {boundedUserToolReply} from './user-response-budget.mjs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -565,6 +566,26 @@ export async function createBridge(config, session, { browserTransport: managedB
       return access === 'draft'
         || access === 'unowned' && (ownedPreparedPackages.has(active) || ownsUnsavedWorkspace(prepared));
     }
+    async function copyForComparison() {
+      const path = session.metadata.workspacePreparation?.state?.package_ref?.path;
+      if (path && await copies?.draftFor(path)) return path;
+    }
+    async function plannedExports(read, path, signal) {
+      if (!path || read.finish !== 'execute') return [];
+      if (actionRuntime.hasActiveWork() || actionRuntime.hasUnsettledWork() || recovery.unsettled() || clipboardUncertain)
+        throw Error('LOGINOM_EXPORT_PLAN_UNAVAILABLE');
+      const observation = await observeStep(read, signal, true).catch(() => null);
+      signal?.throwIfAborted();
+      const graph = observation?.graph;
+      if (observation?.status !== 'READY' || observation.package_ref?.path !== path ||
+          graph?.complete !== true || graph.interaction_ready !== true ||
+          graph.document_id !== read.document_id || graph.workflow_ref.workflow_id !== read.workflow_ref.workflow_id)
+        throw Error('LOGINOM_EXPORT_PLAN_UNAVAILABLE');
+      return nodeReadExports({
+        nodes: graph.nodes.map(({ ref, type, label, boundary_role }) => ({ guid: ref.node_id, type, label, boundary_role })),
+        links: graph.native_links,
+      }, read.target.ref.node_id).map(({ guid, label, type }) => ({ guid, label: redactor.text(label), type }));
+    }
     const callTool = async (request, extra, privatePackage=null, scanReceipt=undefined, projectSave, copyAction=false, quitSave) => {
       if (shutdownStarted) throw new McpError(ErrorCode.InvalidRequest, 'Dock shutdown has started');
       if (recovery.owns(request.params.name)) {
@@ -944,6 +965,18 @@ export async function createBridge(config, session, { browserTransport: managedB
                   }
                   extra.signal.throwIfAborted();
                   return actionRuntime.startNodeApply(admission,options);
+                },
+              }:userProfile && request.params.name === 'dock_node_read' && args.execution === 'execute' ? {
+                ...actionRuntime,
+                startNodeRead(admission, options) {
+                  return actionRuntime.startNodeRead(admission, {
+                    ...options,
+                    async verifyExports(read, signal) {
+                      const plan = await plannedExports(read, await copyForComparison(), signal);
+                      if (!isDeepStrictEqual(plan, extra.approvedReadExports ?? []))
+                        throw Error('LOGINOM_EXPORT_PLAN_CHANGED');
+                    },
+                  });
                 },
               }:actionRuntime;
               await comparisons?.start(request.params.name,args);
@@ -1373,18 +1406,35 @@ export async function createBridge(config, session, { browserTransport: managedB
       const inputReceipt=port=>actionRuntime?.nodeOutputInput(operationId,port);
       return presentNodeReply(reply,options=>loginomFeedMetadata(reply,{...options,tool,facts,inputReceipt}));
     };
-    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+    async function deliverCall(request, extra) {
       let saveProjection;
       const reply=await callTool(request,extra,null,undefined,project=>{saveProjection=project;});
       const delivered=userProfile && ['local','action'].includes(catalog.routes.get(request.params.name))
         ?boundedUserToolReply(reply,{tool:request.params.name,operationId:request.params.arguments?.operation_id}):reply;
       if(saveProjection&&presentNodeReply)return presentNodeReply(delivered,saveProjection);
       return presentDeliveredNode(delivered,request.params.name);
-    });
+    }
+    server.setRequestHandler(CallToolRequestSchema, deliverCall);
     const packageBusy = () => userCloseReceipt || !actionRuntime || actionRuntime.hasUnsettledWork() || actionRuntime.hasActiveWork()
       || recovery.unsettled() || clipboardUncertain || heldLeases.size;
     const ownedPackage = page => packageTarget(session.metadata, page, config.loginomUrl && new URL(config.loginomUrl).origin);
     return { server, catalog,
+      async planReadExports(args, signal) {
+        return dockGate('dock_node_read', async () => {
+          requirePreparedWorkspace(session.metadata);
+          const path = await copyForComparison();
+          if (!path) return [];
+          const { read } = actionRuntime.nodeReadPlan(args);
+          const plan = await plannedExports(read, path, signal);
+          if (read.finish === 'execute') comparisons?.forget(path);
+          return plan;
+        });
+      },
+      readApprovedExports(args, approvedReadExports, options) {
+        return deliverCall({ params: { name: 'dock_node_read', arguments: args } }, {
+          ...options, approvedReadExports,
+        });
+      },
       readNodeOutput(receipt,signal) {
         if(shutdownStarted||!nodeOutputRedactor||!userProfile||packageBusy())return null;
         return actionRuntime?.readNodeOutput(receipt,signal)??null;

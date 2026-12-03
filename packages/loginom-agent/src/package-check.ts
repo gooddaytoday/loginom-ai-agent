@@ -15,6 +15,8 @@ import type { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt } from "@opencode/plugin/promise/session"
 import type { Info } from "@opencode/plugin/promise/tool"
 import { Schema } from "effect"
+import { isReadCall } from "../../loginom-runtime/client/lib/write-outcome.mjs"
+import { local } from "./access"
 import { ServiceHost } from "./host"
 
 const Input = Schema.Union([
@@ -38,6 +40,40 @@ export const checkKey = (sessionID: string) => "package-check:" + sessionID
 export const decodeCheck = Schema.decodeUnknownOption(StoredCheck)
 const improvementPrefix = (sessionID: string) => `package-improve:${sessionID}:`
 export const improvementKey = (sessionID: string, messageID: string) => improvementPrefix(sessionID) + messageID
+
+export function checkAfterCopyRefusal(
+  history: Awaited<ReturnType<Plugin.Context["session"]["context"]>>,
+  path: string,
+  connection: string,
+) {
+  for (const message of history.toReversed()) {
+    if (message.type !== "assistant") continue
+
+    const calls = message.content.filter((part) => part.type === "tool")
+    let refused = false
+    for (const { name, state } of calls) {
+      if (state.status !== "completed" && state.status !== "error") return false
+      if (name === "loginom_dock_prepare") {
+        if (state.input.intent === "open_package" && state.input.package_path !== path) return false
+        if (state.input.copy_for_edit === true) {
+          if (state.status !== "error" || state.metadata?.loginomCopyRefusal !== connection)
+            return false
+          refused = true
+          continue
+        }
+      }
+
+      if (local.has(name) || ["skill", "read", "glob", "grep", checkToolName].includes(name)) continue
+      if (!name.startsWith("loginom_dock_") ||
+          !isReadCall({ name: name.slice("loginom_".length), arguments: state.input })) return false
+    }
+
+    // Calls in one model step may run concurrently. All of its other calls must be reads too.
+    if (refused) return true
+  }
+
+  return false
+}
 
 export async function clearPackageCheck(
   storage: Pick<Plugin.Context["storage"], "scan" | "remove">,

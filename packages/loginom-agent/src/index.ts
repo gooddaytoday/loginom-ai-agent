@@ -50,7 +50,7 @@ import { ServiceHost } from "./host"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
-import { checkKey, checkPrompt, clearPackageCheck, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
+import { checkAfterCopyRefusal, checkKey, checkPrompt, clearPackageCheck, decodeCheck, improvementKey, packageCheck, prepareCheck } from "./package-check"
 import { improveCheckMarker } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { packageDocs } from "./package-docs"
 import { PackageActionReply, packageStateRpc } from "./package-state-contract"
@@ -208,7 +208,7 @@ export default (
       const text = await ctx.storage.get(instructionsKey)
       return { text: typeof text === "string" ? text : "" }
     }
-    type ReviewGrant = { sessionID: string; profile: "package-check" }
+    type ReviewGrant = { sessionID: string; profile: "package-check"; admit: () => Promise<boolean> }
     const pending = new Map<string, typeof Runner.methods.start.input.Type | ReviewGrant>()
     const checking = new Set<string>()
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
@@ -834,7 +834,16 @@ export default (
         const cause = event.error.error
         const text = refusal(cause, copyForEdit)
         if (!text || (isDecline(cause) && isDecline(await rules(event, marker)))) return
-        event.error = new Tool.Error({ message: text, metadata: { ...event.error.metadata, ...refusalMetadata(text) } })
+        const connection = copyForEdit && await ServiceHost.packageCopyConnection(AbortSignal.timeout(1_000)).catch(() => undefined)
+        const lease = connection ? await runs.get(event.sessionID)?.lease : undefined
+        const metadata = {
+          ...event.error.metadata,
+          ...refusalMetadata(text),
+          ...(connection && lease?.generation === connection.generation && {
+            loginomCopyRefusal: JSON.stringify([connection.generation, connection.identity]),
+          }),
+        }
+        event.error = new Tool.Error({ message: text, metadata })
         return
       }
     })
@@ -864,8 +873,9 @@ export default (
       const wizard = typeof value === "string" ? pending.get(value) : undefined
       const authorized = typeof value === "string" && wizard?.sessionID === event.sessionID
       if (authorized) {
-        pending.delete(value)
+        if (wizard.profile === "package-check" && !await wizard.admit()) throw Error("PACKAGE_CHECK_SCOPE_DENIED")
         await ctx.storage.set(wizardKey(event.sessionID, event.messageID), wizard.profile)
+        pending.delete(value)
         // The run's package copy and document names belong to this prompt only, like its access receipt.
         if (wizard.profile !== "package-check" && wizard.documentationFile)
           await ctx.storage.set(documentationKey(event.sessionID, event.messageID), {
@@ -942,26 +952,47 @@ export default (
         checking.add(sessionID)
         const key = crypto.randomUUID()
         let prepared = false
+        const storageKey = checkKey(sessionID)
+        let previous: Schema.Json | undefined
         try {
           if (!(await ownsSession(sessionID))) return { granted: false }
+          previous = await ctx.storage.get(storageKey)
           const existing = await ctx.session.experimental.activePrompt({ sessionID })
-          if (existing.user || existing.steering || (await ctx.storage.get(checkKey(sessionID))) != null)
-            return { granted: false }
+          const eligible = async () => {
+            const active = await ctx.session.experimental.activePrompt({ sessionID })
+            if (active.steering || active.user?.id !== existing.user?.id) return false
+            if (!active.user) return previous == null
+            if (source.kind !== "loginom" || active.inherited) return false
+            const session = await ctx.session.get({ sessionID })
+            if (!session.time.idle || (session.time.busy ?? 0) > session.time.idle) return false
+            const connection = await ServiceHost.packageCopyConnection(signal).catch(() => undefined)
+            if (!connection || source.generation !== connection.generation) return false
+            return checkAfterCopyRefusal(await ctx.session.context({ sessionID }), source.path,
+              JSON.stringify([connection.generation, connection.identity]))
+          }
+          if (!await eligible()) return { granted: false }
           const check = await prepareCheck(source, signal)
-          if ((await ctx.session.experimental.activePrompt({ sessionID })).user) return { granted: false }
           signal.throwIfAborted()
-          await ctx.storage.set(checkKey(sessionID), check)
+          await ctx.storage.set(storageKey, check)
           prepared = true
-          pending.set(key, { sessionID, profile: "package-check" })
+          let stale = false
+          pending.set(key, { sessionID, profile: "package-check", admit: async () => {
+            stale = !await eligible()
+            return !stale
+          } })
           signal.throwIfAborted()
           await ctx.session.prompt({ sessionID, text: checkPrompt(check.name, goal, locale), metadata: { [token]: key } })
+            .catch((error) => { if (!stale) throw error })
           const granted = !pending.has(key)
           if (signal.aborted && granted) await ctx.session.interrupt({ sessionID })
           signal.throwIfAborted()
           return { granted }
         } finally {
           try {
-            if (pending.delete(key) && prepared) await ctx.storage.remove(checkKey(sessionID))
+            if (pending.delete(key) && prepared) {
+              if (previous == null) await ctx.storage.remove(storageKey)
+              else await ctx.storage.set(storageKey, previous)
+            }
           } finally {
             checking.delete(sessionID)
           }

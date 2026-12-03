@@ -68,7 +68,8 @@ export function checkModel(request: Parameters<Parameters<TestLLM.TestInterface[
     request.tools.map((tool) => tool.name),
     [checkToolName],
   )
-  const toolResults = request.messages.flatMap((message) =>
+  const user = request.messages.findLastIndex((message) => message.role === "user")
+  const toolResults = request.messages.slice(user + 1).flatMap((message) =>
     message.role === "tool" ? message.content.filter((part) => part.name === checkToolName) : [],
   )
   const source = toolResults[0]?.result

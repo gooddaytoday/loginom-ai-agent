@@ -989,6 +989,12 @@ async function handle(message) {
         signal: controller.signal,
         timeout: runtimeCallTimeout(message.input.name, message.input.arguments),
       }
+      if (message.input.planReadExports === true) {
+        if (message.input.name !== "dock_node_read" || message.input.arguments?.execution !== "execute")
+          throw Error("LOGINOM_REQUEST_INVALID")
+        send({ id: message.id, result: await state.bridge.planReadExports(message.input.arguments, controller.signal) })
+        return
+      }
       const snapshot = () => state.bridge.graphSnapshot(controller.signal).catch(() => null)
       const graphBefore = message.input.graphBefore === true ? await snapshot() : null
       controller.signal.throwIfAborted()
@@ -1018,6 +1024,8 @@ async function handle(message) {
         if (checkedCopy && name === "dock_prepare") return state.bridge.prepareCheckedPackage(args, checkedCopy.sha256, options)
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
+        if (name === "dock_node_read" && Array.isArray(message.input.approvedReadExports))
+          return state.bridge.readApprovedExports(args, message.input.approvedReadExports, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
       }, controller.signal, checkedCopy)))
       const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)

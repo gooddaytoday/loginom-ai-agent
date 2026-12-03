@@ -69,19 +69,33 @@ const prepareCopy = { intent: "open_package", copy_for_edit: true, package_path:
 const checkpoint = { action_key: "package.save_checkpoint", parameters: { path: improvedPath, conflict_policy: "replace" } }
 const reply = (value: object) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
 const copyCalls: string[] = []
+const comparisonRead = { operation_id: "gate-comparison-read", source_operation_id: "gate-comparison-source", execution: "execute" }
+const comparisonExports = [
+  { guid: "export-cities", type: "exports.text", label: "Выгрузка городов" },
+  { guid: "export-regions", type: "exports.text", label: "Выгрузка регионов" },
+]
+const exported = path.join(root, "comparison.csv")
+const memo = "after-refusal.txt"
+let compareWithExports = false
 let holdCheckReply = false
 let reuseOpenCopy = false
 let checkUsername = "test"
 
 
 const host = scriptedHost({
-  catalog: runtime.catalog,
+  catalog: () => runtime.catalog(scenario === "check" && compareWithExports),
   admit: runtime.admit,
   busy: () =>
     protectedOperation
       ? { version: 1, windowId: "bf00d662-05ae-4a05-acf4-4c67f36eef33", operationId: protectedOperation, active: true }
       : null,
   ...(scenario === "10" && { artifactUploadTarget: { name: salesFile, destination: uploadPath } }),
+  planReadExports: (request) => {
+    if (!compareWithExports) return []
+    assert.equal(request.name, "dock_node_read")
+    assert.deepEqual(request.args, comparisonRead)
+    return comparisonExports
+  },
   call: async (request) => {
     if (scenario === "check") {
       if (request.checkedCopy !== undefined) {
@@ -98,6 +112,13 @@ const host = scriptedHost({
         }
         copyCalls.push("begin")
         return reply({ prepared: true, agent_copy: { path: improvedPath, originalPath: checkPath } })
+      }
+
+      if (request.name === "dock_node_read") {
+        assert.deepEqual(request.args, comparisonRead)
+        assert.deepEqual(request.approvedReadExports, comparisonExports)
+        await Bun.write(exported, "Город;Выручка\nМосква;10\n")
+        return reply({ status: "SUCCEEDED", row_count: 1 })
       }
 
       assert.equal(request.name, "dock_action_run")
@@ -331,6 +352,14 @@ await Effect.runPromise(
           }
           return response
         }
+        if (scenario === "check" && prompt === "Запиши примечание в рабочую папку." && request.tools.length) {
+          const written = request.messages.slice(user + 1).some((message) =>
+            message.role === "tool" && message.content.some((part) => part.name === "write" && part.result.type === "text"),
+          )
+          return written
+            ? TestLLM.text("Примечание записано.", crypto.randomUUID())
+            : TestLLM.toolCall(crypto.randomUUID(), "write", { path: memo, content: "После отказа." })
+        }
         if (scenario === "check" && prompt?.includes(JSON.stringify(checkPath)) && request.tools.length) {
           const answers = request.messages.slice(user + 1)
           const dock = answers.flatMap((message) =>
@@ -364,8 +393,15 @@ await Effect.runPromise(
           assert.equal(copy.result.type, "text")
           assert(typeof copy.result.value === "string" && copy.result.value.includes(improvedPath))
           if (reuseOpenCopy) return TestLLM.text("Внёс правки в рабочую копию.", crypto.randomUUID())
-          if (!dock[1]) return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_action_run", { ...checkpoint, operation_id: crypto.randomUUID() })
-          assert.equal(dock[1].result.type, "text")
+          if (compareWithExports && !dock[1])
+            return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_node_read", comparisonRead)
+          const saved = dock[compareWithExports ? 2 : 1]
+          if (!saved) return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_action_run", { ...checkpoint, operation_id: crypto.randomUUID() })
+          assert.equal(saved.result.type, "text")
+          if (compareWithExports && dock[1]?.result.type === "error") {
+            assert(JSON.stringify(dock[1].result.value).includes("LOGINOM_PERMISSION_DECLINED:"))
+            return TestLLM.text("Сверка запуском не выполнена.", crypto.randomUUID())
+          }
           return TestLLM.text("Внёс правки в рабочую копию.", crypto.randomUUID())
         }
         if (scenario === "8" && prompt?.startsWith(gateRestart.resume) && request.tools.length) {
@@ -584,12 +620,18 @@ await Effect.runPromise(
                   local: await digest(localCheck), remote: await digest(serverCheck), clean: await digest(cleanCheck),
                   storageCalls, modelRequests: checkRequests, hostAcquisitions: host.requests("acquire").length,
                   copyExists: await Bun.file(serverCopy).exists(),
+                  comparisonExport: await Bun.file(exported).exists(),
+                  memoWritten: await Bun.file(path.join(root, memo)).exists() || await Bun.file(path.join(directory, memo)).exists(),
                 },
               }),
             })
           if (scenario === "check" && request.method === "POST") {
             if (url.pathname === "/__gate/check/hold") {
               holdCheckReply = true
+              return new Response(null, { status: 204 })
+            }
+            if (url.pathname === "/__gate/check/compare-exports") {
+              compareWithExports = true
               return new Response(null, { status: 204 })
             }
             if (url.pathname === "/__gate/check/change-package") {

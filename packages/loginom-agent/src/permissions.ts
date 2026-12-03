@@ -145,6 +145,11 @@ export const copyQuestion = (packagePath: string, personalFolder?: string) => ({
   },
 })
 
+export const exportsQuestion = (nodes: readonly { label: string }[]) => ({
+  [question]: "Запускать сценарии с выгрузками?",
+  loginomExports: nodes.map(({ label }) => label),
+})
+
 export function questionText(metadata: Readonly<Record<string, unknown>> | undefined) {
   const text = metadata?.[question]
   return typeof text === "string" ? text : undefined

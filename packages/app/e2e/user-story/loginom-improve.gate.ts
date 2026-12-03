@@ -71,6 +71,7 @@ async function turnWithReply(page: Page, promptID: string, text: string) {
 
   if (!(await answer.isVisible())) await latest.press("Enter")
   await expect(answer).toBeVisible()
+
   return turn
 }
 
@@ -151,12 +152,18 @@ async function startCheck(page: Page) {
   await page.getByRole("dialog", { name: "Проверить" }).getByRole("button", { name: "Запустить", exact: true }).click()
   await page.getByRole("button", { name: "Из Loginom", exact: true }).click()
   await sales(page).click()
+
+  return authorizeCheck(page)
+}
+
+async function authorizeCheck(page: Page) {
   await page.getByRole("button", { name: "Далее", exact: true }).click()
   await page.getByRole("combobox", { name: "Модель", exact: true }).selectOption("test/gate")
   const check = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/rpc/loginom.runner/startCheck")
   await page.getByRole("button", { name: "Разрешить и запустить" }).click()
   const started = await check
   expect(started.status()).toBe(200)
+  expect(await started.json()).toMatchObject({ output: { granted: true } })
 
   return Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Struct({ sessionID: Schema.String }) }))(
     started.request().postDataJSON(),
@@ -327,6 +334,14 @@ const refusedCopy = {
   policy: "Политика администратора запрещает создание копии.",
 }
 
+function conversationID(page: Page) {
+  const session = new URL(page.url()).pathname.split("/").at(-1)
+
+  if (!session) throw Error("Missing conversation ID")
+
+  return session
+}
+
 for (const mode of ["declined", "settings", "policy"] as const) {
   test(`Improve offers a read-only check after the ${mode} copy refusal`, async ({ page, baseURL }, info) => {
     if (!baseURL) throw Error("Missing Playwright app URL")
@@ -348,6 +363,7 @@ for (const mode of ["declined", "settings", "policy"] as const) {
       const before = (await gate.status()).check
       expect(before).toMatchObject({ copyExists: false })
       const prompt = await startTurn(page)
+
       if (mode === "declined") {
         const decline = copyDock(page).getByRole("button", { name: "Отклонить", exact: true })
         await decline.click({ trial: true })
@@ -355,8 +371,7 @@ for (const mode of ["declined", "settings", "policy"] as const) {
         await decline.click()
       }
 
-      const session = new URL(page.url()).pathname.split("/").at(-1)
-      if (!session) throw Error("Missing conversation ID")
+      const session = conversationID(page)
       await gate.waitForConversation(session)
 
       const turn = await turnWithReply(page, prompt, refusedCopy[mode] + " Могу проверить исходный пакет без правок.")
@@ -381,6 +396,85 @@ for (const mode of ["declined", "settings", "policy"] as const) {
         }),
         contentType: "application/json",
       })
+
+      const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
+      await actions.getByRole("button", { name: "Проверить", exact: true }).click()
+      expect(await authorizeCheck(page)).toBe(session)
+      await expect(page.getByRole("heading", { name: "Проверка завершена", exact: true })).toBeVisible()
+      await openReport(page)
+      expect((await gate.status()).check).toMatchObject({
+        remote: before?.remote,
+        copyExists: false,
+        storageCalls: ["packages.download"],
+      })
+    })
+  })
+}
+
+test("Check refuses a different package or a conversation with a write after the copy refusal", async ({ page, baseURL }, info) => {
+  if (!baseURL) throw Error("Missing Playwright app URL")
+  test.setTimeout(120_000)
+
+  await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+    await fromPackage(page)
+    await startTurn(page)
+    await copyDock(page).getByRole("button", { name: "Отклонить", exact: true }).click()
+    const session = conversationID(page)
+    await gate.waitForConversation(session)
+
+    expect(await gate.checkConversation(session, "/user/Контроль.lgp")).toBe(false)
+
+    await editor(page).fill("Запиши примечание в рабочую папку.")
+    const written = await startTurn(page)
+    await permission(page).getByRole("button", { name: once, exact: true }).click()
+    await gate.waitForConversation(session)
+    await turnWithReply(page, written, "Примечание записано.")
+    expect((await gate.status()).check?.memoWritten).toBe(true)
+    expect(await gate.checkConversation(session, source)).toBe(false)
+    expect((await gate.status()).check?.storageCalls).toEqual([])
+  })
+})
+
+for (const allow of [false, true]) {
+  test(`Comparison ${allow ? "runs" : "stops"} only after the export permission`, async ({ page, baseURL }, info) => {
+    if (!baseURL) throw Error("Missing Playwright app URL")
+    test.setTimeout(120_000)
+
+    if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
+
+    await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
+      await gate.controlCheck("compare-exports")
+      await fromPackage(page)
+      const prompt = await startTurn(page)
+      await copyDock(page).getByRole("button", { name: once, exact: true }).click()
+
+      const question = permission(page).filter({ hasText: "Запускать сценарии с выгрузками?" })
+      await expect(question.getByText("Запускать сценарии с выгрузками?", { exact: true })).toHaveCount(1)
+      await expect(question.getByRole("listitem")).toHaveText(["Выгрузка городов", "Выгрузка регионов"])
+      expect((await gate.status()).check?.comparisonExport).toBe(false)
+      expect((await gate.status()).calls).toEqual(["dock_prepare"])
+      const decision = question.getByRole("button", { name: allow ? once : "Отклонить", exact: true })
+
+      if (!allow) {
+        await decision.click({ trial: true })
+        await screenshot(page, info, "export-question")
+      }
+
+      await decision.click()
+
+      await permission(page).filter({ hasNotText: "Запускать сценарии с выгрузками?" })
+        .getByRole("button", { name: once, exact: true }).click()
+      await gate.waitForConversation(conversationID(page))
+      const after = await gate.status()
+      expect(after.check?.comparisonExport).toBe(allow)
+      expect(after.calls).toEqual(allow
+        ? ["dock_prepare", "dock_node_read", "dock_action_run"]
+        : ["dock_prepare", "dock_action_run"])
+      const turn = await turnWithReply(page, prompt, allow ? success : "Сверка запуском не выполнена.")
+      const card = turn.getByRole("region", { name: "Изменения пакета" })
+      await expect(card).toBeVisible()
+
+      if (!allow) await expect(card.getByText("Проверено приложением", { exact: true })).toHaveCount(0)
     })
   })
 }
