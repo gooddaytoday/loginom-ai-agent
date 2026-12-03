@@ -100,6 +100,8 @@ export async function setupPackageChanges(
     stale?: boolean
     stopped?: "idle" | "assistant"
     running?: boolean
+    // The session reports idle before the final assistant reply arrives.
+    openReply?: "empty-text" | "new-text"
     changed?: boolean
     schema?: boolean
     interrupted?: "saved" | "draft"
@@ -162,6 +164,7 @@ export async function setupPackageChanges(
 
   if (options.truncated) Object.assign(defaultReview, { summary: { added: 1, changed: 148, removed: 1 } })
   const review = options.review ? publishedReview(options.review) : defaultReview
+
   if (options.wrongSchemaRevision) {
     const pair = review && "schemaPair" in review ? review.schemaPair : undefined
 
@@ -183,7 +186,10 @@ export async function setupPackageChanges(
         },
       ),
     ]),
-    assistantMessage([textPart(finalPartID, "Внёс изменения в копию пакета.")], {
+    assistantMessage(options.openReply === "new-text" ? [] : [
+      textPart(finalPartID, options.openReply ? "" : "Внёс изменения в копию пакета."),
+    ], {
+      completed: !options.openReply,
       id: finalMessageID,
       created: 1700000003000,
     }),
@@ -208,7 +214,11 @@ export async function setupPackageChanges(
     viewport: { width: options.width ?? 1280, height: 900 },
     settings: { newTimeline: options.newTimeline ?? false },
     messages,
-    sessionStatus: options.running ? { [sessionID]: { type: "busy" } } : undefined,
+    sessionStatus: options.running
+      ? { [sessionID]: { type: "busy" } }
+      : options.openReply
+        ? { [sessionID]: { type: "idle" } }
+        : undefined,
     pageMessages: options.running ? () => ({ items: history }) : undefined,
     sessionMessages: options.stopped === "idle" ? [
       ...validateTimelineMessages(messages),

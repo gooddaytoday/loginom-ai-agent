@@ -3,7 +3,7 @@ import { nodeCounts } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
-import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
+import { For, Match, Show, Switch, createMemo, createSignal, getOwner, onCleanup, onMount, runWithOwner } from "solid-js"
 import type definition from "./index"
 import { canRecover, initial, loadedOutcome, transition, type Action, type Outcome, type Replacement } from "./package-changes-machine"
 import { comparisonRows, nodeRows, packageChangeDiagram, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
@@ -68,6 +68,7 @@ export function PackageChangesCard(props: {
   openSchema?: (session: MountedSession, changes: ChangesWithSchema) => void
 }) {
   const ctx = usePlugin<typeof definition>()
+  const cardOwner = getOwner()
   const card = () => props.changes
   const [state, setState] = createSignal(initial)
   const send = (event: Parameters<typeof transition>[1]) => setState((value) => transition(value, event))
@@ -79,6 +80,7 @@ export function PackageChangesCard(props: {
 
       if (!tab?.pending && tab?.server.client === owner.server.client && tab.location?.directory === owner.directory)
         return owner
+
       return
     }
 
@@ -169,12 +171,15 @@ export function PackageChangesCard(props: {
       if (actionState.kind === "confirming") {
         const restoring = actionState.action === "restore"
 
-        const confirmed = await ctx.dialogs.confirm({
-          title: ctx.t(restoring ? "changes.restoreTitle" : "changes.confirmTitle"),
-          description: ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName }),
-          confirm: ctx.t(restoring ? "changes.restore" : "changes.confirmReplace"),
-          danger: true,
-        })
+        // The click has no Solid owner. Open under the card so its cleanup also closes the dialog.
+        const confirmed = await runWithOwner(cardOwner, () =>
+          ctx.dialogs.confirm({
+            title: ctx.t(restoring ? "changes.restoreTitle" : "changes.confirmTitle"),
+            description: ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName }),
+            confirm: ctx.t(restoring ? "changes.restore" : "changes.confirmReplace"),
+            danger: true,
+          }),
+        )
 
         if (state() !== actionState || controller.signal.aborted) return
 
@@ -276,6 +281,7 @@ export function PackageChangesCard(props: {
 
       if (controller.signal.aborted) return
       send({ kind: "success", outcome: result })
+
       if ((action === "save" || action === "checkSave") && result.kind === "saved") props.onSaved?.()
     } catch (error) {
       if (state().kind === "confirming") {
@@ -412,6 +418,7 @@ export function PackageChangesCard(props: {
                 const current = session()
                 const schemaDiff = diagram()
                 const url = webUrl(card().schemaUrl)
+
                 if (current && schemaDiff) props.openSchema?.(current, { ...card(), schemaDiff })
                 else if (url) ctx.system.openExternal(url)
               }}>
