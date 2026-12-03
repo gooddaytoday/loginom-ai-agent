@@ -21,11 +21,11 @@ const session = (viewed: number): SessionInfo => ({
   location: { directory: "/project" },
 })
 
-function transcriptFixture(answer: SessionMessageAssistant) {
+function transcriptFixture(snapshot: () => SessionMessageAssistant[] | Promise<SessionMessageAssistant[]>) {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
   const api = OpenCode.make({
     baseUrl: "http://opencode.local",
-    fetch: async () => Response.json({ data: [answer], cursor: {} }),
+    fetch: async () => Response.json({ data: (await snapshot()).toReversed(), cursor: {} }),
   })
   return createRoot((dispose) => ({
     data: createData({
@@ -51,17 +51,19 @@ test("keeps a single completed answer when its stream arrives after message sync
   const agent = "build"
   const model = { providerID: "test", id: "gate" }
   const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
-  const setup = transcriptFixture({
-    id: assistantMessageID,
-    type: "assistant",
-    agent,
-    model,
-    time: { created: 1, completed: 6 },
-    content: [{ type: "text", text }],
-    finish: "stop",
-    cost: 0,
-    tokens,
-  })
+  const setup = transcriptFixture(() => [
+    {
+      id: assistantMessageID,
+      type: "assistant",
+      agent,
+      model,
+      time: { created: 1, completed: 6 },
+      content: [{ type: "text", text }],
+      finish: "stop",
+      cost: 0,
+      tokens,
+    },
+  ])
   const message = { sessionID, assistantMessageID }
   const durable = (seq: number, created = seq) => ({
     id: `evt_${seq}`,
@@ -115,14 +117,16 @@ test("merges replayed stream parts into an in-progress transcript without moving
     time: { created: 5, ran: 6, completed: 7 },
     state: { status: "completed" as const, input: {}, content: [{ type: "text" as const, text: "Passed." }] },
   }
-  const setup = transcriptFixture({
-    id: assistantMessageID,
-    type: "assistant",
-    agent: "build",
-    model: { providerID: "test", id: "gate" },
-    time: { created: 1 },
-    content: [reasoning, { type: "text", text: "First." }, tool, { type: "text", text: "" }],
-  })
+  const setup = transcriptFixture(() => [
+    {
+      id: assistantMessageID,
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "test", id: "gate" },
+      time: { created: 1 },
+      content: [reasoning, { type: "text", text: "First." }, tool, { type: "text", text: "" }],
+    },
+  ])
   const message = { sessionID, assistantMessageID }
   const durable = (seq: number) => ({
     id: `evt_${seq}`,
@@ -172,6 +176,253 @@ test("merges replayed stream parts into an in-progress transcript without moving
     setup.dispose()
   }
 })
+
+test.each([
+  ["text", "opened step"],
+  ["reasoning", "opened step"],
+  ["text", "missing step"],
+] as const)("keeps live %s parts with an older snapshot (%s)", async (kind, stepInSnapshot) => {
+  const includesStep = stepInSnapshot === "opened step"
+  const sessionID = "ses_refresh"
+  const assistantMessageID = "msg_answer"
+  const message = { sessionID, assistantMessageID }
+  const agent = "build"
+  const model = { providerID: "test", id: "gate" }
+  const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+  const readStarted = Promise.withResolvers<void>()
+  const snapshot = Promise.withResolvers<SessionMessageAssistant[]>()
+  let first = true
+  const setup = transcriptFixture(() => {
+    if (first) {
+      first = false
+      return []
+    }
+    readStarted.resolve()
+    return snapshot.promise
+  })
+  const durable = (seq: number) => ({
+    id: `evt_${seq}`,
+    created: seq,
+    durable: { aggregateID: sessionID, seq, version: 1 as const },
+  })
+  const tool = { ...message, id: "call_check" }
+  const step: OpenCodeEvent = {
+    ...durable(1),
+    type: "session.step.started",
+    data: { ...message, agent, model, started: 1 },
+  }
+
+  try {
+    await setup.data.session.message.sync(sessionID)
+    if (includesStep) setup.emit(step)
+    setup.data.session.message.invalidate(sessionID)
+    const syncing = setup.data.session.message.sync(sessionID)
+    await readStarted.promise
+    if (!includesStep) setup.emit(step)
+    setup.emit({ ...durable(2), type: `session.${kind}.started`, data: { ...message, ordinal: 0 } })
+    setup.emit({
+      id: "evt_first_delta",
+      created: 3,
+      type: `session.${kind}.delta`,
+      data: { ...message, ordinal: 0, delta: "First." },
+    })
+    snapshot.resolve(
+      includesStep
+        ? [
+            {
+              id: assistantMessageID,
+              type: "assistant",
+              agent,
+              model,
+              time: { created: 1 },
+              content: [],
+            },
+          ]
+        : [],
+    )
+    await syncing
+
+    const events: OpenCodeEvent[] = [
+      { ...durable(4), type: `session.${kind}.ended`, data: { ...message, ordinal: 0, text: "First." } },
+      { ...durable(5), type: "session.tool.input.started", data: { ...tool, name: "check" } },
+      { ...durable(6), type: "session.tool.called", data: { ...tool, input: {}, executed: false } },
+      {
+        ...durable(7),
+        type: "session.tool.success",
+        durable: { ...durable(7).durable, version: 2 },
+        data: { ...tool, content: [{ type: "text", text: "Passed." }], executed: false },
+      },
+      { ...durable(8), type: `session.${kind}.started`, data: { ...message, ordinal: 1 } },
+      {
+        id: "evt_second_delta",
+        created: 9,
+        type: `session.${kind}.delta`,
+        data: { ...message, ordinal: 1, delta: "Second." },
+      },
+      { ...durable(10), type: `session.${kind}.ended`, data: { ...message, ordinal: 1, text: "Second." } },
+      { ...durable(11), type: "session.step.ended", data: { ...message, finish: "stop", cost: 0, tokens } },
+      { ...durable(12), type: "session.execution.succeeded", data: { sessionID } },
+    ]
+    for (const event of events) setup.emit(event)
+
+    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+      content: [
+        { type: kind, text: "First." },
+        { type: "tool", id: tool.id, state: { status: "completed" } },
+        { type: kind, text: "Second." },
+      ],
+      time: { completed: 11 },
+    })
+  } finally {
+    snapshot.resolve([])
+    setup.dispose()
+  }
+})
+
+test("refreshes the transcript when a stream fragment arrives with a missing ordinal", async () => {
+  const sessionID = "ses_refresh"
+  const assistantMessageID = "msg_answer"
+  const message = { sessionID, assistantMessageID }
+  const content = [
+    { type: "text" as const, text: "First." },
+    { type: "text" as const, text: "Second." },
+  ]
+  let fetched = 0
+  const setup = transcriptFixture(() => [
+    {
+      id: assistantMessageID,
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "test", id: "gate" },
+      time: { created: 1 },
+      content: ++fetched === 1 ? [] : content,
+    },
+  ])
+
+  try {
+    await setup.data.session.message.sync(sessionID)
+    setup.emit({
+      id: "evt_second_start",
+      created: 4,
+      type: "session.text.started",
+      durable: { aggregateID: sessionID, seq: 4, version: 1 },
+      data: { ...message, ordinal: 1 },
+    })
+    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({ content: [] })
+    await wait(() => {
+      const answer = setup.data.session.message.get(sessionID, assistantMessageID)
+      return answer?.type === "assistant" && answer.content.length === 2
+    })
+    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({ content })
+    expect(fetched).toBe(2)
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("ignores late deltas for a text fragment already finalized in the snapshot", async () => {
+  const sessionID = "ses_refresh"
+  const assistantMessageID = "msg_answer"
+  const message = { sessionID, assistantMessageID }
+  const content = [
+    { type: "reasoning" as const, text: "Think.", time: { created: 2, completed: 3 } },
+    { type: "text" as const, text: "Hello world" },
+  ]
+  const setup = transcriptFixture(() => [
+    {
+      id: assistantMessageID,
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "test", id: "gate" },
+      time: { created: 1 },
+      content,
+    },
+  ])
+
+  try {
+    await setup.data.session.message.sync(sessionID)
+    setup.emit({
+      id: "evt_text_start",
+      created: 4,
+      type: "session.text.started",
+      durable: { aggregateID: sessionID, seq: 4, version: 1 },
+      data: { ...message, ordinal: 0 },
+    })
+    for (const [index, delta] of ["Hello ", "world"].entries()) {
+      setup.emit({
+        id: `evt_delta_${index}`,
+        created: 5 + index,
+        type: "session.text.delta",
+        data: { ...message, ordinal: 0, delta },
+      })
+      expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({ content })
+    }
+    setup.emit({
+      id: "evt_text_end",
+      created: 7,
+      type: "session.text.ended",
+      durable: { aggregateID: sessionID, seq: 7, version: 1 },
+      data: { ...message, ordinal: 0, text: "Hello world" },
+    })
+    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({ content })
+  } finally {
+    setup.dispose()
+  }
+})
+
+test.each(["completed", "in-progress"] as const)(
+  "ignores a retry notification for a %s newer attempt",
+  async (phase) => {
+    const sessionID = "ses_refresh"
+    const assistantMessageID = "msg_answer"
+    const message = { sessionID, assistantMessageID }
+    const model = { providerID: "test", id: "gate" }
+    const agent = "build"
+    const text = { type: "text" as const, text: "Done." }
+    const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+    const setup = transcriptFixture(() => [
+      {
+        id: assistantMessageID,
+        type: "assistant",
+        model,
+        agent,
+        time: { created: 80, completed: phase === "completed" ? 90 : undefined },
+        content: phase === "completed" ? [text] : [],
+      },
+    ])
+    const durable = (seq: number, created: number) => ({
+      id: `evt_${seq}`,
+      created,
+      durable: { aggregateID: sessionID, seq, version: 1 as const },
+    })
+
+    try {
+      await setup.data.session.message.sync(sessionID)
+      setup.emit({
+        ...durable(1, 60),
+        type: "session.retry.scheduled",
+        data: { ...message, attempt: 1, at: 80, error: { type: "provider.rate-limit", message: "Rate limit." } },
+      })
+      const current = setup.data.session.message.get(sessionID, assistantMessageID)
+      expect(current?.type === "assistant" ? current.retry : "missing answer").toBeUndefined()
+      const events: OpenCodeEvent[] = [
+        { ...durable(2, 80), type: "session.step.started", data: { ...message, agent, model, started: 80 } },
+        { ...durable(3, 83), type: "session.text.started", data: { ...message, ordinal: 0 } },
+        { ...durable(4, 87), type: "session.text.ended", data: { ...message, ordinal: 0, text: text.text } },
+        { ...durable(5, 90), type: "session.step.ended", data: { ...message, finish: "stop", cost: 0, tokens } },
+        { ...durable(6, 91), type: "session.execution.succeeded", data: { sessionID } },
+      ]
+      for (const event of events) setup.emit(event)
+
+      expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+        time: { completed: 90 },
+        content: [text],
+      })
+    } finally {
+      setup.dispose()
+    }
+  },
+)
 
 test("uses the configured initial window and retains normal cursor page sizes", async () => {
   const requests: { limit: string | null; cursor: string | null }[] = []
