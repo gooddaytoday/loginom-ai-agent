@@ -37,7 +37,9 @@ test("the recovery table covers every write of the card", () => {
 })
 
 test.each(writes)("a lost $action reply keeps its exact retry in the card and after a reload", (write) => {
-  const working = transition(ready(write.from), { kind: "start", action: write.action })
+  const started = transition(ready(write.from), { kind: "start", action: write.action })
+  const working = started.kind === "confirming" ? transition(started, { kind: "confirmed" }) : started
+
   expect(working.kind).toBe("working")
   const lost = transition(working, { kind: "failure", failure: "unconfirmed", replacement })
   expect(canRecover(lost.outcome, write.retry)).toBe(true)
@@ -50,3 +52,21 @@ test.each(writes)("a lost $action reply keeps its exact retry in the card and af
   const lostAgain = transition(retrying, { kind: "failure", failure: "unconfirmed", replacement })
   expect(canRecover(lostAgain.outcome, write.retry)).toBe(true)
 })
+
+test.each(writes.filter((write) => write.action === "replace" || write.action === "restore"))(
+  "$action waits for consent before applying and keeps the previous outcome on cancellation",
+  (write) => {
+    const before = ready(write.from)
+    const waiting = transition(before, { kind: "start", action: write.action })
+
+    expect(waiting).toMatchObject({ kind: "confirming", action: write.action, outcome: write.from })
+    expect(transition(waiting, { kind: "open" })).toBe(waiting)
+    expect(transition(waiting, { kind: "start", action: write.action })).toBe(waiting)
+    expect(transition(waiting, { kind: "cancel" })).toEqual(before)
+    expect(transition(waiting, { kind: "confirmed" })).toMatchObject({
+      kind: "working",
+      action: write.action,
+      outcome: write.from,
+    })
+  },
+)
