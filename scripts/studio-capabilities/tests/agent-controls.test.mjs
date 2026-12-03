@@ -40,7 +40,7 @@ const profiles = [
   ["Разработчик Studio", "codex", "gpt-6.2-sol", "high", "default", ["ponytail", "tdd"]],
   ["Проверяющий Studio", "codex", "gpt-6.2-sol", "ultra", "default", ["loginom-automation-studio", "ponytail", "ponytail-review"]],
   ["Ревьюер кода Cursor", "cursor", "", "", "", ["review-bugbot", "review-security"]],
-  ["Ревьюер кода Codex", "codex", "gpt-6.2-sol", "max", "default", ["review-agent"]],
+  ["Ревьюер кода Codex", "codex", "gpt-6.2-sol", "max", "default", []],
 ]
 
 function multicaFixture(t, configure = () => {}) {

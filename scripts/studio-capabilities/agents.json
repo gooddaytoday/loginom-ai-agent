@@ -48,7 +48,6 @@
     "model": "gpt-6.2-sol",
     "thinking_level": "max",
     "service_tier": "default",
-    "runtime_name": "Codex (studio-local-work)",
-    "skills": ["review-agent"]
+    "runtime_name": "Codex (studio-local-work)"
   }
 ]
