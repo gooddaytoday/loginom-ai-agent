@@ -1,7 +1,7 @@
 #!/bin/bash
 # B6.2c: the Windows part of the candidate check on `winstand` (plan B6.2-S, task 3) from the CI artifact of one SHA.
 #   b62c-windows.sh <40-character SHA> [stage...]      stages, in this order when none is named:
-#     fetch    download loginom-windows-unsigned-<run> and loginom-windows-installed-smoke-<run> of the release run of the SHA, check the hashes
+#     fetch    download the Windows candidate and installed smoke of the release run of the SHA, check the hashes
 #     prepare  administrator: C:\lab\b62c, scripts, snapshot "before", temporary account (random password to a 0600 file), release installers
 #     send     installer and CLI ZIP in 20 MB parts with retries, joined and compared with the Linux hashes on the stand
 #     profiles B3.3: for each release (B62C_RELEASES) a profile by the release Desktop, then the candidate CLI on `serve` and `migrate`
@@ -51,7 +51,10 @@ for stage in $stages; do
   case $stage in
     fetch)
       rm -rf "$unsigned" "$art/smoke"
-      gh run download "$run" -R "$gh_repo" -n "loginom-windows-unsigned-$run" -D "$unsigned"
+      # The old name remains on runs built before G06.
+      if ! gh run download "$run" -R "$gh_repo" -n "loginom-windows-$run" -D "$unsigned"; then
+        gh run download "$run" -R "$gh_repo" -n "loginom-windows-unsigned-$run" -D "$unsigned"
+      fi
       gh run download "$run" -R "$gh_repo" -n "loginom-windows-installed-smoke-$run" -D "$art/smoke"
       python3 -I - "$unsigned" <<'PY'
 import hashlib, json, pathlib, sys

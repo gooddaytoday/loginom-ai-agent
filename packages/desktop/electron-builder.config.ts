@@ -11,6 +11,7 @@ import { NativeArch } from "../../script/native-arch"
 import { DESKTOP_NATIVE_ENGLISH } from "@opencode/app/i18n/desktop-native"
 import release from "../product/loginom-release.json"
 import { linuxPermissions } from "./scripts/linux-permissions"
+import { windowsSigner, windowsSigning } from "./scripts/release/windows-signing"
 import { CLI_BINARIES, getCurrentCli, nodePtyPackage, versionFile } from "./script/utils"
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url))
@@ -68,6 +69,7 @@ function resolveChannel() {
 
 const getBase = (channel: keyof typeof Product.channels): Configuration => {
   const target = getCurrentCli()
+  const signing = target.os === "win32" ? windowsSigning() : undefined
   const appId = Product.channels[channel]
   const desktopName = `${appId}.desktop`
 
@@ -253,7 +255,16 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
       icon: `resources/icons/icon.ico`,
       executableName: productSlug(channel),
       target: ["nsis"],
-      verifyUpdateCodeSignature: false,
+      signExecutable: signing?.status === "authenticode",
+      verifyUpdateCodeSignature: signing?.status === "authenticode",
+      ...(signing?.status === "authenticode" && {
+        forceCodeSigning: true,
+        signtoolOptions: {
+          publisherName: signing.identity,
+          signingHashAlgorithms: ["sha256"],
+          sign: windowsSigner(productSlug(channel)),
+        },
+      }),
     },
     nsis: {
       include: path.join(packageDir, "resources", "windows", "installer.nsh"),

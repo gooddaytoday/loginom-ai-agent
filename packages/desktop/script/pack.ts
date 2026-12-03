@@ -6,9 +6,9 @@ import { Product } from "@loginom-ai-agent/product"
 import { getConfig } from "../electron-builder.config"
 import { getCurrentCli, resolveChannel } from "./utils"
 
-// Packages the built app (out/) for LOGINOM_AI_AGENT_TARGET into dist/desktop at the repository root, unsigned except macOS (ad-hoc):
+// Packages the built app (out/) for LOGINOM_AI_AGENT_TARGET into dist/desktop at the repository root:
 // macOS: ad-hoc signed DMG and ZIP, and the .app as a tarball. Windows: the unpacked app in app/, or with LOGINOM_AI_AGENT_DESKTOP_APP, the NSIS
-// installer around that (signed) app. Linux: AppImage, deb and rpm. The release workflow signs afterwards.
+// installer around that app. Windows signing is configured in electron-builder.config.ts. Linux: AppImage, deb and rpm.
 const dir = path.resolve(import.meta.dir, "..")
 
 const out = path.resolve(dir, "../../dist/desktop")
@@ -47,9 +47,9 @@ if (!app && os === "linux") {
 }
 
 if (!app && os === "mac") {
-  // Ad-hoc signature as in 0.4: electron-builder signs the app but skips the staged resources (`mac.signIgnore`), so
-  // their resource-manifest hashes stay valid. Developer ID and notarization are stage G. The DMG is not signed itself.
-  await $`bunx electron-builder ${flags} -c.mac.identity=- -c.dmg.sign=false`
+  // With no certificate, keep the 0.4 ad-hoc signature and the unsigned DMG.
+  const signing = process.env.CSC_LINK ? ["-c.forceCodeSigning=true"] : ["-c.mac.identity=-", "-c.dmg.sign=false"]
+  await $`bunx electron-builder ${flags} ${signing}`
   const parent = path.join("dist", cli.cpu === "arm64" ? "mac-arm64" : "mac")
   const bundles = (await readdir(parent)).filter((file) => file.endsWith(".app"))
 
@@ -73,6 +73,7 @@ async function writeUpdateConfig(resources: string) {
   const config = getConfig()
   const publish = config.publish
   const cache: string = config.extraMetadata.updaterCacheDirName
+  const publisher = config.win?.signtoolOptions?.publisherName
   await Bun.write(
     path.join(resources, "app-update.yml"),
     [
@@ -80,6 +81,7 @@ async function writeUpdateConfig(resources: string) {
       `url: ${publish.url}`,
       `channel: ${publish.channel}`,
       `updaterCacheDirName: '${cache}'`,
+      ...(publisher ? [`publisherName: ${JSON.stringify([publisher])}`] : []),
     ].join("\n") + "\n",
   )
 }
