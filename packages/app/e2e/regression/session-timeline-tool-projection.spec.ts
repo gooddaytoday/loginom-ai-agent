@@ -1439,7 +1439,7 @@ for (const newTimeline of [false, true]) {
         const response = Promise.withResolvers<void>()
         const state = packageChangesState()
 
-        const { card, calls, copy, original, backup, backupRecordID, revision, sessionID, statusReads, timeline, failNextStatus } =
+        const { card, calls, copy, original, backup, backupRecordID, revision, sessionID, statusReads, timeline } =
           await setupPackageChanges(page, {
             newTimeline,
             openReply: "new-text",
@@ -1458,6 +1458,7 @@ for (const newTimeline of [false, true]) {
         const returnToConversation = schema.getByRole("button", { name: "Вернуться к разговору" })
         const openSchema = card.getByRole("button", { name: "Посмотреть на схеме" })
         const request = { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }
+        const journalStatus = /\/loginom\.package-copy\/status(?:\?|$)/
 
         try {
           await replace.click()
@@ -1471,7 +1472,9 @@ for (const newTimeline of [false, true]) {
           await openSchema.click()
           await returnToConversation.click()
           await expect(replace).toBeDisabled()
-          await failNextStatus()
+          await page.route(journalStatus, (route) =>
+            route.fulfill({ status: 503, json: { message: "Temporary status failure" } }),
+          )
         } finally {
           response.resolve()
         }
@@ -1480,6 +1483,7 @@ for (const newTimeline of [false, true]) {
         await expect(resume).toHaveCount(0)
         await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
         expect(calls).toEqual([request])
+        await page.unroute(journalStatus)
         await card.getByRole("button", { name: "Повторить проверку" }).click()
         await expect(card.getByRole("alert")).toHaveText("Замена исходного пакета не подтверждена.")
         await expect(resume).toBeEnabled()
