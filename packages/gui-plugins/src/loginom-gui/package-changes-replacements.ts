@@ -1,37 +1,24 @@
 import type { MountedSession } from "@opencode/plugin/gui"
+import { Option } from "effect"
 import { createSignal } from "solid-js"
 import type { PackageChanges } from "./package-changes-data"
-import type { Outcome, State } from "./package-changes-machine"
+import type { Outcome } from "./package-changes-machine"
+import { decodeRpcError, rpcFailure } from "./package-changes-rpc"
+
+export type JournalCheck = { outcome: Outcome; failure?: ReturnType<typeof rpcFailure> }
 
 function receiptKey(session: MountedSession, changes: PackageChanges) {
   return JSON.stringify([session.key, session.directory, changes.copyPath, changes.revision])
-}
-
-function confirmsReplacement(outcome: Outcome) {
-  return outcome.kind === "replaced" || outcome.kind === "restored" || outcome.kind === "pendingRestore"
 }
 
 export function createReplacementRequests() {
   type Request = {
     key: string
     client: MountedSession["server"]["client"]
-    result: () => State | undefined
-    publish: (result: State) => void
+    check: () => Promise<JournalCheck> | undefined
   }
 
   const [requests, setRequests] = createSignal<Request[]>([])
-
-  function settle(request: Request, result: State) {
-    if (!requests().includes(request)) return
-
-    request.publish(result)
-
-    // Keep an uncertain receipt, including its exact retry selection, across mounts.
-    if (result.outcome.kind !== "pendingReplace")
-      queueMicrotask(() => setRequests((current) => current.filter((entry) => entry !== request)))
-
-    return result
-  }
 
   return {
     request(session: MountedSession, changes: PackageChanges) {
@@ -40,29 +27,29 @@ export function createReplacementRequests() {
 
       return requests().find((request) => request.key === key && request.client === client)
     },
-    track(session: MountedSession, changes: PackageChanges, readStatus: () => Promise<Outcome>) {
-      const [result, publish] = createSignal<State>()
-      const request = { key: receiptKey(session, changes), client: session.server.client, result, publish }
+    async track(session: MountedSession, changes: PackageChanges, write: () => Promise<unknown>, readStatus: () => Promise<Outcome>) {
+      const [check, setCheck] = createSignal<Promise<JournalCheck>>()
+      const request = { key: receiptKey(session, changes), client: session.server.client, check }
 
-      setRequests((current) =>
-        [...current.filter((entry) => entry.key !== request.key || entry.client !== request.client), request],
-      )
+      setRequests((current) => [...current, request])
 
-      return async (result: State) => {
-        if (result.outcome.kind !== "replaced" && result.outcome.kind !== "pendingReplace") return settle(request, result)
+      try {
+        const failure = await write().then(
+          () => undefined,
+          (error: unknown) => rpcFailure(Option.getOrUndefined(decodeRpcError(error))),
+        )
 
-        // The reply can outlive a restore in another tab. Read the journal after the reply arrives.
-        const outcome = await readStatus().catch((): Outcome => ({ kind: "unavailable" }))
+        // The write may have finished even if its reply was lost.
+        const checked = readStatus().then(
+          (outcome): JournalCheck => ({ outcome, failure }),
+          (): JournalCheck => ({ outcome: { kind: "unavailable" } }),
+        )
 
-        // A draft alone cannot resolve a write whose response was lost.
-        return settle(request, result.outcome.kind === "replaced" || confirmsReplacement(outcome)
-          ? { kind: "ready", outcome }
-          : result)
+        setCheck(checked)
+        await checked
+      } finally {
+        setRequests((current) => current.filter((entry) => entry !== request))
       }
-    },
-    reconcile(request: Request | undefined, outcome: Outcome) {
-      if (request?.result()?.outcome.kind === "pendingReplace" && confirmsReplacement(outcome))
-        settle(request, { kind: "ready", outcome })
     },
   }
 }
