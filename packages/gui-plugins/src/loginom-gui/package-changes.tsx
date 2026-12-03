@@ -142,16 +142,24 @@ export function PackageChangesCard(props: {
   const [originalConnection, setOriginalConnection] = createSignal<Connection>()
   const [previewOwner, setPreviewOwner] = createSignal<Connection>()
 
-  let statusRead: Promise<Outcome> | undefined
+  function beginStatusRead(result: Promise<JournalCheck>) {
+    return { generation: ++readGeneration, result }
+  }
 
-  const currentStatus = () => statusRead ??= readCopyOutcome(props.session, card(), controller.signal)
-    .finally(() => { statusRead = undefined })
+  let statusRead: ReturnType<typeof beginStatusRead> | undefined
+
+  const currentStatus = () => statusRead ??= beginStatusRead(
+    readCopyOutcome(props.session, card(), controller.signal).then(
+      (outcome): JournalCheck => ({ outcome }),
+      (): JournalCheck => ({ outcome: { kind: "unavailable" } }),
+    ).finally(() => { statusRead = undefined }),
+  )
 
   createKeyed(connection, (bound) => {
     if (originalConnection()) return
     setOriginalConnection(bound)
     // Keep this card's viewer on the original connection.
-    void Promise.all([currentStatus(), readCopyOutcome(props.session, card(), controller.signal, bound.client)]).then(([initial, outcome]) => {
+    void Promise.all([currentStatus().result, readCopyOutcome(props.session, card(), controller.signal, bound.client)]).then(([{ outcome: initial }, outcome]) => {
       if (!controller.signal.aborted && connection() === bound &&
           initial.kind === outcome.kind && (!("path" in initial) || "path" in outcome && initial.path === outcome.path) &&
           outcome.kind !== "unavailable" && outcome.kind !== "stale" && outcome.kind !== "discarded")
@@ -188,13 +196,12 @@ export function PackageChangesCard(props: {
   })
 
   async function readStatus(check?: Promise<JournalCheck>) {
-    const generation = ++readGeneration
+    const { generation, result } = check ? beginStatusRead(check) : currentStatus()
+    // Focus can reuse an older read while the post-write journal check is in flight.
+    if (generation !== readGeneration) return
     setJournal("checking")
 
-    const { outcome, failure } = await (check ?? currentStatus().then(
-      (outcome): JournalCheck => ({ outcome }),
-      (): JournalCheck => ({ outcome: { kind: "unavailable" } }),
-    ))
+    const { outcome, failure } = await result
 
     if (controller.signal.aborted || generation !== readGeneration) return
 

@@ -1235,6 +1235,83 @@ for (const newTimeline of [false, true]) {
 }
 
 for (const newTimeline of [false, true]) {
+  for (const width of [1440, 390]) {
+    test(`keeps a confirmed replacement when a refocus overlaps an older journal read (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+      const commit = Promise.withResolvers<void>()
+      const releaseDraft = Promise.withResolvers<void>()
+      const releaseReplacement = Promise.withResolvers<void>()
+      const state = packageChangesState()
+      const { card, calls, copy, backup, revision, sessionID } = await setupPackageChanges(page, {
+        newTimeline,
+        width,
+        state,
+        beforeReplaceResponse: () => commit.promise,
+      })
+
+      const replace = card.getByRole("button", { name: "Заменить исходный…" })
+      const restore = card.getByRole("button", { name: "Вернуть прежнюю версию" })
+      const save = card.getByRole("button", { name: "Сохранить новой версией" })
+      const status = card.getByRole("status")
+      const replaced = `Исходный пакет заменён. Резервная копия: ${backup}`
+      const request = { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }
+      const journal = (url: URL) => url.pathname.endsWith("/loginom.package-copy/status")
+      const refocus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      let draftPending = false
+      let replacementPending = false
+
+      try {
+        await expect(status).toHaveText(copy)
+        await replace.click()
+        await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+          .getByRole("button", { name: "Заменить", exact: true }).click()
+        await expect.poll(() => calls).toEqual([request])
+
+        await page.route(journal, async (route) => {
+          const outcome = state.outcome
+          if (outcome.kind === "draft") {
+            draftPending = true
+            await releaseDraft.promise
+          } else if (outcome.kind === "replaced") {
+            replacementPending = true
+            await releaseReplacement.promise
+          }
+
+          await route.fulfill({ json: { output: outcome } })
+        })
+
+        await refocus()
+        await expect.poll(() => draftPending).toBe(true)
+        commit.resolve()
+        await expect.poll(() => replacementPending).toBe(true)
+
+        await refocus()
+        releaseReplacement.resolve()
+        await expect(status).toHaveText(replaced)
+        await expect(restore).toBeEnabled()
+
+        const oldResponse = page.waitForResponse((response) => journal(new URL(response.url())))
+        releaseDraft.resolve()
+        const response = await oldResponse
+        expect(await response.json()).toEqual({ output: { kind: "draft" } })
+        await response.finished()
+        await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        await expect(status).toHaveText(replaced)
+        await expect(restore).toBeEnabled()
+        await expect(save).toHaveCount(0)
+        await expect(replace).toHaveCount(0)
+        expect(calls).toEqual([request])
+        await card.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath("replacement-after-late-journal.png"), animations: "disabled" })
+      } finally {
+        commit.resolve()
+        releaseReplacement.resolve()
+        releaseDraft.resolve()
+      }
+    })
+  }
+}
+
+for (const newTimeline of [false, true]) {
   for (const failedReplaceResponse of ["disconnect", "unavailable"] as const) {
     for (const width of [1440, 390]) {
       for (const status503 of [false, true]) {
