@@ -102,6 +102,7 @@ export async function setupPackageChanges(
     running?: boolean
     // The session reports idle before the final assistant reply arrives.
     openReply?: "empty-text" | "new-text"
+    beforeReplaceResponse?: () => Promise<void>
     changed?: boolean
     schema?: boolean
     interrupted?: "saved" | "draft"
@@ -187,7 +188,7 @@ export async function setupPackageChanges(
       ),
     ]),
     assistantMessage(options.openReply === "new-text" ? [] : [
-      textPart(finalPartID, options.openReply ? "" : "Внёс изменения в копию пакета."),
+      textPart(finalPartID, options.openReply ? "" : "Внёс изменения в копию пакета.", finalMessageID),
     ], {
       completed: !options.openReply,
       id: finalMessageID,
@@ -227,7 +228,7 @@ export async function setupPackageChanges(
         outcome: "interrupted", interruption: { reason: "user" },
       },
     ] : undefined,
-    onRpc({ rpcID, method, body }) {
+    async onRpc({ rpcID, method, body }) {
       if (rpcID !== "loginom.package-copy") return
       const input = Option.getOrUndefined(decodeRequest(body))?.input
 
@@ -289,6 +290,8 @@ export async function setupPackageChanges(
       }
 
       if (method === "replace-original") {
+        if (options.beforeReplaceResponse) await options.beforeReplaceResponse()
+
         if (options.interruptedReplace && (outcome.kind === "draft" || outcome.kind === "saved")) {
           state.outcome = {
             kind: "pending",

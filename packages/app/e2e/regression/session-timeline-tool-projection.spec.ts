@@ -771,7 +771,7 @@ for (const newTimeline of [false, true]) {
       await replace.click()
       await expect(dialog).toBeVisible()
       await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
-      await timeline.send(partUpdated({ ...textPart(finalPartID, "Сценарий продаж обновлён."), messageID: finalMessageID }))
+      await timeline.send(partUpdated(textPart(finalPartID, "Сценарий продаж обновлён.", finalMessageID)))
       await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeAttached()
       await expect(dialog).toHaveCount(0)
       await expect(card).toHaveAttribute("aria-busy", "false")
@@ -787,6 +787,44 @@ for (const newTimeline of [false, true]) {
       ])
     })
   }
+
+  test(`shows the result of an in-flight replacement after late reply text (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }, testInfo) => {
+    const response = Promise.withResolvers<void>()
+
+    const { card, calls, copy, backup, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, {
+      newTimeline,
+      openReply: "new-text",
+      width: page.viewportSize()?.width,
+      beforeReplaceResponse: () => response.promise,
+    })
+
+    const replace = card.getByRole("button", { name: "Заменить исходный…" })
+    const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+    const request = { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }
+
+    try {
+      await replace.click()
+      await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
+      await expect.poll(() => calls).toEqual([request])
+      await expect(dialog).toHaveCount(0)
+      await timeline.send(partUpdated(textPart(finalPartID, "Сценарий продаж обновлён.", finalMessageID)))
+      await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeVisible()
+
+      await expect.poll(statusReads).toBe(2)
+      await expect(card).toHaveAttribute("aria-busy", "true")
+      await expect(replace).toBeDisabled()
+    } finally {
+      response.resolve()
+    }
+
+    await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
+    await expect(card).toHaveAttribute("aria-busy", "false")
+    await expect(replace).toHaveCount(0)
+    await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toBeEnabled()
+
+    expect(calls).toEqual([request])
+    await page.screenshot({ path: testInfo.outputPath("package-changes-replaced.png"), animations: "disabled" })
+  })
 }
 
 test("keeps the full counters and actions when the diff has partial details", async ({ page }) => {
@@ -1655,9 +1693,13 @@ const readyConnection = {
 }
 
 const retryReadInput = { source_operation_id: "configure-orders", execution: "existing", read: { ports: [0] } }
+
 const retryReadNode = { guid: "orders", label: "Orders", type: "imports.text" }
+
 const readReceipt = { v: 1, operationId: "new-read", kind: "read", phase: "read", node: retryReadNode }
+
 const runningRead = { loginomPending: true, loginom: { ...readReceipt, state: "running" } }
+
 const completedRead = { loginom: { ...readReceipt, state: "settled", status: "SUCCEEDED" } }
 
 function retryReadHistory(): SessionMessageInfo[] {
@@ -1793,6 +1835,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
     { operation_id: "new-read" },
     { metadata: completedRead },
   )
+
   const waited = { id: "msg_loginom_retried_wait", parentID: retryID, created: 1700000006000 }
   const wait = assistantMessage([], waited)
   const pollEvents = [stepStarted(wait), ...partUpdated({ ...poll, messageID: waited.id }), messageUpdated(wait)]
@@ -1846,6 +1889,7 @@ for (const { reason, metadata, execution } of unconfirmedReadResults) {
       id: "msg_loginom_retry_request",
       created: 1700000004000,
     })
+
     retry.metadata = {
       displayText: "Запрос на повтор отправлен",
       loginomRetry: "prt_loginom_read_second",

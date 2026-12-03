@@ -1,4 +1,4 @@
-import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { nodeCounts } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
@@ -8,6 +8,7 @@ import type definition from "./index"
 import { canRecover, initial, loadedOutcome, transition, type Action, type Outcome, type Replacement } from "./package-changes-machine"
 import { comparisonRows, nodeRows, packageChangeDiagram, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
+import type { ReplacementRequests } from "./package-changes-replacements"
 import {
   decodeEmpty,
   decodeReplaced,
@@ -63,6 +64,7 @@ async function latestReview(client: MountedSession["server"]["client"], sessionI
 export function PackageChangesCard(props: {
   changes: PackageChanges
   session: MountedSession
+  replacements: ReplacementRequests
   actionsOnly?: boolean
   onSaved?: () => void
   openSchema?: (session: MountedSession, changes: ChangesWithSchema) => void
@@ -92,6 +94,13 @@ export function PackageChangesCard(props: {
   const editing = () => props.session.server.data.session.status(props.session.id) === "running"
   const controller = new AbortController()
   onCleanup(() => controller.abort())
+  const pendingReplacement = createMemo(() => props.replacements.pending(props.session, card()))
+  createKeyed(pendingReplacement, (pending) => {
+    void pending.then((result) => {
+      if (!controller.signal.aborted) setState({ ...result, openFailed: state().openFailed })
+    })
+  })
+
   onMount(async () => {
     const owner = props.session
 
@@ -129,10 +138,12 @@ export function PackageChangesCard(props: {
   const recoveryWarning = () =>
     ["pendingDiscard", "pendingUndo", "pendingReplace", "pendingRestore"].includes(outcome().kind) && failure() === "unconfirmed"
 
-  const ready = () => state().kind === "ready"
+  const ready = () => state().kind === "ready" && !pendingReplacement()
 
   const disabled = (action?: Action) => {
     const value = state()
+
+    if (pendingReplacement()) return true
 
     // The dialog restores focus to its opener, which must stay enabled.
     if (value.kind === "confirming") return action !== value.action
@@ -209,7 +220,9 @@ export function PackageChangesCard(props: {
 
       const latest = mutatesCopy ? await latestReview(client, sessionID, controller.signal) : undefined
 
-      if (editing()) {
+      if (controller.signal.aborted) return
+
+      if (editing() || pendingReplacement()) {
         send({ kind: "cancel" })
 
         return
@@ -228,7 +241,7 @@ export function PackageChangesCard(props: {
       const rpc = client.rpc(packageCopy)
       const options = { location: { directory: current.directory } }
 
-      const result = await (async (): Promise<Outcome> => {
+      const work = (async (): Promise<Outcome> => {
         switch (action) {
           case "save":
             return { kind: "saved", ...decodeSaved(await rpc["save-version"]({ sessionID, revision }, options)) }
@@ -279,18 +292,34 @@ export function PackageChangesCard(props: {
         }
       })()
 
+      if (action === "replace") {
+        // A confirmed request can finish after the timeline recreates its card.
+        props.replacements.track(current, card(), work.then(
+          (outcome) => transition(actionState, { kind: "success", outcome }),
+          (error) => transition(actionState, {
+            kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))), replacement,
+          }),
+        ))
+
+        return
+      }
+
+      const result = await work
+
       if (controller.signal.aborted) return
       send({ kind: "success", outcome: result })
 
       if ((action === "save" || action === "checkSave") && result.kind === "saved") props.onSaved?.()
     } catch (error) {
+      if (controller.signal.aborted) return
+
       if (state().kind === "confirming") {
         send({ kind: "cancel" })
 
         return
       }
 
-      send({ kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))), replacement })
+      send({ kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))) })
     }
   }
 
@@ -301,6 +330,7 @@ export function PackageChangesCard(props: {
   }
 
   const status = () => {
+    if (pendingReplacement()) return ctx.t("changes.loading")
     const value = outcome()
 
     switch (value.kind) {
