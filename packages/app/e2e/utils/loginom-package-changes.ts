@@ -103,6 +103,7 @@ export async function setupPackageChanges(
     legacySchemaUrl?: boolean
     saveDenied?: "policy" | "folder"
     saveReply?: Promise<void>
+    openReply?: Promise<void>
     interrupted?: "saved" | "draft"
     interruptedDiscard?: boolean
     interruptedUndo?: boolean
@@ -259,7 +260,11 @@ export async function setupPackageChanges(
       if (method === "open") {
         const path = Option.getOrUndefined(decodePath(input))
 
-        if (path) return { output: { path } }
+        if (path) {
+          await options.openReply
+
+          return { output: { path } }
+        }
       }
 
       if (method === "save-version" && options.saveDenied)

@@ -23,9 +23,10 @@ type Failure = "busy" | "exists" | "forbidden" | "saveForbidden" | "noCopy" | "s
 
 export type State = { outcome: Outcome; openFailed?: boolean } & (
   | { kind: "loading" }
-  | { kind: "ready" | "opening"; failure?: Failure }
+  | { kind: "ready"; failure?: Failure }
   | { kind: "confirming"; action: "replace" | "restore"; failure?: Failure }
-  | { kind: "working"; action: Action; refreshAfterWork?: true }
+  | { kind: "opening"; failure?: Failure; refreshOnCompletion?: true }
+  | { kind: "working"; action: Action; refreshOnCompletion?: true }
 )
 
 export type Event =
@@ -73,7 +74,8 @@ export function canRecover(outcome: Outcome, action?: Action) {
 
 export function transition(state: State, event: Event): State {
   if (event.kind === "refresh") {
-    if (state.kind === "working") return state.refreshAfterWork ? state : { ...state, refreshAfterWork: true }
+    if (state.kind === "opening" || state.kind === "working")
+      return state.refreshOnCompletion ? state : { ...state, refreshOnCompletion: true }
 
     // A status read can precede admission of a write whose response was lost.
     if (state.kind !== "ready" || state.failure === "unconfirmed" || state.outcome.kind.startsWith("pending"))
@@ -82,10 +84,15 @@ export function transition(state: State, event: Event): State {
     return initial
   }
 
-  if (state.kind === "loading") return event.kind === "loaded" ? { kind: "ready", outcome: event.outcome } : state
+  if (state.kind === "loading") return event.kind === "loaded" ? { ...state, kind: "ready", outcome: event.outcome } : state
 
   if (state.kind === "opening") {
-    return event.kind === "opened" ? { ...state, kind: "ready", openFailed: !event.ok } : state
+    if (event.kind !== "opened") return state
+    const openFailed = !event.ok
+
+    return state.refreshOnCompletion
+      ? { ...initial, ...(openFailed && { openFailed }) }
+      : { kind: "ready", outcome: state.outcome, failure: state.failure, openFailed }
   }
 
   if (state.kind === "confirming") {
@@ -128,7 +135,7 @@ export function transition(state: State, event: Event): State {
   if (state.kind !== "working") return state
   const ready = { kind: "ready" as const, outcome: state.outcome, openFailed: state.openFailed }
 
-  if (event.kind === "success") return state.refreshAfterWork ? initial : { ...ready, outcome: event.outcome }
+  if (event.kind === "success") return state.refreshOnCompletion ? initial : { ...ready, outcome: event.outcome }
 
   if (event.kind === "failure") {
     let outcome = state.outcome
