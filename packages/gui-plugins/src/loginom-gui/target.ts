@@ -1,4 +1,5 @@
 import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { LONG_REQUEST_HEADER } from "@opencode/client/promise/api"
 import { createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import type definition from "./index"
@@ -114,7 +115,11 @@ export function profileService(
         }
 
         case "check": {
-          const result = options && (await rpc?.check(effect.input, options).catch(() => undefined))
+          const result = options && (await rpc?.check(effect.input, {
+            ...options,
+            headers: { [LONG_REQUEST_HEADER]: "1" },
+          }).catch(() => undefined))
+
           dispatch({ type: "checked", attempt: effect.attempt, result: result ?? { ok: false, issue: "unavailable" } })
           break
         }

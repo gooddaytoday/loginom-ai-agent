@@ -1,6 +1,13 @@
 import graph from "./graph-en"
 
 export const dict = {
+  "turn.plan": "Plan",
+  "turn.plan.completed": "Done",
+  "turn.plan.in_progress": "In progress",
+  "turn.plan.pending": "Upcoming",
+  "turn.duration.seconds": "{{seconds}}s",
+  "turn.duration.minutesSeconds": "{{minutes}}m {{seconds}}s",
+  "turn.worked": "Worked {{duration}} · {{actions}}",
   "interruption.title": "Turn interrupted",
   "interruption.restart": "The turn was interrupted by a restart. Unsaved changes may have been lost.",
   "interruption.lastActivity": "Last activity at {{time}}",
