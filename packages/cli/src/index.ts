@@ -175,7 +175,9 @@ Effect.gen(function* () {
       process.stderr.write(Cause.pretty(cause) + "\n")
       // Service.ensure captures a bounded stderr tail. Keep the machine-readable record last.
       if (isLegacyMigrationFailure(error))
-        process.stderr.write(JSON.stringify({ code: error.code, source: error.source }) + "\n")
+        process.stderr.write(
+          JSON.stringify({ code: error.code, source: error.source, state: error.state, files: error.files }) + "\n",
+        )
     }),
   ),
   NodeRuntime.runMain({

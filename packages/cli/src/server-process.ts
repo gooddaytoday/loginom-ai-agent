@@ -115,7 +115,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         yield* RetainedImage.retain(global.cache, "service")
       // Loginom AI Agent (B3.1b): a 0.3.9/0.4 database at this path is migrated before v2 opens it, or the start fails.
       const { LegacyMigrate } = yield* Effect.promise(() => import("@opencode/server/legacy-migrate"))
-      yield* LegacyMigrate.guard(databasePath(global.data))
+      // Older standalone profiles may already contain an interrupted explicit migration with no attempt record.
+      yield* LegacyMigrate.guard(databasePath(global.data), profile !== undefined)
       // Loginom AI Agent (B2.7a2, B2.7a2b): a built product CLI takes the resources next to its binary, or stops here.
       const browserRecovery = profile ? yield* CliResources.apply() : false
       // Loginom AI Agent (B2.7a10b): as in 0.4, glob and grep find the resources' rg on PATH before core downloads one.

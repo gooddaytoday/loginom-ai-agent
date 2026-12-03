@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { copyFile, glob, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
@@ -88,18 +88,20 @@ after(async () => {
   if (build) await rm(build, { recursive: true, force: true })
 })
 
-async function launch(t, { failStartup = false, missingCli = false, prepareProfile } = {}) {
-  const profile = await mkdtemp(join(build, "p-"))
+async function launch(t, { failStartup = false, missingCli = false, prepareProfile, existingProfile } = {}) {
+  const profile = existingProfile ?? await mkdtemp(join(build, "p-"))
   const home = join(profile, "home")
   // Chromium places a Unix-domain socket below TMPDIR, so keep the path short.
   const tmp = join(profile, "t")
   const runtime = join(profile, "runtime")
   const userData = join(profile, "desktop")
   const servicePids = join(profile, "service-pids")
-  await Promise.all([home, tmp, runtime, userData].map((directory) => mkdir(directory, { mode: 0o700 })))
-  // An existing Desktop profile starts at Home instead of creating an onboarding draft.
-  await writeFile(join(userData, "loginom-ai-agent.settings"), "{}")
-  await prepareProfile?.(profile)
+  if (!existingProfile) {
+    await Promise.all([home, tmp, runtime, userData].map((directory) => mkdir(directory, { mode: 0o700 })))
+    // An existing Desktop profile starts at Home instead of creating an onboarding draft.
+    await writeFile(join(userData, "loginom-ai-agent.settings"), "{}")
+    await prepareProfile?.(profile)
+  }
 
   const app = await _electron.launch({
     executablePath: require("electron"),
@@ -150,7 +152,7 @@ async function launch(t, { failStartup = false, missingCli = false, prepareProfi
   const page = await app.firstWindow({ timeout })
   page.setDefaultTimeout(timeout)
 
-  return { app, page, home, servicePids }
+  return { app, page, home, servicePids, profile }
 }
 
 test("settings-ux: open Loginom from the sidebar, check and save settings", async (t) => {
@@ -269,7 +271,7 @@ test("legacy migration failure shows the original database and supports recovery
   let source
   let original
 
-  const { app, page, home, servicePids } = await launch(t, {
+  const { app, page, home, servicePids, profile } = await launch(t, {
     async prepareProfile(profile) {
       directory = join(profile, "data", "loginom-ai-agent-dev")
       source = join(directory, "loginom-ai-agent.db")
@@ -343,6 +345,70 @@ test("legacy migration failure shows the original database and supports recovery
   const desktop = app.process()
   await page.getByRole("button", { name: "Закрыть", exact: true }).click()
   await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
+
+  const { page: restarted } = await launch(t, { existingProfile: profile })
+  await expectWindow(restarted.getByRole("heading", { name: "Не удалось перенести данные из прежней версии" })).toBeVisible()
+  await expectWindow(restarted.getByText("Данные прежней версии не изменены.")).toBeVisible()
+  expect((await readFile(servicePids, "utf8")).trim().split("\n")).toHaveLength(2)
+  expect(await readFile(source)).toEqual(original)
+  const crashes = []
+  for await (const file of glob("desktop/logs/**/crash.log", { cwd: profile }))
+    crashes.push(await readFile(join(profile, file), "utf8"))
+
+  expect(crashes.join("\n")).toContain("The previous migration did not finish")
+  expect(crashes.join("\n")).toContain("no such column: title")
+})
+
+test("legacy migration failure lists split SQLite files and asks to save the profile", async (t) => {
+  const { page } = await launch(t, {
+    async prepareProfile(profile) {
+      const directory = join(profile, "data", "loginom-ai-agent-dev")
+      const donor = join(profile, "donor.db")
+      const source = join(directory, "loginom-ai-agent.db")
+      await mkdir(directory, { recursive: true })
+      const fixture = await readFile(join(cli, "../server/test/fixture/legacy/0.4.sql"), "utf8")
+      const db = new DatabaseSync(donor)
+
+      try {
+        db.exec(fixture)
+        db.exec("PRAGMA journal_mode = WAL; UPDATE session SET slug = 'only-in-wal'")
+        await copyFile(donor, source)
+        await copyFile(donor + "-shm", source + "-shm")
+        await copyFile(donor + "-wal", source + "-wal")
+      } finally {
+        db.close()
+      }
+
+      await rename(source + "-wal", join(directory, "loginom-ai-agent.v1-backup.db-wal"))
+    },
+  })
+
+  await expectWindow(page.getByRole("heading", { name: "Не удалось перенести данные из прежней версии" })).toBeVisible()
+  await expectWindow(page.getByText("Данные прежней версии не изменены.")).toHaveCount(0)
+  await expectWindow(page.getByText(/сохраните копию всей папки данных/)).toBeVisible()
+  await expectWindow(page.getByRole("listitem")).toHaveText([
+    "loginom-ai-agent.db",
+    "loginom-ai-agent.db-shm",
+    "loginom-ai-agent.v1-backup.db-wal",
+  ])
+})
+
+test("unreadable SQLite shows its path and advice to save the profile", async (t) => {
+  let source
+  const { page } = await launch(t, {
+    async prepareProfile(profile) {
+      const directory = join(profile, "data", "loginom-ai-agent-dev")
+      source = join(directory, "loginom-ai-agent.db")
+      await mkdir(directory, { recursive: true })
+      await writeFile(source, "not a database")
+    },
+  })
+
+  await expectWindow(page.getByRole("heading", { name: "Не удалось прочитать файл базы данных" })).toBeVisible()
+  await expectWindow(page.getByText(source, { exact: true })).toBeVisible()
+  await expectWindow(page.getByText(/сохраните копию всей папки данных/)).toBeVisible()
+  await expectWindow(page.getByRole("button", { name: "Выгрузить диагностику" })).toBeVisible()
+  expect(await readFile(source, "utf8")).toBe("not a database")
 })
 
 async function checkQuit(t, exercise) {

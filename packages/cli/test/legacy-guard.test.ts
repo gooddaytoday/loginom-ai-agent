@@ -94,10 +94,22 @@ describe("serve on a 0.3.9/0.4 database", () => {
     expect(JSON.parse(stderr.trimEnd().split("\n").at(-1) ?? "")).toEqual({
       code: "LEGACY_MIGRATION_FAILED",
       source: path.join(root, "loginom-ai-agent.db"),
+      state: "preserved",
+      files: ["loginom-ai-agent.db"],
     })
     expect(code).toBe(1)
     expect(await hash(path.join(root, "loginom-ai-agent.db"))).toBe(original)
-    expect((await fs.readdir(root)).filter((name) => name.includes(".db"))).toEqual(["loginom-ai-agent.db"])
+    expect((await fs.readdir(root)).filter((name) => name.endsWith(".db"))).toEqual(["loginom-ai-agent.db"])
+
+    const restarted = serve(root, ["--service"])
+    const restartedUrl = await listening(restarted)
+    if (restartedUrl) restarted.kill("SIGTERM")
+    const [restartedStderr, restartedCode] = await Promise.all([new Response(restarted.stderr).text(), restarted.exited])
+
+    expect(restartedUrl).toBeUndefined()
+    expect(restartedCode).toBe(1)
+    expect(restartedStderr).toContain("The previous migration did not finish")
+    expect(await hash(path.join(root, "loginom-ai-agent.db"))).toBe(original)
   }, 60_000)
 })
 
