@@ -863,17 +863,21 @@ test("combines adjacent patch calls and repeated files into one group", async ({
 
   const timeline = await setupTimeline(page, {
     settings: { timelineDetail: { ...detailed, edit: { placement: "separate", details: "collapsed" } } },
+    sessionStatus: { [sessionID]: { type: "idle" } },
     messages: [
       userMessage(),
-      assistantMessage([
-        toolPart(
-          first,
-          "patch",
-          "completed",
-          { patchText: "Update src/first.ts" },
-          { metadata: { files: [patchFile("src/first.ts", "modified")] } },
-        ),
-      ]),
+      assistantMessage(
+        [
+          toolPart(
+            first,
+            "patch",
+            "completed",
+            { patchText: "Update src/first.ts" },
+            { metadata: { files: [patchFile("src/first.ts", "modified")] } },
+          ),
+        ],
+        { completed: false },
+      ),
     ],
   })
 
@@ -1534,14 +1538,17 @@ test.describe("Working", () => {
     const working = page.locator('[data-component="session-working"]')
     await expect(working).toBeVisible()
 
-    await timeline.send(status("retry"))
+    const scheduled = status("retry")
+
+    if (scheduled.type !== "session.retry.scheduled") throw new Error("Expected a scheduled retry")
+    await timeline.send(scheduled)
     const retry = page.locator('[data-timeline-row="Retry"]')
     // C3.4 (#1465) replaces the raw provider text with the product retry line.
     await expect(retry).toContainText("Model busy — retrying")
     await expect(working).toHaveCount(0)
     await expect(page.locator('[data-timeline-row="Thinking"]')).toHaveCount(0)
 
-    await timeline.send(stepStarted(assistant))
+    await timeline.send(stepStarted({ ...assistant, time: { created: scheduled.data.at } }))
     await expect(retry).toHaveCount(0)
     await expect(page.locator('[data-timeline-row="Thinking"]')).toHaveCount(0)
     await expect(working.locator('[data-component="text-shimmer"]')).toHaveAttribute("aria-label", "Working")
@@ -1591,10 +1598,12 @@ test("grows a streaming row without a ResizeObserver loop error", async ({ page 
   })
 
   const timeline = await setupTimeline(page, {
-    messages: [userMessage(), assistantMessage([textPart("prt_growth", "Streaming.")], { completed: false })],
+    messages: [userMessage(), assistantMessage([textPart("prt_growth", "")], { completed: false })],
   })
 
   const text = page.locator(`[data-timeline-part-id="${renderedPartID("prt_growth")}"]`)
+  await timeline.send(partDelta("prt_growth", "Streaming."))
+  await expect(text).toContainText("Streaming.")
 
   for (const line of [1, 2, 3, 4, 5, 6]) {
     await timeline.send(partDelta("prt_growth", `\n\nParagraph ${line}.`))

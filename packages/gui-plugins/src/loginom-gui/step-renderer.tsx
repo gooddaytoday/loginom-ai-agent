@@ -2,7 +2,7 @@ import { Menu } from "@opencode/ui/menu"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Spinner } from "@opencode/ui/spinner"
-import { Option } from "effect"
+import { Option, Predicate } from "effect"
 import { createMemo, createResource, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
@@ -43,6 +43,12 @@ type OutputSelection = {
   toggle(turn: string, port: string): void
 }
 
+function hostErrorCode(metadata: ToolRendererProps["metadata"]) {
+  const code = metadata.loginomHostError
+
+  if (Predicate.isString(code)) return code
+}
+
 export function registerSteps(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
   protection: ReturnType<typeof createStepProtection>,
@@ -51,8 +57,9 @@ export function registerSteps(
 ) {
   const timeline = builtinContext(ctx).timeline
   const isProtectedMetadata = (metadata: ToolRendererProps["metadata"]) => protection.row()?.metadata === metadata
+
   const isHostFailure = (metadata: ToolRendererProps["metadata"]) =>
-    Boolean(hostFailureTitle(ctx, metadata.loginomHostError))
+    Boolean(hostFailureTitle(ctx, hostErrorCode(metadata)))
 
   function isProtected(call: ToolRendererProps["call"]) {
     const row = protection.row()
@@ -110,6 +117,7 @@ export function registerSteps(
     separate: true,
     project: projectUploadSteps,
     matches: (status, metadata, stopped) =>
+      (status === "completed" && metadata.loginomWindowRestarted === true) ||
       isProtectedMetadata(metadata) ||
       (status === "error" && isHostFailure(metadata)) ||
       Option.isSome(decodeFacts(metadata.loginom)) ||
@@ -118,6 +126,7 @@ export function registerSteps(
         (busySnapshot(metadata.loginom) !== undefined || Option.isSome(decodeProgress(metadata.loginomStep)))),
     handlesFailure: (metadata) => {
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+
       return (
         isProtectedMetadata(metadata) ||
         isHostFailure(metadata) ||
@@ -252,6 +261,7 @@ function Step(
   const timeline = builtinContext(ctx).timeline
   const outcome = createMemo(() => decodeFacts(props.metadata.loginom))
   const facts = () => Option.getOrUndefined(outcome())
+  const windowRestarted = () => props.status === "completed" && props.metadata.loginomWindowRestarted === true
   const native = createMemo(() => nativeFailure(facts()))
 
   const upload = () => completedUpload(facts())
@@ -332,15 +342,19 @@ function Step(
 
       if (failure) return ctx.t(`failure.${failure.kind}`, { message: failure.message })
 
-      return hostFailureTitle(ctx, props.metadata.loginomHostError) ?? failureTitle(ctx, facts())
+      return hostFailureTitle(ctx, hostErrorCode(props.metadata)) ?? failureTitle(ctx, facts())
     }
 
     if (receipt()) return ctx.t("export.step")
 
-    if (!running())
+    if (!running()) {
+      if (windowRestarted() && !facts()) return ctx.t("step.windowRestarted")
+
       return loginomStepPhrase(ctx, outcome(), {
         pending: props.metadata.loginomPending === true,
       })
+    }
+
     const step = progress()
 
     if (!step) return ctx.t("step.running")
@@ -469,6 +483,9 @@ function Step(
       <ul id={id} hidden={!open() || details().length === 0} class="min-w-0 break-words ps-7 text-v2-text-text-faint">
         <For each={details()}>{(detail) => <li>{detail}</li>}</For>
       </ul>
+      <Show when={windowRestarted() && facts()}>
+        <p role="status" class="ps-7">{ctx.t("step.windowRestarted")}</p>
+      </Show>
       <Show when={props.sessionKey && props.id && props.confirmed(props.sessionKey, props.id)}>
         <p role="status" class="ps-7">
           {ctx.t("failure.retried")}

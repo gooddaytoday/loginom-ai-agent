@@ -349,6 +349,9 @@ for (const viewport of [
         })
       }
 
+      // The connection probe takes no input, unlike the generation-bound package requests below.
+      if (method === "probe") return answer({ reachable: true })
+
       const { input } = payload(route.request().postDataJSON())
 
       if (method !== "storedSchema") calls.push(input)
@@ -2331,6 +2334,7 @@ test("inactive tabs load attention and inbox, but read the transcript only on se
     page.waitForResponse((response) => new URL(response.url()).pathname === `/api/session/${fixture.targetID}/inbox`),
   ])
 
+  await page.clock.install()
   await page.goto(sessionHref(fixture.sourceID))
   await expectSessionTitle(page, fixture.expected.sourceTitle)
   await expect(page.locator(`[data-timeline-part-id="msg_${fixture.sourceID}_assistant:text:0"]`)).toContainText(
@@ -2341,7 +2345,13 @@ test("inactive tabs load attention and inbox, but read the transcript only on se
   expect(reads.filter((path) => path === `/api/session/${fixture.targetID}/form`)).toEqual([])
 
   const child = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(fixture.childID)}"])`)
-  await child.getByRole("button", { name: "Close tab", exact: true }).click()
+  const closeChild = child.getByRole("button", { name: "Close tab", exact: true })
+  await holdClock(page)
+  await closeChild.hover()
+  // A full dwell over the close button must leave the child's transcript unread.
+  await page.clock.runFor(150)
+  await page.clock.resume()
+  await closeChild.click()
   await expect(child).toHaveCount(0)
   await expectPath(page, sessionHref(fixture.sourceID))
 
@@ -2404,23 +2414,39 @@ test("five loaded workspace tabs stay rendered and reactive through repeated swi
     await expect(page.locator("[data-timeline-virtual-content]")).toHaveCSS("visibility", "visible")
   }
 
+  // A completed answer ignores late fragments, so the live update is the next step of the active session.
   const active = sessions[0]!
+  const assistantMessageID = `msg_assistant_live_${active.id}`
+  const event = (seq: number) => ({
+    id: `evt_workspace_cycle_${seq}`,
+    created: 3 + seq,
+    location: { directory: active.directory },
+    durable: { aggregateID: active.id, seq, version: 1 as const },
+  })
   await mock.push([
     {
-      id: "evt_workspace_cycle_update",
-      created: 4,
-      type: "session.text.ended",
-      location: { directory: active.directory },
-      durable: { aggregateID: active.id, seq: 0, version: 1 },
+      ...event(1),
+      type: "session.step.started",
       data: {
         sessionID: active.id,
-        assistantMessageID: `msg_assistant_${active.id}`,
-        ordinal: 0,
-        text: "Still receiving updates",
+        assistantMessageID,
+        agent: "build",
+        model: { id: "claude-opus-4-6", providerID: "opencode" },
+        started: 4,
       },
     },
-  ])
-  await expect(page.getByText("Still receiving updates", { exact: true })).toBeVisible()
+    { ...event(2), type: "session.text.started", data: { sessionID: active.id, assistantMessageID, ordinal: 0 } },
+    {
+      ...event(3),
+      type: "session.text.ended",
+      data: { sessionID: active.id, assistantMessageID, ordinal: 0, text: "Still receiving updates" },
+    },
+  ] satisfies OpenCodeEvent[])
+  await expect(
+    page
+      .locator(`[data-timeline-part-id="${assistantMessageID}:text:0"]`)
+      .getByText("Still receiving updates", { exact: true }),
+  ).toBeVisible()
 })
 
 test("each session tab shows its own file tab after a switch to a session in another folder", async ({ page }) => {
@@ -2768,22 +2794,24 @@ test("loads a tab's transcript while the pointer rests on it, and not when it pa
     ),
     seed: { settings: { appearance: { tabLayout: "vertical" } } },
   })
+  await page.clock.install()
   await page.goto(sessionHref(a.id))
   await expectSessionTitle(page, a.title)
   const tab = (id: string) => page.locator(`[data-slot="vertical-tabs"] a[href="${sessionHref(id, SERVER)}"]`)
   const message = (id: string) => page.locator(`[data-timeline-virtual-content] [data-message-id="msg_${id}"]`)
   await expect(message(a.id)).toBeVisible()
 
-  // Raw moves keep the pass well under the dwell, which hover() actionability checks can exceed on slow runners.
-  const [passed, rest] = await Promise.all([tab(c.id).boundingBox(), tab(a.id).boundingBox()])
-
-  await page.mouse.move(passed!.x + passed!.width / 2, passed!.y + passed!.height / 2)
-  await page.mouse.move(rest!.x + rest!.width / 2, rest!.y + rest!.height / 2)
+  // Pause the browser clock so delays between Playwright actions cannot turn a pass into a dwell.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000))
+  await tab(c.id).hover()
+  await page.clock.runFor(50)
   await tab(b.id).hover()
+  await page.clock.runFor(100)
   await expect.poll(() => requested.includes(b.id)).toBe(true)
-  // A dwell started by the pass would have fired before the one on the rested tab.
+  // An uncancelled dwell on C would have expired before the one on B.
   expect(requested).not.toContain(c.id)
 
+  await page.clock.resume()
   await tab(b.id).click()
   await expect(message(b.id)).toBeVisible()
   expect(requested.filter((id) => id === b.id)).toHaveLength(1)
@@ -2862,8 +2890,7 @@ test("with the side panel open, ⌘W closes its tabs from anywhere, ⌥⌘W the 
   await expectPath(page, sessionHref(beta.id))
 })
 
-// Stops the clock `page.clock.install()` set up, so the ⌘W guard's rest after the panel empties only moves when the
-// test moves it, however slow the runner.
+// Pause the installed clock after the UI is ready so the runner's timing cannot affect the gesture under test.
 const holdClock = (page: Page) => page.evaluate(() => Date.now()).then((now) => page.clock.pauseAt(now + 1_000))
 
 // Closes Alpha's side tabs with ⌘W until the side panel empties and collapses, as an overshooting hand would.

@@ -21,7 +21,8 @@ export function writeIntent(input, workspace, { owner, uploadPath, knownOperatio
   const { name, arguments: args } = input;
   const prepare = name === 'dock_prepare';
   const copyForEdit = prepare && args?.copy_for_edit === true;
-  if (name === 'dock_node_stop' || name === 'dock_node_cancel')
+  if (name === 'dock_node_stop' || name === 'dock_node_cancel' ||
+      name === 'dock_operation_recover' && args?.strategy === 'abandon_operation')
     return { effect: 'control', owner, operationId: args?.operation_id };
   if (isReadCall(input)) return { effect: 'read' };
   const action = name === 'dock_action_run' && typeof args?.action_key === 'string' ? args.action_key : name;

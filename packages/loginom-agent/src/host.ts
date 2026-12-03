@@ -38,6 +38,7 @@ export type Connection = {
 
 type Started = {
   readonly root: string
+  readonly resources?: string
   readonly network?: NetworkMode.Mode
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
@@ -79,6 +80,7 @@ export async function start(input: {
   data: string
   networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
+  browserRecovery?: boolean
   network?: NetworkMode.Mode
   connect?: () => Promise<Connection>
 }) {
@@ -101,9 +103,10 @@ export async function start(input: {
         return record ? [record.session] : []
       }),
   ).then((sessions) => sessions.flat())
-  const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
+  const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources, input.browserRecovery) : undefined)
   const current: Started = {
     root,
+    resources: input.resources,
     network: input.network,
     networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
@@ -161,6 +164,12 @@ export async function packageSchema(sessionID: string, target?: typeof PackageWo
 /** Whether the Host finished its handshake: before that, `acquire` waits for it (up to the handshake's 180 s). */
 export function connected() {
   return state.current?.startup === "ready" && !state.current.closing
+}
+
+export function diagnosticsProfile() {
+  const current = state.current
+  if (!current || current.closing) return undefined
+  return { root: current.root, resources: current.resources, network: current.network }
 }
 
 /**
@@ -440,13 +449,14 @@ function alive(pid: number) {
 }
 
 // The bundled Node and the Host entry that `build-cli.ts` stages into the resources (`host/node-host.mjs`).
-function nodeHost(root: string, resources: string) {
+function nodeHost(root: string, resources: string, browserRecovery?: boolean) {
   return () =>
     launchNodeHost({
       node: join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"),
       entry: join(resources, "host", "node-host.mjs"),
       root,
       resources,
+      browserRecovery,
       onConnectionApplication: (outcome, event) => applicationListeners.forEach((listener) => listener(outcome, event)),
       // As the Desktop Host of 0.4, the user sees the browser at work. The product CLI's `run --headless` reaches only the
       // private server of that run (B2.7a4b): the profile's service started its Host before, for every client. Strict

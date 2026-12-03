@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
@@ -27,10 +28,20 @@ const require = createRequire(import.meta.url)
 
 function alive(pid) {
   try {
+    if (process.platform === "linux") {
+      // Signal 0 still succeeds after the process has exited but before it is reaped.
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+      const state = stat[stat.lastIndexOf(")") + 2]
+
+      return state !== "Z" && state !== "X"
+    }
+
     process.kill(pid, 0)
+
     return true
   } catch (error) {
-    if (error.code !== "ESRCH") throw error
+    if (error.code !== "ESRCH" && error.code !== "ENOENT") throw error
+
     return false
   }
 }
@@ -257,7 +268,7 @@ async function checkQuit(t, exercise) {
     const service = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
     expect(Number.isSafeInteger(service) && service > 1 && alive(service)).toBe(true)
     const window = await app.browserWindow(page)
-    await exercise({ app, page, home, close: () => window.evaluate((win) => win.close()) })
+    await exercise({ app, page, home, service, close: () => window.evaluate((win) => win.close()) })
     await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
     expect(alive(service)).toBe(false)
   } finally {
@@ -270,7 +281,7 @@ test("LIFE-01: closing Desktop without packages also stops its service", (t) =>
 )
 
 test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice when inventory fails", (t) =>
-  checkQuit(t, async ({ app, page, home, close }) => {
+  checkQuit(t, async ({ app, page, home, service, close }) => {
     await app.evaluate((_electron, directory) => {
       const fetchFromMain = globalThis.fetch
       globalThis.failPackageInventory = false
@@ -297,6 +308,28 @@ test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice whe
       return next
     }
 
+    async function choose(dialog, name) {
+      const button = dialog.getByRole("button", { name })
+      await expectWindow(button).toBeEnabled()
+      const box = await button.boundingBox()
+      expect(box).not.toBeNull()
+      const modal = await app.browserWindow(dialog)
+      // The click closes the dialog. Send it from the main process so its reply survives the modal.
+      await Promise.all([
+        dialog.waitForEvent("close", { timeout }),
+        modal.evaluate((win, { x, y, width, height }) => {
+          const click = {
+            x: Math.round(x + width / 2),
+            y: Math.round(y + height / 2),
+            button: "left",
+            clickCount: 1,
+          }
+          win.webContents.sendInputEvent({ ...click, type: "mouseDown" })
+          win.webContents.sendInputEvent({ ...click, type: "mouseUp" })
+        }, box),
+      ])
+    }
+
     const cancel = /^(Cancel|Отмена)$/
     const dirty = await prompt()
     await expectWindow(dirty.getByText(/fixture\.lgp.*Quit fixture/)).toBeVisible()
@@ -305,15 +338,16 @@ test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice whe
       /^(Close Without Saving|Закрыть без сохранения)$/,
       cancel,
     ])
-    await Promise.all([dirty.waitForEvent("close"), dirty.getByRole("button", { name: cancel }).click()])
+    await choose(dirty, cancel)
     await expectWindow(page.getByText(homeTitle)).toBeVisible()
+    expect(alive(service)).toBe(true)
 
     await app.evaluate(() => { globalThis.failPackageInventory = true })
     const unknown = await prompt()
     const quitUnchecked = /^(Quit Without Checking|Выйти без проверки)$/
     await expectWindow(unknown.getByRole("button")).toHaveText([quitUnchecked, cancel])
     await expectWindow(unknown.getByRole("button", { name: cancel })).toBeFocused()
-    await unknown.getByRole("button", { name: quitUnchecked }).click()
+    await choose(unknown, quitUnchecked)
   }),
 )
 

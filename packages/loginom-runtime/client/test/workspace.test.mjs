@@ -170,6 +170,54 @@ const execute = async (fixture, options = {}, clock = Date) => runInNewContext(m
   compatibility: { profile_id: 'tested-ui', loginom_build: build, platform: 'macos', browser: 'chromium' }, platform: 'darwin', ...options,
 }), {Date:clock})(fixture.page);
 
+test('a saved read reports a foreign page before starting outage observation', async () => {
+  const origin = 'http://foreign.example';
+  const page = {
+    url: () => origin + '/app',
+    evaluate: async () => ({ origin, pathname: '/app' }),
+  };
+  const result = await execute({page}, {
+    intent:'open_package', packagePath:'/user/example.lgp', recoverInterruptedRead:true,
+  });
+
+  assert.equal(result.status, 'NOT_READY');
+  assert.equal(result.reason, 'FOREIGN_PAGE');
+});
+
+for (const [label, workflow, read, origin, reason] of [
+  ['saved read in an empty workspace', false, true, 'http://loginom.example', 'LOGINOM_DISCONNECTED'],
+  ['saved read with an existing draft', true, true, 'http://loginom.example', 'DEADLINE'],
+  ['potential write', false, false, 'http://loginom.example', 'DEADLINE'],
+  ['unrelated network failure', false, true, 'http://elsewhere.example', 'DEADLINE'],
+]) test('an interrupted Open can release only a read with an empty workspace: '+label, async () => {
+  const fixture = pageFixture({authenticated:true, workflow});
+  const locator = fixture.page.locator;
+  const listeners = new Set();
+  fixture.page.on = (event, listener) => { if (event === 'requestfailed') listeners.add(listener); };
+  fixture.page.off = (event, listener) => { if (event === 'requestfailed') listeners.delete(listener); };
+  fixture.page.locator = selector => {
+    const control = locator(selector);
+    if (selector.includes('btnOpen"')) control.click = async () => {
+      for (const listener of listeners) listener({
+        url: () => origin + '/package',
+        resourceType: () => 'fetch',
+        failure: () => ({errorText:'net::ERR_CONNECTION_RESET'}),
+      });
+    };
+    return control;
+  };
+  let elapsed = 0;
+  class Clock extends Date { static now() { return elapsed; } }
+  fixture.context.Date = Clock;
+  fixture.page.waitForTimeout = async ms => { elapsed += ms; };
+
+  const result = await execute(fixture, {intent:'open_package', packagePath:'/user/example.lgp',
+    timeoutMs:500, recoverInterruptedRead:read}, Clock);
+  assert.equal(result.status, 'NOT_READY');
+  assert.equal(result.reason, reason);
+  assert.equal(listeners.size, 0);
+});
+
 for(const intent of ['open_package','new_draft'])for(const fault of ['none','old error','foreign DOM','different text'])test('D78 captures only a new native ErrorMsg from this preparation: '+intent+' '+fault,async()=>{
  const f=pageFixture({authenticated:true}),c=f.context,query=c.document.querySelectorAll;
  const failures=[],evaluate=f.page.evaluate;

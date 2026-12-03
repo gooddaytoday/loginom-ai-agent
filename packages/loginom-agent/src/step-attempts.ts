@@ -254,7 +254,7 @@ export function attemptsIn<Tool extends StepTool>(
 function writeFailure(attempt: Attempt): WriteFailure | undefined {
   const value = facts(attempt.result)
 
-  if (value?.state !== "settled") return
+  if (value?.state !== "settled" || value.step?.outcome === "released") return
 
   const id = Option.getOrUndefined(operationId(value.operationId))
 
@@ -292,7 +292,7 @@ export function unresolvedWrite(attempt: Attempt) {
 
   const value = facts(attempt.result)
 
-  if (value?.state === "settled" && value.status === "NOT_APPLIED") return
+  if (value?.state === "settled" && (value.status === "NOT_APPLIED" || value.step?.outcome === "released")) return
 
   return writeFailure({ ...attempt, result: attempt.call })
 }
@@ -416,6 +416,7 @@ function repeatedRead<Tool extends StepTool>(responses: readonly Attempt<Tool>[]
         if (failed) repeated.add(attempt)
       }
       if (failed) {
+        if (facts(attempt.result)?.phase === "open_interrupted") repeated.add(attempt)
         prior.push(attempt)
         byTarget.set(key, prior)
       }
