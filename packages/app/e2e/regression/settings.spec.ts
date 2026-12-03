@@ -338,6 +338,8 @@ for (const { width, height, mode, scenario } of [
       onRpc: ({ rpcID, method, body }) => {
         if (rpcID !== "loginom.connection") return
 
+        if (method === "probe") return { output: { reachable: true } }
+
         if (method === "status") {
           if (++reads === 1) return { unavailable: true }
 
@@ -832,6 +834,8 @@ test("Loginom package picker connects before listing packages and keeps the sele
       if (rpcID === "loginom.connection") {
         calls.push(method)
 
+        if (method === "probe") return { output: { reachable: true } }
+
         if (method === "check")
           return { output: { ok: true, value: { validationId: "picker-check", expiresAt: Date.now() + 60_000 } } }
 
@@ -867,7 +871,9 @@ test("Loginom package picker connects before listing packages and keeps the sele
   await expect(picker).toHaveCount(0)
   await expect(page.getByText("Выручка.lgp", { exact: true })).toBeVisible()
   await expect(editor).toHaveText("Проверь пакет")
-  expect(calls.filter((method) => method !== "status")).toEqual(["check", "save", "list"])
+  // Only a ready status read starts the probe, so it follows the save; the package list does not wait for it.
+  expect(calls.filter((method) => method !== "status" && method !== "probe")).toEqual(["check", "save", "list"])
+  await expect.poll(() => calls.indexOf("probe")).toBeGreaterThan(calls.indexOf("save"))
 })
 
 for (const response of ["ready", "starting"] as const) {
@@ -883,6 +889,8 @@ for (const response of ["ready", "starting"] as const) {
       plugins: [loginomProductPlugin],
       onRpc: ({ rpcID, method, body }) => {
         if (rpcID === "loginom.connection") {
+          if (method === "probe") return { output: { reachable: true } }
+
           if (method === "recover") {
             expect(body).toEqual({ input: { revision: status.revision, token: "picker-recovery" } })
             calls.push(method)
@@ -1256,6 +1264,7 @@ test("Loginom settings recover from a cold Location, a slow Host and one dropped
     seed: { locale: "ru" },
     plugins: () => (registered ? [loginomProductPlugin] : []),
     onRpc(request) {
+      if (request.rpcID === "loginom.connection" && request.method === "probe") return fixture.onRpc?.(request)
       if (request.rpcID !== "loginom.connection" || request.method !== "status") return
 
       if (!registered) {
@@ -1424,6 +1433,8 @@ test("Loginom settings use the service Location and recover an unconfirmed Save"
       expect(request.directory).toBe(serviceDirectory)
 
       switch (request.method) {
+        case "probe":
+          return { output: { reachable: true } }
         case "status":
           return {
             output: {
@@ -1512,6 +1523,8 @@ async function loginomApplication(page: Page, outcome: "applied" | "failed") {
       switch (request.method) {
         case "status":
           return { output: { ok: true, value: status() } }
+        case "probe":
+          return { output: { reachable: true } }
         case "check":
           expect(request.body).toMatchObject({ input: { url: newUrl, revision: 1 } })
 
@@ -1658,6 +1671,8 @@ for (const width of [1280, 390]) {
       plugins: [loginomProductPlugin],
       onRpc: ({ rpcID, method, body }) => {
         if (rpcID !== "loginom.connection") return
+
+        if (method === "probe") return { output: { reachable: true } }
 
         if (method === "acknowledgePendingNotice") {
           expect(body).toMatchObject({ input: { id: "notice" } })
