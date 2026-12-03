@@ -685,12 +685,13 @@ async function handle(message) {
       try {
         await schemaRead
         controller.signal.throwIfAborted()
-        const { packagePath, copy } = message.input
+        const { packagePath, baselineDigest, proofDigest, copy } = message.input
         const digest = await savedCopyDigest(state.browser, packagePath, {
           origin: state.owner.origin,
           username: state.owner.account,
-          limit: copy === true ? maxCopyPackageBytes : maxPackageBytes,
-          ...(copy === true && { pathname: state.owner.pathname }),
+          ...(copy
+            ? { limit: maxCopyPackageBytes, pathname: state.owner.pathname, copy }
+            : { limit: maxPackageBytes, requireSizedFor: [baselineDigest, proofDigest] }),
         })
         controller.signal.throwIfAborted()
         send({ id: message.id, result: digest })

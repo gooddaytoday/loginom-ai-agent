@@ -113,7 +113,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const extraModulePath = "/fixture/packages/extra-module.lgp"
   const changedModulePath = "/fixture/packages/changed-module.lgp"
   const missingModulePath = "/fixture/packages/missing-module.lgp"
-  const copyPreparations = ["published-copy", "changed-copy", "unbound-copy"].map((operation) => ({
+  const copyPreparations = ["published-copy", "changed-copy", "unbound-copy",
+    "pending-copy", "pending-changed-copy", "pending-unbound-copy", "pending-stage-copy", "unsized-copy"].map((operation) => ({
     operation,
     original: `/fixture/${operation}.lgp`,
     copy: `/fixture/Копии агента/${operation} — правка агента.lgp`,
@@ -121,6 +122,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     copyFile: join(directory, `${operation}-draft.lgp`),
   }))
   const publications = join(directory, "publications.txt")
+  const remainingStage = join(directory, "remaining-stage")
   const savedCopies = {
     [restartPath]: join(directory, "restart.lgp"),
     [replacedPath]: join(directory, "replaced.lgp"),
@@ -158,6 +160,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const holdReadback = join(directory, "hold-readback")
   const readbackStarted = join(directory, "readback-started")
   const readbackClosed = join(directory, "readback-closed")
+  const unsizedReadback = join(directory, "unsized-readback")
   await Promise.all(Object.values(savedCopies).map(file => writeFile(file, "previous saved copy")))
   await Promise.all(copyPreparations.map(({ sourceFile }) => writeFile(sourceFile, expectedCopy)))
   await writeFile(entry, `
@@ -179,6 +182,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     import { createHash, randomUUID } from 'node:crypto';
     import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
     import { join } from 'node:path';
+    import { runInNewContext } from 'node:vm';
     import { writeIntent } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/write-outcome.mjs")).href)};
     import { recordSavedWriteProof, savedCopyDigest } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/src/saved-copy-readback.mjs")).href)};
     import { compareSavedPackageGraph, readSavedPackageFacts } from ${JSON.stringify(pathToFileURL(join(import.meta.dir, "../../loginom-runtime/client/lib/saved-package-graph.mjs")).href)};
@@ -269,11 +273,32 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
           writeFileSync(${JSON.stringify(readbackStarted)}, '');
           return;
         }
-        const browser = { pages: () => [{ evaluate: async (_read, { path }) => {
-          const file = savedCopies[path] ?? copyFiles[path];
-          return file && existsSync(file) ? readFileSync(file).toString('base64') : null;
-        } }] };
-        void savedCopyDigest(browser, input.packagePath).then(value =>
+        const fileAt = path => savedCopies[path] ?? copyFiles[path];
+        const exists = path => !!fileAt(path) && existsSync(fileAt(path));
+        const unsizedCopyPath = copyPreparations.find(item => item.operation === 'unsized-copy').copy;
+        const unsized = input.packagePath === unsizedCopyPath || (existsSync(${JSON.stringify(unsizedReadback)}) &&
+          input.packagePath === readFileSync(${JSON.stringify(unsizedReadback)}, 'utf8'));
+        const storage = {
+          FileExists: path => exists(path) || (existsSync(${JSON.stringify(remainingStage)}) &&
+            path === readFileSync(${JSON.stringify(remainingStage)}, 'utf8')),
+          GetFileInfo: async path => exists(path) ? {Size:readFileSync(fileAt(path)).length,
+            ...(path !== unsizedCopyPath && {Time:new Date('2026-12-02T00:00:00.000Z')})} : null,
+          OpenFile: async path => {
+            if (!exists(path)) return null;
+            const bytes = readFileSync(fileAt(path));
+            return {...(!unsized && {Size:bytes.length}), ReadBuffer: async target => target.set(bytes)};
+          },
+        };
+        const connection = {Connected:true, UserName:'fixture', Session:{get_FileStorage:async () => storage}};
+        const browser = {pages: () => [{evaluate: (read, input) => runInNewContext('(' + read + ')(input)', {
+          input, btoa, ReleaseObject:async () => {}, bg:{
+            TBGFileOpenMode:{fomRead:'read'}, app:{Application:{FInstance:{FMainForm:{FMapTree:{FServerConnection:connection}}}}},
+          },
+        })}]};
+        void savedCopyDigest(browser, input.packagePath, {
+          copy: input.copy,
+          requireSizedFor: [input.baselineDigest, input.proofDigest],
+        }).then(value =>
           reply(value ?? (input.packagePath === ${JSON.stringify(target)} ? 'b'.repeat(64) : null)));
         return;
       }
@@ -289,12 +314,14 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
           names:async () => [], ensureDirectory:async () => {},
           digest:async path => copyFiles[path] && existsSync(copyFiles[path])
             ? createHash('sha256').update(readFileSync(copyFiles[path])).digest('hex') : null,
-          copy:async (source, target) => {
+          copy:async (source, target, _digest, stage) => {
             writeFileSync(copyFiles[target], readFileSync(copyFiles[source]), {flag:'wx'});
             appendFileSync(${JSON.stringify(publications)}, operationID + '\\n');
+            if (operationID === 'pending-stage-copy') writeFileSync(${JSON.stringify(remainingStage)}, stage);
+            if (operationID.startsWith('pending-')) process.exit(1);
           },
         }});
-        const beginWriteID = operationID === 'unbound-copy' ? randomUUID() : input.writeReceipt?.copyWriteID;
+        const beginWriteID = operationID.endsWith('unbound-copy') ? randomUUID() : input.writeReceipt?.copyWriteID;
         void copies.execute('begin', {originalPath:path, operationId:operationID}, undefined, beginWriteID)
           .finally(() => process.send({id,error:'LOGINOM_RUNTIME_FAILED'}));
         return;
@@ -629,12 +656,17 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await host.close()
     expect(await host.exited).toEqual({ code: 0, signal: null })
     await writeFile(copyPreparations[1].copyFile, "changed after publishing")
+    await writeFile(copyPreparations[4].copyFile, "changed before journal commit")
     await writeFile(savedCopies[replacedPath], "replacement from another session")
     host = await launch()
     await host.request("connection.ready", {})
     expect(await checkBeforeContinue("published-copy")).toEqual({ ready: true })
     expect(await check("published-copy", "published-copy")).toMatchObject({ status: "applied" })
-    for (const operation of ["changed-copy", "unbound-copy"]) {
+    expect(await checkBeforeContinue("unsized-copy")).toEqual({ ready: true })
+    expect(await check("unsized-copy", "unsized-copy")).toMatchObject({ status: "applied" })
+    expect(await checkBeforeContinue("pending-copy")).toEqual({ ready: true })
+    expect(await check("pending-copy", "pending-copy")).toMatchObject({ status: "applied" })
+    for (const operation of ["changed-copy", "unbound-copy", "pending-changed-copy", "pending-unbound-copy", "pending-stage-copy"]) {
       expect(await checkBeforeContinue(operation)).toEqual({ ready: false })
       expect(await check(operation, operation)).toMatchObject({ status: "unknown" })
     }
@@ -642,6 +674,13 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await readFile(copyPreparations[1].copyFile, "utf8")).toBe("changed after publishing")
     for (const { sourceFile } of copyPreparations) expect(await readFile(sourceFile)).toEqual(expectedCopy)
     expect((await readFile(publications, "utf8")).trim().split("\n")).toEqual(copyPreparations.map(item => item.operation))
+    await writeFile(unsizedReadback, restartPath)
+    expect(await check("restart-save-chat", "restart-save")).toMatchObject({ status: "unknown", readback: "unavailable" })
+    await writeFile(unsizedReadback, replacedPath)
+    await writeFile(savedCopies[replacedPath], "previous saved copy")
+    expect(await check("restart-replaced-chat", "restart-replaced")).toMatchObject({ status: "unknown", readback: "unavailable" })
+    await writeFile(savedCopies[replacedPath], "replacement from another session")
+    await writeFile(unsizedReadback, "")
     expect(await checkBeforeContinue("restart-save-chat")).toEqual({ ready: true })
     expect(await check("restart-save-chat", "restart-save")).toMatchObject({
       status: "applied", step: { outcome: "completed", save: { path: restartPath } },

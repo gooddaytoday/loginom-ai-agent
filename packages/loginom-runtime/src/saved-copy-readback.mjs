@@ -2,13 +2,17 @@ import { createHash, randomUUID } from 'node:crypto';
 import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { savedPackagePath } from '../client/lib/write-outcome.mjs';
+import { maxPackageBytes } from './package-folder-path.mjs';
 
-export async function savedCopyDigest(context, path, { limit = 1_048_576, ...binding } = {}) {
+export async function savedCopyDigest(context, path, { limit = maxPackageBytes, requireSizedFor = [], ...binding } = {}) {
   if (!savedPackagePath(path)) return null;
   const page = context.pages()[0];
   if (!page) return null;
-  const encoded = await readSavedBytes(page, { path, limit, ...binding }).catch(() => null);
-  return encoded ? createHash('sha256').update(Buffer.from(encoded, 'base64')).digest('hex') : null;
+  const read = await readSavedCopy(page, { path, limit, ...binding, verifyUnsizedStream: true }).catch(() => null);
+  if (!read) return null;
+  const digest = createHash('sha256').update(Buffer.from(read.encoded, 'base64')).digest('hex');
+  // FileStorage can report the same modification time for two versions. An unsized read cannot prove a digest match.
+  return !read.sized && requireSizedFor.includes(digest) ? null : digest;
 }
 
 // A confirmed Save may outlive its IPC reply. A file hash can settle it only
@@ -44,8 +48,12 @@ export async function recordSavedWriteProof(directory, receipt, reply, verifiedD
   }
 }
 
-export function readSavedBytes(page, input) {
-  return page.evaluate(async ({ path, limit, origin, pathname, username, unsizedStream }) => {
+export async function readSavedBytes(page, input) {
+  return (await readSavedCopy(page, input))?.encoded ?? null;
+}
+
+function readSavedCopy(page, input) {
+  return page.evaluate(async ({ path, limit, origin, pathname, username, unsizedStream, verifyUnsizedStream, copy }) => {
     const active = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection;
     const connection = active();
     const session = connection?.Session;
@@ -56,31 +64,55 @@ export function readSavedBytes(page, input) {
     if (!ownsSession()) return null;
     const storage = await session.get_FileStorage();
     if (!ownsSession()) return null;
-    const fileSize = async () => {
+    const fileVersion = async () => {
       const info = await storage.GetFileInfo(path);
       if (!info) return null;
-      try { return await info.Size; } finally { await ReleaseObject(info, true); }
+      try {
+        const size = await info.Size;
+        let time;
+        if (verifyUnsizedStream) {
+          try { time = Date.prototype.getTime.call(await info.Time); } catch {}
+        }
+        return { size, time };
+      } finally { await ReleaseObject(info, true); }
     };
-    const size = await fileSize();
+    const before = await fileVersion();
+    const size = before?.size;
     if (!ownsSession() || !Number.isSafeInteger(size) || size < 1 || size > limit) return null;
-    const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead);
-    if (!stream) return null;
-    try {
-      // Some servers' FileStorage streams report no Size. Only a plain read (`unsizedStream`) goes on without it: the
-      // file's size, taken again after the read, must still be the size read, so a grown file is not read as its
-      // prefix. A Save readback does not, since a same-size replacement after OpenFile would read as unchanged.
-      const streamSize = await stream.Size;
-      if ((streamSize === undefined ? !unsizedStream : streamSize !== size) || !ownsSession()) return null;
-      const bytes = new Uint8Array(size);
-      await stream.ReadBuffer(bytes);
-      const sizeAfterRead = streamSize === undefined ? await fileSize() : await stream.Size;
-      if (sizeAfterRead !== size || !ownsSession()) return null;
-      let binary = '';
-      for (let offset = 0; offset < bytes.length; offset += 16384)
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + 16384));
-      return ownsSession() ? btoa(binary) : null;
-    } finally {
-      await ReleaseObject(stream, true);
+    const readStream = async () => {
+      if (!ownsSession()) return null;
+      const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead);
+      if (!stream) return null;
+      try {
+        const streamSize = await stream.Size;
+        const sized = streamSize !== undefined;
+        if (!ownsSession() || (sized ? streamSize !== size : !unsizedStream && !verifyUnsizedStream)) return null;
+        const bytes = new Uint8Array(size);
+        await stream.ReadBuffer(bytes);
+        if (!ownsSession()) return null;
+        if (sized ? await stream.Size !== size : !verifyUnsizedStream && (await fileVersion())?.size !== size) return null;
+        return { bytes, sized };
+      } finally {
+        await ReleaseObject(stream, true);
+      }
+    };
+    const first = await readStream();
+    if (!first || !ownsSession()) return null;
+    if (!first.sized && verifyUnsizedStream) {
+      // Copy recovery matches a journaled SHA-256, with two reads even when FileStorage only exposes size.
+      const matches = version => version?.size === size && version.time === before.time &&
+        (Number.isFinite(before.time) || !!copy);
+      if (!matches(await fileVersion()) || !ownsSession()) return null;
+      const fresh = await readStream();
+      if (!fresh || !ownsSession() || !matches(await fileVersion()) ||
+          !fresh.bytes.every((byte, index) => byte === first.bytes[index])) return null;
     }
+    for (const stage of copy?.missingPaths ?? []) {
+      if (!ownsSession() || await storage.FileExists(stage) !== false) return null;
+    }
+    let binary = '';
+    for (let offset = 0; offset < first.bytes.length; offset += 16384)
+      binary += String.fromCharCode(...first.bytes.subarray(offset, offset + 16384));
+    return ownsSession() ? { encoded: btoa(binary), sized: first.sized } : null;
   }, input);
 }

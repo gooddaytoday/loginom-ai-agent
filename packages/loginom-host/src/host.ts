@@ -37,16 +37,28 @@ import { maxPackageBytes, type PackageWorkflow, savedPackageSchema, windowPackag
 import { chatId } from "./host-port"
 import type { WindowIdentity } from "./window-identity"
 
+const PreparedCopy = Schema.Struct({
+  original: PackagePath,
+  path: PackagePath,
+  baseline: SavedCopyDigest,
+  beginWriteID: Schema.String,
+  discarded: Schema.optionalKey(Schema.Literal(false)),
+  replacement: Schema.optionalKey(Schema.Never),
+  version: Schema.optionalKey(Schema.Never),
+})
 const PreparedCopyJournal = Schema.Struct({
   pending: Schema.optionalKey(Schema.Never),
-  copy: Schema.Struct({
-    original: PackagePath,
-    path: PackagePath,
-    baseline: SavedCopyDigest,
-    beginWriteID: Schema.String,
-    discarded: Schema.optionalKey(Schema.Literal(false)),
-    replacement: Schema.optionalKey(Schema.Never),
-    version: Schema.optionalKey(Schema.Never),
+  copy: PreparedCopy,
+})
+const PendingCopyJournal = Schema.Struct({
+  pending: Schema.Struct({
+    id: Schema.String.check(Schema.isPattern(/^package-copy-[a-f0-9-]{36}$/)),
+    action: Schema.Literal("begin"),
+    input: Schema.Struct({ originalPath: PackagePath, operationId: Schema.NullOr(StepOperationId) }),
+    paths: Schema.Tuple([PackagePath, PackagePath, Schema.String]),
+    before: Schema.Record(Schema.String, Schema.NullOr(SavedCopyDigest)),
+    after: Schema.Record(Schema.String, Schema.NullOr(SavedCopyDigest)),
+    next: PreparedCopyJournal,
   }),
 })
 
@@ -1009,14 +1021,28 @@ export async function createLoginomHost(options: {
       writeServer(current.connection.url) !== entry.server) return
     const state = await readPackageCopyJournal(packageCopyJournal(runtimeStateDir, current.connection, entry.chat))
       .catch(() => undefined)
-    if (!Schema.is(PreparedCopyJournal)(state)) return
-    const { copy } = state
-    if (copy.beginWriteID === entry.id && copy.original === entry.baseline.packagePath &&
-      entry.paths.includes(copy.original) && copy.path !== copy.original &&
-      posix.dirname(copy.path) === `/${current.connection.username}/Копии агента`) return copy
+    const pending = Schema.is(PendingCopyJournal)(state) ? state.pending : undefined
+    const copy = pending?.next.copy ?? (Schema.is(PreparedCopyJournal)(state) ? state.copy : undefined)
+    if (!copy || copy.beginWriteID !== entry.id || copy.original !== entry.baseline.packagePath ||
+        !entry.paths.includes(copy.original) || copy.path === copy.original ||
+        posix.dirname(copy.path) !== `/${current.connection.username}/Копии агента`) return
+    const missingPaths: string[] = []
+    if (pending) {
+      const [source, target, stage] = pending.paths
+      const directory = posix.dirname(copy.path)
+      if (source !== copy.original || target !== copy.path || pending.input.originalPath !== source ||
+          pending.input.operationId !== entry.receipt.operationID || pending.before[source] !== copy.baseline ||
+          pending.before[target] !== null || pending.after[target] !== copy.baseline ||
+          pending.before[stage] !== null || pending.after[stage] !== null ||
+          posix.dirname(stage) !== directory || !/^\.agent-copy-[a-f0-9-]{36}\.part$/.test(posix.basename(stage))) return
+      missingPaths.push(stage, posix.join(directory, `.${pending.id}.rollback.part`))
+    }
+    return { ...copy, missingPaths }
   }
 
-  async function readSavedWriteTarget(entry: WriteRecord, path: string | null, signal: AbortSignal) {
+  async function readSavedWriteTarget(entry: WriteRecord, signal: AbortSignal, target:
+    { path: string; missingPaths: string[] } | { path: string | null; proofDigest?: string }) {
+    const path = target.path
     if (!path) return
     signal.throwIfAborted()
     const lease = packageQuit ? undefined : service.acquire(randomUUID())
@@ -1030,9 +1056,11 @@ export async function createLoginomHost(options: {
       signal.addEventListener("abort", cancel, { once: true })
       try {
         signal.throwIfAborted()
-        const copy = entry.operation === "dock_prepare" && !!entry.copyRetryKey
-        const digest = await child.request("write-outcome.readback", { packagePath: path, ...(copy && { copy }) },
-          copy ? 25_000 : 7_000)
+        const digest = "missingPaths" in target
+          ? await child.request("write-outcome.readback", { packagePath: path, copy: { missingPaths: target.missingPaths } }, 25_000)
+          : await child.request("write-outcome.readback", {
+              packagePath: path, baselineDigest: entry.baseline.savedDigest, proofDigest: target.proofDigest,
+            }, 7_000)
         if (Schema.is(SavedCopyDigest)(digest) && (await service.api.status()).generation === entry.generation) return digest
       } finally {
         signal.removeEventListener("abort", cancel)
@@ -1349,10 +1377,11 @@ export async function createLoginomHost(options: {
           if (!signal) return unknown
           const copy = await readPreparedCopy(entry)
           if (!copy) return unknown
-          const digest = await readSavedWriteTarget(entry, copy.path, signal)
+          const digest = await readSavedWriteTarget(entry, signal, copy)
           const confirmed = digest === copy.baseline ? await readPreparedCopy(entry) : undefined
           signal.throwIfAborted()
-          if (confirmed?.path !== copy.path || confirmed.baseline !== digest) return unknown
+          if (confirmed?.path !== copy.path || confirmed.baseline !== digest ||
+              !confirmed.missingPaths.every((path) => copy.missingPaths.includes(path))) return unknown
           const step = writeStep("applied")
           await writes.finish(entry, "applied", step)
           return { status: "applied", step, readback: "observed", observation }
@@ -1376,7 +1405,7 @@ export async function createLoginomHost(options: {
         // The step endpoint reports a live window; only the write RPC reads saved storage.
         if (!signal) return unknown
         const proof = await readSavedWriteProof(runtimeStateDir, entry)
-        const digest = await readSavedWriteTarget(entry, entry.baseline.packagePath, signal)
+        const digest = await readSavedWriteTarget(entry, signal, { path: entry.baseline.packagePath, proofDigest: proof?.digest })
         signal.throwIfAborted()
         const before = entry.baseline.savedDigest
         const readback = !digest ? "unavailable" : !before ? "observed" : digest === before ? "unchanged" : "changed"
