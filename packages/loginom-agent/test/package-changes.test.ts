@@ -2,18 +2,13 @@ import { expect, test } from "bun:test"
 import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from "@zip.js/zip.js"
 import { projectPackageReview } from "@loginom-ai-agent/loginom-host/package-review-project"
 import { dockToolResult } from "../src/dock"
+import { publishPackagePair, publishReviewFixture, reviewPackageFile } from "./fixture/package-review"
 
 async function packageFile(nodes: string, output?: string) {
-  const zip = new ZipWriter(new Uint8ArrayWriter())
-  const links = output ? `<Links><Item><SourcePort NodeGuid="import" PortGuid="${output}"/><TargetPort NodeGuid="filter" PortGuid="in"/></Item></Links>` : ""
-  await zip.add(
-    "Unit_0/Unit.xml",
-    new TextReader(
-      `<Unit><WorkFlow><Nodes>${nodes}</Nodes>${links}</WorkFlow></Unit>`,
-    ),
-    { useWebWorkers: false },
+  return reviewPackageFile(
+    nodes,
+    output ? `<Item><SourcePort NodeGuid="import" PortGuid="${output}"/><TargetPort NodeGuid="filter" PortGuid="in"/></Item>` : "",
   )
-  return Buffer.from(await zip.close()).toString("base64")
 }
 
 test("publishes the confirmed Save's package diff as history metadata, not model output", async () => {
@@ -45,7 +40,7 @@ test("publishes the confirmed Save's package diff as history metadata, not model
   )
 
   expect(reply.content).toBe("Save complete")
-  expect(reply.metadata?.loginomPackageChanges).toEqual({
+  expect(reply.metadata?.loginomPackageChanges).toMatchObject({
     v: 1,
     sessionID: "ses_sales",
     turnID: "msg_save",
@@ -63,7 +58,7 @@ test("publishes the confirmed Save's package diff as history metadata, not model
         kind: "link_removed",
         link: { source: "import", target: "filter", output: "old", input: "in" },
         sourceLabel: "Импорт",
-        targetLabel: "Фильтр дат",
+        targetLabel: "Фильтр",
       },
       {
         kind: "link_added",
@@ -110,7 +105,201 @@ test("publishes the review for the pair of archives that exceeded the MCP respon
   expect(reply.content).toBe("Save complete")
   expect(reply.metadata?.loginomPackageChanges).toMatchObject({ revision })
   expect(diff?.edits.length).toBeGreaterThan(50)
-  expect(Buffer.byteLength(JSON.stringify(reply.metadata))).toBeLessThan(32 * 1024)
+  expect(Buffer.byteLength(JSON.stringify(diff?.edits))).toBeLessThan(32 * 1024)
+})
+
+test("publishes only the changed import and its connected port from a large saved package", async () => {
+  const reply = await publishReviewFixture("setting", "ses_sales", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(reply.content).toBe("Save complete")
+  expect(review?.edits).toEqual([{ kind: "node_configured", guid: "import", label: "Импорт продаж" }])
+
+  for (const [side, separator] of [
+    ["before", ";"],
+    ["after", ","],
+  ] as const) {
+    expect(review?.schemas?.[side]).toMatchObject({
+      nodes: [
+        {
+          guid: "import",
+          text_import: { file_or_url: "продажи.csv|https://example.test/sales.csv", column_separator: separator },
+        },
+        { guid: "filter", label: "Фильтр по дате", ports: [{ guid: "filter-in", name: "Входной источник данных" }] },
+      ],
+    })
+    expect(review?.schemas?.[side].nodes).toHaveLength(2)
+  }
+
+  const history = JSON.stringify(reply.metadata)
+  for (const value of [
+    "demoUser",
+    "examplePass",
+    "stubQueryValue",
+    "stubQueryTail",
+    "stubFragment",
+    "stubFragmentTail",
+  ])
+    expect(history).not.toContain(value)
+})
+
+test("marks a hidden URL change without recording the old or new hidden text", async () => {
+  const reply = await publishReviewFixture("hidden", "ses_sales", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.edits).toEqual([{ kind: "node_configured", guid: "import", label: "Импорт продаж" }])
+  expect(review?.schemas?.before.nodes[0]?.text_import).toEqual({
+    file_or_url: "продажи.csv|https://example.test/sales.csv",
+    column_separator: ";",
+  })
+  expect(review?.schemas?.after.nodes[0]?.text_import).toEqual({
+    file_or_url: "продажи.csv|https://example.test/sales.csv",
+    column_separator: ";",
+    hidden_source_changed: true,
+  })
+  expect(review?.schemaPair).toMatchObject({
+    revision: review?.revision,
+    before: { packagePath: review?.originalPath, complete: true, workflows: [{ nodes: [
+      { guid: "import", text_import: { file_or_url: "продажи.csv|https://example.test/sales.csv" } },
+      { guid: "filter" }, { guid: "revenue" }, { guid: "old" },
+    ] }] },
+    after: { packagePath: review?.copyPath, complete: true, workflows: [{ nodes: [
+      { guid: "import", text_import: { hidden_source_changed: true } },
+      { guid: "filter" }, { guid: "revenue" }, { guid: "old" },
+    ] }] },
+  })
+  const history = JSON.stringify(reply.metadata)
+  for (const value of ["stubQueryValue", "stubChangedValue", "stubQueryTail"]) expect(history).not.toContain(value)
+})
+
+test("keeps the changed separator after 320 other edits exceed the snapshot budget", async () => {
+  const reply = await publishReviewFixture("large-setting", "ses_sales", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.edits).toHaveLength(321)
+  expect(review?.schemas?.scope).toBe("changed_settings")
+  expect(review?.schemas?.before.nodes).toEqual([
+    { guid: "import", label: "Импорт продаж", component: "TBGImportTextFile", ports: [], text_import: { column_separator: ";" } },
+  ])
+  expect(review?.schemas?.after.nodes).toEqual([
+    { guid: "import", label: "Импорт продаж", component: "TBGImportTextFile", ports: [], text_import: { column_separator: "," } },
+  ])
+})
+
+test("keeps settings of the added and removed imports after 320 other edits", async () => {
+  const reply = await publishReviewFixture("large-replaced-import", "ses_sales", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.edits).toHaveLength(322)
+  expect(review?.schemas?.scope).toBe("changed_settings")
+  expect(review?.schemas?.before.nodes).toMatchObject([
+    { guid: "old-import", ports: [], text_import: { file_or_url: "старый.csv", column_separator: ";" } },
+  ])
+  expect(review?.schemas?.after.nodes).toMatchObject([
+    { guid: "new-import", ports: [], text_import: { file_or_url: "новый.csv", column_separator: "," } },
+  ])
+})
+
+test("omits a source whose authority crosses an ambiguous pipe", async () => {
+  const file = (separator: string) =>
+    reviewPackageFile(
+      `<Item Guid="import" DisplayName="Импорт"><Component><Engine xsi:type="TBGImportTextFile" FileName="https://stubPrefix|fragment@stubTail" DelimiterChar="${separator}"/></Component></Item>`,
+      "",
+    )
+  const review = await projectPackageReview({
+    original: await file(";"),
+    copy: await file(","),
+    revision: "a".repeat(64),
+    originalPath: "/user/original.lgp",
+    copyPath: "/user/copy.lgp",
+  })
+  expect(review?.schemas?.before.nodes[0]?.text_import).toEqual({ file_or_url: "", column_separator: ";" })
+  expect(review?.schemas?.after.nodes[0]?.text_import).toEqual({ file_or_url: "", column_separator: "," })
+  const history = JSON.stringify(review)
+  for (const value of ["stubPrefix", "fragment", "stubTail"]) expect(history).not.toContain(value)
+})
+
+test("redacts filter operands before storing the confirmed Save in history", async () => {
+  const filtered = (authorization: string, literal: string) =>
+    reviewPackageFile(
+      `<Item Guid="filter" DisplayName="Фильтр"><Component><Engine xsi:type="TBGFilterDataEngine"><Filter>
+      <Item Name="Authorization" RelationType="frtEqual"><CompareValue>${authorization}</CompareValue></Item>
+      <Item Name="Note" RelationType="frtEqual" CompareValue="${literal}"/>
+    </Filter></Engine></Component></Item>`,
+      "",
+    )
+  const original = await filtered("Bearer stubHistoryTokenBefore", "ordinary")
+  const copy = await filtered("stubHistoryTokenAfter", "Bearer stubHistoryTokenInNote")
+  const reply = await publishPackagePair(original, copy, "ses_filter", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.schemas?.before.nodes[0]?.filter_conditions).toMatchObject([
+    { field: "Authorization", value: "[redacted]" },
+    { field: "Note", value: "ordinary" },
+  ])
+  expect(review?.schemas?.after.nodes[0]?.filter_conditions).toMatchObject([
+    { field: "Authorization", value: "[redacted]" },
+    { field: "Note", value: "[redacted]" },
+  ])
+  expect(JSON.stringify(reply)).not.toContain("stubHistoryToken")
+})
+
+test("publishes only the fact that hidden filter values changed", async () => {
+  const reply = await publishReviewFixture("credentials", "ses_filter", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.edits).toEqual([{ kind: "node_configured", guid: "access", label: "Фильтр доступа" }])
+
+  const before = review?.schemas?.before.nodes[0]
+  const after = review?.schemas?.after.nodes[0]
+  expect(before?.filter_conditions).toMatchObject([
+    { field: "Authorization", value: "[redacted]" },
+    { field: "Пароль", value: "[redacted]" },
+    { field: "Ключ доступа", value: "[redacted]" },
+    { field: "Ключ API", value: "[redacted]" },
+    { field: "Секретный ключ", value: "[redacted]" },
+    { field: "Access Token", value: "[redacted]" },
+    { field: "Access Token", value: null, lower_bound: "[redacted]", upper_bound: "[redacted]" },
+  ])
+  expect(after?.filter_conditions).toEqual(before?.filter_conditions)
+  expect(before?.hidden_filter_changed).toBeUndefined()
+  expect(after?.hidden_filter_changed).toBe(true)
+  expect(review?.schemaPair?.after).toMatchObject({
+    workflows: [{ nodes: [{ guid: "access", hidden_filter_changed: true, filter_conditions: after?.filter_conditions }] }],
+  })
+  expect(JSON.stringify(reply)).not.toMatch(/sample(?:Authorization|Password|Access|Russian|Lower|Upper)/)
+})
+
+test("publishes the two output names for a rewire with 320 other changes and no snapshots", async () => {
+  const reply = await publishReviewFixture("large-ports", "ses_filter", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.schemas).toBeUndefined()
+  expect(review?.edits).toHaveLength(322)
+  expect(review?.edits.slice(-2)).toMatchObject([
+    {
+      kind: "link_removed",
+      link: { output: "filter-out", input: "revenue-in" },
+      sourcePortName: "Соответствуют условию",
+      targetPortName: "Входной источник данных",
+      soleInputLink: true,
+    },
+    {
+      kind: "link_added",
+      link: { output: "filter-else", input: "revenue-in" },
+      sourcePortName: "Не соответствуют условию",
+      targetPortName: "Входной источник данных",
+      soleInputLink: true,
+    },
+  ])
+})
+
+test("retains link additions after the snapshot pair exceeds the history budget", async () => {
+  const reply = await publishReviewFixture("fanout", "ses_filter", "msg_save")
+  const review = reply.metadata?.loginomPackageChanges
+  expect(review?.schemas).toBeUndefined()
+  expect(review?.edits).toEqual([{
+    kind: "link_added",
+    link: { source: "import", output: "import-out", target: "missing", input: "missing-in" },
+    sourceLabel: "Импорт продаж",
+    targetLabel: "Проверка пустых значений",
+    sourcePortName: "Выходной набор данных",
+    targetPortName: "Входной источник данных",
+    soleInputLink: true,
+  }])
 })
 
 const reviewTarget = { originalPath: "/user/original.lgp", copyPath: "/user/agent/copy.lgp", revision: "c".repeat(64) }
@@ -171,6 +360,9 @@ test("reports the label and port when a real service node link is removed", asyn
     },
     sourceLabel: "Переменные сценария",
     targetLabel: "Порог бюджета",
+    sourcePortName: "Переменные пользователя",
+    targetPortName: "Управляющие переменные",
+    soleInputLink: true,
   }])
 })
 

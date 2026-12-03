@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {child, items, readSavedWorkflow, withSavedPackage} from './saved-package-reader.mjs';
+import {child, items, readSavedNode, readSavedWorkflow, withSavedPackage} from './saved-package-reader.mjs';
 
 const maxBytes = 2 * 1024 * 1024;
 const guid = value => {
@@ -92,6 +92,88 @@ export async function readSaveGraph(budgetMs) {
     finally { clearTimeout(timer); }
   }
   if (!sameGraph()) throw Error('Pre-save diagram changed');
+  const form = app?.Application?.FInstance?.FMainForm;
+  const card = form?.Items?.Workspace?.getActiveTab();
+  const connection = form?.FMapTree?.FServerConnection, session = connection?.Session;
+  if (!app?.PackageTreeNode || !bg.IBGModelGenericComponentEngine || !session || !live()) return graph;
+  let pack = card?.Controller?.Node?.data?.node;
+  for (let depth = 0; pack && !(pack instanceof app.PackageTreeNode) && depth < 32; depth++) pack = pack.ParentNode;
+  if (!(pack instanceof app.PackageTreeNode) || !pack.Package?.$S) return graph;
+  const model = pack.Package;
+  const ownsPackage = () => live() && form.Items.Workspace.getActiveTab() === card && pack.Package === model
+    && form.FReconnecting !== true && form.FMapTree.FServerConnection === connection
+    && connection.Connected === true && connection.Session === session && pack.HasRunningNodes() === false;
+  // Loginom reuses model proxies with the editor. Its weak proxy cache owns their lifetime.
+  const rpc = async read => {
+    if (!ownsPackage()) throw Error('Pre-save package read expired or lost its owner');
+    const value = await read();
+    if (value && typeof value === 'object' && value.$S !== model.$S) throw Error('Foreign package proxy');
+    if (typeof value === 'string' && value.length > 1024) throw Error('Pre-save graph text outside bound');
+    if (!ownsPackage()) throw Error('Pre-save package read expired or lost its owner');
+    return value;
+  };
+  let remaining = 760;
+  const readItems = async (collection, readItem, limit) => {
+    const count = await rpc(() => collection.get_Count());
+    if (!Number.isSafeInteger(count) || count < 0 || count > limit || (remaining -= count) < 0)
+      throw Error('Pre-save package inventory outside bound');
+    const result = [];
+    for (let start = 0; start < count; start += 8) {
+      const batch = await Promise.all(Array.from({length:Math.min(count - start, 8)}, async (_, index) =>
+        readItem(await rpc(() => collection.getItem(start + index)))));
+      result.push(...batch);
+    }
+    if (await rpc(() => collection.get_Count()) !== count) throw Error('Pre-save package inventory changed');
+    return result;
+  };
+  const readWorkflow = async (workflow, depth) => {
+    if (depth > 32) throw Error('Pre-save package workflow depth outside bound');
+    const readNode = async node => {
+      const id = await rpc(() => node.get_Guid());
+      const label = await rpc(() => node.get_DisplayName()) || await rpc(() => node.get_Name());
+      return {id, label};
+    };
+    const readLink = async link => {
+      const endpoint = async port => {
+        const ports = await rpc(() => port.get_Parent());
+        const node = await rpc(() => ports.get_ParentNode());
+        return [await rpc(() => node.get_Guid()), await rpc(() => port.get_Guid())];
+      };
+      return [...await endpoint(await rpc(() => link.get_SourcePort())), ...await endpoint(await rpc(() => link.get_TargetPort()))];
+    };
+    const nodes = await readItems(await rpc(() => workflow.get_Nodes()), async node => {
+      const entry = await readNode(node);
+      const component = await rpc(() => node.get_Component());
+      const engine = await rpc(() => component.get_Engine());
+      const generic = engine && await rpc(() => engine.QueryInterface(bg.IBGModelGenericComponentEngine));
+      if (generic) {
+        const unit = await rpc(() => generic.get_Model());
+        entry.workflow = await readWorkflow(await rpc(() => unit.get_WorkFlow()), depth + 1);
+      }
+      return entry;
+    }, 200);
+    const serviceNodes = await readItems(await rpc(() => workflow.get_ServiceNodes()), readNode, 200);
+    const links = await readItems(await rpc(() => workflow.get_Links()), readLink, 500);
+    const serviceLinks = await readItems(await rpc(() => workflow.get_ServiceLinks()), readLink, 500);
+    return {nodes, serviceNodes, links, serviceLinks};
+  };
+  const readModules = async () => {
+    const units = await rpc(() => model.get_ModelUnits());
+    return readItems(units, async item => {
+      const id = await rpc(() => item.get_Guid());
+      const name = await rpc(() => item.get_Name());
+      const label = await rpc(() => item.get_DisplayName()) || name;
+      const unit = await rpc(() => item.get_ModelUnit());
+      return {id, name, label, workflow:await readWorkflow(await rpc(() => unit.get_WorkFlow()), 0)};
+    }, 64);
+  };
+  let timer;
+  try {
+    const expired = new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); });
+    const modules = await Promise.race([readModules(), expired]);
+    if (ownsPackage() && modules?.length) graph.modules = modules;
+  } catch { /* Leave the active workflow report available. */ }
+  finally { clearTimeout(timer); }
   return graph;
 }
 
@@ -391,7 +473,51 @@ export function parseSavedPackageBytes(response) {
 const type = element => element?.getAttributeNS('http://www.w3.org/2001/XMLSchema-instance', 'type');
 const names = columns => items(columns).map(column => column.getAttribute('Name'));
 
-async function savedGraphs(bytes) {
+function canonicalPackageGraph(modules) {
+  const ordered = (values, key, read) => {
+    const byKey = new Map();
+    for (const value of values) {
+      const id = key(value);
+      if (byKey.has(id)) throw Error('Duplicate package graph identity');
+      byKey.set(id, read(value));
+    }
+    return [...byKey.keys()].sort().map(id => [id, byKey.get(id)]);
+  };
+  const text = value => {
+    if (typeof value !== 'string' || value.length > 1024) throw Error('Invalid package graph text');
+    return value;
+  };
+  const workflow = graph => {
+    const seen = new Set();
+    const nodes = entries => ordered(entries, node => {
+      const id = guid(node.id);
+      if (seen.has(id)) throw Error('Duplicate workflow node');
+      seen.add(id);
+      return id;
+    }, node => [text(node.label), node.workflow ? workflow(node.workflow) : null]);
+    const model = nodes(graph.nodes), service = nodes(graph.serviceNodes);
+    const links = entries => entries.map(link => {
+      const [source, sourcePort, target, targetPort] = link.map(guid);
+      if (!seen.has(source) || !seen.has(target)) throw Error('Incomplete workflow link');
+      return [source, sourcePort, target, targetPort].join('/');
+    }).sort();
+    return [model, service, links(graph.links), links(graph.serviceLinks)];
+  };
+  return JSON.stringify(ordered(modules, unit => guid(unit.id), unit => [text(unit.name), text(unit.label), workflow(unit.workflow)]));
+}
+
+function packageWorkflow(workflow) {
+  const node = ({guid, label, submodel}) => ({id:guid, label, workflow:submodel && packageWorkflow(submodel)});
+  const links = section => items(child(workflow.root, section)).map(link => {
+    const source = child(link, 'SourcePort'), target = child(link, 'TargetPort');
+    return [source?.getAttribute('NodeGuid'), source?.getAttribute('PortGuid'),
+      target?.getAttribute('NodeGuid'), target?.getAttribute('PortGuid')];
+  });
+  return {nodes:workflow.nodes.map(node), serviceNodes:items(child(workflow.root, 'ServiceNodes')).map(readSavedNode).map(node),
+    links:links('Links'), serviceLinks:links('ServiceLinks')};
+}
+
+async function savedGraphs(bytes, expectedModules) {
   if (bytes.length > maxBytes) throw Error('Saved package size outside bound');
   return withSavedPackage(bytes, 8 * maxBytes, async ({xml, units}) => {
     // Enumerate the actual entries so an incomplete index cannot hide another matching workflow.
@@ -403,16 +529,42 @@ async function savedGraphs(bytes) {
       graphs.push(workflow);
       for (const node of workflow.nodes) if (node.submodel) walk(node.submodel);
     };
-    for (const path of paths) walk(readSavedWorkflow(child(await xml(path+'/Unit.xml'), 'WorkFlow'), 32));
-    return graphs;
+    const workflows = new Map();
+    for (const path of paths) {
+      const workflow = readSavedWorkflow(child(await xml(path+'/Unit.xml'), 'WorkFlow'), 32);
+      workflows.set(path, workflow);
+      walk(workflow);
+    }
+    let packageGraphMatch = false;
+    if (expectedModules?.length === paths.length) try {
+      const zipPath = name => name.replaceAll('\\', '/').replace(/^\/+/, '').toLowerCase();
+      const indexed = new Set();
+      const index = await xml('PackageIndex.xml');
+      for (const item of items(child(index, 'Units'))) {
+        const path = zipPath(item.getAttribute('BasePath'));
+        if (indexed.has(path) || zipPath(child(item, 'Unit').getAttribute('XMLFile')) !== path+'/unit.xml'
+          || zipPath(child(item, 'Info').getAttribute('XMLFile')) !== path+'/info.xml') throw Error('Invalid indexed module');
+        indexed.add(path);
+      }
+      if (indexed.size !== paths.length || paths.some(path => !indexed.has(path.toLowerCase()))) throw Error('Incomplete package index');
+      const modules = [];
+      for (const [path, workflow] of workflows) {
+        const info = await xml(path+'/Info.xml');
+        if (info?.localName !== 'Info') throw Error('Missing module identity');
+        const {guid:id, name, label} = readSavedNode(info);
+        modules.push({id, name, label, workflow:packageWorkflow(workflow)});
+      }
+      packageGraphMatch = canonicalPackageGraph(modules) === canonicalPackageGraph(expectedModules);
+    } catch { /* An incomplete read cannot bind the digest to the Save. */ }
+    return {graphs, packageGraphMatch};
   }, 'Saved package XML inventory outside bound');
 }
 
 export async function readSavedPackageFacts({file, before}) {
   const {fileExists, mtime, bytes} = file;
   if (!bytes) return {fileExists};
-  let graphs;
-  try { graphs = await savedGraphs(bytes); } catch { return {fileExists}; }
+  let graphs, packageGraphMatch;
+  try { ({graphs, packageGraphMatch} = await savedGraphs(bytes, before?.modules)); } catch { return {fileExists}; }
   if (mtime === undefined) return {fileExists, graphs};
   let workflowGuidMatch = null;
   if (before) try {
@@ -424,15 +576,23 @@ export async function readSavedPackageFacts({file, before}) {
       workflowGuidMatch = expected.size === ids.size && [...expected].every(id => ids.has(id));
     }
   } catch {}
-  return {fileExists, graphs, evidence:{kind:'savedFileRead', scope:'package',
+  return {fileExists, graphs, packageGraphMatch, evidence:{kind:'savedFileRead', scope:'package',
     nodeCount:graphs.reduce((count, graph) => count + graph.nodes.length, 0), workflowGuidMatch,
     file:{mtime, size:bytes.length, hash:createHash('sha256').update(bytes).digest('hex')}}};
+}
+
+export function savedNodeSettings(graphs) {
+  const hash = element => createHash('sha256').update(element.toString()).digest('hex');
+  return graphs.flatMap(graph => graph.nodes.flatMap(({guid,element}) => {
+    const component = child(element,'Component'), engine = child(component,'Engine');
+    return component && engine ? [{node_id:guid,component_sha256:hash(component),engine_sha256:hash(engine)}] : [];
+  }));
 }
 
 export async function compareSavedPackageGraph({bytes, graphs, before, intendedLabels = new Map()}) {
   const expected = new Map(before.nodes.map(node => [guid(node.id), node]));
   if (!expected.size || expected.size !== before.nodes.length) throw Error('Pre-save node identity unavailable');
-  const matching = (graphs ?? await savedGraphs(bytes)).filter(({nodes}) => nodes.some(node => expected.has(guid(node.guid))));
+  const matching = (graphs ?? (await savedGraphs(bytes)).graphs).filter(({nodes}) => nodes.some(node => expected.has(guid(node.guid))));
   if (matching.length !== 1) throw Error('Saved workflow identity unavailable');
   const {nodes, links} = matching[0];
   const observed = new Map(nodes.map(node => [guid(node.guid), node]));

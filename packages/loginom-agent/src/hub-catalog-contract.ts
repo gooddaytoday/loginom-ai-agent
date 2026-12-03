@@ -47,7 +47,7 @@ export const HubCatalogRpc = Rpc.define({
     install: {
       input: Schema.toStandardSchemaV1(Schema.Struct({ ticket: Ticket, accepted: Schema.Boolean })),
       output: Schema.toStandardSchemaV1(Installed),
-      errors: { blocked: noData, preview: noData, consent: noData, installed: noData },
+      errors: { blocked: noData, preview: noData, consent: noData, installed: noData, invalid: noData, revoked: noData },
     },
   },
   events: {},

@@ -376,7 +376,7 @@ export async function proveFinishLaunchRefused({steps,readReceipt}) {
 async function readReleaseGraph(operation,node,deadline,now) {
  const request=operation.nodeApply.request;
  requireValue(now()<deadline,'Original release graph deadline elapsed');
- const g=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},deadline);
+ const g=await operation.nodeTargetAdapter.observe({document_id:request.document_id,workflow_ref:request.workflow_ref},deadline,{releaseNode:node});
  requireValue(now()<deadline,'Original release graph deadline elapsed');
  requireValue(g?.complete===true&&g.document_id===node.document_id&&g.workflow_ref?.workflow_id===node.workflow_id,
   'A complete graph of the released node is required');
