@@ -380,7 +380,7 @@ for (const width of [1440, 390]) {
   test(`returning before the open reply checks for an undo in another tab at ${width}px`, async ({ page, context }) => {
     const state = packageChangesState()
     const openReply = Promise.withResolvers<void>()
-    const first = await setupPackageChanges(page, { review: "changes", width, state, openReply: openReply.promise })
+    const first = await setupPackageChanges(page, { review: "changes", width, state, openPackageReply: openReply.promise })
     const save = first.card.getByRole("button", { name: "Сохранить новой версией" })
     const open = first.card.getByRole("button", { name: "Открыть", exact: true })
 

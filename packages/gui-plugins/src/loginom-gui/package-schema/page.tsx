@@ -4,6 +4,7 @@ import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from "solid-js"
 import { linkKey, schemaNodeChanges, workflowAt } from "../compare-schemas"
 import { FactsTable, PackageChangesCard } from "../package-changes"
+import type { ReplacementRequests } from "../package-changes-replacements"
 import { nodeRows } from "../package-changes-data"
 import type { PackageChangeActions } from "../package-changes-model"
 import type { PackageSelection } from "../contract"
@@ -552,7 +553,7 @@ type DiagramProps = {
   packageCopy?: Accessor<PackageCopy | undefined>
   copyPackage?: () => void
   copyText?: (text: string) => void
-  comparison?: { session: MountedSession; actions: PackageChangeActions }
+  comparison?: { session: MountedSession; actions: PackageChangeActions; replacements: ReplacementRequests }
 }
 
 function SchemaDiagram(props: DiagramProps) {
@@ -611,6 +612,7 @@ function SchemaDiagram(props: DiagramProps) {
                     changes={changes}
                     session={comparison().session}
                     actions={comparison().actions}
+                    replacements={comparison().replacements}
                     actionsOnly
                     onSaved={() => props.dispatch({ type: "mode", mode: "after" })}
                   />

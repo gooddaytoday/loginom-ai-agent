@@ -4,6 +4,7 @@ import { Option } from "effect"
 import { createMemo, lazy, Show, Suspense } from "solid-js"
 import type definition from "./index"
 import { decodePackageChanges } from "./package-changes-data"
+import type { ReplacementRequests } from "./package-changes-replacements"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 
 const Card = lazy(async () => {
@@ -12,7 +13,7 @@ const Card = lazy(async () => {
   return { default: PackageChangesCard }
 })
 
-function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: PackageSchemaNavigation) {
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: PackageSchemaNavigation, replacements: ReplacementRequests) {
   ctx.add(TurnResultRenderer, {
     render(props) {
       const changes = createMemo(() => {
@@ -41,6 +42,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: Pack
                   <Card
                     changes={review()}
                     session={props.session}
+                    replacements={replacements}
                     actions={schema.changeActions(props.session, key)}
                     openSchema={(session, changes, actions) => schema.openChanges(session, { key, changes, actions })}
                   />

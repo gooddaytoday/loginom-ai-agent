@@ -3,12 +3,13 @@ import { nodeCounts } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
-import { For, Match, Show, Switch, createMemo, onCleanup, onMount } from "solid-js"
+import { For, Match, Show, Switch, createMemo, getOwner, onCleanup, onMount, runWithOwner } from "solid-js"
 import type definition from "./index"
 import { canRecover, loadedOutcome, type Action, type Outcome, type Replacement } from "./package-changes-machine"
 import { createPackageChangeActions, type PackageChangeActions } from "./package-changes-model"
 import { comparisonRows, nodeRows, packageChangeDiagram, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
+import type { ReplacementRequests } from "./package-changes-replacements"
 import {
   decodeEmpty,
   decodeReplaced,
@@ -65,13 +66,17 @@ export function PackageChangesCard(props: {
   changes: PackageChanges
   session: MountedSession
   actions?: PackageChangeActions
+  replacements: ReplacementRequests
   actionsOnly?: boolean
   onSaved?: () => void
   openSchema?: (session: MountedSession, changes: ChangesWithSchema, actions: PackageChangeActions) => void
 }) {
   const ctx = usePlugin<typeof definition>()
+  const cardOwner = getOwner()
   const card = () => props.changes
-  const actions = props.actions ?? createPackageChangeActions()
+  const pendingReplacement = () => props.replacements.pending(props.session, card())
+  const submitted = pendingReplacement()
+  const actions = submitted ?? props.actions ?? createPackageChangeActions()
   const { state, send } = actions
 
   const session = () => {
@@ -100,7 +105,7 @@ export function PackageChangesCard(props: {
     if (state().kind === "confirming") send({ kind: "cancel" })
   })
   onMount(() => {
-    send({ kind: "refresh" })
+    if (!submitted) send({ kind: "refresh" })
     createKeyed(
       () => state().kind === "loading",
       () => void readStatus(),
@@ -145,10 +150,12 @@ export function PackageChangesCard(props: {
   const recoveryWarning = () =>
     ["pendingDiscard", "pendingUndo", "pendingReplace", "pendingRestore"].includes(outcome().kind) && failure() === "unconfirmed"
 
-  const ready = () => state().kind === "ready"
+  const ready = () => state().kind === "ready" && !pendingReplacement()
 
   const disabled = (action?: Action) => {
     const value = state()
+
+    if (pendingReplacement()) return true
 
     // The dialog restores focus to its opener, which must stay enabled.
     if (value.kind === "confirming") return action !== value.action
@@ -188,12 +195,15 @@ export function PackageChangesCard(props: {
       if (actionState.kind === "confirming") {
         const restoring = actionState.action === "restore"
 
-        const confirmed = await ctx.dialogs.confirm({
-          title: ctx.t(restoring ? "changes.restoreTitle" : "changes.confirmTitle"),
-          description: ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName }),
-          confirm: ctx.t(restoring ? "changes.restore" : "changes.confirmReplace"),
-          danger: true,
-        })
+        // The click has no Solid owner. Open under the card so its cleanup also closes the dialog.
+        const confirmed = await runWithOwner(cardOwner, () =>
+          ctx.dialogs.confirm({
+            title: ctx.t(restoring ? "changes.restoreTitle" : "changes.confirmTitle"),
+            description: ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName }),
+            confirm: ctx.t(restoring ? "changes.restore" : "changes.confirmReplace"),
+            danger: true,
+          }),
+        )
 
         if (state() !== actionState || controller.signal.aborted) return
 
@@ -223,7 +233,7 @@ export function PackageChangesCard(props: {
 
       const latest = mutatesCopy ? await latestReview(client, sessionID, controller.signal) : undefined
 
-      if (controller.signal.aborted || editing()) {
+      if (controller.signal.aborted || editing() || pendingReplacement()) {
         send({ kind: "cancel" })
 
         return
@@ -243,7 +253,7 @@ export function PackageChangesCard(props: {
       const options = { location: { directory: current.directory } }
       dispatched = true
 
-      const result = await (async (): Promise<Outcome> => {
+      const work = (async (): Promise<Outcome> => {
         switch (action) {
           case "save":
             return { kind: "saved", ...decodeSaved(await rpc["save-version"]({ sessionID, revision }, options)) }
@@ -294,11 +304,18 @@ export function PackageChangesCard(props: {
         }
       })()
 
+      if (action === "replace") props.replacements.track(current, card(), actions, work)
+
+      const result = await work
+
+      if (ctx.signal.aborted) return
       send({ kind: "success", outcome: result })
 
       if (!controller.signal.aborted && (action === "save" || action === "checkSave") && result.kind === "saved")
         props.onSaved?.()
     } catch (error) {
+      if (ctx.signal.aborted) return
+
       if (!dispatched) {
         const cancelled = state().kind === "confirming" || controller.signal.aborted
         send(cancelled ? { kind: "cancel" } : { kind: "failure", failure: "preflight" })
@@ -318,6 +335,7 @@ export function PackageChangesCard(props: {
   }
 
   const status = () => {
+    if (pendingReplacement()) return ctx.t("changes.loading")
     const value = outcome()
 
     switch (value.kind) {

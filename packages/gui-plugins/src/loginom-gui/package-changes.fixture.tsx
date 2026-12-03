@@ -4,6 +4,7 @@ import { Slot, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import type { Entry } from "@opencode/plugin/gui/host"
 import definition from "./index"
 import { PackageChangesCard } from "./package-changes"
+import { createReplacementRequests } from "./package-changes-replacements"
 
 export function savedPackageCardFixture() {
   const sessionID = "ses_package_changes"
@@ -44,10 +45,12 @@ export function savedPackageCardFixture() {
       },
     }
 
+    const replacements = createReplacementRequests()
+
     ctx.add(Slot, {
       at: "window.bottom",
       render: () => session && (
-        <PackageChangesCard session={session} changes={{
+        <PackageChangesCard session={session} replacements={replacements} changes={{
           v: 1, sessionID, turnID: "msg_save", packageName: "Продажи.lgp", copyPath, originalPath: "/user/Продажи.lgp",
           revision: "9".repeat(64), edits: [],
         }} />

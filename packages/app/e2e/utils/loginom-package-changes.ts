@@ -99,11 +99,14 @@ export async function setupPackageChanges(
     stale?: boolean
     stopped?: "idle" | "assistant"
     running?: boolean
+    // The session reports idle before the final assistant reply arrives.
+    openReply?: "empty-text" | "new-text"
+    beforeReplaceResponse?: () => Promise<void>
     changed?: boolean
     legacySchemaUrl?: boolean
     saveDenied?: "policy" | "folder"
     saveReply?: Promise<void>
-    openReply?: Promise<void>
+    openPackageReply?: Promise<void>
     interrupted?: "saved" | "draft"
     interruptedDiscard?: boolean
     interruptedUndo?: boolean
@@ -187,7 +190,10 @@ export async function setupPackageChanges(
         },
       ),
     ]),
-    assistantMessage([textPart(finalPartID, "Внёс изменения в копию пакета.")], {
+    assistantMessage(options.openReply === "new-text" ? [] : [
+      textPart(finalPartID, options.openReply ? "" : "Внёс изменения в копию пакета.", finalMessageID),
+    ], {
+      completed: !options.openReply,
       id: finalMessageID,
       created: 1700000003000,
     }),
@@ -211,7 +217,11 @@ export async function setupPackageChanges(
     viewport: { width: options.width ?? 1280, height: 900 },
     settings: { newTimeline: options.newTimeline ?? false },
     messages,
-    sessionStatus: options.running ? { [sessionID]: { type: "busy" } } : undefined,
+    sessionStatus: options.running
+      ? { [sessionID]: { type: "busy" } }
+      : options.openReply
+        ? { [sessionID]: { type: "idle" } }
+        : undefined,
     pageMessages: options.running ? () => ({ items: history }) : undefined,
     sessionMessages: options.stopped === "idle" ? [
       ...validateTimelineMessages(messages),
@@ -261,7 +271,7 @@ export async function setupPackageChanges(
         const target = Option.getOrUndefined(decodePath(input))
 
         if (target) {
-          await options.openReply
+          await options.openPackageReply
 
           return { output: target }
         }
@@ -312,6 +322,8 @@ export async function setupPackageChanges(
       }
 
       if (method === "replace-original") {
+        if (options.beforeReplaceResponse) await options.beforeReplaceResponse()
+
         if (options.interruptedReplace && (outcome.kind === "draft" || outcome.kind === "saved")) {
           state.outcome = {
             kind: "pending",
