@@ -2,10 +2,15 @@ import { expect, test } from "bun:test"
 import { canRecover, initial, loadedOutcome, transition, type Outcome } from "./package-changes-machine"
 
 const ready = (outcome: Outcome) => transition(initial, { kind: "loaded", outcome })
+
 const version = "/user/Продажи — v2.lgp"
+
 const backupPath = "/user/Продажи — до правки.lgp"
+
 const versionID = "b".repeat(64)
+
 const backupID = "c".repeat(64)
+
 const replacement = { sourcePath: version, fingerprint: "a".repeat(64), recordID: versionID }
 
 // Every write of the card: where it starts, its exact retry, and the status a reload reads while it is pending.
@@ -49,4 +54,13 @@ test.each(writes)("a lost $action reply keeps its exact retry in the card and af
   expect(retrying.kind).toBe("working")
   const lostAgain = transition(retrying, { kind: "failure", failure: "unconfirmed", replacement })
   expect(canRecover(lostAgain.outcome, write.retry)).toBe(true)
+})
+
+test("a known save denial leaves the draft available for a later authorized save", () => {
+  const saving = transition(ready({ kind: "draft" }), { kind: "start", action: "save" })
+  const denied = transition(saving, { kind: "failure", failure: "saveForbidden" })
+
+  expect(denied).toMatchObject({ kind: "ready", outcome: { kind: "draft" }, failure: "saveForbidden" })
+  expect(transition(denied, { kind: "start", action: "checkSave" })).toEqual(denied)
+  expect(transition(denied, { kind: "start", action: "save" }).kind).toBe("working")
 })

@@ -33,8 +33,6 @@ const savedRecordID = String(1).padStart(64, "0")
 
 const backupRecordID = "b".repeat(64)
 
-const schemaUrl = "https://loginom.example/agent-copy/schema"
-
 export const finalMessageID = "msg_loginom_final"
 
 export const finalPartID = "prt_loginom_final"
@@ -101,7 +99,8 @@ export async function setupPackageChanges(
     stopped?: "idle" | "assistant"
     running?: boolean
     changed?: boolean
-    schema?: boolean
+    legacySchemaUrl?: boolean
+    saveDenied?: boolean
     interrupted?: "saved" | "draft"
     interruptedDiscard?: boolean
     interruptedUndo?: boolean
@@ -158,10 +157,12 @@ export async function setupPackageChanges(
     comparison: { original: evidence("original-run", 120), copy: evidence("copy-run", 120) },
   } satisfies Record<string, JsonValue>
 
-  if (options.schema) Object.assign(defaultReview, { schemaUrl })
+  if (options.legacySchemaUrl)
+    Object.assign(defaultReview, { schemaUrl: "https://loginom.example/agent-copy/schema" })
 
   if (options.truncated) Object.assign(defaultReview, { summary: { added: 1, changed: 148, removed: 1 } })
   const review = options.review ? publishedReview(options.review) : defaultReview
+
   if (options.wrongSchemaRevision) {
     const pair = review && "schemaPair" in review ? review.schemaPair : undefined
 
@@ -200,7 +201,6 @@ export async function setupPackageChanges(
     ] : []),
   ]
 
-  await page.context().route("https://loginom.example/**", (route) => route.fulfill({ body: "Пакет Loginom" }))
   const history: SessionMessageInfo[] = validateTimelineMessages(messages)
 
   const timeline = await setupTimeline(page, {
@@ -255,7 +255,10 @@ export async function setupPackageChanges(
         if (path) return { output: { path } }
       }
 
-      if (method === "save-version" && options.interrupted) {
+      if (method === "save-version" && options.saveDenied)
+        return new MockRpcError({ type: "access_denied", message: "Нет прав для изменения пакета.", data: {} })
+
+      if (method === "save-version" && options.interrupted === "draft") {
         state.outcome = { kind: "pending", action: "save-version" }
 
         return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
@@ -267,15 +270,28 @@ export async function setupPackageChanges(
         return { output: state.outcome }
       }
 
-      if (method === "save-version" || method === "check-save") {
+      if (method === "check-save" && outcome.action === "save-version") {
+        const { action, ...receipt } = outcome
+        state.outcome = { ...receipt, kind: "saved" }
+
+        return { output: state.outcome }
+      }
+
+      if (method === "save-version") {
         const output = {
           path: version, name: "Продажи — v2.lgp", fingerprint: savedFingerprint,
           recordID: String(++state.publications).padStart(64, "0"),
         }
 
+        if (options.interrupted === "saved") {
+          state.outcome = { kind: "pending", action: "save-version", ...output }
+
+          return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
+        }
+
         state.outcome = { kind: "saved", ...output }
 
-        return { output: method === "check-save" ? state.outcome : output }
+        return { output }
       }
 
       if (method === "replace-original") {
@@ -349,6 +365,5 @@ export async function setupPackageChanges(
     savedFingerprint,
     savedRecordID,
     backupRecordID,
-    schemaUrl,
   }
 }

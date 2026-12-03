@@ -134,7 +134,9 @@ test("shows a package changes result and saves and undoes a version", async ({ p
     "~3 изменено",
     "−1 удалено",
   ])
-  await expect(card.getByText("Сверка запуском: в копии 120 строк, как в исходном пакете.")).toBeVisible()
+  const comparison = card.getByRole("region", { name: "Проверено приложением" })
+  await expect(comparison.getByText("На одном и том же выходе: 120 строк в исходнике, 120 в копии.")).toBeVisible()
+  await expect(comparison.getByText("Равное число строк не доказывает равенства значений.")).toBeVisible()
   await expect(card.getByRole("status")).toHaveText(copy)
   const loginom = card.getByRole("button", { name: "Посмотреть в Loginom" })
   await expect(loginom).toBeEnabled()
@@ -161,9 +163,9 @@ test("shows a package changes result and saves and undoes a version", async ({ p
 
   const save = card.getByRole("button", { name: "Сохранить новой версией" })
   await save.click()
-  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp /analyst/Продажи — v2.lgp")
   await page.reload()
-  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp /analyst/Продажи — v2.lgp")
   await expect(card.getByRole("button", { name: "Открыть", exact: true })).toBeEnabled()
   await card.getByRole("button", { name: "Отменить сохранение" }).click()
   await expect(save).toBeEnabled()
@@ -181,7 +183,7 @@ test("shows a package changes result and saves and undoes a version", async ({ p
 test("an older tab cannot undo a publication saved again at the same path", async ({ page, context }) => {
   const state = packageChangesState()
   const first = await setupPackageChanges(page, { state })
-  const saved = "Сохранено новой версией: Продажи — v2.lgp"
+  const saved = `Сохранено новой версией: Продажи — v2.lgp ${first.version}`
   const save = "Сохранить новой версией"
   const undo = "Отменить сохранение"
   await first.card.getByRole("button", { name: save }).click()
@@ -207,9 +209,9 @@ test("an older tab cannot undo a publication saved again at the same path", asyn
 })
 
 test("confirms replacement on a narrow screen and restores the previous version", async ({ page }, testInfo) => {
-  const { card, calls, sessionID, backup, schemaUrl, revision, copy, backupRecordID } = await setupPackageChanges(page, {
+  const { card, calls, sessionID, backup, revision, copy, backupRecordID } = await setupPackageChanges(page, {
     width: 390,
-    schema: true,
+    legacySchemaUrl: true,
   })
 
   const replace = card.getByRole("button", { name: "Заменить исходный…" })
@@ -217,11 +219,7 @@ test("confirms replacement on a narrow screen and restores the previous version"
   await page.getByText("Внёс изменения в копию пакета.", { exact: true })
     .evaluate((reply) => reply.scrollIntoView({ block: "start" }))
   await page.screenshot({ path: testInfo.outputPath("package-changes-390.png"), animations: "disabled" })
-  const opened = page.context().waitForEvent("page")
-  await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
-  const schemaPage = await opened
-  await schemaPage.waitForURL(schemaUrl)
-  await schemaPage.close()
+  await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toHaveCount(0)
 
   await replace.click()
   const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
@@ -350,7 +348,7 @@ test("keeps the only changed setting in a large package and replaces from the ve
     { useInnerText: true },
   )
   await card.getByRole("button", { name: "Сохранить новой версией" }).click()
-  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp /analyst/Продажи — v2.lgp")
   await card.getByRole("button", { name: "Открыть", exact: true }).click()
   await card.getByRole("button", { name: "Заменить исходный…" }).click()
   await page
@@ -528,7 +526,7 @@ for (const reload of [false, true]) {
     if (reload) await page.reload()
     await expect(card.getByRole("status")).toHaveText("Подтверждение сохранения прервалось.")
     await card.getByRole("button", { name: "Проверить сохранение" }).click()
-    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp /analyst/Продажи — v2.lgp")
     await expect(card.getByRole("button", { name: "Отменить сохранение" })).toBeEnabled()
     expect(calls).toEqual([
       { method: "save-version", input: { sessionID, revision } },
@@ -549,6 +547,16 @@ test("returns to the draft when the interrupted save was not applied", async ({ 
     { method: "save-version", input: { sessionID, revision } },
     { method: "check-save", input: { sessionID, revision, copyPath: copy } },
   ])
+})
+
+test("names the original folder when Loginom refuses to save a new version", async ({ page }) => {
+  const { card, calls, copy, revision, sessionID } = await setupPackageChanges(page, { saveDenied: true })
+  const save = card.getByRole("button", { name: "Сохранить новой версией" })
+  await save.click()
+  await expect(card.getByRole("alert")).toHaveText("Нет прав для сохранения новой версии в папке «/analyst».")
+  await expect(card.getByRole("status")).toHaveText(copy)
+  await expect(save).toBeEnabled()
+  expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
 })
 
 for (const reload of [false, true]) {
@@ -706,7 +714,7 @@ test("keeps the full counters and actions when the diff has partial details", as
   await expect(card.getByText("Показана часть деталей. Счётчики учитывают все изменения.")).toBeVisible()
   await expect(card.getByRole("button", { name: "Отменить изменения" })).toBeEnabled()
   await card.getByRole("button", { name: "Сохранить новой версией" }).click()
-  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp /analyst/Продажи — v2.lgp")
   expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
 })
 
@@ -764,7 +772,7 @@ for (const newTimeline of [false, true]) {
     await page.screenshot({ path: info.outputPath(`package-changes-after-stop-${width}.png`), animations: "disabled" })
 
     await save.click()
-    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp /analyst/Продажи — v2.lgp")
     expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
   })
 
@@ -804,7 +812,7 @@ for (const newTimeline of [false, true]) {
     await card.scrollIntoViewIfNeeded()
     await page.screenshot({ path: info.outputPath(`package-changes-unlocked-after-stop-${width}.png`), animations: "disabled" })
     await save.click()
-    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+    await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp /analyst/Продажи — v2.lgp")
     expect(calls).toEqual([{ method: "save-version", input: { sessionID, revision } }])
   })
 }
@@ -874,9 +882,13 @@ const readyConnection = {
 }
 
 const retryReadInput = { source_operation_id: "configure-orders", execution: "existing", read: { ports: [0] } }
+
 const retryReadNode = { guid: "orders", label: "Orders", type: "imports.text" }
+
 const readReceipt = { v: 1, operationId: "new-read", kind: "read", phase: "read", node: retryReadNode }
+
 const runningRead = { loginomPending: true, loginom: { ...readReceipt, state: "running" } }
+
 const completedRead = { loginom: { ...readReceipt, state: "settled", status: "SUCCEEDED" } }
 
 function retryReadHistory(): SessionMessageInfo[] {
@@ -1007,6 +1019,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
     { operation_id: "new-read" },
     { metadata: completedRead },
   )
+
   const pollEvents = partUpdated({ ...poll, messageID: result.id })
   history.push(assistantMessage([read, poll], result))
   await timeline.send(pollEvents)
@@ -1054,6 +1067,7 @@ for (const { reason, metadata, execution } of unconfirmedReadResults) {
       id: "msg_loginom_retry_request",
       created: 1700000004000,
     })
+
     retry.metadata = {
       displayText: "Запрос на повтор отправлен",
       loginomRetry: "prt_loginom_read_second",

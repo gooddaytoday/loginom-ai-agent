@@ -24,7 +24,11 @@ const review = Schema.decodeUnknownOption(
     revision: CopyRevision,
     original: archive,
     copy: archive,
-    comparison: Schema.optionalKey(Schema.Struct({ original: PackageRun, copy: PackageRun })),
+    comparison: Schema.optionalKey(Schema.Struct({
+      original: PackageRun,
+      copy: PackageRun,
+      output: Schema.optionalKey(Schema.Struct({ node: Schema.NonEmptyString, port: Schema.NonEmptyString })),
+    })),
   }),
 )
 
@@ -128,6 +132,12 @@ export async function projectPackageReview(value: unknown) {
       },
     },
   })
+  const comparison = data.comparison
+  const output = comparison?.output
+  const node = output && [...after.nodes.values()].find((node) => guidKey(node.guid) === guidKey(output.node))
+  const outputName = output && node?.facts.ports
+    .find((port) => port.direction === "output" && guidKey(port.guid) === guidKey(output.port))?.name.trim().slice(0, 160)
+
   return {
     packageName: posix.basename(data.originalPath),
     copyPath: data.copyPath,
@@ -136,8 +146,14 @@ export async function projectPackageReview(value: unknown) {
     edits,
     ...(schemas ? { schemas } : {}),
     ...(schemaPair ? { schemaPair } : {}),
-    ...(data.comparison ? { comparison: data.comparison } : {}),
+    ...(comparison ? {
+      comparison: { original: comparison.original, copy: comparison.copy, ...(outputName && { outputName }) },
+    } : {}),
   }
+}
+
+function guidKey(guid: string) {
+  return guid.replace(/[{}]/g, "").toLowerCase()
 }
 
 function portName(node: ReviewNode | undefined, guid: string, direction: "input" | "output") {

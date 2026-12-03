@@ -19,7 +19,7 @@ export type Replacement = Omit<Extract<Status, { action: "replace-original" }>, 
 
 export type Action = "save" | "checkSave" | "undo" | "replace" | "restore" | "discard"
 
-type Failure = "busy" | "exists" | "forbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge"
+type Failure = "busy" | "exists" | "forbidden" | "saveForbidden" | "noCopy" | "stale" | "unconfirmed" | "notApplied" | "tooLarge"
 
 export type State = { outcome: Outcome; openFailed?: boolean } & (
   | { kind: "loading" }
@@ -27,7 +27,7 @@ export type State = { outcome: Outcome; openFailed?: boolean } & (
   | { kind: "working"; action: Action }
 )
 
-type Event =
+export type Event =
   | { kind: "start"; action: Action }
   | { kind: "cancel" }
   | { kind: "failure"; failure: Failure; replacement?: Replacement }

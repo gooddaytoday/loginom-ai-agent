@@ -8,6 +8,7 @@ import type { PackageSchemaNavigation } from "./package-schema/renderer"
 
 const Card = lazy(async () => {
   const { PackageChangesCard } = await import("./package-changes")
+
   return { default: PackageChangesCard }
 })
 
@@ -19,9 +20,13 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: Pack
           for (const part of message.content.toReversed()) {
             if (part.type !== "tool" || part.state.status !== "completed") continue
             const review = Option.getOrUndefined(decodePackageChanges(part.state.metadata))?.loginomPackageChanges
+
             if (review?.sessionID === props.session.id && review.turnID === message.id &&
                 (review.edits.length || review.summary)) {
-              return { key: JSON.stringify([props.session.key, message.id, part.id, review.revision]), review }
+              return {
+                key: JSON.stringify([props.session.key, props.session.directory, message.id, part.id, review.revision]),
+                review,
+              }
             }
           }
         }
@@ -33,7 +38,12 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: Pack
             <Show when={changes()?.key === key && changes()?.review}>
               {(review) => (
                 <Suspense>
-                  <Card changes={review()} session={props.session} openSchema={schema.openChanges} />
+                  <Card
+                    changes={review()}
+                    session={props.session}
+                    actions={schema.changeActions(props.session, key)}
+                    openSchema={(session, changes, actions) => schema.openChanges(session, { key, changes, actions })}
+                  />
                 </Suspense>
               )}
             </Show>

@@ -6,6 +6,7 @@ import { Option } from "effect"
 import { createMemo, createResource, lazy, Suspense, untrack } from "solid-js"
 import { copyText, isInvalidSession, readPackageCopy, reportUnavailableCopy, samePackage } from "../copy"
 import type { ChangesWithSchema } from "../package-changes-data"
+import type { PackageChangeActions } from "../package-changes-model"
 import { PackageSchema, readFinding, type Snapshot, type StepNode } from "./contract"
 import { transition, type LoadResult, type SessionRequest, type SessionTarget, type State } from "./machine"
 import { createSchemaModel } from "./model"
@@ -18,7 +19,10 @@ const pageID = "package-schema"
 const SchemaPage = lazy(() => import("./page"))
 
 type SchemaPreview = { client: ServerRef["client"]; snapshot: Extract<Snapshot, { source: "saved" }> }
-type ComparisonVisit = { session: MountedSession; client: ServerRef["client"]; changes: ChangesWithSchema }
+
+type Comparison = { key: string; changes: ChangesWithSchema; actions: PackageChangeActions }
+
+type ComparisonVisit = Comparison & { session: MountedSession; client: ServerRef["client"] }
 
 function packageWorkflow(state: State) {
   if (state.status !== "ready") return
@@ -60,19 +64,23 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
 
   function readSchema(request: SessionRequest, signal: AbortSignal) {
     const key = JSON.stringify([request.serverID, request.sessionID])
+
     const start = () => {
       signal.throwIfAborted()
+
       return fetchSchema(request, signal)
     }
 
     // The managed window accepts one schema read at a time, including reads from a previous revision.
     const result = Promise.resolve(pending.get(key)).then(start, start)
+
     const done = () => {
       if (pending.get(key) === result) pending.delete(key)
     }
 
     pending.set(key, result)
     void result.then(done, done)
+
     return result
   }
 
@@ -311,7 +319,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
           <SchemaPage
             {...model}
             t={ctx.t}
-            comparisonSession={visit()?.comparison?.session}
+            comparison={visit()?.comparison}
             packageCopy={verifiedCopy}
             copyPackage={() => void copyPackage()}
             copyText={(text) => void copyText(ctx, text)}
@@ -363,10 +371,18 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
 
   return {
     preview,
-    openChanges: (session: MountedSession, changes: ChangesWithSchema) =>
-      open(session, {}, undefined, { session, client: session.server.client, changes }),
-    openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview) =>
-      open(session, typeof node === "string" ? { targetGuid: node } : { node }, preview),
+    openChanges: (session: MountedSession, comparison: Comparison) =>
+      open(session, {}, undefined, { ...comparison, session, client: session.server.client }),
+    changeActions(session: MountedSession, key: string) {
+      // Keep the action state while the conversation is unmounted for its diagram.
+      for (const { comparison } of [...visits.values()].reverse()) {
+        if (comparison?.key === key && comparison.client === session.server.client) return comparison.actions
+      }
+    },
+    openNode: (session: MountedSession, node: StepNode | string, preview?: SchemaPreview) => {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: typed callers supply either a node reference or its GUID.
+      open(session, typeof node === "string" ? { targetGuid: node } : { node }, preview)
+    },
     canOpen(sessionKey: string | undefined, node: StepNode) {
       const target = availabilityTarget()
       const value = availability.latest
