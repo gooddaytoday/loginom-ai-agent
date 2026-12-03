@@ -262,8 +262,8 @@ test.describe("location", () => {
     await expect(project).toHaveText("Location")
     await expect(worktreeName).toHaveText("quiet-falcon")
 
-    // Allow room for the Loginom timeline detail switch while testing the collapse order.
-    const worktreeHiddenWidth = 900
+    // The timeline detail switch and the 130 px Files and steps button (#1674) shift the collapse thresholds.
+    const worktreeHiddenWidth = 920
     const projectHiddenWidth = 850
     const titleTruncatedWidth = 625
 

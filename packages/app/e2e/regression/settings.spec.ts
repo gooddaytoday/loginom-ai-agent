@@ -172,6 +172,11 @@ test("diagnostics keeps the unsent composer model for status and download and ex
   await page.getByRole("dialog").getByRole("button", { name: /Review B/ }).click()
   await expect(composer).toHaveText("Review B")
 
+  const sessionHeaders: (string | undefined)[] = []
+  await page.route((url) => url.pathname.startsWith("/api/rpc/loginom.diagnostics/"), async (route) => {
+    sessionHeaders.push(route.request().headers()["x-opencode-session"])
+    await route.fallback()
+  })
   await page.keyboard.press("Control+,")
   const screen = page.getByTestId("settings-screen")
   await screen.getByRole("tab", { name: "Диагностика", exact: true }).click({ timeout: APP_READY_TIMEOUT })
@@ -186,6 +191,7 @@ test("diagnostics keeps the unsent composer model for status and download and ex
   await settings.getByRole("button", { name: "Сохранить отчёт для администратора", exact: true }).click()
   expect(JSON.parse(await readFile(await (await downloaded).path(), "utf8"))).toEqual(report)
   expect(sent).toEqual([])
+  expect(sessionHeaders).toEqual([sessionID, sessionID, sessionID])
   expect(calls).toEqual([
     { method: "status", directory, body: { input: { sessionID, model: selected, check: false } } },
     { method: "status", directory, body: { input: { sessionID, model: selected, check: true } } },
