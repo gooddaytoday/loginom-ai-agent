@@ -1,18 +1,16 @@
 name: Loginom release candidate
 
-# B5.2b. Builds the Linux, Windows and macOS candidates of one commit by calling their workflows, takes the Desktop
-# payload out of each installer, writes the release manifest from it, verifies every installer and CLI archive against
-# the manifest, proves the G5 resource checks go red when a file is missing, and writes SHA256SUMS.txt.
-#
-# Candidate: workflow_dispatch on any ref, or a push to oc2-migration that touches this workflow or the release scripts.
-# Release: a push of a v* tag (the tag must be v<version of packages/desktop/package.json>).
-# The release environment signs WSL metadata for tags only. Stage G handles Desktop feed signing and publication.
-#
-# The version of the candidate is the Desktop package version, so the Debian package, the macOS bundle and the
-# manifest agree; the channel is dev, as in the platform workflows.
+# Builds and verifies a single Desktop and CLI candidate. A release approval packages a signed prod feed
+# as a workflow artifact. GitHub Releases and S3 delivery are separate operations.
 
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: Installation channel for this candidate
+        type: choice
+        options: [dev, beta, prod]
+        default: dev
   push:
     branches: [oc2-migration]
     tags: ["v*"]
@@ -22,6 +20,10 @@ on:
       - .github/workflows/loginom-windows.yml
       - .github/workflows/loginom-macos.yml
       - packages/desktop/scripts/release/**
+      - packages/desktop/script/pack.ts
+      - packages/product/src/update-signature.ts
+      - script/build-windows.ps1
+      - script/update-feed.ts
       - script/release-notes.ts
 
 permissions:
@@ -40,8 +42,15 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
+      channel: ${{ github.ref_type == 'tag' && 'prod' || inputs.channel || 'dev' }}
+      feeds: ${{ steps.release-config.outputs.enabled }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/setup-bun
+        with:
+          install-flags: --frozen-lockfile --ignore-scripts
       - name: Read the candidate version
         id: version
         run: |
@@ -51,20 +60,54 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Authorize built-in feeds
+        id: release-config
+        if: github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          LOGINOM_UPDATES_VERIFIED_SHA: ${{ vars.LOGINOM_UPDATES_VERIFIED_SHA }}
+          LOGINOM_UPDATES_FEEDS_OFF: ${{ vars.LOGINOM_UPDATES_FEEDS_OFF }}
+          LOGINOM_AI_AGENT_UPDATE_FEED: ${{ vars.LOGINOM_AI_AGENT_UPDATE_FEED }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD }}
+        run: bun script/update-feed.ts release-config
 
   linux:
     needs: plan
     uses: ./.github/workflows/loginom-linux.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      channel: ${{ needs.plan.outputs.channel }}
+      feeds: ${{ needs.plan.outputs.feeds == 'true' }}
+    secrets:
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
 
   windows:
     needs: plan
     uses: ./.github/workflows/loginom-windows.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      channel: ${{ needs.plan.outputs.channel }}
+      feeds: ${{ needs.plan.outputs.feeds == 'true' }}
+    secrets:
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
 
   macos:
     needs: plan
     uses: ./.github/workflows/loginom-macos.yml
     with:
       version: ${{ needs.plan.outputs.version }}
+      channel: ${{ needs.plan.outputs.channel }}
+      feeds: ${{ needs.plan.outputs.feeds == 'true' }}
+    secrets:
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
+      CSC_LINK: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.CSC_LINK || '' }}
+      CSC_KEY_PASSWORD: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.CSC_KEY_PASSWORD || '' }}
+      APPLE_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_ID || '' }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+      APPLE_TEAM_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_TEAM_ID || '' }}
 
   verify-linux:
     name: verify linux
@@ -76,14 +119,17 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
       - name: Set the work paths
         run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          {
+            echo "WORK=$RUNNER_TEMP/work"
+            echo "INPUT=$RUNNER_TEMP/in"
+            echo "RELEASE=$RUNNER_TEMP/release"
+          } >> "$GITHUB_ENV"
       - name: Install the tools that unpack and run Linux packages
         run: |
           sudo apt-get update
@@ -102,7 +148,7 @@ jobs:
           path: ${{ runner.temp }}/in
       # The payload is taken out of the installer itself, so the manifest describes the bytes that are published.
       - name: Write the manifest and verify every installer against it
-        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform linux --version "$VERSION" --channel dev --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
+        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform linux --version "$VERSION" --channel "$CHANNEL" --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
       - name: G5, resources are complete and the check is red without a file
         run: bun packages/desktop/scripts/release/candidate.ts g5 --platform linux --work "$WORK" --output "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
@@ -134,14 +180,17 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
       - name: Set the work paths
         run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          {
+            echo "WORK=$RUNNER_TEMP/work"
+            echo "INPUT=$RUNNER_TEMP/in"
+            echo "RELEASE=$RUNNER_TEMP/release"
+          } >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-bun
       # The Loginom client keeps its dependencies (yaml, Playwright) in its own lock file; verifyProductSkills needs them.
       - name: Install locked client dependencies
@@ -153,10 +202,11 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: loginom-windows-unsigned-${{ github.run_id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/in
       # The payload is taken out of the installer itself, so the manifest describes the bytes that are published.
       - name: Write the manifest and verify every installer against it
-        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform windows --version "$VERSION" --channel dev --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
+        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform windows --version "$VERSION" --channel "$CHANNEL" --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
       - name: G5, resources are complete and the check is red without a file
         run: bun packages/desktop/scripts/release/candidate.ts g5 --platform windows --work "$WORK" --output "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
@@ -183,14 +233,17 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
       - name: Set the work paths
         run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          {
+            echo "WORK=$RUNNER_TEMP/work"
+            echo "INPUT=$RUNNER_TEMP/in"
+            echo "RELEASE=$RUNNER_TEMP/release"
+          } >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-bun
       # The Loginom client keeps its dependencies (yaml, Playwright) in its own lock file; verifyProductSkills needs them.
       - name: Install locked client dependencies
@@ -205,7 +258,7 @@ jobs:
           path: ${{ runner.temp }}/in
       # The payload is taken out of the installer itself, so the manifest describes the bytes that are published.
       - name: Write the manifest and verify every installer against it
-        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform macos --version "$VERSION" --channel dev --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
+        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform macos --version "$VERSION" --channel "$CHANNEL" --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
       - name: G5, resources are complete and the check is red without a file
         run: bun packages/desktop/scripts/release/candidate.ts g5 --platform macos --work "$WORK" --output "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
@@ -240,6 +293,11 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/candidate
       # Every file the three manifests list must have the hash its manifest holds; then SHA256SUMS.txt covers them all.
+      - name: Test release and updater contracts on an isolated source
+        working-directory: packages/desktop
+        run: >-
+          bun test ./scripts/release/candidate.test.ts
+          ../gui-plugins/src/updater/signed-feed.test.ts ../../script/wsl-update-feed.test.ts
       - name: Write SHA256SUMS.txt
         run: |
           bun packages/desktop/scripts/release/sums.ts "$RUNNER_TEMP/candidate"
@@ -251,8 +309,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  sign-wsl:
-    name: Sign WSL release metadata
+  sign-feed:
+    name: Sign the prod release feed
     if: github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'
     needs: [plan, collect]
     environment: release
@@ -272,7 +330,7 @@ jobs:
         with:
           name: loginom-candidate-${{ github.sha }}
           path: ${{ runner.temp }}/candidate
-      - name: Sign WSL archive checksum
+      - name: Sign Desktop metadata and the WSL archive checksum
         env:
           LOGINOM_UPDATES_SIGNING_KEY: ${{ secrets.LOGINOM_UPDATES_SIGNING_KEY }}
           VERSION: ${{ needs.plan.outputs.version }}
@@ -281,9 +339,9 @@ jobs:
             echo "::error::Missing required environment secret LOGINOM_UPDATES_SIGNING_KEY"
             exit 1
           fi
-          bun script/update-feed.ts sign-wsl --assets "$RUNNER_TEMP/candidate" --version "$VERSION"
-      - name: Regenerate SHA256SUMS.txt including the signature
-        run: bun packages/desktop/scripts/release/sums.ts "$RUNNER_TEMP/candidate"
+          bun script/update-feed.ts sign-release --assets "$RUNNER_TEMP/candidate" --version "$VERSION" --min-supported 0.4.4
+      - name: Verify the signed kit and write SHA256SUMS.txt
+        run: bun packages/desktop/scripts/release/sums.ts "$RUNNER_TEMP/candidate" --signed
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: loginom-signed-${{ github.sha }}

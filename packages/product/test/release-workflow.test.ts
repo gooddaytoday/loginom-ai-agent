@@ -17,6 +17,11 @@ const platforms = [
 describe("loginom-release workflow", () => {
   test("runs as a candidate on dispatch and on the migration branch, and as a release on a v* tag", () => {
     expect(Object.keys(doc.on).sort()).toEqual(["push", "workflow_dispatch"])
+    expect(doc.on.workflow_dispatch.inputs.channel).toMatchObject({
+      type: "choice",
+      options: ["dev", "beta", "prod"],
+      default: "dev",
+    })
     expect(doc.on.push.branches).toEqual(["oc2-migration"])
     expect(doc.on.push.tags).toEqual(["v*"])
     expect(doc.on.push.paths).toEqual(
@@ -31,9 +36,13 @@ describe("loginom-release workflow", () => {
       ["windows", "./.github/workflows/loginom-windows.yml"],
       ["macos", "./.github/workflows/loginom-macos.yml"],
     ])
-    for (const [name] of calls) expect([doc.jobs[name].needs].flat()).toContain("plan")
-    expect(doc.jobs.macos.with.version).toBe("${{ needs.plan.outputs.version }}")
-    expect(doc.jobs.plan.steps.at(-1).run).toContain('"$GITHUB_REF_NAME" != "v$version"')
+    for (const [name] of calls) {
+      expect(doc.jobs[name].needs).toBe("plan")
+      expect(doc.jobs[name].with.version).toBe("${{ needs.plan.outputs.version }}")
+      expect(doc.jobs[name].with.channel).toBe("${{ needs.plan.outputs.channel }}")
+    }
+    const version = doc.jobs.plan.steps.find((step: { id?: string }) => step.id === "version")
+    expect(version.run).toContain('"$GITHUB_REF_NAME" != "v$version"')
   })
 
   test.each(platforms)("%s is verified on its own platform after its build", (platform, job) => {
@@ -86,19 +95,21 @@ describe("loginom-release workflow", () => {
     expect(doc.jobs.collect.steps.map((step: any) => step.with?.pattern).filter(Boolean)).toEqual(["loginom-release-*"])
   })
 
-  test("signs only verified tag builds in the release environment", () => {
-    const { ["sign-wsl"]: signing, ...candidate } = doc.jobs
-    expect(JSON.stringify(candidate)).not.toContain("secrets.")
+  test("signs verified production kits in the release environment after all platforms", () => {
+    const { ["sign-feed"]: signing, ...candidate } = doc.jobs
+    expect(JSON.stringify(candidate)).not.toContain("secrets.LOGINOM_UPDATES_SIGNING_KEY")
     expect(signing.needs).toEqual(["plan", "collect"])
-    expect(signing.if).toBe(
-      "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'",
-    )
+    const pushTag =
+      "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'"
+    expect(doc.jobs.plan.steps.find((step: { id?: string }) => step.id === "release-config").if).toBe(pushTag)
+    expect(signing.if).toBe(pushTag)
     expect(signing.environment).toBe("release")
     const [download, sign, sums, upload] = signing.steps.slice(-4)
     expect(download.with.name).toBe("loginom-candidate-${{ github.sha }}")
     expect(sign.env.LOGINOM_UPDATES_SIGNING_KEY).toBe("${{ secrets.LOGINOM_UPDATES_SIGNING_KEY }}")
-    expect(sign.run).toContain("script/update-feed.ts sign-wsl")
-    expect(sums.run).toContain("scripts/release/sums.ts")
+    expect(sign.run).toContain("script/update-feed.ts sign-release")
+    expect(sign.run).toContain("--min-supported 0.4.4")
+    expect(sums.run).toContain("--signed")
     expect(upload.with.name).toBe("loginom-signed-${{ github.sha }}")
   })
 

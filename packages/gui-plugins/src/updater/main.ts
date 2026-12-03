@@ -2,6 +2,7 @@ import { dialog } from "electron"
 import { join } from "node:path"
 import { Effect, Exit, Schema, Scope } from "effect"
 import { Product } from "@loginom-ai-agent/product"
+import type { UpdateMode } from "@loginom-ai-agent/product/network-mode"
 import { builtinMainContext } from "@opencode/plugin/gui/builtin"
 import { MenubarItem, type Plugin } from "@opencode/plugin/gui/main"
 import { Updater } from "@opencode/plugin/gui/updater"
@@ -12,6 +13,7 @@ import { systemProxyPreference } from "./proxy-preference"
 const setup: Plugin.MainSetup = async (ctx) => {
   const builtin = builtinMainContext(ctx)
   const build = ctx.app
+  const channel = build.channel
   const lifecycle = builtin.lifecycle
   const proxy = systemProxyPreference(builtin.storage)
   // Holds no resources, so it needs no cleanup.
@@ -27,7 +29,7 @@ const setup: Plugin.MainSetup = async (ctx) => {
   })
 
   const settings =
-    build.packaged && build.channel !== "dev"
+    build.packaged && (channel === "prod" || channel === "beta")
       ? await (async () => {
           const preference = builtin.storage.store("channel", {
             schema: Schema.NullOr(Schema.Literals(["stable", "unstable"])),
@@ -35,16 +37,23 @@ const setup: Plugin.MainSetup = async (ctx) => {
             from: { settings: "channel", file: Product.stores.updater },
           })
 
-          const { readUpdateSettings, updatePolicyPath } = await import("../update-feed")
-
-          try {
-            return readUpdateSettings({
+          const { desktopUpdateMode, readUpdateSettings, updatePolicyPath } = await import("../update-feed")
+          const read = (network?: UpdateMode) =>
+            readUpdateSettings({
               policyPath: updatePolicyPath(process.platform, process.env.ProgramData),
               s3Path: join(process.resourcesPath, "updates-s3.json"),
               preference: preference.value,
               feed: Product.updateFeed,
               github: Product.updateGithub,
+              network,
             })
+
+          try {
+            if (!read().enabled) return
+            return async () => {
+              const current = read(await desktopUpdateMode(channel))
+              return current.enabled ? current.sources : []
+            }
           } catch {
             ctx.log.write("error", "updater administrator policy or product feed rejected")
           }
@@ -55,9 +64,11 @@ const setup: Plugin.MainSetup = async (ctx) => {
   const scope = Scope.makeUnsafe()
   ctx.onCleanup(() => runPromise(Scope.close(scope, Exit.void)))
 
-  const platform = settings?.enabled
+  const platform = settings
     ? await import("./platform").then((module) =>
-        runPromise(module.make(settings.sources, () => proxy.value).pipe(Scope.provide(scope))),
+        runPromise(
+          module.make(settings, channel === "beta" ? "beta" : "prod", () => proxy.value).pipe(Scope.provide(scope)),
+        ),
       )
     : undefined
 

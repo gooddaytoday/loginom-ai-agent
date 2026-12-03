@@ -3,6 +3,23 @@ name: Loginom Windows candidate
 on:
   # Run with `gh workflow run loginom-windows.yml --ref oc2-migration`; release workflows call it through workflow_call.
   workflow_call:
+    inputs:
+      version:
+        description: Product version (empty uses the standalone candidate default)
+        type: string
+      channel:
+        description: Product identity
+        type: string
+        default: dev
+      feeds:
+        description: Embed owner-accepted update endpoints
+        type: boolean
+        default: false
+    secrets:
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY:
+        required: false
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY:
+        required: false
   workflow_dispatch:
     inputs:
       con08-fixture:
@@ -59,7 +76,7 @@ jobs:
         run: |
           LOGINOM_AI_AGENT_TEST_NODE="$(command -v node)"
           export LOGINOM_AI_AGENT_TEST_NODE
-          bun test electron.vite.config.test.ts src/main/update-policy.test.ts src/main/update-sources.test.ts src/main/updater-controller.test.ts
+          bun test electron.vite.config.test.ts ../gui-plugins/src/updater/signed-feed.test.ts ../gui-plugins/src/updater/machine.test.ts
           bun typecheck
 
   # loginom-ai-agent-pty.exe for the CLIs. The reusable workflow builds only the target asked for here.
@@ -79,7 +96,16 @@ jobs:
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-      LOGINOM_AI_AGENT_CHANNEL: dev
+      LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY || '' }}
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY || '' }}
+      LOGINOM_UPDATES_S3_BUCKET: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_UPDATES_S3_BUCKET || '' }}
+      LOGINOM_UPDATES_S3_REGION: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_UPDATES_S3_REGION || '' }}
+      LOGINOM_UPDATES_S3_ENDPOINT: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_UPDATES_S3_ENDPOINT || '' }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD || '' }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API || '' }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_FEED || '' }}
+      LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
@@ -146,11 +172,11 @@ jobs:
             -NodeSource $env:LOGINOM_CI_NODE_SOURCE `
             -BrowserSource $env:LOGINOM_AI_AGENT_BROWSER_SOURCE `
             -BunPath $env:LOGINOM_CI_BUN_PATH `
-            -Channel dev
+            -Channel $env:LOGINOM_AI_AGENT_CHANNEL
 
       # Candidates are verified and uploaded before the installed-product checks below (B5.1j), so a red check there
       # still leaves the build artifacts.
-      - name: Verify unsigned candidate outputs
+      - name: Verify candidate outputs
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP "loginom-windows"
@@ -159,7 +185,7 @@ jobs:
           if ($installer.Count -ne 1) { throw "Expected exactly one Desktop installer, found $($installer.Count)" }
           if ($archive.Count -ne 1) { throw "Expected exactly one CLI archive, found $($archive.Count)" }
           $signature = Get-AuthenticodeSignature -LiteralPath $installer[0].FullName
-          if ($signature.Status -ne "NotSigned") { throw "Expected an unsigned development installer, got $($signature.Status)" }
+          if ($signature.Status -ne "NotSigned") { throw "Expected an unsigned installer, got $($signature.Status)" }
           $checksumPath = $archive[0].FullName + ".sha256"
           if (-not (Test-Path -LiteralPath $checksumPath -PathType Leaf)) { throw "CLI checksum is missing" }
           $expected = ((Get-Content -LiteralPath $checksumPath -Raw).Trim() -split "\s+")[0]
@@ -168,8 +194,8 @@ jobs:
           $summary = [ordered]@{
             commit = $env:GITHUB_SHA
             runner = "windows-2022"
-            channel = "dev"
-            signed = $false
+            channel = $env:LOGINOM_AI_AGENT_CHANNEL
+            signed = ($signature.Status -eq "Valid")
             node = (& $env:LOGINOM_CI_NODE_SOURCE --version)
             bun = (& $env:LOGINOM_CI_BUN_PATH --version)
             chromium_revision = (Get-Content -LiteralPath packages/product/loginom-release.json -Raw | ConvertFrom-Json).chromiumRevision
@@ -178,12 +204,14 @@ jobs:
           }
           $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $output "ci-summary.json") -Encoding utf8
 
-      - name: Upload short-lived unsigned candidates
+      - name: Upload Desktop and CLI candidates
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: loginom-windows-unsigned-${{ github.run_id }}
           path: |
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/desktop/*-win-x64.exe
+            ${{ env.LOGINOM_WINDOWS_OUTPUT }}/desktop/*-win-x64.exe.blockmap
+            ${{ env.LOGINOM_WINDOWS_OUTPUT }}/desktop/latest.yml
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/loginom-ai-agent-cli-*-win32-x64.zip
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/loginom-ai-agent-cli-*-win32-x64.zip.sha256
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/ci-summary.json
@@ -248,6 +276,7 @@ jobs:
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:LOGINOM_WINDOWS_OUTPUT "cli-installed-smoke.json") -Encoding utf8
 
       - name: Desktop safeStorage DPAPI across Electron restarts
+        if: env.LOGINOM_AI_AGENT_CHANNEL == 'dev'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -319,6 +348,7 @@ jobs:
           } finally { Pop-Location }
 
       - name: Install, launch and uninstall Desktop candidate
+        if: env.LOGINOM_AI_AGENT_CHANNEL == 'dev'
         shell: pwsh
         timeout-minutes: 35
         run: |
@@ -400,7 +430,7 @@ jobs:
           if ($greenExit -ne 0) { throw "Pristine installed Desktop smoke failed with exit $greenExit" }
 
       - name: Upload installed Desktop smoke diagnostics
-        if: always()
+        if: always() && env.LOGINOM_AI_AGENT_CHANNEL == 'dev'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: loginom-windows-installed-smoke-${{ github.run_id }}
@@ -500,7 +530,7 @@ jobs:
           try {
             bun typecheck
             if ($LASTEXITCODE -ne 0) { throw "Desktop typecheck failed" }
-            bun test electron.vite.config.test.ts src/main/update-policy.test.ts src/main/update-sources.test.ts src/main/updater-controller.test.ts
+            bun test electron.vite.config.test.ts ../gui-plugins/src/updater/signed-feed.test.ts ../gui-plugins/src/updater/machine.test.ts
             if ($LASTEXITCODE -ne 0) { throw "Updater checks failed" }
           } finally { Pop-Location }
           $installer = Get-Item "$env:RUNNER_TEMP/updater/desktop/loginom-ai-agent-win-x64.exe"
