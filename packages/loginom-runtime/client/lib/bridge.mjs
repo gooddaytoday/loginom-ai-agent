@@ -1592,6 +1592,9 @@ export async function createBridge(config, session, { browserTransport: managedB
         if (closing) forgetCopyPreparation();
         return result;
       },
+      acceptPackageCopyPublication(input, signal) {
+        return copies ? copies.acceptPublication(input, signal) : false;
+      },
       rollbackPackageCopy(input, signal) {
         if (!copies || !actionRuntime || shutdownStarted || recovery.unsettled() || actionRuntime.hasUnsettledWork())
           throw stateCheck();

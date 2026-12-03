@@ -42,6 +42,7 @@ const PreparedCopy = Schema.Struct({
   path: PackagePath,
   baseline: SavedCopyDigest,
   beginWriteID: Schema.optionalKey(Schema.String),
+  publicationAccepted: Schema.optionalKey(Schema.Literal(true)),
   discarded: Schema.optionalKey(Schema.Literal(false)),
   replacement: Schema.optionalKey(Schema.Never),
   version: Schema.optionalKey(Schema.Never),
@@ -1017,8 +1018,8 @@ export async function createLoginomHost(options: {
     return `/${current.connection.username}`
   }
 
-  async function readPreparedCopy(entry: WriteRecord) {
-    const current = generations.get(entry.generation)
+  async function readPreparedCopy(entry: WriteRecord, generation = entry.generation) {
+    const current = generations.get(generation)
     if (!current || packageCopyScope(current.connection) !== entry.copyScope ||
       writeServer(current.connection.url) !== entry.server) return
     const state = await readPackageCopyJournal(packageCopyJournal(runtimeStateDir, current.connection, entry.chat))
@@ -1039,7 +1040,13 @@ export async function createLoginomHost(options: {
           posix.dirname(stage) !== directory || !/^\.agent-copy-[a-f0-9-]{36}\.part$/.test(posix.basename(stage))) return
       missingPaths.push(stage, posix.join(directory, `.${pending.id}.rollback.part`))
     }
-    return { ...copy, missingPaths }
+    return { ...copy, missingPaths, pendingID: pending?.id }
+  }
+
+  async function readCopyForAcceptance(entry: WriteRecord) {
+    const { generation } = await service.api.status()
+    return await readPreparedCopy(entry, generation) ??
+      await readReusableCopy(entry).then((copy) => copy && { ...copy, missingPaths: [], pendingID: undefined })
   }
 
   async function readReusableCopy(entry: WriteRecord) {
@@ -1082,7 +1089,10 @@ export async function createLoginomHost(options: {
         if (snapshotPaths) {
           const targets: (typeof AcceptedTarget.Type)[] = []
           for (const path of snapshotPaths) {
-            const file = await child.request("write-outcome.readback", { packagePath: path, snapshot: true }, 25_000)
+            const file = await child.request("write-outcome.readback", {
+              packagePath: path, snapshot: true,
+              ...(copy?.path === path && { copy: { missingPaths: copy.missingPaths } }),
+            }, 25_000)
             signal.throwIfAborted()
             if (!Schema.is(FileObservation)(file)) return
             targets.push({ path, file })
@@ -1359,6 +1369,14 @@ export async function createLoginomHost(options: {
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
       const scope = packageCopyScope(current.connection)
       const server = writeServer(current.connection.url)
+      for (const entry of writes.acceptedCopyPreparations(chat)) {
+        const copy = await readPreparedCopy(entry, generation)
+        if (!copy?.pendingID || copy.pendingID !== entry.acceptedPublication) continue
+        const adopted = await runtime.request("packageCopy.acceptPublication", {
+          id: copy.pendingID, writeID: entry.id,
+        }, 25_000).catch(() => false)
+        if (adopted !== true) return { code: "state_check_required" as const, data: {} }
+      }
       for (const entry of writes.pending(chat)) {
         const action = entry.operation === "dock_prepare" ? "begin"
           : entry.operation === "packageCopy.save-version" ? "save-version" : undefined
@@ -1416,18 +1434,22 @@ export async function createLoginomHost(options: {
       const accepted = { status: "resolved_by_user", step: writeStep("resolved_by_user"), observation } as const
       const copyPreparation = entry.operation === "dock_prepare" && !!entry.copyRetryKey
       const acceptSnapshot = async (signal: AbortSignal) => {
-        const copy = copyPreparation ? await readReusableCopy(entry) : undefined
+        const copy = copyPreparation ? await readCopyForAcceptance(entry) : undefined
         const path = copy?.path ?? (!copyPreparation && entry.effect === "save" ? entry.baseline.packagePath : undefined)
         if (!path) throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
         const targets = await readSavedWriteTarget(entry, signal, {
           snapshotPaths: copy ? [path, copy.original] : [path],
+          ...(copy && { copy }),
         })
-        const current = copy ? await readReusableCopy(entry) : undefined
+        const current = copy ? await readCopyForAcceptance(entry) : undefined
         signal.throwIfAborted()
         if (!targets || typeof targets === "string" || !targets[0] || "missing" in targets[0].file ||
-            (copy && (!current || current.path !== copy.path || current.beginWriteID !== copy.beginWriteID)))
+            (copy && (!current || current.path !== copy.path || current.beginWriteID !== copy.beginWriteID ||
+              current.pendingID !== copy.pendingID || current.baseline !== copy.baseline ||
+              (entry.status === "unknown" && copy.beginWriteID === entry.id && !copy.publicationAccepted &&
+                targets[0].file.sha256 === copy.baseline))))
           throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
-        await writes.accept(entry, targets)
+        await writes.accept(entry, targets, copy?.pendingID)
         return { ...accepted, acceptAvailable: true }
       }
       try {
@@ -1447,10 +1469,13 @@ export async function createLoginomHost(options: {
           const copy = await readPreparedCopy(entry)
           if (!copy) return await readReusableCopy(entry) ? { ...unknown, acceptAvailable: true } : unknown
           const digest = await readSavedWriteTarget(entry, signal, { copy })
-          const confirmed = digest === copy.baseline ? await readPreparedCopy(entry) : undefined
+          const confirmed = digest ? await readPreparedCopy(entry) : undefined
           signal.throwIfAborted()
-          if (confirmed?.path !== copy.path || confirmed.baseline !== digest ||
+          if (confirmed?.path !== copy.path || confirmed.baseline !== copy.baseline ||
+              confirmed.pendingID !== copy.pendingID ||
               !confirmed.missingPaths.every((path) => copy.missingPaths.includes(path))) return unknown
+          if (digest !== copy.baseline || copy.publicationAccepted || confirmed.publicationAccepted)
+            return { ...unknown, acceptAvailable: true }
           const step = writeStep("applied")
           await writes.finish(entry, "applied", step)
           return { status: "applied", step, readback: "observed", observation }

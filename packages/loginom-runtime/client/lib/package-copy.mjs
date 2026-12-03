@@ -530,6 +530,23 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     }
   }
   return {
+    acceptPublication({id, writeID}, signal) {
+      return enqueue(async () => {
+        abortBeforeDispatch(signal);
+        const {pending, copy} = await read();
+        if (!pending) return copy?.beginWriteID === writeID && copy.publicationAccepted === true;
+        if (pending.id !== id || pending.action !== 'begin' || pending.next?.copy?.beginWriteID !== writeID)
+          return false;
+        const [source, target, stage] = pending.paths;
+        if (pending.next.copy.original !== source || pending.next.copy.path !== target) return false;
+        if (await storage.exists(stage) !== false || await storage.exists(cleanupPath(stage, id)) !== false)
+          return false;
+        abortBeforeDispatch(signal);
+        // Keep the accepted draft without claiming that the lost publication succeeded.
+        await persist({...pending.next, copy:{...pending.next.copy, publicationAccepted:true}});
+        return true;
+      });
+    },
     rollback({id, action, retryKey, operationId}, signal) {
       return enqueue(async () => {
         abortBeforeDispatch(signal);

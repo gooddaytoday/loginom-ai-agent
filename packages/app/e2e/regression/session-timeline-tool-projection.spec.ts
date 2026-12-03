@@ -2962,7 +2962,12 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
   })
 }
 
-for (const { width, copy } of [{ width: 1440, copy: false }, { width: 390, copy: false }, { width: 390, copy: true }]) {
+for (const { width, copy } of [
+  { width: 1440, copy: false },
+  { width: 390, copy: false },
+  { width: 1440, copy: true },
+  { width: 390, copy: true },
+]) {
   test(
     "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
     async ({ page }, testInfo) => {

@@ -145,7 +145,11 @@ async function savedFile({ path, limit = Number.MAX_SAFE_INTEGER, origin, pathna
         async stable() {
           if (!ownsSession() || (streamSize !== undefined && await stream.Size !== size)) return false;
           const current = await fileVersion();
-          return ownsSession() && current?.size === size && current.time === before.time;
+          if (!ownsSession() || current?.size !== size || current.time !== before.time) return false;
+          for (const stage of copy?.missingPaths ?? []) {
+            if (!ownsSession() || await storage.FileExists(stage) !== false) return false;
+          }
+          return ownsSession();
         },
       };
     } catch (error) {

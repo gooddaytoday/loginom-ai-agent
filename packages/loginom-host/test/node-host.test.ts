@@ -220,6 +220,19 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     const step = (operationId, outcome, reason) => ({outcome, ...(reason ? {reason} : {}),
       retryAvailable:outcome === 'not_applied', persistence:outcome === 'completed' ? 'saved_through' : 'unknown',
       save:outcome === 'completed' ? {operationId,path,throughStep:{operationId,label:'Test save'}} : null});
+    const copyExists = path => Boolean(copyFiles[path] && existsSync(copyFiles[path])) ||
+      (existsSync(${JSON.stringify(remainingStage)}) && path === readFileSync(${JSON.stringify(remainingStage)}, 'utf8'));
+    const copiesFor = operationID => createPackageCopy({file:copyJournal, root:'/fixture', record:async () => {}, storage:{
+          names:async () => [], ensureDirectory:async () => {}, exists:async path => copyExists(path),
+          digest:async path => copyFiles[path] && existsSync(copyFiles[path])
+            ? createHash('sha256').update(readFileSync(copyFiles[path])).digest('hex') : null,
+          copy:async (source, target, _digest, stage) => {
+            writeFileSync(copyFiles[target], readFileSync(copyFiles[source]), {flag:'wx'});
+            appendFileSync(${JSON.stringify(publications)}, operationID + '\\n');
+            if (operationID === 'pending-stage-copy') writeFileSync(${JSON.stringify(remainingStage)}, stage);
+            if (operationID.startsWith('pending-')) process.exit(1);
+          },
+        }});
     process.on('message', message => {
       const {operation,input,id} = message;
       const reply = result => process.send({id,result});
@@ -264,6 +277,10 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         return reply(first ? {failure:{code:'state_check_required',data:{}}}
           : {output:{path:input.sourcePath,backupPath:'/fixture/packages/backup.lgp',recordID:'d'.repeat(64)}});
       }
+      if (operation === 'packageCopy.acceptPublication') {
+        void copiesFor().acceptPublication(input).then(reply, () => reply(false));
+        return;
+      }
       if (operation === 'packageCopy.rollback') {
         if (input.action === 'save-version' && interruptedSave) {
           if (!existsSync(${JSON.stringify(rollbackReady)})) return reply('unconfirmed');
@@ -286,9 +303,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         const unsizedCopyPath = copyPreparations.find(item => item.operation === 'unsized-copy').copy;
         const unsized = input.packagePath === unsizedCopyPath || (existsSync(${JSON.stringify(unsizedReadback)}) &&
           input.packagePath === readFileSync(${JSON.stringify(unsizedReadback)}, 'utf8'));
-        const replace = input.packagePath === ${JSON.stringify(restartPath)} &&
-          existsSync(${JSON.stringify(replaceDuringReadback)}) &&
-          readFileSync(${JSON.stringify(replaceDuringReadback)}, 'utf8') === 'replace';
+        const replacementPath = existsSync(${JSON.stringify(replaceDuringReadback)}) ? readFileSync(${JSON.stringify(replaceDuringReadback)}, 'utf8') : '';
+        const replace = input.packagePath === (replacementPath === 'replace' ? ${JSON.stringify(restartPath)} : replacementPath);
         let opened = 0;
         const storage = {
           FileExists: path => exists(path) || (existsSync(${JSON.stringify(remainingStage)}) &&
@@ -338,22 +354,13 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       const operationID=input.arguments.operation_id;
       const copyScenario = input.name === 'dock_prepare' && input.arguments.copy_for_edit === true
         && (copyPreparations.find(item => item.operation === operationID)
-          ?? (operationID === 'second-copy' || operationID?.startsWith('q3-') ? copyPreparations[0] : undefined));
+          ?? (operationID === 'second-copy' || operationID?.startsWith('q3-') ? copyPreparations[0] : undefined)
+          ?? (operationID === 'reuse-accepted-publication' ? copyPreparations.find(item => item.original === path) : undefined));
       if (copyScenario) {
-        const copies = createPackageCopy({file:copyJournal, root:'/fixture', record:async () => {}, storage:{
-          names:async () => [], ensureDirectory:async () => {},
-          digest:async path => copyFiles[path] && existsSync(copyFiles[path])
-            ? createHash('sha256').update(readFileSync(copyFiles[path])).digest('hex') : null,
-          copy:async (source, target, _digest, stage) => {
-            writeFileSync(copyFiles[target], readFileSync(copyFiles[source]), {flag:'wx'});
-            appendFileSync(${JSON.stringify(publications)}, operationID + '\\n');
-            if (operationID === 'pending-stage-copy') writeFileSync(${JSON.stringify(remainingStage)}, stage);
-            if (operationID.startsWith('pending-')) process.exit(1);
-          },
-        }});
+        const copies = copiesFor(operationID);
         const beginWriteID = operationID.endsWith('unbound-copy') ? randomUUID() : input.writeReceipt?.copyWriteID;
         void copies.execute('begin', {originalPath:path, operationId:operationID}, undefined, beginWriteID)
-          .then(result => operationID === 'q3-next' ? answer(result) : process.send({id,error:'LOGINOM_RUNTIME_FAILED'}))
+          .then(result => ['q3-next', 'reuse-accepted-publication'].includes(operationID) ? answer(result) : process.send({id,error:'LOGINOM_RUNTIME_FAILED'}))
           .catch(() => process.send({id,error:'LOGINOM_RUNTIME_FAILED'}));
         return;
       }
@@ -368,7 +375,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       }
       if (input.name === 'dock_action_run' && operationID?.startsWith('accepted-next-')) {
         appendFileSync(${JSON.stringify(effects)}, JSON.stringify({path,operationID})+'\\n');
-        writeFileSync(savedCopies[path], 'new saved contents');
+        writeFileSync(savedCopies[path] ?? copyFiles[path], 'new saved contents');
         return answer({saved:true,_meta:{loginomFields:{operationId:operationID,state:'settled',step:step(operationID,'completed')}}});
       }
       if (input.name === 'dock_action_run' && savedCopies[path]) {
@@ -759,7 +766,62 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       expect(await checkBeforeContinue(operation)).toEqual({ ready: false })
       expect(await check(operation, operation)).toMatchObject({ status: "unknown" })
     }
-    expect(await checkBeforeContinue("changed-copy")).toEqual({ ready: false })
+    for (const item of copyPreparations.filter(({operation}) => operation === "changed-copy" || operation === "pending-changed-copy")) {
+      const session = item.operation
+      const checked = Schema.decodeUnknownSync(WriteOutcomeResult)(await check(session, session))
+      expect(checked).toMatchObject({ status: "unknown", acceptAvailable: true })
+      if (!checked.writeID) throw Error("Missing changed publication reference")
+      const pending = session === "pending-changed-copy"
+      const run = "other-" + session
+      await prepare(run, run, item.original)
+      await expect(write("blocked-publication", run)).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+      const before = await readFile(item.copyFile)
+      if (pending) {
+        await rm(item.sourceFile)
+        await writeFile(unsizedReadback, item.copy)
+      } else {
+        await writeFile(replaceDuringReadback, item.copy)
+      }
+
+      expect(await accept(session, checked.writeID)).toMatchObject({
+        status: "resolved_by_user", step: { outcome: "check_required", persistence: "unknown" },
+      })
+      const record = JSON.parse(await readFile(join(root, "write-outcomes", checked.writeID + ".json"), "utf8"))
+      expect(record.acceptedTargets).toEqual([
+        { path: item.copy, file: { sha256: createHash("sha256").update(before).digest("hex"),
+          size: before.length, time: Date.parse("2026-12-02T00:00:00.000Z") } },
+        { path: item.original, file: pending ? { missing: true } : {
+          sha256: createHash("sha256").update(expectedCopy).digest("hex"),
+          size: expectedCopy.length, time: Date.parse("2026-12-02T00:00:00.000Z") } },
+      ])
+      expect(await checkBeforeContinue(session)).toEqual({ ready: true, resolvedCopyByUser: true })
+
+      if (pending) {
+        await writeFile(item.sourceFile, expectedCopy)
+      } else {
+        await writeFile(replaceDuringReadback, "")
+        expect(await readFile(item.copyFile)).not.toEqual(before)
+      }
+      const effectsBefore = await readFile(effects)
+      await expect(write("accepted-next-publication-changed", run)).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
+      expect(await readFile(effects)).toEqual(effectsBefore)
+      if (pending) {
+        await rm(item.sourceFile)
+        await prepare("reuse", session, item.original)
+        expect(await call("reuse", "dock_prepare", {
+          intent: "open_package", package_path: item.original, copy_for_edit: true, operation_id: "reuse-accepted-publication",
+        })).toMatchObject({ path: item.copy })
+        await host.request("release", { run: "reuse" })
+        await writeFile(item.sourceFile, expectedCopy)
+        await writeFile(unsizedReadback, "")
+      } else {
+        await writeFile(item.copyFile, before)
+        expect(await write("accepted-next-publication", run)).toMatchObject({ saved: true })
+        await writeFile(item.sourceFile, expectedCopy)
+      }
+      expect(await check(session, session)).toMatchObject({ status: "resolved_by_user", acceptAvailable: false })
+      await host.request("release", { run })
+    }
     expect(await readFile(copyPreparations[0].copyFile)).toEqual(expectedCopy)
     expect(await readFile(copyPreparations[1].copyFile, "utf8")).toBe("changed after publishing")
     for (const { sourceFile } of copyPreparations) expect(await readFile(sourceFile)).toEqual(expectedCopy)
@@ -797,7 +859,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect((await readFile(effects, "utf8")).trim().split("\n").map((line) => JSON.parse(line).operationID))
       .toEqual(["saved-pending-read", "saved-next-run", "saved-after-refusal", ...readbackEffects,
         "unrelated-to-copy", "different-write-after-rollback", "committed", "partial", "unrelated", "undelivered", "dead", "restart-save", "restart-replaced",
-        "restart-foreign", "restart-edited", "restart-extra-module", "restart-changed-module", "restart-missing-module"])
+        "restart-foreign", "restart-edited", "restart-extra-module", "restart-changed-module", "restart-missing-module", "accepted-next-publication"])
     await writeFile(holdReadback, "")
     async function waitForReadbackMarker(file: string) {
       const deadline = AbortSignal.timeout(5_000)
