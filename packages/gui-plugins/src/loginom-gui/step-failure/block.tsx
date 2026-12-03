@@ -249,7 +249,7 @@ export default function Block(props: {
 
     const text = ctx.t(failure.kind === "read" ? readMessage() : reaccept() ? "failure.fileChanged" : "failure.write")
 
-    const ok = await ctx.system.copy(`${code}: ${text}`).then(
+    const ok = await ctx.system.copy(`${text}\n${code}`).then(
       () => true,
       () => false,
     )

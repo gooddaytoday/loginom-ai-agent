@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url"
 import { buildKeychain } from "../script/build-keychain"
 import { launchNodeHost, NodeHostStartupError } from "../src/node-client"
 import { Schema } from "effect"
-import { WriteOutcomeResult } from "../src/step-state"
+import { WriteAcceptances, WriteOutcomeResult } from "../src/step-state"
 import { verifyInstallationResources } from "../src/host"
 import { LoginomHost } from "../src/adapter"
 import { connectionStore } from "../src/connection/connection-store"
@@ -1090,6 +1090,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         host = await launch()
         await host.request("connection.ready", {})
         expect(await checkBeforeContinue(id)).toEqual({ ready: true, acceptedCalls: acceptedCallsFor(id) })
+        expect(await host.request("loginom.write-outcome.acceptedCalls", { sessionID: id }))
+          .toEqual({ acceptedCalls: acceptedCallsFor(id) })
         await prepare(run, id, path)
         await writeFile(file, "external changes after saving to the alternate path")
         await expect(write("accepted-next-reject-source", run)).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
@@ -1103,6 +1105,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         expect(await checkBeforeContinue(id)).toEqual({ ready: true, acceptedCalls: acceptedCallsFor(id) })
         expect(await check(id, "uncertain-after-accept")).toMatchObject({ status: "not_applied" })
       }
+      const legacy = id === "restart-unsized"
+      const beforeConflict = Date.now()
       if (id.startsWith("restart-")) {
         const modified = Buffer.from(expectedCopy)
         modified[0] ^= 0xff
@@ -1115,7 +1119,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         const writeID = accepts.get(id)
         if (!writeID) throw Error("Missing acceptance reference")
         const conflict = { messageID: "msg_file_conflict", callID: "tool-call" }
-        expect(await host.request("loginom.write-outcome.accept", { sessionID: id, writeID, conflict }))
+        expect(await host.request("loginom.write-outcome.accept", { sessionID: id, writeID, ...(!legacy && { conflict }) }))
           .toMatchObject({ status: "resolved_by_user", acceptAvailable: true })
 
         await host.request("release", { run })
@@ -1125,22 +1129,39 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         expect(await host.request("loginom.write-outcome.acceptedCalls", { sessionID: id })).toEqual({
           acceptedCalls: [
             { sessionID: id, messageID: "msg_current", callID: "tool-call" },
-            { sessionID: id, ...conflict },
+            ...(!legacy ? [{ sessionID: id, ...conflict }] : []),
           ],
         })
         expect(await host.request("loginom.write-outcome.acceptedCalls", { sessionID: "different-chat" }))
           .toEqual({ acceptedCalls: [] })
         await prepare(run, id, path)
       }
+      const beforeSave = Date.now()
       expect(await write("accepted-next-" + id, run)).toMatchObject({ saved: true })
       expect(await readFile(file, "utf8")).toBe("new saved contents")
       expect(await checkBeforeContinue(id)).toEqual({
         ready: true,
-        acceptedCalls: id.startsWith("restart-")
+        acceptedCalls: id === "restart-sized"
           ? [...acceptedCallsFor(id), { sessionID: id, messageID: "msg_file_conflict", callID: "tool-call" }]
           : acceptedCallsFor(id),
       })
       expect(await check(id, id)).toMatchObject({ status: "resolved_by_user", acceptAvailable: false })
+      if (legacy) {
+        const writeID = accepts.get(id)
+        if (!writeID) throw Error("Missing acceptance reference")
+        await expect(accept(id, writeID)).rejects.toThrow("LOGINOM_CALL_BUSY")
+        const evidence = Schema.decodeUnknownSync(WriteAcceptances)(
+          await host.request("loginom.write-outcome.acceptedCalls", { sessionID: id }),
+        )
+        expect(evidence).toEqual({
+          acceptedCalls: acceptedCallsFor(id),
+          confirmedAcceptances: [{ writeID, acceptedAt: expect.any(Number), messageID: "msg_current", callID: "tool-call" }],
+        })
+        const confirmed = evidence.confirmedAcceptances?.[0]
+        if (!confirmed) throw Error("Expected the Save to confirm the legacy acceptance")
+        expect(confirmed.acceptedAt).toBeGreaterThanOrEqual(beforeConflict)
+        expect(confirmed.acceptedAt).toBeLessThan(beforeSave)
+      }
       expect(await write("accepted-next-again-" + id, run)).toMatchObject({ saved: true })
       await host.request("release", { run })
     }

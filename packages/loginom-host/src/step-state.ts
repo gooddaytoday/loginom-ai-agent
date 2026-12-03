@@ -9,7 +9,16 @@ export const AcceptedFileConflict = Schema.Struct({
 export const ResumeWriteCheck = Schema.Struct({ sessionID: Schema.NonEmptyString })
 export const WriteCallRef = Schema.Struct({ messageID: Schema.NonEmptyString, callID: Schema.NonEmptyString })
 export const AcceptedWriteCall = Schema.Struct({ ...ResumeWriteCheck.fields, ...WriteCallRef.fields })
-export const WriteAcceptances = Schema.Struct({ acceptedCalls: Schema.Array(AcceptedWriteCall) })
+// The Save call and the exact revision of the earlier acceptance it used.
+export const ConfirmedWriteAcceptance = Schema.Struct({
+  ...WriteCallRef.fields,
+  writeID: AcceptedFileConflict.fields.writeID,
+  acceptedAt: Schema.Finite,
+})
+export const WriteAcceptances = Schema.Struct({
+  acceptedCalls: Schema.Array(AcceptedWriteCall),
+  confirmedAcceptances: Schema.optional(Schema.Array(ConfirmedWriteAcceptance)),
+})
 export const ResumeWriteResult = Schema.Struct({
   ready: Schema.Boolean,
   resolvedByUser: Schema.optional(Schema.Boolean),

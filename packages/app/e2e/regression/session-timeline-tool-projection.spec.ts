@@ -17,7 +17,7 @@ import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json
 import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
 // Captured from the projection functions in #1471 (c67339391b) and #1504 (e887158b27).
 import loginomReceipts from "../utils/loginom-feed-receipts.json" with { type: "json" }
-import { sessionHref } from "../utils/app"
+import { SERVER, seed, sessionHref } from "../utils/app"
 import { finalMessageID, finalPartID, packageChangesState, setupPackageChanges } from "../utils/loginom-package-changes"
 import {
   assistantMessage,
@@ -2092,7 +2092,7 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   await block.getByRole("button", { name: "Скопировать текст ошибки" }).click()
   await expect
     .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-    .toBe("LOGINOM_READ_FAILED: Loginom не завершил чтение после двух попыток.")
+    .toBe("Loginom не завершил чтение после двух попыток.\nLOGINOM_READ_FAILED")
   await page.screenshot({ path: test.info().outputPath("step-failed-1280.png"), animations: "disabled" })
 
   const response = page.waitForResponse(
@@ -3372,15 +3372,132 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
   })
 }
 
-function saveConflict(callID: string, writeID: string) {
+function saveConflict(callID: string, writeID: string, error = "LOGINOM_ACCEPTED_FILE_CHANGED") {
   return toolPart(callID, "loginom_dock_action_run", "error", { action_key: "package.save_checkpoint" }, {
-    error: "LOGINOM_ACCEPTED_FILE_CHANGED",
+    error,
     metadata: {
       loginomHostError: "LOGINOM_ACCEPTED_FILE_CHANGED",
       loginomFileConflict: { writeID, contents: "save" },
     },
   })
 }
+
+for (const newTimeline of [false, true]) {
+  for (const width of [1440, 390]) {
+    const layout = `${newTimeline ? "new" : "classic"}, ${width}px`
+
+    test(`Loginom r6 restores legacy recovery from the confirmed Save (${layout})`, async ({ page }, testInfo) => {
+      const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
+      const conflict = { messageID: "msg_legacy_conflict", callID: "prt_legacy_conflict" }
+      const acceptedCalls = [{ sessionID, messageID: "msg_original_save", callID: "prt_original_save" }]
+      const marker = userMessage([userText("Продолжить прерванный ход")], { id: "msg_continue", created: 1700000004000 })
+      const operationId = "confirmed-legacy-save"
+      const path = "/fixture/package.lgp"
+
+      const save = toolPart("prt_confirmed_save", "loginom_dock_action_run", "completed",
+        { action_key: "package.save_checkpoint", operation_id: operationId },
+        { metadata: { loginom: {
+          v: 1, operationId, state: "settled", status: "SUCCEEDED", kind: "save", evidence: [{ kind: "saved", path }],
+        } } })
+
+      marker.metadata = { loginomAcceptedCalls: [conflict] }
+
+      await seed(page, { storage: {
+        "opencode.global.dat:plugin.loginom-gui.acceptedFileConflicts": { [`${SERVER}\n${sessionID}`]: [conflict] },
+      } })
+
+      const transcript = [
+        userMessage(),
+        assistantMessage([saveConflict(conflict.callID, writeID)], { id: conflict.messageID }),
+        marker,
+        assistantMessage([save, textPart("prt_confirmed_save_text", "Сохранение подтверждено.")], {
+          id: "msg_confirmed_save", parentID: marker.id, created: 1700000005000,
+        }),
+      ]
+
+      const confirmation = { writeID, acceptedAt: 1700000003000, messageID: "msg_confirmed_save", callID: "prt_confirmed_save" }
+
+      let confirmedAcceptances = [
+        { ...confirmation, acceptedAt: 1700000001000 },
+        { ...confirmation, messageID: "msg_unrelated_save" },
+      ]
+
+      const setup = await setupTimeline(page, {
+        locale: "ru",
+        settings: { newTimeline },
+        viewport: { width, height: 900 },
+        sessionMessages: transcript,
+        onRpc({ rpcID, method }) {
+          if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
+          if (rpcID === "loginom.write-outcome" && method === "acceptedCalls")
+            return { output: { acceptedCalls, confirmedAcceptances } }
+        },
+      })
+
+      const acceptAgain = page.getByRole("button", { name: "Принять текущее содержимое заново", exact: true })
+      await expect(acceptAgain).toBeEnabled()
+      await acceptAgain.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath("legacy-unconfirmed.png"), animations: "disabled" })
+
+      confirmedAcceptances = [confirmation]
+
+      const evidence = page.waitForResponse((response) =>
+        new URL(response.url()).pathname.endsWith("/loginom.write-outcome/acceptedCalls"))
+
+      await page.reload()
+      expect((await evidence).ok()).toBe(true)
+      await expect(page.getByText("Сохранение подтверждено.", { exact: true })).toBeVisible()
+      await expect(acceptAgain).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath("legacy-confirmed.png"), animations: "disabled" })
+
+      const newest = { id: "msg_new_conflict_after_save", created: 1700000007000 }
+      const part = saveConflict(conflict.callID, writeID)
+      const started = stepStarted(assistantMessage([], newest))
+      const events = partUpdated({ ...part, messageID: newest.id })
+      const message = assistantMessage([part], { ...newest, parentID: marker.id })
+      transcript.push(message)
+      await setup.transport.waitForConnection()
+      await setup.send([started, ...events, messageUpdated(message)])
+      await expect(acceptAgain).toBeEnabled()
+    })
+  }
+}
+
+test("Loginom r6 renders and copies the localized file conflict", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"])
+  const callID = "prt_conflict_language"
+
+  const conflict = saveConflict(callID, "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7",
+    'LOGINOM_ACCEPTED_FILE_CHANGED {"reason":"fixture-diagnostic"}')
+
+  await setupTimeline(page, {
+    locale: "ru",
+    settings: { timelineDetail: "detailed" },
+    messages: [
+      userMessage(),
+      assistantMessage([conflict]),
+    ],
+    onRpc: ({ rpcID, method }) =>
+      rpcID === "loginom.connection" && method === "probe" ? { output: { reachable: true } } : undefined,
+  })
+
+  const step = page.locator(`[data-timeline-part-id="${callID}"]`)
+  await expect.soft(step.getByText("Файл изменился. Проверьте его и примите текущее содержимое заново.", { exact: true })).toBeVisible()
+  await expect.soft(step).not.toContainText("fixture-diagnostic")
+  await expect.soft(step).not.toContainText("LOGINOM_ACCEPTED_FILE_CHANGED")
+
+  const card = page.locator("section").filter({
+    has: page.getByRole("button", { name: "Принять текущее содержимое заново", exact: true }),
+  })
+
+  const explanation = "Проверьте файл и нажмите „Принять текущее содержимое заново“, чтобы продолжить работу с пакетом."
+  await expect.soft(card.getByRole("heading", { name: "Файл изменился", exact: true })).toBeVisible()
+  await expect.soft(card.getByText(explanation, { exact: true })).toBeVisible()
+  await card.getByRole("button", { name: "Скопировать текст ошибки", exact: true }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe(`${explanation}\nLOGINOM_ACCEPTED_FILE_CHANGED`)
+})
 
 for (const newTimeline of [false, true]) {
   for (const width of [1440, 390]) {
@@ -3675,14 +3792,17 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
       const interruption = page.locator("section").filter({ has: page.getByRole("heading", { name: "Ход прерван" }) })
 
       const instruction = interruption.getByText(
-        copy ? /^Сначала проверьте состояние подготовки копии/ : /^Сначала проверьте состояние сохранения/,
+        copy
+          ? "Сначала проверьте, удалось ли подготовить копию. Если это выяснить не удастся, нажмите „Принять текущее содержимое“."
+          : "Сначала проверьте, прошло ли сохранение. Если это выяснить не удастся, нажмите „Принять текущее содержимое“.",
+        { exact: true },
       )
 
       await expect(instruction).toBeVisible()
 
       if (!lookUpByCall) {
         const step = page.locator('[data-timeline-part-id="prt_interrupted_save"]')
-        await expect(step.getByText("Не удалось подтвердить исход записи в Loginom", { exact: true })).toBeVisible()
+        await expect(step.getByText("Не удалось подтвердить, что Loginom применил изменения", { exact: true })).toBeVisible()
         await expect(step.getByText("LOGINOM_CALL_UNCERTAIN", { exact: true })).toHaveCount(0)
       }
 
@@ -3805,7 +3925,7 @@ for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
         await page.reload()
         await expect(check).toHaveCount(0)
         await expect(acceptAgain).toBeEnabled()
-        await expect(page.getByRole("heading", { name: "Файл изменился после принятия" })).toBeVisible()
+        await expect(page.getByRole("heading", { name: "Файл изменился", exact: true })).toBeVisible()
         await page.screenshot({ path: testInfo.outputPath("save-conflict-" + width + ".png"), animations: "disabled" })
         await acceptAgain.click()
         await expect(acceptedHeading).toBeVisible()

@@ -234,6 +234,8 @@ export function hostFailureTitle(copy: Copy, error?: string) {
   switch (error) {
     case "LOGINOM_CALL_UNCERTAIN":
       return copy.t("failure.host.uncertain")
+    case "LOGINOM_ACCEPTED_FILE_CHANGED":
+      return copy.t("failure.host.fileChanged")
     case "LOGINOM_CALL_BUSY":
       return copy.t("failure.host.busy")
     case "LOGINOM_HOST_CLOSED":
@@ -252,13 +254,14 @@ function manualEdit(facts?: Facts) {
 
 export function failureReason(copy: Copy, facts?: Facts) {
   if (manualEdit(facts)) return copy.t("failure.manualEdit")
+
   if (facts?.step?.reason === "unknown_write") return copy.t("failure.host.uncertain")
 
   const error = facts?.error
 
   if (error?.code === "NODE_GRAPH_CONFLICT") return copy.t("failure.graphConflict")
 
-  if (error?.source === "host" || error?.code === "LOGINOM_CALL_UNCERTAIN")
+  if (error?.source === "host" || error?.code === "LOGINOM_CALL_UNCERTAIN" || error?.code === "LOGINOM_ACCEPTED_FILE_CHANGED")
     return hostFailureTitle(copy, error.code)
 
   const message = error?.message.trim().split(/\r?\n/, 1)[0]?.trim()

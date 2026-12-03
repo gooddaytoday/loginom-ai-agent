@@ -127,33 +127,36 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
       const acceptance = createLatest(acceptanceRequest, async ({ session, client }, signal) => ({
         owns: () => session === input.session && client === session.server.client &&
           !!session.server.data.session.get(session.id),
-        calls: (await client.rpc(WriteOutcomeRpc).acceptedCalls(
+        snapshot: await client.rpc(WriteOutcomeRpc).acceptedCalls(
           { sessionID: session.id },
           {
             signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
             location: session.location,
             headers: { "x-opencode-session": session.id },
           },
-        )).acceptedCalls.filter((call) => call.sessionID === session.id),
+        ),
       }))
 
-      const accepted = () => {
+      const journal = () => {
         const result = acceptance.latest
 
-        return result?.owns() ? result.calls : []
+        return result?.owns() ? result.snapshot : undefined
       }
+
+      const accepted = createMemo(() => journal()?.acceptedCalls.filter((call) => call.sessionID === input.session.id) ?? [])
 
       const isAccepted = (failure: Failure) => accepted().some((call) =>
         call.callID === failure.id && call.messageID === failure.messageID)
 
       const history = createMemo(() => {
-        const calls = accepted()
+        const confirmations = journal()?.confirmedAcceptances
 
-        if (!calls.length) return pendingHistory()
+        if (!accepted().length && !confirmations?.length) return pendingHistory()
+
         const fetched = evidence.latest
 
         return recoveryHistory(messages(), fetched?.owns() ? fetched.origins : undefined, preceding(),
-          isAccepted)
+          isAccepted, confirmations)
       })
 
       createKeyed(

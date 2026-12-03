@@ -5069,7 +5069,7 @@ for (const width of [1280, 390]) {
     })
 
     const standardError = { name: /^Шаг Loginom/ }
-    const localizedError = "Не удалось подтвердить исход записи в Loginom"
+    const localizedError = "Не удалось подтвердить, что Loginom применил изменения"
     const warning = page.getByText("Агент работает в окне Loginom — не меняйте схему до конца шага", { exact: true })
     const step = page.locator(`[data-timeline-part-id="${callID}"]`)
     const otherStep = page.locator(`[data-timeline-part-id="${otherCallID}"]`)

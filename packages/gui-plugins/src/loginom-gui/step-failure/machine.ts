@@ -14,12 +14,12 @@ import {
   type OriginCall as StepOrigin,
   type WriteFailure as StepWriteFailure,
 } from "@loginom-ai-agent/loginom-agent/step-attempts"
-import { AcceptedFileConflict, type Step } from "@loginom-ai-agent/loginom-host/step-state"
+import { AcceptedFileConflict, type ConfirmedWriteAcceptance, type Step } from "@loginom-ai-agent/loginom-host/step-state"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Option, Schema } from "effect"
 
-type WriteFailure = StepWriteFailure & { reaccept?: string }
+type WriteFailure = StepWriteFailure & ({ reaccept?: undefined } | { reaccept: string; conflictAt: number })
 
 export type Failure = Extract<StepFailure, { kind: "read" }> | WriteFailure
 
@@ -76,10 +76,26 @@ function conflictFailure({ result, messageID }: Attempt): WriteFailure | undefin
     operationId: result.id,
     contents: conflict.contents,
     reaccept: conflict.writeID,
+    conflictAt: result.time.completed ?? result.time.created,
   }
 }
 
-function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failure?: WriteFailure) {
+function recordWrite(
+  writes: Map<string, WriteFailure>,
+  attempt: Attempt,
+  confirmations: readonly (typeof ConfirmedWriteAcceptance.Type)[],
+  failure?: WriteFailure,
+) {
+  // Before the journal recorded reacceptance call IDs, a later Save proved which accepted revision it used.
+  for (const confirmation of confirmations) {
+    if (confirmation.messageID !== attempt.messageID || confirmation.callID !== attempt.call.id) continue
+
+    for (const [key, previous] of writes) {
+      if (previous.reaccept === confirmation.writeID && previous.conflictAt <= confirmation.acceptedAt)
+        writes.delete(key)
+    }
+  }
+
   if (failure) {
     if (failure.reaccept) {
       for (const [operationId, previous] of writes) {
@@ -112,6 +128,7 @@ function recoverTurn(
   writes: Map<string, WriteFailure>,
   roots: Map<string, OriginCall>,
   older: ReadonlyMap<string, OriginCall> | undefined,
+  confirmations: readonly (typeof ConfirmedWriteAcceptance.Type)[],
   latest = false,
 ): TurnRecovery {
   const source = Option.getOrUndefined(retrySource(user?.metadata?.loginomRetry))
@@ -125,7 +142,7 @@ function recoverTurn(
 
     if (write) sources.set(write.id, { failure: write, messageID: attempt.messageID, call: attempt.call })
 
-    recordWrite(writes, attempt, write)
+    recordWrite(writes, attempt, confirmations, write)
   }
 
   const readFailure: Failure | undefined = read && {
@@ -197,6 +214,7 @@ export function recoveryHistory(
   older?: ReadonlyMap<string, OriginCall>,
   preceding: readonly RecoveryMessage[] = [],
   accepted: (failure: WriteFailure) => boolean = () => false,
+  confirmations: readonly (typeof ConfirmedWriteAcceptance.Type)[] = [],
 ): History {
   const confirmed = new Set<string>()
   const attempted = new Set<string>()
@@ -223,7 +241,7 @@ export function recoveryHistory(
 
     if (source) attempted.add(source)
 
-    const turn = recoverTurn(user, transcript.slice(start, index), sources, writes, roots, older)
+    const turn = recoverTurn(user, transcript.slice(start, index), sources, writes, roots, older, confirmations)
 
     if (turn.confirmed) confirmed.add(turn.confirmed)
 
@@ -237,7 +255,7 @@ export function recoveryHistory(
     start = index + 1
   }
 
-  const latest = recoverTurn(user, transcript.slice(start), sources, writes, roots, older, true)
+  const latest = recoverTurn(user, transcript.slice(start), sources, writes, roots, older, confirmations, true)
 
   if (latest.confirmed) confirmed.add(latest.confirmed)
 

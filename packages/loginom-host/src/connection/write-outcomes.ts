@@ -4,7 +4,7 @@ import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { Schema } from "effect"
 import { uncertainCall } from "../errors"
-import { Step, StepOperationId, unknownWriteStep, WriteCallRef, WriteVerdict } from "../step-state"
+import { type ConfirmedWriteAcceptance, Step, StepOperationId, unknownWriteStep, WriteCallRef, WriteVerdict } from "../step-state"
 
 export { SavedCopyReadback, WriteOutcomeInput, WriteOutcomeResult, WriteVerdict } from "../step-state"
 
@@ -268,6 +268,22 @@ export async function writeOutcomes(
     acceptedCalls: (chat: string) => [...entries.values()]
       .filter((entry) => entry.chat === chat && entry.status === "resolved_by_user")
       .flatMap((entry) => [{ messageID: entry.turn, callID: entry.call }, ...entry.reacceptedCalls ?? []]),
+    confirmedAcceptances(chat: string) {
+      const confirmed: (typeof ConfirmedWriteAcceptance.Type)[] = []
+      for (const entry of entries.values()) {
+        if (entry.chat !== chat) continue
+        const file = confirmedFile(entry)
+        if (!file) continue
+        const key = pathKey(file)
+        for (const target of entry.checkedTargets ?? []) {
+          if (pathKey(target.path) !== key) continue
+          const accepted = entries.get(target.acceptance)
+          if (accepted?.chat !== chat || accepted.server !== entry.server || accepted.status !== "resolved_by_user") continue
+          confirmed.push({ writeID: accepted.id, acceptedAt: target.acceptedAt, messageID: entry.turn, callID: entry.call })
+        }
+      }
+      return confirmed
+    },
     resumeAcceptances(chat: string) {
       const accepted = [...entries.values()].filter((entry) => entry.chat === chat && entry.status === "resolved_by_user")
       const resets = latestResets()

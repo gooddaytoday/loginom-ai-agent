@@ -278,8 +278,13 @@ async function dispatch(message: unknown) {
         const journal = host.writes
         const chat = createHash("sha256").update(sessionID).digest("hex")
         const acceptedCalls = () => journal?.acceptedCalls(chat).map((call) => ({ sessionID, ...call })) ?? []
-        if (message.method === "loginom.write-outcome.acceptedCalls")
-          return reply({ id: message.id, result: { acceptedCalls: acceptedCalls() } })
+        if (message.method === "loginom.write-outcome.acceptedCalls") {
+          const confirmed = journal?.confirmedAcceptances(chat)
+          return reply({ id: message.id, result: {
+            acceptedCalls: acceptedCalls(),
+            ...(confirmed?.length && { confirmedAcceptances: confirmed }),
+          } })
+        }
         if (!journal) return reply({ id: message.id, result: { ready: false } })
         for (const entry of journal.unsettled(chat)) {
           await checkWriteOutcome(host, { sessionID, writeID: entry.id }, controller.signal)

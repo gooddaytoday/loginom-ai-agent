@@ -125,6 +125,7 @@ export const dict = {
   "failure.manualEdit": "You changed the workflow during the step. The step stopped and your changes are still in the window.",
   "failure.graphConflict": "Loginom could not verify the workflow state",
   "failure.host.uncertain": "Could not confirm the write outcome in Loginom",
+  "failure.host.fileChanged": "The file changed. Review it and accept the current contents again.",
   "failure.host.busy": "Loginom host: another request is in progress",
   "failure.host.unavailable": "Loginom host: the connection is unavailable",
   "failure.host.request": "Loginom host: the request failed",
