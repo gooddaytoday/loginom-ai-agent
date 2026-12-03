@@ -57,7 +57,14 @@ function showsResult(call: SessionMessageAssistantTool) {
   return output !== undefined && (output.ports.length > 0 || output.reads.length > 0)
 }
 
-function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: StepConfirmation) {
+type Context = Parameters<Plugin.Setup<typeof definition>>[0]
+
+function setup(
+  ctx: Pick<Context, "servers" | "locale" | "t"> & {
+    add(registry: typeof TurnPresentation, value: TurnPresentation): void
+  },
+  confirmed: StepConfirmation,
+) {
   const exportReads = Semaphore.makeUnsafe(1)
   const backgroundReads = Semaphore.makeUnsafe(1)
 
@@ -76,26 +83,43 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
         props.messages.some((message) => message.content.some((part) => part.type === "tool" && carriesExport(part))),
     )
 
-    const prompts = createMemo(() => props.promptIDs, [], {
-      equals: (left, right) => left.length === right.length && left.every((id, index) => id === right[index]),
-    })
+    const promptsKey = createMemo(() => props.promptIDs.join("\n"))
 
-    const exports = createLatest(
+    const readKey = createMemo(
       () => {
-        const client = ctx.servers.get(props.serverID)?.client
+        const { serverID, sessionID } = props
+        const client = ctx.servers.get(serverID)?.client
 
-        if (!client || !props.sessionID) return
+        if (!client || !sessionID) return
 
         return {
           client,
-          serverID: props.serverID,
-          sessionID: props.sessionID,
+          serverID,
+          sessionID,
           messageID: props.messageID,
-          promptIDs: prompts(),
+          promptIDs: props.promptIDs,
+          promptsKey: promptsKey(),
           reads: useExportLane() ? exportReads : backgroundReads,
         }
       },
-      ({ client, serverID, sessionID, messageID, promptIDs, reads }, signal) => {
+      undefined,
+      {
+        equals: (left, right) =>
+          left === right ||
+          (left !== undefined &&
+            right !== undefined &&
+            left.client === right.client &&
+            left.serverID === right.serverID &&
+            left.sessionID === right.sessionID &&
+            left.messageID === right.messageID &&
+            left.promptsKey === right.promptsKey &&
+            left.reads === right.reads),
+      },
+    )
+
+    const exports = createLatest(
+      readKey,
+      ({ client, serverID, sessionID, messageID, promptIDs, promptsKey, reads }, signal) => {
         const read = Effect.tryPromise({
           try: async (requestSignal) => {
             const files = new Map<string, { name: string }>()
@@ -130,7 +154,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
               serverID,
               sessionID,
               messageID,
-              promptsKey: promptIDs.join("\n"),
+              promptsKey,
               summary: found ? { files: [...files.values()], incomplete } : undefined,
             }
           },
@@ -165,7 +189,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], confirmed: S
         result.serverID !== props.serverID ||
         result.sessionID !== props.sessionID ||
         result.messageID !== props.messageID ||
-        result.promptsKey !== prompts().join("\n")
+        result.promptsKey !== promptsKey()
       )
         return
 

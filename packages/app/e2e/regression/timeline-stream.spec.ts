@@ -1585,6 +1585,58 @@ test.describe("Working", () => {
   })
 })
 
+test("keeps earlier file summaries without rereading them during a later stream", async ({ page }) => {
+  const earlier = [
+    { id: "msg_0600_timeline_user", answer: "msg_0601_timeline_assistant", name: "sales.csv", created: 1699999994000 },
+    { id: "msg_0800_timeline_user", answer: "msg_0801_timeline_assistant", name: "stock.csv", created: 1699999997000 },
+  ]
+
+  const reads: string[] = []
+  const decodeTurn = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Struct({ messageID: Schema.String }) }))
+  const viewport = page.viewportSize()
+
+  const timeline = await setupTimeline(page, {
+    viewport: viewport ?? undefined,
+    locale: "ru",
+    sessions: [session({ time: { ...session().time, busy: 1700000000000 } })],
+    messages: [
+      ...earlier.flatMap(({ id, answer, name, created }) => [
+        userMessage([userText(`Создай ${name}.`)], { id, created }),
+        assistantMessage([textPart(`prt_${answer}`, "Готово.")], { id: answer, parentID: id, created: created + 1000 }),
+      ]),
+      userMessage([userText("Подведи итоги.")]),
+      assistantMessage([textPart("prt_live_answer", "")], { completed: false }),
+    ],
+    onRpc({ rpcID, method, body }) {
+      if (rpcID !== "loginom.exports" || method !== "turn") return
+
+      const { input } = decodeTurn(body)
+      const turn = earlier.find(({ id }) => id === input.messageID)
+
+      if (!turn) return
+
+      reads.push(turn.id)
+
+      return { output: { files: [{ artifact_id: turn.id, name: turn.name }] } }
+    },
+  })
+
+  const footers = earlier.map(({ name }) => page.getByText(`Файлы этого хода: ${name}`, { exact: true }))
+
+  for (const footer of footers) await expect(footer).toBeVisible()
+
+  const initialReads = [...reads]
+
+  const answer = page.locator(`[data-timeline-part-id="${renderedPartID("prt_live_answer")}"]`)
+  await timeline.send(partDelta("prt_live_answer", "Готовлю сравнение."))
+  await expect(answer).toHaveText("Готовлю сравнение.")
+  await timeline.send(partDelta("prt_live_answer", " Сверяю данные."))
+  await expect(answer).toHaveText("Готовлю сравнение. Сверяю данные.")
+
+  for (const footer of footers) await expect(footer).toBeVisible()
+  expect(reads).toEqual(initialReads)
+})
+
 test("grows a streaming row without a ResizeObserver loop error", async ({ page }) => {
   // Each streamed paragraph grows its row. An observer on the content that holds every row saw that height inside the
   // row observer's own delivery, and Chrome reported every such frame as an uncaught error.
