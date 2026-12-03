@@ -89,14 +89,13 @@
     {
       "id": "CAT-02",
       "title": "CI, build, release and repository hygiene",
-      "note": "LAB-2354: Turbo passes the pinned Node path to the Desktop credential migration test.",
       "paths": [
         ".github/**", ".husky/**", "script/**", "nix/**", "patches/**", "turbo.json", ".gitignore", ".gitleaksignore",
         ".gitattributes", ".dockerignore", ".oxlintrc.json", "install", "packages/*/script/**", "packages/*/scripts/**", "packages/desktop/electron*.ts",
         "packages/desktop/electron-builder.config.ts", "packages/desktop/electron-builder.config.test.ts",
         "packages/cli/bin/**", "strobe.json"
       ],
-      "note": "Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT.",
+      "note": "LAB-2354: Turbo passes the pinned Node path to the Desktop credential migration test. Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT.",
       "notes": {
         ".github/workflows/loginom-e2e.yml": "LAB-3008: run both Loginom browser gates, tabs and package diagrams, and Desktop window tests on GitHub-hosted Linux for oc2-migration. The upstream browser matrix stays gated in check-test.yml.",
         "patches/app-builder-lib@26.15.7.patch": "LAB-2918: allow Windows packaging to name the update cache independently of the app package name.",
@@ -551,9 +550,6 @@
     {
       "id": "CAT-34",
       "title": "Desktop quit confirmation before stopping the background service (S10-11)",
-      "notes": {
-        "packages/desktop/src/main/lifecycle/index.ts": "LAB-2869: close the renderer windows before stopping the service on quit so they release their event streams and pending requests."
-      },
       "note": "Shared Russian runtime strings are classified by CAT-25; keep the S10-11 keys documented here.",
       "paths": [
         "packages/desktop/src/main/lifecycle/index.ts",
@@ -569,9 +565,10 @@
         "packages/app/src/runtime/i18n/desktop-native.ts"
       ],
       "notes": {
+        "packages/desktop/src/main/lifecycle/index.ts": "LAB-2869: close the renderer windows before stopping the service on quit so they release their event streams and pending requests.",
         "packages/desktop/src/main/loginom/quit-packages.ts": "LAB-2856: retry inventory while the Location RPC registers. After approval of incomplete inventory, keep the final quit barrier for every Runtime outside the unreadable conversations.",
         "packages/app/src/runtime/i18n/desktop-native.ts": "LAB-2856: add the quit-without-checking label, with Russian copy in CAT-25.",
-        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection."
+        "packages/desktop/test/loginom/desktop-window.mjs": "LAB-2856: verify that closing the last window stops the service and exercise both quit dialogs. LAB-3202: send clicks from the Electron main process because the quit dialog closes on selection. LAB-3236: distinguish a running service from an exited process awaiting reaping on Linux."
       }
     },
     {
@@ -645,9 +642,6 @@
     {
       "id": "CAT-31",
       "title": "Conversation folders and Desktop navigation (C1.4a)",
-      "notes": {
-        "packages/app/src/shell/mobile-drawer.css": "LAB-2984: the navigation list fills the left drawer so Settings stays at the bottom."
-      },
       "paths": [
         "packages/app/src/new-session/composer-adapter.ts", "packages/app/src/new-session/session-create-outcome.ts",
         "packages/app/src/new-session/screen.tsx", "packages/app/src/new-session/view.tsx",
@@ -671,6 +665,7 @@
         "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
+        "packages/app/src/shell/mobile-drawer.css": "LAB-2984: the navigation list fills the left drawer so Settings stays at the bottom.",
         "packages/gui-plugins/src/loginom-gui/files-and-steps.tsx": "LAB-2985: open Files and steps over the conversation through 1000 pixels and use the side panel on wider screens.",
         "packages/gui-plugins/src/loginom-gui/turn-review.ts": "LAB-2985: project the current answer's verified file creations, journal and applied instruction sources. Include new packages confirmed present and reopened by either Save As or a REST checkpoint. В-128: omit the separate transfer entry from the journal.",
         "packages/gui-plugins/src/loginom-gui/i18n/en.ts": "LAB-2985: add the Files and steps panel copy.",
@@ -935,7 +930,6 @@
         "packages/gui-plugins/src/loginom-gui/catalog-page.tsx": "LAB-2986: mark bundled entries as available.",
         "packages/app/src/shell/notifications/toast.tsx": "LAB-2986: place application toasts below the titlebar, away from composer controls.",
         "packages/app/e2e/user-story/model-stop.spec.ts": "LAB-2986: expect the accepted Russian wording for a stopped agent. LAB-2386: verify that three conversation deletion confirmations release the composer when message lookups are slow.",
-        "packages/app/vite.js": "C3.7b: pre-optimize the lazy local package reader's XML and ZIP dependencies so opening a package does not reload the development window.",
         "packages/server/test/loginom-package-variables.test.ts": "C3.7b HTTP coverage for schema and variables RPCs in one Location, including generation checks on stored projections.",
         "packages/client/src/promise/api.ts": "LAB-2987: define a local fetch hint for callers that need the app's longer response-header budget.",
         "packages/app/src/runtime/server/request-queue.ts": "LAB-2987: consume the local hint before transmission and apply the existing longer budget while retaining caller cancellation.",
@@ -996,7 +990,7 @@
         "packages/app/src/runtime/plugin/stores.ts": "LAB-2621: keep the session-store observer under the plugin owner during preparation.",
         "packages/app/src/session/composer/go-limit-tray.tsx": "LAB-2621: dismiss the Go limit tray when the chosen model changes.",
         "packages/app/src/shell/titlebar/tab-strip.tsx": "LAB-2621: read the active tab on hover without creating an unowned Solid computation.",
-        "packages/app/vite.js": "LAB-2621: serve the markdown worker's KaTeX dependency without triggering a cold dev-server reload. LAB-2622 serves the Pierre diff worker entry unbundled so its first use cannot trigger a dev reload.",
+        "packages/app/vite.js": "C3.7b: pre-optimize the lazy local package reader's XML and ZIP dependencies so opening a package does not reload the development window. LAB-2621: serve the markdown worker's KaTeX dependency without triggering a cold dev-server reload. LAB-2622 serves the Pierre diff worker entry unbundled so its first use cannot trigger a dev reload.",
         "packages/app/e2e/regression/patch-sticky-header.spec.ts": "LAB-2622 measures sticky patch headers below the session title and package status added by PR #1533.",
         "packages/app/e2e/regression/terminal.spec.ts": "LAB-2622 verifies the terminal rename notice uses the product name from PR #1441.",
         "packages/app/e2e/regression/timeline-history.spec.ts": "LAB-2622 supplies the idle package, work and window RPC responses introduced by PR #1533 during the paging check. LAB-2945: Serve the independent Loginom recovery read from PR #1534 and keep the transcript paging assertions scoped to the timeline.",
