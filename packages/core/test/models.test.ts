@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
+import { ServiceHost } from "@loginom-ai-agent/loginom-agent"
+import * as HostNetwork from "@opencode/core/host-network"
 import { Money } from "@opencode/schema/money"
 import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
@@ -879,6 +880,7 @@ describe("ModelsDev Service", () => {
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
       let online = AbortSignal.abort()
+      yield* Effect.acquireRelease(Effect.sync(() => HostNetwork.register(ServiceHost)), (release) => Effect.sync(release))
       yield* Effect.acquireRelease(
         Effect.promise(() => ServiceHost.start({
           data: directory.path,

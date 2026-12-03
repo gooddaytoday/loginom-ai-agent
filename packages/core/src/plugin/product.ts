@@ -12,6 +12,7 @@ import createLoginomAgent, {
   modelServerHandlers,
   pluginID,
   ModelServerRpc,
+  ServiceHost,
   ownSkillsProfile,
   profileInstructions,
   registerPackageReferencesRpc,
@@ -20,7 +21,6 @@ import createLoginomAgent, {
   requiresSessionRpcLocation,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
-import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
 import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import type { SessionMessage } from "@opencode/schema/session-message"

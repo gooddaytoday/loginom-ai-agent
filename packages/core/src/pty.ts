@@ -1,6 +1,6 @@
 export * as Pty from "./pty.js"
 
-import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
+import * as HostNetwork from "./host-network.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Disp, Proc } from "#pty"
 import { Context, Effect, Layer, Schema, Types } from "effect"
@@ -184,7 +184,7 @@ const layer = Layer.effect(
       }
       yield* Effect.logInfo("creating session", { id, cmd: command, args, cwd })
       const { spawn } = yield* Effect.promise(() => pty())
-      const online = yield* Effect.promise(ServiceHost.onlineSignal)
+      const online = yield* Effect.promise(HostNetwork.onlineSignal)
       if (online?.aborted) return yield* new DisabledError()
       const proc = yield* Effect.sync(() => spawn(command, args, { name: "xterm-256color", cwd, env }))
       const info: Info = {

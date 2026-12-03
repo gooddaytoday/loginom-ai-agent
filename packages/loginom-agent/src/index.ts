@@ -91,6 +91,7 @@ export { registerWindowRpc } from "./browser-window"
 export { registerPackageReferencesRpc } from "./package-references"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
+export { ServiceHost } from "./host"
 export { isModelServerID, modelServerIDFamily } from "@loginom-ai-agent/loginom-host/model-server-id"
 export { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
 

@@ -4,6 +4,7 @@ import { NodeServices } from "@effect/platform-node"
 import { withBundledRipgrep } from "@loginom-ai-agent/loginom-host/bundled-ripgrep"
 import { liveServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
 import { Service } from "@opencode/client/effect/service"
+import * as HostNetwork from "@opencode/core/host-network"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { LOGINOM_AI_AGENT_ARTIFACT, LOGINOM_AI_AGENT_CHANNEL, LOGINOM_AI_AGENT_VERSION } from "./version"
@@ -142,6 +143,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       // Loginom AI Agent (B2.3): the product's Loginom Host lives as long as this server. It recovers the leases a stopped
       // process left before any Location activates or a suspended session resumes.
       const { ServiceHost } = yield* Effect.promise(() => import("@loginom-ai-agent/loginom-agent/host"))
+      yield* Effect.acquireRelease(Effect.sync(() => HostNetwork.register(ServiceHost)), (release) => Effect.sync(release))
       const host = yield* Effect.acquireRelease(
         Effect.promise(() =>
           // A CLI profile keeps its Host in `<root>/loginom`, next to the connection 0.4 saved there.

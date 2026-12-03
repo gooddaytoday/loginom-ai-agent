@@ -314,13 +314,14 @@
         "packages/core/src/session/message-updater.ts", "packages/schema/src/session-event.ts",
         "packages/schema/src/session-message.ts", "packages/client/src/effect/api/api.ts",
         "packages/app/src/runtime/server/data.test.ts", "packages/core/src/config.ts",
-        "packages/core/src/aisdk.ts", "packages/core/src/effect/app-node-platform.ts",
+        "packages/core/src/aisdk.ts", "packages/core/src/effect/app-node-platform.ts", "packages/core/src/host-network.ts",
         "packages/cli/test/fixture/product-run.ts", "packages/loginom-agent/src/model-server-network.ts",
         "packages/loginom-agent/src/host.ts", "packages/product/src/network-mode.ts", "packages/product/src/policy.ts",
         "packages/core/src/model-resolver.ts", "packages/core/src/models-dev.ts", "packages/core/test/models.test.ts",
         "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts"
       ],
       "notes": {
+        "packages/core/src/host-network.ts": "LAB-3163: accept the service Host network interface at server startup without importing the Host implementation into core network consumers.",
         "packages/product/src/policy.ts": "LAB-3163: parse an optional administrator list of exact HTTP(S) destination origins.",
         "packages/product/src/network-mode.ts": "LAB-3163: apply exact destination origins and revoke active model requests when admission changes.",
         "packages/loginom-agent/src/host.ts": "LAB-3163: share the active service network snapshot and enforce it on model fetches.",
@@ -413,7 +414,7 @@
         "packages/server/src/process.ts", "packages/client/src/service-timing.ts", "packages/client/src/promise/service.ts",
         "packages/client/src/effect/service.ts", "packages/client/src/service-registration-lock.ts",
         "packages/client/package.json", "bun.lock", "packages/cli/src/services/service-registration.ts",
-        "packages/cli/src/shutdown-deadline.ts",
+        "packages/cli/src/shutdown-deadline.ts", "packages/cli/src/loginom-management.ts", "packages/cli/test/cli-loginom.test.ts",
         "packages/server/test/process.test.ts", "packages/client/test/fixture/service.ts",
         "packages/client/test/fixture/service-timing.ts", "packages/client/test/promise-service.test.ts",
         "packages/client/test/service.test.ts", "packages/cli/test/service.test.ts", "packages/cli/test/legacy-profile.test.ts",
@@ -423,6 +424,8 @@
         "packages/desktop/src/main/service/background-service-machine.test.ts"
       ],
       "notes": {
+        "packages/cli/src/loginom-management.ts": "LAB-3163: use the effective network mode and origin list for standalone Loginom setup and check.",
+        "packages/cli/test/cli-loginom.test.ts": "LAB-3163: count requests to a test Loginom in all machine policy modes.",
         "packages/cli/src/services/service-config.ts": "LAB-3017: share the existing service config decoder with Desktop startup. LAB-3296: forward migration lock wait notices to managed CLI clients.",
         "packages/desktop/src/main/lifecycle/desktop-initialization.ts": "LAB-3017: use the startup network snapshot to gate early proxy setup.",
         "packages/client/src/service.ts": "LAB-3292: let callers opt out of competing service starts.",
@@ -893,7 +896,7 @@
       ],
       "notes": {
         "packages/gui-plugins/src/loginom-gui/network.tsx": "LAB-3017: render active mode, user choices and machine locks and dispatch mode and port saves through the same machine. LAB-2986: show the port status at 12 pixels.",
-        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe. LAB-3107: forward the verified CLI browser recovery capability to the Host. LAB-3292: preserve older standalone recovery when there is no recorded automatic attempt. LAB-3296: announce migration lock waits during server startup. LAB-3017: resolve it from machine policy before the user profile. LAB-3254: Keep one live machine policy for the service and refresh it while operations are active. LAB-3163: share live system proxy routing between status and model transport.",
+        "packages/cli/src/server-process.ts": "LAB-2456: pass the startup network mode to the product Host. LAB-2976: probe again when startup detects a live registration after a missed probe. LAB-3107: forward the verified CLI browser recovery capability to the Host. LAB-3292: preserve older standalone recovery when there is no recorded automatic attempt. LAB-3296: announce migration lock waits during server startup. LAB-3163: register the service network interface at startup and release it at shutdown. LAB-3017: resolve it from machine policy before the user profile. LAB-3254: Keep one live machine policy for the service and refresh it while operations are active. LAB-3163: share live system proxy routing between status and model transport.",
         "packages/cli/src/resources.ts": "LAB-3107: verify the bundled Chromium when granting the baked CLI browser recovery capability.",
         "packages/cli/test/cli-resources.test.ts": "LAB-3107: verify capability forwarding and refuse missing or changed Chromium files before the CLI starts the Host, even when the outer inventory matches disk.",
         "packages/cli/src/services/network-settings.ts": "LAB-3017: expose the active mode and its source, and reject changes to a managed mode at the server RPC. LAB-3254: Read effective mode and policy locks from the same reader as network and terminal admission. LAB-3163: report the proxy resolved for the current network admission.",

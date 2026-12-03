@@ -1,4 +1,4 @@
-import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
+import * as HostNetwork from "../host-network.js"
 import { LLMClient, RequestExecutor } from "@opencode/ai/route"
 import { Effect, Layer, Option } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http"
@@ -15,7 +15,7 @@ const modelHttp = Layer.effect(
     const client = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer))
     return HttpClient.transformResponse(
       client,
-      Effect.provideService(FetchHttpClient.Fetch, Object.assign(ServiceHost.protectModelFetch(fetch), {
+      Effect.provideService(FetchHttpClient.Fetch, Object.assign(HostNetwork.protectModelFetch(fetch), {
         preconnect: fetch.preconnect,
       })),
     )
@@ -55,7 +55,7 @@ const withClientCertificate = Layer.effect(
         const init: RequestInit = Option.getOrElse(yield* Effect.serviceOption(FetchHttpClient.RequestInit), () => ({}))
         return yield* HttpClient.execute(request).pipe(
           Effect.provide(FetchHttpClient.layer),
-          Effect.provideService(FetchHttpClient.Fetch, Object.assign(ServiceHost.protectModelFetch(sender.fetch), {
+          Effect.provideService(FetchHttpClient.Fetch, Object.assign(HostNetwork.protectModelFetch(sender.fetch), {
             preconnect: sender.fetch.preconnect,
           })),
           Effect.provideService(FetchHttpClient.RequestInit, {

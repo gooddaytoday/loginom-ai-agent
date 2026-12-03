@@ -1,6 +1,6 @@
 export * as PersistentPty from "./index.js"
 
-import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
+import * as HostNetwork from "../host-network.js"
 import { stat } from "node:fs/promises"
 import path from "node:path"
 import { Context, Effect, Layer, Schema, Stream } from "effect"
@@ -253,7 +253,7 @@ const makeLayer = (options: Options = {}) =>
           ),
         )
         if (!directory) return yield* new InvalidCwdError({ cwd, message: `cwd is not a directory: ${cwd}` })
-        const online = yield* Effect.promise(ServiceHost.onlineSignal)
+        const online = yield* Effect.promise(HostNetwork.onlineSignal)
         if (online?.aborted) return yield* new UnavailableError({ message: "The network policy disables the terminal" })
         const response = yield* request(
           daemon,
@@ -282,7 +282,7 @@ const makeLayer = (options: Options = {}) =>
           else {
             const created = new Set([terminal.id])
             onlineTerminals.set(online, created)
-            yield* ServiceHost.networkClosed(online).pipe(
+            yield* HostNetwork.networkClosed(online).pipe(
               Effect.andThen(Effect.suspend(() => {
                 onlineTerminals.delete(online)
                 return Effect.forEach(created, (id) => remove(id).pipe(Effect.ignore), { discard: true })

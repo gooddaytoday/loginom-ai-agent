@@ -1474,6 +1474,7 @@ test("CLI setup writes the Host cache before saving; check and the next process 
   const input = { node: fixture.node, entry: fixture.entry, root, resources, headless: true }
   const candidate = {
     revision: 0,
+    networkMode: "online",
     url: "https://app.loginom.ai/app/",
     username: "fixture",
     password: { operation: "empty" },

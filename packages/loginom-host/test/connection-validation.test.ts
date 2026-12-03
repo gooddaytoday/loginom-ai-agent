@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { Schema } from "effect"
 import { Loginom } from "../src/loginom"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { once } from "node:events"
 import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -15,7 +17,7 @@ import { connectionStore } from "../src/connection/connection-store"
 import { writeHelp } from "../../loginom-runtime/client/test/support/help-fixture.mjs"
 import { launchNodeHost } from "../src/node-client"
 import { stageHeldKnowledge, waitForKnowledge } from "./fixtures/knowledge"
-import { hasConnectionFixture, loginomConnectionFixture } from "./fixtures/loginom-connection"
+import { hasConnectionFixture, loginomConnectionFixture, serveLoginomConnection } from "./fixtures/loginom-connection"
 
 async function buildNodeHost(output: string) {
   // Isolate Bun.build: repeated in-process builds in Bun's test runner can fail
@@ -161,7 +163,7 @@ test.each(["host", "node"])(
     const watcher = watch(join(f.marker, ".."), (_, name) => {
       if (name === "browser-validation") started.resolve()
     })
-    const checking = "api" in owner ? owner.api.check(f.candidate) : owner.request("connection.check", f.candidate)
+    const checking = "api" in owner ? owner.api.check(f.candidate) : owner.request("connection.check", { ...f.candidate, networkMode: "online" })
     void checking.catch(() => {})
     let closing: Promise<void> | undefined
     const deadline = { timer: undefined as ReturnType<typeof setTimeout> | undefined }
@@ -212,7 +214,7 @@ test.each(["host", "node"])(
     const watcher = watch(join(f.marker, ".."), (_, name) => {
       if (name === "browser-validation") started.resolve()
     })
-    const checking = "api" in owner ? owner.api.check(f.candidate) : owner.request("connection.check", f.candidate)
+    const checking = "api" in owner ? owner.api.check(f.candidate) : owner.request("connection.check", { ...f.candidate, networkMode: "online" })
     void checking.catch(() => {})
     try {
       await started.promise
@@ -494,10 +496,13 @@ test.skipIf(process.platform !== "linux")("the Node Host enforces the saved conn
       const candidate = {
         revision: 1, url: server.url.href, username: "analyst", password: { operation: "preserve" },
       }
-      await expect(host.request("connection.settings.check", { ...candidate, allowedOrigins: [] }))
+      await expect(host.request("connection.settings.check", { ...candidate, networkMode: "device", allowedOrigins: [] }))
         .rejects.toThrow("LOGINOM_LOGIN_UNAVAILABLE")
+      for (const networkMode of [undefined, "device", "intranet"])
+        await expect(host.request("connection.check", { ...candidate, networkMode }))
+          .rejects.toThrow("LOGINOM_LOGIN_UNAVAILABLE")
       expect(await Bun.file(f.marker).exists()).toBe(false)
-      expect(await host.request("connection.settings.check", { ...candidate, allowedOrigins: [server.url.origin] }))
+      expect(await host.request("connection.settings.check", { ...candidate, networkMode: "intranet", allowedOrigins: [server.url.origin] }))
         .toHaveProperty("validationId")
       expect(await Bun.file(f.marker).exists()).toBe(true)
     } finally {
@@ -520,7 +525,7 @@ test("settings reject a bad password through Node IPC without creating an active
     })
     try {
       await expect(host.request("connection.settings.check", f.candidate)).rejects.toThrow("LOGINOM_URL_INVALID")
-      const candidate = { ...f.candidate, url: "http://loginom.example/" }
+      const candidate = { ...f.candidate, url: "http://loginom.example/", networkMode: "online" }
       await expect(host.request("connection.settings.check", candidate)).rejects.toThrow("LOGINOM_LOGIN_REJECTED")
       expect(await host.request("connection.status", {})).toMatchObject({ revision: 0, generation: 0 })
     } finally {
@@ -559,7 +564,7 @@ test.each(["LOGINOM_KNOWLEDGE_AUTH_FAILED", "LOGINOM_LOGIN_UNAVAILABLE", "LOGINO
         headless: true,
       })
       try {
-        const candidate = { ...scenario.candidate, url: "http://loginom.example/", revision: 1 }
+        const candidate = { ...scenario.candidate, url: "http://loginom.example/", revision: 1, networkMode: "online" }
         await expect(host.request("connection.settings.check", candidate)).rejects.toThrow(error)
         expect(await host.request("connection.status", {})).toMatchObject({
           revision: 1,
@@ -658,7 +663,7 @@ test("settings save waits for the current turn, including first setup, and survi
   try {
     const host = await launchNodeHost(options)
     try {
-      const candidate = { ...f.candidate, url: "http://loginom.example/" }
+      const candidate = { ...f.candidate, url: "http://loginom.example/", networkMode: "online" }
       const legacy = readCheck(await host.request("connection.check", candidate))
       await expect(host.request("connection.settings.save", { revision: 0, validationId: legacy.validationId }))
         .rejects.toThrow("LOGINOM_VALIDATION_EXPIRED")
@@ -680,7 +685,7 @@ test("settings save waits for the current turn, including first setup, and survi
       })
       expect(await store.read())
         .toMatchObject({ username: "user", url: candidate.url, generation: 1 })
-      const wrongServer = { revision: 1, url: "http://other.example", username: "user", password: { operation: "preserve" } }
+      const wrongServer = { revision: 1, url: "http://other.example", networkMode: "online", username: "user", password: { operation: "preserve" } }
       await expect(host.request("connection.settings.check", wrongServer)).rejects.toThrow("LOGINOM_PASSWORD_REQUIRED")
     } finally {
       await host.close()
@@ -715,7 +720,7 @@ test("settings Save acknowledges persistence before the Node Host reports a cata
       onConnectionApplication: (...event) => completed.resolve(event),
     })
     try {
-      const candidate = { ...f.candidate, url: "http://loginom.example/" }
+      const candidate = { ...f.candidate, url: "http://loginom.example/", networkMode: "online" }
       const { validationId } = Schema.decodeUnknownSync(Loginom.Validation)(
         await host.request("connection.settings.check", candidate),
       )
@@ -770,7 +775,7 @@ test("aborting a settings check stops its browser without closing the node Host"
       if (name === "browser-validation") started.resolve()
     })
     const controller = new AbortController()
-    const candidate = { ...f.candidate, url: "http://loginom.example/" }
+    const candidate = { ...f.candidate, url: "http://loginom.example/", networkMode: "online" }
     const checking = host.request("connection.settings.check", candidate, 30_000, controller.signal)
     try {
       await Promise.race([
@@ -834,6 +839,98 @@ test.skipIf(!hasConnectionFixture)("settings cancellation drains a 23-second log
     await f.close()
   }
 }, 75_000)
+
+const hasRestrictedConnectionFixture = hasConnectionFixture && process.env.LOGINOM_AI_AGENT_TEST_DESTINATION_TMPFS === "1"
+
+test.skipIf(!hasRestrictedConnectionFixture)("the Host's admitted origins reach Chromium and block a redirect", async () => {
+  const f = await loginomConnectionFixture()
+  const destination = await serveLoginomConnection({ hostname: "192.0.2.2" })
+  let redirects = 0
+  using initial = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      redirects++
+      return Response.redirect(destination.url)
+    },
+  })
+  try {
+    const host = await launchNodeHost({
+      node: f.node, entry: await buildNodeHost(f.directory), root: f.root, resources: f.resources, headless: true,
+    })
+    try {
+      const candidate = {
+        revision: 0, url: new URL("/app/", initial.url).href, username: "first-user",
+        password: { operation: "replace", value: "fixture-password" },
+      }
+      await expect(host.request("connection.settings.check", {
+        ...candidate, networkMode: "device", allowedOrigins: [],
+      })).rejects.toThrow("LOGINOM_LOGIN_UNAVAILABLE")
+      expect(redirects).toBeGreaterThan(0)
+      expect(destination.requests).toEqual([])
+
+      await expect(host.request("connection.settings.check", {
+        ...candidate, networkMode: "online",
+      })).rejects.toThrow("LOGINOM_LOGIN_UNAVAILABLE")
+      expect(destination.requests).toContainEqual(expect.objectContaining({ method: "GET", path: "/app/" }))
+    } finally {
+      await host.close()
+    }
+  } finally {
+    await destination.close()
+    await f.close()
+  }
+}, 60_000)
+
+test.skipIf(!hasRestrictedConnectionFixture)("revoking an admitted origin stops validation without logging out over it", async () => {
+  const submitted = Promise.withResolvers<void>()
+  const releaseLogin = Promise.withResolvers<void>()
+  const disconnected = Promise.withResolvers<void>()
+  const f = await loginomConnectionFixture({
+    hostname: "192.0.2.2",
+    async beforeLoginReply(username, response) {
+      if (username !== "second-user") return
+      response.once("close", disconnected.resolve)
+      submitted.resolve()
+      await releaseLogin.promise
+    },
+  })
+  const policyFile = join(f.directory, "policy.json")
+  const origin = new URL(f.url).origin
+  let fields = JSON.stringify({ network: "intranet", allowedDestinations: [origin] })
+  const network = NetworkMode.live(f.directory, async () => MachinePolicy.parse(fields, policyFile))
+  try {
+    const host = await launchNodeHost({
+      node: f.node, entry: await buildNodeHost(f.directory), root: f.root, resources: f.resources, headless: true,
+    })
+    try {
+      const snapshot = await network.snapshot()
+      const check = (username: string) => host.request("connection.settings.check", {
+        revision: 0, url: f.url, username, networkMode: snapshot.mode, allowedOrigins: [origin],
+        password: { operation: "replace", value: "fixture-password" },
+      }, 30_000, snapshot.outbound)
+      await expect(check("first-user")).resolves.toMatchObject({ browser: { state: "verified" } })
+      expect(f.requests.some(({ method, path }) => method === "POST" && path === "/logout")).toBe(true)
+
+      const before = f.requests.length
+      const checking = check("second-user")
+      void checking.catch(() => undefined)
+      await Promise.race([submitted.promise, checking.then(() => { throw Error("Expected an in-flight sign-in") })])
+      fields = JSON.stringify({ network: "device" })
+      await network.snapshot()
+      await expect(checking).rejects.toThrow("LOGINOM_NETWORK_REVOKED")
+      await Promise.race([disconnected.promise, Bun.sleep(2000)])
+      releaseLogin.resolve()
+      await host.close()
+      expect(f.requests.slice(before).filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual(["/login"])
+    } finally {
+      releaseLogin.resolve()
+      await host.close()
+    }
+  } finally {
+    await f.close()
+  }
+}, 60_000)
 
 function runtimeAlive(pid: number) {
   try {
