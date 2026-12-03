@@ -6,7 +6,8 @@ import { createHash, generateKeyPairSync } from "node:crypto"
 import { deflateRawSync, gzipSync } from "node:zlib"
 import { createPackage } from "@electron/asar"
 import { Product } from "@loginom-ai-agent/product"
-import { prepareFeed } from "./feed-assets"
+import { buildBlockMap } from "app-builder-lib/out/targets/blockmap/blockmap"
+import { prepareFeed, verifyFeed } from "./feed-assets"
 import { verifyDesktopMetadata } from "./verify-identity"
 import { signRelease, verifyPublicRelease, verifySignedRelease } from "../../../../script/update-feed"
 import { loadSignedUpdate } from "../../../gui-plugins/src/updater/signed-feed"
@@ -51,7 +52,7 @@ async function collect() {
         files.set(name, Buffer.concat([installer, embedded, footer]))
       } else {
         files.set(name, installer)
-        if (!name.endsWith(".deb")) files.set(name + ".blockmap", gzipSync(map))
+        if (!name.endsWith(".deb") && !name.endsWith(".dmg")) files.set(name + ".blockmap", gzipSync(map))
       }
     }
     const bytes = files.get(primary)!
@@ -77,6 +78,10 @@ async function collect() {
     )
   }
   await Promise.all([...files].map(([name, body]) => writeFile(join(directory, name), body)))
+  const dmg = "loginom-ai-agent-mac-arm64.dmg"
+  const dmgBlockmap = join(directory, dmg + ".blockmap")
+  await buildBlockMap(join(directory, dmg), "gzip", dmgBlockmap)
+  files.set(dmg + ".blockmap", await readFile(dmgBlockmap))
   for (const [platform, , primary] of fixturePlatforms) {
     await prepareFeed(directory, platform, version, "prod")
     if (platform === "linux") files.set(primary + ".blockmap", await readFile(join(directory, primary + ".blockmap")))
@@ -150,6 +155,21 @@ test("the release is refused when a byte changed after the manifest was written,
     await expect(writeSums(missing)).rejects.toThrow("Required release manifest missing")
   } finally {
     await Promise.all([changed, missing].map((directory) => rm(directory, { recursive: true, force: true })))
+  }
+})
+
+test("the macOS feed rejects a blockmap from a different same-size DMG", async () => {
+  const directory = await collect()
+  const dmg = "loginom-ai-agent-mac-arm64.dmg"
+  try {
+    const bytes = await readFile(join(directory, dmg))
+    bytes[0] ^= 1
+    const stale = join(directory, "before-stapling.dmg")
+    await writeFile(stale, bytes)
+    await buildBlockMap(stale, "gzip", join(directory, dmg + ".blockmap"))
+    await expect(verifyFeed(directory, "darwin", version, "prod")).rejects.toThrow(`DMG blockmap mismatch: ${dmg}`)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
   }
 })
 

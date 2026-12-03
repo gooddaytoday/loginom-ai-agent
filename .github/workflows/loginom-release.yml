@@ -6,10 +6,11 @@ name: Loginom release candidate
 on:
   workflow_dispatch:
     inputs:
-      prod:
-        description: Build the production identity and request feed signing
-        type: boolean
-        default: false
+      channel:
+        description: Installation channel for this candidate
+        type: choice
+        options: [dev, beta, prod]
+        default: dev
   push:
     branches: [oc2-migration]
     tags: ["v*"]
@@ -41,7 +42,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
-      channel: ${{ steps.version.outputs.channel }}
+      channel: ${{ github.ref_type == 'tag' && 'prod' || inputs.channel || 'dev' }}
       feeds: ${{ steps.release-config.outputs.enabled }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -52,21 +53,16 @@ jobs:
           install-flags: --frozen-lockfile --ignore-scripts
       - name: Read the candidate version
         id: version
-        env:
-          CHANNEL: ${{ (github.ref_type == 'tag' || inputs.prod) && 'prod' || 'dev' }}
         run: |
-          version="0.5.0"
+          version="$(jq -er .version packages/desktop/package.json)"
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match Desktop version $version"
             exit 1
           fi
-          {
-            echo "version=$version"
-            echo "channel=$CHANNEL"
-          } >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Authorize built-in feeds
         id: release-config
-        if: steps.version.outputs.channel == 'prod'
+        if: github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'
         env:
           LOGINOM_UPDATES_VERIFIED_SHA: ${{ vars.LOGINOM_UPDATES_VERIFIED_SHA }}
           LOGINOM_UPDATES_FEEDS_OFF: ${{ vars.LOGINOM_UPDATES_FEEDS_OFF }}
@@ -96,8 +92,6 @@ jobs:
     secrets:
       LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
       LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
-      WIN_CSC_LINK: ${{ needs.plan.outputs.channel == 'prod' && vars.LOGINOM_NATIVE_SIGNING == 'true' && secrets.WIN_CSC_LINK || '' }}
-      WIN_CSC_KEY_PASSWORD: ${{ needs.plan.outputs.channel == 'prod' && vars.LOGINOM_NATIVE_SIGNING == 'true' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
 
   macos:
     needs: plan
@@ -109,11 +103,11 @@ jobs:
     secrets:
       LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
       LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
-      CSC_LINK: ${{ needs.plan.outputs.channel == 'prod' && vars.LOGINOM_NATIVE_SIGNING == 'true' && secrets.CSC_LINK || '' }}
-      CSC_KEY_PASSWORD: ${{ needs.plan.outputs.channel == 'prod' && vars.LOGINOM_NATIVE_SIGNING == 'true' && secrets.CSC_KEY_PASSWORD || '' }}
-      APPLE_ID: ${{ needs.plan.outputs.channel == 'prod' && vars.LOGINOM_NATIVE_SIGNING == 'true' && secrets.APPLE_ID || '' }}
-      APPLE_APP_SPECIFIC_PASSWORD: ${{ needs.plan.outputs.channel == 'prod' && vars.LOGINOM_NATIVE_SIGNING == 'true' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-      APPLE_TEAM_ID: ${{ needs.plan.outputs.channel == 'prod' && vars.LOGINOM_NATIVE_SIGNING == 'true' && secrets.APPLE_TEAM_ID || '' }}
+      CSC_LINK: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.CSC_LINK || '' }}
+      CSC_KEY_PASSWORD: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.CSC_KEY_PASSWORD || '' }}
+      APPLE_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_ID || '' }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+      APPLE_TEAM_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_TEAM_ID || '' }}
 
   verify-linux:
     name: verify linux
@@ -207,7 +201,7 @@ jobs:
         run: node packages/desktop/node_modules/electron/install.js
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: loginom-windows-[su]*-${{ github.run_id }}
+          name: loginom-windows-unsigned-${{ github.run_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/in
       # The payload is taken out of the installer itself, so the manifest describes the bytes that are published.
@@ -317,9 +311,7 @@ jobs:
 
   sign-feed:
     name: Sign the prod release feed
-    if: >-
-      github.repository == 'gooddaytoday/loginom-ai-agent' && needs.plan.outputs.channel == 'prod' &&
-      (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/oc2-migration'))
+    if: github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'
     needs: [plan, collect]
     environment: release
     runs-on: ubuntu-24.04

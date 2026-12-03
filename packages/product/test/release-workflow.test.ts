@@ -17,6 +17,11 @@ const platforms = [
 describe("loginom-release workflow", () => {
   test("runs as a candidate on dispatch and on the migration branch, and as a release on a v* tag", () => {
     expect(Object.keys(doc.on).sort()).toEqual(["push", "workflow_dispatch"])
+    expect(doc.on.workflow_dispatch.inputs.channel).toMatchObject({
+      type: "choice",
+      options: ["dev", "beta", "prod"],
+      default: "dev",
+    })
     expect(doc.on.push.branches).toEqual(["oc2-migration"])
     expect(doc.on.push.tags).toEqual(["v*"])
     expect(doc.on.push.paths).toEqual(
@@ -62,8 +67,8 @@ describe("loginom-release workflow", () => {
     expect(upload("loginom-linux.yml")).toContain("name: loginom-linux-x64-desktop")
     expect(upload("loginom-linux.yml")).toContain("name: loginom-linux-x64-cli")
     expect(workflow).toContain("pattern: loginom-linux-x64-*")
-    expect(upload("loginom-windows.yml")).toContain("name: loginom-windows-${{ steps.candidate.outputs.kind }}-${{ github.run_id }}")
-    expect(workflow).toContain("pattern: loginom-windows-[su]*-${{ github.run_id }}")
+    expect(upload("loginom-windows.yml")).toContain("name: loginom-windows-unsigned-${{ github.run_id }}")
+    expect(workflow).toContain("name: loginom-windows-unsigned-${{ github.run_id }}")
     expect(upload("loginom-macos.yml")).toContain("name: loginom-macos15-arm64-${{ github.run_number }}")
     expect(workflow).toContain("name: loginom-macos15-arm64-${{ github.run_number }}")
   })
@@ -94,9 +99,10 @@ describe("loginom-release workflow", () => {
     const { ["sign-feed"]: signing, ...candidate } = doc.jobs
     expect(JSON.stringify(candidate)).not.toContain("secrets.LOGINOM_UPDATES_SIGNING_KEY")
     expect(signing.needs).toEqual(["plan", "collect"])
-    expect(signing.if).toContain("needs.plan.outputs.channel == 'prod'")
-    expect(signing.if).toContain("github.ref_type == 'tag'")
-    expect(signing.if).toContain("github.ref == 'refs/heads/oc2-migration'")
+    const pushTag =
+      "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'"
+    expect(doc.jobs.plan.steps.find((step: { id?: string }) => step.id === "release-config").if).toBe(pushTag)
+    expect(signing.if).toBe(pushTag)
     expect(signing.environment).toBe("release")
     const [download, sign, sums, upload] = signing.steps.slice(-4)
     expect(download.with.name).toBe("loginom-candidate-${{ github.sha }}")

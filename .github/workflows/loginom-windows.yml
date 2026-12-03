@@ -20,10 +20,6 @@ on:
         required: false
       LOGINOM_UPDATES_S3_READ_SECRET_KEY:
         required: false
-      WIN_CSC_LINK:
-        required: false
-      WIN_CSC_KEY_PASSWORD:
-        required: false
   workflow_dispatch:
     inputs:
       con08-fixture:
@@ -101,14 +97,14 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
       LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
-      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY || '' }}
-      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY || '' }}
-      LOGINOM_UPDATES_S3_BUCKET: ${{ inputs.feeds && vars.LOGINOM_UPDATES_S3_BUCKET || '' }}
-      LOGINOM_UPDATES_S3_REGION: ${{ inputs.feeds && vars.LOGINOM_UPDATES_S3_REGION || '' }}
-      LOGINOM_UPDATES_S3_ENDPOINT: ${{ inputs.feeds && vars.LOGINOM_UPDATES_S3_ENDPOINT || '' }}
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD || '' }}
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API || '' }}
-      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_FEED || '' }}
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY || '' }}
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY || '' }}
+      LOGINOM_UPDATES_S3_BUCKET: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_UPDATES_S3_BUCKET || '' }}
+      LOGINOM_UPDATES_S3_REGION: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_UPDATES_S3_REGION || '' }}
+      LOGINOM_UPDATES_S3_ENDPOINT: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_UPDATES_S3_ENDPOINT || '' }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD || '' }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API || '' }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_FEED || '' }}
       LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -167,8 +163,6 @@ jobs:
       - name: Build Desktop and CLI from a clean checkout
         shell: pwsh
         env:
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
           GH_TOKEN: ${{ github.token }} # read-only; raises the rate limit for the Bun runtime download
         run: |
           $env:LOGINOM_AI_AGENT_PTY_BIN = Join-Path $env:RUNNER_TEMP "pty\loginom-ai-agent-pty.exe"
@@ -183,10 +177,7 @@ jobs:
       # Candidates are verified and uploaded before the installed-product checks below (B5.1j), so a red check there
       # still leaves the build artifacts.
       - name: Verify candidate outputs
-        id: candidate
         shell: pwsh
-        env:
-          NATIVE_SIGNING: ${{ secrets.WIN_CSC_LINK != '' }}
         run: |
           $output = Join-Path $env:RUNNER_TEMP "loginom-windows"
           $installer = @(Get-ChildItem -LiteralPath (Join-Path $output "desktop") -Filter "*-win-x64.exe" -File)
@@ -194,11 +185,7 @@ jobs:
           if ($installer.Count -ne 1) { throw "Expected exactly one Desktop installer, found $($installer.Count)" }
           if ($archive.Count -ne 1) { throw "Expected exactly one CLI archive, found $($archive.Count)" }
           $signature = Get-AuthenticodeSignature -LiteralPath $installer[0].FullName
-          if ($env:NATIVE_SIGNING -eq "true") {
-            if ($signature.Status -ne "Valid" -or -not $signature.TimeStamperCertificate) { throw "Expected a valid timestamped installer signature" }
-          } elseif ($signature.Status -ne "NotSigned") { throw "Expected an unsigned installer, got $($signature.Status)" }
-          $kind = if ($signature.Status -eq "Valid") { "signed" } else { "unsigned" }
-          "kind=$kind" >> $env:GITHUB_OUTPUT
+          if ($signature.Status -ne "NotSigned") { throw "Expected an unsigned installer, got $($signature.Status)" }
           $checksumPath = $archive[0].FullName + ".sha256"
           if (-not (Test-Path -LiteralPath $checksumPath -PathType Leaf)) { throw "CLI checksum is missing" }
           $expected = ((Get-Content -LiteralPath $checksumPath -Raw).Trim() -split "\s+")[0]
@@ -220,7 +207,7 @@ jobs:
       - name: Upload Desktop and CLI candidates
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: loginom-windows-${{ steps.candidate.outputs.kind }}-${{ github.run_id }}
+          name: loginom-windows-unsigned-${{ github.run_id }}
           path: |
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/desktop/*-win-x64.exe
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/desktop/*-win-x64.exe.blockmap

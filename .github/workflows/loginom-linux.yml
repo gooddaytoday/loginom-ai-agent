@@ -56,14 +56,14 @@ jobs:
         shell: bash
     env:
       LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
-      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY || '' }}
-      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY || '' }}
-      LOGINOM_UPDATES_S3_BUCKET: ${{ inputs.feeds && vars.LOGINOM_UPDATES_S3_BUCKET || '' }}
-      LOGINOM_UPDATES_S3_REGION: ${{ inputs.feeds && vars.LOGINOM_UPDATES_S3_REGION || '' }}
-      LOGINOM_UPDATES_S3_ENDPOINT: ${{ inputs.feeds && vars.LOGINOM_UPDATES_S3_ENDPOINT || '' }}
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD || '' }}
-      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API || '' }}
-      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_FEED || '' }}
+      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY || '' }}
+      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY || '' }}
+      LOGINOM_UPDATES_S3_BUCKET: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_UPDATES_S3_BUCKET || '' }}
+      LOGINOM_UPDATES_S3_REGION: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_UPDATES_S3_REGION || '' }}
+      LOGINOM_UPDATES_S3_ENDPOINT: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_UPDATES_S3_ENDPOINT || '' }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD || '' }}
+      LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_GITHUB_API || '' }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feeds && vars.LOGINOM_AI_AGENT_UPDATE_FEED || '' }}
       LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:

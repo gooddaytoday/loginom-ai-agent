@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNodeProcedure } from '../lib/node-procedure.mjs';
 import { validateTextImportRequest } from '../lib/text-import-procedure.mjs';
-import { readOutputDefinitionPages } from '../lib/import-definition-pages.mjs';
+import { readImportDefinitionPages, readOutputDefinitionPages } from '../lib/import-definition-pages.mjs';
 
 test('Reform numbered cache dropdown remains a bounded owned portal',async()=>{
  for(const suffix of ['', '-1']){
@@ -1407,6 +1407,19 @@ test('root refusal retains bounded code and trace without payloads, retries or u
  assert.equal(event.stage,'roots');assert.equal(JSON.stringify(event).includes('secret payload'),false);
  await assert.rejects(f.channel.act({verb:'click',ref:'ui-button'}),/fresh internal observation/);
  assert.ok(!f.events.includes('mutated'));
+});
+
+test('import paging gives no column-count advice for other root scan limits',async()=>{
+ for(const [limit_kind,scan_stage] of [['elements','collect'],['work','import_definitions']]){
+  const refusal=timedScanRefusal();
+  refusal.error.message='reduce the number of source columns before retrying';
+  refusal.trace=[{event:'ui_scan_limit',limit_kind,scan_stage}];
+  const f=fixture({readRefusal:()=>refusal});
+  await assert.rejects(readImportDefinitionPages(f.channel),/Node procedure roots could not be observed: UI_SCAN_LIMIT$/);
+  const outcome=f.records.find(r=>r.phase==='node_observation_refused').outcome;
+  assert.deepEqual(outcome.error,{code:'UI_SCAN_LIMIT'});
+  assert.ok(!f.events.includes('mutated'));
+ }
 });
 
 function portReadFixture({signal,afterDispatch,executeFailure,envelope,now=()=>1,onRecord}={}) {

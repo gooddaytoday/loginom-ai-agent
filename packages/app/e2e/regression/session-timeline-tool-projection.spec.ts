@@ -3,8 +3,13 @@ import { expect, test } from "@playwright/test"
 import type { JsonValue, OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Schema } from "effect"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
+import { once } from "node:events"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { isolatedEnv } from "../../../cli/test/fixture/environment"
 import { graphSteps } from "../../../loginom-host/src/manual-edits"
 import { windowPackageSchema } from "../../../loginom-host/src/package-schema"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
@@ -2983,6 +2988,153 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
   })
 }
 
+for (const { width, copy } of [
+  { width: 1440, copy: false },
+  { width: 390, copy: false },
+  { width: 1440, copy: true },
+  { width: 390, copy: true },
+]) {
+  test(
+    "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
+    async ({ page }, testInfo) => {
+      const operationId = copy ? "interrupted-copy-prepare" : "interrupted-save"
+      const lookUpByCall = width === 390 && !copy
+      const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
+      let accepted = false
+      let checks = 0
+      const prompts: string[] = []
+
+      const blocked = copy
+        ? "Исход подготовки копии неизвестен. Текущее содержимое копии и исходника, если он есть, станет исходным для дальнейших изменений."
+        : "Исход сохранения неизвестен. Текущее содержимое файла станет исходным для дальнейших изменений."
+
+      const resolved = copy
+        ? "Исход подготовки копии неизвестен. Содержимое копии и исходника, если он есть, принято для дальнейших изменений."
+        : "Исход сохранения неизвестен. Текущее содержимое файла принято для дальнейших изменений."
+
+      const prompt = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String }))
+
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 900 },
+        reducedMotion: true,
+        sessionMessages: [
+          userMessage([userText(copy ? "Открой копию пакета." : "Сохрани пакет.")]),
+          assistantMessage([
+            // Only the narrow Save case looks the step up by call ID, so its tool part is still running.
+            lookUpByCall
+              ? toolPart("prt_interrupted_save", "loginom_dock_action_run", "running", {
+                  action_key: "package.save_checkpoint",
+                  operation_id: operationId,
+                })
+              : toolPart(
+                  "prt_interrupted_save",
+                  copy ? "loginom_dock_prepare" : "loginom_dock_action_run",
+                  "error",
+                  copy
+                    ? {
+                        intent: "open_package",
+                        copy_for_edit: true,
+                        package_path: "/fixture/package.lgp",
+                        operation_id: operationId,
+                      }
+                    : { action_key: "package.save_checkpoint", operation_id: operationId },
+                  {
+                    error: "LOGINOM_CALL_UNCERTAIN",
+                    metadata: { loginom: { v: 1, operationId, state: "settled", status: "AMBIGUOUS" } },
+                  },
+                ),
+          ]),
+          {
+            id: "msg_save_interrupted",
+            type: "idle",
+            outcome: "interrupted",
+            time: { created: 1700000010000 },
+            interruption: { reason: "restart" },
+          },
+        ],
+        onRpc({ rpcID, method, body }) {
+          if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
+          if (rpcID === "loginom.appVerified" && method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+
+          if (rpcID === "loginom.package-state" && method === "snapshot")
+            return {
+              output: { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null },
+            }
+
+          if (rpcID !== "loginom.write-outcome") return
+
+          if (method === "checkBeforeContinue")
+            return {
+              output: accepted ? { ready: true, ...(copy ? { resolvedCopyByUser: true } : { resolvedByUser: true }) } : { ready: false },
+            }
+
+          if (method === "accept") {
+            expect(body).toMatchObject({ input: { sessionID, writeID } })
+            accepted = true
+          } else if (method === "check") {
+            checks++
+            expect(body).toMatchObject({
+              input: lookUpByCall || copy ? { sessionID, callID: "prt_interrupted_save" } : { sessionID, operationId },
+            })
+          } else return
+
+          return {
+            output: {
+              operationId,
+              writeID,
+              status: accepted ? "resolved_by_user" : "unknown",
+              acceptAvailable: true,
+            },
+          }
+        },
+        onPrompt: ({ body }) => void prompts.push(prompt(body).text),
+      })
+
+      const accept = page.getByRole("button", { name: "Принять текущее содержимое", exact: true })
+      const acceptAgain = page.getByRole("button", { name: "Принять текущее содержимое заново", exact: true })
+      const check = page.getByRole("button", { name: "Проверить состояние", exact: true })
+      const proceed = page.getByRole("button", { name: "Продолжить", exact: true })
+      await expect(check).toBeEnabled()
+      await expect(accept).toHaveCount(0)
+      expect(checks).toBe(0)
+      await check.click()
+      await expect(accept).toBeEnabled()
+      expect(checks).toBe(1)
+      await expect(page.getByText(blocked, { exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
+      await proceed.click()
+      await expect(page.getByText("Не удалось подтвердить исход записи в Loginom.")).toBeVisible()
+      expect(prompts).toEqual([])
+      await accept.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath((copy ? "copy" : "save") + "-unknown-" + width + ".png"), animations: "disabled" })
+
+      await accept.click()
+      await expect(page.getByText(resolved, { exact: true })).toBeVisible()
+      await expect(page.getByRole("heading", { name: "Шаг применён" })).toHaveCount(0)
+      await page.reload()
+      await expect(check).toBeEnabled()
+      await expect(acceptAgain).toHaveCount(0)
+      expect(checks).toBe(1)
+      await check.click()
+      await expect(page.getByText(resolved, { exact: true })).toBeVisible()
+      await expect(acceptAgain).toBeEnabled()
+      expect(checks).toBe(2)
+      await proceed.click()
+      await expect
+        .poll(() => prompts)
+        .toEqual([
+          "Продолжи прерванный ход. Сначала проверь текущее состояние в Loginom и не повторяй подтверждённые изменения. " +
+            (copy
+              ? "Исход прежней подготовки копии неизвестен. Пользователь принял текущее содержимое копии и исходника, если он доступен. Сначала прочитай пакет заново."
+              : "Исход прежнего сохранения неизвестен. Пользователь принял текущее содержимое файла. Сначала прочитай пакет заново."),
+        ])
+    },
+  )
+}
+
 test("Loginom: error text without a valid operation does not offer write recovery", async ({ page }) => {
   await setupTimeline(page, {
     locale: "ru",
@@ -3301,6 +3453,112 @@ test("Loginom: checks an uncertain Save by its operation ID", async ({ page }) =
   await expect(retry).toHaveCount(0)
   expect(checks).toBe(1)
 })
+
+for (const scope of ["workspace", "local"] as const) {
+  test(`Loginom: checks and continues writes through the session RPC (${scope})`, async ({ page }, testInfo) => {
+    const root = await mkdtemp(join(tmpdir(), "loginom-write-recovery-"))
+    const entry = fileURLToPath(new URL("../utils/loginom-write-recovery-backend.ts", import.meta.url))
+    const backend = spawn("bun", [entry, sessionID, scope], {
+      env: isolatedEnv(root, { TMPDIR: root }),
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    })
+    const exited = once(backend, "exit")
+    try {
+      const [message] = await Promise.race([
+        once(backend, "message", { signal: AbortSignal.timeout(15_000) }),
+        exited.then(([code]) => {
+          throw Error(`Loginom RPC fixture exited during startup (${code})`)
+        }),
+      ])
+      const { directory, url } = Schema.decodeUnknownSync(
+        Schema.Struct({ directory: Schema.String, url: Schema.String }),
+      )(message)
+      const responses: { method: string; status: number; sessionHeader: string | undefined }[] = []
+      const prompts: unknown[] = []
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width: 1440, height: 900 },
+        sessionMessages: [
+          userMessage(),
+          assistantMessage([
+            toolPart(
+              "prt_browser_recovery",
+              writeTool,
+              "error",
+              {},
+              {
+                error: "LOGINOM_CALL_UNCERTAIN",
+                metadata: { loginom: { v: 1, operationId: "browser-recovery", state: "settled", status: "AMBIGUOUS" } },
+              },
+            ),
+          ]),
+          {
+            id: "msg_loginom_restart",
+            type: "idle",
+            time: { created: 1700000003000 },
+            outcome: "interrupted",
+            interruption: { reason: "restart" },
+          },
+        ],
+        beforeNavigate: async () => {
+          await page.route((target) => target.pathname.startsWith("/api/rpc/loginom.write-outcome/"), async (route) => {
+            // The timeline uses a synthetic directory. Forward the browser's session header and body to the real RPC.
+            const request = route.request()
+            const original = new URL(request.url())
+            const endpoint = new URL(original.pathname + original.search, url)
+            endpoint.searchParams.set("location[directory]", directory)
+            const response = await route.fetch({ url: endpoint.href })
+            responses.push({
+              method: endpoint.pathname.split("/").at(-1) ?? "",
+              status: response.status(),
+              sessionHeader: request.headers()["x-opencode-session"],
+            })
+            await route.fulfill({ response })
+          })
+        },
+        onRpc: ({ rpcID, method }) => {
+          if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+          if (rpcID === "loginom.appVerified" && method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+          if (rpcID === "loginom.package-state" && method === "snapshot")
+            return {
+              output: {
+                open: false,
+                path: null,
+                modified: null,
+                modifiedDetectedAt: null,
+                lastSave: null,
+                staleForSeconds: null,
+              },
+            }
+        },
+        onPrompt: ({ body }) => void prompts.push(body),
+      })
+
+      await page.getByRole("button", { name: "Проверить состояние", exact: true }).click()
+      const applied = page.getByRole("heading", { name: "Шаг применён" })
+      await expect(applied).toBeVisible()
+      await applied.scrollIntoViewIfNeeded()
+      expect(prompts).toEqual([])
+      await page.screenshot({ path: testInfo.outputPath(`write-check-${scope}-1440.png`), animations: "disabled" })
+
+      await expect(page.getByRole("heading", { name: "Ход прерван" })).toBeVisible()
+      const resume = page.getByRole("button", { name: "Продолжить", exact: true })
+      await resume.click()
+      await expect.poll(() => prompts).toMatchObject([{ metadata: { displayText: "Продолжить прерванный ход" } }])
+      await expect(resume).toBeDisabled()
+      await page.screenshot({ path: testInfo.outputPath(`write-continue-${scope}-1440.png`), animations: "disabled" })
+      expect(responses).toEqual([
+        { method: "check", status: 200, sessionHeader: sessionID },
+        { method: "checkBeforeContinue", status: 200, sessionHeader: sessionID },
+      ])
+    } finally {
+      if (backend.connected) backend.disconnect()
+      await exited.catch(() => {})
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}
 
 test("Loginom: refreshed history updates the save on the mounted failure", async ({ page }) => {
   const toolID = "prt_loginom_save_refresh"

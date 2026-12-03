@@ -1,6 +1,8 @@
-import { open } from "node:fs/promises"
+import { mkdtemp, open, readFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { gunzipSync, gzipSync, inflateRawSync } from "node:zlib"
+import { buildBlockMap } from "app-builder-lib/out/targets/blockmap/blockmap"
 import { Schema } from "effect"
 
 export const feedMatrix = {
@@ -155,5 +157,15 @@ export async function verifyFeed(
       throw Error(`Invalid blockmap: ${name}`)
     if (platform === "linux" && !bytes.equals(await appImageBlockmap(join(directory, name), entry.blockMapSize)))
       throw Error(`AppImage blockmap mismatch: ${name}`)
+    if (platform === "darwin" && name.endsWith(".dmg")) {
+      const scratch = await mkdtemp(join(tmpdir(), "loginom-dmg-blockmap-"))
+      try {
+        const expected = join(scratch, "dmg.blockmap")
+        await buildBlockMap(join(directory, name), "gzip", expected)
+        if (!bytes.equals(gunzipSync(await readFile(expected)))) throw Error(`DMG blockmap mismatch: ${name}`)
+      } finally {
+        await rm(scratch, { recursive: true, force: true })
+      }
+    }
   }
 }
