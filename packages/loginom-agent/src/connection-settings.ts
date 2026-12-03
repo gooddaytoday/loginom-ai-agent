@@ -86,10 +86,7 @@ export function connectionSettings(
     },
     async probe(_input, { signal }) {
       if (!ServiceHost.connected()) return { reachable: false }
-      const network = await ServiceHost.networkSnapshot()
-      const allowedOrigins = network?.mode === "intranet" ? NetworkMode.destinations(network.policy) : []
-      const input = network && network.mode !== "online" ? { allowedOrigins } : {}
-      const lifetime = network ? AbortSignal.any([signal, network.outbound]) : signal
+      const { network, input, lifetime } = await connectionAdmission(signal)
       try {
         const reply = await request("connection.probe", input, 4500, lifetime)
         return lifetime.aborted ? { reachable: false } : Schema.decodeUnknownSync(ConnectionProbe)(reply)
@@ -101,9 +98,11 @@ export function connectionSettings(
     async check(candidate: Candidate, context: { signal: AbortSignal }) {
       try {
         if (!Schema.is(Address)(candidate.url)) return { ok: false, issue: "invalidAddress" }
+        const { input, lifetime } = await connectionAdmission(context.signal)
         const { validationId, expiresAt } = Schema.decodeUnknownSync(Loginom.Validation)(
-          await request("connection.settings.check", candidate, 240_000, context.signal),
+          await request("connection.settings.check", { ...candidate, ...input }, 240_000, lifetime),
         )
+        lifetime.throwIfAborted()
         return { ok: true, value: { validationId, expiresAt } }
       } catch (error) {
         return { ok: false, issue: issue(error, "checkFailed") }
@@ -130,6 +129,17 @@ export function connectionSettings(
     },
   } satisfies RpcHandlers<typeof ConnectionSettingsRpc>
   return { ...rpc, settledStatus }
+}
+
+async function connectionAdmission(signal: AbortSignal) {
+  const network = await ServiceHost.networkSnapshot()
+  return {
+    network,
+    input: network && network.mode !== "online"
+      ? { allowedOrigins: network.mode === "intranet" ? NetworkMode.destinations(network.policy) : [] }
+      : {},
+    lifetime: network ? AbortSignal.any([signal, network.outbound]) : signal,
+  }
 }
 
 function issue(error: unknown, fallback: Issue): Issue {

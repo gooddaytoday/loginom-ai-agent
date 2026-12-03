@@ -6,7 +6,7 @@ import { Option, Schema } from "effect"
 import { Loginom } from "../loginom"
 import { Address, settingsAddress } from "../settings-rpc"
 import { Product } from "@loginom-ai-agent/product"
-import { isLoopback } from "@loginom-ai-agent/product/loopback"
+import { allowsOrigin } from "@loginom-ai-agent/product/loopback"
 import { connectionStore, type ActiveConnection, type ConnectionIdentity } from "./connection-store"
 import type { recoveryStore } from "./recovery-store"
 
@@ -18,7 +18,7 @@ export type RuntimeHandle = {
   beforeActivate?(): void
 }
 export type ConnectionRuntime = {
-  check(candidate: ActiveConnection, signal?: AbortSignal, settings?: boolean): Promise<void | Loginom.BrowserStatus>
+  check(candidate: ActiveConnection, signal?: AbortSignal, settings?: boolean, allowedOrigins?: readonly string[]): Promise<void | Loginom.BrowserStatus>
   prepare(candidate: ActiveConnection, switchSignal?: AbortSignal): Promise<RuntimeHandle>
 }
 const decodeCandidate = Schema.decodeUnknownOption(Loginom.Candidate)
@@ -372,7 +372,7 @@ export async function connectionService(
       progress()
     })
   }
-  const api: Loginom.API = {
+  const api = {
     async acknowledgeRecovery(input) {
       requireProfile()
       if (input.revision !== state.revision) throw Error("LOGINOM_REVISION_CONFLICT")
@@ -441,7 +441,7 @@ export async function connectionService(
       }
       return view()
     },
-    async check(input, settings = false, signal) {
+    async check(input, settings = false, signal?: AbortSignal, allowedOrigins?: readonly string[]) {
       signal?.throwIfAborted()
       requireProfile()
       const decoded = decodeCandidate(input)
@@ -452,6 +452,7 @@ export async function connectionService(
       validateAddress(candidate.url, candidate.username)
       if (settings && !Schema.is(Address)(candidate.url)) throw new Error("LOGINOM_URL_INVALID")
       const url = settings ? settingsAddress(candidate.url) : legacyAddress(candidate.url)
+      if (!allowsOrigin(new URL(url), allowedOrigins)) throw Error("LOGINOM_LOGIN_UNAVAILABLE")
       const stored = state.pending ?? state.active
       if (
         candidate.password.operation === "preserve" &&
@@ -480,7 +481,7 @@ export async function connectionService(
       }
       const controller = new AbortController()
       const checkSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
-      const checking = Promise.resolve().then(() => runtime.check(record, checkSignal, settings))
+      const checking = Promise.resolve().then(() => runtime.check(record, checkSignal, settings, allowedOrigins))
       checks.set(controller, checking)
       const browser = (await checking
         .catch((error: unknown) => {
@@ -574,7 +575,7 @@ export async function connectionService(
       state.phase = state.handle ? state.readiness : state.active ? "recoverable-error" : "unconfigured"
       return view()
     },
-  }
+  } satisfies Loginom.API
   await loadProfile()
   return {
     beginClose,
@@ -674,7 +675,7 @@ async function probeLoginom(address: string, signal: AbortSignal, allowedOrigins
   let url = new URL(saved)
   for (let hop = 0; hop < 4; hop++) {
     signal.throwIfAborted()
-    if (allowedOrigins && !isLoopback(url) && !allowedOrigins.includes(url.origin)) return false
+    if (!allowsOrigin(url, allowedOrigins)) return false
     const get = url.protocol === "https:" ? getHttps : getHttp
     // Loginom Chromium connects directly. A per-request agent avoids Node's global proxy.
     const response = await new Promise<IncomingMessage>((resolve, reject) => {

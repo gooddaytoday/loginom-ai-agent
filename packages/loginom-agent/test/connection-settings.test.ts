@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { connectionService } from "@loginom-ai-agent/loginom-host/connection/connection-service"
 import { connectionStore } from "@loginom-ai-agent/loginom-host/connection/connection-store"
+import { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import { credentials } from "@loginom-ai-agent/loginom-host/connection/credentials"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
@@ -59,7 +60,7 @@ test.each([false, true])("the settings RPC answers while the Host handshake is p
   }
 })
 
-test.skipIf(process.platform !== "linux")("saved connection probe follows the service's live network policy", async () => {
+test.skipIf(process.platform !== "linux")("saved connection checks follow the service's live network policy", async () => {
   const data = await mkdtemp(join(tmpdir(), "saved-probe-policy-"))
   try {
     const probeInput = Schema.decodeUnknownSync(Schema.Struct({ allowedOrigins: Schema.optionalKey(Schema.Array(Schema.String)) }))
@@ -86,7 +87,10 @@ test.skipIf(process.platform !== "linux")("saved connection probe follows the se
       })
       await store.activate(1)
       const host = await connectionService(store, {
-        async check() {},
+        async check(record) {
+            await (await fetch(record.url, { proxy: false })).text()
+            return { state: "verified" }
+          },
         async prepare() { return { async close() {} } },
       })
       let contents = ""
@@ -99,15 +103,25 @@ test.skipIf(process.platform !== "linux")("saved connection probe follows the se
             port: { postMessage() {}, on() {}, start() {} },
             close: host.close,
             async request(method, input, _timeout, signal) {
-              if (method !== "connection.probe" || !signal) throw Error("Unexpected request")
-              return host.probe(signal, probeInput(input).allowedOrigins)
+              if (!signal) throw Error("Expected an operation signal")
+              const { allowedOrigins } = probeInput(input)
+              if (method === "connection.probe") return host.probe(signal, allowedOrigins)
+              if (method === "connection.settings.check") return host.api.check(Schema.decodeUnknownSync(Loginom.Candidate)(input), true, signal, allowedOrigins)
+              throw Error("Unexpected request")
             },
           }),
         })
-        const probe = () => connectionSettings().probe({}, {
+        const context = {
           signal: new AbortController().signal,
           error: () => { throw Error("Unexpected probe error") },
-        })
+        }
+        const settings = connectionSettings()
+        const candidate: Candidate = {
+          revision: 1,
+          url: server.url.href,
+          username: "analyst",
+          password: { operation: "preserve" },
+        }
         const local = hostname === "127.0.0.1"
         for (const [policy, allowed] of [
           ['{"network":"online"}', true],
@@ -119,8 +133,10 @@ test.skipIf(process.platform !== "linux")("saved connection probe follows the se
         ] as const) {
           contents = policy
           const before = hits
-          expect(await probe()).toEqual({ reachable: allowed })
+          expect(await settings.probe({}, context)).toEqual({ reachable: allowed })
           expect(hits - before).toBe(allowed ? 1 : 0)
+          expect((await settings.check(candidate, context)).ok).toBe(allowed)
+          expect(hits - before).toBe(allowed ? 2 : 0)
         }
       } finally {
         await ServiceHost.close()
