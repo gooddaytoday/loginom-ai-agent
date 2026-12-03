@@ -527,6 +527,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(first).toBeVisible()
     await expect(second).toBeVisible()
     await expectSessionTitle(page, conversation.title)
+    if (viewport.width === 390) {
+      const drawer = page.locator('[data-slot="mobile-drawer-content"][data-side="left"]')
+      await expect(drawer).toBeInViewport({ ratio: 1 })
+    }
     await page.screenshot({
       path: test.info().outputPath(`project-delete-cancel-${viewport.width}.png`),
       animations: "disabled",
