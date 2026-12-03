@@ -42,7 +42,8 @@ async function readPacScript(url: string, signal: AbortSignal) {
     signal.throwIfAborted()
     return readPacText(createReadStream(file, { signal }))
   }
-  const response = await fetch(url, { signal, proxy: false })
+  const init: RequestInit & { proxy: false } = { signal, proxy: false }
+  const response = await fetch(url, init)
   if (!response.ok || !response.body) return
   return readPacText(responseChunks(response.body))
 }
