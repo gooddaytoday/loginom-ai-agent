@@ -1,14 +1,16 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { Global } from "@opencode/util/global"
 import { Effect, Schema } from "effect"
 import { ServiceHost } from "../../../loginom-agent/src/host"
+import { makeHubBundle, offlineCatalog } from "../../../loginom-agent/test/fixture/hub-bundle"
 import { scenario, testCatalog } from "../../../loginom-agent/test/fixture/hub"
 import { buildNodeHost } from "../../../loginom-host/script/build-node-host"
 import { Loginom } from "../../../loginom-host/src/loginom"
 import { loginomConnectionFixture } from "../../../loginom-host/test/fixtures/loginom-connection"
 import { serveRoutes } from "./routes"
 
-const [root, model, includeScenario] = Bun.argv.slice(2)
+const [root, model, contour, channel = "dev", includeScenario] = Bun.argv.slice(2)
 if (!root || model !== "test/hub" || !process.send) throw new Error("Expected an isolated Hub test profile")
 const closed = Promise.withResolvers<void>()
 process.once("disconnect", closed.resolve)
@@ -16,6 +18,21 @@ process.once("disconnect", closed.resolve)
 const packageFile = new URL("../../../loginom-host/test/fixtures/package-docs/demo.lgp", import.meta.url)
 const packageBytes = includeScenario ? await readFile(packageFile) : undefined
 const build = testCatalog(join(root, "hub-versions.sqlite"), packageBytes)
+const futureSkills = [{
+  tier: "loginom",
+  item: {
+    id: "future-skill",
+    version: "1.0.0",
+    kind: "skill",
+    title: "Требует новую версию",
+    summary: "Навык для новой версии приложения",
+    description: "Проверка совместимости файла",
+    publisher: "Loginom",
+    needs: { internet: false, loginom: false },
+    requires: { agent: ">=99.0.0" },
+  },
+  files: { "SKILL.md": Buffer.from("Future instructions.") },
+}] as const
 await build(1)
 const valid = await build(2)
 const broken = await build(3)
@@ -31,6 +48,7 @@ const withdrawnCommunity = await build(8, {
 const withdrawnScenario = await build(9, {
   revoked: [{ tier: "loginom", id: scenario.id, versions: [scenario.version], reason: "Withdrawn", date: "2026-11-18" }],
 })
+const future = await build(10, { entries: futureSkills })
 broken.files.set("metadata/3.verified.json", Buffer.from("damaged"))
 const damagedArchive = new Map(withdrawnCommunity.files)
 const damagedRevocations = new Map(withdrawnCommunity.files)
@@ -40,6 +58,7 @@ for (const path of withdrawnCommunity.files.keys()) {
 }
 const releases = new Map([
   ["recovered", recovered.files],
+  ["incompatible", future.files],
   ["broken", broken.files],
   ["foreign", foreign.files],
   ["rollback", valid.files],
@@ -55,6 +74,22 @@ const uploadDirectory = join(root, "loginom-uploads")
 if (includeScenario) await mkdir(uploadDirectory)
 const loginom = includeScenario ? await loginomConnectionFixture({ uploadDirectory }) : undefined
 const resources = loginom?.resources ?? join(root, "resources")
+const buildOffline = offlineCatalog(join(root, "offline-versions.sqlite"), 20)
+const older = await buildOffline(1)
+const offline = await buildOffline(2)
+const expired = await buildOffline(3, { now: new Date(Date.now() - 3 * 86_400_000) })
+const incompatible = await buildOffline(4, { entries: futureSkills })
+const foreignOffline = await offlineCatalog(join(root, "foreign-versions.sqlite"), 20)(1)
+const bundles = new Map([
+  ["one", await makeHubBundle(offline.files, ["describe-metrics"])],
+  ["older", await makeHubBundle(older.files, ["describe-metrics"])],
+  ["many", await makeHubBundle(offline.files, ["describe-metrics", "review-columns", "clean-data", "check-sales"])],
+  ["tampered", await makeHubBundle(offline.files, ["describe-metrics"], (path, bytes) =>
+    path.endsWith(".zip") ? Buffer.from("tampered archive") : bytes)],
+  ["expired", await makeHubBundle(expired.files, ["describe-metrics"])],
+  ["foreign", await makeHubBundle(foreignOffline.files, ["describe-metrics"])],
+  ["incompatible", await makeHubBundle(incompatible.files, ["future-skill"])],
+])
 const directory = join(root, "workspace")
 const otherDirectory = join(root, "other-workspace")
 await Promise.all([
@@ -63,7 +98,13 @@ await Promise.all([
   mkdir(otherDirectory, { recursive: true }),
 ])
 await writeFile(join(resources, "hub", "root.json"), valid.root)
+await writeFile(join(resources, "hub", "offline-root.json"), offline.root)
 process.env.LOGINOM_AI_AGENT_RESOURCES = resources
+if (contour === "device") {
+  await mkdir(Global.Path.config, { recursive: true })
+  await writeFile(join(Global.Path.config, "loginom-ai-agent.json"), '{"network":"device"}')
+  process.env.LOGINOM_AI_AGENT_CONFIG_DIR = Global.Path.config
+}
 
 let files = valid.files
 const hub = Bun.serve({
@@ -78,6 +119,10 @@ const hub = Bun.serve({
     if (path === "/fixture/lose-upload-reply" && request.method === "POST" && loginom) {
       loginom.disconnectNextMove()
       return new Response(null, { status: 204 })
+    }
+    if (path.startsWith("/bundle/")) {
+      const file = bundles.get(path.slice("/bundle/".length))
+      return file ? new Response(file) : new Response(null, { status: 404 })
     }
     const release = releases.get(path.slice("/fixture/".length))
     if (path.startsWith("/fixture/") && request.method === "POST" && release) {
@@ -116,7 +161,7 @@ try {
     Effect.scoped(
       Effect.gen(function* () {
         const routes = yield* serveRoutes({
-          app: { channel: "dev", version: "test" },
+          app: { channel, version: "0.5.0" },
           database: { path: ":memory:" },
           models: { fetch: false, snapshot: false },
           fs: { filewatcher: false, fff: false },

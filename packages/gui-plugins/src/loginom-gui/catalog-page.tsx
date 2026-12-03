@@ -12,6 +12,8 @@ import { useCatalogProfile } from "./catalog-profile"
 import { HubDetail } from "./hub-detail"
 import { HubScenario } from "./hub-scenario"
 import type { RemotePackageSelection } from "./contract"
+import { HubImportDialog } from "./hub-import/dialog"
+import { bundleDate, expiresSoon } from "./hub-import/machine"
 
 const chip =
   "rounded-md border border-v2-border-border-muted px-2.5 py-1.5 text-sm hover:bg-v2-background-bg-layer-02 aria-pressed:bg-v2-background-bg-layer-02 aria-pressed:font-semibold"
@@ -245,6 +247,39 @@ export default function CatalogPage(props: { openPackage: (selection: RemotePack
     ))
   }
 
+  const openImport = () => {
+    const server = profile.server()
+
+    ctx.dialogs.open((dialog) => (
+      <HubImportDialog
+        unconfigured={profile.offline()?.configured === false}
+        preview={async (archive, signal) => {
+          try {
+            return await profile.requestHub(server, ({ rpc, options }) => rpc.previewBundle({ archive }, options), signal)
+          } finally {
+            void profile.refreshOffline()
+          }
+        }}
+        install={async (ticket, accepted, signal) => {
+          try {
+            return await profile.requestHub(server, ({ rpc, options }) => rpc.installBundle({ ticket, accepted }, options), signal)
+          } finally {
+            void profile.refreshInstalled()
+          }
+        }}
+        start={(installation) => {
+          dialog.close()
+          profile.trySkill(server, { id: installation.skillID, name: installation.card.title }, "hub")
+        }}
+        showInstalled={() => {
+          dialog.close()
+          selectTab("installed")
+        }}
+        close={dialog.close}
+      />
+    ))
+  }
+
   const open = (item: CatalogItem) => {
     if ("publisher" in item) {
       const server = profile.server()
@@ -381,6 +416,26 @@ export default function CatalogPage(props: { openPackage: (selection: RemotePack
             {(value) => <p class="text-sm text-v2-text-text-muted">{t(`catalog.explain.${value()}`)}</p>}
           </Show>
         </div>
+
+        <Show when={tab() === "catalog" && profile.offline()}>
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-v2-border-border-muted px-3 py-2 text-sm">
+            <div class="min-w-0">
+              <Show when={profile.offline()?.expires} fallback={
+                <Show when={profile.hub()?.status === "disabled"}><p>{t("catalog.import.closed")}</p></Show>
+              }>
+                {(expires) => (
+                  <>
+                    <p>{t("catalog.import.source", {
+                      expires: bundleDate(expires(), ctx.locale.locale()),
+                    })}</p>
+                    <Show when={expiresSoon(expires())}><p role="status">{t("catalog.import.renew")}</p></Show>
+                  </>
+                )}
+              </Show>
+            </div>
+            <ui.Button onClick={openImport} disabled={!profile.server()}>{t("catalog.import.title")}</ui.Button>
+          </div>
+        </Show>
 
         <Show when={tab() === "catalog" && hubStatus()}>
           {(status) => (

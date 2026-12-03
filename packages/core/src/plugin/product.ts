@@ -32,6 +32,7 @@ import { Config } from "../config.js"
 import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
 import { ConfigManaged } from "../config/managed.js"
 import { Credential } from "../credential.js"
+import { Flag } from "../flag.js"
 import { Formatter } from "../formatter.js"
 import { Instructions } from "../instructions/index.js"
 import type { KV } from "../kv.js"
@@ -148,6 +149,7 @@ export const plugins: readonly InternalPlugin[] = [
         }
         const product = createLoginomAgent(readSession, {
           terminalDisabled: policy.terminalDisabled,
+          hubImportEnabled: yield* Flag.enabled("hub_import"),
           readMessage: (input) => Effect.runPromise(sessions.message(input)),
           bindOwnSkills: policy.ownSkills,
           bindHubSkills: policy.hubSkills,

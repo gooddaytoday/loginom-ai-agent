@@ -12,7 +12,7 @@ const decodeCache = Schema.decodeUnknownOption(
     files: filesSchema,
   }),
 )
-const onlineRoles = [MetadataKind.Timestamp, MetadataKind.Snapshot] as const
+const refreshRoles = [MetadataKind.Timestamp, MetadataKind.Snapshot] as const
 
 export function readOptional(path: string) {
   return readFile(path, "utf8").catch((error: Error) => {
@@ -35,12 +35,12 @@ function verifyRotation(previous: TrustedRoot, next: TrustedRoot) {
   return next
 }
 
-function sameOnlineKeys(left: TrustedRoot, right: TrustedRoot) {
-  const keyPolicy = ({ metadata: { signed } }: TrustedRoot, name: (typeof onlineRoles)[number]) => {
+function sameRefreshKeys(left: TrustedRoot, right: TrustedRoot) {
+  const keyPolicy = ({ metadata: { signed } }: TrustedRoot, name: (typeof refreshRoles)[number]) => {
     const role = signed.roles[name]
     return [role.threshold, [...role.keyIDs].sort().map((id) => [id, signed.keys[id].toJSON()])]
   }
-  return onlineRoles.every((name) => isDeepStrictEqual(keyPolicy(left, name), keyPolicy(right, name)))
+  return refreshRoles.every((name) => isDeepStrictEqual(keyPolicy(left, name), keyPolicy(right, name)))
 }
 
 export async function stageCatalogTrust(input: {
@@ -77,11 +77,11 @@ export async function stageCatalogTrust(input: {
   }
 
   let trusted = roots.at(-1) ?? installed
-  const keepOnlineVersions = last && sameOnlineKeys(last, trusted)
+  const keepRefreshVersions = last && sameRefreshKeys(last, trusted)
   await Promise.all(
     input.metadataFiles.map((file) => {
       if (file === "root.json") return writeFile(join(input.dir, file), trusted.bytes)
-      if (!keepOnlineVersions && onlineRoles.some((role) => file === `${role}.json`)) return
+      if (!keepRefreshVersions && refreshRoles.some((role) => file === `${role}.json`)) return
       const bytes = files[file]
       if (bytes !== undefined) return writeFile(join(input.dir, file), bytes)
     }),
@@ -93,8 +93,8 @@ export async function stageCatalogTrust(input: {
     if (root !== trusted.bytes) {
       // tuf-js persists one accepted root before asking for the next one.
       const next = verifyRotation(trusted, rootMetadata(root))
-      if (!sameOnlineKeys(trusted, next)) {
-        await Promise.all(onlineRoles.map((role) => rm(join(input.dir, `${role}.json`), { force: true })))
+      if (!sameRefreshKeys(trusted, next)) {
+        await Promise.all(refreshRoles.map((role) => rm(join(input.dir, `${role}.json`), { force: true })))
       }
       roots.push(next)
       trusted = next
@@ -108,7 +108,7 @@ export async function stageCatalogTrust(input: {
     }
     const value = JSON.stringify({ roots: roots.map(({ bytes }) => bytes), files: records })
     if (value === persisted) return
-    const next = join(input.dir, "online.json")
+    const next = join(input.dir, "trust.next")
     await writeFile(next, value, { mode: 0o600 })
     await rename(next, input.cache)
     persisted = value

@@ -1,8 +1,10 @@
 import { Package, ReadFolder } from "@loginom-ai-agent/loginom-host/package-folder"
 import { PackageName, UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
-import { Card, itemID, itemRole, itemVersion } from "@loginom-ai-agent/loginom-hub-schema"
+import { Card, hubBundleUploadLimit, itemID, itemRole, itemVersion } from "@loginom-ai-agent/loginom-hub-schema"
 import { Rpc } from "@opencode/plugin/rpc"
 import { Schema } from "effect"
+
+export { hubBundleUploadLimit }
 
 export type HubCard = typeof Card.Type
 
@@ -39,7 +41,28 @@ const Installed = Schema.Struct({
 })
 export type HubInstallation = typeof Installed.Type
 
-export const HubCatalogRpc = Rpc.define({
+const BundleEntry = Schema.Struct({
+  card: Card,
+  status: Schema.Literals(["new", "update", "installed", "blocked"]),
+  reason: Schema.optionalKey(Schema.Literals(["catalog", "policy", "admin", "internet", "agent", "kind", "version"])),
+  files: Schema.optionalKey(Preview.fields.files),
+})
+const BundlePreview = Schema.Struct({
+  ticket: Schema.optionalKey(Ticket),
+  name: Schema.String,
+  expires: Schema.Number,
+  currentExpires: Schema.Number,
+  older: Schema.Boolean,
+  items: Schema.Array(BundleEntry),
+})
+export type HubBundlePreview = typeof BundlePreview.Type
+export type HubBundleEntry = typeof BundleEntry.Type
+
+const confirmation = Schema.Struct({ ticket: Ticket, accepted: Schema.Boolean })
+const strictConfirmation = Schema.toStandardSchemaV1(confirmation, { parseOptions: { onExcessProperty: "error" } })
+const installErrors = { blocked: noData, preview: noData, consent: noData, installed: noData, invalid: noData, revoked: noData }
+
+export const HubCatalogBaseRpc = Rpc.define({
   id: "loginom.hub-catalog",
   methods: {
     list: {
@@ -56,9 +79,9 @@ export const HubCatalogRpc = Rpc.define({
       errors: { invalid: noData },
     },
     install: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({ ticket: Ticket, accepted: Schema.Boolean })),
+      input: Schema.toStandardSchemaV1(confirmation),
       output: Schema.toStandardSchemaV1(Installed),
-      errors: { ...previewErrors, consent: noData, installed: noData },
+      errors: installErrors,
     },
     previewScenario: {
       input: Schema.toStandardSchemaV1(Schema.Struct({
@@ -73,6 +96,37 @@ export const HubCatalogRpc = Rpc.define({
       input: Schema.toStandardSchemaV1(Schema.Struct({ ticket: Ticket, folder: Schema.Literal("/user") })),
       output: Schema.toStandardSchemaV1(Package),
       errors: { ...previewErrors, ...UploadRpc.methods.upload.errors, incompatible: noData },
+    },
+  },
+  events: {},
+})
+
+export const HubCatalogRpc = Rpc.define({
+  ...HubCatalogBaseRpc,
+  methods: {
+    ...HubCatalogBaseRpc.methods,
+    offlineInfo: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({})),
+      output: Schema.toStandardSchemaV1(Schema.Struct({
+        configured: Schema.Boolean,
+        expires: Schema.optionalKey(Schema.Number),
+      })),
+    },
+    previewBundle: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({
+        archive: Schema.String.check(
+          Schema.isMaxLength(Math.ceil(hubBundleUploadLimit / 3) * 4),
+          Schema.isMinLength(4),
+        ),
+      })),
+      output: Schema.toStandardSchemaV1(BundlePreview),
+      errors: { invalid: noData, expired: noData },
+    },
+    installBundle: {
+      // Keep the Standard Schema validator here so the RPC dispatcher applies its strict parse options.
+      input: { "~standard": strictConfirmation["~standard"] },
+      output: Schema.toStandardSchemaV1(Schema.Array(Installed)),
+      errors: { ...installErrors, expired: noData },
     },
   },
   events: {},

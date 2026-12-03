@@ -45,6 +45,13 @@ export function useCatalogProfile() {
     return { current, result }
   })
 
+  const [offline, offlineActions] = createResource(source, async (current) => {
+    const result = await requestHub(current.server, ({ rpc, options }) => rpc.offlineInfo({}, options))
+      .catch(() => undefined)
+
+    return { current, result }
+  })
+
   const [inventory, actions] = createResource(
     source,
     (current) => request(current.server, ({ rpc, options }) => rpc.list({}, options)).catch(() => undefined),
@@ -112,6 +119,9 @@ export function useCatalogProfile() {
     installed: () => (installed.state === "ready" || installed.state === "refreshing") &&
       installed.latest?.current === source() ? installed.latest?.result : undefined,
     refreshInstalled: installedActions.refetch,
+    offline: () => (offline.state === "ready" || offline.state === "refreshing") &&
+      offline.latest?.current === source() ? offline.latest?.result : undefined,
+    refreshOffline: offlineActions.refetch,
     requestHub,
     hub: () => hub.state === "ready" && hub.latest?.current === source() ? hub.latest?.result : undefined,
     hubLoading: () => hub.loading,

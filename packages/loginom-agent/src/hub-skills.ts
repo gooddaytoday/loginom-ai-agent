@@ -2,15 +2,16 @@ import { lstatSync, readFileSync, readdirSync } from "node:fs"
 import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { UploadRpc } from "@loginom-ai-agent/loginom-host/package-upload"
-import { Card, itemPath, itemRole, loginomCompatibility, readItem, treeLimit } from "@loginom-ai-agent/loginom-hub-schema"
+import { Card, itemPath, itemRole, latestCards, loginomCompatibility, readItem, supportsAgent, treeLimit } from "@loginom-ai-agent/loginom-hub-schema"
 import { matchesSkillTree, SkillTree } from "@loginom-ai-agent/loginom-hub-schema/skill-tree"
 import { Skill } from "@opencode/plugin"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Flock } from "@opencode/util/flock"
 import { Schema } from "effect"
 import { ServiceHost } from "./host"
+import { importError, inspectHubBundle, offlineCatalogInfo, withOfflineCatalog, type ImportedItem } from "./hub-bundle"
 import { readOnlineCatalog, readOnlineScenario, readOnlineSkill, withOnlineCatalog, type OnlineScenario, type OnlineSkill } from "./hub-catalog"
-import { HubCatalogRpc, type HubCard, type HubInstallation } from "./hub-catalog-contract"
+import { HubCatalogRpc, type HubBundleEntry, type HubCard, type HubInstallation } from "./hub-catalog-contract"
 import type { OwnSkillEditor } from "./own-skills"
 import { isHubSkillName } from "./skills"
 
@@ -26,13 +27,22 @@ const decodeRecord = Schema.decodeUnknownSync(StoredInstallation)
 const decodeCard = Schema.decodeUnknownSync(Card)
 const ticketLifetime = 10 * 60_000
 const ticketLimit = 8
+const canonicalBase64 = /^[A-Za-z0-9+/]+={0,2}$/u
 
-type Source = Omit<Parameters<typeof readOnlineCatalog>[0], "signal" | "online" | "onRevocations">
-type Allowed = (card: HubCard) => boolean
+type Source = Omit<Parameters<typeof readOnlineCatalog>[0], "signal" | "online" | "onRevocations"> & {
+  offlineRoot?: string
+  agentVersion: string
+  adminDenied?: (card: HubCard) => boolean
+}
+type ReviewedSkill = { skill: OnlineSkill; hash?: string }
+type TicketSource = "online" | "offline"
+type SkillPreview = { kind: "skill"; source: TicketSource; skills: readonly ReviewedSkill[] }
 type Prepared =
-  | { kind: "skill"; skill: OnlineSkill }
+  | SkillPreview
   | { kind: "scenario"; scenario: OnlineScenario; generation: number; supported: boolean }
-type PreviewEntry = { binding: symbol; expires: number; path: string; prepared: Prepared; revoked: boolean }
+type TicketEntry = Prepared & { binding: symbol; expires: number; revoked: boolean }
+type InstallError = "blocked" | "preview" | "consent" | "installed" | "invalid" | "revoked"
+type Allowed = (card: HubCard) => boolean
 const invalidPreview = {
   preview: "Open a fresh catalog preview",
   revoked: "This catalog version was withdrawn",
@@ -62,7 +72,7 @@ function read(path: string, id: string) {
 
 /** Server-scoped Hub previews and skill reloads. */
 export function hubSkillsProfile() {
-  const tickets = new Map<string, PreviewEntry>()
+  const tickets = new Map<string, TicketEntry>()
   const listeners = new Set<() => Promise<void>>()
 
   return function bind(
@@ -73,20 +83,27 @@ export function hubSkillsProfile() {
   ) {
     const binding = Symbol()
     const directory = join(source.profile, "installed")
+    const compatible = (card: HubCard) => supportsAgent(card, source.agentVersion)
+    function revoke(origin: TicketSource, withdrawn: ReadonlySet<string>) {
+      const isWithdrawn = (card: HubCard) => withdrawn.has(itemPath(card.tier, card))
+      for (const entry of tickets.values()) {
+        const affected = entry.kind === "scenario"
+          ? origin === "online" && isWithdrawn(entry.scenario.card)
+          : entry.source === origin && entry.skills.some(({ skill }) => isWithdrawn(skill.card))
+        if (affected) entry.revoked = true
+      }
+    }
+
     const available = async (signal: AbortSignal) => ({
       ...source,
       signal,
       online: await online(),
-      onRevocations(withdrawn: ReadonlySet<string>) {
-        for (const entry of tickets.values()) {
-          if (withdrawn.has(entry.path)) entry.revoked = true
-        }
-      },
+      onRevocations: (withdrawn: ReadonlySet<string>) => revoke("online", withdrawn),
     })
 
-    function remember(card: HubCard, prepared: Prepared) {
+    function issueTicket(prepared: Prepared, expires = Infinity) {
       const ticket = crypto.randomUUID()
-      tickets.set(ticket, { binding, expires: Date.now() + ticketLifetime, path: itemPath(card.tier, card), prepared, revoked: false })
+      tickets.set(ticket, { ...prepared, binding, expires: Math.min(expires, Date.now() + ticketLifetime), revoked: false })
       if (tickets.size > ticketLimit) {
         const oldest = tickets.keys().next().value
         if (oldest) tickets.delete(oldest)
@@ -94,25 +111,68 @@ export function hubSkillsProfile() {
       return ticket
     }
 
-    function previewIssue(ticket: string, entry: PreviewEntry | undefined): "preview" | "revoked" | undefined {
-      if (entry?.binding !== binding || tickets.get(ticket) !== entry || entry.expires <= Date.now()) return "preview"
+    function previewIssue(ticket: string, entry: TicketEntry): "preview" | "revoked" | undefined {
+      if (entry.binding !== binding || tickets.get(ticket) !== entry || entry.expires <= Date.now()) return "preview"
       if (entry.revoked) return "revoked"
     }
 
-    async function withPreview<A>(
-      ticket: string,
-      entry: PreviewEntry,
-      catalog: Awaited<ReturnType<typeof available>>,
-      use: (signal: AbortSignal) => Promise<A>,
-    ): Promise<{ issue: keyof typeof invalidPreview } | { result: A }> {
-      // Serialize the revocation refresh and use of the reviewed bytes across Locations.
-      const trusted = await withOnlineCatalog(catalog, async (_catalog, _dir, signal) => {
-        const issue = previewIssue(ticket, entry)
-        if (issue) return { issue }
-        signal.throwIfAborted()
-        return { result: await use(signal) }
-      })
-      return trusted.status === "ready" ? trusted.value : { issue: "invalid" as const }
+    function ticketError(ticket: string, entry: TicketEntry & SkillPreview, accepted: boolean): InstallError | undefined {
+      const issue = previewIssue(ticket, entry)
+      if (issue) return issue
+      if (entry.skills.some(({ skill }) => !allowed(skill.card))) return "blocked"
+      if (!accepted && entry.skills.some(({ skill }) => skill.card.tier === "community")) return "consent"
+    }
+
+    async function installReviewed(ticket: string, entry: TicketEntry & SkillPreview, accepted: boolean, signal: AbortSignal) {
+      await mkdir(directory, { mode: 0o700, recursive: true })
+      let changed = false
+      let completed = false
+      try {
+        return await Flock.withLock("installation", async (): Promise<
+          { error: InstallError } | { installations: HubInstallation[] }
+        > => {
+          const error = ticketError(ticket, entry, accepted)
+          if (error) return { error }
+          const existing = installed().skills
+          const operations = entry.skills.map(({ skill }) => {
+            const skillID = hubSkillID(skill.card)
+            const path = join(directory, `${skillID}.json`)
+            return { skill, skillID, path, previous: read(path, skillID) }
+          })
+          if (operations.some(({ skill: { item }, skillID, previous }) =>
+            (previous?.valid && (previous.item.version !== item.version || previous.item.tree !== item.tree)) ||
+            (entry.source === "offline" && existing.some((skill) => skill.skillID !== skillID && skill.card.id === item.id)),
+          )) return { error: "installed" }
+
+          const staged = []
+          try {
+            for (const { skill: { card, item, files }, path, previous } of operations) {
+              signal.throwIfAborted()
+              if (previous?.valid) continue
+              const temp = join(directory, `.${crypto.randomUUID()}.pending`)
+              staged.push({ temp, path })
+              const record = StoredInstallation.make({ format: 1, tier: card.tier, size: card.size, item, accepted, files })
+              await writeFile(temp, JSON.stringify(record), { mode: 0o600, flag: "wx" })
+            }
+            const error = ticketError(ticket, entry, accepted)
+            if (error) return { error }
+            signal.throwIfAborted()
+            for (const { temp, path } of staged) {
+              await rename(temp, path)
+              changed = true
+            }
+          } finally {
+            await Promise.all(staged.map(({ temp }) => rm(temp, { force: true })))
+          }
+          tickets.delete(ticket)
+          completed = true
+          return {
+            installations: operations.map(({ skill: { card }, skillID }) => ({ card, skillID, status: "ready" })),
+          }
+        }, { dir: directory, signal })
+      } finally {
+        if (changed || completed) await Promise.all([...listeners].map((reload) => reload()))
+      }
     }
 
     function installed() {
@@ -140,6 +200,32 @@ export function hubSkillsProfile() {
       return { skills, active, damaged }
     }
 
+    const errors = {
+      blocked: "The skill is disabled",
+      preview: "Open a fresh preview before installing",
+      revoked: "This catalog skill version was withdrawn",
+      consent: "The user must accept the skill",
+      installed: "A different version of this skill is already installed",
+      invalid: "The catalog could not be verified",
+    }
+
+    function previewItem(item: ImportedItem, existing: readonly HubInstallation[], latest: readonly HubCard[]): HubBundleEntry {
+      const { card } = item
+      const previous = existing.find((entry) => entry.card.id === card.id && entry.status !== "damaged")
+      const reason = !item.available ? "catalog"
+        : card.kind !== "skill" ? "kind"
+        : card.needs.internet ? "internet"
+        : !allowed(card) ? (source.adminDenied?.(card) ? "admin" : "policy")
+        : !compatible(card) ? "agent"
+        : !latest.includes(card) && !previous ? "version"
+        : undefined
+      if (reason) return { card, status: "blocked", reason }
+      if (previous) {
+        return { card, status: previous.card.version === card.version && previous.card.tier === card.tier ? "installed" : "update" }
+      }
+      return { card, status: "new", files: item.skill?.files }
+    }
+
     const handlers: RpcHandlers<typeof HubCatalogRpc> = {
       list: async (_, { signal }) => readOnlineCatalog(await available(signal)),
       installed: async () => {
@@ -147,72 +233,83 @@ export function hubSkillsProfile() {
         return { skills, damaged }
       },
       preview: async (selection, call) => {
-        const preview = await readOnlineSkill(await available(call.signal), selection, allowed, (skill) => {
-          return {
-            ticket: remember(skill.card, { kind: "skill", skill }),
-            card: skill.card,
-            tree: skill.item.tree,
-            files: skill.files,
-          }
-        })
+        const preview = await readOnlineSkill(
+          await available(call.signal),
+          selection,
+          (card) => allowed(card) && compatible(card),
+          (skill) => {
+            const ticket = issueTicket({ kind: "skill", source: "online", skills: [{ skill }] })
+            return { ticket, card: skill.card, tree: skill.item.tree, files: skill.files }
+          },
+        )
         return preview ?? call.error("invalid", "The catalog skill could not be verified")
       },
       install: async ({ ticket, accepted }, call) => {
         const catalog = await available(call.signal)
         if (!catalog.online) return call.error("blocked", "Online installation is disabled")
         const entry = tickets.get(ticket)
-        if (entry?.prepared.kind !== "skill") return call.error("preview", invalidPreview.preview)
-        const issue = previewIssue(ticket, entry)
-        if (issue) return call.error(issue, invalidPreview[issue])
-        const { card, item, files } = entry.prepared.skill
-        if (!allowed(card)) return call.error("blocked", "The skill is disabled")
-        if (card.tier === "community" && !accepted) return call.error("consent", "The user must accept the skill")
-
-        const skillID = hubSkillID(card)
-        const trusted = await withPreview(ticket, entry, catalog, async (signal) => {
-          await mkdir(directory, { mode: 0o700, recursive: true })
-          return Flock.withLock(
-            skillID,
-            async () => {
-              const issue = previewIssue(ticket, entry)
-              if (issue) return call.error(issue, invalidPreview[issue])
-              if (!allowed(card)) return call.error("blocked", "The skill is disabled")
-              signal.throwIfAborted()
-              const path = join(directory, `${skillID}.json`)
-              const previous = read(path, skillID)
-              if (previous?.valid) {
-                if (previous.item.version !== item.version || previous.item.tree !== item.tree)
-                  return call.error("installed", "A different version of this skill is already installed")
-              } else {
-                const staged = join(directory, `.${crypto.randomUUID()}.pending`)
-                try {
-                  const record = StoredInstallation.make({
-                    format: 1,
-                    tier: card.tier,
-                    size: card.size,
-                    item,
-                    accepted,
-                    files,
-                  })
-                  await writeFile(staged, JSON.stringify(record), { mode: 0o600, flag: "wx" })
-                  signal.throwIfAborted()
-                  await rename(staged, path)
-                } finally {
-                  await rm(staged, { force: true })
-                }
-              }
-              tickets.delete(ticket)
-              return { card, skillID, status: "ready" } satisfies HubInstallation
-            },
-            { dir: directory, signal },
-          )
-        })
-        if ("issue" in trusted) return call.error(trusted.issue, invalidPreview[trusted.issue])
-        const result = trusted.result
-        if ("status" in result) {
-          await Promise.all([...listeners].map((reload) => reload()))
+        if (entry?.kind !== "skill" || entry.source !== "online") return call.error("preview", errors.preview)
+        const error = ticketError(ticket, entry, accepted)
+        if (error) return call.error(error, errors[error])
+        const trusted = await withOnlineCatalog(catalog, async (_catalog, _dir, signal) =>
+          installReviewed(ticket, entry, accepted, signal),
+        )
+        if (trusted.status !== "ready") return call.error("invalid", errors.invalid)
+        if ("error" in trusted.value) return call.error(trusted.value.error, errors[trusted.value.error])
+        return trusted.value.installations[0] ?? call.error("invalid", errors.invalid)
+      },
+      offlineInfo: async () => ({
+        configured: !!source.offlineRoot && await Bun.file(source.offlineRoot).exists(),
+        ...await offlineCatalogInfo(source).catch(() => ({})),
+      }),
+      previewBundle: async ({ archive }, call) => {
+        try {
+          if (!canonicalBase64.test(archive) || archive.length % 4 !== 0) throw new Error("Invalid Hub transport")
+          const bytes = Buffer.from(archive, "base64")
+          return await inspectHubBundle(source, bytes, call.signal, (preview) => {
+            revoke("offline", preview.catalog.withdrawn)
+            const existing = installed().skills
+            const latest = latestCards(preview.items.filter((item) => item.available).map(({ card }) => card))
+            const reviewed: ReviewedSkill[] = []
+            const items = preview.items.map((item) => {
+              const view = previewItem(item, existing, latest)
+              if (view.status === "new" && item.skill) reviewed.push({ skill: item.skill, hash: item.hash })
+              return view
+            })
+            const ticket = reviewed.length
+              ? issueTicket({ kind: "skill", source: "offline", skills: reviewed }, Math.min(preview.expires, preview.currentExpires))
+              : undefined
+            return {
+              name: preview.name,
+              expires: preview.expires,
+              currentExpires: preview.currentExpires,
+              older: preview.older,
+              items,
+              ...(ticket ? { ticket } : {}),
+            }
+          })
+        } catch (error) {
+          return call.error(importError(error), "The Hub bundle could not be verified")
         }
-        return result
+      },
+      installBundle: async ({ ticket, accepted }, call) => {
+        const entry = tickets.get(ticket)
+        if (entry?.kind !== "skill" || entry.source !== "offline") return call.error("preview", errors.preview)
+        const error = ticketError(ticket, entry, accepted)
+        if (error) return call.error(error, errors[error])
+        try {
+          const result = await withOfflineCatalog(source, call.signal, async ({ catalog }) => {
+            revoke("offline", catalog.withdrawn)
+            if (entry.skills.some(({ skill: { card }, hash }) =>
+              catalog.targets.get(itemPath(card.tier, card))?.target.hashes.sha256 !== hash,
+            )) return { error: "preview" as const }
+            return installReviewed(ticket, entry, accepted, call.signal)
+          })
+          if ("error" in result) return call.error(result.error, errors[result.error])
+          return result.installations
+        } catch (error) {
+          return call.error(importError(error), "The Hub bundle could not be installed")
+        }
       },
       previewScenario: async ({ generation, ...selection }, call) => {
         const catalog = await available(call.signal)
@@ -220,7 +317,7 @@ export function hubSkillsProfile() {
         const preview = await readOnlineScenario(catalog, selection, (scenario) => {
           const compatibility = loginomCompatibility(version, scenario.card.requires.loginom)
           return {
-            ticket: remember(scenario.card, { kind: "scenario", scenario, generation, supported: compatibility?.supported !== false }),
+            ticket: issueTicket({ kind: "scenario", scenario, generation, supported: compatibility?.supported !== false }),
             card: scenario.card,
             name: scenario.name,
             readme: scenario.readme,
@@ -233,25 +330,30 @@ export function hubSkillsProfile() {
         const catalog = await available(call.signal)
         if (!catalog.online) return call.error("blocked", "Online catalog is disabled")
         const entry = tickets.get(ticket)
-        if (entry?.prepared.kind !== "scenario") return call.error("preview", invalidPreview.preview)
+        if (entry?.kind !== "scenario") return call.error("preview", invalidPreview.preview)
         const issue = previewIssue(ticket, entry)
         if (issue) return call.error(issue, invalidPreview[issue])
-        if (!entry.prepared.supported) return call.error("incompatible", "The connected Loginom version is incompatible")
-        const { generation, scenario: { name, bytes } } = entry.prepared
-        const trusted = await withPreview(ticket, entry, catalog, () => {
+        if (!entry.supported) return call.error("incompatible", "The connected Loginom version is incompatible")
+        const { generation, scenario: { name, bytes } } = entry
+        // Recheck the ticket after refreshing revocations under the catalog lock.
+        const trusted = await withOnlineCatalog(catalog, async (_catalog, _dir, signal) => {
+          const issue = previewIssue(ticket, entry)
+          if (issue) return { issue }
+          signal.throwIfAborted()
           // A lost or ambiguous upload reply must never allow the same ticket to write again.
           tickets.delete(ticket)
-          return upload({ generation, name, content: bytes.toBase64() }, call)
+          return { result: await upload({ generation, name, content: bytes.toBase64() }, call) }
         })
         call.signal.throwIfAborted()
-        if ("issue" in trusted) return call.error(trusted.issue, invalidPreview[trusted.issue])
-        return trusted.result
+        if (trusted.status !== "ready") return call.error("invalid", invalidPreview.invalid)
+        if (trusted.value.issue) return call.error(trusted.value.issue, invalidPreview[trusted.value.issue])
+        return trusted.value.result
       },
     }
 
     return {
       handlers,
-      apply(editor: OwnSkillEditor) {
+      apply(editor: Pick<OwnSkillEditor, "add">) {
         for (const { card, files } of installed().active) {
           const id = hubSkillID(card)
           const instructions = files.find((file) => file.path === "SKILL.md")

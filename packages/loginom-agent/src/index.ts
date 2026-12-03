@@ -48,7 +48,7 @@ import { documentationCopies } from "./documentation-copies"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
-import { HubCatalogRpc } from "./hub-catalog-contract"
+import { HubCatalogBaseRpc, HubCatalogRpc } from "./hub-catalog-contract"
 import { hubSkillID, hubSkillsProfile } from "./hub-skills"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
@@ -221,6 +221,7 @@ export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
   options: {
     terminalDisabled: boolean
+    hubImportEnabled: boolean
     readMessage: ReadNodeOutputMessage
     bindOwnSkills: ReturnType<typeof ownSkillsProfile>
     bindHubSkills: ReturnType<typeof hubSkillsProfile>
@@ -264,6 +265,9 @@ export default (
       {
         baseURL: new URL(Product.hub.url),
         trustedRoot: resources && isAbsolute(resources) ? join(resources, "hub", "root.json") : undefined,
+        offlineRoot: resources && isAbsolute(resources) ? join(resources, "hub", "offline-root.json") : undefined,
+        agentVersion: ctx.app.version,
+        adminDenied: (card) => options.skillPolicy(hubSkillID(card), true) === "deny",
         profile: join(Global.Path.data, "hub"),
       },
       async () => !options.terminalDisabled &&
@@ -1335,7 +1339,9 @@ export default (
         return visible.filter((row) => row !== undefined)
       },
     })
-    await ctx.rpc.register(HubCatalogRpc, hubSkills.handlers)
+    const hubImportChannel = ctx.app.channel === "local" || ctx.app.channel === "dev"
+    if (hubImportChannel && options.hubImportEnabled) await ctx.rpc.register(HubCatalogRpc, hubSkills.handlers)
+    else await ctx.rpc.register(HubCatalogBaseRpc, hubSkills.handlers)
     await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
     await ctx.rpc.register(ConversationSkillRpc, {
       available: async () => ({ available: skillDraftAvailable() }),

@@ -16,6 +16,12 @@ export const rolePaths = {
 export const fileLimit = 1024 * 1024
 export const treeLimit = 5 * fileLimit
 export const zipLimit = treeLimit + fileLimit
+// The generic plugin RPC wraps the payload in JSON and is also used through the desktop bridge.
+export const hubBundleUploadLimit = 16 * fileLimit
+
+export function supportsAgent(card: Card, agentVersion: string) {
+  return semver.satisfies(agentVersion, card.requires.agent)
+}
 
 export const itemID = Schema.String.check(Schema.isPattern(/^(?!loginom|package-docs$)[a-z0-9]+(?:-[a-z0-9]+)*$/u)).check(
   Schema.isMinLength(3),

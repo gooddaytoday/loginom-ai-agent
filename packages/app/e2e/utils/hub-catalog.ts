@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { mkdtemp, mkdir, rm } from "node:fs/promises"
+import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -30,12 +30,14 @@ export async function withHubCatalog(
     request: (method: string, input: Schema.JsonObject, location?: "other") => Promise<Response>
     scenarioCopy: () => Promise<Response>
     loseUploadReply: () => Promise<void>
+    bundle: (name: "one" | "older" | "many" | "tampered" | "expired" | "foreign" | "incompatible" | "withdrawn-scenario") => Promise<Buffer>
+    installedFiles: (id: string) => Promise<readonly { path: string; text: string }[]>
     publish: (name:
       | "recovered" | "broken" | "foreign" | "rollback" | "revoked" | "restored"
-      | "withdrawn-community" | "damaged-archive" | "damaged-revocations" | "withdrawn-scenario"
+      | "withdrawn-community" | "damaged-archive" | "damaged-revocations" | "incompatible" | "withdrawn-scenario"
     ) => Promise<void>
   }) => Promise<void>,
-  scenario = false,
+  options: { scenario?: boolean; closed?: boolean; channel?: string; flags?: string } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "loginom-hub-browser-"))
 
@@ -43,11 +45,12 @@ export async function withHubCatalog(
     const tmp = join(root, "tmp")
     await mkdir(tmp)
 
-    const child = spawn("bun", [backend, root, "test/hub", ...(scenario ? ["scenario"] : [])], {
+    const child = spawn("bun", [backend, root, "test/hub", options.closed ? "device" : "online", options.channel ?? "dev", ...(options.scenario ? ["scenario"] : [])], {
       cwd: root,
       stdio: ["ignore", "ignore", "inherit", "ipc"],
       env: isolatedEnv(root, {
         LOGINOM_AI_AGENT_CLI_ROOT: undefined,
+        LOGINOM_AI_AGENT_FLAGS: options.flags ?? "hub_import",
         USERPROFILE: root,
         APPDATA: join(root, "appdata"),
         LOCALAPPDATA: join(root, "localappdata"),
@@ -90,7 +93,7 @@ export async function withHubCatalog(
           if (!response.ok) throw new Error("Unable to drop the fixture upload reply")
         },
         async onRpc({ rpcID, method, body }) {
-          if (rpcID !== "loginom.hub-catalog" && (!scenario || !["loginom.connection", "loginom.package", "loginom.packages"].includes(rpcID)))
+          if (rpcID !== "loginom.hub-catalog" && (!options.scenario || !["loginom.connection", "loginom.package", "loginom.packages"].includes(rpcID)))
             return
 
           const response = await rpc(method, rpcBody(body), fixture.directory, rpcID)
@@ -104,6 +107,22 @@ export async function withHubCatalog(
 
           return Schema.decodeUnknownSync(Schema.Struct({ output: Schema.Unknown }))(await response.json())
         },
+        async bundle(name) {
+          const response = await fetch(new URL(`bundle/${name}`, fixture.hub))
+
+          if (!response.ok) throw new Error(`Hub fixture has no bundle ${name}`)
+
+          return Buffer.from(await response.arrayBuffer())
+        },
+        async installedFiles(id) {
+          const path = join(root, "data", "loginom-ai-agent-dev", "hub", "installed", `${id}.json`)
+
+          const data = Schema.decodeUnknownSync(Schema.Struct({
+            files: Schema.Array(Schema.Struct({ path: Schema.String, text: Schema.String })),
+          }))(JSON.parse(await readFile(path, "utf8")))
+
+          return data.files
+        },
         async publish(name) {
           const response = await fetch(new URL(`fixture/${name}`, fixture.hub), { method: "POST" })
 
@@ -111,7 +130,7 @@ export async function withHubCatalog(
         },
       })
     } finally {
-      if (scenario && child.connected) {
+      if (options.scenario && child.connected) {
         child.disconnect()
         const timer = new AbortController()
         try {
