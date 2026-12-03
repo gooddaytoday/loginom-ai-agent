@@ -25,8 +25,6 @@ import type {
   ReferenceInfo,
   SessionMessageInfo,
   SessionMessageAssistant,
-  SessionMessageAssistantReasoning,
-  SessionMessageAssistantText,
   SessionMessageAssistantTool,
   SessionInfo,
   SessionListInput,
@@ -64,6 +62,20 @@ export type DataSessionStatus = "idle" | "running"
  */
 export type DataPendingStatus = "starting" | "steering" | "stranded" | "queued"
 type OpenCodeEventMap = { [Type in OpenCodeEvent["type"]]: Extract<OpenCodeEvent, { type: Type }> }
+type AssistantPart = SessionMessageAssistant["content"][number]
+type FragmentKind = "text" | "reasoning"
+type Fragment<Kind extends FragmentKind> = Extract<AssistantPart, { type: Kind }>
+
+function assistantFragment<Kind extends FragmentKind>(
+  content: SessionMessageAssistant["content"],
+  kind: Kind,
+  ordinal: number,
+) {
+  // Text and reasoning each have their own ordinal sequence within the message.
+  let position = 0
+  return content.find((part): part is Fragment<Kind> => part.type === kind && position++ === ordinal)
+}
+
 type PendingPatch = {
   delivery?: SessionInbox.Delivery
   payload?: OpenCodeEventMap["session.inbox.edited"]["data"]["payload"]
@@ -562,7 +574,7 @@ export function createData(config: CreateDataInput) {
     insert(sessionID: string, item: SessionMessageInfo) {
       message.update(sessionID, (draft, index) => message.append(draft, index, item))
     },
-    // Streaming events target one assistant message and, within it, the latest part of a kind.
+    // Streaming events target one assistant message, then a part by ordinal or tool call ID.
     // A missing target means the row was never loaded or was evicted; the event is dropped.
     editAssistant(sessionID: string, messageID: string, fn: (assistant: SessionMessageAssistant) => void) {
       if (!messageIndex.get(sessionID)?.has(messageID)) return
@@ -572,26 +584,28 @@ export function createData(config: CreateDataInput) {
         if (item?.type === "assistant") fn(item)
       })
     },
-    editTool(sessionID: string, messageID: string, toolID: string, fn: (tool: SessionMessageAssistantTool) => void) {
+    editAssistantContent(sessionID: string, messageID: string, fn: (assistant: SessionMessageAssistant) => void) {
       message.editAssistant(sessionID, messageID, (assistant) => {
+        // A completed snapshot already includes every content event for this step.
+        if (assistant.time.completed === undefined) fn(assistant)
+      })
+    },
+    editTool(sessionID: string, messageID: string, toolID: string, fn: (tool: SessionMessageAssistantTool) => void) {
+      message.editAssistantContent(sessionID, messageID, (assistant) => {
         const tool = assistant.content.findLast(
           (item): item is SessionMessageAssistantTool => item.type === "tool" && item.id === toolID,
         )
         if (tool) fn(tool)
       })
     },
-    editText(sessionID: string, messageID: string, fn: (text: SessionMessageAssistantText) => void) {
-      message.editAssistant(sessionID, messageID, (assistant) => {
-        const text = assistant.content.findLast((item): item is SessionMessageAssistantText => item.type === "text")
-        if (text) fn(text)
-      })
-    },
-    editReasoning(sessionID: string, messageID: string, fn: (reasoning: SessionMessageAssistantReasoning) => void) {
-      message.editAssistant(sessionID, messageID, (assistant) => {
-        const reasoning = assistant.content.findLast(
-          (item): item is SessionMessageAssistantReasoning => item.type === "reasoning" && !item.time?.completed,
-        )
-        if (reasoning) fn(reasoning)
+    editFragment<Kind extends FragmentKind>(
+      ref: { sessionID: string; assistantMessageID: string; ordinal: number },
+      kind: Kind,
+      fn: (part: Fragment<Kind>) => void,
+    ) {
+      message.editAssistantContent(ref.sessionID, ref.assistantMessageID, (assistant) => {
+        const part = assistantFragment(assistant.content, kind, ref.ordinal)
+        if (part) fn(part)
       })
     },
     activeAssistant(messages: SessionMessageInfo[]) {
@@ -1047,6 +1061,8 @@ export function createData(config: CreateDataInput) {
           const position = index.get(event.data.assistantMessageID)
           const existing = position === undefined ? undefined : draft[position]
           if (existing?.type === "assistant") {
+            // A snapshot can already contain the step this event would open.
+            if (event.data.started <= existing.time.created) return
             existing.agent = event.data.agent
             existing.model = event.data.model
             existing.retry = undefined
@@ -1122,22 +1138,24 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.text.started":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+        message.editAssistantContent(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+          if (assistantFragment(assistant.content, "text", event.data.ordinal)) return
           assistant.content.push({ type: "text", text: "" })
         })
         return
       case "session.text.delta":
-        message.editText(event.data.sessionID, event.data.assistantMessageID, (text) => {
+        message.editFragment(event.data, "text", (text) => {
           text.text += event.data.delta
         })
         return
       case "session.text.ended":
-        message.editText(event.data.sessionID, event.data.assistantMessageID, (text) => {
+        message.editFragment(event.data, "text", (text) => {
           text.text = event.data.text
         })
         return
       case "session.tool.input.started":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+        message.editAssistantContent(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+          if (assistant.content.some((part) => part.type === "tool" && part.id === event.data.id)) return
           assistant.content.push({
             type: "tool",
             id: event.data.id,
@@ -1159,6 +1177,7 @@ export function createData(config: CreateDataInput) {
         return
       case "session.tool.called":
         message.editTool(event.data.sessionID, event.data.assistantMessageID, event.data.id, (tool) => {
+          if (tool.state.status !== "streaming") return
           tool.time.ran = event.created
           tool.executed = event.data.executed
           tool.native = event.data.native
@@ -1201,7 +1220,8 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.reasoning.started":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+        message.editAssistantContent(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
+          if (assistantFragment(assistant.content, "reasoning", event.data.ordinal)) return
           assistant.content.push({
             type: "reasoning",
             text: "",
@@ -1211,12 +1231,14 @@ export function createData(config: CreateDataInput) {
         })
         return
       case "session.reasoning.delta":
-        message.editReasoning(event.data.sessionID, event.data.assistantMessageID, (reasoning) => {
+        message.editFragment(event.data, "reasoning", (reasoning) => {
+          if (reasoning.time?.completed !== undefined) return
           reasoning.text += event.data.delta
         })
         return
       case "session.reasoning.ended":
-        message.editReasoning(event.data.sessionID, event.data.assistantMessageID, (reasoning) => {
+        message.editFragment(event.data, "reasoning", (reasoning) => {
+          if (reasoning.time?.completed !== undefined) return
           reasoning.text = event.data.text
           reasoning.time = { created: reasoning.time?.created ?? event.created, completed: event.created }
           if (event.data.native !== undefined) reasoning.native = event.data.native

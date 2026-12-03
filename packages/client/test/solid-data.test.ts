@@ -2,7 +2,14 @@ import { expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { createRoot, createSignal } from "solid-js"
 import { createData, type CreateDataInput } from "../src/solid"
-import { OpenCode, type ModelInfo, type OpenCodeEvent, type Project, type SessionInfo } from "../src/promise"
+import {
+  OpenCode,
+  type ModelInfo,
+  type OpenCodeEvent,
+  type Project,
+  type SessionInfo,
+  type SessionMessageAssistant,
+} from "../src/promise"
 
 const session = (viewed: number): SessionInfo => ({
   id: "ses_refresh",
@@ -12,6 +19,158 @@ const session = (viewed: number): SessionInfo => ({
   outcome: "succeeded",
   time: { created: 0, updated: 0, idle: 2, viewed },
   location: { directory: "/project" },
+})
+
+function transcriptFixture(answer: SessionMessageAssistant) {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async () => Response.json({ data: [answer], cursor: {} }),
+  })
+  return createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
+    emit: (event: OpenCodeEvent) => listeners.forEach((handler) => handler({ name: event.type, details: event })),
+    dispose,
+  }))
+}
+
+test("keeps a single completed answer when its stream arrives after message sync", async () => {
+  const sessionID = "ses_refresh"
+  const assistantMessageID = "msg_answer"
+  const text = "The answer is ready."
+  const agent = "build"
+  const model = { providerID: "test", id: "gate" }
+  const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+  const setup = transcriptFixture({
+    id: assistantMessageID,
+    type: "assistant",
+    agent,
+    model,
+    time: { created: 1, completed: 6 },
+    content: [{ type: "text", text }],
+    finish: "stop",
+    cost: 0,
+    tokens,
+  })
+  const message = { sessionID, assistantMessageID }
+  const durable = (seq: number, created = seq) => ({
+    id: `evt_${seq}`,
+    created,
+    durable: { aggregateID: sessionID, seq, version: 1 as const },
+  })
+  const events: OpenCodeEvent[] = [
+    {
+      ...durable(1),
+      type: "session.step.started",
+      data: { ...message, agent, model, started: 1 },
+    },
+    { ...durable(2), type: "session.text.started", data: { ...message, ordinal: 0 } },
+    {
+      id: "evt_text_delta",
+      created: 3,
+      type: "session.text.delta",
+      data: { ...message, ordinal: 0, delta: text },
+    },
+    { ...durable(3, 4), type: "session.text.ended", data: { ...message, ordinal: 0, text } },
+    {
+      ...durable(4, 6),
+      type: "session.step.ended",
+      data: { ...message, finish: "stop", cost: 0, tokens },
+    },
+  ]
+
+  try {
+    await setup.data.session.message.sync(sessionID)
+
+    for (const event of events) {
+      setup.emit(event)
+      expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+        content: [{ type: "text", text }],
+      })
+    }
+    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({ time: { completed: 6 } })
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("merges replayed stream parts into an in-progress transcript without moving their content", async () => {
+  const sessionID = "ses_refresh"
+  const assistantMessageID = "msg_answer"
+  const reasoning = { type: "reasoning" as const, text: "Check the data.", time: { created: 2, completed: 3 } }
+  const tool = {
+    type: "tool" as const,
+    id: "call_check",
+    name: "check",
+    time: { created: 5, ran: 6, completed: 7 },
+    state: { status: "completed" as const, input: {}, content: [{ type: "text" as const, text: "Passed." }] },
+  }
+  const setup = transcriptFixture({
+    id: assistantMessageID,
+    type: "assistant",
+    agent: "build",
+    model: { providerID: "test", id: "gate" },
+    time: { created: 1 },
+    content: [reasoning, { type: "text", text: "First." }, tool, { type: "text", text: "" }],
+  })
+  const message = { sessionID, assistantMessageID }
+  const durable = (seq: number) => ({
+    id: `evt_${seq}`,
+    created: seq,
+    durable: { aggregateID: sessionID, seq, version: 1 as const },
+  })
+  const events: OpenCodeEvent[] = [
+    { ...durable(2), type: "session.reasoning.started", data: { ...message, ordinal: 0 } },
+    {
+      ...durable(3),
+      type: "session.reasoning.ended",
+      data: { ...message, ordinal: 0, text: reasoning.text },
+    },
+    { ...durable(4), type: "session.text.started", data: { ...message, ordinal: 0 } },
+    { ...durable(5), type: "session.text.ended", data: { ...message, ordinal: 0, text: "First." } },
+    {
+      ...durable(6),
+      type: "session.tool.input.started",
+      data: { ...message, id: tool.id, name: tool.name },
+    },
+    { ...durable(7), type: "session.tool.called", data: { ...message, id: tool.id, input: {}, executed: false } },
+    { ...durable(8), type: "session.text.started", data: { ...message, ordinal: 1 } },
+    {
+      id: "evt_second_delta",
+      created: 9,
+      type: "session.text.delta",
+      data: { ...message, ordinal: 1, delta: "Second." },
+    },
+    { ...durable(10), type: "session.text.started", data: { ...message, ordinal: 2 } },
+    { ...durable(11), type: "session.text.ended", data: { ...message, ordinal: 2, text: "First." } },
+  ]
+
+  try {
+    await setup.data.session.message.sync(sessionID)
+    for (const event of events) setup.emit(event)
+
+    expect(setup.data.session.message.get(sessionID, assistantMessageID)).toMatchObject({
+      content: [
+        reasoning,
+        { type: "text", text: "First." },
+        tool,
+        { type: "text", text: "Second." },
+        { type: "text", text: "First." },
+      ],
+    })
+  } finally {
+    setup.dispose()
+  }
 })
 
 test("uses the configured initial window and retains normal cursor page sizes", async () => {
