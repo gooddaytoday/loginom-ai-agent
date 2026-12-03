@@ -103,6 +103,14 @@ export function HubImportDialog(props: {
     }
   }
 
+  function installLabel(preview: HubBundlePreview) {
+    if (state().type === "installing") return t("catalog.import.installing")
+
+    const count = preview.items.filter(({ status }) => status === "new").length
+
+    return count ? plural("catalog.import.install", count) : t("catalog.hub.install")
+  }
+
   return (
     <ui.Dialog
       title={t(done() ? "catalog.import.done" : review() ? "catalog.import.review"
@@ -116,8 +124,7 @@ export function HubImportDialog(props: {
           <Show when={review()}>
             {(value) => (
               <ui.Button class="whitespace-nowrap" variant="contrast" disabled={!canImport(state())} onClick={() => void install()}>
-                {state().type === "installing" ? t("catalog.import.installing")
-                  : plural("catalog.import.install", value().preview.items.filter(({ status }) => status === "new").length)}
+                {installLabel(value().preview)}
               </ui.Button>
             )}
           </Show>

@@ -6,7 +6,7 @@ import { makeHubBundle, offlineCatalog } from "../../../loginom-agent/test/fixtu
 import { testCatalog } from "../../../loginom-agent/test/fixture/hub"
 import { serveRoutes } from "./routes"
 
-const [root, model, contour] = Bun.argv.slice(2)
+const [root, model, contour, channel = "dev"] = Bun.argv.slice(2)
 if (!root || model !== "test/hub" || !process.send) throw new Error("Expected an isolated Hub test profile")
 const closed = Promise.withResolvers<void>()
 process.once("disconnect", closed.resolve)
@@ -126,7 +126,7 @@ try {
     Effect.scoped(
       Effect.gen(function* () {
         const routes = yield* serveRoutes({
-          app: { channel: "dev", version: "0.5.0" },
+          app: { channel, version: "0.5.0" },
           database: { path: ":memory:" },
           models: { fetch: false, snapshot: false },
           fs: { filewatcher: false, fff: false },

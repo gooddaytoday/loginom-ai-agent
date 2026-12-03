@@ -34,7 +34,7 @@ export async function withHubCatalog(
       | "withdrawn-community" | "damaged-archive" | "damaged-revocations" | "incompatible"
     ) => Promise<void>
   }) => Promise<void>,
-  options: { closed?: boolean; importEnabled?: boolean } = {},
+  options: { closed?: boolean; channel?: string; flags?: string } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), "loginom-hub-browser-"))
 
@@ -42,12 +42,12 @@ export async function withHubCatalog(
     const tmp = join(root, "tmp")
     await mkdir(tmp)
 
-    const child = spawn("bun", [backend, root, "test/hub", options.closed ? "device" : "online"], {
+    const child = spawn("bun", [backend, root, "test/hub", options.closed ? "device" : "online", options.channel ?? "dev"], {
       cwd: root,
       stdio: ["ignore", "ignore", "inherit", "ipc"],
       env: isolatedEnv(root, {
         LOGINOM_AI_AGENT_CLI_ROOT: undefined,
-        LOGINOM_AI_AGENT_FLAGS: options.importEnabled === false ? "-hub_import" : "hub_import",
+        LOGINOM_AI_AGENT_FLAGS: options.flags ?? "hub_import",
         USERPROFILE: root,
         APPDATA: join(root, "appdata"),
         LOCALAPPDATA: join(root, "localappdata"),

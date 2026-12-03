@@ -1233,7 +1233,8 @@ export default (
         return visible.filter((row) => row !== undefined)
       },
     })
-    if (options.hubImportEnabled) await ctx.rpc.register(HubCatalogRpc, hubSkills.handlers)
+    const hubImportChannel = ctx.app.channel === "local" || ctx.app.channel === "dev"
+    if (hubImportChannel && options.hubImportEnabled) await ctx.rpc.register(HubCatalogRpc, hubSkills.handlers)
     else await ctx.rpc.register(HubCatalogBaseRpc, hubSkills.handlers)
     await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
     await ctx.rpc.register(ConversationSkillRpc, {

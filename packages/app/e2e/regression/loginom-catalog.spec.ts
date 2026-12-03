@@ -337,25 +337,40 @@ test("an open Hub preview cannot install a version withdrawn by signed metadata"
   })
 })
 
-test("the Hub import rollout hides the button and leaves only the existing Hub methods", async ({ page }) => {
-  await withHubCatalog(async (hub) => {
-    await openDraft(page, { name: "HubRollout", provider: mockModel, seed: { locale: "ru" }, onRpc: hub.onRpc })
-    await page.goto("/page/loginom-gui/catalog")
-    await expect(page.getByRole("heading", { name: "Описать показатели" })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Импорт из файла", exact: true })).toHaveCount(0)
-    expect(await (await hub.request("list", {})).json()).toMatchObject({ output: { status: "ready" } })
+for (const [channel, flags] of [
+  ["dev", "-hub_import"],
+  ["prod", "all"],
+  ["prod", "hub_import"],
+  ["beta", "all"],
+  ["latest", "all"],
+] as const) {
+  test(`Hub import is unavailable in ${channel} with flags ${flags}`, async ({ page }) => {
+    await withHubCatalog(async (hub) => {
+      await openDraft(page, { name: "HubRollout", provider: mockModel, seed: { locale: "ru" }, onRpc: hub.onRpc })
 
-    const archive = (await hub.bundle("one")).toString("base64")
+      const offlineInfo = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/api/rpc/loginom.hub-catalog/offlineInfo",
+      )
 
-    for (const [method, input] of [
-      ["offlineInfo", {}],
-      ["previewBundle", { archive }],
-      ["installBundle", { ticket: crypto.randomUUID(), accepted: true }],
-    ] as const) {
-      expect(await (await hub.request(method, input)).json()).toMatchObject({ type: "rpc.method_not_found" })
-    }
-  }, { importEnabled: false })
-})
+      await page.goto("/page/loginom-gui/catalog")
+      await offlineInfo
+      await expect(page.getByRole("heading", { name: "Описать показатели" })).toBeVisible()
+      await expect.soft(page.getByRole("button", { name: "Импорт из файла", exact: true })).toHaveCount(0)
+      expect(await (await hub.request("list", {})).json()).toMatchObject({ output: { status: "ready" } })
+
+      const archive = (await hub.bundle("one")).toString("base64")
+
+      for (const [method, input] of [
+        ["offlineInfo", {}],
+        ["previewBundle", { archive }],
+        ["installBundle", { ticket: crypto.randomUUID(), accepted: true }],
+      ] as const) {
+        expect.soft(await (await hub.request(method, input)).json(), method)
+          .toMatchObject({ type: "rpc.method_not_found" })
+      }
+    }, { channel, flags })
+  })
+}
 
 test("online Hub preview refuses a skill requiring a newer agent", async () => {
   await withHubCatalog(async (hub) => {
@@ -411,7 +426,7 @@ for (const width of [1440, 390]) {
       await expect(dialog.getByRole("status").getByText("Файл каталога старше загруженного.", { exact: false })).toBeVisible()
       await expect(dialog.getByRole("status").getByText(`Загруженный каталог действует до ${deadline}`, { exact: true })).toBeVisible()
       await expect(dialog.getByText("Уже установлено")).toBeVisible()
-      await expect(dialog.getByRole("button", { name: /Установить/ })).toBeDisabled()
+      await expect(dialog.getByRole("button", { name: "Установить", exact: true })).toBeDisabled()
       await gateScreenshot(page, info, "hub-import-older")
       await close()
 
@@ -453,7 +468,7 @@ for (const width of [1440, 390]) {
 
       await select("incompatible")
       await expect(dialog.getByText("Нужна другая версия приложения.")).toBeVisible()
-      await expect(dialog.getByRole("button", { name: /Установить/ })).toBeDisabled()
+      await expect(dialog.getByRole("button", { name: "Установить", exact: true })).toBeDisabled()
       await gateScreenshot(page, info, "hub-import-incompatible")
     })
   })
