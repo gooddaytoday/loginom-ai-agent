@@ -8,6 +8,16 @@ import { verifyProductSkills } from "@loginom-ai-agent/loginom-host/bundled-skil
 const text = Schema.String
 const nullable = Schema.Union([text, Schema.Null])
 const flag = Schema.Boolean
+export const WindowsSigning = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("none"),
+    identity: Schema.Null,
+    notarized: Schema.Literal(false),
+    note: Schema.Literal("signing: none (как 0.4.5)"),
+  }),
+  Schema.Struct({ status: Schema.Literal("authenticode"), identity: text, notarized: Schema.Literal(false) }),
+])
+
 export const Manifest = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   version: text,
@@ -60,11 +70,10 @@ export const Manifest = Schema.Struct({
     knowledgeEndpoint: Schema.optional(text),
   }),
   updater: Schema.Struct({ feed: nullable, channel: text, previousVersion: nullable }),
-  signing: Schema.Struct({
-    status: Schema.Literals(["unsigned", "ad-hoc"]),
-    identity: nullable,
-    notarized: Schema.Literal(false),
-  }),
+  signing: Schema.Union([
+    WindowsSigning,
+    Schema.Struct({ status: Schema.Literals(["unsigned", "ad-hoc"]), identity: nullable, notarized: Schema.Literal(false) }),
+  ]),
   installation: Schema.Struct({
     scope: Schema.Literals(["machine", "user"]),
     uninstallPolicy: text,
@@ -99,6 +108,12 @@ export function relativePath(value: string) {
 }
 export function decodeManifest(value: unknown) {
   const manifest = Schema.decodeUnknownSync(Manifest, { onExcessProperty: "error" })(value)
+  if (
+    (manifest.signing.status === "authenticode" || manifest.signing.status === "none") &&
+    (manifest.target.platform !== "win32" ||
+      (manifest.signing.status === "authenticode" && !manifest.signing.identity.trim()))
+  )
+    throw Error("RELEASE_WINDOWS_SIGNING_POLICY_INVALID")
   if (
     !/^[a-f0-9]{40}$/.test(manifest.source.commit) ||
     !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(manifest.version) ||
