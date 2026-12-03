@@ -53,6 +53,14 @@ test('studio-ops changes require client-full and live-ui with only s1',t=>{
  assert.match(mixed,/--scenarios loop-pages-offline,loop-pages-rest,rest-get-plain,s1,supernode-calc --pair/);
 });
 
+test('studio-ops changes preserve the default live-ui scenarios required by other paths',t=>{
+ const r=repo(t);r.commit('packages/loginom-runtime/client/lib/observation-pages.mjs');
+ r.commit('packages/loginom-runtime/client/lib/studio-ops/storage-copy.mjs');
+ const text=r.list();
+ assert.deepEqual(ids(text).sort(),['client-full','live-ui']);
+ assert.match(text,/--scenarios s1,s3,s5,n18,n19,n20 --pair/);
+});
+
 for(const path of ['packages/opencode/src/tool.ts','packages/protocol/src/index.ts',
  'packages/loginom-host/src/host-port.ts','packages/loginom-runtime/executor/schemas/action-catalog.schema.json',
  'packages/loginom-runtime/client/lib/node-contracts.mjs']) test(`public/agent stop: ${path}`,t=>{

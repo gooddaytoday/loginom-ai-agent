@@ -214,16 +214,19 @@ def select(paths):
     checks, cases = {}, set()
     # Legacy globs match across slashes. Studio has its own acceptance scope.
     studio_paths = {p for p in paths if p.startswith(C + 'studio-ops/')}
-    if studio_paths:
-        checks = {check: studio_paths.copy() for check in ('client-full', 'live-ui')}
-        cases.add('s1')
-        paths = paths - studio_paths
+    paths = paths - studio_paths
     for patterns, ids, scenarios in RULES:
         matches = sorted(p for p in paths if any(fnmatchcase(p, pattern) for pattern in patterns))
         if matches:
             cases.update(scenarios)
             for check in ids:
                 checks.setdefault(check, set()).update(matches)
+    if studio_paths:
+        # The default live-ui scenarios already include s1.
+        if cases or 'live-ui' not in checks:
+            cases.add('s1')
+        for check in ('client-full', 'live-ui'):
+            checks.setdefault(check, set()).update(studio_paths)
     return checks, sorted(cases) or ['s1', 's3', 's5', 'n18', 'n19', 'n20']
 
 
