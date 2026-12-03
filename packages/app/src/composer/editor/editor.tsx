@@ -29,6 +29,7 @@ import { Loader } from "@opencode/ui/loader"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { Button } from "@opencode/ui/button"
+import { focusElement } from "@opencode/ui/focus"
 import { Keybind } from "@opencode/ui/keybind"
 import { Menu } from "@opencode/ui/menu"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
@@ -1048,7 +1049,17 @@ function ComposerAttachments(props: {
   )
 }
 
-type ComposerAddItems = { render(): JSX.Element; replacesAttachment: boolean }
+type RunFromAddMenu = (action: () => void) => void
+
+type ComposerAddItems = { render(run: RunFromAddMenu): JSX.Element; replacesAttachment: boolean }
+
+function runFromAddMenu(trigger: () => HTMLElement | undefined): RunFromAddMenu {
+  return (action) => {
+    // Layer actions capture the trigger as their return target while the menu item still exists.
+    focusElement(trigger())
+    action()
+  }
+}
 
 function ComposerEditorAddMenu(props: {
   disabled?: boolean
@@ -1066,6 +1077,7 @@ function ComposerEditorAddMenu(props: {
   addItems?: ComposerAddItems
 }) {
   const focus = pointerFocusReturn()
+  let trigger: HTMLElement | undefined
 
   return (
     <Tooltip
@@ -1080,6 +1092,7 @@ function ComposerEditorAddMenu(props: {
       <Menu gutter={6} modal={false} placement="top-start">
         <Menu.Trigger
           {...focus.trigger}
+          ref={trigger}
           as={IconButton}
           data-action="composer-attach"
           type="button"
@@ -1100,7 +1113,7 @@ function ComposerEditorAddMenu(props: {
                 {props.attachLabel}
               </Menu.Item>
             </Show>
-            {props.addItems?.render()}
+            {props.addItems?.render(runFromAddMenu(() => trigger))}
             <Menu.Separator />
             <Menu.Item onSelect={props.onCommands} shortcut="/">
               {props.commandsLabel}
@@ -1724,6 +1737,7 @@ function ComposerEditorTouchBar(props: {
   const i18n = useI18n()
   const view = props.controller.view
   const keep = (event: MouseEvent) => event.preventDefault()
+  let trigger: HTMLElement | undefined
 
   // Docked, the bar is the bottom edge and pads itself for the home indicator, so the shell's main area and a bottom
   // titlebar stop doing so.
@@ -1794,6 +1808,7 @@ function ComposerEditorTouchBar(props: {
               <Menu.Trigger
                 as={IconButton}
                 data-action="composer-attach-file"
+                ref={trigger}
                 type="button"
                 variant="ghost-muted"
                 class="size-11 shrink-0 rounded-lg"
@@ -1807,7 +1822,7 @@ function ComposerEditorTouchBar(props: {
                   <Show when={!items().replacesAttachment}>
                     <Menu.Item onSelect={props.controller.attach}>{i18n.t("ui.promptInput.attachments")}</Menu.Item>
                   </Show>
-                  {items().render()}
+                  {items().render(runFromAddMenu(() => trigger))}
                 </Menu.Content>
               </Menu.Portal>
             </Menu>

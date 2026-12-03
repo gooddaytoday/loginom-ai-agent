@@ -1,6 +1,7 @@
 import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { nodeCounts } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
+import { actionCardFocusClass, holdActionFocus } from "@opencode/ui/focus"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
 import { For, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js"
@@ -157,12 +158,16 @@ export function PackageChangesCard(props: {
     }
   }
 
+  let cardElement: HTMLElement | undefined
+
   async function act(action: Action) {
     const current = session()
 
     if (!current || !ready() || disabled(action)) return
 
-    let actionState = send({ kind: "start", action })
+    let actionState = transition(state(), { kind: "start", action })
+    let finishFocus = actionState.kind === "working" ? holdActionFocus(cardElement) : undefined
+    setState(actionState)
     let replacement: Replacement | undefined
 
     try {
@@ -184,6 +189,7 @@ export function PackageChangesCard(props: {
           return
         }
 
+        finishFocus = holdActionFocus(cardElement)
         actionState = send({ kind: "confirmed" })
       }
 
@@ -285,6 +291,8 @@ export function PackageChangesCard(props: {
       }
 
       send({ kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))), replacement })
+    } finally {
+      finishFocus?.()
     }
   }
 
@@ -327,9 +335,11 @@ export function PackageChangesCard(props: {
 
   return (
     <section
+      ref={cardElement}
+      tabIndex={-1}
       aria-label={ctx.t("changes.title")}
       aria-busy={!ready()}
-      class="grid min-w-0 gap-3 rounded-lg border border-border-weak-base bg-surface-base p-4 text-13-regular"
+      class={`grid min-w-0 gap-3 rounded-lg border border-border-weak-base bg-surface-base p-4 text-13-regular ${actionCardFocusClass}`}
     >
       <Show when={!props.actionsOnly}>
         <header class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -387,22 +397,22 @@ export function PackageChangesCard(props: {
         <div class="flex flex-wrap items-center gap-2">
           <Switch>
             <Match when={outcome().kind === "draft"}>
-              <Button size="small" variant="contrast" disabled={disabled()} onClick={() => void act("save")}>
+              <Button size="small" variant="contrast" data-primary-action disabled={disabled()} onClick={() => void act("save")}>
                 {ctx.t("changes.save")}
               </Button>
             </Match>
             <Match when={outcome().kind === "pendingSave"}>
-              <Button size="small" variant="contrast" disabled={disabled("checkSave")} onClick={() => void act("checkSave")}>
+              <Button size="small" variant="contrast" data-primary-action disabled={disabled("checkSave")} onClick={() => void act("checkSave")}>
                 {ctx.t("changes.checkSave")}
               </Button>
             </Match>
             <Match when={outcome().kind === "pendingReplace"}>
-              <Button size="small" variant="contrast" disabled={disabled("replace")} onClick={() => void act("replace")}>
+              <Button size="small" variant="contrast" data-primary-action disabled={disabled("replace")} onClick={() => void act("replace")}>
                 {ctx.t("changes.resumeReplace")}
               </Button>
             </Match>
             <Match when={outcome().kind === "pendingRestore"}>
-              <Button size="small" variant="contrast" disabled={disabled("restore")} onClick={() => void act("restore")}>
+              <Button size="small" variant="contrast" data-primary-action disabled={disabled("restore")} onClick={() => void act("restore")}>
                 {ctx.t("changes.resumeRestore")}
               </Button>
             </Match>
@@ -419,7 +429,12 @@ export function PackageChangesCard(props: {
             </Button>
           </Show>
           <Show when={["draft", "saved", "replaced", "restored"].includes(outcome().kind)}>
-            <Button size="small" disabled={!session() || !ready()} onClick={() => void openPackage(viewedPackage())}>
+            <Button
+              size="small"
+              data-primary-action={outcome().kind === "draft" ? undefined : ""}
+              disabled={!session() || !ready()}
+              onClick={() => void openPackage(viewedPackage())}
+            >
               {ctx.t(outcome().kind === "saved" ? "changes.open" : "changes.loginom")}
             </Button>
           </Show>

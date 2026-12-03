@@ -122,7 +122,10 @@ export function registerComposer(
             variant="ghost-muted"
             icon={<Icon name="close" />}
             aria-label={ctx.t("composerRemove", { name: props.name })}
-            onClick={props.remove}
+            onClick={() => {
+              props.remove()
+              props.input.focusEditor()
+            }}
           />
         </div>
         <div role="group" aria-label={ctx.t("packages.actions")} class="flex flex-wrap items-center gap-1">

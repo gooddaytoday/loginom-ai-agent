@@ -2,6 +2,7 @@ import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-r
 import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Button } from "@opencode/ui/button"
+import { actionCardFocusClass, holdActionFocus } from "@opencode/ui/focus"
 import { Icon } from "@opencode/ui/icon"
 import { createSignal, onCleanup, Show } from "solid-js"
 import type definition from "../index"
@@ -132,10 +133,13 @@ export default function Block(props: {
     connection() === "ready" &&
     props.session.server.connected
 
+  let card: HTMLElement | undefined
+
   const check = async (writeID?: string) => {
     const operationId = operation()
 
     if (!operationId || !(writeID ? canAccept() : canCheck())) return
+    const finishFocus = holdActionFocus(card)
     dispatch({ type: "check" })
     const sessionID = props.session.id
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(40_000)])
@@ -175,6 +179,7 @@ export default function Block(props: {
     if (writeID && (decoded.issues || result.kind !== "resolved_by_user"))
       ctx.toast.show({ title: ctx.t("failure.acceptFailed"), variant: "error" })
     dispatch({ type: "checked", result })
+    finishFocus()
   }
 
   const retry = async () => {
@@ -250,7 +255,9 @@ export default function Block(props: {
   return (
     <Show when={props.failure.kind === "write" || !props.busy || waiting() || props.retry !== undefined}>
       <section
-        class="flex flex-col gap-2 rounded-lg border border-v2-border-border-muted p-4 text-13-regular text-v2-text-text-base"
+        ref={card}
+        tabIndex={-1}
+        class={`flex flex-col gap-2 rounded-lg border border-v2-border-border-muted p-4 text-13-regular text-v2-text-text-base ${actionCardFocusClass}`}
         role="status"
       >
         <h2 class="flex items-center gap-2 text-14-medium">
@@ -320,6 +327,7 @@ export default function Block(props: {
               {(writeID) => (
                 <Button
                   type="button"
+                  data-primary-action={accepted() ? undefined : ""}
                   variant={accepted() ? "outline" : "submit"}
                   disabled={!canAccept()}
                   onClick={() => void check(writeID())}
@@ -329,13 +337,14 @@ export default function Block(props: {
               )}
             </Show>
             <Show when={pendingCheck() && !acceptWriteID()}>
-              <Button type="button" variant="submit" disabled={!canCheck()} onClick={() => void check()}>
+              <Button type="button" variant="submit" data-primary-action disabled={!canCheck()} onClick={() => void check()}>
                 {ctx.t(props.state.kind === "checking" ? "failure.checking" : "failure.check")}
               </Button>
             </Show>
             <Show when={!acceptWriteID() && !accepted()}>
               <Button
                 type="button"
+                data-primary-action={pendingCheck() ? undefined : ""}
                 variant={pendingCheck() ? "outline" : "submit"}
                 disabled={props.busy || connection() !== "ready" || !canRetry(props.failure, props.state, props.retry)}
                 onClick={() => void retry()}

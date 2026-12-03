@@ -280,6 +280,22 @@ test("confirms replacement on a narrow screen and restores the previous version"
   ])
 })
 
+for (const width of [1440, 390]) {
+  test(`focus after actions: restoring the previous version moves focus to the new action at ${width}px`, async ({ page }) => {
+    const { card } = await setupPackageChanges(page, { width })
+    await card.getByRole("button", { name: "Заменить исходный…" }).click()
+    await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+      .getByRole("button", { name: "Заменить", exact: true }).click()
+    const restore = card.getByRole("button", { name: "Вернуть прежнюю версию", exact: true })
+    await expect(restore).toBeEnabled()
+    await restore.press("Enter")
+    await page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
+      .getByRole("button", { name: "Вернуть прежнюю версию", exact: true }).press("Enter")
+    await expect(card.getByRole("status")).toHaveText("Прежняя версия восстановлена.")
+    await expect(card.getByRole("button", { name: "Посмотреть в Loginom", exact: true })).toBeFocused()
+  })
+}
+
 test("shows settings and connections published by a confirmed package save", async ({ page }, testInfo) => {
   const { card } = await setupPackageChanges(page, { review: "changes" })
   await page.setViewportSize({ width: 1280, height: 1080 })
@@ -2988,14 +3004,18 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
   })
 }
 
-for (const { width, copy } of [
+for (const { width, copy, focusOnly } of [
+  { width: 1440, copy: false, focusOnly: true },
+  { width: 390, copy: false, focusOnly: true },
   { width: 1440, copy: false },
   { width: 390, copy: false },
   { width: 1440, copy: true },
   { width: 390, copy: true },
 ]) {
   test(
-    "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
+    focusOnly
+      ? `focus after actions: follows the write-recovery actions at ${width}px`
+      : "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
     async ({ page }, testInfo) => {
       const operationId = copy ? "interrupted-copy-prepare" : "interrupted-save"
       const lookUpByCall = width === 390 && !copy
@@ -3012,9 +3032,9 @@ for (const { width, copy } of [
         ? "Исход подготовки копии неизвестен. Содержимое копии и исходника, если он есть, принято для дальнейших изменений."
         : "Исход сохранения неизвестен. Текущее содержимое файла принято для дальнейших изменений."
 
-      const prompt = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String }))
-
-      await setupTimeline(page, {
+      const prompt = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String, text: Schema.String }))
+      const admitted = Promise.withResolvers<ReturnType<typeof prompt>>()
+      const timeline = await setupTimeline(page, {
         locale: "ru",
         viewport: { width, height: 900 },
         reducedMotion: true,
@@ -3090,7 +3110,11 @@ for (const { width, copy } of [
             },
           }
         },
-        onPrompt: ({ body }) => void prompts.push(prompt(body).text),
+        onPrompt: ({ body }) => {
+          const entry = prompt(body)
+          prompts.push(entry.text)
+          if (focusOnly) admitted.resolve(entry)
+        },
       })
 
       const accept = page.getByRole("button", { name: "Принять текущее содержимое", exact: true })
@@ -3104,6 +3128,25 @@ for (const { width, copy } of [
       await expect(accept).toBeEnabled()
       expect(checks).toBe(1)
       await expect(page.getByText(blocked, { exact: true })).toBeVisible()
+      if (focusOnly) {
+        const recoveryCard = page.getByRole("status").filter({ has: page.getByText(resolved, { exact: true }) })
+        await expect.soft(accept).toBeFocused()
+        await accept.press("Enter")
+        await expect(recoveryCard).toBeFocused()
+        await proceed.press("Enter")
+        await expect.poll(() => prompts).toHaveLength(1)
+        const interruption = page.getByRole("region", { name: "Ход прерван", exact: true })
+        await expect(interruption).toBeFocused()
+
+        const { id, text } = await admitted.promise
+        await timeline.send([
+          inboxEnqueued({ sessionID, inboxID: id, item: { type: "user", payload: { text }, delivery: "steer" } }),
+          inboxDelivered({ sessionID, inboxID: id }),
+        ])
+        await expect(interruption).toHaveCount(0)
+        await expect(page.getByRole("textbox", { name: "Промпт", exact: true })).toBeFocused()
+        return
+      }
       await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
       await proceed.click()
       await expect(page.getByText("Не удалось подтвердить исход записи в Loginom.")).toBeVisible()

@@ -632,17 +632,15 @@ export default function SchemaPage(props: DiagramProps) {
   }
 
   return (
-    <main class="loginom-schema-page">
-      <div class="loginom-schema-content">
-        <p class="loginom-schema-muted">{props.t("loginom")}</p>
-        <h1>
-          <Show when={changes()} fallback={props.t("packages")}>
-            {(changes) => props.t("schema.changesTitle", { name: changes().packageName })}
-          </Show>
-        </h1>
-        <SchemaDiagram {...props} />
-      </div>
-    </main>
+    <div class="loginom-schema-content">
+      <p class="loginom-schema-muted">{props.t("loginom")}</p>
+      <h1>
+        <Show when={changes()} fallback={props.t("packages")}>
+          {(changes) => props.t("schema.changesTitle", { name: changes().packageName })}
+        </Show>
+      </h1>
+      <SchemaDiagram {...props} />
+    </div>
   )
 }
 

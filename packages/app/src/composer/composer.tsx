@@ -58,12 +58,12 @@ export function Composer(props: {
     })
   })
 
-  const renderAddItems = () => (
+  const renderAddItems = (run: (action: () => void) => void) => (
     <For each={addItems()}>
       {({ entry, actions }) => (
         <Menu.Item
           shortcut={entry.value.keys?.length ? <Keybind keys={[...entry.value.keys]} variant="neutral" /> : undefined}
-          onSelect={() => entry.value.run(actions)}
+          onSelect={() => run(() => entry.value.run(actions))}
         >
           <Show when={entry.value.icon}>{(icon) => <Icon name={icon()} class="text-v2-icon-icon-muted" />}</Show>
           <span class="min-w-0 truncate">{entry.value.title}</span>
