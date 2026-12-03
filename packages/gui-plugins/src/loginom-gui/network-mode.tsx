@@ -110,6 +110,7 @@ export default function ModeSettings(props: {
         </Show>
         <Show when={props.failure}>{(result) => <p role="alert">{t(`network.mode.${result()}`)}</p>}</Show>
       </Show>
+      <p class="text-12-regular text-text-weak">{t(`network.mode.details.${props.network.mode}`)}</p>
       <Show when={props.network.updates}>
         {(policy) => (
           <ui.SettingsRow id="network-updates" title={t("network.updates")} description={t("network.updates.policy")}>

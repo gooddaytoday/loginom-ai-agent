@@ -20,10 +20,9 @@ import { CopyStatus, type CopyStatusRequest } from "@loginom-ai-agent/loginom-ho
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
-import { ResumeWriteCheck, ResumeWriteResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
-import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
@@ -81,6 +80,7 @@ export async function start(input: {
   data: string
   networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
+  browserRecovery?: boolean
   network?: NetworkMode.Mode
   liveNetwork?: NetworkMode.Live
   connect?: () => Promise<Connection>
@@ -104,7 +104,7 @@ export async function start(input: {
         return record ? [record.session] : []
       }),
   ).then((sessions) => sessions.flat())
-  const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
+  const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources, input.browserRecovery) : undefined)
   const current: Started = {
     root,
     resources: input.resources,
@@ -157,13 +157,38 @@ export async function networkMode(config: string) {
   return (current?.closing ? undefined : current?.network) ?? NetworkMode.read(config)
 }
 
+export async function networkSnapshot() {
+  const current = state.current
+  if (current?.liveNetwork && !current.closing) return current.liveNetwork.snapshot()
+}
+
+export const protectModelFetch = <Init extends RequestInit>(
+  send: (input: Request | string | URL, init?: Init) => Promise<Response>,
+) => async (input: Request | string | URL, init?: Init) => {
+  const network = await networkSnapshot()
+  if (!network) return send(input, init)
+  const url = new URL(input instanceof Request ? input.url : input)
+  if (!NetworkMode.allows(network, url))
+    return Response.json({ error: { message: "Model destination is blocked by the network mode" } }, { status: 403 })
+  const caller = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+  const signal = caller ? AbortSignal.any([caller, network.outbound]) : network.outbound
+  signal.throwIfAborted()
+
+  return send(input, {
+    ...init,
+    signal,
+    ...(network.mode === "online" ? {} : { redirect: "error" as const }),
+    ...(network.mode !== "online" && NetworkMode.isLoopback(url) ? { proxy: "" } : {}),
+  })
+}
+
 // Embedded hosts without a live policy retain their configured behavior.
 export async function onlineSignal() {
-  const current = state.current
-  if (current?.liveNetwork && !current.closing) return (await current.liveNetwork.snapshot()).online
+  return (await networkSnapshot())?.online
 }
 
 export const networkClosed = NetworkMode.closed
+export const allowsDestination = NetworkMode.allows
 
 /** Read the conversation's existing runtime without taking a run lease. */
 export async function packageSchema(sessionID: string, target?: typeof PackageWorkflow.Type, signal?: AbortSignal) {
@@ -384,6 +409,11 @@ export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type, si
   return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
 }
 
+export async function acceptWriteOutcome(input: typeof WriteOutcomeAccept.Type, signal: AbortSignal) {
+  const reply = await request("loginom.write-outcome.accept", input, 38_000, signal)
+  return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
+}
+
 export async function checkBeforeContinue(input: typeof ResumeWriteCheck.Type, signal: AbortSignal) {
   const reply = await request("loginom.write-outcome.checkBeforeContinue", input, 40_000, signal)
   return Schema.decodeUnknownSync(ResumeWriteResult)(reply)
@@ -460,13 +490,14 @@ function alive(pid: number) {
 }
 
 // The bundled Node and the Host entry that `build-cli.ts` stages into the resources (`host/node-host.mjs`).
-function nodeHost(root: string, resources: string) {
+function nodeHost(root: string, resources: string, browserRecovery?: boolean) {
   return () =>
     launchNodeHost({
       node: join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"),
       entry: join(resources, "host", "node-host.mjs"),
       root,
       resources,
+      browserRecovery,
       onConnectionApplication: (outcome, event) => applicationListeners.forEach((listener) => listener(outcome, event)),
       // As the Desktop Host of 0.4, the user sees the browser at work. The product CLI's `run --headless` reaches only the
       // private server of that run (B2.7a4b): the profile's service started its Host before, for every client. Strict

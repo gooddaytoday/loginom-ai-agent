@@ -3,7 +3,7 @@ import { verifyUpdateSignature } from "@loginom-ai-agent/product/update-signatur
 import { parseUpdateInfo, resolveFiles } from "electron-updater/out/providers/Provider.js"
 import { GenericProvider } from "electron-updater/out/providers/GenericProvider.js"
 import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js"
-import type { AppUpdater, UpdateInfo } from "electron-updater"
+import type { AppUpdater, CancellationToken, UpdateInfo } from "electron-updater"
 import { Predicate, Schema } from "effect"
 import { isUpdateTransportError, updateAssetUrl, updateKeys, UpdateHttpError, UpdateTransportError, type UpdateSource } from "../update-feed"
 
@@ -191,12 +191,14 @@ export async function downloadSignedUpdate(
   selected: SelectedUpdate,
   fallback: () => Promise<SelectedUpdate | undefined>,
   preferArm64 = false,
+  cancellation?: CancellationToken,
 ) {
   updater.allowDowngrade = false
 
   try {
-    return await updater.downloadUpdate()
+    return await updater.downloadUpdate(cancellation)
   } catch (error) {
+    if (cancellation?.cancelled) throw error
     if (selected.source !== "github" || !(error instanceof Error) || !isUpdateTransportError(error)) throw error
     const next = await fallback()
 
@@ -205,10 +207,11 @@ export async function downloadSignedUpdate(
     // the UI. It needs the same signed target, rollout and minimum version.
     matchUpdateManifest(selected.signed, next.signed)
 
+    if (cancellation?.cancelled) throw error
     if (!(await checkAutomaticUpdate(updater, next, preferArm64))) throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
 
     try {
-      return await updater.downloadUpdate()
+      return await updater.downloadUpdate(cancellation)
     } catch (error) {
       if (!(error instanceof Error) || !isUpdateTransportError(error)) throw error
       throw Error("LOGINOM_UPDATE_SOURCES_UNAVAILABLE (github; generic download)")

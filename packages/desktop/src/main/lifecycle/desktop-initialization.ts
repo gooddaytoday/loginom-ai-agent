@@ -30,8 +30,8 @@ export const layer = (network: Snapshot) =>
       // its IPC port do not wait for them.
       yield* Effect.forkScoped(prepareApplicationEnvironment(network.mode).pipe(Effect.andThen(logging.startNetwork)))
       yield* Effect.promise(() => app.whenReady())
-      const systemProxy = yield* startSystemProxy(lifecycle.state, desktopProxyPreference(storage.state), network.mode)
-      yield* prepareDesktop(network.policy.kind === "invalid")
+      const systemProxy = yield* startSystemProxy(lifecycle.state, desktopProxyPreference(storage.state), network)
+      yield* prepareDesktop(network.mode === "device")
       marks.init = Date.now()
 
       return Service.of({

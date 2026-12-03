@@ -92,3 +92,27 @@ test("Desktop resolves the saved service config directory with the same machine 
     await rm(config, { recursive: true, force: true })
   }
 })
+
+test("the machine allows exact organization origins and always confines device mode to loopback", () => {
+  const policy = MachinePolicy.parse(
+    '{"allowedDestinations":["https://models.example.test:8443","http://192.0.2.10"]}',
+    "policy.json",
+  )
+  expect(policy.kind).toBe("valid")
+  for (const [url, allowed] of [
+    ["https://models.example.test:8443/chat", true],
+    ["http://192.0.2.10/v1", true],
+    ["https://models.example.test/chat", false],
+    ["https://other.models.example.test:8443/chat", false],
+    ["http://192.0.2.11/v1", false],
+    ["http://localhost:9000/v1", true],
+    ["http://[::1]:9000/v1", true],
+    ["http://127.0.0.2:9000/v1", true],
+    ["http://127.0.0.1.example.test:9000/v1", false],
+  ] as const) {
+    expect(NetworkMode.allows({ mode: "intranet", policy }, new URL(url))).toBe(allowed)
+  }
+  expect(NetworkMode.allows({ mode: "device", policy }, new URL("https://models.example.test:8443"))).toBe(false)
+  expect(MachinePolicy.parse('{"allowedDestinations":["https://example.test/only-this-path"]}', "policy.json").kind)
+    .toBe("invalid")
+})

@@ -553,6 +553,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
+          if (write) await service.verifyAcceptedWrite(write, runtime)
           if (write) await writes?.dispatch(write)
           if (cancelled || state.closed || run.released) {
             if (write?.status === "not_applied") await writes?.finish(write, "not_applied")
@@ -868,6 +869,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         const stepWrite = stepWriteTool(input.name, args)
         const lost = lostStepReplies.get(run.chat)
         if (stepWrite && lost) throw uncertainCall(lost.operationId)
+        const copyPreparation = input.name === prepareTool.name && args && typeof args === "object" &&
+          "copy_for_edit" in args && args.copy_for_edit === true
         const callArgs = stepWrite && input.name === "dock_action_run" && args && typeof args === "object"
           && (!("operation_id" in args) || args.operation_id === undefined)
           ? { ...args, operation_id: randomUUID() }
@@ -988,6 +991,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const requestID = data.id
           const stepProgress = "stepProgress" in input && input.stepProgress === true
           if (writes && write) {
+            await service.verifyAcceptedWrite(write, runtime)
+            if (packageAborted()) throw Error("LOGINOM_RUN_ABORTED")
             if (!resumingWrite) await writes.dispatch(write)
             if (state.closed || run.released || run.packagePreparation?.signal.aborted ||
               (preparation?.waited && Date.now() >= preparation.deadline) || !service.hasRuntime(lease.generation, run.chat)) {
@@ -1019,6 +1024,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(write ? { writeReceipt: {
                 ...write.receipt,
                 ...(write.effect === "save" && { saveProof: { id: write.id, path: write.baseline.packagePath } }),
+                ...(write.operation === "dock_prepare" && write.copyRetryKey && { copyWriteID: write.id }),
               } } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
@@ -1077,6 +1083,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             }
           }
           const recoveryRequired = result.recoveryPending && !("activeWork" in result && result.activeWork === true)
+          if (recoveryRequired && write?.effect === "save") {
+            service.markRuntimeStale(run.chat)
+            await service.retireRuntime(run.chat)
+            throw uncertainCall(stepId)
+          }
           if (recoveryRequired && !writes) await abandon(run)
           const readCleanupPending = "readCleanupPending" in result && result.readCleanupPending === true
           if (recoveryRequired || readCleanupPending)
@@ -1156,7 +1167,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           if (writes && dispatched && write) {
             service.markRuntimeStale(run.chat)
-            throw uncertainCall(stepId)
+            throw uncertainCall(stepId ?? (copyPreparation ? write.receipt.operationID ?? undefined : undefined))
           }
           if (error instanceof Error && error.message === "LOGINOM_RUNTIME_UNAVAILABLE") throw error
           // A journal write failure precedes runtime dispatch and cannot establish

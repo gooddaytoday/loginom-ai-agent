@@ -45,14 +45,17 @@ const output = (tool: string) => `Completed ${tool}.\n${"detail line\n".repeat(8
 function contextTurn(status: "running" | "completed") {
   return [
     userMessage(),
-    assistantMessage([
-      ...contextTools.map((tool) =>
-        status === "running"
-          ? toolPart(tool.id, tool.tool, "running", tool.input)
-          : toolPart(tool.id, tool.tool, "completed", tool.input, { output: output(tool.tool) }),
-      ),
-      textPart("prt_after_context", "This assistant text is immediately after the explored context group."),
-    ]),
+    assistantMessage(
+      [
+        ...contextTools.map((tool) =>
+          status === "running"
+            ? toolPart(tool.id, tool.tool, "running", tool.input)
+            : toolPart(tool.id, tool.tool, "completed", tool.input, { output: output(tool.tool) }),
+        ),
+        textPart("prt_after_context", "This assistant text is immediately after the explored context group."),
+      ],
+      { completed: status === "completed" },
+    ),
   ]
 }
 
@@ -132,7 +135,9 @@ test("keeps a grouped tool summary stable as its calls complete", async ({ page 
   const context = page.locator(contextSelector)
   const label = "Used 4 Read, Glob, Grep, List"
   const trigger = context.locator(':scope > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
-  await expect(trigger).toHaveAccessibleName(label)
+  const labelView = context.locator('[data-component="context-tool-group-trigger"]')
+  await expect(labelView).toBeVisible()
+  await expect(labelView).toHaveAttribute("aria-label", label)
   // Open the group so each call shows whether it is still running.
   await trigger.click()
 
@@ -163,7 +168,7 @@ test("keeps a grouped tool summary stable as its calls complete", async ({ page 
   }
 
   for (const tool of contextTools) await expect(status(tool.tool)).toHaveAttribute("data-active", "false")
-  await expect(trigger).toHaveAccessibleName(label)
+  await expect(labelView).toHaveAttribute("aria-label", label)
   const trace = await stopVisualProbe<keyof typeof regions>(page)
 
   const labels = trace.samples

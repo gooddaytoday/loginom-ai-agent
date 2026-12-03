@@ -713,7 +713,7 @@ for (const reload of [false, true]) {
 }
 
 for (const newTimeline of [false, true]) {
-  test(`keeps the confirmation active while the final reply is updated (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
+  test(`keeps the confirmation active when final reply text is replayed (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
     const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, { newTimeline })
     const replace = card.getByRole("button", { name: "Заменить исходный…" })
     const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
@@ -732,8 +732,10 @@ for (const newTimeline of [false, true]) {
     await replace.click()
     await expect(dialog).toBeVisible()
     await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
-    await timeline.send(partUpdated({ ...textPart(finalPartID, "Сценарий продаж обновлён."), messageID: finalMessageID }))
-    await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeAttached()
+    const staleReply = "Сценарий продаж обновлён."
+    await timeline.send(partUpdated(textPart(finalPartID, staleReply, finalMessageID)))
+    await expect(page.getByText("Внёс изменения в копию пакета.", { exact: true })).toBeAttached()
+    await expect(page.getByText(staleReply, { exact: true })).toHaveCount(0)
     await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
     expect(calls).toEqual([])
     await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
@@ -1727,11 +1729,16 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   const step = assistantMessage([], result)
   const read = retryReadPart(runningRead)
   await timeline.transport.waitForConnection()
+  // The read step ends with tool-calls; the turn then ends with a text step while the receipt is still pending.
   await timeline.send([
     stepStarted(step),
     ...partUpdated({ ...read, messageID: result.id }),
-    messageUpdated(step),
+    messageUpdated({ ...step, finish: "tool-calls" }),
   ])
+  const answered = { id: "msg_loginom_retried_answer", parentID: retryID, created: 1700000005500 }
+  const answer = assistantMessage([], answered)
+  const note = textPart("prt_loginom_retried_answer", "Чтение ещё выполняется.", answered.id)
+  await timeline.send([stepStarted(answer), ...partUpdated(note), messageUpdated(answer)])
   await timeline.waitForPart(read.id)
   await expect(pending).toBeVisible()
   await expect(succeeded).toHaveCount(0)
@@ -1744,8 +1751,14 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
     { operation_id: "new-read" },
     { metadata: completedRead },
   )
-  const pollEvents = partUpdated({ ...poll, messageID: result.id })
-  history.push(assistantMessage([read, poll], result))
+  const waited = { id: "msg_loginom_retried_wait", parentID: retryID, created: 1700000006000 }
+  const wait = assistantMessage([], waited)
+  const pollEvents = [stepStarted(wait), ...partUpdated({ ...poll, messageID: waited.id }), messageUpdated(wait)]
+  history.push(
+    { ...assistantMessage([read], result), finish: "tool-calls" },
+    assistantMessage([note], answered),
+    assistantMessage([poll], waited),
+  )
   await timeline.send(pollEvents)
   await expect(succeeded).toBeVisible()
   const receiptRow = page.locator('[data-timeline-part-id="prt_loginom_read_poll"]')
@@ -2519,7 +2532,12 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
   await expect(page.locator('[data-timeline-part-id="prt_hidden_execute"]')).toHaveCount(0)
   expect(loadedOlderPage).toBe(0)
 
-  await timeline.send(partUpdated({ ...inspection("prt_cold_resolved", operationId), messageID: latest.id }))
+  const resolved = assistantMessage([], { id: "msg_cold_resolved", created: 1700000004000 })
+  await timeline.send([
+    stepStarted(resolved),
+    ...partUpdated({ ...inspection("prt_cold_resolved", operationId), messageID: resolved.id }),
+    messageUpdated(resolved),
+  ])
   await expect(page.locator('[data-timeline-part-id="prt_cold_resolved"]')).toBeVisible()
   await expect(button).toHaveCount(0)
   await expect(attention).toHaveCount(0)
@@ -2645,8 +2663,10 @@ test("Loginom: never offers a successful historical write retry again", async ({
   await page.reload()
   await expect(page.getByRole("button", { name: "Проверить состояние", exact: true })).toBeEnabled()
   await expect(page.locator('[data-timeline-part-id="prt_old_not_applied"]')).toHaveCount(0)
-  await timeline.send(
-    partUpdated({
+  const resolved = assistantMessage([], { id: "msg_new_resolution", created: 1700000006000 })
+  await timeline.send([
+    stepStarted(resolved),
+    ...partUpdated({
       ...toolPart(
         "prt_new_resolution",
         "loginom_dock_operation_inspect",
@@ -2656,9 +2676,10 @@ test("Loginom: never offers a successful historical write retry again", async ({
           metadata: { loginom: { v: 1, operationId: "other-unresolved", state: "settled", status: "SUCCEEDED" } },
         },
       ),
-      messageID: latest.id,
+      messageID: resolved.id,
     }),
-  )
+    messageUpdated(resolved),
+  ])
 
   await expect(page.locator('[data-timeline-part-id="prt_new_resolution"]')).toBeVisible()
   await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
@@ -2960,6 +2981,153 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
     await expect(confirmed).toHaveCount(0)
     await expect(page.locator('[data-timeline-part-id="prt_old_read"]')).toHaveCount(0)
   })
+}
+
+for (const { width, copy } of [
+  { width: 1440, copy: false },
+  { width: 390, copy: false },
+  { width: 1440, copy: true },
+  { width: 390, copy: true },
+]) {
+  test(
+    "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
+    async ({ page }, testInfo) => {
+      const operationId = copy ? "interrupted-copy-prepare" : "interrupted-save"
+      const lookUpByCall = width === 390 && !copy
+      const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
+      let accepted = false
+      let checks = 0
+      const prompts: string[] = []
+
+      const blocked = copy
+        ? "Исход подготовки копии неизвестен. Текущее содержимое копии и исходника, если он есть, станет исходным для дальнейших изменений."
+        : "Исход сохранения неизвестен. Текущее содержимое файла станет исходным для дальнейших изменений."
+
+      const resolved = copy
+        ? "Исход подготовки копии неизвестен. Содержимое копии и исходника, если он есть, принято для дальнейших изменений."
+        : "Исход сохранения неизвестен. Текущее содержимое файла принято для дальнейших изменений."
+
+      const prompt = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String }))
+
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 900 },
+        reducedMotion: true,
+        sessionMessages: [
+          userMessage([userText(copy ? "Открой копию пакета." : "Сохрани пакет.")]),
+          assistantMessage([
+            // Only the narrow Save case looks the step up by call ID, so its tool part is still running.
+            lookUpByCall
+              ? toolPart("prt_interrupted_save", "loginom_dock_action_run", "running", {
+                  action_key: "package.save_checkpoint",
+                  operation_id: operationId,
+                })
+              : toolPart(
+                  "prt_interrupted_save",
+                  copy ? "loginom_dock_prepare" : "loginom_dock_action_run",
+                  "error",
+                  copy
+                    ? {
+                        intent: "open_package",
+                        copy_for_edit: true,
+                        package_path: "/fixture/package.lgp",
+                        operation_id: operationId,
+                      }
+                    : { action_key: "package.save_checkpoint", operation_id: operationId },
+                  {
+                    error: "LOGINOM_CALL_UNCERTAIN",
+                    metadata: { loginom: { v: 1, operationId, state: "settled", status: "AMBIGUOUS" } },
+                  },
+                ),
+          ]),
+          {
+            id: "msg_save_interrupted",
+            type: "idle",
+            outcome: "interrupted",
+            time: { created: 1700000010000 },
+            interruption: { reason: "restart" },
+          },
+        ],
+        onRpc({ rpcID, method, body }) {
+          if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
+          if (rpcID === "loginom.appVerified" && method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+
+          if (rpcID === "loginom.package-state" && method === "snapshot")
+            return {
+              output: { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null },
+            }
+
+          if (rpcID !== "loginom.write-outcome") return
+
+          if (method === "checkBeforeContinue")
+            return {
+              output: accepted ? { ready: true, ...(copy ? { resolvedCopyByUser: true } : { resolvedByUser: true }) } : { ready: false },
+            }
+
+          if (method === "accept") {
+            expect(body).toMatchObject({ input: { sessionID, writeID } })
+            accepted = true
+          } else if (method === "check") {
+            checks++
+            expect(body).toMatchObject({
+              input: lookUpByCall || copy ? { sessionID, callID: "prt_interrupted_save" } : { sessionID, operationId },
+            })
+          } else return
+
+          return {
+            output: {
+              operationId,
+              writeID,
+              status: accepted ? "resolved_by_user" : "unknown",
+              acceptAvailable: true,
+            },
+          }
+        },
+        onPrompt: ({ body }) => void prompts.push(prompt(body).text),
+      })
+
+      const accept = page.getByRole("button", { name: "Принять текущее содержимое", exact: true })
+      const acceptAgain = page.getByRole("button", { name: "Принять текущее содержимое заново", exact: true })
+      const check = page.getByRole("button", { name: "Проверить состояние", exact: true })
+      const proceed = page.getByRole("button", { name: "Продолжить", exact: true })
+      await expect(check).toBeEnabled()
+      await expect(accept).toHaveCount(0)
+      expect(checks).toBe(0)
+      await check.click()
+      await expect(accept).toBeEnabled()
+      expect(checks).toBe(1)
+      await expect(page.getByText(blocked, { exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
+      await proceed.click()
+      await expect(page.getByText("Не удалось подтвердить исход записи в Loginom.")).toBeVisible()
+      expect(prompts).toEqual([])
+      await accept.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath((copy ? "copy" : "save") + "-unknown-" + width + ".png"), animations: "disabled" })
+
+      await accept.click()
+      await expect(page.getByText(resolved, { exact: true })).toBeVisible()
+      await expect(page.getByRole("heading", { name: "Шаг применён" })).toHaveCount(0)
+      await page.reload()
+      await expect(check).toBeEnabled()
+      await expect(acceptAgain).toHaveCount(0)
+      expect(checks).toBe(1)
+      await check.click()
+      await expect(page.getByText(resolved, { exact: true })).toBeVisible()
+      await expect(acceptAgain).toBeEnabled()
+      expect(checks).toBe(2)
+      await proceed.click()
+      await expect
+        .poll(() => prompts)
+        .toEqual([
+          "Продолжи прерванный ход. Сначала проверь текущее состояние в Loginom и не повторяй подтверждённые изменения. " +
+            (copy
+              ? "Исход прежней подготовки копии неизвестен. Пользователь принял текущее содержимое копии и исходника, если он доступен. Сначала прочитай пакет заново."
+              : "Исход прежнего сохранения неизвестен. Пользователь принял текущее содержимое файла. Сначала прочитай пакет заново."),
+        ])
+    },
+  )
 }
 
 test("Loginom: error text without a valid operation does not offer write recovery", async ({ page }) => {

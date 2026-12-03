@@ -22,7 +22,10 @@ const session = (viewed: number): SessionInfo => ({
   location: { directory: "/project" },
 })
 
-function transcriptFixture(snapshot: () => SessionMessageAssistant[] | Promise<SessionMessageAssistant[]>) {
+function transcriptFixture(
+  snapshot: () => SessionMessageAssistant[] | Promise<SessionMessageAssistant[]>,
+  onError?: CreateDataInput["onError"],
+) {
   const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
   const api = OpenCode.make({
     baseUrl: "http://opencode.local",
@@ -32,6 +35,7 @@ function transcriptFixture(snapshot: () => SessionMessageAssistant[] | Promise<S
     data: createData({
       api: () => api,
       directory: "/project",
+      onError,
       event: {
         on: () => () => {},
         listen(handler) {
@@ -515,6 +519,100 @@ test("keeps deltas across a stale transcript read until the missing fragment app
     textDelta("!", 4)
     expect(answer()).toEqual([{ type: "text", text: "Hello!" }])
   } finally {
+    setup.dispose()
+  }
+})
+
+test.each([
+  ["ended", "open snapshot"],
+  ["failed", "open snapshot"],
+  ["ended", "failed read"],
+] as const)("reconciles an ordinal gap after the step has %s (%s)", async (status, outcome) => {
+  const sessionID = "ses_refresh"
+  const assistantMessageID = "msg_answer"
+  const message = { sessionID, assistantMessageID }
+  const first = { type: "text" as const, text: "First." }
+  const opened: SessionMessageAssistant = {
+    id: assistantMessageID,
+    type: "assistant",
+    agent: "build",
+    model: { providerID: "test", id: "gate" },
+    time: { created: 1 },
+    content: [first],
+  }
+  const recovering = Promise.withResolvers<void>()
+  const snapshot = Promise.withResolvers<SessionMessageAssistant[]>()
+  const reportedError = Promise.withResolvers<unknown>()
+  let read: () => SessionMessageAssistant[] | Promise<SessionMessageAssistant[]> = () => [opened]
+  const setup = transcriptFixture(() => read(), reportedError.resolve)
+  const transcript = setup.data.session.message
+  const answer = () => unwrap(transcript.get(sessionID, assistantMessageID))
+  const terminal = { id: "evt_step_closed", created: 6, durable: { aggregateID: sessionID, seq: 5, version: 1 } }
+  const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+
+  try {
+    await transcript.sync(sessionID)
+    read = () => {
+      recovering.resolve()
+      return snapshot.promise
+    }
+    // The durable start for ordinal 1 was missed. Its live delta triggers the reread.
+    setup.emit({
+      id: "evt_second_delta",
+      created: 4,
+      type: "session.text.delta",
+      data: { ...message, ordinal: 1, delta: "Second." },
+    })
+    await recovering.promise
+    const refresh = transcript.sync(sessionID)
+    setup.emit(
+      status === "ended"
+        ? { ...terminal, type: "session.step.ended", data: { ...message, finish: "stop", cost: 0, tokens } }
+        : {
+            ...terminal,
+            type: "session.step.failed",
+            data: { ...message, error: { type: "provider.rate-limit", message: "Rate limit." } },
+          },
+    )
+    expect(answer()).toMatchObject({ time: { completed: 6 }, content: [first] })
+
+    const openSnapshot: SessionMessageAssistant = { ...opened, content: [first, { type: "text", text: "" }] }
+    if (outcome === "failed read") {
+      snapshot.reject(new Error("Transcript read failed"))
+      await expect(refresh).rejects.toThrow("Transcript read failed")
+      expect(await reportedError.promise).toBeInstanceOf(Error)
+      expect(answer()).toMatchObject({ time: { completed: 6 }, finish: "stop", content: [first] })
+
+      read = () => [openSnapshot]
+      transcript.invalidate(sessionID)
+      await transcript.sync(sessionID)
+    } else {
+      snapshot.resolve([openSnapshot])
+      await refresh
+    }
+
+    expect(answer()).toMatchObject({
+      time: { completed: 6 },
+      finish: status === "ended" ? "stop" : "error",
+      content: [first, { type: "text", text: outcome === "failed read" ? "" : "Second." }],
+    })
+
+    read = () => [
+      {
+        ...opened,
+        time: { created: 1, completed: 6 },
+        finish: status === "ended" ? "stop" : "error",
+        content: [first, { type: "text", text: "Second, in full." }],
+      },
+    ]
+    transcript.invalidate(sessionID)
+    await transcript.sync(sessionID)
+    expect(answer()).toMatchObject({
+      time: { completed: 6 },
+      content: [first, { type: "text", text: "Second, in full." }],
+    })
+  } finally {
+    snapshot.resolve([])
     setup.dispose()
   }
 })
