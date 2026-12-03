@@ -108,6 +108,58 @@ test("offline pending judge respects busy and quarantined homes without invoking
   } finally { await holder.close(); await rm(root, { recursive: true, force: true }) }
 })
 
+test("offline judge checks its registered home under lease and releases an unused home on refusal", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-registered-judge-"))
+  try {
+    const item = await pendingJudgeFixture(root)
+    const file = item.config.slotsFile!
+    const home = item.fixture.slots.judge.codexHome
+    await writeLeaseReceipt(file, { ...item.fixture.slots, judge: { codexHome: home, runnerAuthBinding: "fixture-judge" } })
+    const registry = path.join(root, "registry.json")
+    await writeLeaseReceipt(registry, { state: root, profiles: [] })
+    const run = () => Bun.$`${process.execPath} -e ${`
+      import { runOfflineJudge } from "./src/judge-environment"
+      const [config,locks,pending]=JSON.parse(process.argv[1])
+      try { await runOfflineJudge(config,locks,pending) }
+      catch(error) { console.error(error.message); process.exit(2) }
+    `} ${JSON.stringify([item.config, item.fixture.lockRoot, item.resultFile])}`
+      .cwd(evalsRoot).env({ ...process.env, RUNNER_AUTH_REGISTRY: registry }).quiet().nothrow()
+    const blocked = await run()
+    expect([blocked.exitCode, blocked.stderr.toString().trim()]).toEqual([2, "RUNNER_AUTH_BLOCKED"])
+    expect(await Bun.file(item.trace).exists()).toBe(false)
+    expect((await readResourceReservation({ key: `judge:${home}`, lockRoot: item.fixture.lockRoot }))?.state).toBe("released")
+
+    await writeLeaseReceipt(path.join(home, "auth.json"), { auth_mode: "chatgpt", tokens: { account_id: "fixture-account", refresh_token: "fixture" } })
+    await writeLeaseReceipt(registry, { state: root, profiles: [{ id: "fixture", role: "judge", kind: "codex",
+      family: "fixture", binding: "fixture-judge", account: "fixture", uid: process.getuid!(), store: home,
+      principal: "fixture-account", probe: ["/usr/bin/printf", "Logged in using ChatGPT\n"] }] })
+    const accepted = await run()
+    expect([accepted.exitCode, accepted.stderr.toString()]).toEqual([0, ""])
+    expect(await Bun.file(item.trace).exists()).toBe(true)
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test("offline judge retains its home when the native auth probe outcome is unverified", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-judge-probe-unverified-")), fixture = await parallelFixture(root)
+  const home = fixture.slots.judge.codexHome, file = path.join(root, "slots.json"), registry = path.join(root, "registry.json")
+  const priorRegistry = process.env.RUNNER_AUTH_REGISTRY
+  try {
+    process.env.RUNNER_AUTH_REGISTRY = registry
+    await writeLeaseReceipt(file, { ...fixture.slots, judge: { codexHome: home, runnerAuthBinding: "fixture" } })
+    await writeLeaseReceipt(path.join(home, "auth.json"), { auth_mode: "chatgpt", tokens: { account_id: "fixture-account", refresh_token: "fixture" } })
+    await writeLeaseReceipt(registry, { state: root, profiles: [{ id: "fixture", role: "judge", kind: "codex",
+      family: "fixture", binding: "fixture", account: "fixture", uid: process.getuid!(), store: home,
+      principal: "fixture-account", probe: ["/usr/bin/false"] }] })
+    const config = loadConfig(["--calibrate"], { EVAL_SLOTS_FILE: file, JUDGE_MODEL: "fake", EVAL_JUDGE_COMMAND: "/usr/bin/false" })
+    await expect(runOfflineJudge(config, fixture.lockRoot)).rejects.toThrow("RUNNER_AUTH_UNVERIFIED")
+    expect((await readResourceReservation({ key: `judge:${home}`, lockRoot: fixture.lockRoot }))?.state).toBe("retained")
+  } finally {
+    if (priorRegistry === undefined) delete process.env.RUNNER_AUTH_REGISTRY
+    else process.env.RUNNER_AUTH_REGISTRY = priorRegistry
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("offline pending judge uses the saved invoke budget and refuses an exhausted attempt", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "evals-pending-budget-"))
   try {

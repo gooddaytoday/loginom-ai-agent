@@ -114,7 +114,7 @@ export function failureKind(input: { exitCode: number; errors: string[]; errorTe
 }
 export type FailureKind = ReturnType<typeof failureKind>
 
-const droppedChildEnv = /^(LOGINOM_|EVAL_|JUDGE_|FAKE_CODEX_)/
+const droppedChildEnv = /^(LOGINOM_|EVAL_|JUDGE_|FAKE_CODEX_|RUNNER_AUTH_)/
 
 export function agentCommand(config: EvalConfig, env: Record<string, string | undefined> = process.env): {
   mode: EvalConfig["agent"]["cliMode"]; cmd: string[]; cwd: string; env: Record<string, string>

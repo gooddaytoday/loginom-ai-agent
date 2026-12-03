@@ -1,6 +1,7 @@
 import path from "node:path"
 import { lstat } from "node:fs/promises"
 import { loadConfig, type EvalConfig } from "./config"
+import { checkRunnerAuth } from "./runner-auth"
 import { agentCommand } from "./cli"
 import { EvalFailure } from "./fail"
 import { globalLockRoot, readLeaseReceipt, writeLeaseReceipt } from "./lease"
@@ -28,6 +29,10 @@ export async function verifyEnvironment(input: { slotsFile: string; parallel: nu
 
 export async function scopedSlotConfig(config: EvalConfig, file: SlotFile, lease: SlotLease) {
   const prepared = await readUserPreparation(file, lease, path.join(file.controller.stateDir, `prepare-${lease.slot.id}.secret.json`))
+  // Once a registry map is configured, an unbound slot must not silently skip the check.
+  const binding = file.auth?.runnerAuthBinding ?? file.runnerAuthBuilders?.[lease.slot.id]
+  if (binding === undefined && file.runnerAuthBuilders && !file.auth) throw new EvalFailure("SLOT_RUNNER_AUTH_BINDING", 2)
+  await checkRunnerAuth("builder", binding, file.auth?.sharedDir ?? lease.slot.profileDir)
   const credentials = await Bun.file(prepared.secretFile).json() as { username: string; password: string }
   return { ...config, profileDir: lease.slot.profileDir, auth: file.auth, artifactSource: "docker",
     agent: { ...config.agent, workspaceRoot: lease.slot.workspaceRoot }, loginom: { ...config.loginom,

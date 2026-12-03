@@ -36,8 +36,9 @@ export type SlotFile = {
   version: 2
   server: { container: string; studioContainer: string; url: string; network: string; alias: string; storageRoot: string; backupRoot: string }
   controller: { stateDir: string; adminCredentialsFile: string }
-  auth?: { sharedDir: string }
-  judge: { codexHome: string }
+  auth?: { sharedDir: string; runnerAuthBinding?: string }
+  runnerAuthBuilders?: Record<string, string>
+  judge: { codexHome: string; runnerAuthBinding?: string }
   slots: SlotDefinition[]
 }
 
@@ -49,6 +50,7 @@ export function parseSlots(value: unknown, parallel: number): SlotFile {
   const server = record(input.server)
   const controller = record(input.controller)
   const judge = record(input.judge)
+  const auth = input.auth === undefined ? undefined : record(input.auth)
   const file: SlotFile = {
     version: 2,
     server: {
@@ -56,8 +58,10 @@ export function parseSlots(value: unknown, parallel: number): SlotFile {
       network: text(server.network), alias: text(server.alias), storageRoot: text(server.storageRoot), backupRoot: text(server.backupRoot),
     },
     controller: { stateDir: text(controller.stateDir), adminCredentialsFile: text(controller.adminCredentialsFile) },
-    judge: { codexHome: text(judge.codexHome) },
-    ...(input.auth === undefined ? {} : { auth: { sharedDir: text(record(input.auth).sharedDir) } }),
+    judge: { codexHome: text(judge.codexHome),
+      ...(judge.runnerAuthBinding !== undefined && { runnerAuthBinding: runnerAuthBinding(judge.runnerAuthBinding) }) },
+    ...(auth && { auth: { sharedDir: text(auth.sharedDir),
+      ...(auth.runnerAuthBinding !== undefined && { runnerAuthBinding: runnerAuthBinding(auth.runnerAuthBinding) }) } }),
     slots: input.slots.map(value => {
       const slot = record(value)
       return { id: identifier(slot.id), username: identifier(slot.username), profileDir: text(slot.profileDir), workspaceRoot: text(slot.workspaceRoot), historyDir: text(slot.historyDir) }
@@ -72,6 +76,15 @@ export function parseSlots(value: unknown, parallel: number): SlotFile {
     throw new EvalFailure("SLOT_ID_DUPLICATE", 2)
   if (new Set(file.slots.map(slot => slot.username)).size !== file.slots.length)
     throw new EvalFailure("SLOT_USER_DUPLICATE", 2)
+  if (input.runnerAuthBuilders !== undefined) {
+    if (file.auth) throw new EvalFailure("SLOT_RUNNER_AUTH_BINDING", 2)
+    const bindings: Record<string, string> = Object.create(null)
+    for (const [id, binding] of Object.entries(record(input.runnerAuthBuilders))) {
+      if (!file.slots.some(slot => slot.id === id)) throw new EvalFailure("SLOT_RUNNER_AUTH_BINDING", 2)
+      bindings[id] = runnerAuthBinding(binding)
+    }
+    file.runnerAuthBuilders = bindings
+  }
   validatePaths(file)
   return file
 }
@@ -96,7 +109,7 @@ export async function loadJudgeEnvironment(file: string) {
   validatePaths(canonical, [await canonicalPath(path.resolve(file))])
   await Promise.all([input.controller.stateDir, input.judge.codexHome, canonical.controller.stateDir, canonical.judge.codexHome]
     .map(value => requirePrivatePath(value, false)))
-  return { codexHome: canonical.judge.codexHome, stateDir: canonical.controller.stateDir }
+  return { ...canonical.judge, stateDir: canonical.controller.stateDir }
 }
 
 // Resource observation reads configuration metadata; it never admits users or reads their credentials.
@@ -272,6 +285,12 @@ function identifier(value: unknown) {
   return text(value)
 }
 
+function runnerAuthBinding(value: unknown) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value))
+    throw new EvalFailure("SLOT_RUNNER_AUTH_BINDING", 2)
+  return value
+}
+
 async function readSlotFile(file: string, parallel: number) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => {
     throw new EvalFailure("SLOTS_FILE_PRIVATE", 2)
@@ -291,8 +310,8 @@ async function canonicalSlots(input: SlotFile): Promise<SlotFile> {
   return {
     ...input,
     controller: { stateDir: await canonicalPath(input.controller.stateDir), adminCredentialsFile: await canonicalPath(input.controller.adminCredentialsFile) },
-    judge: { codexHome: await canonicalPath(input.judge.codexHome) },
-    ...(input.auth ? { auth: { sharedDir: await canonicalPath(input.auth.sharedDir) } } : {}),
+    judge: { ...input.judge, codexHome: await canonicalPath(input.judge.codexHome) },
+    ...(input.auth ? { auth: { ...input.auth, sharedDir: await canonicalPath(input.auth.sharedDir) } } : {}),
     slots: await Promise.all(input.slots.map(async slot => ({ ...slot,
       profileDir: await canonicalPath(slot.profileDir), workspaceRoot: await canonicalPath(slot.workspaceRoot), historyDir: await canonicalPath(slot.historyDir),
     }))),
