@@ -713,6 +713,74 @@ for (const reload of [false, true]) {
 }
 
 for (const newTimeline of [false, true]) {
+  for (const failedReplaceResponse of ["disconnect", "unavailable"] as const) {
+    for (const width of [1440, 390]) {
+      test(`keeps the journal-confirmed replacement after a late ${failedReplaceResponse} (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+        const response = Promise.withResolvers<void>()
+        const state = packageChangesState()
+
+        const { card, calls, copy, original, backup, backupRecordID, revision, sessionID } = await setupPackageChanges(page, {
+          newTimeline,
+          width,
+          review: "changes",
+          failedReplaceResponse,
+          beforeReplaceResponse: () => response.promise,
+          state,
+        })
+
+        const schema = page.getByRole("main").filter({ has: page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" }) })
+        const schemaCard = schema.getByRole("region", { name: "Изменения пакета" })
+        const request = { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }
+        const replaced = `Исходный пакет заменён. Резервная копия: ${backup}`
+
+        const isPackageCopy = (url: string, method: string) =>
+          new URL(url).pathname.endsWith(`/loginom.package-copy/${method}`)
+
+        const render = () => page.evaluate(() =>
+          new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+
+        try {
+          await card.getByRole("button", { name: "Заменить исходный…" }).click()
+          await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+            .getByRole("button", { name: "Заменить", exact: true }).click()
+          await expect.poll(() => calls).toEqual([request])
+          state.outcome = { kind: "replaced", path: original, backupPath: backup, recordID: backupRecordID }
+          const journal = page.waitForResponse((response) => isPackageCopy(response.url(), "status"))
+          await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+          expect(await (await journal).json()).toEqual({ output: state.outcome })
+          await expect(schemaCard).toBeVisible()
+          await render()
+
+          const failed = failedReplaceResponse === "disconnect"
+            ? page.waitForEvent("requestfailed", (request) => isPackageCopy(request.url(), "replace-original"))
+            : page.waitForResponse((response) =>
+              isPackageCopy(response.url(), "replace-original") && response.status() === 503)
+
+          response.resolve()
+          await failed
+        } finally {
+          response.resolve()
+        }
+
+        // Let the browser deliver the failed fetch to the card before checking its rendered state.
+        await render()
+        await expect(schemaCard).toHaveAttribute("aria-busy", "false")
+        expect(await schemaCard.getByRole("alert").allTextContents()).toEqual([])
+        await expect(schemaCard.getByRole("status")).toHaveText(replaced)
+        await expect(schemaCard.getByRole("button", { name: "Завершить замену" })).toHaveCount(0)
+        await expect(schemaCard.getByRole("button", { name: "Вернуть прежнюю версию" })).toBeEnabled()
+        await page.screenshot({ path: testInfo.outputPath("package-changes-journal-confirmed.png"), animations: "disabled" })
+
+        await schema.getByRole("button", { name: "Вернуться к разговору" }).click()
+        await expect(card.getByRole("status")).toHaveText(replaced)
+        await expect(card.getByRole("button", { name: "Завершить замену" })).toHaveCount(0)
+        expect(calls).toEqual([request])
+      })
+    }
+  }
+}
+
+for (const newTimeline of [false, true]) {
   test(`keeps the confirmation active when final reply text is replayed (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
     const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, {
       newTimeline,
