@@ -1,8 +1,9 @@
+import { Product } from "@loginom-ai-agent/product"
 import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
-import { basename, extname, join, resolve } from "node:path"
+import { basename, extname, isAbsolute, join, resolve } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
@@ -47,6 +48,8 @@ import { documentationCopies } from "./documentation-copies"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
 import { fileTools } from "./file-profile"
 import { ServiceHost } from "./host"
+import { HubCatalogBaseRpc, HubCatalogRpc } from "./hub-catalog-contract"
+import { hubSkillID, hubSkillsProfile } from "./hub-skills"
 import { windowsRpc } from "./windows-rpc"
 import { localFiles } from "./local-file"
 import { nodeOutputRpc, readNodeOutput, type ReadNodeOutputMessage } from "./node-output"
@@ -77,11 +80,11 @@ import {
   withDefaults,
 } from "./permissions"
 import { repeatGuard } from "./repeat-guard"
-import { apply, bundled, hub } from "./skills"
+import { apply, bundled } from "./skills"
 import { OwnSkillsRpc } from "./own-skills-contract"
 import { ownSkillsProfile, type OwnSkillEditor } from "./own-skills"
 
-export { ownSkillsProfile }
+export { hubSkillsProfile, ownSkillsProfile }
 import { repeatedReadFailed, stepFacts } from "./step-attempts"
 import { LoginomWorkRpc } from "./work-contract"
 
@@ -186,8 +189,10 @@ export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
   options: {
     terminalDisabled: boolean
+    hubImportEnabled: boolean
     readMessage: ReadNodeOutputMessage
     bindOwnSkills: ReturnType<typeof ownSkillsProfile>
+    bindHubSkills: ReturnType<typeof hubSkillsProfile>
     registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
     skillPolicy: (id: string, managedOnly: boolean) => "allow" | "deny" | undefined
   },
@@ -224,6 +229,24 @@ export default (
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
     const { catalog, packageDocsReferences } = await bundled(resources)
+    const hubSkills = options.bindHubSkills(
+      {
+        baseURL: new URL(Product.hub.url),
+        trustedRoot: resources && isAbsolute(resources) ? join(resources, "hub", "root.json") : undefined,
+        offlineRoot: resources && isAbsolute(resources) ? join(resources, "hub", "offline-root.json") : undefined,
+        agentVersion: ctx.app.version,
+        adminDenied: (card) => options.skillPolicy(hubSkillID(card), true) === "deny",
+        profile: join(Global.Path.data, "hub"),
+      },
+      async () => !options.terminalDisabled &&
+        await ServiceHost.networkMode(process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? Global.Path.config) === "online",
+      (card) => {
+        const id = hubSkillID(card)
+        if (options.skillPolicy(id, false) === "deny") return false
+        if (!options.terminalDisabled) return true
+        return !card.needs.internet && (card.tier !== "community" || options.skillPolicy(id, true) === "allow")
+      },
+    )
     const ownSkills = await options.bindOwnSkills(ctx, (id) => {
       if (options.skillPolicy(id, false) === "deny") return false
       if (!id.startsWith("file.")) return true
@@ -231,7 +254,8 @@ export default (
     })
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
-      apply(editor, catalog, hub, packageDocsReferences)
+      apply(editor, catalog, packageDocsReferences)
+      hubSkills.apply(editor)
     })
     // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
     // the prompt, so reading on each step or tool call grows with the square of a long task's calls. The prompt and its
@@ -471,6 +495,10 @@ export default (
           (error: unknown) => error,
         )
     await ctx.permission.hook("evaluate", async (event) => {
+      if (event.action === "skill" && event.effect !== "deny" && event.resources.some((id) => !hubSkills.canInvoke(id))) {
+        event.effect = "deny"
+        return
+      }
       const tool = event.source ? calls.get(`${event.source.messageID} ${event.source.id}`) : undefined
       if (event.action === "skill" && event.effect !== "deny" && event.source?.type === "tool" &&
         event.resources.some((id) => !ownSkills.canInvoke(id))) {
@@ -819,6 +847,8 @@ export default (
     // A task holds a grant only when the user attached a bundled product skill or the wizard issued it.
     await ctx.session.hook("prompt", async (event) => {
       await bound(event.sessionID)
+      // Attachments read the skill catalog directly, before any model tool or permission hook runs.
+      if (event.prompt.skills?.some(({ id }) => !hubSkills.canInvoke(id))) await ctx.skill.reload()
       if (event.metadata?.[skillDraftMarker] === true && !skillDraftAvailable())
         throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session cannot prepare a skill draft")
       // An attached agent asks for a subagent, which a dashboard session does not run (0.4 refused its subtask).
@@ -1207,11 +1237,15 @@ export default (
         return visible.filter((row) => row !== undefined)
       },
     })
+    const hubImportChannel = ctx.app.channel === "local" || ctx.app.channel === "dev"
+    if (hubImportChannel && options.hubImportEnabled) await ctx.rpc.register(HubCatalogRpc, hubSkills.handlers)
+    else await ctx.rpc.register(HubCatalogBaseRpc, hubSkills.handlers)
     await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
     await ctx.rpc.register(ConversationSkillRpc, {
       available: async () => ({ available: skillDraftAvailable() }),
     })
     const unsubscribeSkills = ownSkills.watch(() => ctx.skill.reload())
+    const unsubscribeHub = hubSkills.watch(() => ctx.skill.reload())
     await ctx.skill.reload()
     const unsubscribeWindows = ServiceHost.windows.onChanged(() => {
       void windows.events.emit("changed", {}).catch(() => undefined)
@@ -1223,6 +1257,7 @@ export default (
       unsubscribeApplication()
       unsubscribeWindows()
       unsubscribeSkills()
+      unsubscribeHub()
       stop.abort()
       await Promise.all([...runs.keys()].map(drop))
       await drafts.close()

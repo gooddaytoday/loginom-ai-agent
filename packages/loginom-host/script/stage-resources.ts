@@ -64,11 +64,13 @@ export async function stageResources(input: {
   const source = resolve(import.meta.dir, "../../loginom-runtime")
   const docsSource = resolve(import.meta.dir, "../src/package-docs")
   const dashboard = resolve(import.meta.dir, "../../dashboard")
+  const hubRoot = resolve(import.meta.dir, "../../loginom-hub-schema/roots/online.json")
+  const hubOfflineRoot = resolve(import.meta.dir, "../../loginom-hub-schema/roots/offline.json")
   const destination = resolve(input.destination)
   const node = input.node
   const browsers = input.browsers
   const staging = destination + ".staging"
-  const buildPaths = [destination, staging, source, node, browsers, productSkillsDirectory, productHelpDirectory, docsSource, dashboard]
+  const buildPaths = [destination, staging, source, node, browsers, productSkillsDirectory, productHelpDirectory, docsSource, dashboard, hubRoot, hubOfflineRoot]
   for (const paths of [buildPaths, await Promise.all(buildPaths.map(canonicalBuildPath))]) {
     if (
       paths
@@ -103,6 +105,12 @@ export async function stageResources(input: {
   }
   await rm(staging, { recursive: true, force: true })
   await mkdir(join(staging, "bin"), { recursive: true })
+  // The catalog owner supplies the public trust anchors for a release.
+  for (const [source, name] of [[hubRoot, "root.json"], [hubOfflineRoot, "offline-root.json"]]) {
+    if (!await Bun.file(source).exists()) continue
+    await mkdir(join(staging, "hub"), { recursive: true })
+    await cp(source, join(staging, "hub", name))
+  }
   await stageProductSkills(productSkillsDirectory, join(staging, "skills"))
   await cp(productHelpDirectory, join(staging, "help"), { recursive: true, verbatimSymlinks: true })
   const npm = resolve(
