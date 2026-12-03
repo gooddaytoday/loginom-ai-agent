@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { TextWriter, Uint8ArrayReader, ZipReader } from "@zip.js/zip.js"
+import { buildDiagnosticsArchive } from "../src/diagnostics-export"
 import { RuntimeStartupError, supervise, superviseKnowledge } from "../src/supervisor"
 import { writeHelp } from "../../loginom-runtime/client/test/support/help-fixture.mjs"
+import { hasConnectionFixture, loginomConnectionFixture } from "./fixtures/loginom-connection"
 
 const fixture = { directory: "", supervisor: "", node: process.env.LOGINOM_AI_AGENT_TEST_NODE ?? "" }
 beforeAll(async () => {
@@ -30,6 +33,108 @@ async function runSupervisor(source: string) {
   const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
   expect({ code, stdout, stderr }).toEqual({ code: 0, stdout: "", stderr: "" })
 }
+
+test.skipIf(!hasConnectionFixture).each(["SIGKILL", "startup timeout and exit 1", "exit 1 before the startup reply"] as const)(
+  "the Host retains validation navigation after %s", async (interruption) => {
+  const crashOnClose = interruption === "startup timeout and exit 1"
+  const crashBeforeReply = interruption === "exit 1 before the startup reply"
+  const failure = crashOnClose ? "LOGINOM_RUNTIME_TIMEOUT" : "LOGINOM_RUNTIME_DISCONNECTED"
+  const navigating = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const f = await loginomConnectionFixture({
+    beforeNavigationReply() {
+      navigating.resolve()
+      return crashBeforeReply ? Promise.resolve() : release.promise
+    },
+  })
+  const entry = join(f.directory, "validation.mjs")
+  const pidFile = join(f.directory, "runtime.pid")
+  const runtime = pathToFileURL(join(f.resources, "runtime/src/managed-entry.mjs")).href
+  let stopped: Promise<void> | undefined
+  try {
+    const journal = join(f.root, "startup-phases.jsonl")
+    const previous = { chat: "previous", phase: "login.navigation", status: "failed" }
+    await mkdir(f.root)
+    await writeFile(journal, JSON.stringify(previous) + "\n")
+    await writeFile(entry, `
+      import { writeFileSync } from "node:fs"
+      writeFileSync(${JSON.stringify(pidFile)}, String(process.pid))
+      ${crashOnClose ? `
+        const { default: fs } = await import("node:fs/promises")
+        const { syncBuiltinESMExports } = await import("node:module")
+        const failed = Promise.withResolvers()
+        const append = fs.appendFile
+        // Hold the real Runtime after it records the failed navigation, so only
+        // the Host can publish the phases after the unacknowledged close.
+        fs.appendFile = async (path, data, options) => {
+          await append(path, data, options)
+          if (typeof data === "string" && data.includes('"phase":"login.navigation","status":"failed"')) {
+            failed.resolve()
+            await new Promise(() => {})
+          }
+        }
+        syncBuiltinESMExports()
+        process.on("message", message => {
+          if (message.operation === "close")
+            void failed.promise.then(() => queueMicrotask(() => { throw Error("Injected failure during close") }))
+        })
+      ` : ""}
+      ${crashBeforeReply ? `
+        const send = process.send
+        process.send = function (message, ...args) {
+          if (message.result?.checked === true) process.exit(1)
+          return send.call(this, message, ...args)
+        }
+      ` : ""}
+      await import(${JSON.stringify(runtime)})
+    `)
+    const input = {
+      node: join(f.resources, "bin/node"), entry, resources: f.resources, stateDir: f.root, generation: 1, chat: "interrupted",
+      validation: true, headless: true, startupDeadline: Date.now() + (crashOnClose ? 10000 : 15000),
+      connection: { url: f.url, username: "first-user", password: "fixture-password", apiKey: "" },
+    }
+    stopped = runSupervisor(`
+      await assert.rejects(supervise(${JSON.stringify(input)}), { message: ${JSON.stringify(failure)}, cleanupConfirmed: false })
+    `)
+    await Promise.race([navigating.promise, stopped.then(() => { throw Error("Runtime exited before navigation") })])
+    if (interruption === "SIGKILL") {
+      const pid = Number(await readFile(pidFile, "utf8"))
+      expect(Number.isSafeInteger(pid) && pid > 1).toBe(true)
+      process.kill(pid, "SIGKILL")
+    }
+    await stopped
+    const [closed] = (await readdir(f.root)).filter(name => name.startsWith("runtime-close-"))
+    expect(JSON.parse(await readFile(join(f.root, closed), "utf8"))).toMatchObject({
+      closed_ack: false, exit_code: interruption === "SIGKILL" ? null : 1,
+      exit_signal: interruption === "SIGKILL" ? "SIGKILL" : null,
+    })
+    const navigation = (text: string) => text.trimEnd().split("\n").map(row => JSON.parse(row))
+      .filter(row => row.phase === "login.navigation")
+    const statuses = interruption === "SIGKILL" ? ["starting"] : ["starting", crashOnClose ? "failed" : "ready"]
+    const expected = [previous, ...statuses.map(status => expect.objectContaining({ chat: "interrupted", status }))]
+    expect(navigation(await readFile(journal, "utf8"))).toEqual(expected)
+    expect(await readFile(join(f.root, "startup-failures.jsonl"), "utf8")).toContain(failure)
+    if (crashOnClose) {
+      const { zip } = await buildDiagnosticsArchive({
+        logs: [{ dir: f.root, prefix: "validation", startup: true, match: /^validation\/startup-phases\.jsonl$/ }],
+        knownSecrets: [],
+        secretsRetiredAt: undefined,
+      })
+      const archive = new ZipReader(new Uint8ArrayReader(zip))
+      try {
+        const entry = (await archive.getEntries()).find(file => file.filename === "validation/startup-phases.jsonl")
+        if (!entry?.getData) throw Error("Expected the validation journal in the archive")
+        expect(navigation(await entry.getData(new TextWriter()))).toEqual(expected)
+      } finally {
+        await archive.close()
+      }
+    }
+  } finally {
+    release.resolve()
+    await stopped?.catch(() => undefined)
+    await f.close()
+  }
+}, 35000)
 
 for (const scenario of [
   { failure: "LOGINOM_BROWSER_START_FAILED", knowledge: false, validation: false, closed: false },

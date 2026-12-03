@@ -113,9 +113,10 @@ jobs:
           check="$RUNNER_TEMP/cli-check"
           mkdir "$check"
           tar -xpzf "$candidate"/loginom-ai-agent-cli-*-darwin-arm64.tar.gz -C "$check"
-          test "$("$check/bin/loginom-ai-agent-cli" --version)" = "$LOGINOM_AI_AGENT_VERSION"
+          cli="$check/bin/loginom-ai-agent-cli"
+          test "$("$cli" --version)" = "${cli##*/} v$LOGINOM_AI_AGENT_VERSION"
           bun packages/loginom-host/script/verify-cli-candidate.ts "$check" "$GITHUB_WORKSPACE"
-          (cd "$candidate" && shasum -a 256 *.dmg *.zip *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          (cd "$candidate" && shasum -a 256 -- *.dmg *.zip *.tar.gz > SHA256SUMS && cat SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

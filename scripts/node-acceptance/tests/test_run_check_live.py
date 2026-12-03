@@ -678,6 +678,17 @@ class LiveChainTest(unittest.TestCase):
         for tool in ('loginom_dock_action_run', 'loginom_dock_operation_inspect'):
             self.assertEqual(list(package_save_states(iter([observed]), since, [part(receipt, tool)])),
                              [dict(package_path=path, file_version=version)])
+        snapshot = dict(observed, phase='saved_package_node_settings_observed', file_version=version,
+                        nodes=[dict(node_id='import', component_sha256='a' * 64, engine_sha256='b' * 64)])
+        self.assertEqual(list(package_save_states([observed, snapshot], since, [part(receipt)])),
+                         [dict(package_path=path, file_version=version, node_settings=snapshot['nodes'])])
+        for receipts, parts in [
+            ([observed, dict(snapshot, operation_id='previous')], [part(receipt)]),
+            ([observed, dict(snapshot, file_version=dict(version, hash='b' * 64))], [part(receipt)]),
+            ([observed, snapshot], [part(receipt), part(dict(receipt, operationId='unpaired'))]),
+        ]:
+            self.assertEqual(list(package_save_states(receipts, since, parts)),
+                             [dict(package_path=path, file_version=version)])
         for parts in ([], [part(dict(receipt, operationId='previous'))], [part(dict(receipt, status='FAILED'))],
                       [part(dict(receipt, evidence=[dict(kind='saved', path='/other.lgp'), evidence[1]]))],
                       [part(dict(receipt, evidence=[evidence[0]]))]):
@@ -728,7 +739,7 @@ class LiveChainTest(unittest.TestCase):
                 runner = module['Runner'].__new__(module['Runner'])
                 login = dict(url='https://example.invalid', username='worker', password='synthetic')
 
-                def phase(name, command, stage):
+                def phase(name, command, stage, **_):
                     config = Path(command[command.index('--config') + 1])
                     self.assertEqual(config.stat().st_mode & 0o777, 0o600)
                     self.assertEqual(json.loads(config.read_text())['workflow_profile']['password'], 'synthetic')
@@ -750,7 +761,7 @@ class LiveChainTest(unittest.TestCase):
                 runner = module['Runner'].__new__(module['Runner'])
                 login = dict(url='https://example.invalid', username='worker', password='synthetic')
 
-                def phase(name, command, stage):
+                def phase(name, command, stage, **_):
                     self.assertEqual(name, 'case-port-readback')
                     saved = Path(command[command.index('--saved') + 1])
                     self.assertEqual(module['read'](saved), dict(path=path, file_version=version))

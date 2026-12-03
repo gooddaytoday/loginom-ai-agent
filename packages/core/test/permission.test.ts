@@ -94,6 +94,79 @@ function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
   })
 }
 
+test("Permission.site saves the site as written and uses literal scopes for other URLs", () => {
+  expect(Permission.site("https://docs.example.test/manual/start?lang=en#intro")).toEqual([
+    "https://docs.example.test",
+    "https://docs.example.test/*",
+  ])
+  expect(Permission.site("HTTPS://Docs.example.test:8443")).toEqual([
+    "HTTPS://Docs.example.test:8443",
+    "HTTPS://Docs.example.test:8443/*",
+  ])
+  expect(Permission.site("https://docs.example.test\\manual")).toEqual([
+    "https://docs.example.test",
+    "https://docs.example.test/*",
+  ])
+  for (const url of [
+    "https://reader@docs.example.test/manual",
+    "https://docs.example.test\t/manual",
+    "ftp://docs.example.test/manual",
+  ])
+    expect(Permission.site(url)).toEqual([url])
+  for (const url of ["https://*/manual", "https://*.example.test/manual", "ftp://docs.example.test/manual?lang=en"])
+    expect(Permission.site(url)).toEqual([])
+})
+
+describe("Permission.isActionDenied", () => {
+  const rule = (action: string, resource: string, effect: Permission.Rule["effect"]): Permission.Rule => ({
+    action,
+    resource,
+    effect,
+  })
+
+  test("never reports an action as denied when evaluate leaves a resource reachable", () => {
+    const cases = [
+      { action: "skill", witness: "any", rulesets: [[]] },
+      { action: "bash", witness: "abc", rulesets: [[rule("bash", "?", "deny")]] },
+      {
+        action: "skill",
+        witness: "browser",
+        rulesets: [[rule("skill", "*", "deny"), rule("skill", "browser", "ask")]],
+      },
+      {
+        action: "bash",
+        witness: "abcde",
+        rulesets: [[rule("bash", "*", "deny"), rule("bash", "ab*", "allow"), rule("bash", "ab?", "deny")]],
+      },
+      {
+        action: "skill",
+        witness: "browser",
+        rulesets: [[rule("skill", "*", "deny"), rule("skill", "browser", "deny")], [rule("skill", "browser", "allow")]],
+      },
+    ]
+
+    for (const item of cases) {
+      expect(Permission.evaluate(item.action, item.witness, ...item.rulesets).effect).not.toBe("deny")
+      expect(Permission.isActionDenied(item.action, ...item.rulesets)).toBe(false)
+    }
+  })
+
+  test("reports an action as denied when a blanket deny is only followed by narrow denies", () => {
+    const cases = [
+      {
+        action: "skill",
+        rules: [rule("skill", "*", "deny"), rule("browser", "*", "deny"), rule("skill", "browser", "deny")],
+      },
+      { action: "shell", rules: [rule("*", "*", "deny"), rule("shell", "git *", "deny")] },
+      { action: "skill", rules: [rule("skill", "browser", "allow"), rule("skill", "*", "deny")] },
+    ]
+
+    for (const item of cases) {
+      expect(Permission.isActionDenied(item.action, item.rules)).toBe(true)
+    }
+  })
+})
+
 describe("Permission", () => {
   it.effect("returns the evaluated effect and only queues prompts", () =>
     Effect.gen(function* () {
@@ -545,6 +618,52 @@ describe("Permission", () => {
       yield* service.assert(assertion({ id: Permission.ID.create("per_next"), resources: ["src/next.ts"] }))
       yield* saved.remove(id)
       expect(yield* saved.list()).toEqual([])
+    }),
+  )
+
+  it.effect("limits saved web approvals to one site", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const url = "https://docs.example.test/manual/start"
+      const { service, fiber, request } = yield* waitForRequest({
+        action: "webfetch",
+        resources: [url],
+        save: Permission.site(url),
+      })
+      yield* service.reply({ requestID: request.id, reply: "always" })
+      yield* Fiber.join(fiber)
+
+      expect(
+        yield* service.allows(assertion({ action: "webfetch", resources: ["https://docs.example.test/manual/next"] })),
+      ).toBe(true)
+      expect(
+        yield* service.allows(assertion({ action: "webfetch", resources: ["https://news.example.test/latest"] })),
+      ).toBe(false)
+    }),
+  )
+
+  it.effect("reuses a saved web approval for a root URL with a query and no slash", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const origin = "https://docs.example.test"
+      const url = `${origin}?lang=ru`
+      const web = (resource: string) =>
+        assertion({
+          id: Permission.ID.create(),
+          action: "webfetch",
+          resources: [resource],
+          save: Permission.site(resource),
+        })
+      const { service, fiber, request } = yield* waitForRequest(web(url))
+      yield* service.reply({ requestID: request.id, reply: "always" })
+      yield* Fiber.join(fiber)
+
+      expect((yield* service.ask(web(url))).effect).toBe("allow")
+      expect((yield* service.ask(web("https://docs.example.test.other.test?lang=ru"))).effect).toBe("ask")
+      expect((yield* service.ask(web(`${origin}:8443?lang=ru`))).effect).toBe("ask")
+
+      yield* setRules([{ action: "webfetch", resource: `${origin}/*`, effect: "deny" }])
+      expect((yield* service.ask(web(url))).effect).toBe("deny")
     }),
   )
 

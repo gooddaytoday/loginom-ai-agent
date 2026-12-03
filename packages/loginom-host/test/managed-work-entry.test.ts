@@ -59,6 +59,10 @@ async function managedFixture() {
       new URL("../../loginom-runtime/src/short-login-timeouts.mjs", import.meta.url),
       "utf8",
     ),
+    "runtime/src/validation-phases.mjs": await readFile(
+      new URL("../../loginom-runtime/src/validation-phases.mjs", import.meta.url),
+      "utf8",
+    ),
     "runtime/src/call-timeout.mjs": await readFile(
       new URL("../../loginom-runtime/src/call-timeout.mjs", import.meta.url),
       "utf8",
@@ -88,6 +92,14 @@ async function managedFixture() {
     ),
     "runtime/src/package-access.mjs": await readFile(
       new URL("../../loginom-runtime/src/package-access.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/saved-copy-readback.mjs": await readFile(
+      new URL("../../loginom-runtime/src/saved-copy-readback.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/package-folder-path.mjs": await readFile(
+      new URL("../../loginom-runtime/src/package-folder-path.mjs", import.meta.url),
       "utf8",
     ),
     "runtime/src/resources.mjs": `export async function verifyResources() {

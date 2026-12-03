@@ -1,13 +1,14 @@
 import { isAbsolute, join } from "node:path"
 
-export async function buildNodeHost(output: string, env: NodeJS.ProcessEnv = {}) {
+export async function buildNodeHost(output: string, env: NodeJS.ProcessEnv = {}, fixture = false) {
   const con08TestBuild =
-    env.LOGINOM_AI_AGENT_CON08_TEST_BUILD === "1" &&
-    env.GITHUB_ACTIONS === "true" &&
-    env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
-    env.GITHUB_JOB === "con08-fixture" &&
-    !!env.GITHUB_REPOSITORY &&
-    env.GITHUB_WORKFLOW_REF?.startsWith(`${env.GITHUB_REPOSITORY}/.github/workflows/loginom-windows.yml@`) === true
+    fixture ||
+    (env.LOGINOM_AI_AGENT_CON08_TEST_BUILD === "1" &&
+      env.GITHUB_ACTIONS === "true" &&
+      env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+      env.GITHUB_JOB === "con08-fixture" &&
+      !!env.GITHUB_REPOSITORY &&
+      env.GITHUB_WORKFLOW_REF?.startsWith(`${env.GITHUB_REPOSITORY}/.github/workflows/loginom-windows.yml@`) === true)
   if (!isAbsolute(output)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   const result = await Bun.build({
     entrypoints: [join(import.meta.dir, "../src/node-entry.ts")],
@@ -27,5 +28,5 @@ export async function buildNodeHost(output: string, env: NodeJS.ProcessEnv = {})
 
 if (import.meta.main) {
   if (!process.argv[2]) throw new Error("Provide an absolute host output directory")
-  await buildNodeHost(process.argv[2], process.env)
+  await buildNodeHost(process.argv[2], process.env, process.argv[3] === "--connection-fixture")
 }
