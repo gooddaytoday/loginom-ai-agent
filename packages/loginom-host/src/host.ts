@@ -15,7 +15,7 @@ import { connectionService, type RuntimeHandle } from "./connection/connection-s
 import { connectionStore, type ActiveConnection } from "./connection/connection-store"
 import type { CredentialCodec } from "./connection/credentials"
 import { recoveryStore } from "./connection/recovery-store"
-import { SavedCopyReadback, type WriteVerdict, writeOutcomes, type WriteRecord } from "./connection/write-outcomes"
+import { readSavedWriteProof, SavedCopyDigest, writeOutcomes, writeStep, type WriteOutcomeResult, type WriteRecord } from "./connection/write-outcomes"
 import { StepCheckResult, StepOperationId } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
@@ -990,6 +990,41 @@ export async function createLoginomHost(options: {
     return `/${current.connection.username}`
   }
 
+  async function readSavedWriteTarget(entry: WriteRecord, signal: AbortSignal, proofDigest?: string) {
+    const path = entry.baseline.packagePath
+    if (!path) return
+    signal.throwIfAborted()
+    const lease = packageQuit ? undefined : service.acquire(randomUUID())
+    if (!lease) return
+    const chat = createHash("sha256").update(randomUUID()).digest("hex")
+    try {
+      const current = generations.get(lease.generation)
+      if (!current || lease.generation !== entry.generation || writeServer(current.connection.url) !== entry.server) return
+      const child = await retain(current, chat, launch(current.connection, chat, "dashboard", signal))
+      const cancel = () => { void child.close().catch(() => undefined) }
+      signal.addEventListener("abort", cancel, { once: true })
+      try {
+        signal.throwIfAborted()
+        const digest = await child.request("write-outcome.readback", {
+          packagePath: path, baselineDigest: entry.baseline.savedDigest, proofDigest,
+        }, 7_000)
+        if (Schema.is(SavedCopyDigest)(digest) && (await service.api.status()).generation === entry.generation) return digest
+      } finally {
+        signal.removeEventListener("abort", cancel)
+        try { await child.close() }
+        catch (error) { shutdown.failed = true; throw error }
+        finally {
+          current.children.delete(chat)
+          lost.delete(chat)
+        }
+      }
+    } catch {
+      signal.throwIfAborted()
+    } finally {
+      lease.release()
+    }
+  }
+
   return {
     ...service,
     acquire(...args: Parameters<typeof service.acquire>) {
@@ -1275,48 +1310,43 @@ export async function createLoginomHost(options: {
         .catch(() => ({ paths: [], legacyRecord: false }))
       return { copyScope, paths: [...new Set(paths)], ...(legacyRecord && { legacyRecord }) }
     },
-    async checkRecordedStep(entry: WriteRecord) {
-      const unavailable = { state: "unavailable", retryAvailable: false } as const
-      const operationId = entry.receipt.operationID
-      if (!writes || !writes.reserveCheck(entry)) return { observation: unavailable }
+    async checkRecordedStep(
+      entry: WriteRecord,
+      signal?: AbortSignal,
+    ): Promise<typeof WriteOutcomeResult.Type & { observation: typeof StepCheckResult.Type }> {
+      signal?.throwIfAborted()
+      const observation = { state: "unavailable", retryAvailable: false } as const
+      const unknown = { status: "unknown", step: writeStep("unknown"), observation } as const
+      if (!writes || !writes.reserveCheck(entry)) return unknown
       try {
-        if (!generations.get(entry.generation)?.children.has(entry.chat)) return { observation: unavailable, ownerLost: true }
-        if (!entry.receipt.fresh || !Schema.is(StepOperationId)(operationId)) return { observation: unavailable }
-        const result = await checkStepState(entry.chat, operationId, entry.generation, entry.receipt.owner)
-        if (result === "owner_lost") return { observation: unavailable, ownerLost: true }
-        if (result.state !== "observed") return { observation: result }
-        const step = result.step
-        const status: typeof WriteVerdict.Type = step.outcome === "completed" ? "applied"
-          : step.outcome === "not_applied" && result.retryAvailable ? "not_applied" : "unknown"
-        if (status !== "unknown") await writes.finish(entry, status, step)
-        return { observation: result, status }
+        const operationId = entry.receipt.operationID
+        if (generations.get(entry.generation)?.children.has(entry.chat)) {
+          if (!entry.receipt.fresh || !Schema.is(StepOperationId)(operationId)) return unknown
+          const result = await checkStepState(entry.chat, operationId, entry.generation, entry.receipt.owner)
+          signal?.throwIfAborted()
+          if (result !== "owner_lost") {
+            if (result.state !== "observed") return { ...unknown, observation: result }
+            const step = result.step
+            if (step.outcome === "completed" || (step.outcome === "not_applied" && result.retryAvailable)) {
+              const status = step.outcome === "completed" ? "applied" : "not_applied"
+              await writes.finish(entry, status, step)
+              return { status, step, observation: result }
+            }
+            return { ...unknown, ...(step.outcome === "check_required" && { step }), observation: result }
+          }
+        }
+        // The step endpoint reports a live window; only the write RPC reads saved storage.
+        if (!signal) return unknown
+        const proof = await readSavedWriteProof(runtimeStateDir, entry)
+        const digest = await readSavedWriteTarget(entry, signal, proof?.digest)
+        signal.throwIfAborted()
+        const before = entry.baseline.savedDigest
+        const readback = !digest ? "unavailable" : !before ? "observed" : digest === before ? "unchanged" : "changed"
+        if (!proof || digest !== proof.digest) return { ...unknown, readback }
+        await writes.finish(entry, "applied", proof.step)
+        return { status: "applied", step: proof.step, readback, observation }
       } finally {
         writes.release(entry)
-      }
-    },
-    async readSavedWriteTarget(entry: WriteRecord): Promise<typeof SavedCopyReadback.Type> {
-      const path = entry.baseline.packagePath
-      if (!path) return "unavailable"
-      const lease = packageQuit ? undefined : service.acquire(randomUUID())
-      if (!lease) return "unavailable"
-      const chat = createHash("sha256").update(randomUUID()).digest("hex")
-      try {
-        const current = generations.get(lease.generation)
-        if (!current || lease.generation !== entry.generation || writeServer(current.connection.url) !== entry.server)
-          return "unavailable"
-        const child = await retain(current, chat, launch(current.connection, chat, "dashboard"))
-        try {
-          const result = await child.request("write-outcome.readback", entry.baseline, 7_000)
-          return Schema.is(SavedCopyReadback)(result) ? result : "unavailable"
-        } finally {
-          await child.close().catch(() => { shutdown.failed = true })
-          current.children.delete(chat)
-          lost.delete(chat)
-        }
-      } catch {
-        return "unavailable"
-      } finally {
-        lease.release()
       }
     },
     knowledge(generation: number) {

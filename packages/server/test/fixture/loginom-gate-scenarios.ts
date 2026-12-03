@@ -45,6 +45,14 @@ export const gateSkill = {
   },
 }
 
+export const gateRestart = {
+  prompt: "Сохрани пакет Продажи.lgp и запиши следующее изменение.",
+  completed: "gate-restart-saved",
+  pending: "gate-restart-write",
+  resume: "Продолжи прерванный ход.",
+  reply: "Продолжение сверки пакета Продажи.lgp завершено.",
+}
+
 export const catalogSkill = {
   name: "Проверка условий фильтрации",
   description: "Когда проверяешь условия в компоненте Фильтр строк",
@@ -258,6 +266,15 @@ export const gateScenarios: Record<GateScenario, readonly Turn[]> = {
       automation: true,
       stopAfterReadRetry: true,
       calls: [outage, outage],
+      reply: "",
+    },
+    {
+      prompt: gateRestart.prompt,
+      automation: true,
+      calls: [
+        checkpoint(gateRestart.completed, "fail", { status: "SUCCEEDED", output: saved }),
+        checkpoint(gateRestart.pending, "replace", { status: "SUCCEEDED", output: saved }),
+      ],
       reply: "",
     },
   ],

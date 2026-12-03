@@ -22,7 +22,8 @@ export const WriteOutcomeResult = Schema.Struct({
 })
 const identity = Schema.NonEmptyString
 const path = Schema.String.check(Schema.isPattern(/^\/(?:[^/\\\x00-\x1f]+\/)*[^/\\\x00-\x1f]+\.lgp$/i))
-const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+export const SavedCopyDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))
+const digest = SavedCopyDigest
 const id = Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/))
 const receipt = Schema.Struct({ owner: id, operationID: Schema.NullOr(identity), fresh: Schema.Boolean })
 const baseline = Schema.Struct({
@@ -55,6 +56,26 @@ const Record = Schema.Struct({
 })
 export type WriteRecord = typeof Record.Type
 const retentionMs = 24 * 60 * 60 * 1000
+// Earlier receipts did not verify every module.
+const readProof = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ version: Schema.Literal(2), digest, step: Step })))
+
+export async function readSavedWriteProof(directory: string, entry: WriteRecord) {
+  if (entry.effect !== "save" || !entry.receipt.fresh || !entry.baseline.packagePath ||
+    !Schema.is(StepOperationId)(entry.receipt.operationID)) return
+  const path = join(directory, "generations", String(entry.generation), "chats", entry.chat, "attempts",
+    entry.receipt.owner, `saved-write-${entry.id}.json`)
+  return open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).then(async (file) => {
+    try {
+      const info = await file.stat()
+      if (!info.isFile() || info.size > 4096 || (process.getuid && info.uid !== process.getuid()) ||
+        (process.platform !== "win32" && (info.mode & 0o077) !== 0)) return
+      const proof = readProof(await file.readFile("utf8"))
+      if (proof.step.outcome === "completed" && !proof.step.retryAvailable &&
+        proof.step.save?.operationId === entry.receipt.operationID && proof.step.save.path === entry.baseline.packagePath)
+        return proof
+    } finally { await file.close() }
+  }).catch(() => undefined)
+}
 
 export function writeStep(status: typeof WriteVerdict.Type): typeof Step.Type {
   if (status === "unknown") return unknownWriteStep
@@ -142,6 +163,8 @@ export async function writeOutcomes(
       return entry
     },
     pending: (chat: string) => [...entries.values()].filter((entry) => entry.chat === chat && entry.status === "unknown"),
+    unsettled: (chat: string) => [...entries.values()].filter((entry) =>
+      entry.chat === chat && (active.has(entry.id) || entry.status === "unknown")),
     hasPending: (server: string) => [...entries.values()].some((entry) => entry.server === server && (active.has(entry.id) || entry.status === "unknown")),
     find(chat: string, writeID?: string, operationId?: string) {
       if (writeID !== undefined) {

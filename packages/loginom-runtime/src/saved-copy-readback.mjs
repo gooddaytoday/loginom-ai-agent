@@ -1,15 +1,58 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { savedPackagePath } from '../client/lib/write-outcome.mjs';
+import { maxPackageBytes } from './package-folder-path.mjs';
 
-export async function savedCopyDigest(context, path) {
+export async function savedCopyDigest(context, path, { limit = maxPackageBytes, requireSizedFor = [], ...binding } = {}) {
   if (!savedPackagePath(path)) return null;
   const page = context.pages()[0];
   if (!page) return null;
-  const encoded = await readSavedBytes(page, { path, limit: 1_048_576, verifyUnsizedStream: true }).catch(() => null);
-  return encoded ? createHash('sha256').update(Buffer.from(encoded, 'base64')).digest('hex') : null;
+  const read = await readSavedCopy(page, { path, limit, ...binding, verifyUnsizedStream: true }).catch(() => null);
+  if (!read) return null;
+  const digest = createHash('sha256').update(Buffer.from(read.encoded, 'base64')).digest('hex');
+  // FileStorage can report the same modification time for two versions. An unsized read cannot prove a digest match.
+  return !read.sized && requireSizedFor.includes(digest) ? null : digest;
 }
 
-export function readSavedBytes(page, input) {
+// A confirmed Save may outlive its IPC reply. A file hash can settle it only
+// when the first read also matches every module of the exact Save admission.
+export async function recordSavedWriteProof(directory, receipt, reply, verifiedDigest) {
+  const proof = receipt?.saveProof;
+  const operationId = receipt?.operationID;
+  const fields = reply?._meta?.loginomFields;
+  const metadata = reply?._meta?.loginom;
+  if (!proof || !/^[a-f0-9-]{36}$/.test(proof.id) || !receipt.fresh || !savedPackagePath(proof.path)
+    || typeof operationId !== 'string' || fields?.state !== 'settled' || fields.operationId !== operationId
+    || fields.step?.outcome !== 'completed' || fields.step.save?.operationId !== operationId
+    || fields.step.save.path !== proof.path
+    || metadata?.kind !== 'save' || metadata.status !== 'SUCCEEDED' || metadata.operationId !== operationId) return;
+  const readback = Array.isArray(metadata.evidence) && metadata.evidence.find(item => item?.kind === 'savedFileRead');
+  const graph = fields.savedPackageGraph;
+  const matched = readback?.scope === 'package' && readback.workflowGuidMatch === true
+    && graph?.status === 'compared' && graph.scope === 'activeWorkflow'
+    && graph.saveOperationId === operationId && graph.packagePath === proof.path
+    && Array.isArray(graph.changes) && graph.changes.length === 0 && !fields.omitted?.['savedPackageGraph.changes']
+    && Array.isArray(graph.uncheckedSorting) && graph.uncheckedSorting.length === 0
+    && !fields.omitted?.['savedPackageGraph.uncheckedSorting'];
+  const digest = matched && /^[a-f0-9]{64}$/.test(verifiedDigest ?? '') && verifiedDigest === readback.file?.hash
+    ? verifiedDigest : undefined;
+  const destination = join(directory, 'saved-write-' + proof.id + '.json');
+  const temporary = destination + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(temporary, JSON.stringify({ version: 2, step: fields.step, ...(digest && { digest }) }),
+      { flag: 'wx', mode: 0o600, flush: true });
+    await rename(temporary, destination);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+export async function readSavedBytes(page, input) {
+  return (await readSavedCopy(page, input))?.encoded ?? null;
+}
+
+function readSavedCopy(page, input) {
   return page.evaluate(async ({ path, limit, origin, username, unsizedStream, verifyUnsizedStream }) => {
     const active = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection;
     const connection = active();
@@ -20,39 +63,52 @@ export function readSavedBytes(page, input) {
     if (!ownsSession()) return null;
     const storage = await session.get_FileStorage();
     if (!ownsSession()) return null;
-    const fileSize = async () => {
+    const fileVersion = async () => {
       const info = await storage.GetFileInfo(path);
       if (!info) return null;
-      try { return await info.Size; } finally { await ReleaseObject(info, true); }
+      try {
+        const size = await info.Size;
+        let time;
+        if (verifyUnsizedStream) {
+          try { time = Date.prototype.getTime.call(await info.Time); } catch {}
+        }
+        return { size, time };
+      } finally { await ReleaseObject(info, true); }
     };
+    const before = await fileVersion();
+    const size = before?.size;
+    if (!ownsSession() || !Number.isSafeInteger(size) || size < 1 || size > limit) return null;
     const readStream = async () => {
-      const size = await fileSize();
-      if (!ownsSession() || !Number.isSafeInteger(size) || size < 1 || size > limit) return null;
+      if (!ownsSession()) return null;
       const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead);
       if (!stream) return null;
       try {
         const streamSize = await stream.Size;
         const sized = streamSize !== undefined;
-        if ((sized ? streamSize !== size : !unsizedStream && !verifyUnsizedStream) || !ownsSession()) return null;
+        if (!ownsSession() || (sized ? streamSize !== size : !unsizedStream && !verifyUnsizedStream)) return null;
         const bytes = new Uint8Array(size);
         await stream.ReadBuffer(bytes);
-        const sizeAfterRead = sized ? await stream.Size : await fileSize();
-        return sizeAfterRead === size && ownsSession() ? { bytes, sized } : null;
+        if (!ownsSession() || (sized && await stream.Size !== size)) return null;
+        return { bytes, sized };
       } finally {
         await ReleaseObject(stream, true);
       }
     };
     const first = await readStream();
     if (!first || !ownsSession()) return null;
-    if (!first.sized && verifyUnsizedStream) {
-      // A stream opened before a same-size replacement can still return the old bytes.
-      const fresh = await readStream();
-      if (!fresh || fresh.bytes.length !== first.bytes.length ||
-          !fresh.bytes.every((byte, index) => byte === first.bytes[index])) return null;
+    if (!first.sized) {
+      const matches = version => version?.size === size &&
+        (!verifyUnsizedStream || (Number.isFinite(before.time) && version.time === before.time));
+      if (!matches(await fileVersion()) || !ownsSession()) return null;
+      if (verifyUnsizedStream) {
+        const fresh = await readStream();
+        if (!fresh || !ownsSession() || !matches(await fileVersion()) ||
+            !fresh.bytes.every((byte, index) => byte === first.bytes[index])) return null;
+      }
     }
     let binary = '';
     for (let offset = 0; offset < first.bytes.length; offset += 16384)
       binary += String.fromCharCode(...first.bytes.subarray(offset, offset + 16384));
-    return ownsSession() ? btoa(binary) : null;
+    return ownsSession() ? { encoded: btoa(binary), sized: first.sized } : null;
   }, input);
 }
