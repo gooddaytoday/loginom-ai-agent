@@ -1770,6 +1770,48 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
 });
 
+test('the same chat can checkpoint its verified new package after the runtime restarts',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'own-save-restart-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const savedFixture=await readFile(new URL('../../../../../evals/fixtures/calibration/sales-by-category/reference.lgp',import.meta.url));
+  const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture};
+  const config={resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true};
+  let serverHash=createHash('sha256').update(savedFixture).digest('hex');
+  const packageCopy={file:join(directory,'chat','package-copy.json'),root:'/test-2',storage:{
+    digest:async file=>file===path?serverHash:null,
+  }};
+  async function runRuntime(prepare,action,operationId,copy=packageCopy){
+    const attempt=await mkdtemp(join(directory,'attempt-'));
+    const session={directory:attempt,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+      metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},artifactStore:{list:()=>[],async releaseUploads(){}}};
+    const bridge=await createBridge(config,session,{packageCopy:copy});
+    const client=new AgentClient({name:'own-save-restart',version:'1'});
+    try{
+      const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+      const opened=await client.callTool({name:'dock_prepare',arguments:prepare});
+      assert.equal(JSON.parse(opened.content[0].text).workspace?.status,'READY',opened.content[0].text);
+      const reply=await client.callTool({name:'dock_action_run',arguments:{action_key:action,parameters:{path},operation_id:operationId}});
+      return JSON.parse(reply.content[0].text);
+    }finally{await client.close();await bridge.close();}
+  }
+  const created=await runRuntime({intent:'new_draft'},'package.save_as','first-save');
+  assert.equal(created.status,'SUCCEEDED',JSON.stringify(created));
+  f.scenario='opened-clean';
+  const open={intent:'open_package',package_path:path};
+  const continued=await runRuntime(open,'package.save_checkpoint','continued-save');
+  assert.equal(continued.status,'SUCCEEDED',JSON.stringify(continued));
+  const differentChat={...packageCopy,file:join(directory,'other-chat','package-copy.json')};
+  const foreign=await runRuntime(open,'package.save_checkpoint','foreign-save',differentChat);
+  assert.equal(foreign.status,'NOT_APPLIED',JSON.stringify(foreign));
+  serverHash=createHash('sha256').update('an external replacement').digest('hex');
+  const replaced=await runRuntime(open,'package.save_checkpoint','replaced-save');
+  assert.equal(replaced.status,'NOT_APPLIED',JSON.stringify(replaced));
+  assert.equal(f.saves,2);
+});
+
 // LAB-1331: Save As closes the package and reopens it in a new tab. Cleanup
 // rebinds only that already active package; the tab guard stays native.
 const rebindFaults={'reopened-rebind-effect':{effect_possible:true},'reopened-rebind-path':{package_ref:{path:secondPath,persisted:true}},

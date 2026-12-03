@@ -181,7 +181,7 @@ export async function createBridge(config, session, { browserTransport: managedB
   // The conversation retains Save evidence after the old document loses ownership.
   let lastConfirmedSave = null;
   let ownedUnsavedDraft = null;
-  const ownedPreparedPackages = new Set();
+  const ownedPreparedPackages = new Map();
   // Save As closes the package and reopens it in a new tab. Until a new
   // preparation, the original receipt no longer owns that tab for cleanup.
   let reopenedSave = null;
@@ -575,8 +575,10 @@ export async function createBridge(config, session, { browserTransport: managedB
     async function mayEditPackage(prepared) {
       const active = prepared?.package_ref?.path;
       const access = await copies.editAccess(active);
+      const owner = ownedPreparedPackages.get(active);
+      const ownsPrepared = owner !== undefined && (owner === null || owner === prepared.document_id);
       return access === 'draft'
-        || access === 'unowned' && (ownedPreparedPackages.has(active) || ownsUnsavedWorkspace(prepared));
+        || access === 'unowned' && (ownsPrepared || ownsUnsavedWorkspace(prepared));
     }
     const callTool = async (request, extra, privatePackage=null, scanReceipt=undefined, projectSave, copyAction=false, quitSave) => {
       if (shutdownStarted) throw new McpError(ErrorCode.InvalidRequest, 'Dock shutdown has started');
@@ -794,9 +796,14 @@ export async function createBridge(config, session, { browserTransport: managedB
                 if (edit && path === edit.path) preparedCopy = {request:requestedPreparation,draft:edit};
                 else if (path !== boundCopyPreparation?.package_path || !isDeepStrictEqual(requestedPreparation, boundCopyPreparation))
                   preparedCopy = undefined;
+                if (!draft && !privatePackage && preparationRequest.intent === 'open_package'
+                    && state.package_ref?.persisted === true && state.package_ref.read_only !== true
+                    && packageCopyPath(path) && ownedPreparedPackages.get(path) !== state.document_id
+                    && await copies.matchesCreatedPackage(path).catch(() => false))
+                  ownedPreparedPackages.set(path,state.document_id);
               }
               if (localPackageUpload && state.status === 'READY' && state.package_ref?.path === localPackageUpload.destination)
-                ownedPreparedPackages.add(localPackageUpload.destination);
+                ownedPreparedPackages.set(localPackageUpload.destination,null);
               if (userProfile && session.metadata.workspaceReady === true) userWorkflows.remember(state);
               return {workspace:state};
             });
@@ -1128,7 +1135,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               lastSavedPackage={path:admission.path,operation_id:confirmedSave.operation_id,
                 document_id:admission.document_id,workflow_id:admission.workflow_id,sequence:admission.sequence,confirmedAt:Date.now()};
               lastConfirmedSave=lastSavedPackage;
-              if(admission.createsOwnedPackage)ownedPreparedPackages.add(admission.path);
+              if(admission.createsOwnedPackage)ownedPreparedPackages.set(admission.path,admission.document_id);
               if(confirmedSave.output?.reopened===true||confirmedSave.trace?.some(e=>e.event==='save_continuations_observed'
                 &&e.recovered_reopen===true&&e.native_identity_verified===true))
                 reopenedSave={path:admission.path,preparation:session.metadata.workspacePreparation};
@@ -1254,6 +1261,10 @@ export async function createBridge(config, session, { browserTransport: managedB
                   }
                 } else if (savedFileRead) {
                   await savedFileReleased();
+                }
+                if (newlyConfirmed && copies && ownedPreparedPackages.get(admission.path) === admission.document_id) {
+                  const hash = savedState?.modified === false ? admission.savedFile?.evidence?.file?.hash : undefined;
+                  await copies.rememberCreatedPackage(admission.path,hash).catch(() => {});
                 }
                 reply.content.push({type:'text',text:admission.savedFile?.fileExists===false
                   ?'Перечитывание: в доступном каталоге файл по указанному пути не найден. Квитанция Save остаётся; не повторяйте Save без проверки.'

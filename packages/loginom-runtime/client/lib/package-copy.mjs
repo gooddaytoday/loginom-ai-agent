@@ -578,6 +578,24 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const {copy} = await read();
       return copy && copy.path === path && !copy.discarded ? draft(copy) : undefined;
     },
+    rememberCreatedPackage(path, hash) {
+      return enqueue(async () => {
+        const state = await read();
+        if (state.pending) return;
+        const createdPackages = {...state.createdPackages};
+        if (hash) createdPackages[path] = hash;
+        else delete createdPackages[path];
+        if (createdPackages[path] !== state.createdPackages?.[path])
+          await persist({...state, createdPackages});
+      });
+    },
+    matchesCreatedPackage(path) {
+      return enqueue(async () => {
+        const {createdPackages, pending} = await read();
+        const expected = createdPackages?.[path];
+        return !pending && typeof expected === 'string' && await storage.digest(path) === expected;
+      });
+    },
     editAccess(path) {
       return enqueue(async () => {
         const {copy} = await reconcile(await read());
