@@ -1,0 +1,274 @@
+import assert from "node:assert/strict"
+import { spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
+import { chmodSync, closeSync, copyFileSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs"
+import { hostname, tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import test from "node:test"
+
+const hygiene = fileURLToPath(new URL("../hygiene.sh", import.meta.url))
+const daysAgo = (days) => Date.now() - days * 86_400_000
+const writeJson = (path, data) => writeFileSync(path, JSON.stringify(data))
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "hygiene-test-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  return root
+}
+
+function run(root, ...args) {
+  const result = spawnSync(hygiene, [root, ...args], { encoding: "utf8", timeout: 15_000 })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+  return result.stdout
+}
+
+async function lock(t, path) {
+  const holder = spawn("flock", ["-n", path, "bash", "-c", "printf 'locked'; read -r"], {
+    stdio: ["pipe", "pipe", "inherit"],
+  })
+  const done = once(holder, "exit")
+  t.after(async () => { holder.stdin.end(); await done })
+  assert.equal(String((await once(holder.stdout, "data"))[0]), "locked")
+}
+
+test("only old completed lab workspaces with an idle lock are eligible", async (t) => {
+  const root = fixture(t)
+  const workspace = (name, completed_at, makeLock = true) => {
+    const path = join(root, "workspaces", "lab-fixture", name)
+    mkdirSync(path, { recursive: true })
+    writeJson(join(path, ".gc_meta.json"), { kind: "issue", completed_at })
+    if (makeLock) writeFileSync(join(path, ".task_lock"), "")
+    return path
+  }
+  const old = new Date(daysAgo(8)).toISOString().replace("Z", "123456Z")
+  const expired = workspace("lab-expired", old)
+  const busy = workspace("lab-busy", old)
+  await lock(t, join(busy, ".task_lock"))
+  const fresh = workspace("lab-fresh", new Date(daysAgo(1)).toISOString())
+  const invalid = workspace("lab-unknown", "tomorrow")
+  const noLock = workspace("lab-missing-lock", old, false)
+  const service = join(root, "workspaces", "maintenance")
+  mkdirSync(service)
+  const outside = join(root, "outside")
+  mkdirSync(outside)
+  const link = join(root, "workspaces", "lab-fixture", "linked")
+  symlinkSync(outside, link)
+  const protectedPaths = [busy, fresh, invalid, noLock, service, outside, link]
+  const dryRun = run(root, "--dry-run")
+  assert.ok(dryRun.includes(expired))
+  for (const path of [expired, ...protectedPaths]) assert.equal(existsSync(path), true, path)
+  run(root)
+  assert.equal(existsSync(expired), false)
+  for (const path of protectedPaths) assert.equal(existsSync(path), true, path)
+  run(root)
+})
+
+test("run retention uses finished results and preserves active and unrecognized directories", async (t) => {
+  const root = fixture(t)
+  const liveWorker = spawn("sleep", ["30"], { stdio: "ignore" })
+  const liveDone = once(liveWorker, "exit")
+  t.after(async () => { liveWorker.kill(); await liveDone })
+  const exitedWorker = spawnSync("true")
+  assert.equal(exitedWorker.status, 0)
+  const runCheck = (name, finished, pid, matchingRequest = true) => {
+    const path = join(root, "runs", name)
+    mkdirSync(path, { recursive: true })
+    writeJson(join(path, "request.json"), { out: matchingRequest ? path : root })
+    writeJson(join(path, "worker.json"), { pid })
+    writeJson(join(path, "results.json"), { finished })
+    return path
+  }
+  const expired = runCheck("old", daysAgo(31) / 1000, exitedWorker.pid)
+  const fresh = runCheck("fresh", daysAgo(1) / 1000, exitedWorker.pid)
+  const active = runCheck("active", daysAgo(31) / 1000, liveWorker.pid)
+  const unfinished = runCheck("unfinished", undefined, exitedWorker.pid)
+  const unrelated = runCheck("unrelated", daysAgo(31) / 1000, exitedWorker.pid, false)
+  const malformed = runCheck("malformed", daysAgo(31) / 1000, null)
+  const protectedPaths = [fresh, active, unfinished, unrelated, malformed]
+  assert.ok(run(root, "--dry-run").includes(expired))
+  assert.equal(existsSync(expired), true)
+  run(root)
+  assert.equal(existsSync(expired), false)
+  for (const path of protectedPaths) assert.equal(existsSync(path), true, path)
+})
+
+function git(repo, ...args) {
+  const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", timeout: 15_000 })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+  return result.stdout.trim()
+}
+
+test("cache eviction keeps the newest builds, live runs, locks and dirty worktrees", async (t) => {
+  const root = fixture(t)
+  const repo = join(root, "repo")
+  mkdirSync(repo)
+  git(repo, "init", "-q")
+  const commit = () => {
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture")
+    return git(repo, "rev-parse", "HEAD")
+  }
+  const cache = join(root, "home", ".cache", "loginom-run-check", hostname())
+  const build = (sha, age) => {
+    const path = join(cache, sha)
+    mkdirSync(join(path, "cli"), { recursive: true })
+    const manifest = join(path, "cli", "cli-manifest.json")
+    writeJson(manifest, { metadata: { sourceCommit: sha, sourceDirty: false } })
+    utimesSync(manifest, new Date(daysAgo(age)), new Date(daysAgo(age)))
+    writeFileSync(join(path, "prepare.lock"), "")
+    return path
+  }
+  const oldHead = commit()
+  const old = build(oldHead, 10)
+  git(repo, "worktree", "add", "--quiet", "--detach", join(old, "source"), oldHead)
+  const dirtyHead = commit()
+  const dirty = build(dirtyHead, 9)
+  git(repo, "worktree", "add", "--quiet", "--detach", join(dirty, "source"), dirtyHead)
+  writeFileSync(join(dirty, "source", "keep.txt"), "manual changes")
+  const locked = build("1".repeat(40), 8)
+  await lock(t, join(locked, "prepare.lock"))
+  const newest = [2, 3, 4].map((n) => build(String(n).repeat(40), n))
+  const foreign = join(cache, "maintenance", "cli")
+  mkdirSync(foreign, { recursive: true })
+
+  const runner = join(root, "run-check.py")
+  writeFileSync(runner, "import sys\nprint('running', flush=True)\nsys.stdin.read()\n")
+  const busy = spawn("python3", [runner, "_worker"], {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, HOME: join(root, "home") },
+  })
+  const busyDone = once(busy, "exit")
+  t.after(async () => { busy.stdin.end(); await busyDone })
+  assert.equal(String((await once(busy.stdout, "data"))[0]).trim(), "running")
+  run(root)
+  assert.equal(existsSync(join(old, "cli")), true)
+  busy.stdin.end()
+  assert.deepEqual(await busyDone, [0, null])
+
+  const dryRun = run(root, "--dry-run")
+  assert.ok(dryRun.includes(old), dryRun)
+  assert.equal(existsSync(join(old, "cli")), true)
+  assert.ok(git(repo, "worktree", "list").includes(join(old, "source")))
+  run(root)
+  assert.equal(existsSync(join(old, "cli")), false)
+  assert.equal(existsSync(join(old, "source")), false)
+  assert.equal(existsSync(join(old, "prepare.lock")), true)
+  assert.ok(!git(repo, "worktree", "list").includes(join(old, "source")))
+  assert.equal(existsSync(join(dirty, "source", "keep.txt")), true)
+  for (const dir of [dirty, locked, ...newest]) assert.equal(existsSync(join(dir, "cli")), true)
+  assert.equal(existsSync(foreign), true)
+})
+
+test("log rotation preserves the open append inode and dry-run preserves both files", (t) => {
+  const root = fixture(t)
+  const log = join(root, "runs", "multica.log")
+  mkdirSync(join(root, "runs"))
+  const append = openSync(log, "a")
+  t.after(() => closeSync(append))
+  const threshold = 50 * 1024 * 1024
+  ftruncateSync(append, threshold)
+  writeSync(append, "previous\n")
+  const initial = statSync(log)
+  assert.ok(run(root, "--dry-run").includes(log))
+  assert.equal(statSync(log).size, initial.size)
+  assert.equal(existsSync(`${log}.1`), false)
+  run(root)
+  assert.equal(statSync(log).ino, initial.ino)
+  assert.equal(statSync(log).size, 0)
+  assert.equal(statSync(`${log}.1`).size, initial.size)
+  writeSync(append, "current\n")
+  assert.equal(readFileSync(log, "utf8"), "current\n")
+  run(root)
+  assert.equal(statSync(`${log}.1`).size, initial.size)
+})
+
+test("Chrome reaper preserves a young orphan and excludes unrelated profiles", (t) => {
+  const root = fixture(t)
+  const directory = join(root, "runs", "finished")
+  const temporary = join(directory, "tmp")
+  const profile = join(temporary, "lbwQwerty")
+  const foreign = join(root, "outside", "lbwQwerty")
+  mkdirSync(profile, { recursive: true })
+  mkdirSync(foreign, { recursive: true })
+  const chrome = join(root, "chrome")
+  const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" })
+  assert.equal(python.status, 0, python.stderr)
+  copyFileSync(python.stdout.trim(), chrome)
+  chmodSync(chrome, 0o700)
+  const launcher = spawnSync("python3", ["-c", `
+import subprocess, sys
+for profile in sys.argv[2:]:
+    p = subprocess.Popen([sys.argv[1], "-c", "import signal; signal.pause()", "--user-data-dir=" + profile], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(p.pid)
+`, chrome, profile, foreign], { encoding: "utf8", env: { ...process.env, TMPDIR: temporary } })
+  assert.equal(launcher.status, 0, launcher.stderr)
+  const [ours, other] = launcher.stdout.trim().split("\n").map(Number)
+  t.after(() => {
+    for (const pid of [ours, other]) {
+      try {
+        if ([chrome, `${chrome} (deleted)`].includes(readlinkSync(`/proc/${pid}/exe`))) process.kill(pid)
+      } catch (error) {
+        if (error.code !== "ENOENT" && error.code !== "ESRCH") throw error
+      }
+    }
+  })
+  const assertRunning = (pid) => {
+    assert.equal(readlinkSync(`/proc/${pid}/exe`), chrome)
+    const status = readFileSync(`/proc/${pid}/status`, "utf8")
+    assert.notEqual(Number(status.match(/^PPid:\s+(\d+)$/m)[1]), launcher.pid)
+  }
+  assertRunning(ours)
+  assertRunning(other)
+  writeJson(join(directory, "request.json"), { out: directory })
+  writeJson(join(directory, "worker.json"), { pid: launcher.pid })
+  writeJson(join(directory, "results.json"), { finished: daysAgo(1) / 1000 })
+  assert.equal(run(root, "--dry-run"), "")
+  assert.equal(run(root), "")
+  assertRunning(ours)
+  assertRunning(other)
+})
+
+test("Chrome eligibility requires an aged original identity and a verified temporary profile", (t) => {
+  const root = fixture(t)
+  const result = spawnSync("python3", ["-c", `
+import json, os, subprocess, sys, time
+from pathlib import Path
+script = Path(sys.argv[1])
+handlers = {}
+exec(compile("\\n".join(script.read_text().splitlines()[2:-2]), str(script), "exec"), handlers)
+root = Path(sys.argv[2])
+proc = root / "proc"
+proc.mkdir()
+chrome = root / "chrome"
+(proc / "exe").symlink_to(chrome)
+(proc / "status").write_text("Uid:\\t" + "\\t".join([str(os.geteuid())] * 4))
+fields = ["S", "1", *(["0"] * 17), "100000"]
+(proc / "stat").write_text("123 (chrome (fixture)) " + " ".join(fields))
+identity = handlers["orphan_chrome_identity"]
+assert identity(proc, 4600, 100) is None
+assert identity(proc, 4601, 100) == (100000, str(chrome))
+fields[1] = "2"
+(proc / "stat").write_text("123 (chrome (fixture)) " + " ".join(fields))
+assert identity(proc, 4601, 100) is None
+runs = root / "runs"
+out = runs / "finished"
+tmp = out / "tmp"
+profile = tmp / "lbwQwerty"
+profile.mkdir(parents=True)
+(out / "request.json").write_text(json.dumps({"out": str(out)}))
+worker = subprocess.Popen(["true"])
+assert worker.wait() == 0
+(out / "worker.json").write_text(json.dumps({"pid": worker.pid}))
+(out / "results.json").write_text(json.dumps({"finished": time.time() - 10}))
+(proc / "environ").write_bytes(b"TMPDIR=" + os.fsencode(tmp) + bytes(1))
+profile_arg = b"--user-data-dir=" + os.fsencode(profile)
+(proc / "cmdline").write_bytes(profile_arg + bytes(1))
+assert handlers["chrome_profile"](proc, runs) == profile
+(proc / "cmdline").write_bytes(profile_arg + bytes(1) + profile_arg + bytes(1))
+assert handlers["chrome_profile"](proc, runs) is None
+`, hygiene, root], { encoding: "utf8", timeout: 15_000 })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+})
