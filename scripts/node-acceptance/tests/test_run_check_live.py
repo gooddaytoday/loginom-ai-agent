@@ -696,6 +696,73 @@ class LiveChainTest(unittest.TestCase):
                 self.assertEqual(list(package_save_states([observed], since, parts)), [dict(package_path=path, file_version=None)])
         self.assertEqual(list(package_save_states([observed], '2026-11-28T00:02:00Z', [part(receipt)])), [])
 
+    def test_standalone_retains_private_journal_for_node_failure(self):
+        module = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'run-check.py'))
+        Runner, write = module['Runner'], module['write']
+        for outcome in ('FAIL', 'UNKNOWN', 'recovered', 'PASS'):
+            with self.subTest(outcome=outcome), TemporaryDirectory() as directory:
+                root = Path(directory)
+                pair = root / 'pair'
+                pair.mkdir()
+                write(pair / 'worker.json', dict(url='https://example.invalid', username='test-user',
+                                                password='synthetic', package_directory='/test-user'))
+                auth = root / 'oauth-source.json'
+                auth.write_text('synthetic token')
+                runner = Runner.__new__(Runner)
+                runner.out, runner.env, runner.auth_source = root, {}, auth
+                runner.options = dict(pair=str(pair), cold=False, live_chain=False)
+                runner.report = dict(head='test', tree='test', phase='setup',
+                                     runs=[dict(scenario='text-export-cp1251', status='PENDING')])
+                runner.deadline = time.time() + 60
+
+                def setup(name, command, folder, **kwargs):
+                    for entry in ('data', 'config'):
+                        (folder / 'profile' / entry).mkdir(parents=True)
+                    write(folder / 'setup.stdout', dict(browser=dict(state='verified')))
+
+                row = dict(action_key='node.apply', phase='completed',
+                           outcome=dict(status='FAILED' if outcome == 'recovered' else 'SUCCEEDED'),
+                           marker='private execution evidence')
+
+                def model(case, stage, profile, *args, **kwargs):
+                    attempt = profile / 'loginom/runtime/attempt'
+                    attempt.mkdir(parents=True)
+                    (attempt / 'execution-events.jsonl').write_text(json.dumps(row) + '\n')
+                    (attempt / 'browser-cookie').write_text('synthetic browser secret')
+                    other = attempt / 'foreign'
+                    other.mkdir()
+                    (other / 'execution-events.jsonl').symlink_to(auth)
+                    if outcome == 'FAIL':
+                        raise RuntimeError('SAVE_NOT_CONFIRMED')
+                    if outcome == 'UNKNOWN':
+                        raise TimeoutError('model deadline')
+                    return 'chat', {}, None, None
+
+                with patch.object(runner, 'build', return_value=root / 'build'), \
+                        patch.object(runner, 'phase', side_effect=setup), patch.object(runner, 'model', side_effect=model):
+                    runner.run()
+
+                folder = root / 'text-export-cp1251'
+                self.assertFalse((folder / 'profile').exists())
+                result = json.loads((root / 'results.json').read_text())['runs'][0]
+                self.assertEqual(result['status'], 'PASS' if outcome == 'recovered' else outcome, result.get('detail'))
+                receipts = folder / 'private-receipts'
+                if outcome == 'PASS':
+                    self.assertFalse(receipts.exists())
+                    continue
+                self.assertEqual(Path(result['private_receipts']), receipts)
+                self.assertEqual(receipts.stat().st_mode & 0o777, 0o700)
+                files = list(path for path in receipts.rglob('*') if not path.is_dir())
+                self.assertEqual(files, [receipts / 'attempt/execution-events.jsonl'])
+                self.assertEqual(json.loads(files[0].read_text()), row)
+                self.assertNotIn(row['marker'], (root / 'summary.md').read_text())
+                self.assertNotIn(row['marker'], (root / 'results.json').read_text())
+                waited = subprocess.run([sys.executable, '-B', module['__file__'], 'wait', str(root), '--timeout', '0'],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(waited.returncode, 0 if outcome == 'recovered' else 1, waited.stderr)
+                self.assertIn(str(receipts), waited.stdout)
+                self.assertNotIn(row['marker'], waited.stdout)
+
     def test_evidence_survives_rename_enospc_and_keeps_only_receipts(self):
         module = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'run-check.py'))
         for blocked in (False, True):
