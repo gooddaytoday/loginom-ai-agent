@@ -14,11 +14,13 @@ test("Escape closes Delete session while the source menu still has focus", async
   await page.setViewportSize({ width: 1440, height: 900 })
   const workspace = await mockWorkspace(page, { name: "Delete confirmation", provider: NO_PROVIDER })
   const [session] = workspace.sessions
+
   const desktop = new URLSearchParams({
     server: workspace.server,
     mode: "ready",
     path: sessionHref(session.id, "sidecar"),
   })
+
   await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
   await expectSessionTitle(page, session.title)
   const editor = page.locator('[data-component="composer-editor"]')
@@ -42,17 +44,21 @@ test("Escape closes Delete session while the source menu still has focus", async
     return new Promise<boolean>((resolve) => {
       const observer = new MutationObserver(() => {
         const dialog = document.querySelector('[role="dialog"]')
+
         if (!dialog || dialog.textContent?.includes("Delete session") !== true) return
         observer.disconnect()
         const active = document.activeElement
+
         if (!active || !menu?.contains(active)) return resolve(false)
         active.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
         resolve(true)
       })
+
       observer.observe(document.body, { childList: true, subtree: true })
       item.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, pointerType: "mouse" }))
     })
   })
+
   expect(menuHadFocus).toBe(true)
   await expect(page.getByRole("dialog", { name: "Delete session", exact: true })).toBeHidden()
   await expectSessionTitle(page, session.title)

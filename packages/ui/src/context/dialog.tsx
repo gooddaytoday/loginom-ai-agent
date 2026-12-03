@@ -53,7 +53,9 @@ const Context = createContext<ReturnType<typeof init>>()
 type OpenStack = { layer: () => Layer | undefined; escape: () => void }
 
 const openStacks = new Set<OpenStack>()
+
 const handledEscapes = new WeakSet<KeyboardEvent>()
+
 const ESCAPE_OVERLAY = '[data-kb-top-layer], [role="dialog"]'
 
 function topStack() {
@@ -84,12 +86,14 @@ function onKeyDown(event: KeyboardEvent) {
 
   if (event.defaultPrevented || ownsEscape) {
     const root = layer.ref()
+
     if (root && path.includes(root)) return
 
     // A portal opened above the dialog gets first refusal. An older portal can still hold focus during autofocus.
     const insideAnotherDialog = path.some(
       (target) => target instanceof Element && target.hasAttribute("data-dialog-layer"),
     )
+
     const above = path.some(
       (target) => target instanceof Element && target.matches(ESCAPE_OVERLAY) && !layer.lowerOverlays.has(target),
     )
