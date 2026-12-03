@@ -1325,6 +1325,9 @@ test("keyboard navigation and numbered shortcuts follow the visible tab order an
   const narrow = isNarrowViewport(viewport)
   const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
   const navigation = narrow ? drawer : page
+  // Keep the unresolved tab loading. After timing out it legitimately gains a row and a shortcut.
+  await page.clock.install({ time: T0 })
+  await page.clock.pauseAt(T0 + 10_000)
   await mockWorkspace(page, { name: "Tabs", sessions: [a, c], seed: { tabs: [a.id, "ses_tab_unresolved", c.id] } })
   await page.route(
     (url) => url.pathname === "/api/session/ses_tab_unresolved",
@@ -1337,6 +1340,8 @@ test("keyboard navigation and numbered shortcuts follow the visible tab order an
 
   if (narrow) {
     await page.keyboard.press("Escape")
+    // Advance the drawer's closing transition while the session load timer is paused.
+    await page.clock.runFor(250)
     await expect(drawer).toBeHidden()
   }
   await page.keyboard.press("Control+Alt+ArrowRight")
