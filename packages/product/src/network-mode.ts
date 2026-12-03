@@ -4,19 +4,17 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { Effect, Option, Schema, Semaphore } from "effect"
 import { parse, type ParseError } from "jsonc-parser"
+import { isLoopback } from "./loopback"
 import { MachinePolicy } from "./policy"
 import { Info, LegacyInfo } from "./service-config"
+
+export { isLoopback } from "./loopback"
 
 export type Mode = typeof MachinePolicy.Network.Type
 
 export interface Snapshot {
   readonly mode: Mode
   readonly policy: MachinePolicy.Result
-}
-
-export function isLoopback(url: URL) {
-  return url.hostname === "localhost" || url.hostname === "[::1]" || url.hostname.startsWith("127.") &&
-    /^127(?:\.\d{1,3}){3}$/.test(url.hostname)
 }
 
 export function destinations(policy: MachinePolicy.Result) {
