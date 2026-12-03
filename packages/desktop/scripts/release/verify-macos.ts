@@ -1,6 +1,7 @@
 import { $ } from "bun"
 import { dirname, join, resolve } from "node:path"
 import { mkdir, readdir, readFile, stat } from "node:fs/promises"
+import { readMacSigning, verifyDesktopMetadata } from "./verify-identity"
 import { decodeManifest, verifyContainedLinks, verifyResourceTree, relativePath } from "./manifest"
 
 export async function verifyMacArtifact(input: {
@@ -34,6 +35,9 @@ export async function verifyMacArtifact(input: {
       throw Error("RELEASE_MAC_IDENTITY_INVALID")
     relativePath(plist.CFBundleExecutable)
     const executable = join(application, "Contents/MacOS", plist.CFBundleExecutable)
+    await verifyDesktopMetadata(join(application, "Contents/Resources/app.asar"), {
+      ...input.manifest, platform: "darwin",
+    })
     const resource = await verifyResourceTree(
       join(application, "Contents/Resources/loginom"),
       input.manifest.runtime.resourcesSha256,
@@ -67,9 +71,11 @@ export async function verifyMacArtifact(input: {
     }
     const chromiumSignature = await verifyMacBrowserSignature(join(application, input.manifest.paths.chromium))
     await $`codesign --verify --deep --strict ${application}`.quiet()
-    const signature = await $`codesign -d -vv ${application}`.quiet()
-    if (!signature.stderr.toString().includes("Signature=adhoc")) throw Error("RELEASE_MAC_SIGNATURE_INVALID")
-    return { ...resource, minimumOS: "14.0", signing: "ad-hoc", vendorCodeSignaturesVerified: true, chromiumSignature }
+    const signing = await readMacSigning(application)
+    const expected = input.manifest.signing
+    if (signing.status !== expected.status || signing.identity !== expected.identity || signing.notarized !== expected.notarized)
+      throw Error("RELEASE_MAC_SIGNATURE_INVALID")
+    return { ...resource, minimumOS: "14.0", signing: signing.status, vendorCodeSignaturesVerified: true, chromiumSignature }
   } finally {
     if (input.kind === "dmg") await $`hdiutil detach ${root}`.quiet()
   }

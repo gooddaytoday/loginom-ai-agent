@@ -84,7 +84,7 @@
       "id": "CAT-01",
       "title": "Manifests and lockfile",
       "paths": ["bun.lock", "**/package.json"],
-      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks. LAB-2918: the Studio dashboard shell uses the shared Desktop channel URI mapping and a build-only compressor to fit its size budget. LAB-3125: export policy-backed provider setup observation from the private GUI plugins package. LAB-2985: export the shared todo reader from session-ui."
+      "note": "Keep @types/mime-types in packages/util/package.json for filtered installs that typecheck util source. LAB-2354: Host depends on the Runtime workspace for filtered installs, and Runtime declares yaml as a production dependency for the shared bundled-skill verifier. LAB-2456: Product declares jsonc-parser for the shared profile network-mode reader. LAB-2676: app declares a development-only protocol dependency for its e2e mocks. LAB-2918: the Studio dashboard shell uses the shared Desktop channel URI mapping and a build-only compressor to fit its size budget. LAB-3125: export policy-backed provider setup observation from the private GUI plugins package. LAB-2985: export the shared todo reader from session-ui. LAB-3264: set the product and Desktop release version to 0.5.0."
     },
     {
       "id": "CAT-02",
@@ -137,8 +137,13 @@
         "packages/gui-plugins/src/updater/signed-feed*.ts", "packages/desktop/src/main/plugin/storage.test.ts",
         "packages/gui-plugins/src/updater/whats-new.tsx", "packages/desktop/src/renderer/platform/notifications.ts",
         "packages/desktop/src/renderer/platform/notifications.test.ts", "packages/cli/src/services/updater.ts",
-        "packages/cli/test/updater-install.test.ts"
-      ]
+        "packages/cli/test/updater-install.test.ts",
+        "packages/gui-plugins/src/updater/{action.ts,actions.tsx,contract.ts,machine.ts,manual-download.ts,renderer.tsx,section.tsx,i18n/{en,ru}.ts}",
+        "packages/plugin/src/gui/updater.ts",
+        "packages/app/src/entry.tsx", "packages/app/e2e/regression/settings.spec.ts",
+        "packages/app/e2e/utils/settings-wsl.{fixture.tsx,html}"
+      ],
+      "note": "LAB-3264: Desktop resolves its update network and feed from the configured profile and machine policy. Report disabled reasons and update states over IPC, restrict managed downloads to the policy origin and directory, and verify manual installers before revealing the file. LAB-3265: validate the signed product channel and restrict automatic and manual download fallback to the same signed release."
     },
     {
       "id": "CAT-05",

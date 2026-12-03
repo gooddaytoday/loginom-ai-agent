@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url"
 import { $ } from "bun"
 import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-agent/product"
 import { decodeManifest, fileHash, hash } from "./manifest"
+import { readAuthenticode, readMacSigning, verifyDesktopMetadata } from "./verify-identity"
 import pins from "../../../product/loginom-release.json"
 
 const args = parseArgs({
@@ -36,6 +37,13 @@ if (dirty) throw Error("Commit the complete build inputs before writing the rele
 const resources = resolve(args.resources)
 const staged = await Bun.file(join(resources, "resource-manifest.json")).json()
 if (staged.target !== target) throw Error("RELEASE_RESOURCES_TARGET_MISMATCH")
+const application = dirname(resources)
+await verifyDesktopMetadata(join(application, "app.asar"), { channel, version: args.version, platform })
+const signing = mac
+  ? await readMacSigning(dirname(dirname(application)))
+  : platform === "win32"
+    ? await readAuthenticode(join(dirname(application), productSlug(channel) + ".exe"))
+    : { status: "unsigned", identity: null, notarized: false }
 const catalog = await Bun.file(join(resources, "runtime/client/node_modules/playwright-core/browsers.json")).json()
 const electron = resolve(
   dirname(fileURLToPath(import.meta.resolve("electron"))),
@@ -53,6 +61,7 @@ const artifacts = await Promise.all(
     .filter(
       (name) =>
         name.endsWith("-source.tar.gz") ||
+        name.endsWith(".blockmap") ||
         (mac
           ? name.endsWith(".dmg") || name.endsWith(".zip")
           : target === "linux-x64"
@@ -62,7 +71,9 @@ const artifacts = await Promise.all(
     .sort()
     .map(async (file) => ({
       file,
-      kind: file.endsWith(".deb")
+      kind: file.endsWith(".blockmap")
+        ? "updater-metadata"
+        : file.endsWith(".deb")
         ? "deb"
         : file.endsWith(".AppImage")
           ? "appimage"
@@ -183,8 +194,8 @@ const manifest = decodeManifest({
           secretStore: "electron-safeStorage-dpapi-current-user",
         },
   connection: { schemaVersion: 1, generationProtocol: 1 },
-  updater: { feed: Product.updateFeed, channel, previousVersion: null },
-  signing: { status: mac ? "ad-hoc" : "unsigned", identity: mac ? "-" : null, notarized: false },
+  updater: { feed: Product.updateFeed, channel, previousVersion: channel === "prod" ? "0.4.5" : null },
+  signing,
   installation: {
     scope: target === "linux-x64" ? "machine" : "user",
     uninstallPolicy: mac

@@ -107,13 +107,17 @@ async function setup(input?: {
     state: updater.state,
     start: () => Effect.runPromise(updater.started),
     check: () => Effect.runPromise(updater.check),
-    install: () => Effect.runPromise(updater.install),
-    installFork: () => Effect.runFork(updater.install),
+    install: (version?: string) => Effect.runPromise(updater.install(version)),
+    installFork: () => Effect.runFork(updater.install()),
     close: () => Effect.runPromise(Scope.close(scope, Exit.void)),
   }
 }
 
 function found(next: string, external: boolean): Effect.Effect<UpdateTarget | undefined, Error> {
+  if (next === "blocked") return Effect.succeed({ mode: "blocked" })
+
+  if (next === "invalid-signature") return Effect.fail(Error("LOGINOM_UPDATE_SIGNATURE_INVALID"))
+
   if (next === "offline") return Effect.fail(new Error("offline"))
 
   if (next === "none") return Effect.succeed(undefined)
@@ -188,12 +192,12 @@ describe("updater", () => {
       rechecks: [],
     },
     {
-      name: "keeps an external installer available when a refresh fails",
-      input: { external: true, checks: ["2.0.0", "offline"] },
+      name: "withdraws the manual installer when the refreshed signature is rejected",
+      input: { external: true, checks: ["2.0.0", "invalid-signature"] },
       calls: ["check", "check"],
-      state: { status: "download-required", version: "2.0.0" },
+      state: { status: "error", message: "LOGINOM_UPDATE_SIGNATURE_INVALID" },
       ready: undefined,
-      rechecks: [],
+      rechecks: [{ status: "error", message: "LOGINOM_UPDATE_SIGNATURE_INVALID" }],
     },
   ])("$name", async (row) => {
     const app = await setup(row.input)
@@ -262,7 +266,7 @@ describe("updater", () => {
     expect(app.state()).toEqual({ status: "download-required", version: "2.0.0" })
     expect(app.getReady()).toBeUndefined()
 
-    await app.install()
+    await app.install("2.0.0")
     expect(app.calls).toEqual(["check", "check", "external:https://files.test/2.0.0.dmg"])
     expect(app.state()).toEqual({ status: "download-required", version: "2.0.0" })
   })
@@ -272,7 +276,7 @@ describe("updater", () => {
     const app = await setup({ external: true, open: () => opened.promise })
     await app.start()
 
-    const clicks = Promise.all([app.install(), app.install()])
+    const clicks = Promise.all([app.install("2.0.0"), app.install("2.0.0")])
     await tick()
 
     expect(app.calls).toEqual(["check", "check", "external:https://files.test/2.0.0.dmg"])
@@ -344,14 +348,14 @@ describe("updater", () => {
     expect(app.state()).toEqual({ status: "installing", version: "2.0.0" })
   })
 
-  test("an external install shows installing at once, and a check meanwhile runs no second platform check", async () => {
+  test("a manual installer shows downloading at once, and a check meanwhile runs no second platform check", async () => {
     const held = Promise.withResolvers<void>()
     const app = await setup({ external: true, held: held.promise })
     await app.start()
 
-    const click = app.install()
-    expect(app.state()).toEqual({ status: "installing", version: "2.0.0" })
-    expect(await app.check()).toEqual({ status: "installing", version: "2.0.0" })
+    const click = app.install("2.0.0")
+    expect(app.state()).toEqual({ status: "downloading", version: "2.0.0" })
+    expect(await app.check()).toEqual({ status: "downloading", version: "2.0.0" })
 
     held.resolve()
     await click
@@ -372,9 +376,41 @@ describe("updater", () => {
     const app = await setup({ external: true, checks: ["2.0.0", "none"] })
     await app.start()
 
-    await expect(app.install()).rejects.toThrow("External installer is unavailable")
+    await expect(app.install("2.0.0")).rejects.toThrow("External installer is unavailable")
     expect(app.calls).toEqual(["check", "check"])
     expect(app.state()).toEqual({ status: "up-to-date" })
+  })
+
+  test("a rejected signature at confirmation withdraws the installer and makes no download", async () => {
+    const app = await setup({ external: true, checks: ["2.0.0", "invalid-signature"] })
+    await app.start()
+
+    await expect(app.install("2.0.0")).rejects.toThrow("LOGINOM_UPDATE_SIGNATURE_INVALID")
+    expect(app.state()).toEqual({ status: "error", message: "LOGINOM_UPDATE_SIGNATURE_INVALID" })
+    expect(app.calls).toEqual(["check", "check"])
+  })
+
+  test("a newer offer requires a new confirmation", async () => {
+    const app = await setup({ external: true, checks: ["2.0.0", "2.1.0"] })
+    await app.start()
+
+    await expect(app.install("2.0.0")).rejects.toThrow("LOGINOM_UPDATE_INSTALLER_CHANGED")
+    expect(app.state()).toEqual({ status: "download-required", version: "2.1.0" })
+    await expect(app.install("2.0.0")).rejects.toThrow("LOGINOM_UPDATE_INSTALLER_CHANGED")
+    expect(app.calls).toEqual(["check", "check"])
+
+    await app.install("2.1.0")
+    expect(app.calls).toEqual(["check", "check", "check", "external:https://files.test/2.1.0.dmg"])
+  })
+
+  test("a policy change blocks a previously offered manual download and a later check can recover", async () => {
+    const app = await setup({ external: true, checks: ["2.0.0", "blocked", "2.0.0"] })
+    await app.start()
+
+    await expect(app.install("2.0.0")).rejects.toThrow("Update is not ready to install")
+    expect(app.state()).toEqual({ status: "disabled" })
+    expect(app.calls).toEqual(["check", "check"])
+    expect(await app.check()).toEqual({ status: "download-required", version: "2.0.0" })
   })
 
   test("closing the updater settles every caller still waiting", async () => {
@@ -476,18 +512,18 @@ describe("transitionUpdater", () => {
   })
 
   test("an external install claims the updater at once; a check meanwhile answers without checking", () => {
-    const install = run(offered(), { type: "install.requested", waiter: 2 })
-    expect(toUpdaterState(install.state)).toEqual({ status: "installing", version: "2.0.0" })
+    const install = run(offered(), { type: "install.requested", waiter: 2, version: "2.0.0" })
+    expect(toUpdaterState(install.state)).toEqual({ status: "downloading", version: "2.0.0" })
     expect(install.effects).toEqual([{ type: "platform.check", attempt: 2 }])
 
     const check = run(install.state, { type: "check.requested", waiter: 3 })
     expect(check.effects).toEqual([
-      { type: "checks.resolve", waiters: [3], state: { status: "installing", version: "2.0.0" } },
+      { type: "checks.resolve", waiters: [3], state: { status: "downloading", version: "2.0.0" } },
     ])
   })
 
   test("an install adopts the silent check already running instead of starting another", () => {
-    const step = run(offered(), { type: "check.requested", waiter: 2 }, { type: "install.requested", waiter: 3 })
+    const step = run(offered(), { type: "check.requested", waiter: 2 }, { type: "install.requested", waiter: 3, version: "2.0.0" })
 
     expect(platformCalls(step.effects)).toEqual(["platform.check"])
     expect(step.state).toMatchObject({
@@ -533,7 +569,7 @@ describe("transitionUpdater", () => {
     (row) => {
       const step = run(
         offered(),
-        { type: "install.requested", waiter: 2 },
+        { type: "install.requested", waiter: 2, version: "2.0.0" },
         { type: "check.succeeded", attempt: 2, target: row.target },
       )
 
@@ -542,14 +578,14 @@ describe("transitionUpdater", () => {
       expect(step.effects).toContainEqual({
         type: "installs.reject",
         waiters: [2],
-        failure: { kind: "external-unavailable" },
+        failure: { kind: row.target ? "external-changed" : "external-unavailable" },
       })
     },
   )
 
   test("an external install without an installer fails at once", () => {
     const state = offered({ canExternalInstall: false })
-    const step = transitionUpdater(state, { type: "install.requested", waiter: 2 })
+    const step = transitionUpdater(state, { type: "install.requested", waiter: 2, version: "2.0.0" })
 
     expect(step.state).toBe(state)
     expect(step.effects).toEqual([{ type: "installs.reject", waiters: [2], failure: { kind: "external-unavailable" } }])

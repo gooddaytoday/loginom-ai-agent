@@ -45,8 +45,8 @@ describe("build-windows.ps1", () => {
   test("can be dispatched and called, and uploads the candidates before the installed checks", () => {
     expect(Object.keys(doc.on)).toEqual(expect.arrayContaining(["workflow_call", "workflow_dispatch"]))
     const names: string[] = doc.jobs["build-package-test"].steps.map((step: any) => step.name ?? "")
-    expect(names.indexOf("Upload short-lived unsigned candidates")).toBeGreaterThan(-1)
-    expect(names.indexOf("Upload short-lived unsigned candidates")).toBeLessThan(
+    expect(names.indexOf("Upload Desktop and CLI candidates")).toBeGreaterThan(-1)
+    expect(names.indexOf("Upload Desktop and CLI candidates")).toBeLessThan(
       names.indexOf("Install, execute and remove the CLI ZIP candidate"),
     )
   })

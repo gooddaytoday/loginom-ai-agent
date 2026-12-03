@@ -5,6 +5,8 @@ import { $ } from "bun"
 import { verifyCliManifest } from "@loginom-ai-agent/loginom-host/cli-manifest"
 import { verifyProductionHost } from "../../../loginom-host/script/verify-production-host"
 import { decodeManifest, verifyResourceTree } from "./manifest"
+import { readAuthenticode } from "./verify-identity"
+import { feedMatrix, feedSidecars, prepareFeed } from "./feed-assets"
 
 // B5.2b: verifies one platform's candidate artifacts downloaded from a loginom-{linux,windows,macos}.yml run. `prepare`
 // takes the Desktop payload out of the installer, writes the release manifest from it and statically verifies every
@@ -74,11 +76,20 @@ async function prepare(
     .map((entry) => join(entry.parentPath, entry.name))
   const installers = files.filter((file) => config.installers.some((suffix) => file.endsWith(suffix)))
   if (installers.length !== config.installers.length) throw Error(`Expected one of ${config.installers.join(", ")}: ${installers.join(", ")}`)
+  const nativePlatform = platform === "macos" ? "darwin" : platform === "windows" ? "win32" : "linux"
+  const { metadata } = feedMatrix[nativePlatform]
+  const feedFiles = [metadata, ...feedSidecars(nativePlatform).filter(() => nativePlatform !== "linux")]
+  const assets = feedFiles.map((name) => {
+    const matches = files.filter((file) => basename(file) === name)
+    if (matches.length !== 1) throw Error(`Expected one ${name} in the platform output`)
+    return matches[0]
+  })
   const resources = await extractPayload(platform, installers, join(work, "payload"))
 
   const dist = join(work, "dist")
   await mkdir(dist, { recursive: true })
-  await Promise.all(installers.map((file) => cp(file, join(dist, basename(file)))))
+  await Promise.all([...installers, ...assets].map((file) => cp(file, join(dist, basename(file)))))
+  await prepareFeed(dist, nativePlatform, version, channel)
   // The corresponding source of the build is the commit itself.
   await $`git archive --format=tar.gz --prefix=loginom-ai-agent-${version}/ -o ${join(dist, `loginom-ai-agent-${version}-${config.source}.tar.gz`)} HEAD`.cwd(root)
 
@@ -89,6 +100,11 @@ async function prepare(
   if (decoded.source.commit !== (await $`git rev-parse HEAD`.cwd(root).text()).trim()) throw Error("RELEASE_COMMIT_MISMATCH")
 
   // Windows verification needs the unpacked application, two levels above resources/loginom.
+  if (platform === "windows") {
+    const signing = await readAuthenticode(installers[0])
+    if (signing.status !== decoded.signing.status || signing.identity !== decoded.signing.identity)
+      throw Error("RELEASE_WINDOWS_SIGNING_MISMATCH")
+  }
   const unpacked = dirname(dirname(resources))
   for (const file of installers)
     await $`bun ${[
@@ -105,6 +121,7 @@ async function prepare(
       cp(file, join(output, basename(file))),
     ),
   )
+  await cp(join(dist, metadata), join(output, metadata))
   await Bun.write(join(work, "resources"), resources)
   await Bun.write(join(work, "cli-archive"), cli[0])
   console.log(`prepared ${platform} ${version}: ${decoded.artifacts.length} manifest artifacts`)
@@ -140,9 +157,10 @@ async function g5(platform: keyof typeof platforms, work: string, output: string
   else await $`tar -xpzf ${archive} -C ${cli}`
 
   const verifyCli = async () => {
-    // The CLI carries its own package version (not the Desktop one the release manifest holds); the archive name must agree with it.
     const metadata = await verifyCliManifest(cli, { platform: process.platform, arch: process.arch })
-    if (!basename(archive).includes(`-cli-${metadata.version}-`)) throw Error("RELEASE_CLI_VERSION_MISMATCH")
+    if (metadata.version !== manifest.version || !basename(archive).includes(`-cli-${manifest.version}-`))
+      throw Error("RELEASE_CLI_VERSION_MISMATCH")
+    if (metadata.channel !== manifest.channel) throw Error("RELEASE_CLI_CHANNEL_MISMATCH")
     if (metadata.sourceCommit !== manifest.source.commit) throw Error("RELEASE_CLI_COMMIT_MISMATCH")
     await verifyProductionHost(join(cli, cliProbe))
   }
