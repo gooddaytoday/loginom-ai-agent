@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process"
+import { createInterface } from "node:readline"
 import type { EnsureTiming } from "./service-timing.js"
 
 export type ServiceContender = {
@@ -15,6 +16,7 @@ export function spawnServiceContender(
   command: string,
   args: ReadonlyArray<string>,
   env?: Readonly<Record<string, string | undefined>>,
+  onStderrLine?: (line: string) => void,
 ): ServiceContender {
   const child = spawn(command, args, {
     detached: true,
@@ -33,6 +35,10 @@ export function spawnServiceContender(
         : Buffer.concat([stderr.subarray(-(stderrLimit - tail.length)), tail])
   }
   child.stderr?.on("data", onStderr)
+  const lines =
+    onStderrLine && child.stderr
+      ? createInterface({ input: child.stderr, crlfDelay: Infinity }).on("line", onStderrLine)
+      : undefined
   if (child.stderr !== null && "unref" in child.stderr && typeof child.stderr.unref === "function") child.stderr.unref()
   child.once("error", (cause) => {
     error = new Error("Failed to start server", { cause })
@@ -47,6 +53,7 @@ export function spawnServiceContender(
     closed: () => closed,
     stderr: () => stderr.toString("utf8").trim(),
     release: () => {
+      lines?.close()
       child.stderr?.off("data", onStderr)
       child.stderr?.resume()
       stderr = Buffer.alloc(0)

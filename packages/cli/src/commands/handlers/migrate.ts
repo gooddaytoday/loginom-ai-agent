@@ -6,8 +6,10 @@ import { EOL } from "node:os"
 import path from "node:path"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
+import { CliProfile } from "../../profile"
 import { databasePath } from "../../database-path"
 import { errorMessage } from "../../util/error"
+import { announceMigrationWait } from "../../migration-wait"
 
 // Loginom AI Agent: 0.3.9 and 0.4.x kept the backend database of each channel in that channel's data directory, the
 // one this version uses (`a080f7725c:packages/core/src/database/database.ts`), so a release build finds it at its own
@@ -16,15 +18,16 @@ export default Runtime.handler(
   Commands.commands.migrate,
   Effect.fn("cli.migrate")(
     function* (input) {
+      const profile = CliProfile.current()
+      if (profile) yield* CliProfile.hold(profile.root, false)
       const global = yield* Global.Service
       const source = Option.getOrElse(input.source, () => path.join(global.data, "loginom-ai-agent.db"))
       const plugins = yield* Effect.try(() => configuredPlugins(global.config))
       const { LegacyMigrate } = yield* Effect.promise(() => import("@opencode/server/legacy-migrate"))
-      const result = yield* LegacyMigrate.run({
-        source,
-        target: databasePath(global.data),
-        backup: LegacyMigrate.backupPath(source),
-      })
+      const result = yield* LegacyMigrate.run(
+        { source, target: databasePath(global.data), backup: LegacyMigrate.backupPath(source) },
+        announceMigrationWait,
+      )
       const lines =
         result.status === "missing"
           ? [`No 0.3.9 or 0.4 database at ${path.resolve(source)}; nothing to migrate.`]
@@ -67,10 +70,11 @@ export default Runtime.handler(
         ].join(EOL) + EOL,
       )
     },
+    Effect.scoped,
     Effect.catch((error) =>
       Effect.sync(() => {
         process.stderr.write(`migrate failed: ${errorMessage(error)}${EOL}`)
-        process.exitCode = 1
+        process.exitCode = error instanceof CliProfile.Busy ? 3 : 1
       }),
     ),
   ),

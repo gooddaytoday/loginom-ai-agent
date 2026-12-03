@@ -32,6 +32,8 @@ export type EnsureOptions = DiscoverOptions & {
   readonly env?: Readonly<Record<string, string>>
   /** Called once before spawning a new service process. */
   readonly onStart?: (reason: EnsureReason, previousVersion?: string) => void
+  /** Receives stderr lines from startup attempts until the service is available. */
+  readonly onStderrLine?: (line: string) => void
 }
 
 /** Options used to stop the local OpenCode service. */
