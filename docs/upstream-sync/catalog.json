@@ -430,6 +430,7 @@
         "packages/desktop/src/main/service/background-service-machine.test.ts"
       ],
       "notes": {
+        "packages/server/src/process.ts": "LAB-3163: expose registration of the Host network interface at the existing CLI-to-server boundary.",
         "packages/cli/src/loginom-management.ts": "LAB-3163: use the effective network mode and origin list for standalone Loginom setup and check.",
         "packages/cli/test/cli-loginom.test.ts": "LAB-3163: count requests to a test Loginom in all machine policy modes.",
         "packages/cli/src/services/service-config.ts": "LAB-3017: share the existing service config decoder with Desktop startup. LAB-3296: forward migration lock wait notices to managed CLI clients.",
