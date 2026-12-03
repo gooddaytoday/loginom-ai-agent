@@ -71,11 +71,11 @@ function resolveChannel() {
 
 const getBase = (channel: keyof typeof Product.channels): Configuration => {
   const target = getCurrentCli()
-  const signing = target.os === "win32" ? windowsSigning() : undefined
+  const windowsPolicy = target.os === "win32" ? windowsSigning() : undefined
   const appId = Product.channels[channel]
   const desktopName = `${appId}.desktop`
-  const signing = target.os === "darwin" ? macSigning() : undefined
-  const developerId = signing?.status === "developer-id" ? signing : undefined
+  const macPolicy = target.os === "darwin" ? macSigning() : undefined
+  const developerId = macPolicy?.status === "developer-id" ? macPolicy : undefined
 
   return {
     appId,
@@ -263,12 +263,12 @@ const getBase = (channel: keyof typeof Product.channels): Configuration => {
       icon: `resources/icons/icon.ico`,
       executableName: productSlug(channel),
       target: ["nsis"],
-      signExecutable: signing?.status === "authenticode",
-      verifyUpdateCodeSignature: signing?.status === "authenticode",
-      ...(signing?.status === "authenticode" && {
+      signExecutable: windowsPolicy?.status === "authenticode",
+      verifyUpdateCodeSignature: windowsPolicy?.status === "authenticode",
+      ...(windowsPolicy?.status === "authenticode" && {
         forceCodeSigning: true,
         signtoolOptions: {
-          publisherName: signing.identity,
+          publisherName: windowsPolicy.identity,
           signingHashAlgorithms: ["sha256"],
           sign: windowsSigner(productSlug(channel)),
         },
