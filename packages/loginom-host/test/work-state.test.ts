@@ -209,10 +209,19 @@ test("partial quit still locks and validates runtimes outside the approved unrea
   const uncheckedSession = "ses_unreadable"
   const knownSession = "ses_known"
   try {
-    const known = await f.host.runtime(1, createHash("sha256").update(knownSession).digest("hex"))
-    const unreadable = await f.host.runtime(1, createHash("sha256").update(uncheckedSession).digest("hex"))
+    const knownChat = createHash("sha256").update(knownSession).digest("hex")
+    const uncheckedChat = createHash("sha256").update(uncheckedSession).digest("hex")
+    const known = await f.host.runtime(1, knownChat)
+    const unreadable = await f.host.runtime(1, uncheckedChat)
     await unreadable.request("fixture.quit", { allowed: false, inventoryUnreadable: true })
     expect(await f.host.packageInventory([uncheckedSession])).toEqual([{ sessionID: uncheckedSession, state: null }])
+
+    const uncheckedTurn = f.host.acquire("unchecked-turn", uncheckedChat)
+    const knownTurn = f.host.acquire("known-turn", knownChat)
+    expect(uncheckedTurn).toBeDefined()
+    expect(knownTurn).toBeDefined()
+    expect(await f.host.preparePackageQuit("other-active", [uncheckedSession])).toBe(false)
+    knownTurn?.release()
 
     await known.request("fixture.quit", { allowed: false })
     expect(await f.host.preparePackageQuit("dirty", [uncheckedSession])).toBe(false)
@@ -225,6 +234,7 @@ test("partial quit still locks and validates runtimes outside the approved unrea
     expect(f.host.acquire("late")).toBeUndefined()
     expect(await f.host.releasePackageQuit("clean")).toBe(true)
     expect(await known.request("fixture.quit")).toBe(false)
+    uncheckedTurn?.release()
 
     await unreadable.request("fixture.exit")
     await unreadable.exited
