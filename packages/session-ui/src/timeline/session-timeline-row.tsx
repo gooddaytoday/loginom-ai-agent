@@ -1241,12 +1241,11 @@ export function createSessionTimelineRowRenderer<ErrorPresentation>(input: {
 
         if (!phase(userMessageID).live) return false
 
-        if (group.type !== "part") return true
+        // Keep standalone tools and tool group controls accessible during the live turn.
+        const refs = group.type === "part" ? [group.ref] : group.refs
+        const messages = input.projection.messageByID()
 
-        // Controls on a standalone tool row stay accessible during the live turn.
-        const { messageID, partID } = group.ref
-
-        return Timeline.resolveContent(input.projection.messageByID().get(messageID), partID)?.type !== "tool"
+        return !refs.some(({ messageID, partID }) => Timeline.resolveContent(messages.get(messageID), partID)?.type === "tool")
       }
 
       return (

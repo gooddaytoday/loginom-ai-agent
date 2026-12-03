@@ -97,6 +97,7 @@
       ],
       "note": "LAB-2354: Turbo passes the pinned Node path to the Desktop credential migration test. Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT.",
       "notes": {
+        ".github/workflows/test.yml": "LAB-3283: run both client test variants for pushes and pull requests on oc2-migration.",
         ".github/workflows/loginom-e2e.yml": "LAB-3008: run both Loginom browser gates, tabs and package diagrams, and Desktop window tests on GitHub-hosted Linux for oc2-migration. The upstream browser matrix stays gated in check-test.yml.",
         "patches/app-builder-lib@26.15.7.patch": "LAB-2918: allow Windows packaging to name the update cache independently of the app package name.",
         "packages/dashboard/script/build.ts": "LAB-2918: compress the injected Studio script within the existing 17000-byte limit.",
@@ -776,6 +777,7 @@
         "packages/session-ui/src/message/message-content.tsx",
         "packages/session-ui/src/context/data.tsx",
         "packages/app/e2e/regression/composer.spec.ts",
+        "packages/app/e2e/regression/timeline-geometry.spec.ts",
         "packages/app/e2e/regression/timeline-stream.spec.ts",
         "packages/app/e2e/utils/mock-api.ts",
         "packages/app/e2e/utils/mock-server.ts",
@@ -786,8 +788,9 @@
         "packages/app/src/runtime/server/runtime.tsx": "LAB-2386: give each lookup its own deadline when checking whether a missing message belongs to a deleted conversation.",
         "packages/app/src/session/composer/region.tsx": "LAB-2985: use the same todo reader as the Files and steps panel.",
         "packages/session-ui/src/message/message-content.tsx": "LAB-2985: show the localized fork explanation in the menu so it is available on touch screens and to screen readers.",
-        "packages/session-ui/src/timeline-next/row.tsx": "Г1: expose controls on standalone tool rows during an active turn.",
-        "packages/session-ui/src/timeline/session-timeline-row.tsx": "Г1: expose controls on standalone tool rows during an active turn."
+        "packages/app/e2e/regression/timeline-geometry.spec.ts": "LAB-3283: check the expanded tool group's accessible name during an active turn.",
+        "packages/session-ui/src/timeline-next/row.tsx": "Г1: expose controls on standalone tool rows during an active turn. LAB-3283: also expose tool groups.",
+        "packages/session-ui/src/timeline/session-timeline-row.tsx": "Г1: expose controls on standalone tool rows during an active turn. LAB-3283: also expose tool groups."
       }
     },
     {

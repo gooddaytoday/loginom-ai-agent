@@ -1218,16 +1218,11 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
 
         if (!phase(userMessageID).live) return false
 
-        if (group.type !== "part") return true
+        // Keep standalone tools and tool group controls accessible during the live turn.
+        const refs = group.type === "part" ? [group.ref] : group.refs
+        const messages = input.projection.messageByID()
 
-        // Controls on a standalone tool row stay accessible during the live turn.
-        const { ref } = group
-        const message = input.projection.messageByID().get(ref.messageID)
-
-        return (
-          message?.type !== "assistant" ||
-          !message.content.some((part) => part.type === "tool" && part.id === ref.partID)
-        )
+        return !refs.some(({ messageID, partID }) => resolveContent(messages.get(messageID), partID)?.type === "tool")
       }
 
       return (
