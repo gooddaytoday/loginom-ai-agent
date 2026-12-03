@@ -14,6 +14,7 @@ import { useNavigate } from "@solidjs/router"
 import {
   createContext,
   createMemo,
+  createUniqueId,
   For,
   Show,
   useContext,
@@ -122,6 +123,7 @@ export function SessionLocation(props: {
   const [store, setStore] = createStore({ open: false })
 
   const projectName = createMemo(() => displayName(props.project ?? { worktree: props.directory ?? "" }))
+  const projectTooltipID = createUniqueId()
 
   const projectPage = createMemo(
     () =>
@@ -130,6 +132,8 @@ export function SessionLocation(props: {
       server.conn.type === "sidecar" &&
       !!navigation()?.value.projectPage,
   )
+
+  const inlineNestedProject = () => props.compact && !projectPage()
 
   const worktree = createMemo(() => {
     const directory = props.directory
@@ -235,11 +239,14 @@ export function SessionLocation(props: {
           placement="bottom"
           value={<bdi dir="auto">{label()}</bdi>}
           class="session-location-tooltip flex min-w-0 max-w-full"
-          forceOpen={collapse() === 0 && !(props.compact && !projectPage()) ? false : undefined}
+          focusWithin={inlineNestedProject()}
+          contentId={inlineNestedProject() ? projectTooltipID : undefined}
+          forceOpen={collapse() === 0 && !inlineNestedProject() ? false : undefined}
         >
           <Menu.Trigger
             data-slot="session-location-trigger"
             aria-label={label()}
+            aria-describedby={inlineNestedProject() ? projectTooltipID : undefined}
             class="relative flex h-7 min-w-0 max-w-full shrink items-center gap-2 overflow-hidden rounded-[6px] px-1.5 text-start text-[13px] font-normal leading-[var(--line-height-compact)] tracking-[-0.04px] text-v2-text-text-muted transition-colors hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:text-v2-text-text-base focus-visible:outline-none data-[expanded]:bg-v2-overlay-simple-overlay-hover data-[expanded]:text-v2-text-text-base"
           >
             <ProjectAvatar
@@ -469,15 +476,25 @@ export function SessionLocation(props: {
     >
       <div class="session-location-project-navigation flex min-w-0 max-w-full items-center">
         {menu}
-        <button
-          type="button"
-          data-slot="session-location-project"
-          class="h-7 min-w-0 truncate rounded-[6px] px-1 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-muted hover:text-v2-text-text-base hover:underline focus-visible:underline"
-          title={projectName()}
-          onClick={openProject}
+        <Tooltip
+          placement="bottom"
+          value={<bdi dir="auto">{projectName()}</bdi>}
+          class="min-w-0"
+          focusWithin
+          contentId={projectTooltipID}
+          inactive={!props.compact}
         >
-          <bdi dir="auto">{projectName()}</bdi>
-        </button>
+          <button
+            type="button"
+            data-slot="session-location-project"
+            class="h-7 min-w-0 truncate rounded-[6px] px-1 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-muted hover:text-v2-text-text-base hover:underline focus-visible:underline"
+            aria-describedby={props.compact ? projectTooltipID : undefined}
+            title={props.compact ? undefined : projectName()}
+            onClick={openProject}
+          >
+            <bdi dir="auto">{projectName()}</bdi>
+          </button>
+        </Tooltip>
         <Show when={inlineWorktree()}>
           {(name) => (
             <span class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden pe-1.5 text-[13px] leading-[var(--line-height-compact)] tracking-[-0.04px] text-v2-text-text-muted">

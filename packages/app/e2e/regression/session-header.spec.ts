@@ -498,6 +498,7 @@ test.describe("location", () => {
 
       const header = page.locator("[data-session-title]")
       const project = header.locator('[data-slot="session-location-project"]')
+      const location = header.locator('[data-slot="session-location-trigger"]')
       const trigger = header.getByRole("button", { name: "Files and steps", exact: true })
       await expect(header.getByRole("heading", { name: title, exact: true })).toBeVisible()
       await expect(header.getByRole("button", { name: "Verify the imported regional transactions" })).toBeVisible()
@@ -531,14 +532,30 @@ test.describe("location", () => {
               )
               .toBeGreaterThanOrEqual(24)
 
+            if (width === 1024 && expanded) {
+              const control = platform === "desktop" ? project : location
+              const tooltip = page.getByRole("tooltip").filter({ hasText: name })
+              await expect.poll(() => project.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
+              await page.mouse.move(0, 0)
+              await control.focus()
+              await page.keyboard.press("Shift+Tab")
+              await expect(control).not.toBeFocused()
+              await expect(tooltip).toBeHidden()
+              await page.keyboard.press("Tab")
+              await expect(control).toBeFocused()
+              await expect(tooltip).toBeVisible()
+              await expect(control).toHaveAccessibleName(name)
+              await expect(control).toHaveAccessibleDescription(name)
+              await page.screenshot({ path: testInfo.outputPath("nested-project-tooltip-tab.png") })
+              await page.keyboard.press("Tab")
+              await expect(tooltip).toBeHidden()
+            }
+
             if (await project.evaluate((element) => element.scrollWidth > element.clientWidth)) {
-              if (platform === "desktop") {
-                await expect(project).toHaveAttribute("title", name)
-              } else {
-                await header.locator('[data-slot="session-location-trigger"]').hover()
-                await expect(page.getByRole("tooltip")).toHaveText(name)
-                await page.mouse.move(0, 0)
-              }
+              const control = platform === "desktop" ? project : location
+              await control.hover()
+              await expect(page.getByRole("tooltip").filter({ hasText: name })).toBeVisible()
+              await page.mouse.move(0, 0)
             }
 
             if (expanded) await trigger.click()
