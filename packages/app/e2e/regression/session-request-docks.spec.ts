@@ -1265,10 +1265,12 @@ for (const decision of [
       await expect(feedback).toBeFocused()
       const send = dock.getByRole("button", { name: "Отправить", exact: true })
       const receipt = (message: string) => `Вы попросили иначе: «${message}»`
-      const message = "😀".repeat(2000 - [...receipt("")].length)
+      const message = "😀".repeat(1978)
       const tooLong = `${message}😀`
       await feedback.fill(tooLong)
-      await expect(dock.getByRole("alert")).toHaveText(/Сократите указание.*2000/)
+      await expect(dock.getByRole("alert")).toHaveText(
+        "Сократите указание, чтобы квитанция уложилась в 2000 символов.",
+      )
       await expect(send).toBeDisabled()
       await feedback.press("Enter")
       await expect(feedback).toHaveValue(tooLong)
@@ -1280,6 +1282,7 @@ for (const decision of [
       await send.click()
       await expect(page.getByText(receipt(message), { exact: true })).toBeVisible()
       expect(replies).toEqual([{ decision: "reject", message, notice: receipt(message) }])
+      expect([...receipt(message)]).toHaveLength(2000)
     } else {
       await dock.getByRole("button", { name: "Отклонить" }).click()
       await expect(page.getByText(/^Вы отклонили:/)).toBeVisible()
