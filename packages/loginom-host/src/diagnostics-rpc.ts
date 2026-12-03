@@ -9,7 +9,7 @@ const Policy = Schema.Union([
   Schema.Struct({ state: Schema.Literals(["absent", "present"]) }),
   Schema.Struct({
     state: Schema.Literal("invalid"),
-    issue: Schema.Literals(["syntax", "unreadable", "document", "permissions", "updates", "channel", "feedUrl"]),
+    issue: Schema.Literals(["syntax", "unreadable", "document", "permissions", "updates", "channel", "feedUrl", "unsupported"]),
   }),
 ])
 

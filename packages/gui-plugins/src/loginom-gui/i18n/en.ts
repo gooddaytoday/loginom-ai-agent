@@ -512,6 +512,7 @@ export default {
   "diagnostics.policyIssue.syntax": "The policy file contains invalid JSON.",
   "diagnostics.policyIssue.unreadable": "The policy file cannot be read.",
   "diagnostics.policyIssue.document": "The policy must be a JSON object.",
+  "diagnostics.policyIssue.unsupported": "The policy contains an unsupported setting or value.",
   "diagnostics.policyIssue.updates": "Set updates to on or off.",
   "diagnostics.policyIssue.channel": "Set channel to stable or unstable.",
   "diagnostics.policyIssue.feedUrl": "Set feedUrl to an HTTPS address without credentials, a query, or a fragment.",

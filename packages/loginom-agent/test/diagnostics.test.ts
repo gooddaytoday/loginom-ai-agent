@@ -7,6 +7,8 @@ import { join } from "node:path"
 import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import type { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import { Product } from "@loginom-ai-agent/product"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { reservedSkillNames } from "@loginom-ai-agent/product/skills"
 import { resourceInventory } from "../../loginom-runtime/src/resource-inventory.mjs"
 import { createKnowledgeClient } from "../../loginom-runtime/client/lib/knowledge-client.mjs"
@@ -187,6 +189,39 @@ test("a failed browser sign-in stays failed after reopening diagnostics even whe
   expect((await rpc.status({ check: false }, call)).loginom).toBe("unchecked")
   browser = { state: "verified" }
   expect((await rpc.status({ check: false }, call)).loginom).toBe("ready")
+})
+
+test("diagnostics distinguishes an unsupported key and refreshes after the file is corrected", async () => {
+  const data = await mkdtemp(join(tmpdir(), "diagnostics-policy-"))
+  const file = join(data, "policy.json")
+  let contents = '{"unknown":true}'
+  await ServiceHost.start({
+    data,
+    liveNetwork: NetworkMode.live(data, async () => MachinePolicy.parse(contents, file)),
+  })
+
+  try {
+    const rpc = await diagnostics(models)
+    const call = {
+      signal: new AbortController().signal,
+      error: () => { throw new Error("Unexpected RPC error") },
+    }
+    const status = await rpc.status({ check: false }, call)
+    expect(status).toMatchObject({ network: "device", policy: { state: "invalid", issue: "unsupported" }, policyFile: file })
+    expect(await DiagnosticsRpc.methods.status.output["~standard"].validate(status)).toEqual({ value: status })
+    expect(JSON.parse(await rpc.report({}, call))).toMatchObject({
+      network: "device", policy: "invalid", policyDetails: { file, reason: "unsupported" },
+    })
+
+    contents = '{"network":"online"}'
+    expect(await rpc.status({ check: false }, call)).toMatchObject({
+      network: "online", policy: { state: "present" }, policyFile: file,
+    })
+    expect(JSON.parse(await rpc.report({}, call)).policyDetails).toEqual({ file })
+  } finally {
+    await ServiceHost.close()
+    await rm(data, { recursive: true, force: true })
+  }
 })
 
 test("diagnostics reports a pending Host handshake instead of a connection failure", async () => {
