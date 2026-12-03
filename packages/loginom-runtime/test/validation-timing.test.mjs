@@ -7,16 +7,19 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { productBrowserExecutable } from "../client/test/support/chromium-fixture.mjs"
 import { loginBrowser } from "../src/connection-check.mjs"
+import { readStoredPackage } from "../src/package-folder.mjs"
 
 const browserPath = process.env.LOGINOM_DOCK_TEST_BROWSER
+const storedDownload = "stored package download with hidden duplicate logout controls"
 
-for (const mode of ["deferred script", "hidden avatar", "remounted logout form", "refused logout"]) {
+for (const mode of ["deferred script", "hidden avatar", "remounted logout form", storedDownload, "refused logout"]) {
   test("validation with " + mode, { skip: !browserPath, timeout: 60_000 }, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "validation-timing-"))
     const paths = []
     const controller = new AbortController()
     let closeTimer
     let session = false
+    const download = mode === storedDownload
     const server = createServer((request, response) => {
       const path = new URL(request.url, "http://localhost").pathname
       paths.push(path)
@@ -42,6 +45,10 @@ for (const mode of ["deferred script", "hidden avatar", "remounted logout form",
       response.writeHead(200, { "Content-Type": "text/html" }).end(`<!doctype html>
         ${mode === "deferred script" ? '<script defer src="/deferred.js"></script>' : ""}
         ${mode === "hidden avatar" ? workspace : ""}
+        ${download ? `<template id="staleControls"><div hidden>
+          <button data-tid="MF;cntMain;tlbMainToolbar;btnAvatar">Hidden avatar</button>
+          <button data-tid="MF;AppMenuForm;btnLogOut">Hidden logout</button>
+        </div></template>` : ""}
         <form id="form">
           <label data-tid="LoginForm;Login;edtUsername"><input name="username"></label>
           <label data-tid="LoginForm;Login;edtPassword"><input name="password" type="password"></label>
@@ -49,12 +56,27 @@ for (const mode of ["deferred script", "hidden avatar", "remounted logout form",
         </form>
         ${mode === "hidden avatar" ? "" : workspace}
         <script>
+          window.ReleaseObject = () => {}
+          window.bg = { TBGFileOpenMode: { fomRead: 0 } }
           form.onsubmit = async event => {
             event.preventDefault()
             if (!(await fetch("/login", { method: "POST" })).ok) return
-            window.bg = { app: { Application: { FInstance: { FMainForm: { FMapTree: {
-              FServerConnection: { UserName: form.elements.username.value },
-            } } } } } }
+            Object.assign(window.bg, { app: { Application: { FInstance: { FMainForm: { FMapTree: {
+              FServerConnection: {
+                UserName: form.elements.username.value,
+                Connected: true,
+                Session: { get_FileStorage: () => ({
+                  GetFileInfo: () => ({ Size: 6 }),
+                  OpenFile: () => ({
+                    ReadBuffer(buffer) {
+                      buffer.set([80, 75, 3, 4, 0, 255])
+                      const stale = document.getElementById("staleControls")
+                      if (stale) document.body.append(stale.content.cloneNode(true))
+                    },
+                  }),
+                }) },
+              },
+            } } } } } })
             form.hidden = true
             workspace.hidden = false
           }
@@ -83,6 +105,10 @@ for (const mode of ["deferred script", "hidden avatar", "remounted logout form",
       candidate: { url: `http://127.0.0.1:${server.address().port}/app/`, username: "fixture-user", password: "" },
       headless: true,
       validationLogout: true,
+      ...(download ? { readAuthenticated: (page, deadline) => readStoredPackage(page, {
+        path: "/user/fixture.lgp", origin: `http://127.0.0.1:${server.address().port}`,
+        username: "fixture-user", deadline, unsizedStream: true,
+      }) } : {}),
       signal: AbortSignal.any([controller.signal, t.signal]),
       onPhase(event) {
         if (event.phase === "login.username") clearTimeout(closeTimer)
@@ -92,7 +118,7 @@ for (const mode of ["deferred script", "hidden avatar", "remounted logout form",
       await assert.rejects(check, { message: "LOGINOM_LOGOUT_UNCONFIRMED" })
       assert.equal(session, true)
     } else {
-      assert.deepEqual(await check, { authenticated: true })
+      assert.deepEqual(await check, download ? "UEsDBAD/" : { authenticated: true })
       assert.equal(session, false)
     }
     assert.equal(paths.filter((path) => path === "/logout").length, 1)

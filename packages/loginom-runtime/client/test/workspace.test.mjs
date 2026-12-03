@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import { runInNewContext, createContext, runInContext } from 'node:vm';
 import { makeWorkspacePrepareCode, makeWorkspaceBootstrapCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace } from '../lib/workspace.mjs';
+import { createPackageStateReader } from '../lib/package-state.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
 import {prepareTool} from '../lib/skill.mjs';
 import {validateActionParameters} from '../lib/action-catalog.mjs';
 import { createSerialGate } from '../lib/clipboard.mjs';
+import {createExecutionJournal} from '../lib/execution-journal.mjs';
+import {createRedactor} from '../lib/redact.mjs';
 import { loginomAddress, loginPage } from '../../src/connection-check.mjs';
 
 const build = '7.5.0-alpha+build.49202';
@@ -81,7 +87,7 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
   class FileStorageForm{constructor(root){this.FView={el:{dom:root}};this.FFileInput={isConnected:true,files:[]};this.FFileSenderManager=new FileSenderManager();}}
   if (workflow) add(null);
   else {add(null);tabs[0].home=element('MF;TF-2;HomePage;btnCreateUnsavedPackage');tabs[0].graph=null;tabs[0].area=null;packages.delete(tabs[0]);}
-  const context=createContext({Date,Math,Map,Set,JSON,screen:{availWidth:1000,availHeight:900},
+  const context=createContext({Date,Math,Map,Set,JSON,setTimeout,clearTimeout,screen:{availWidth:1000,availHeight:900},
     innerWidth:1000,innerHeight:800,outerWidth:1000,outerHeight:900,getComputedStyle:e=>({visibility:e===picker&&nativePicker.hidden&&!fileDialog.cssVisible?'hidden':'visible'}),
     Ext:{getCmp:id=>{
       if(id===picker.id&&!fileDialog.unknownOwner)return nativePicker;
@@ -109,10 +115,10 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
         FController:active?.filesForm??(nativeWorkflow?active?.model:undefined)}}),
     }},FMapTree:{FServerConnection:{UserName:'test-account'}}}}}}}});
   const map=context.bg.app.Application.FInstance.FMainForm.FMapTree;
-  map.PackageNodes={get Count(){return packages.size;}};
+  map.PackageNodes={get Count(){return packages.size;},Items:index=>[...packages.values()][index]};
   map.FServerConnection.Connected=true;
   if(nativeWorkflow) Object.assign(map.FServerConnection,{FRemoteSession:{},FSession:{}});
-  map.FServerConnection.Session={async get_FileStorage(){return {async FileExists(path){events.push({file_exists:path});await fileRead?.(context);return fileExists;}};}};
+  map.FServerConnection.Session={async SavePackage(){},async SavePackageAs(){},async get_FileStorage(){return {async FileExists(path){events.push({file_exists:path});await fileRead?.(context);return fileExists;}};}};
   const locator = selector => ({
     or() { return this; }, first() { return this; }, async waitFor() {}, async inputValue() { return ''; },
     async isVisible() {
@@ -138,7 +144,17 @@ function pageFixture({ authenticated = false, workflow = false, nativeWorkflow =
     async press(key) { assert.equal(key,'Tab');assert.ok(selector.includes('edtUsername'));events.push('username_lookup'); },
     locator(child) { return locator(selector + ' ' + child); },
   });
-  return { events, tabs, context, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);}, page: {
+  return { events, tabs, context, setBlocked(value){hasBlocker=value;}, activate(tab){active=tab;}, openFiles() {add(null);const tab=tabs.at(-1);tab.graph=null;tab.area=null;packages.delete(tab);tab.files=element('MF;TF-'+(tabs.length+1)+';FileStorageForm');tab.filesForm=new FileStorageForm(tab.files);},
+    async replaceActivePackage(path) {
+      const proxy = packages.get(active).Package;
+      await map.FServerConnection.Session.SavePackageAs(proxy,path);
+      const replacement = new PackageNode(path);
+      replacement.Package = proxy;
+      packages.set(active,replacement);
+      active.workflowNode.ParentNode = replacement;
+    },
+    closeActivePackage() {packages.delete(active);tabs.splice(tabs.indexOf(active),1);active=null;},
+    page: {
     url: () => url,
     async goto(value) { url = value;context.location={origin:new URL(value).origin,pathname:new URL(value).pathname};events.push('navigate'); },
     async waitForFunction() {
@@ -153,6 +169,54 @@ const execute = async (fixture, options = {}, clock = Date) => runInNewContext(m
   loginomUrl: 'http://loginom.example/app?testable=true',
   compatibility: { profile_id: 'tested-ui', loginom_build: build, platform: 'macos', browser: 'chromium' }, platform: 'darwin', ...options,
 }), {Date:clock})(fixture.page);
+
+test('a saved read reports a foreign page before starting outage observation', async () => {
+  const origin = 'http://foreign.example';
+  const page = {
+    url: () => origin + '/app',
+    evaluate: async () => ({ origin, pathname: '/app' }),
+  };
+  const result = await execute({page}, {
+    intent:'open_package', packagePath:'/user/example.lgp', recoverInterruptedRead:true,
+  });
+
+  assert.equal(result.status, 'NOT_READY');
+  assert.equal(result.reason, 'FOREIGN_PAGE');
+});
+
+for (const [label, workflow, read, origin, reason] of [
+  ['saved read in an empty workspace', false, true, 'http://loginom.example', 'LOGINOM_DISCONNECTED'],
+  ['saved read with an existing draft', true, true, 'http://loginom.example', 'DEADLINE'],
+  ['potential write', false, false, 'http://loginom.example', 'DEADLINE'],
+  ['unrelated network failure', false, true, 'http://elsewhere.example', 'DEADLINE'],
+]) test('an interrupted Open can release only a read with an empty workspace: '+label, async () => {
+  const fixture = pageFixture({authenticated:true, workflow});
+  const locator = fixture.page.locator;
+  const listeners = new Set();
+  fixture.page.on = (event, listener) => { if (event === 'requestfailed') listeners.add(listener); };
+  fixture.page.off = (event, listener) => { if (event === 'requestfailed') listeners.delete(listener); };
+  fixture.page.locator = selector => {
+    const control = locator(selector);
+    if (selector.includes('btnOpen"')) control.click = async () => {
+      for (const listener of listeners) listener({
+        url: () => origin + '/package',
+        resourceType: () => 'fetch',
+        failure: () => ({errorText:'net::ERR_CONNECTION_RESET'}),
+      });
+    };
+    return control;
+  };
+  let elapsed = 0;
+  class Clock extends Date { static now() { return elapsed; } }
+  fixture.context.Date = Clock;
+  fixture.page.waitForTimeout = async ms => { elapsed += ms; };
+
+  const result = await execute(fixture, {intent:'open_package', packagePath:'/user/example.lgp',
+    timeoutMs:500, recoverInterruptedRead:read}, Clock);
+  assert.equal(result.status, 'NOT_READY');
+  assert.equal(result.reason, reason);
+  assert.equal(listeners.size, 0);
+});
 
 for(const intent of ['open_package','new_draft'])for(const fault of ['none','old error','foreign DOM','different text'])test('D78 captures only a new native ErrorMsg from this preparation: '+intent+' '+fault,async()=>{
  const f=pageFixture({authenticated:true}),c=f.context,query=c.document.querySelectorAll;
@@ -341,6 +405,106 @@ test('bindOpenOnly retains an already rebound logical workflow identity',async()
  assert.deepEqual(f.events,['navigate']);
 });
 
+for (const [scenario, expectedPath] of [
+  ['ordinary close', undefined],
+  ['ordinary close after a successful poll', '/user/Sales.lgp'],
+  ['close with replaced native identity', undefined],
+  ['Save As', undefined],
+  ['Save As without retained native identity', undefined],
+  ['Save As without a readable filename', undefined],
+  ['close without a native binding', undefined],
+  ['Save As replacing the native node between preparation and closure', undefined],
+  ['Save As replacing the native node observed before closure', '/user/Sales-v2.lgp'],
+  ['Save As replacing the native node during the first poll', undefined],
+  ['Save As started before the first poll and closed before the next', undefined],
+  ['Save As replacing the native node after a successful poll', undefined],
+  ['Save As replacing the native node after a poll that observed an earlier replacement', undefined],
+]) test('package path on the first poll after '+scenario, async () => {
+  const fixture = pageFixture({authenticated:true,workflow:true,nativeWorkflow:true});
+  const url = 'http://loginom.example/app?testable=true';
+  const path = '/user/Sales.lgp';
+  const operationId = 'ready-to-copy';
+  await fixture.page.goto(url);
+  const node = fixture.tabs[0].workflowNode.ParentNode;
+  node.PackageFileName = path;
+  if (scenario !== 'close without a native binding') node.Package = {};
+  const session = fixture.context.bg.app.Application.FInstance.FMainForm.FMapTree.FServerConnection.Session;
+  session.IsPackageModified = async () => false;
+  const save = Promise.withResolvers();
+  if (scenario.startsWith('Save As started before')) session.SavePackageAs = () => save.promise;
+  const prepared = await execute(fixture,{
+    intent:'open_package',operationId,packagePath:path,bindOpenOnly:true,sessionId:'standalone',
+  });
+  assert.equal(prepared.status,'READY',JSON.stringify(prepared));
+  assert.equal(prepared.native_step_owner,true);
+
+  const read = createPackageStateReader({
+    sessionId:'standalone',workspaceReady:true,targetIdentity:{loginom_build:build},
+    workspacePreparation:{operation_id:operationId,state:prepared},
+  },url);
+  const page = { ...fixture.page, isClosed: () => false };
+  const openedPackage = {documentID:prepared.document_id,workflowID:prepared.workflow_ref.workflow_id,path};
+  const snapshot = () => read(page,undefined,false,false,false,{openedPackage});
+  if (scenario.startsWith('Save As started before')) {
+    const saving = fixture.replaceActivePackage('/user/Sales-v2.lgp');
+    const pending = await snapshot();
+    assert.equal(pending.open,true);
+    assert.equal(pending.copy,undefined);
+    save.resolve();
+    await saving;
+    fixture.closeActivePackage();
+    assert.equal((await snapshot()).copy,undefined);
+    assert.equal((await snapshot()).copy,undefined);
+    return;
+  }
+  if (scenario.endsWith('during the first poll')) {
+    session.IsPackageModified = async () => {
+      await fixture.replaceActivePackage('/user/Sales-v2.lgp');
+      fixture.closeActivePackage();
+      return false;
+    };
+    assert.equal((await snapshot()).copy,undefined);
+    assert.equal((await snapshot()).copy,undefined);
+    return;
+  }
+  if (scenario.endsWith('after a successful poll')) {
+    const before = await snapshot();
+    assert.equal(before.open,true);
+    assert.equal(before.copy?.path,path);
+  }
+  if (scenario.endsWith('after a poll that observed an earlier replacement')) {
+    await fixture.replaceActivePackage('/user/Sales-v1.lgp');
+    const before = await snapshot();
+    assert.equal(before.open,true);
+    assert.equal(before.copy?.path,'/user/Sales-v1.lgp');
+  }
+  if (scenario.includes('replacing the native node')) {
+    await fixture.replaceActivePackage('/user/Sales-v2.lgp');
+    assert.equal(node.PackageFileName,path);
+  } else if (scenario.startsWith('Save As')) {
+    await session.SavePackageAs(node.Package,'/user/Sales-v2.lgp');
+    node.PackageFileName = '/user/Sales-v2.lgp';
+  }
+  if (scenario.endsWith('native identity')) node.Package = {};
+  if (scenario.endsWith('readable filename')) Object.defineProperty(node,'PackageFileName',{
+    get() {throw Error('Closed package filename is unavailable');},
+  });
+  if (scenario.endsWith('observed before closure')) {
+    const observed = await snapshot();
+    assert.equal(observed.open,true);
+    assert.equal(observed.copy?.path,expectedPath);
+  }
+  fixture.closeActivePackage();
+  const copyPaths = [];
+  for (let poll=0;poll<2;poll++) {
+    const observed = await snapshot();
+    copyPaths.push(observed.copy?.path);
+    if (expectedPath || scenario === 'ordinary close') assert.equal(observed.open,false);
+    if (expectedPath) assert.equal(observed.copy.lastSave,true);
+  }
+  assert.deepEqual(copyPaths,[expectedPath,expectedPath]);
+});
+
 for(const situation of ['home','other-package','blank-page'])test('bindOpenOnly refuses without a package gesture: '+situation,async()=>{
   const fixture=pageFixture({authenticated:true,workflow:situation!=='home'});
   if(situation!=='blank-page')await fixture.page.goto('http://loginom.example/app?testable=true');
@@ -405,6 +569,75 @@ test('server-path continuation opens once with the original ID after a confirmed
   await prepareWorkspaceSession(continuation);
   assert.equal(fixture.events.filter(event=>event==='open_package').length,1);
   assert.equal(fixture.events.includes('create_draft'),false);
+});
+
+for(const [scenario,secret,code,expectedCode] of [
+  ['ordinary code','fixture-credential-with-spaces','MENU_UNAVAILABLE','MENU_UNAVAILABLE'],
+  ['bounded numeric credential','81934',81934,'[redacted]'],
+  ['exponential numeric credential',(10n**21n).toString(),1e21,'[redacted]'],
+  ['credential with hexadecimal spelling','0x191','NATIVE_401','NATIVE_[redacted]'],
+  ['credential with zero-padded spelling','0007',7,'[redacted]'],
+  ['numeric credential above safe integer range',(2n**53n).toString(),2**53,'[redacted]'],
+  ['positive numeric limit','fixture-credential-with-spaces',100_000,'[redacted]'],
+  ['negative numeric limit','fixture-credential-with-spaces',-100_000,'[redacted]'],
+  ['small negative integer','fixture-credential-with-spaces',-99_999,-99_999],
+  ['fractional numeric code','fixture-credential-with-spaces',4.25,'[redacted]'],
+  ['non-finite numeric code','fixture-credential-with-spaces',Infinity,'[redacted]'],
+  ['negative infinity code','fixture-credential-with-spaces',-Infinity,'[redacted]'],
+  ['NaN code','fixture-credential-with-spaces',NaN,'[redacted]'],
+  ['null code','fixture-credential-with-spaces',null,'[redacted]'],
+  ['non-numeric code','fixture-credential-with-spaces',false,'[redacted]'],
+  ['credential denial code','fixture-credential-with-spaces','ERR_INVALID_PASSWORD','ERR_INVALID_PASSWORD'],
+  ['credential matching an identifier','ERR_INVALID_PASSWORD','ERR_INVALID_PASSWORD','[redacted]'],
+  ['non-secret numeric code','fixture-credential-with-spaces',401,401],
+  ['credential matching the diagnostic key','error','MENU_UNAVAILABLE','MENU_UNAVAILABLE'],
+  ['credential command','fixture-credential-with-spaces','password = inline fixture','[credential operation omitted]'],
+])test('interrupted Open keeps the masked browser cause in the private execution journal: '+scenario,async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'workspace-open-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const canonical=String(Number(secret));
+  const alias=canonical!=='NaN' && canonical!==secret ? canonical : null;
+  const fixture=pageFixture({authenticated:true});
+  const locator=fixture.page.locator;
+  fixture.page.locator=selector=>{
+    const control=locator(selector);
+    if(selector.includes('btnPackagesMenu'))control.click=async()=>{
+      const number=alias ? ` as ${alias};` : '';
+      throw Object.assign(Error(`Menu unavailable; ${secret};${number} PWD="local credential";\nCall log:\n  extra browser details`),
+        {code});
+    };
+    return control;
+  };
+  const metadata={skillRevision:'skill',sessionId:'open-test'};
+  const request={operation_id:'failed-open',intent:'open_package',package_path:'/user/saved.lgp',workflow_ref:null};
+  const redactor=createRedactor([secret]);
+  const state=await prepareWorkspaceSession({metadata,request,redactor,assertAllowed(){},assertTarget(){},save:async()=>{},
+    record:createExecutionJournal({directory,metadata,redactor}),
+    async prepare(){
+      const raw=await execute(fixture,{intent:'open_package',operationId:request.operation_id,packagePath:request.package_path,captureFailure:true});
+      if(alias)raw.preparation_error.stage+=' '+alias;
+      return parseWorkspacePreparation({content:[{type:'text',text:'### Result\n'+JSON.stringify(raw)}]});
+    }});
+  assert.equal(state.reason,'PREPARATION_INTERRUPTED');
+  assert.equal(state.effect_possible,false);
+  assert.equal(state.phase,'workspace_entry_ready');
+  assert.equal(state.preparation_error,undefined);
+  assert.equal(metadata.workspacePreparation.state.preparation_error,undefined);
+  const contents=await readFile(join(directory,'execution-events.jsonl'),'utf8');
+  const event=JSON.parse(contents);
+  assert.equal(event.event,'workspace_prepared');
+  assert.equal(event.state.reason,'PREPARATION_INTERRUPTED');
+  assert.equal(event.preparation_error.code,expectedCode);
+  assert.equal(event.preparation_error.stage,alias?'packages_menu_click [redacted]':'packages_menu_click');
+  assert.match(event.preparation_error.message,/^Menu unavailable; \[redacted\]/);
+  if(alias)assert.match(event.preparation_error.message,/as \[redacted\]/);
+  const diagnostic=JSON.stringify(event.preparation_error);
+  for(const text of [secret,'local credential','extra browser details','inline fixture'])assert.ok(!diagnostic.includes(text));
+  if(scenario==='exponential numeric credential'){
+    assert.ok(!contents.includes(secret));
+    assert.ok(!contents.includes(String(code)));
+  }
+  assert.equal(fixture.events.includes('open_package'),false);
 });
 
 test('reserved opening continuation refuses a changed original foreign graph before another gesture',async()=>{

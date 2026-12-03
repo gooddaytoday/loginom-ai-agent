@@ -105,11 +105,6 @@ export class MockServiceUnavailable extends Schema.TaggedError<MockServiceUnavai
   service: Schema.optional(Schema.String),
 }) {}
 
-export class MockRpcUnavailable extends Schema.TaggedError<MockRpcUnavailable>()("RpcError", {
-  type: Schema.Literal("rpc.unavailable"),
-  message: Schema.String,
-}) {}
-
 // The server's error for a feature the connected opencode-pty daemon lacks, such as `rename`.
 export class MockPtyFeatureUnsupported extends Schema.TaggedError<MockPtyFeatureUnsupported>()(
   "PtyFeatureUnsupportedError",
@@ -125,6 +120,16 @@ export class MockUnauthorized extends Schema.TaggedError<MockUnauthorized>()("Un
 export class MockUnsupported extends Schema.TaggedError<MockUnsupported>()("MockUnsupported", {
   message: Schema.String,
 }) {}
+
+export class MockRpcError extends Schema.TaggedError<MockRpcError>()(
+  "RpcError",
+  {
+    type: Schema.String,
+    message: Schema.String,
+    data: Schema.optional(Schema.Unknown),
+  },
+  { httpApiStatus: 400 },
+) {}
 
 const Unsupported = MockUnsupported.pipe(HttpApiSchema.status(501))
 
@@ -402,11 +407,7 @@ const Group = HttpApiGroup.make("mock")
       params: { rpcID: Schema.String, method: Schema.String },
       payload: JsonPayload,
       success: Json,
-      error: [
-        Unsupported,
-        MockServiceUnavailable.pipe(HttpApiSchema.status(503)),
-        MockRpcUnavailable.pipe(HttpApiSchema.status(400)),
-      ],
+      error: [Unsupported, MockRpcError, MockServiceUnavailable.pipe(HttpApiSchema.status(503))],
     }),
   )
   .add(
@@ -417,7 +418,7 @@ const Group = HttpApiGroup.make("mock")
       error: [
         Unsupported,
         MockServiceUnavailable.pipe(HttpApiSchema.status(503)),
-        MockRpcUnavailable.pipe(HttpApiSchema.status(400)),
+        MockRpcError,
       ],
     }),
   )
@@ -432,6 +433,21 @@ const Group = HttpApiGroup.make("mock")
     HttpApiEndpoint.delete("sessionRemove", "/api/session/:sessionID", {
       params: SessionParams,
       success: NoContent,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("sessionTree", "/api/experimental/session/:sessionID/tree", {
+      params: SessionParams,
+      success: Schema.Struct({ sessionIDs: Schema.Array(Schema.String) }),
+      error: MockNotFound.pipe(HttpApiSchema.status(404)),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.delete("sessionRemoveTree", "/api/experimental/session/:sessionID/tree", {
+      params: SessionParams,
+      payload: Schema.Struct({ confirmedSessionIDs: Schema.Array(Schema.String) }),
+      success: NoContent,
+      error: [MockInboxConflict, MockNotFound.pipe(HttpApiSchema.status(404))],
     }),
   )
   .add(

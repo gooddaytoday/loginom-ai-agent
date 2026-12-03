@@ -4,6 +4,7 @@ export const LOGINOM_METADATA_FIELD_MAX_BYTES = Object.freeze({
   upload: 8 * 1024,
   busy: 256,
   step: 2 * 1024,
+  stepNode: 8 * 1024,
   export: 2 * 1024,
   manualEdits: 4 * 1024,
   verificationStale: 5,

@@ -219,6 +219,10 @@ const FEED_PREVIEW_MAX_BYTES = 12 * 1024;
 const SAVED_GRAPH_MAX_BYTES = LOGINOM_METADATA_FIELD_MAX_BYTES.savedPackageGraph;
 const SAVE_ACTIONS = ['package.save_as', 'package.save_checkpoint'];
 
+export function createSaveTextMask(knownSecrets) {
+  return createRedactor(knownSecrets,{includeShortKnownValues:true}).text;
+}
+
 export function withSavedPackageGraph(reply, save, graph, text) {
   if (!graph || !SAVE_ACTIONS.includes(save.action_key) || save.status !== 'SUCCEEDED' || graph.save_operation_id !== save.operation_id
     || graph.package_path !== save.output?.package_ref?.path) return reply;
@@ -265,7 +269,8 @@ export function loginomSaveMetadata(outcome, {knownSecrets = [], receiptWindow, 
       || !outcome.operation_id || typeof path !== 'string' || !path || path !== outcome.output.package_ref.active_identity) return;
   const graph = outcome.trace?.findLast(item => item.event === 'reopened_package_observed'
     && item.actual_path === path && item.path_matches === true && item.graph_matches === true)?.graph;
-  const evidence = [{kind:'saved', path:[...createRedactor(knownSecrets).text(path).toWellFormed()].slice(0, 1000).join('')}];
+  const mask = createSaveTextMask(knownSecrets);
+  const evidence = [{kind:'saved', path:[...mask(path).toWellFormed()].slice(0, 1000).join('')}];
   if (outcome.output.reopened === true && Array.isArray(graph?.nodes))
     evidence.push({kind:'reopenedGraphRead', nodeCount:graph.nodes.length, scope:'activeWorkflow'});
   if (savedFile) {
@@ -335,7 +340,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     if (verified) result.export = {
       artifactId: artifact.artifact_id, verificationId: artifact.verification_id,
       name: text(verified.name), destination: redactor.text(artifact.destination).toWellFormed(),
-      bytes: artifact.bytes, sha256: artifact.sha256,
+      bytes: artifact.bytes, sha256: artifact.sha256, freshnessBasis: artifact.freshness_basis,
       node: {documentId: receipt.node.document_id, workflowId: receipt.node.workflow_id, nodeId: receipt.node.node_id},
     };
   }

@@ -293,6 +293,7 @@ const source = {
   "ui.tool.agent": "{{type}} Agent",
   "ui.tool.agent.default": "Agent",
   "ui.tool.agent.delegating": "Delegating agent…",
+  "ui.sessionTimeline.notice.appliedSkill": "Applied skill “{{name}}”",
   "ui.tool.skill": "Skill",
 
   "ui.basicTool.called": "Called `{{tool}}`",
@@ -335,6 +336,7 @@ const source = {
   "ui.message.copyMessage": "Copy message",
   "ui.message.copyFullMessage": "Copy full message",
   "ui.message.forkMessage": "Fork from here",
+  "ui.message.forkMessage.description": "New conversation with the history up to this point",
   "ui.message.revertMessage": "Revert to here",
   "ui.message.undoMessage": "Undo",
   "ui.message.moreActions": "More actions",

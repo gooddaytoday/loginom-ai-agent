@@ -13,6 +13,7 @@ import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Location } from "@opencode/schema/location"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Skill } from "@opencode/schema/skill"
@@ -1107,27 +1108,32 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
     () =>
       Effect.gen(function* () {
         const destination = "/server/exports/отчёт.csv"
+        const localPath = path.join((yield* tmpdirScoped("loginom-export-local-")).path, "отчёт.csv")
         const longDestination = "/server/exports/" + Array(9).fill("界".repeat(75)).join("/") + "/отчёт.csv"
         expect(Buffer.byteLength(longDestination)).toBe(2064)
         const step = { outcome: "completed", retryAvailable: false, persistence: "step_unsaved", save: null }
+        const manualEdits = {
+          edits: [{ kind: "node_renamed", guid: "node-first", from: "Старый экспорт", to: "Выгрузка отчёта" }],
+          omitted: 0,
+        }
         const started = Promise.withResolvers<void>()
         const finish = Promise.withResolvers<void>()
         const busyStarted = Promise.withResolvers<void>()
         const busyFinish = Promise.withResolvers<void>()
-        const recheckStarted = Promise.withResolvers<void>()
-        const recheckFinish = Promise.withResolvers<void>()
+        const markerStarted = Promise.withResolvers<void>()
+        const markerFinish = Promise.withResolvers<void>()
         yield* Effect.addFinalizer(() => Effect.sync(() => {
           finish.resolve()
           busyFinish.resolve()
-          recheckFinish.resolve()
+          markerFinish.resolve()
         }))
         const operation = (id: string) => id === "third" ? "second" : id
         const expected = (id: string) => ({
           artifact_id: `artifact-${id}`,
           verification_id: `${operation(id)}:export-download`,
           node: { document_id: "doc", workflow_id: "flow", node_id: `node-${id}` },
-          destination: id === "third" ? longDestination : destination,
-          name: "отчёт.csv",
+          destination: id === "third" || id === "journal-busy" ? longDestination : destination,
+          name: id === "marker-only" ? "界".repeat(730) + ".csv" : "отчёт.csv",
           bytes: 24,
           sha256: "a".repeat(64),
         })
@@ -1145,9 +1151,9 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
               busyStarted.resolve()
               await busyFinish.promise
             }
-            if (id === "journal-busy" && tool === "dock_node_status") {
-              recheckStarted.resolve()
-              await recheckFinish.promise
+            if (id === "marker-only" && tool === "dock_node_apply") {
+              markerStarted.resolve()
+              await markerFinish.promise
             }
             const { node, name, ...file } = expected(id)
             const execution_id = `execution-${id}`
@@ -1185,9 +1191,10 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
                   {
                     ...reply,
                     _meta: {
-                      outputFiles: [{ artifact_id: file.artifact_id, path: "/runtime/private.csv", name }],
+                      outputFiles: [{ artifact_id: file.artifact_id, path: localPath, name }],
                       loginomFields: {
                         step,
+                        ...(id === "first" && tool === "dock_node_resume" ? { manualEdits, verificationStale: true } : {}),
                         export: {
                           artifactId: file.artifact_id,
                           verificationId: file.verification_id,
@@ -1257,6 +1264,8 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           state: "settled",
           status: "SUCCEEDED",
           step,
+          manualEdits,
+          verificationStale: true,
           files: [{ artifactId: "artifact-first", name: "отчёт.csv", bytes: 24 }],
           export: {
             artifactId: "artifact-first",
@@ -1288,7 +1297,36 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect(yield* test.call("/api/rpc/loginom.appVerified/summary", {
           input: { sessionID: id, promptID: active.id },
         })).toMatchObject({ status: 200, body: { output: { facts: [] } } })
+        const lookup = (sessionID: string, name = "отчёт.csv", inputSessionID = sessionID) =>
+          test.call(`/api/experimental/rpc/session/${sessionID}/loginom.exports/localFile`, {
+            input: { sessionID: inputSessionID, artifactId: "artifact-first", name },
+          })
+        expect(yield* lookup(id)).toEqual({ status: 200, body: { output: { path: localPath } } })
+        expect(yield* lookup(id, "другой.csv")).toEqual({ status: 200, body: { output: null } })
+        expect(yield* test.call("/api/rpc/loginom.exports/localFile", {
+          input: { sessionID: id, artifactId: "artifact-first", name: "отчёт.csv" },
+        })).toMatchObject({ status: 400, body: { type: "rpc.invalid_input" } })
+
+        const source = yield* test.call(`/api/experimental/session/${id}/export?sanitize=false`)
+        expect(source.status).toBe(200)
+        const imported = Session.ID.create()
+        const user = source.body.data.messages.find((message: { id: string }) => message.id === active.id)
+        const assistant = source.body.data.messages.find((message: { id: string }) => message.id === calls[1].messageID)
+        const importedPrompt = SessionMessage.ID.create()
+        expect(yield* test.call("/api/experimental/session/import", {
+          info: { ...source.body.data.info, id: imported },
+          location: source.body.data.info.location,
+          messages: [
+            { ...user, id: importedPrompt },
+            { ...assistant, id: SessionMessage.ID.create(), metadata: { ...assistant.metadata, parentID: importedPrompt } },
+          ],
+        })).toMatchObject({ status: 200 })
+        expect((yield* test.calls(imported)).find((call) => call.name === "loginom_dock_node_resume")?.state)
+          .toMatchObject({ metadata: { outputFiles: [{ artifact_id: "artifact-first", path: localPath }] } })
+        expect(yield* lookup(imported)).toEqual({ status: 200, body: { output: null } })
+        expect(yield* lookup(imported, "отчёт.csv", id)).toMatchObject({ status: 400 })
         const forked = yield* test.sessions.fork({ sessionID: id })
+        expect(yield* lookup(forked.id)).toEqual({ status: 200, body: { output: null } })
         const copied = yield* test.sessions.messages({ sessionID: forked.id, order: "asc", type: "user" })
         expect(copied).toHaveLength(messages.length)
         const forkedCalls = yield* test.calls(forked.id)
@@ -1326,7 +1364,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         const other = yield* test.create("another conversation")
         expect((yield* turn(messages[0].id, other)).body).toMatchObject({ type: "not_found" })
 
-        yield* test.wizard(id, script(call("apply", "journal-busy"), call("status", "journal-busy")), false)
+        yield* test.wizard(id, script(call("apply", "journal-busy")), false)
         yield* Effect.promise(() => busyStarted.promise)
         const [busyPrompt] = yield* test.sessions.messages({ sessionID: id, order: "desc", type: "user", limit: 1 })
         const journalPath = path.join(journalRoot, "exports.sqlite")
@@ -1334,13 +1372,34 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           using database = new Database(journalPath, { create: false })
           database.exec("BEGIN IMMEDIATE")
           busyFinish.resolve()
-          // Apply has published its card under the refused journal write; the journal recovers before Status replies.
-          yield* Effect.promise(() => recheckStarted.promise)
-          expect(yield* turn(busyPrompt.id)).toEqual({ status: 200, body: { output: { files: [], incomplete: true } } })
+          yield* test.sessions.wait(id)
+          expect(yield* turn(busyPrompt.id)).toEqual({
+            status: 200,
+            body: { output: { files: [expected("journal-busy")] } },
+          })
           database.exec("ROLLBACK")
         }
-        recheckFinish.resolve()
-        yield* test.sessions.wait(id)
+        const otherExports = exportReceipts((yield* tmpdirScoped("loginom-other-exports-")).path)
+        yield* Effect.sync(() => {
+          for (let index = 0; index < 64; index++) otherExports.record(id, messages[0].id, expected(`pressure-${index}`))
+        })
+        const messagesWithRefs = test.sessions.messagesWithRefs
+        let historyReads = 0
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => Object.assign(test.sessions, {
+            messagesWithRefs: (input: Parameters<typeof messagesWithRefs>[0]) => {
+              if (input.sessionID !== id && input.sessionID !== other) return messagesWithRefs(input)
+              historyReads++
+              return Effect.die("Export history unavailable")
+            },
+          })),
+          () => test.wizard(id, script(call("status", "journal-busy"))).pipe(
+            Effect.andThen(test.wizard(other, script(call("apply", "new-export")))),
+          ),
+          () => Effect.sync(() => Object.assign(test.sessions, { messagesWithRefs })),
+        )
+        const [statusPrompt] = yield* test.sessions.messages({ sessionID: id, order: "desc", type: "user", limit: 1 })
+        expect(yield* turn(statusPrompt.id)).toEqual({ status: 200, body: { output: { files: [] } } })
         const repeated = (yield* test.calls(id))
           .slice(-2)
           .map((part) => part.state.status === "completed" && part.state.metadata?.loginom)
@@ -1353,6 +1412,66 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           status: 200,
           body: { output: { files: [expected("journal-busy")] } },
         })
+        const [newPrompt] = yield* test.sessions.messages({ sessionID: other, type: "user", order: "desc", limit: 1 })
+        expect(yield* turn(newPrompt.id, other)).toEqual({
+          status: 200,
+          body: { output: { files: [expected("new-export")] } },
+        })
+        expect(historyReads).toBe(0)
+
+        yield* test.wizard(other, script(call("apply", "marker-only")), false)
+        yield* Effect.promise(() => markerStarted.promise)
+        const [markerPrompt] = yield* test.sessions.messages({ sessionID: other, type: "user", order: "desc", limit: 1 })
+        {
+          using database = new Database(journalPath, { create: false })
+          database.exec("BEGIN IMMEDIATE")
+          markerFinish.resolve()
+          yield* test.sessions.wait(other)
+          const result = (yield* test.calls(other)).at(-1)?.state
+          expect(result).toMatchObject({
+            status: "completed",
+            metadata: { loginomMissingExportReceipt: "artifact-marker-only" },
+          })
+          expect(result?.status === "completed" && result.metadata?.loginom).not.toHaveProperty("export")
+          expect(yield* turn(markerPrompt.id, other)).toEqual({
+            status: 200,
+            body: { output: { files: [], incomplete: true } },
+          })
+        }
+        yield* Effect.sync(() => {
+          for (let index = 0; index < 64; index++) otherExports.record(id, messages[0].id, expected(`more-pressure-${index}`))
+        })
+        yield* test.wizard(other, script(call("status", "marker-only")))
+        const [markerStatus] = yield* test.sessions.messages({ sessionID: other, type: "user", order: "desc", limit: 1 })
+        expect(yield* turn(markerStatus.id, other)).toEqual({ status: 200, body: { output: { files: [] } } })
+        expect(yield* turn(markerPrompt.id, other)).toEqual({
+          status: 200,
+          body: { output: { files: [expected("marker-only")] } },
+        })
+        const confirmationPath = path.join(journal, "loginom", "export-confirmations.sqlite")
+        for (const lock of ["IMMEDIATE", "EXCLUSIVE"]) {
+          const artifact = `confirmation-${lock.toLowerCase()}`
+          const fallbackPrompt = yield* Effect.gen(function* () {
+            using database = new Database(confirmationPath, { create: false })
+            database.exec(`BEGIN ${lock}`)
+            yield* test.wizard(other, script(call("apply", artifact)))
+            const [prompt] = yield* test.sessions.messages({ sessionID: other, type: "user", order: "desc", limit: 1 })
+            expect(yield* turn(prompt.id, other)).toEqual({
+              status: 200,
+              body: { output: { files: [expected(artifact)] } },
+            })
+            return prompt
+          })
+          yield* test.wizard(other, script(call("status", artifact)))
+          const [fallbackStatus] = yield* test.sessions.messages({
+            sessionID: other, type: "user", order: "desc", limit: 1,
+          })
+          expect(yield* turn(fallbackStatus.id, other)).toEqual({ status: 200, body: { output: { files: [] } } })
+          expect(yield* turn(fallbackPrompt.id, other)).toEqual({
+            status: 200,
+            body: { output: { files: [expected(artifact)] } },
+          })
+        }
         const lockedFork = yield* Effect.gen(function* () {
           using database = new Database(journalPath, { create: false })
           database.exec("BEGIN IMMEDIATE")
@@ -1371,6 +1490,9 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
         expect(yield* turn(copied[2].id, forked.id)).toEqual({
           status: 200, body: { output: { files: summaries[2] } },
         })
+        expect(yield* turn(messages[2].id)).toEqual({
+          status: 200, body: { output: { files: summaries[2] } },
+        })
         const unjournaled = yield* test.sessions.fork({ sessionID: id, before: messages[3].id })
         yield* test.wizard(id, script(call("apply", "journal-unavailable"), call("status", "journal-unavailable")))
         const [unavailable, unavailableRepeat] = (yield* test.calls(id)).slice(-2)
@@ -1385,7 +1507,7 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           sessionID: id, order: "desc", type: "user", limit: 1,
         })
         expect(yield* turn(unavailablePrompt.id)).toEqual({
-          status: 200, body: { output: { files: [], incomplete: true } },
+          status: 200, body: { output: { files: [expected("journal-unavailable")] } },
         })
         yield* test.prompt(id, script({ text: "chat is still working" }))
         expect((yield* test.answers(id)).at(-1)).toEqual({ text: "chat is still working", finish: "stop" })
@@ -1438,7 +1560,9 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
 
         const legacy = exportReceipts(legacyDirectory)
         const messageID = messages[2].id
-        for (const file of summaries[2]) legacy.record(id, messageID, file)
+        yield* Effect.sync(() => {
+          for (const file of summaries[2]) legacy.record(id, messageID, file)
+        })
         {
           using database = new Database(journalPath, { create: false })
           database.exec("PRAGMA foreign_keys = ON")
@@ -1504,6 +1628,27 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
             status: 200, body: { output: { files: summaries[2] } },
           })
         }
+
+        yield* test.wizard(other, script(call("apply", "edited")))
+        const [editedPrompt] = yield* test.sessions.messages({ sessionID: other, type: "user", order: "desc", limit: 1 })
+        expect(yield* turn(editedPrompt.id, other)).toEqual({
+          status: 200, body: { output: { files: [expected("edited")] } },
+        })
+        expect((yield* test.call(`/api/session/${other}/revert/stage`, {
+          messageID: editedPrompt.id, files: false,
+        })).status).toBe(200)
+        expect((yield* test.call(`/api/session/${other}/revert/commit`, {})).status).toBe(204)
+        yield* test.wizard(other, script(call("apply", "replacement")))
+        const [replacementPrompt] = yield* test.sessions.messages({ sessionID: other, type: "user", order: "desc", limit: 1 })
+        expect(yield* test.call("/api/rpc/loginom.appVerified/summary", {
+          input: { sessionID: other, promptID: editedPrompt.id },
+        })).toMatchObject({ status: 200, body: { output: {
+          facts: [], notVerified: [{ reason: "promptUnavailable", status: "unconfirmed" }],
+        } } })
+        expect(yield* turn(editedPrompt.id, other)).toMatchObject({ status: 400, body: { type: "not_found" } })
+        expect(yield* turn(replacementPrompt.id, other)).toEqual({
+          status: 200, body: { output: { files: [expected("replacement")] } },
+        })
       }).pipe(Effect.provideService(Flag.Overrides, undefined)),
     timeout,
   )
@@ -1870,6 +2015,9 @@ describe("loginom.product Dock calls (B2.5d, 0.4 toolContributor execute)", () =
           undefined,
           undefined,
         ])
+        expect(
+          calls.map((part) => (part.state.status === "error" ? part.state.metadata?.loginomHostError : undefined)),
+        ).toEqual([undefined, undefined, "LOGINOM_CALL_BUSY", "LOGINOM_CALL_BUSY"])
         expect(JSON.stringify(messages.body)).toContain(JSON.stringify(refused.error))
         expect(JSON.stringify(messages.body)).toContain(JSON.stringify(reported.error))
         expect(JSON.stringify(messages.body)).toContain("LOGINOM_CALL_BUSY")
@@ -2121,22 +2269,46 @@ describe("loginom.product refusals that do not end the turn (B2.6b, В-75)", () 
     timeout,
   )
 
-  it.live(
-    "«always» on the copy question covers the next copies of this conversation and asks again in another (В-75)",
+  for (const reply of ["always", "dock"] as const) it.live(
+    `a copy approval via ${reply} covers only copies in the same conversation (В-75)`,
     () =>
       Effect.gen(function* () {
         const host = saving()
-        const test = yield* boot(host)
+        const permission = yield* Deferred.make<PluginContext["permission"]>()
+        const test = yield* boot(host, (ctx) => Deferred.succeed(permission, ctx.permission).pipe(Effect.asVoid))
         const copy = (path: string) => ({
           tool: "loginom_dock_prepare",
           input: { intent: "open_package", package_path: path, copy_for_edit: true },
         })
         const first = yield* test.create("copies allowed", true)
-        yield* test.wizard(first, script(copy("/user/Демо.lgp"), copy("/user/Отчёт.lgp"), { text: "end" }), false)
+        yield* test.wizard(first, script(copy("/user/Демо.lgp"), copy("/user/Отчёт.lgp"), save, { text: "end" }), false)
         const asked = yield* test.question(first)
-        expect(
-          (yield* test.call(`/api/session/${first}/permission/${asked.id}/reply`, { decision: "always" })).status,
-        ).toBe(204)
+        if (reply === "dock") {
+          const permissions = yield* Deferred.await(permission)
+          const pendingSave = yield* permissions.assert({
+            sessionID: first, action: save.tool, resources: ["*"], save: ["*"],
+          }).pipe(Effect.exit, Effect.forkScoped)
+          const concurrent = yield* until(() => permissions.list({ sessionID: first }).pipe(
+            Effect.map((requests) => requests.find((request) => request.action === save.tool)),
+          ))
+          expect((yield* test.call("/api/rpc/loginom.permission/conversation", {
+            input: { sessionID: first, requestID: asked.id },
+          })).status).toBe(200)
+          expect((yield* permissions.get({ sessionID: first, requestID: concurrent.id })).id).toBe(concurrent.id)
+          expect((yield* test.call(`/api/session/${first}/permission/${concurrent.id}/reply`, {
+            decision: "reject",
+          })).status).toBe(204)
+          expect((yield* Fiber.join(pendingSave))._tag).toBe("Failure")
+        } else {
+          expect(
+            (yield* test.call(`/api/session/${first}/permission/${asked.id}/reply`, { decision: "always" })).status,
+          ).toBe(204)
+        }
+        const savingQuestion = yield* test.question(first)
+        expect(savingQuestion.action).toBe(save.tool)
+        expect((yield* test.call(`/api/session/${first}/permission/${savingQuestion.id}/reply`, {
+          decision: "reject",
+        })).status).toBe(204)
         yield* test.sessions.wait(first)
         expect(host.requests("call")).toHaveLength(2)
         const second = yield* test.create("another conversation", true)

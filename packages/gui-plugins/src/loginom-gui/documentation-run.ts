@@ -23,6 +23,10 @@ type History = Awaited<ReturnType<OpenCodeClient["session"]["context"]>>
 
 const receipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ output: Schema.String })))
 
+export function documentationOutput(text: string) {
+  return Option.getOrUndefined(receipt(text))?.output
+}
+
 export function historyResult(run: Run, history: History) {
   const tools = history.flatMap((message) =>
     message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
@@ -33,7 +37,8 @@ export function historyResult(run: Run, history: History) {
   const directory = run.directory.replaceAll("\\", "/")
 
   for (const { executed, state } of generator) {
-    if (executed === false || state.status !== "completed" || state.input.operation !== "emit") continue
+    // OpenCode sets executed to true for provider-hosted tools. The local generator supplies the write receipt.
+    if (executed === true || state.status !== "completed" || state.input.operation !== "emit") continue
 
     const format = run.formats.find(
       (format) => format === state.input.format || (format === "pdf" && state.input.format === undefined),
@@ -43,12 +48,12 @@ export function historyResult(run: Run, history: History) {
 
     for (const item of state.content) {
       if (item.type !== "text") continue
-      const result = Option.getOrUndefined(receipt(item.text))
+      const output = documentationOutput(item.text)
 
-      if (!result) continue
-      const path = result.output.replaceAll("\\", "/")
+      if (!output) continue
+      const path = output.replaceAll("\\", "/")
 
-      if (path === `${directory}/${documentName(run.filename, format)}`) files.set(format, result.output)
+      if (path === `${directory}/${documentName(run.filename, format)}`) files.set(format, output)
     }
   }
 

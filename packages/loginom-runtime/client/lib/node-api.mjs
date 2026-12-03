@@ -12,7 +12,7 @@ import {lgdImportSettingsSchema,lgdExportSettingsSchema} from './lgd-parameters.
 import {databaseImportParametersSchema} from './imports-database-parameters.mjs';
 import {tableToTreeParametersSchema,treeToJsonParametersSchema} from './tree-conversion-parameters.mjs';
 import {excelExportSettingsSchema} from './exports-excel-parameters.mjs';
-import {jsonToTreeParametersSchema,treeToTableParametersSchema} from './tree-parameters.mjs';
+import {jsonToTreeParametersSchema,treeToTableParametersSchema,TREE_LABEL_SEPARATOR_REQUIRES_COMPOSITE} from './tree-parameters.mjs';
 import {excelSettingsSchema} from './imports-excel-parameters.mjs';
 import {importSourceSchema} from './storage-policy.mjs';
 import {restRequestParametersSchema} from './rest-request-parameters.mjs';
@@ -49,7 +49,7 @@ export const calculatorExpressionSchema={...object({target:{...object({kind:choi
  allOf:[{if:{properties:{kind:{const:'new'}},required:['kind']},then:{not:{required:['name']}},else:{required:['name']}}]},
  name:fieldName,label:text(200),type:choice('integer','real','string','boolean','datetime'),formula:{...text(2048),description:'Loginom: bare field names (A-B), no [A]. Int(number)=integer part, Val(text)=locale parse. SubStr(text,start,length): all 3 args; no MID. Other signatures: Help processors/func/calc-func/{string,mathematical}.md. Choose the formula.'},replace:{...boolean,description:'Replace same-name INPUT. Edit expression: target.kind=existing. Added field (also default Expr1): false.'},intermediate:{...boolean,description:'Helper only: not an output field; later formulas use Expr.Name. Omit keeps; new false.'},cached:{...boolean,description:'Cache this expression. Omit keeps; new false.'}},['target']),
  allOf:[{if:{properties:{target:{properties:{kind:{const:'new'}},required:['kind']}},required:['target']},then:{required:['name','label','type','formula','replace']}}]};
-export const calculatorParametersSchema={...object({expressions:array(calculatorExpressionSchema,128),order:{...array(text(128),128,1),description:'Optional complete order of calculated expression names only. Do not include inherited input columns. Omit to keep expression declaration order.'},syntax:{...choice('expression','javascript'),description:'Language of the whole node; omit keeps it (new: expression). javascript: formula is a body with return; a bare Name reads the input field, this.Expr.Name an expression; no this.Field. Changing language needs a new formula for every kept expression.'}},['expressions']),
+export const calculatorParametersSchema={...object({expressions:array(calculatorExpressionSchema,128),order:{...array(text(128),128,1),description:'Optional complete order of calculated expression names only. Do not include inherited input columns. Omit to keep expression declaration order.'},syntax:{...choice('expression','javascript'),description:'Language of the whole node; omit keeps it (new: expression). javascript: formula is a body with return; a bare Name reads the input field, this.Expr.Name an expression; no this.Field. Loginom 7.4.2 returns NULL when the same this.Expr.X is read twice in one expression. Read each this.Expr.X once into a local variable and reuse that variable. Changing language needs a new formula for every kept expression.'}},['expressions']),
  description:'This schema describes parameters only. Every dock_node_apply request also REQUIRES top-level finish, beside parameters, not inside it. To create, execute and read the Calculator include "finish":"execute"; request fragment: {"parameters":{"expressions":[...]},"finish":"execute"}. For a new calculator, inputs must contain one table connection to input 0. target.kind=new ADDS an expression and must not repeat a saved expression name. For an existing calculator, parameters:{expressions:[]} preserves every formula (use finish=execute to read output); edits address target:{kind:existing,name:saved_name} inside each expression. Analytical formulas remain your choice.'};
 export const crossTableFieldSchema={...object({kind:{...choice('input_field'),description:'Input field.'},name:{...fieldName,description:'Observed name.'}}),description:'Verified upstream.'};
 export const crossTableParametersSchema={...object({
@@ -313,6 +313,9 @@ export const deliveryApiTools=Object.freeze([
 export const isNodeApiTool=name=>[...nodeApiTools,...deliveryApiTools].some(tool=>tool.name===name);
 export function validateNodeApplyEnvelope(args) {
  if(args.mode===NODE_ADD_ONLY_MODE)return args;
+ if(args.target?.type==='trees.to_table'&&args.mode==='selected_nodes'&&args.parameters?.label_separator!==undefined
+  &&(args.parameters.composite_labels===false||args.target.kind==='new'&&args.parameters.composite_labels!==true))
+  throw Error(TREE_LABEL_SEPARATOR_REQUIRES_COMPOSITE);
  // LAB-1324: refuse the unsupported external partition before graph/input checks.
  if(args.target?.type==='preprocessing.coarse_classes'&&args.mode==='internal'&&args.parameters?.coarse_classes?.partition==='external')validateCoarseClassesParameters(args.parameters,'internal');
  if(args.target?.type==='research.quality'){

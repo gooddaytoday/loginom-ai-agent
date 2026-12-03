@@ -302,6 +302,66 @@ test.each([
   expect(await runtime.exited).toEqual({ code: 0, signal: null })
 }, 10_000)
 
+test("guarded Host observes delayed exit and accepts terminal replies through the shared close budget", async () => {
+  const cases = [
+    { mode: "delayed-audit", success: false, late: false, exitDelay: 1400 },
+    { mode: "late-success", success: true, late: true, exitDelay: 0 },
+    { mode: "late-audit", success: false, late: true, exitDelay: 0 },
+  ]
+  const results = await Promise.all(cases.map(async (scenario) => {
+    const directory = await mkdtemp(join(fixture.directory, "guarded-close-"))
+    const entry = join(directory, "runtime.mjs")
+    await Bun.write(entry, `process.on('message', m => {
+      if (m.operation === 'start') process.send({ id: m.id, result: {
+        protocol: 1, generation: m.input.generation, chat: m.input.chat, ready: true,
+      } });
+      if (m.operation !== 'close') return;
+      const scenario = ${JSON.stringify(scenario)};
+      const reply = scenario.success ? { result: { closed: true } } : {
+        error: 'LOGINOM_RUNTIME_CLEANUP_FAILED', audit_error: { code: 'CLEANUP_AUDIT_DEADLINE' },
+      };
+      setTimeout(() => {
+        process.exitCode = scenario.success ? 0 : 1;
+        process.send({ id: m.id, ...reply }, () => {
+          if (scenario.exitDelay) setTimeout(() => process.disconnect(), scenario.exitDelay);
+          else process.disconnect();
+        });
+      }, scenario.late ? 44250 : m.input.deadline - Date.now() + 100);
+    });`)
+    const child = Bun.spawn([fixture.node, "--input-type=module", "--eval", `
+      import assert from 'node:assert/strict';
+      import { supervise } from ${JSON.stringify(pathToFileURL(fixture.supervisor).href)};
+      const runtime = await supervise(${JSON.stringify({
+        node: fixture.node, entry, resources: directory, stateDir: directory, generation: 1, chat: "chat",
+        connection: { url: "http://example.test/app", username: "user", password: "", apiKey: "fixture" },
+        closeSavedPackageOnShutdown: true,
+      })});
+      const started = performance.now();
+      const closing = runtime.close();
+      assert.equal(runtime.close(), closing);
+      if (${scenario.success}) await closing;
+      else await assert.rejects(closing, { code: 'LOGINOM_RUNTIME_CLEANUP_FAILED', audit_error: { code: 'CLEANUP_AUDIT_DEADLINE' } });
+      const elapsed = Math.round(performance.now() - started);
+      assert.ok(elapsed < 45000, 'runtime close and exit took ' + elapsed + 'ms');
+      assert.deepEqual(await runtime.exited, { code: ${scenario.success ? 0 : 1}, signal: null });
+    `], { stdout: "pipe", stderr: "pipe" })
+    const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
+    const files = (await readdir(directory)).filter((name) => name.startsWith("runtime-close-"))
+    return { scenario, code, stderr, files, evidence: files[0] && await Bun.file(join(directory, files[0])).json() }
+  }))
+  expect(results.map(({ scenario, code, stderr }) => ({ mode: scenario.mode, code, stderr }))).toEqual(
+    cases.map(({ mode }) => ({ mode, code: 0, stderr: "" })),
+  )
+  for (const { scenario, files, evidence } of results) {
+    expect(files).toHaveLength(1)
+    expect(evidence).toMatchObject({
+      request_error: scenario.success ? null : "LOGINOM_RUNTIME_CLEANUP_FAILED",
+      closed_ack: scenario.success, exit_code: scenario.success ? 0 : 1, exit_signal: null,
+    })
+    expect(evidence.audit_error).toEqual(scenario.success ? undefined : { code: "CLEANUP_AUDIT_DEADLINE" })
+  }
+}, 50_000)
+
 test.each(["success", "slow-6s", "slow-8s", "missing-ack-6s", "refused", "audit-error", "private-error", "bad-ack", "bad-exit", "timeout"])(
   "private shutdown evidence distinguishes IPC and exit without weakening cleanup: %s",
   async (mode) => {

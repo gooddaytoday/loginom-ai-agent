@@ -7,24 +7,32 @@ import createLoginomAgent, {
   Dashboard,
   instructionsKey,
   isModelServerID,
+  modelServerIDFamily,
   modelServerFetch,
   modelServerHandlers,
   pluginID,
   ModelServerRpc,
+  ownSkillsProfile,
   profileInstructions,
+  registerPackageReferencesRpc,
   registerWindowRpc,
   removeExportReceipts,
+  requiresSessionRpcLocation,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
+import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Context, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Config } from "../config.js"
+import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
+import { ConfigManaged } from "../config/managed.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
+import { Instructions } from "../instructions/index.js"
 import type { KV } from "../kv.js"
 import { ManagedPolicy } from "../managed-policy.js"
 import { ModelResolver } from "../model-resolver.js"
@@ -32,10 +40,13 @@ import { ModelsDev } from "../models-dev.js"
 import { Provider } from "../provider.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
 import { Session } from "../session.js"
+import { Skill } from "../skill.js"
 import type { InternalPlugin } from "./internal.js"
 import { PluginPromise } from "./promise.js"
 import type { Rpc } from "../rpc.js"
 import { storageNamespace } from "./storage.js"
+
+export { requiresSessionRpcLocation }
 
 export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
   return productUsesSessionRpcLocation(rpcID, method)
@@ -44,6 +55,14 @@ export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
 export const removeSessionExportReceipts = (sessionID: Session.ID) => Effect.sync(() => removeExportReceipts(sessionID))
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
+
+const connectAction = "integration.connect"
+
+function modelServerConnectAllowed(policies: readonly ConfigPolicy.Info[], id?: string) {
+  return id === undefined
+    ? ManagedPolicy.allowsSome(policies, connectAction, modelServerIDFamily)
+    : ManagedPolicy.decision(policies, connectAction, id) === "allow"
+}
 
 ModelResolver.registerTransportFetch((model) => {
   if (
@@ -62,17 +81,17 @@ export const checkPromptDelivery = (rpc: Rpc.Interface, sessionID: string, metad
     ),
   )
 const profileEntry = InstructionEntry.Key.make("loginom-profile")
+const profileSource = Instructions.Key.make(`api/${profileEntry}`)
 
-export const initialInstructions = Effect.fn("PluginProduct.initialInstructions")(function* (
+export const currentInstructions = Effect.fn("PluginProduct.currentInstructions")(function* (
   kv: KV.Interface,
-  parent?: InstructionEntry.Snapshot,
-): Effect.fn.Return<InstructionEntry.Snapshot | undefined> {
-  if (parent) {
-    const entry = parent.find((item) => item.key === profileEntry && !item.removed)
-    return entry ? [entry] : undefined
-  }
+  entries: Instructions.List,
+): Effect.fn.Return<Instructions.List> {
   const text = profileInstructions(yield* kv.get(storageNamespace(pluginID) + instructionsKey))
-  if (text) return [{ key: profileEntry, value: text, removed: false }]
+  // Earlier versions stored this key on each conversation, including in its instruction baseline.
+  const sources = entries.filter((entry) => entry.key !== profileSource)
+  if (text) sources.push({ live: true, key: profileSource, text: InstructionEntry.renderBlock(profileEntry, text) })
+  return sources
 })
 
 // No formatter runs in a dashboard's work folder, whatever the config says (B2.9d, guarantee G1): a formatter loads
@@ -91,6 +110,7 @@ export const plugins: readonly InternalPlugin[] = [
           if (dashboard()) editor.list().forEach((name) => editor.remove(name))
         })
         yield* registerWindowRpc(ctx).pipe(Effect.orDie)
+        yield* registerPackageReferencesRpc(ctx).pipe(Effect.orDie)
         // The public session representation omits workspaceID.
         const readSession = (id: string) =>
           Effect.runPromise(
@@ -99,6 +119,16 @@ export const plugins: readonly InternalPlugin[] = [
               Effect.orElseSucceed(() => undefined),
             ),
           )
+        const config = yield* Config.Service
+        const skills = yield* Skill.Service
+        const run = Effect.runPromiseWith(yield* Effect.context<Scope.Scope>())
+        const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.skill.reload())
+        const skillPolicy = (id: string, managedOnly: boolean) => {
+          const entries = managedOnly
+            ? loaded.entries.filter((entry) => entry instanceof ConfigManaged.Document)
+            : loaded.entries
+          return ManagedPolicy.match(ManagedPolicy.statements(entries), "skill.use", id)?.effect
+        }
         async function* copiedAssistants(sessionID: Session.ID) {
           const limit = 64
           let after: SessionMessage.ID | undefined
@@ -118,20 +148,17 @@ export const plugins: readonly InternalPlugin[] = [
         const product = createLoginomAgent(readSession, {
           terminalDisabled: policy.terminalDisabled,
           readMessage: (input) => Effect.runPromise(sessions.message(input)),
+          bindOwnSkills: policy.ownSkills,
+          registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),
+          skillPolicy,
         }, copiedAssistants)
         yield* PluginPromise.fromPromise(product).effect(ctx)
-        const config = yield* Config.Service
         const credential = yield* Credential.Service
         const models = yield* ModelsDev.Service
-        const allowed = (id: string) =>
+        const allowed = (id?: string) =>
           config
             .entries()
-            .pipe(
-              Effect.map(
-                (entries) =>
-                  ManagedPolicy.decision(ManagedPolicy.statements(entries), "integration.connect", id) !== "deny",
-              ),
-            )
+            .pipe(Effect.map((entries) => modelServerConnectAllowed(ManagedPolicy.statements(entries), id)))
         const mutate = <A, E>(edit: (profile: Config.ProfileEditor) => Effect.Effect<A, E>) =>
           config.withProfileUpdate
             ? config.withProfileUpdate((profile) => Effect.uninterruptible(edit(profile)))
@@ -213,7 +240,7 @@ export const ids: readonly string[] = plugins.map((plugin) => plugin.id)
 // An embedded server without that Host reads its profile when this global layer starts.
 export class Policy extends Context.Service<
   Policy,
-  { readonly packagesAllowed: boolean; readonly terminalDisabled: boolean }
+  { readonly packagesAllowed: boolean; readonly terminalDisabled: boolean; readonly ownSkills: ReturnType<typeof ownSkillsProfile> }
 >()("@opencode/PluginProduct/Policy") {}
 
 export function configured(allowed = true) {
@@ -224,7 +251,7 @@ export function configured(allowed = true) {
       Effect.gen(function* () {
         const global = yield* Global.Service
         const network = yield* Effect.promise(() => ServiceHost.networkMode(global.config))
-        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device" })
+        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device", ownSkills: ownSkillsProfile() })
       }),
     ),
     deps: [Global.node],

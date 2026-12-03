@@ -52,6 +52,10 @@
   margin-block-start: 0;
 }
 
+[data-slot="mobile-drawer-content"][data-side="left"] [data-slot="mobile-tabs-drawer-list"] {
+  flex: 1;
+}
+
 [data-slot="mobile-drawer-content"][data-closing] {
   transition-duration: 200ms;
 }

@@ -1,6 +1,7 @@
-import { maxPackageBytes, packageFolderPath } from "./package-folder-path.mjs"
+import { maxPackageBytes, packageFolderPath, packageStoragePath } from "./package-folder-path.mjs"
 
 const unavailable = "LOGINOM_PACKAGE_FOLDER_UNAVAILABLE"
+const denied = "LOGINOM_PACKAGE_FOLDER_ACCESS_DENIED"
 
 export function isPackageFolder(folder) {
   return typeof folder === "string" && folder.length <= 1024 && folder.isWellFormed() && packageFolderPath.test(folder)
@@ -52,10 +53,17 @@ async function nativeRows(page, input) {
         await ReleaseObject(items, true)
       }
     }
-    const directories = await read(await list.GetDirectoryItems(folder + "/"), "folder", item => [item.FileName])
-    const files = await read(await list.GetFileInfoItemsEx(folder + "/", ["*.lgp"]), "package",
-      item => [item.FileName, item.Time, item.Size])
-    return ownsSession() ? [...directories, ...files] : null
+    try {
+      const directory = folder === "/" ? "/" : folder + "/"
+      const directories = await read(await list.GetDirectoryItems(directory), "folder", item => [item.FileName])
+      const files = await read(await list.GetFileInfoItemsEx(directory, ["*.lgp"]), "package",
+        item => [item.FileName, item.Time, item.Size])
+      return ownsSession() ? [...directories, ...files] : null
+    } catch (error) {
+      if (ownsSession() && (typeof bg.EPrivilege === "function" && error instanceof bg.EPrivilege
+        || /^System error, \(OS Code 13\):/.test(String(error?.message ?? error?._message ?? "")))) return "denied"
+      throw error
+    }
   }, input)
 }
 
@@ -112,13 +120,14 @@ async function filesRows(page, input) {
   }, input)
 }
 
-function listing(folder, rows, slow) {
+function listing(folder, rows, slow, validPath) {
   if (!Array.isArray(rows)) throw Error(unavailable)
   const paths = new Set(), directories = [], packages = []
+  const prefix = folder === "/" ? "/" : folder + "/"
   for (const row of rows) {
     if (typeof row?.name !== "string" || !row.name || row.name.includes("/")) throw Error(unavailable)
-    const path = folder + "/" + row.name
-    if (!isPackageFolder(path) || paths.has(path)) throw Error(unavailable)
+    const path = prefix + row.name
+    if (!validPath(path) || paths.has(path)) throw Error(unavailable)
     paths.add(path)
     const { kind, name, sizeBytes, modifiedAt } = row
     if (kind === "folder") {
@@ -135,29 +144,79 @@ function listing(folder, rows, slow) {
   return { folder, entries: [...directories, ...packages], slow }
 }
 
-async function readPackageFolder(page, input, signal) {
-  if (!isPackageFolder(input.folder)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+async function readPackageFolder(page, input, signal, scanPath) {
+  const validPath = scanPath ?? isPackageFolder
+  if (!validPath(input.folder)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
   try {
-    return listing(input.folder, await bounded(() => nativeRows(page, input), 15_000, signal), false)
-  } catch {
+    const rows = await bounded(() => nativeRows(page, input), 15_000, signal)
+    if (scanPath && rows === "denied") throw Error(denied)
+    return listing(input.folder, rows, false, validPath)
+  } catch (error) {
     signal?.throwIfAborted()
+    if (error?.message === denied) throw error
+    if (input.folder === "/") throw Error(unavailable)
   }
   try {
-    return listing(input.folder, await bounded(() => filesRows(page, input), 30_000, signal), true)
+    return listing(input.folder, await bounded(() => filesRows(page, input), 30_000, signal), true, validPath)
   } catch {
     signal?.throwIfAborted()
     throw Error(unavailable)
   }
 }
 
+async function readPackageFile(page, { path, origin, username }, signal) {
+  const bytes = await bounded(() => page.evaluate(async ({ path, origin, username, limit }) => {
+    const current = () => globalThis.bg?.app?.Application?.FInstance?.FMainForm?.FMapTree?.FServerConnection
+    const connection = current()
+    const session = connection?.Session
+    const ownsSession = () => location.origin === origin && current() === connection && connection?.Connected === true
+      && connection.UserName === username && connection.Session === session
+    if (!session || !ownsSession()) return null
+    const storage = await session.get_FileStorage()
+    const info = await storage.GetFileInfo(path)
+    if (!info) return null
+    let size
+    try { size = await info.Size } finally { await ReleaseObject(info, true) }
+    if (!ownsSession() || !Number.isSafeInteger(size) || size <= 0 || size > limit) return null
+    const stream = await storage.OpenFile(path, bg.TBGFileOpenMode.fomRead)
+    try {
+      const buffer = new Uint8Array(size)
+      await stream.ReadBuffer(buffer)
+      if (!ownsSession()) return null
+      let binary = ""
+      for (let offset = 0; offset < buffer.length; offset += 8192)
+        binary += String.fromCharCode(...buffer.subarray(offset, offset + 8192))
+      return btoa(binary)
+    } finally { await ReleaseObject(stream, true) }
+  }, { path, origin, username, limit: maxPackageBytes }), 15_000, signal)
+  if (!bytes) throw Error(unavailable)
+  return bytes
+}
+
+export function packageScanStorage(page, { origin, username, signal }) {
+  const validPath = (path) => typeof path === "string" && path.length <= 1024 && path.isWellFormed()
+    && (path === "/" || packageStoragePath.test(path))
+  return {
+    list: (folder) => readPackageFolder(page, { folder, origin, username }, signal, validPath),
+    read: (path) => {
+      if (!validPath(path) || !/\.lgp$/i.test(path)) throw Error("LOGINOM_PACKAGE_FOLDER_INVALID")
+      return readPackageFile(page, { path, origin, username }, signal)
+    },
+  }
+}
+
 const maxSearchFolders = 40
 const maxSearchMs = 60_000
 
-export async function readStoredPackage(page, { path, origin, username, signal, deadline }) {
+export async function readStoredPackage(page, { path, origin, username, signal, deadline, unsizedStream = false }) {
   const timeout = Math.min(60_000, deadline - Date.now())
   if (!isPackageFolder(path) || !/\.lgp$/i.test(path) || timeout <= 0) throw Error(unavailable)
   const { readSavedBytes } = await import("./saved-copy-readback.mjs")
-  return bounded(() => readSavedBytes(page, { path, origin, username, limit: maxPackageBytes }), timeout, signal)
+  return bounded(
+    () => readSavedBytes(page, { path, origin, username, limit: maxPackageBytes, unsizedStream }),
+    timeout,
+    signal,
+  )
 }
 
 export async function uploadPackage(page, { origin, username, signal, upload, temporary, deadline = Infinity }) {

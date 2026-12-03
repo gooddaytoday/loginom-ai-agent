@@ -109,6 +109,7 @@ type TimelineServerInput = Partial<
   Pick<
     MockServerConfig,
     | "provider"
+    | "onRpc"
     | "inbox"
     | "configEntries"
     | "forms"
@@ -131,6 +132,7 @@ type TimelineServerInput = Partial<
     | "onPermissionReply"
     | "shellCommands"
     | "shellOutput"
+    | "onRpc"
   >
 >
 
@@ -225,6 +227,8 @@ export async function setupTimeline(
     deviceScaleFactor?: number
     seedHistory?: boolean
     focusCard?: boolean
+    desktopReveal?: boolean
+    beforeNavigate?: () => Promise<void>
     // Session IDs to open as titlebar tabs.
     tabs?: string[]
   } & TimelineServerInput = {},
@@ -298,12 +302,16 @@ export async function setupTimeline(
     })
   }
 
+  await input.beforeNavigate?.()
   const route = sessionHref(sessionID)
 
-  if (input.focusCard) {
-    await page.goto(
-      `/e2e/utils/app-direction.html?${new URLSearchParams({ server: SERVER, route, direction: "ltr", "focus-card": "" })}`,
-    )
+  if (input.focusCard || input.desktopReveal) {
+    const query = new URLSearchParams({ server: SERVER, route, direction: "ltr" })
+
+    if (input.focusCard) query.set("focus-card", "")
+
+    if (input.desktopReveal) query.set("desktop-reveal", "")
+    await page.goto(`/e2e/utils/app-direction.html?${query}`)
     await expectSessionTitle(page, title)
   } else {
     await page.goto(route)
@@ -625,6 +633,10 @@ export function status(type: SessionStatus["type"], attempt = 1, id = sessionID)
     at: 1700000010000,
     error: { type: "provider.error", message: "Rate limited" },
   })
+}
+
+export function executionInterrupted(data: Extract<OpenCodeEvent, { type: "session.execution.interrupted" }>["data"]) {
+  return makeEvent("session.execution.interrupted", data)
 }
 
 export function stepStarted(message: SessionMessageAssistant) {

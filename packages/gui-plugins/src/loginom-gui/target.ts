@@ -1,4 +1,5 @@
 import { ConnectionSettingsRpc } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { LONG_REQUEST_HEADER } from "@opencode/client/promise/api"
 import { createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { createMemo, createSignal, onCleanup, untrack } from "solid-js"
 import type definition from "./index"
@@ -104,17 +105,41 @@ export function profileService(
             : plugin === "starting" ? { ok: true as const, state: "starting" as const }
             : await rpc?.status(effect.retryProfile ? { retryProfile: true } : {}, options).catch(() => undefined)
 
+          if (canceled.aborted) return
+
+          const value = result?.ok && "value" in result ? result.value : undefined
+
+          const probe = value?.state === "ready" && options
+            ? await rpc?.probe({}, options).catch(() => undefined)
+            : undefined
+
+          const confirmed = probe?.reachable && options && !signal.aborted
+            ? await rpc?.status({}, options).catch(() => undefined)
+            : undefined
+
+          const latest = confirmed ?? result
+
+          const status = latest?.ok && "value" in latest ? latest.value : undefined
+
+          const reachable = confirmed !== undefined && !signal.aborted
+            && status?.state === "ready" && status.generation === value?.generation
+
+          if (canceled.aborted) return
           dispatch({
             type: "status",
             attempt: effect.attempt,
             now: Date.now(),
-            result,
+            result: status ? { ok: true, value: { ...status, reachable } } : latest,
           })
           break
         }
 
         case "check": {
-          const result = options && (await rpc?.check(effect.input, options).catch(() => undefined))
+          const result = options && (await rpc?.check(effect.input, {
+            ...options,
+            headers: { [LONG_REQUEST_HEADER]: "1" },
+          }).catch(() => undefined))
+
           dispatch({ type: "checked", attempt: effect.attempt, result: result ?? { ok: false, issue: "unavailable" } })
           break
         }

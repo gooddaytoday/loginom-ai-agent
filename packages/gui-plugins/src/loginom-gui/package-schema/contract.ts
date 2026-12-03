@@ -17,6 +17,7 @@ const node = Schema.Struct({
   position: Schema.NullOr(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })),
   ports: Schema.Array(port),
   boundary_role: Schema.optionalKey(Schema.Literals(["input", "output"])),
+  hidden_filter_changed: Schema.optionalKey(Schema.Boolean),
   filter_conditions: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -42,6 +43,7 @@ const node = Schema.Struct({
     Schema.Struct({
       file_or_url: Schema.optionalKey(Schema.String),
       column_separator: Schema.optionalKey(Schema.String),
+      hidden_source_changed: Schema.optionalKey(Schema.Boolean),
     }),
   ),
 })
@@ -79,15 +81,42 @@ const saved: Schema.Codec<Workflow> = Schema.Struct({
   submodels: Schema.Array(Schema.suspend((): Schema.Codec<Workflow> => saved)),
 })
 
+const WorkflowTarget = Schema.Struct({ document_id: Schema.NonEmptyString, workflow_id: Schema.NonEmptyString })
+
+const StepNode = Schema.Struct({
+  ...WorkflowTarget.fields,
+  node_id: Schema.NonEmptyString,
+  label: Schema.optionalKey(Schema.NonEmptyString),
+})
+
+export type StepNode = typeof StepNode.Type
+
+const readFeedStepNode = Schema.decodeUnknownOption(Schema.Struct({ stepNode: StepNode }))
+
+const readLegacyStepNode = Schema.decodeUnknownOption(StepNode)
+
+export function readStepNode(metadata: { loginom?: unknown; loginomNode?: unknown }) {
+  return Option.map(readFeedStepNode(metadata.loginom), ({ stepNode }) => stepNode).pipe(
+    Option.orElse(() => readLegacyStepNode(metadata.loginomNode)),
+  )
+}
+
+const savedSnapshot = Schema.Struct({
+  source: Schema.Literal("saved"),
+  scope: Schema.Literal("package"),
+  complete: Schema.Literal(true),
+  observed_at: Schema.String,
+  package: Schema.Struct({ name: Schema.String, guid: Schema.NullOr(Schema.String) }),
+  workflows: Schema.Array(saved),
+  target: Schema.optionalKey(WorkflowTarget),
+})
+
+const captured = Schema.Struct({ ...savedSnapshot.fields, packagePath: Schema.NonEmptyString })
+export const SchemaPair = Schema.Struct({ before: captured, after: captured })
+export type SchemaPair = typeof SchemaPair.Type
+
 const snapshot = Schema.Union([
-  Schema.Struct({
-    source: Schema.Literal("saved"),
-    scope: Schema.Literal("package"),
-    complete: Schema.Literal(true),
-    observed_at: Schema.String,
-    package: Schema.Struct({ name: Schema.String, guid: Schema.NullOr(Schema.String) }),
-    workflows: Schema.Array(saved),
-  }),
+  savedSnapshot,
   Schema.Struct({
     source: Schema.Literal("window"),
     scope: Schema.Literal("active_workflow"),
@@ -97,14 +126,20 @@ const snapshot = Schema.Union([
     package: Schema.Struct({ name: Schema.NullOr(Schema.String) }),
     workflow: Schema.Struct({
       ...graph.fields,
-      document_id: Schema.NonEmptyString,
-      workflow_id: Schema.NonEmptyString,
+      ...WorkflowTarget.fields,
       navigation_path: Schema.Array(Schema.String),
     }),
   }),
 ])
 
 export type Snapshot = typeof snapshot.Type
+
+const sessionSnapshot = Schema.Struct({
+  snapshot: Schema.NullOr(snapshot),
+  reason: Schema.optionalKey(Schema.Literal("saveRequired")),
+})
+
+export type SessionSnapshot = typeof sessionSnapshot.Type
 
 export const PackageSchema = Rpc.define({
   id: "loginom.package",
@@ -118,16 +153,18 @@ export const PackageSchema = Rpc.define({
       input: Schema.toStandardSchemaV1(
         Schema.Struct({
           sessionID: Schema.NonEmptyString,
+          target: Schema.optionalKey(WorkflowTarget),
           source: Schema.optionalKey(Schema.Literals(["saved", "window"])),
         }),
       ),
-      output: Schema.toStandardSchemaV1(Schema.Struct({ snapshot: Schema.NullOr(snapshot) })),
+      errors: { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({})) },
+      output: Schema.toStandardSchemaV1(sessionSnapshot),
     },
   },
   events: {},
 })
 
-function guid(value: string) {
+export function guid(value: string) {
   const normalized = value.replace(/^\{(.*)\}$/, "$1").toLowerCase()
 
   return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(normalized) ? normalized : undefined

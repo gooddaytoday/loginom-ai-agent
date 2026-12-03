@@ -2,6 +2,14 @@ import { Rpc } from "@opencode/schema/rpc"
 import { PreparePackageQuit } from "@loginom-ai-agent/loginom-host/package-quit"
 import { Schema } from "effect"
 
+export const PackageCopyPath = Schema.Struct({
+  document_id: Schema.NonEmptyString,
+  workflow_id: Schema.NonEmptyString,
+  workflow_ids: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+  path: Schema.String.check(Schema.isPattern(/^\/[^\r\n]+\.lgp$/i)),
+  lastSave: Schema.Boolean,
+})
+
 const sessionID = { type: "string", minLength: 1 } as const
 const path = { type: ["string", "null"] } as const
 const targetId = { type: "string", minLength: 1, maxLength: 512 } as const
@@ -19,11 +27,25 @@ const quitRequest = {
 } as const
 const inventoryState = {
   type: "object",
-  properties: { open: { type: "boolean" }, path, modified: { type: ["boolean", "null"] }, targetId: { type: ["string", "null"] } },
+  properties: {
+    open: { type: "boolean" },
+    path,
+    modified: { type: ["boolean", "null"] },
+    targetId: { type: ["string", "null"] },
+  },
   required: ["open", "path", "modified", "targetId"],
   additionalProperties: false,
 } as const
-const statuses = ["blocked", "clean", "saved", "closed", "cancelled", "not_attempted", "unknown", "needs_destination"] as const
+const statuses = [
+  "blocked",
+  "clean",
+  "saved",
+  "closed",
+  "cancelled",
+  "not_attempted",
+  "unknown",
+  "needs_destination",
+] as const
 const action = {
   errors: { invalid_session: { type: "object", additionalProperties: false } },
   output: {
@@ -48,6 +70,11 @@ const action = {
   },
 } as const
 
+export const PackageCloseRecord = Schema.Union([
+  Schema.Struct({ sessionID: Schema.NonEmptyString, decision: Schema.Literal("save"), path: Schema.String }),
+  Schema.Struct({ sessionID: Schema.NonEmptyString, decision: Schema.Literal("discard") }),
+])
+
 export const PackageActionReply = Schema.Struct({
   status: Schema.Literals(statuses),
   lastSave: Schema.optional(Schema.Struct({ path: Schema.String, confirmedAt: Schema.Int })),
@@ -66,7 +93,9 @@ export const PackageSnapshot = Schema.Struct({
   modified: Schema.NullOr(Schema.Boolean),
   modifiedDetectedAt: Schema.NullOr(Schema.Int),
   lastSave: Schema.NullOr(Schema.Struct({ path: Schema.String, confirmedAt: Schema.Int })),
+  copy: Schema.optionalKey(Schema.NullOr(PackageCopyPath)),
   staleForSeconds: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  targetId: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)))),
 })
 
 const strict = { parseOptions: { onExcessProperty: "error" } } as const
@@ -101,7 +130,12 @@ export const packageStateRpc = Rpc.define({
     releaseQuit: { input: quitRequest, output: { type: "boolean" } },
     save: {
       ...action,
-      input: { type: "object", properties: { sessionID, path, targetId, workspaceID }, required: ["sessionID", "path", "targetId"], additionalProperties: false },
+      input: {
+        type: "object",
+        properties: { sessionID, path, targetId, workspaceID },
+        required: ["sessionID", "path", "targetId"],
+        additionalProperties: false,
+      },
     },
     close: {
       ...action,

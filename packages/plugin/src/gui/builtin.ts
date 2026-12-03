@@ -1,7 +1,13 @@
 // The parts of the SDK only the app's built-in plugins use, for workspace imports only: `tsconfig.build.json` leaves it
 // out of `dist`, and `script/pack.ts` exports it as `null`. Public SDK modules never import it.
 
-import type { FormAnswer, FormInfo, JsonValue, SessionMessageAssistantTool } from "@opencode/client/promise"
+import type {
+  FormAnswer,
+  FormInfo,
+  JsonValue,
+  SessionMessageAssistant,
+  SessionMessageAssistantTool,
+} from "@opencode/client/promise"
 import type { Schema } from "effect"
 import type { OpenCodeClient, OpenCodeEvent, PermissionRequest, RpcCallOptions } from "@opencode/client/promise"
 import type { Context } from "./context.js"
@@ -27,7 +33,7 @@ import type {
 } from "./host-apis.js"
 import type { MainContext } from "./main.js"
 import type { Command, IconName, Panel, PanelTab, SlotMap } from "./registries.js"
-import { type JSX } from "solid-js"
+import { type Component, type JSX } from "solid-js"
 
 /** Contracts shared only by the app's built-in plugins. */
 export const BuiltinContract = {
@@ -242,6 +248,12 @@ export interface ToolRenderer {
    */
   handlesFailure?(metadata: ToolRendererProps["metadata"]): boolean
   /**
+   * Draws call notices above the timeline's standard error card while leaving its reason and controls intact.
+   * If omitted or if rendering throws, the card appears on its own.
+   * @param props - Live failed call data and the timeline's display options.
+   */
+  renderBeforeError?(props: ToolRendererProps): JSX.Element
+  /**
    * Draws a call under the plugin context. The host shows its tool error card if this throws.
    * @param props - Live call data and the timeline's display options.
    */
@@ -256,6 +268,102 @@ export interface ToolRenderer {
  * ```
  */
 export const ToolRenderer = Registry.define<ToolRenderer>("tool.renderer")
+
+/** A task from the latest todo list recorded in a turn. */
+export interface TurnTodo {
+  /** The task text supplied by the agent. */
+  readonly content: string
+  /** The agent's recorded state: waiting, underway, done, or cancelled. */
+  readonly status: "pending" | "in_progress" | "completed" | "cancelled"
+}
+
+/** A completed or active turn as seen by a timeline contribution. */
+export type TurnPresentationInput = {
+  /** The owning session key, matching `SessionRef.key`. */
+  readonly sessionKey: string
+  /** Assistant messages in transcript order. */
+  readonly messages: readonly SessionMessageAssistant[]
+} & (
+  | {
+      /** The agent is still working. */
+      readonly phase: "working"
+      /** The latest todo list in this turn, or an empty list before the agent sets it. */
+      readonly todos: readonly TurnTodo[]
+    }
+  | {
+      /** The turn is settled, including failure or interruption. */
+      readonly phase: "completed"
+      /** Elapsed milliseconds from the opening prompt to the last assistant message. */
+      readonly durationMs: number
+    }
+)
+
+/** The completed turn and its owning connection, available to a built-in footer. */
+export type TurnPresentationFooterProps = {
+  /** The owning server's host key, as accepted by `ctx.servers.get`. */
+  readonly serverID: string
+  /** The owning session's identifier on its server. */
+  readonly sessionID: string
+  /** The user message anchoring the footer at the end of the turn. */
+  readonly messageID: string
+  /** Delivered user inputs in order, from the opener through any corrections. */
+  readonly promptIDs: readonly string[]
+  /** The assistant messages currently loaded for the turn, in transcript order. */
+  readonly messages: readonly SessionMessageAssistant[]
+}
+
+/** Localized content before the turn's activity or after its answer. */
+export type TurnPresentationValue =
+  | {
+      /** Display an ordered plan without changing the live activity rows. */
+      readonly kind: "plan"
+      /** Accessible name of the ordered list. */
+      readonly label: string
+      /** Tasks in display order. */
+      readonly items: readonly {
+        /** The task text to display. */
+        readonly text: string
+        /** An accessible description of the task's state. */
+        readonly statusLabel: string
+        /** Which of the completed, current, or upcoming markers to show. */
+        readonly status: "completed" | "in_progress" | "pending"
+      }[]
+    }
+  | {
+      /** A disclosure button for the completed turn's activity rows. */
+      readonly kind: "summary"
+      /** The localized summary shown on the disclosure button, when there is activity to disclose. */
+      readonly label?: string
+      /** Optional component after the answer, mounted when the footer is in the visible timeline. */
+      readonly footer?: Component<TurnPresentationFooterProps>
+      /** Tool call IDs whose rows carry results and stay visible while activity is collapsed. */
+      readonly visibleToolIDs?: readonly string[]
+      /** Tool parts eligible to fold into the summary, including actions omitted from its label. */
+      readonly summarizedParts: readonly {
+        /** Assistant message that contains the tool part. */
+        readonly messageID: string
+        /** Tool part identifier within that assistant message. */
+        readonly partID: string
+      }[]
+    }
+
+/** Supplies optional plan and summary rows for a built-in plugin's turns. */
+export interface TurnPresentation {
+  /**
+   * Describes a turn owned by this plugin. Return undefined to leave the timeline's presentation in place.
+   * @param input - The turn's messages and state.
+   */
+  describe(input: TurnPresentationInput): TurnPresentationValue | undefined
+}
+
+/**
+ * Registry for built-in turn presentations. The first contribution to describe a turn supplies its row.
+ * @example
+ * ```ts
+ * ctx.add(TurnPresentation, { describe })
+ * ```
+ */
+export const TurnPresentation = Registry.define<TurnPresentation>("turn.presentation")
 
 /**
  * Registers a source key which the timeline reports when a model request used it. Only built-ins
@@ -737,6 +845,73 @@ export interface ComposerAddItem {
  */
 export const ComposerAddItem = Registry.define<ComposerAddItem>("composer-add-item")
 
+/** The transcript and navigation for the end of a settled turn. */
+export interface TurnResultProps {
+  /** The session that owns the turn. */
+  readonly session: MountedSession
+  /** The user message that started the turn. */
+  readonly promptID: string
+  /** Assistant messages associated with the prompt, in transcript order. */
+  readonly messages: readonly SessionMessageAssistant[]
+  /**
+   * Reveals a tool call in the same timeline. Returns whether the call is in the timeline.
+   * @param call - The owning assistant message ID and the original tool call ID within it.
+   */
+  revealTool(call: Pick<NonNullable<ToolRendererProps["call"]>, "messageID" | "toolCallID">): boolean
+}
+
+/** A built-in plugin's optional content under the last assistant row of a settled turn. */
+export interface TurnResultRenderer {
+  /**
+   * Renders in the plugin's contribution boundary.
+   * @param props - The settled turn's input.
+   */
+  render(props: TurnResultProps): JSX.Element
+}
+
+/** Registry of turn-result renderers. The host rejects registration from external plugins. */
+export const TurnResultRenderer = Registry.define<TurnResultRenderer>("session.turn.result")
+
+/** A conversation a user is about to close or delete. */
+export interface SessionCloseTarget {
+  /** The server that owns the conversation. */
+  readonly server: string
+  /** The id of the conversation on that server. */
+  readonly sessionID: string
+}
+
+/** Lets a built-in plugin ask for a decision before the shell closes or deletes a conversation. */
+export interface BeforeSessionClose {
+  /**
+   * Returns false when this guard does not apply to a cascade on the target's server.
+   * If omitted, App obtains a checked tree so the guard can inspect every descendant.
+   * @param target - The root of the conversation subtree to delete.
+   * @param signal - Aborts when the user cancels or the server check stops.
+   */
+  requiresTree?(target: SessionCloseTarget, signal: AbortSignal): Promise<boolean>
+
+  /**
+   * Collects decisions without changing the conversations. False vetoes the whole action. A returned function runs
+   * only after every guard approves, and can report failure with false.
+   * @param input - The conversations and the lifetime of the close attempt.
+   */
+  prepare(input: {
+    /** All conversations affected by the action, including those outside the current route. */
+    readonly targets: readonly SessionCloseTarget[]
+    /** Aborts when the user cancels or after the attempt settles. */
+    readonly signal: AbortSignal
+  }): Promise<false | void | (() => Promise<boolean>)>
+}
+
+/**
+ * Registers a guard for user-initiated conversation closes and deletes.
+ * @example
+ * ```ts
+ * ctx.add(BeforeSessionClose, { prepare: ({ targets, signal }) => prepareClose(targets, signal) })
+ * ```
+ */
+export const BeforeSessionClose = Registry.define<BeforeSessionClose>("session.beforeClose")
+
 /** The slots of `SlotMap`, and those only built-ins fill. */
 export interface BuiltinSlotMap extends SlotMap {
   /** An extension below the last timeline row, tied to its owning session and route visibility. */
@@ -962,6 +1137,20 @@ export interface BuiltinDesktop extends Desktop {
 
 /** `Layout` with the abilities only built-ins use. */
 export interface BuiltinLayout extends Layout {
+  /**
+   * Opens a draft with an optional skill trial. The named skill must exist on the selected server.
+   *
+   * @param input - The destination, prompt and optional skill to try.
+   */
+  draft(input: Parameters<Layout["draft"]>[0] & {
+    /** Explicit skill to attach to the draft for the trial. */
+    readonly skill?: {
+      /** Stable skill ID on the selected server. */
+      readonly id: string
+      /** Skill name shown in the composer. */
+      readonly name: string
+    }
+  }): void
   /**
    * Runs an app command as the command palette does, e.g. `mcp.toggle` (the `/mcp` dialog). Does nothing when the
    * command is unavailable or disabled. App command ids are the app's own, not a plugin contract.

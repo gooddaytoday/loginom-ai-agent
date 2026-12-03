@@ -1,4 +1,5 @@
 import { Option, Schema } from "effect"
+import { ManualEdits } from "./manual-edits"
 import { StepOperationId } from "./step-state"
 
 const Progress = Schema.Struct({
@@ -23,6 +24,17 @@ export const Busy = Schema.Struct({
   active: Schema.Boolean,
 })
 export const decodeBusy = (value: unknown) => Option.getOrUndefined(Schema.decodeUnknownOption(Busy)(value))
+export const Invocation = Schema.Struct({ turn: Schema.NonEmptyString, call: Schema.NonEmptyString })
+export const BusySnapshot = Schema.Struct({ ...Busy.fields, invocation: Schema.optional(Invocation) })
+export const decodeBusySnapshot = Schema.decodeUnknownOption(BusySnapshot)
+
 const VerifiedUpload = Schema.Struct({ upload: Schema.Unknown, generation: Schema.Int })
 export const decodeVerifiedUpload = Schema.decodeUnknownOption(VerifiedUpload)
-export type DockProgress = { loginomStep: StepProgress } | { loginom: unknown } | typeof VerifiedUpload.Type
+const ManualEditProgress = Schema.Struct({ manualEdits: ManualEdits, verificationStale: Schema.Literal(true) })
+export const decodeManualEditProgress = Schema.decodeUnknownOption(ManualEditProgress)
+
+export type DockProgress =
+  | { loginomStep: StepProgress }
+  | { loginom: unknown }
+  | { loginomFields: typeof ManualEditProgress.Type }
+  | typeof VerifiedUpload.Type

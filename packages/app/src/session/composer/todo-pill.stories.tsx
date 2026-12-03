@@ -5,7 +5,7 @@ import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { createMemo, onMount } from "solid-js"
 import { SessionPreview } from "@/session/story-model"
 import type { SessionActivityItem } from "./activity-chips"
-import { sessionTodos, type Todo } from "./todos"
+import { sessionTodos, type Todo } from "@opencode/session-ui/todos"
 
 const timelineDetail = timelinePresets[2].value
 

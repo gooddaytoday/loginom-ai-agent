@@ -114,7 +114,7 @@ describe("dashboard links (B4.15)", () => {
     const gone = { code: "DASHBOARD_SNAPSHOT_UNAVAILABLE", message: "DASHBOARD_SNAPSHOT_UNAVAILABLE" }
     const target = service((attempt) => answer(attempt === 0 ? prepared : gone))
     const seen = reports()
-    const queue = DashboardLinks.make(seen.report)
+    const queue = DashboardLinks.make("loginom-ai-agent", seen.report)
     queue.connect(async () => target.data)
     queue.receive([link(id, "create"), link(id, "create")])
     await seen.until(2)
@@ -129,7 +129,7 @@ describe("dashboard links (B4.15)", () => {
     const [first, second] = [crypto.randomUUID(), crypto.randomUUID()]
     const target = service(() => answer(prepared))
     const seen = reports()
-    const queue = DashboardLinks.make(seen.report)
+    const queue = DashboardLinks.make("loginom-ai-agent", seen.report)
 
     queue.receive([
       `opencode://dashboard?id=${first}&action=create`,
@@ -166,32 +166,38 @@ describe("dashboard links (B4.15)", () => {
 
   // 0.4: "delivers startup and second-instance links once to their own windows". The window now receives every link
   // through the delivery machine (`deep-links/machine.ts`); what 0.4's window did with a dashboard's link is the queue's.
-  test("delivers startup and second-instance links once to the service's plugin", async () => {
-    const [cold, warm] = [crypto.randomUUID(), crypto.randomUUID()]
-    const target = service(() => answer(prepared))
-    const seen = reports()
-    const queue = DashboardLinks.make(seen.report)
+  test.each([
+    { platform: "linux", scheme: "loginom-ai-agent" },
+    { platform: "win32", scheme: "loginom-ai-agent-dev" },
+  ] as const)(
+    "delivers startup and second-instance links on $platform once to the service's plugin",
+    async ({ platform, scheme }) => {
+      const [cold, warm] = [crypto.randomUUID(), crypto.randomUUID()]
+      const target = service(() => answer(prepared))
+      const seen = reports()
+      const queue = DashboardLinks.make(scheme, seen.report)
 
-    queue.receive(
-      startupUrls(["/opt/Loginom AI Agent/loginom-ai-agent", "--no-sandbox", link(cold, "create")], "linux"),
-    )
-    await turn()
-    queue.connect(async () => target.data)
-    queue.receive([link(warm, "edit")])
-    await seen.until(2)
+      queue.receive(
+        startupUrls(["loginom-ai-agent", `${scheme}://dashboard?id=${cold}&action=create`], platform, scheme),
+      )
+      await turn()
+      queue.connect(async () => target.data)
+      queue.receive([`${scheme}://dashboard?id=${warm}&action=edit`])
+      await seen.until(2)
 
-    expect(target.requests.map((request) => request.body)).toEqual([asked(cold), asked(warm)])
-    expect(seen.list.map(([item, result]) => [item, result.status])).toEqual([
-      [{ id: cold, action: "create" }, "fulfilled"],
-      [{ id: warm, action: "edit" }, "fulfilled"],
-    ])
-  })
+      expect(target.requests.map((request) => request.body)).toEqual([asked(cold), asked(warm)])
+      expect(seen.list.map(([item, result]) => [item, result.status])).toEqual([
+        [{ id: cold, action: "create" }, "fulfilled"],
+        [{ id: warm, action: "edit" }, "fulfilled"],
+      ])
+    },
+  )
 
   test("a link waits for the app to hand over the service, then for the service to be ready", async () => {
     const id = crypto.randomUUID()
     const target = service(() => answer(prepared))
     const seen = reports()
-    const queue = DashboardLinks.make(seen.report)
+    const queue = DashboardLinks.make("loginom-ai-agent", seen.report)
     const ready = Promise.withResolvers<SidecarCredentials.Data>()
     const waiting = Promise.withResolvers<void>()
 
@@ -227,7 +233,7 @@ describe("dashboard links (B4.15)", () => {
     const answers = [unavailable(), unavailable(), answer(refused), answer({ directory: "/data/dashboards/x/work" })]
     const target = service((n) => answers[n] ?? answer(prepared))
     const seen = reports()
-    const queue = DashboardLinks.make(seen.report)
+    const queue = DashboardLinks.make("loginom-ai-agent", seen.report)
 
     queue.connect(async () => target.data)
     queue.receive([link(first, "edit"), link(second, "create")])
@@ -261,7 +267,7 @@ describe("dashboard links (B4.15)", () => {
     const after = service(() => answer(prepared))
     const endpoints = [before.data, after.data]
     const seen = reports()
-    const queue = DashboardLinks.make(seen.report)
+    const queue = DashboardLinks.make("loginom-ai-agent", seen.report)
 
     // The service is stopped after the second link, as when the app quits.
     queue.connect(() => {
