@@ -521,8 +521,10 @@ The worker merges both `NO_PROXY` spellings with loopback and Loginom hosts.
 A standalone `*` in either spelling keeps all hosts direct. Configure any
 installation-specific direct hosts in `NO_PROXY`.
 
-By default, each phase requires load1 and load5 ≤ 10. Model starts are spaced
-at least 60 seconds apart, with medium effort and 1800 seconds per model phase.
+By default, each phase requires load1 and load5 ≤ 10. The 60-second spacing
+applies to separate model process starts, including continuations that resume
+the same chat. A persistent two-turn run counts as one start. The default model
+effort is medium, with 1800 seconds per model phase.
 Each batch has 85 minutes including builds. `--spacing`,
 `--host-load-max`, `--out` and `--build` override these where exposed by help.
 The scenario catalog sets `model_timeout=2700` only for private C1 and 5-REST

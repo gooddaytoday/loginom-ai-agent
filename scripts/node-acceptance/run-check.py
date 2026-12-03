@@ -2274,13 +2274,14 @@ class Runner:
         self.report['phase_folder'] = str(folder)
         self.save()
         try:
-            spacing = self.options['spacing'] if name == 'model' else 0
+            model_phase = name in ('model', 'model-missing', 'model-sidecar', 'model-new-month')
+            spacing = self.options['spacing'] if model_phase else 0
             while True:
                 if time.time() >= self.deadline: raise TimeoutError('load/spacing budget')
                 if load_ready(os.getloadavg(), self.options['host_load_max']) and time.time() - self.last_model_start >= spacing: break
                 time.sleep(1)
             timing['started'] = time.time()
-            if name == 'model': self.last_model_start = timing['started']
+            if model_phase: self.last_model_start = timing['started']
             self.report['phase'] = name
             if self.current is not None:
                 self.current.setdefault('started', timing['started'])

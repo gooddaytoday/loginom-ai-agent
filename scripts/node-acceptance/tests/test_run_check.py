@@ -2089,7 +2089,7 @@ signal.pause()
                 self.assertEqual(saved[0]['phase'], 'gate:setup')
                 self.assertIn('queue', runner.summary(instance.report))
 
-    def test_spacing_is_between_literal_model_phase_starts(self):
+    def test_spacing_is_between_model_starts_including_continuations(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             instance = self.make_runner(root)
@@ -2103,9 +2103,11 @@ signal.pause()
                  patch.object(runner.subprocess, 'Popen', return_value=child):
                 instance.phase('model', ['unused'], root)
                 clock[0] += 15
-                for name in ['setup', 'model-probe', 'model']:
+                for name in ['setup', 'model-probe', 'model-missing', 'fs-sidecar',
+                             'model-sidecar', 'model-new-month', 'cold', 'model']:
                     instance.phase(name, ['unused'], root)
-            self.assertEqual([timing['started'] for timing in instance.report['phase_timings']], [100, 115, 115, 160])
+            self.assertEqual([timing['started'] for timing in instance.report['phase_timings']],
+                             [100, 115, 115, 160, 160, 220, 280, 280, 340])
 
     def test_expired_batch_does_not_launch_later_scenarios(self):
         with tempfile.TemporaryDirectory() as directory:
