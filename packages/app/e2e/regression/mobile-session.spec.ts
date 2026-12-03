@@ -227,7 +227,9 @@ test("Tabs keeps focus when opened as More options closes", async ({ page }) => 
   // Click in the same page turn as the close, before More options can restore focus.
   await views.evaluate((element) => {
     const tabsTrigger = element.ownerDocument.querySelector('[data-slot="mobile-tabs-trigger"]')
+
     if (!(tabsTrigger instanceof HTMLElement)) throw new Error("Missing Tabs trigger")
+
     new MutationObserver((_, observer) => {
       if (!element.hasAttribute("data-closed")) return
       observer.disconnect()

@@ -25,6 +25,7 @@ export function MobileDrawer(
       finalFocusEl={props.returnFocus?.()}
       onFinalFocus={(event) => {
         const content = event.currentTarget
+
         // Deferred focus restoration can steal focus from a layer that opened during the exit animation.
         if (
           content instanceof HTMLElement &&
@@ -34,6 +35,7 @@ export function MobileDrawer(
         ) {
           event.preventDefault()
         }
+
         props.onFinalFocus?.(event)
       }}
       closeOnOutsideFocus={props.closeOnOutsideFocus}
