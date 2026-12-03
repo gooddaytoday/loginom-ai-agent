@@ -1,7 +1,16 @@
 import { expect, test } from "bun:test"
 import type { Status } from "@loginom-ai-agent/loginom-host/settings-rpc"
 import type { RemotePackageSelection } from "./contract"
-import { initial, initialVariables, transition, transitionVariables, view, type VariablesSnapshot } from "./machine"
+import {
+  initial,
+  initialSidebarAction,
+  initialVariables,
+  transition,
+  transitionSidebarAction,
+  transitionVariables,
+  view,
+  type VariablesSnapshot,
+} from "./machine"
 
 const fresh = {
   revision: 0,
@@ -523,4 +532,56 @@ test("the last task count disappears when status polling runs out of time", () =
 
   expect(expired.effects).toEqual([])
   expect(view(expired.state)).toMatchObject({ waitingTasks: 0, retry: true })
+})
+
+test("ignores an obsolete file count after another conversation is selected", () => {
+  const first = transitionSidebarAction(initialSidebarAction, {
+    type: "ask",
+    prompt: { type: "deleteConversation", id: "first", title: "Первый" },
+  })
+  const second = transitionSidebarAction(first.state, {
+    type: "ask",
+    prompt: { type: "deleteConversation", id: "second", title: "Второй" },
+  })
+  const late = transitionSidebarAction(second.state, { type: "counted", attempt: first.state.attempt, count: 12 })
+
+  expect(late.state).toEqual(second.state)
+  expect(transitionSidebarAction(late.state, { type: "submit", value: "", files: true }).effects).toEqual([])
+  const ready = transitionSidebarAction(second.state, { type: "counted", attempt: second.state.attempt, count: 1 })
+  const saving = transitionSidebarAction(ready.state, { type: "submit", value: "", files: true })
+
+  expect(saving.effects).toEqual([
+    {
+      type: "execute",
+      attempt: saving.state.attempt,
+      action: { type: "deleteConversation", id: "second", files: true },
+    },
+  ])
+  expect(transitionSidebarAction(saving.state, { type: "submit", value: "", files: true }).effects).toEqual([])
+  expect(transitionSidebarAction(saving.state, { type: "cancel" }).state).toEqual(saving.state)
+  expect(transitionSidebarAction(saving.state, { type: "completed", attempt: saving.state.attempt }).state.type).toBe(
+    "closed",
+  )
+})
+
+test("presents a failed project move in the form or as a notification", () => {
+  const prompt = { type: "moveNew", id: "chat", title: "Отчёт" } as const
+  const editing = transitionSidebarAction(initialSidebarAction, { type: "ask", prompt }).state
+  const saving = transitionSidebarAction(editing, { type: "submit", value: "План", files: false }).state
+  const failed = transitionSidebarAction(saving, {
+    type: "completed",
+    attempt: saving.attempt,
+    issue: "actionUnavailable",
+  })
+
+  expect(failed.state).toMatchObject({ type: "editing", dialog: { prompt, issue: "actionUnavailable" } })
+
+  const moving = transitionSidebarAction(initialSidebarAction, {
+    type: "run",
+    action: { type: "move", id: "chat", target: { type: "project", id: "reports" } },
+  }).state
+
+  expect(
+    transitionSidebarAction(moving, { type: "completed", attempt: moving.attempt, issue: "actionFilesBusy" }),
+  ).toMatchObject({ state: { type: "closed" }, effects: [{ type: "notify", issue: "actionFilesBusy" }] })
 })
