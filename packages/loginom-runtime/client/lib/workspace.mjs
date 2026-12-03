@@ -145,10 +145,17 @@ async function captureWorkspaceStep(page, options) {
       const roots=[root,...dialogs], modelNode=model.FModelNode, proxy=packageNode.Package;
       const diagram=model.FDiagram, view=model.FView, enginePort=model.FModelEnginePort, socket=model.FModelSocket;
       const file=packageNode.PackageFileName, nodeGuid=activeNode?.FGuid;
-      const fieldSelector='input,textarea,select,[contenteditable],.CodeMirror,.monaco-editor,.ace_editor,.x-form-checkbox,.x-form-radio'
+      const watchWizard=captureDraft&&node.surface==='wizard';
+      const editors='.CodeMirror,.monaco-editor,.ace_editor';
+      const fieldSelector='input:not([type="hidden"]),textarea,select,[contenteditable],.x-form-checkbox,.x-form-radio,'+editors
         +(node.surface==='wizard'?',.x-grid-row,.x-grid-checkcolumn':'');
       const draft=()=>{
-        const fields=[...new Set(roots.flatMap(root=>[...root.querySelectorAll(fieldSelector)]))].filter(visible);
+        const fields=[...new Set(roots.flatMap(root=>[...root.querySelectorAll(fieldSelector)]))].filter(field=>{
+          if(!watchWizard)return visible(field);
+          // A hidden page can contain an edit after the visible page returns to its original state.
+          const editor=field.closest(editors);
+          return !editor||editor===field;
+        });
         if(fields.length>512)return null;
         const values=[];let size=0;
         for(const field of fields){
@@ -180,7 +187,8 @@ async function captureWorkspaceStep(page, options) {
           if((size+=value.length)>65536)return null;
           values.push(value);
         }
-        return {fields,values,focus:fields.includes(document.activeElement)?document.activeElement:null};
+        return {fields,values,visibleFields:watchWizard?fields.filter(visible):fields,
+          focus:fields.includes(document.activeElement)?document.activeElement:null};
       };
       const original=draft();
       if(!original)return !captureDraft&&node.surface==='wizard'?refused('RETAINED_DRAFT_CHANGED'):{status:'UNAVAILABLE'};
@@ -188,6 +196,7 @@ async function captureWorkspaceStep(page, options) {
       surface={node,crumbs,document:ui.epoch,revision:ui.revision,dialogs:dialogRefs,detail:observed.detail};
       const revision=ui.revision;
       const originalValues=new Map(original.fields.map((field,i)=>[field,original.values[i]]));
+      const sameFields=(a,b)=>a.length===b.length&&a.every((field,i)=>field===b[i]);
       let wizardChanged;
       verifySurface=(exactWindow=true)=>{
         if(location.origin!==origin||location.pathname!==pathname||app.Version!==expectedBuild
@@ -212,29 +221,27 @@ async function captureWorkspaceStep(page, options) {
         if(live?.fields.some((field,i)=>originalValues.has(field)&&originalValues.get(field)!==live.values[i]))
           return 'RETAINED_DRAFT_CHANGED';
         return !!live&&(!exactWindow||ui.revision===revision&&live.focus===original.focus)
-          &&live.fields.length===original.fields.length&&live.fields.every((field,i)=>field===original.fields[i]);
+          &&sameFields(live.fields,original.fields)
+          &&(!watchWizard||sameFields(live.visibleFields,original.visibleFields));
       };
       if(captureDraft){
         const opening={key:observed.key,verify:verifySurface};
-        if(node.surface==='wizard'){
-          // A page switch can hide an edit and restore the original controls.
-          // Keep the change sticky without retaining mutation payloads.
+        if(watchWizard){
+          // A rebuilt page can remove the controls carrying an edit before the next snapshot.
           let changed=false;
           const parent=root.parentElement,events=new AbortController();
           const markChanged=()=>{changed=true;opening.dispose();};
+          const containsField=node=>node.nodeType===1
+            &&(originalValues.has(node)||node.matches(fieldSelector)||node.querySelector(fieldSelector));
           const inspectMutations=records=>{
             if(records.some(record=>{
-              if(record.target===parent)return [...record.addedNodes,...record.removedNodes].includes(root);
-              // Editor cursor visibility is presentation, even while the draft is untouched.
-              if(record.type!=='attributes'||record.attributeName!=='style'
-                ||!record.target.classList?.contains('CodeMirror-cursors'))return true;
-              const wrapper=record.target.closest('.CodeMirror');
-              return !wrapper||wrapper.CodeMirror?.getWrapperElement?.()!==wrapper;
+              const moved=[...record.addedNodes,...record.removedNodes];
+              return record.target===parent?moved.includes(root):moved.some(containsField);
             }))markChanged();
           };
           const observer=new MutationObserver(inspectMutations);
           opening.dispose=()=>{observer.disconnect();events.abort();};
-          observer.observe(root,{subtree:true,childList:true,attributes:true,characterData:true});
+          observer.observe(root,{subtree:true,childList:true});
           if(parent)observer.observe(parent,{childList:true});
           for(const event of ['beforeinput','input','change'])
             root.addEventListener(event,markChanged,{capture:true,signal:events.signal});
