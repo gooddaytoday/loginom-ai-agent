@@ -346,9 +346,11 @@ test("removing an installed Hub skill records one removal and lets the user rest
     const preview = Schema.decodeUnknownSync(Schema.Struct({
       output: Schema.Struct({ ticket: Schema.String }),
     }))
+
     const history = Schema.decodeUnknownSync(Schema.Struct({
       output: Schema.Struct({ events: Schema.Array(Schema.Struct({ id: Schema.String, kind: Schema.String })) }),
     }))
+
     const selection = { tier: "verified", id: "review-columns", version: "1.2.0" }
     const ticket = preview(await (await hub.request("preview", selection)).json()).output.ticket
     const installation = await hub.request("install", { ticket, accepted: false })
@@ -364,10 +366,13 @@ test("removing an installed Hub skill records one removal and lets the user rest
     const events = await readHistory()
     expect(events.map(({ kind }) => kind)).toEqual(["remove", "install"])
     const removal = events[0]
+
     if (!removal) throw new Error("Missing removal")
+
     for (let attempt = 0; attempt < 2; attempt++) {
       expect((await hub.request("revert", { id: selection.id, event: removal.id })).ok).toBe(true)
     }
+
     expect(await (await hub.request("installed", {}, "other")).json()).toMatchObject({
       output: { skills: [{ skillID: "verified.review-columns", status: "ready" }] },
     })
@@ -394,31 +399,31 @@ for (const width of [1440, 390]) {
       const title = "Проверить качество данных"
       const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: title, exact: true }) })
       const tab = (name: string) => page.getByRole("button", { name, exact: true })
-      const updates = () => tab("Обновления").click()
+      const updates = () => tab("Updates").click()
       const installed = () => tab("Установленные").click()
-      const history = () => tab("История").click()
+      const history = () => tab("History").click()
 
       await page.goto("/page/loginom-gui/catalog")
       await card.getByRole("button", { name: "Add to favorites", exact: true }).click()
       await updates()
-      await expect(page.getByText("Обновлений нет")).toBeVisible()
+      await expect(page.getByText("No updates")).toBeVisible()
       await hub.publish("update")
       await installed()
       await updates()
 
-      await card.getByRole("button", { name: "Обновить", exact: true }).click()
+      await card.getByRole("button", { name: "Update", exact: true }).click()
       const dialog = page.getByRole("dialog", { name: title })
-      const submit = dialog.getByRole("button", { name: "Обновить до 1.3.0", exact: true })
+      const submit = dialog.getByRole("button", { name: "Update to 1.3.0", exact: true })
       const consent = dialog.getByRole("checkbox")
-      const consentLabel = dialog.getByText(/^Понимаю: Loginom это не проверял/)
+      const consentLabel = dialog.getByText(/^I understand that Loginom did not review this skill/)
 
       await expect(dialog.getByText("1.2.0 → 1.3.0", { exact: true })).toBeVisible()
       await expect(dialog.getByText("Сообщество → Сообщество", { exact: true })).toBeVisible()
-      await expect(dialog.getByText("Изменён · SKILL.md", { exact: true })).toBeVisible()
-      await expect(dialog.getByText("Удалён · references/checklist.txt", { exact: true })).toBeVisible()
-      await expect(dialog.getByText("Не нужен → Нужен", { exact: true })).toBeVisible()
-      await expect(dialog.getByText("Нужен → Не нужен", { exact: true })).toBeVisible()
-      await dialog.getByRole("heading", { name: "Что изменилось" }).scrollIntoViewIfNeeded()
+      await expect(dialog.getByText("Changed · SKILL.md", { exact: true })).toBeVisible()
+      await expect(dialog.getByText("Removed · references/checklist.txt", { exact: true })).toBeVisible()
+      await expect(dialog.getByText("Optional → Required", { exact: true })).toBeVisible()
+      await expect(dialog.getByText("Required → Optional", { exact: true })).toBeVisible()
+      await dialog.getByRole("heading", { name: "What changed" }).scrollIntoViewIfNeeded()
       await gateScreenshot(page, info, "hub-update-difference")
       await expect(consent).not.toBeChecked()
       await expect(submit).toBeDisabled()
@@ -428,33 +433,34 @@ for (const width of [1440, 390]) {
       await consentLabel.click()
       await expect(consent).toBeChecked()
       await submit.click()
-      await expect(page.getByText("Навык обновлён.", { exact: false })).toBeVisible()
-      await page.getByRole("dialog").getByRole("button", { name: "Закрыть", exact: true }).first().click()
-      await expect(page.getByText("Обновлений нет")).toBeVisible()
+      await expect(page.getByText("The skill was updated.", { exact: false })).toBeVisible()
+      await page.keyboard.press("Escape")
+      await expect(page.getByRole("dialog", { name: "Done" })).toBeHidden()
+      await expect(page.getByText("No updates")).toBeVisible()
 
       await installed()
       await card.getByRole("button", { name: "Начать разговор", exact: true }).click()
-      await dialog.getByRole("button", { name: "Удалить", exact: true }).click()
-      const confirmRemoval = page.getByRole("dialog", { name: "Удалить навык?" })
-      await expect(confirmRemoval.getByText(/перестанет применяться во всех папках/)).toBeVisible()
+      await dialog.getByRole("button", { name: "Remove", exact: true }).click()
+      const confirmRemoval = page.getByRole("dialog", { name: "Remove the skill?" })
+      await expect(confirmRemoval.getByText(/will be removed from all folders/)).toBeVisible()
       await gateScreenshot(page, info, "hub-remove-confirmation")
-      await confirmRemoval.getByRole("button", { name: "Удалить", exact: true }).click()
+      await confirmRemoval.getByRole("button", { name: "Remove", exact: true }).click()
       await expect(card).toHaveCount(0)
 
       await history()
       await expect(page.getByRole("article").filter({ hasText: title })).toHaveCount(3)
-      await expect(page.getByText("Удалено", { exact: true })).toBeVisible()
-      await expect(page.getByText("Обновлено", { exact: true })).toBeVisible()
-      await expect(page.getByText("Установлено", { exact: true })).toBeVisible()
-      const undo = page.getByRole("button", { name: "Вернуть как было", exact: true })
+      await expect(page.getByText("Removed", { exact: true })).toBeVisible()
+      await expect(page.getByText("Updated", { exact: true })).toBeVisible()
+      await expect(page.getByText("Installed", { exact: true })).toBeVisible()
+      const undo = page.getByRole("button", { name: "Restore previous state", exact: true })
       await expect(undo).toHaveCount(1)
       await gateScreenshot(page, info, "hub-history")
       await undo.click()
-      const confirmRestore = page.getByRole("dialog", { name: "Вернуть как было?" })
-      await expect(confirmRestore.getByText(/версия 1\.3\.0/)).toBeVisible()
+      const confirmRestore = page.getByRole("dialog", { name: "Restore the previous state?" })
+      await expect(confirmRestore.getByText(/version 1\.3\.0/)).toBeVisible()
       await gateScreenshot(page, info, "hub-restore-confirmation")
-      await confirmRestore.getByRole("button", { name: "Вернуть", exact: true }).click()
-      await expect(page.getByText("Восстановлено", { exact: true })).toBeVisible()
+      await confirmRestore.getByRole("button", { name: "Restore", exact: true }).click()
+      await expect(page.getByText("Restored", { exact: true })).toBeVisible()
       await installed()
       await expect(card.getByText(/1\.3\.0/)).toBeVisible()
 
@@ -462,12 +468,13 @@ for (const width of [1440, 390]) {
         await hub.publish("promotion")
         await updates()
         await expect(card.getByRole("button", { name: "Remove from favorites", exact: true })).toBeVisible()
-        await card.getByRole("button", { name: "Обновить", exact: true }).click()
+        await card.getByRole("button", { name: "Update", exact: true }).click()
         await expect(dialog.getByText("Сообщество → Проверено Loginom", { exact: true })).toBeVisible()
         await expect(dialog.getByRole("checkbox")).toHaveCount(0)
-        await dialog.getByRole("button", { name: "Обновить до 1.3.0", exact: true }).click()
-        await expect(page.getByText("Навык обновлён.", { exact: false })).toBeVisible()
-        await page.getByRole("dialog").getByRole("button", { name: "Закрыть", exact: true }).first().click()
+        await dialog.getByRole("button", { name: "Update to 1.3.0", exact: true }).click()
+        await expect(page.getByText("The skill was updated.", { exact: false })).toBeVisible()
+        await page.keyboard.press("Escape")
+        await expect(page.getByRole("dialog", { name: "Done" })).toBeHidden()
         await installed()
         await expect(card.getByRole("button", { name: "Remove from favorites", exact: true })).toBeVisible()
       }
@@ -480,11 +487,13 @@ test("a missing signed version cannot be restored and saved skill IDs follow a s
     const preview = Schema.decodeUnknownSync(Schema.Struct({
       output: Schema.Struct({ ticket: Schema.String, update: Schema.optionalKey(Schema.Unknown) }),
     }))
+
     const history = Schema.decodeUnknownSync(Schema.Struct({
       output: Schema.Struct({ events: Schema.Array(Schema.Struct({
         id: Schema.String, kind: Schema.String, canRevert: Schema.Boolean,
       })) }),
     }))
+
     const session = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Struct({ id: Schema.String }) }))
     const readHistory = async () => history(await (await hub.request("history", {})).json()).output.events
     const id = "clean-data"
@@ -502,6 +511,7 @@ test("a missing signed version cannot be restored and saved skill IDs follow a s
     expect((await hub.request("install", { ticket: update.ticket, accepted: true })).ok).toBe(true)
     const first = (await readHistory())[0]
     expect(first).toMatchObject({ kind: "update", canRevert: true })
+
     if (!first) throw new Error("Missing update event")
     expect((await hub.request("revert", { id, event: first.id })).ok).toBe(true)
     expect(await (await hub.request("installed", {}, "other")).json()).toMatchObject({
@@ -510,6 +520,7 @@ test("a missing signed version cannot be restored and saved skill IDs follow a s
     const reviewedAgain = preview(await (await hub.request("preview", next)).json()).output
     expect((await hub.request("install", { ticket: reviewedAgain.ticket, accepted: true })).ok).toBe(true)
     const event = (await readHistory())[0]
+
     if (!event) throw new Error("Missing repeated update event")
 
     await hub.publish("missing-previous")
@@ -518,9 +529,11 @@ test("a missing signed version cannot be restored and saved skill IDs follow a s
     expect((await readHistory()).map(({ kind }) => kind)).toEqual(["update", "revert", "update", "install"])
 
     const savedID = "community.clean-data"
+
     const response = await hub.api("/api/session", { title: "Saved skill", model: {
       providerID: "test", id: "hub",
     } })
+
     const body = await response.text()
     expect(response.ok, body).toBe(true)
     const created = session(JSON.parse(body)).data.id
@@ -537,9 +550,11 @@ test("a missing signed version cannot be restored and saved skill IDs follow a s
     })
     const activate = await hub.api(`/api/experimental/session/${created}/skill`, { id: savedID, resume: false })
     expect(activate.status, await activate.text()).toBe(204)
+
     const restoredDraft = await hub.api(`/api/session/${created}/prompt`, {
       text: "Use the saved skill", resume: false, skills: [{ id: savedID }],
     })
+
     expect(await restoredDraft.json()).toMatchObject({
       data: { payload: { skills: [{ id: "verified.clean-data", text: expect.stringContaining("HUB_UPDATED_SKILL") }] } },
     })
@@ -551,6 +566,7 @@ test("a missing signed version cannot be restored and saved skill IDs follow a s
     const afterRemoval = await hub.api(`/api/experimental/session/${created}/skill`, { id: savedID, resume: false })
     expect(afterRemoval.status).toBe(404)
     const removed = (await readHistory())[0]
+
     if (!removed) throw new Error("Missing removal")
     expect((await hub.request("revert", { id, event: removed.id })).ok).toBe(true)
     await hub.restart()
@@ -561,3 +577,66 @@ test("a missing signed version cannot be restored and saved skill IDs follow a s
     expect((await readHistory()).map(({ kind }) => kind)).toEqual(["revert", "remove", "update", "update", "revert", "update", "install"])
   })
 })
+
+for (const width of [1440, 390]) {
+  test(`keeps the catalog visible while history is pending at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 })
+    await withHubCatalog(async (hub) => {
+      const initial = { tier: "verified", id: "review-columns", version: "1.2.0" }
+      const preview = Schema.decodeUnknownSync(Schema.Struct({ output: Schema.Struct({ ticket: Schema.String }) }))
+      const ticket = preview(await (await hub.request("preview", initial)).json()).output.ticket
+      expect((await hub.request("install", { ticket, accepted: false })).ok).toBe(true)
+
+      const holdHistory = () => ({ requested: Promise.withResolvers<void>(), response: Promise.withResolvers<void>() })
+      const opening = holdHistory()
+      const refreshing = holdHistory()
+      const historyCalls = [opening, refreshing]
+      let nextHistory = 0
+      await openDraft(page, {
+        name: "SignedHub",
+        provider: mockModel,
+        seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
+        async onRpc(call) {
+          if (call.rpcID === "loginom.hub-catalog" && call.method === "history") {
+            const current = historyCalls[nextHistory++]
+            current?.requested.resolve()
+            await current?.response.promise
+          }
+
+          return hub.onRpc(call)
+        },
+      })
+
+      try {
+        await page.goto("/page/loginom-gui/catalog")
+        const heading = page.getByRole("heading", { name: "Каталог", exact: true })
+        const sections = page.getByRole("group", { name: "Разделы каталога" })
+        const tab = sections.getByRole("button", { name: "History", exact: true })
+        const installed = page.getByRole("article").filter({ hasText: "Проверить структуру таблицы" })
+        await tab.click()
+        await opening.requested.promise
+        await expect(heading).toBeVisible()
+        await expect(tab).toHaveAttribute("aria-pressed", "true")
+        await expect(page.getByRole("status").filter({ hasText: "Reading history…" })).toBeVisible()
+        await gateScreenshot(page, info, "hub-history-loading")
+        opening.response.resolve()
+
+        await installed.getByRole("button", { name: "Restore previous state", exact: true }).click()
+        const confirm = page.getByRole("dialog", { name: "Restore the previous state?", exact: true })
+        await expect(confirm.getByText(/will be removed/)).toBeVisible()
+        await confirm.getByRole("button", { name: "Restore", exact: true }).click()
+        await refreshing.requested.promise
+        await expect(heading).toBeVisible()
+        await expect(tab).toHaveAttribute("aria-pressed", "true")
+        await expect(installed.getByText("Installed", { exact: true })).toBeVisible()
+        await gateScreenshot(page, info, "hub-history-refreshing")
+        refreshing.response.resolve()
+
+        await expect(page.getByText("Restored", { exact: true })).toBeVisible()
+        expect(await (await hub.request("installed", {}, "other")).json()).toMatchObject({ output: { skills: [] } })
+      } finally {
+        for (const call of historyCalls) call.response.resolve()
+      }
+    })
+  })
+}

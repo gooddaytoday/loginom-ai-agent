@@ -1,5 +1,6 @@
 import { usePlugin } from "@opencode/plugin/gui"
 import { createSignal, onCleanup, Show } from "solid-js"
+import { hubConfirmationView, transitionHubConfirmation, type HubConfirmation } from "./hub-confirm-machine"
 import type definition from "./index"
 
 export function HubConfirm(props: {
@@ -10,18 +11,31 @@ export function HubConfirm(props: {
   close: () => void
 }) {
   const { t, ui } = usePlugin<typeof definition>()
-  const [state, setState] = createSignal<"idle" | "pending" | "failed">("idle")
+  const [state, setState] = createSignal<HubConfirmation>({ type: "idle" })
+  const view = () => hubConfirmationView(state())
+
+  const send = (event: Parameters<typeof transitionHubConfirmation>[1]) =>
+    setState((current) => transitionHubConfirmation(current, event))
+
   const lifetime = new AbortController()
-  onCleanup(() => lifetime.abort())
+
+  onCleanup(() => {
+    send({ type: "dispose" })
+    lifetime.abort()
+  })
 
   async function confirm() {
-    if (state() === "pending") return
-    setState("pending")
+    const attempt = Symbol()
+    const next = send({ type: "confirm", attempt })
+
+    if (next.type !== "pending" || next.attempt !== attempt) return
+
     try {
       await props.run(lifetime.signal)
-      if (!lifetime.signal.aborted) props.close()
+
+      if (send({ type: "done", attempt }).type === "done") props.close()
     } catch {
-      if (!lifetime.signal.aborted) setState("failed")
+      send({ type: "failed", attempt })
     }
   }
 
@@ -32,13 +46,13 @@ export function HubConfirm(props: {
       footer={
         <>
           <ui.Button onClick={props.close}>{t("catalog.hub.cancel")}</ui.Button>
-          <ui.Button variant="contrast" disabled={state() === "pending"} onClick={() => void confirm()}>
+          <ui.Button variant="contrast" disabled={!view().canConfirm} onClick={() => void confirm()}>
             {props.action}
           </ui.Button>
         </>
       }
     >
-      <Show when={state() === "failed"}>
+      <Show when={view().failed}>
         <p role="alert">{t("catalog.hub.operationFailed")}</p>
       </Show>
     </ui.Dialog>

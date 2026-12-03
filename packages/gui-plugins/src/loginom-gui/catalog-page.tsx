@@ -104,10 +104,25 @@ export default function CatalogPage() {
   const [filters, setFilters] = createSignal(catalogFilters(mine ? "mine" : "catalog"))
   const [operation, setOperation] = createSignal<CatalogOperation>({ type: "idle" })
   const tab = () => filters().tab
-  const [history, historyActions] = createResource(
-    () => tab() === "history" && profile.server(),
-    async (server) => profile.requestHub(server, ({ rpc, options }) => rpc.history({}, options)).catch(() => undefined),
-  )
+
+  const historySource = createMemo(() => {
+    const server = tab() === "history" && profile.server()
+
+    return server && { server, client: server.client }
+  })
+
+  const [history, historyActions] = createResource(historySource, async (current) => {
+    const result = await profile.requestHub(current.server, ({ rpc, options }) => rpc.history({}, options))
+      .catch(() => undefined)
+
+    return { current, result }
+  })
+
+  const historySnapshot = () =>
+    (history.state === "ready" || history.state === "refreshing") && history.latest?.current === historySource()
+      ? history.latest.result
+      : undefined
+
   const kind = () => filters().kind
   const tier = () => filters().tier
   const query = () => filters().query
@@ -193,6 +208,7 @@ export default function CatalogPage() {
     const search = query().trim().toLocaleLowerCase()
 
     if (tab() === "updates" || tab() === "history") return []
+
     if ((tier() && tier() !== "own") || (kind() && kind() !== "skill")) return []
 
     return (profile.inventory()?.skills ?? []).filter(
@@ -207,6 +223,7 @@ export default function CatalogPage() {
   const selectTab = (next: Tab) => {
     if (next === tab()) return
     setFilters(catalogFilters(next))
+
     if (next === "updates") void profile.refreshHub()
   }
 
@@ -266,6 +283,7 @@ export default function CatalogPage() {
   const refreshHubProfile = () => {
     void profile.refreshInstalled()
     void profile.refreshHub()
+
     if (tab() === "history") void historyActions.refetch()
   }
 
@@ -291,14 +309,17 @@ export default function CatalogPage() {
   }
 
   function revert(entry: HubHistoryEntry) {
-    const card = entry.before
+    const card = entry.before ?? entry.after
+
     if (!card || !entry.canRevert) return
     const server = profile.server()
 
     ctx.dialogs.open((dialog) => (
       <HubConfirm
         title={t("catalog.hub.revertTitle")}
-        description={t("catalog.hub.revertDescription", { name: card.title, version: card.version })}
+        description={entry.before
+          ? t("catalog.hub.revertDescription", { name: card.title, version: card.version })
+          : t("catalog.hub.removeDescription", { name: card.title })}
         action={t("catalog.hub.revert")}
         close={dialog.close}
         run={async (signal) => {
@@ -406,34 +427,35 @@ export default function CatalogPage() {
 
         <Show when={tab() === "history"}>
           <div class="flex flex-col gap-2">
-            <Show when={history()?.events.length} fallback={
-              <p role="status">{t(history.loading
-                ? "catalog.hub.historyReading"
-                : history()
-                  ? "catalog.hub.noHistory"
-                  : "catalog.hub.historyUnavailable")}</p>
-            }>
-              <For each={history()?.events}>
-                {(entry) => (
-                  <article class="flex flex-wrap items-center gap-3 rounded-lg border border-v2-border-border-muted p-4">
-                    <div class="min-w-0 grow basis-full break-words sm:basis-0">
-                      <h2 class="text-16-medium">{(entry.after ?? entry.before)?.title}</h2>
-                      <p class="text-xs text-v2-text-text-muted">
-                        <time dateTime={entry.date}>{new Date(entry.date).toLocaleString()}</time>
-                        {" · "}
-                        {entry.before && entry.after
-                          ? `${entry.before.version} → ${entry.after.version}`
-                          : (entry.after ?? entry.before)?.version}
-                      </p>
-                    </div>
-                    <span class="text-sm">{t(`catalog.hub.history.${entry.kind}`)}</span>
-                    <Show when={entry.canRevert}>
-                      <ui.Button onClick={() => revert(entry)}>{t("catalog.hub.revertLink")}</ui.Button>
-                    </Show>
-                  </article>
-                )}
-              </For>
+            <Show when={history.loading}>
+              <p role="status">{t("catalog.hub.historyReading")}</p>
             </Show>
+            <For each={historySnapshot()?.events} fallback={
+              <Show when={!history.loading}>
+                <p role="status">{t(historySnapshot() ? "catalog.hub.noHistory" : "catalog.hub.historyUnavailable")}</p>
+              </Show>
+            }>
+              {(entry) => (
+                <article class="flex flex-wrap items-center gap-3 rounded-lg border border-v2-border-border-muted p-4">
+                  <div class="min-w-0 grow basis-full break-words sm:basis-0">
+                    <h2 class="text-16-medium">{(entry.after ?? entry.before)?.title}</h2>
+                    <p class="text-xs text-v2-text-text-muted">
+                      <time dateTime={entry.date}>{new Date(entry.date).toLocaleString()}</time>
+                      {" · "}
+                      {entry.before && entry.after
+                        ? `${entry.before.version} → ${entry.after.version}`
+                        : (entry.after ?? entry.before)?.version}
+                    </p>
+                  </div>
+                  <span class="text-sm">{t(`catalog.hub.history.${entry.kind}`)}</span>
+                  <Show when={entry.canRevert}>
+                    <ui.Button disabled={history.loading} onClick={() => revert(entry)}>
+                      {t("catalog.hub.revertLink")}
+                    </ui.Button>
+                  </Show>
+                </article>
+              )}
+            </For>
           </div>
         </Show>
         <div class="flex-col gap-3" classList={{ flex: tab() !== "history", hidden: tab() === "history" }}>

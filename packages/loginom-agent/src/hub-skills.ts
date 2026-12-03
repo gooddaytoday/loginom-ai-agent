@@ -27,6 +27,21 @@ function isPromotion(before: HubCard, after: HubCard) {
   return before.id === after.id && before.tier === "community" && after.tier === "verified"
 }
 
+type SkillState = ReturnType<ReturnType<typeof hubSkillState>["read"]>
+type JournalEvent = SkillState["events"][number]
+type SignedCatalog = Parameters<typeof currentSkill>[0]
+
+function hasPromotion(journal: SkillState) {
+  return (
+    journal.legacyPromotion ||
+    journal.events.some(({ before, after }) => before && after && isPromotion(before.card, after.card))
+  )
+}
+
+function restoresAbsence(event: JournalEvent) {
+  return event.kind === "install" && !!event.after && !event.before
+}
+
 function isUpdate(before: HubCard, after: HubCard) {
   if (before.id !== after.id || after.kind !== "skill") return false
   const order = compareItemVersions(after.version, before.version)
@@ -97,19 +112,14 @@ export function hubSkillsProfile() {
         const status = !entry?.valid ? "damaged" : allowed(card) ? "ready" : "blocked"
         skills.push({ card, skillID: hubSkillID(card), revision: journal.events.at(-1)?.id ?? "legacy", status })
         if (entry && status === "ready") {
-          const promoted =
-            card.tier === "verified" &&
-            journal.events.some(({ before, after }) => before && after && isPromotion(before.card, after.card))
+          const promoted = card.tier === "verified" && !!hasPromotion(journal)
           active.push({ skill: entry, promoted })
         }
       }
       return { skills, active, damaged }
     }
 
-    function restorable(
-      snapshot: NonNullable<ReturnType<typeof state.read>["active"]>,
-      catalog: Parameters<typeof currentSkill>[0],
-    ) {
+    function restorable(snapshot: NonNullable<SkillState["active"]>, catalog: SignedCatalog) {
       const target = currentSkill(catalog, snapshot.card)
       if (!target || !allowed(target.card)) return false
       const saved = state.load(snapshot)
@@ -143,7 +153,7 @@ export function hubSkillsProfile() {
       },
       history: async (_, { signal }) => {
         const journals = state.list().ids.map((id) => state.read(id))
-        const entries = (catalog?: Parameters<typeof currentSkill>[0]) =>
+        const entries = (catalog?: SignedCatalog) =>
           journals
             .flatMap(({ events }) =>
               events.toReversed().map(
@@ -156,9 +166,7 @@ export function hubSkillsProfile() {
                   canRevert:
                     index === 0 &&
                     entry.kind !== "revert" &&
-                    !!entry.before &&
-                    !!catalog &&
-                    restorable(entry.before, catalog),
+                    (entry.before ? !!catalog && restorable(entry.before, catalog) : restoresAbsence(entry)),
                 }),
               ),
             )
@@ -251,7 +259,7 @@ export function hubSkillsProfile() {
               const after = await state.record(entry.skill, accepted, signal)
               revision = await state.commit(
                 card.id,
-                journal.events,
+                journal,
                 {
                   kind: entry.updating ? "update" : "install",
                   ...(previous?.valid && active && { before: active }),
@@ -291,35 +299,41 @@ export function hubSkillsProfile() {
             !sameSelection(journal.active.card, selection)
           )
             return call.error("stale", "The installed skill changed")
-          await state.commit(selection.id, journal.events, { kind: "remove", before: journal.active }, call.signal)
+          await state.commit(selection.id, journal, { kind: "remove", before: journal.active }, call.signal)
           return {}
         })
         if (!("type" in result)) await reload()
         return result
       },
       revert: async ({ id, event }, call) => {
-        const trusted = await withOnlineCatalog(await available(call.signal), async (catalog, _dir, signal) =>
+        const commit = (signal: AbortSignal, catalog?: SignedCatalog) =>
           state.locked(id, signal, async () => {
             const journal = state.read(id)
             const last = journal.events.at(-1)
             if (last?.reverts === event) return {}
-            if (last?.id !== event || last.kind === "revert" || !last.before)
+            if (last?.id !== event || last.kind === "revert" || (!last.before && !restoresAbsence(last)))
               return call.error("stale", "The installed skill changed")
-            if (!restorable(last.before, catalog)) return call.error("invalid", "The previous skill cannot be verified")
+            if (last.before && (!catalog || !restorable(last.before, catalog)))
+              return call.error("invalid", "The previous skill cannot be verified")
             await state.commit(
               id,
-              journal.events,
+              journal,
               {
                 kind: "revert",
                 ...(last.after && { before: last.after }),
-                after: last.before,
+                ...(last.before && { after: last.before }),
                 reverts: event,
               },
               signal,
             )
             return {}
-          }),
-        )
+          })
+
+        const last = state.read(id).events.at(-1)
+        const trusted =
+          last?.id === event && last.before
+            ? await withOnlineCatalog(await available(call.signal), (catalog, _dir, signal) => commit(signal, catalog))
+            : { status: "ready", value: await commit(call.signal) }
         if (trusted.status !== "ready") return call.error("invalid", "The catalog could not be verified")
         if (!("type" in trusted.value)) await reload()
         return trusted.value
@@ -335,12 +349,7 @@ export function hubSkillsProfile() {
       if (!current?.valid || !allowed(current.card)) return
       const canonical = hubSkillID(current.card)
       if (id === canonical) return canonical
-      if (
-        id.startsWith("community.") &&
-        current.card.tier === "verified" &&
-        journal.events.some(({ before, after }) => before && after && isPromotion(before.card, after.card))
-      )
-        return canonical
+      if (id.startsWith("community.") && current.card.tier === "verified" && hasPromotion(journal)) return canonical
     }
 
     return {

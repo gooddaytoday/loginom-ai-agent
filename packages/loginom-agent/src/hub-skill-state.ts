@@ -26,7 +26,11 @@ const Event = Schema.Struct({
   after: Schema.optionalKey(Snapshot),
   reverts: Schema.optionalKey(ID),
 })
-const Journal = Schema.Struct({ format: Schema.Literal(2), events: Schema.Array(Event) })
+const Journal = Schema.Struct({
+  format: Schema.Literal(2),
+  events: Schema.Array(Event),
+  legacyPromotion: Schema.optionalKey(Schema.Literal(true)),
+})
 const parseInstallation = Schema.decodeUnknownSync(Schema.fromJsonString(StoredInstallation))
 const parseJournal = Schema.decodeUnknownSync(Schema.fromJsonString(Journal))
 const decodeCard = Schema.decodeUnknownSync(Card)
@@ -34,6 +38,7 @@ const sameCard = Schema.toEquivalence(Card)
 const validID = Schema.is(itemID)
 type Snapshot = typeof Snapshot.Type
 type Event = typeof Event.Type
+type SkillState = Omit<typeof Journal.Type, "format"> & { active?: Snapshot; damaged: boolean }
 
 export const isHubItemID = validID
 
@@ -99,14 +104,14 @@ export function hubSkillState(profile: string) {
     }
   }
 
-  function read(id: string): { events: readonly Event[]; active?: Snapshot; damaged: boolean } {
+  function read(id: string): SkillState {
     try {
       const path = journalPath(id)
       if (!lstatSync(path).isFile()) return { events: [], damaged: true }
-      const { events } = parseJournal(readFileSync(path, "utf8"))
+      const { events, legacyPromotion } = parseJournal(readFileSync(path, "utf8"))
       if (events.some(({ before, after }) => [before, after].some((entry) => entry && entry.card.id !== id)))
         return { events: [], damaged: true }
-      return { events, active: events.at(-1)?.after, damaged: false }
+      return { events, legacyPromotion, active: events.at(-1)?.after, damaged: false }
     } catch (error) {
       if (!missing(error)) return { events: [], damaged: true }
     }
@@ -120,6 +125,18 @@ export function hubSkillState(profile: string) {
         return []
       }
     })
+    if (records.length === 2) {
+      // E2 wrote both roles separately when a user installed a promoted release.
+      const verified = records.find((record) => record?.card.tier === "verified")
+      const community = records.find((record) => record?.card.tier === "community")
+      if (verified && community)
+        return {
+          events: [],
+          active: { card: verified.card },
+          ...(verified.valid && community.valid && { legacyPromotion: true }),
+          damaged: false,
+        }
+    }
     const record = records[0]
     if (records.length !== 0 && (records.length !== 1 || !record)) return { events: [], damaged: true }
     return { events: [], ...(record && { active: { card: record.card } }), damaged: false }
@@ -145,10 +162,18 @@ export function hubSkillState(profile: string) {
       await publish(recordPath(record), value, signal)
       return { card, record }
     },
-    async commit(id: string, events: readonly Event[], change: Omit<Event, "id" | "date">, signal: AbortSignal) {
+    async commit(id: string, current: SkillState, change: Omit<Event, "id" | "date">, signal: AbortSignal) {
       // Publishing one journal rename changes both the active pointer and the operation history.
       const event = { ...change, id: crypto.randomUUID(), date: new Date().toISOString() }
-      await publish(journalPath(id), Journal.make({ format: 2, events: [...events, event] }), signal)
+      await publish(
+        journalPath(id),
+        Journal.make({
+          format: 2,
+          events: [...current.events, event],
+          ...(current.legacyPromotion && { legacyPromotion: true }),
+        }),
+        signal,
+      )
       return event.id
     },
   }

@@ -4,7 +4,7 @@ import { createServer } from "node:http"
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { readOnlineCatalog, readOnlineSkill } from "../src/hub-catalog"
+import { readOnlineCatalog, readOnlineSkill, type OnlineSkill } from "../src/hub-catalog"
 import { hubSkillState } from "../src/hub-skill-state"
 import { hubSkillsProfile } from "../src/hub-skills"
 import { testCatalog } from "./fixture/hub"
@@ -69,9 +69,9 @@ async function fixture() {
         signal: AbortSignal.timeout(10_000),
         ...overrides,
       }),
-    preview: () => readOnlineSkill(
+    preview: (selection: Parameters<typeof readOnlineSkill>[1] = { tier: "community", id: "clean-data", version: "1.2.0" }) => readOnlineSkill(
       { baseURL, profile, online: true, trustedRoot, signal: AbortSignal.timeout(10_000) },
-      { tier: "community", id: "clean-data", version: "1.2.0" },
+      selection,
       () => true,
       (skill) => skill,
     ),
@@ -307,11 +307,12 @@ test("an interrupted change preserves the legacy installation and restoration re
   }
   await writeFile(legacy, JSON.stringify(record))
   const state = hubSkillState(hub.profile)
-  const { active, events } = state.read(selection.id)
+  const journal = state.read(selection.id)
+  const { active } = journal
   if (!active) throw new Error("Missing legacy installation")
   const stopped = new AbortController()
   stopped.abort()
-  await expect(state.commit(selection.id, events, { kind: "remove", before: active }, stopped.signal)).rejects.toThrow()
+  await expect(state.commit(selection.id, journal, { kind: "remove", before: active }, stopped.signal)).rejects.toThrow()
 
   const bind = () => hubSkillsProfile()({
     baseURL: hub.baseURL, profile: hub.profile, trustedRoot: hub.trustedRoot,
@@ -336,4 +337,88 @@ test("an interrupted change preserves the legacy installation and restoration re
   expect((await bind().history({}, context)).events).toMatchObject([{ kind: "remove", canRevert: false }])
   await expect(bind().revert({ id: selection.id, event: event.id }, context)).rejects.toThrow("invalid")
   expect(await handlers.installed({}, context)).toEqual({ skills: [], damaged: false })
+})
+
+function rpcCall() {
+  return {
+    signal: AbortSignal.timeout(10_000),
+    error(...args: unknown[]): never {
+      throw new Error(String(args[0]))
+    },
+  }
+}
+
+function legacyRecord({ card, item, files }: OnlineSkill) {
+  return JSON.stringify({ format: 1, tier: card.tier, size: card.size, item, accepted: card.tier === "community", files })
+}
+
+test("a profile promoted in E2 keeps its verified installation and community links after an E3 removal and restore", async () => {
+  await using hub = await fixture()
+  const community = hub.build.entries.find(({ item }) => item.id === "clean-data")
+  const reviewed = hub.build.entries.find(({ item }) => item.id === "review-columns")
+  const previous = await hub.preview()
+  if (!previous || !community || !reviewed || !("review" in reviewed.item)) throw new Error("Missing test releases")
+  const original = { id: "clean-data", version: "1.2.0" }
+  await mkdir(join(hub.profile, "installed"))
+  const oldPath = join(hub.profile, "installed", "community.clean-data.json")
+  await writeFile(oldPath, legacyRecord(previous))
+  hub.publish(await hub.build(2, {
+    entries: [...hub.build.entries.filter(({ item }) => item.id !== original.id), {
+      ...community, tier: "verified", item: { ...community.item, review: reviewed.item.review },
+    }],
+    revoked: [{ tier: "community", id: original.id, versions: [original.version], reason: "Promoted", date: "2026-11-18" }],
+  }))
+  const selection = { ...original, tier: "verified", revision: "legacy" } as const
+  const promoted = await hub.preview(selection)
+  if (!promoted) throw new Error("Missing signed promotion")
+  const verifiedPath = join(hub.profile, "installed", "verified.clean-data.json")
+  await writeFile(verifiedPath, legacyRecord({ ...promoted, files: [{ path: "SKILL.md", text: "Modified on disk" }] }))
+
+  const bind = () => hubSkillsProfile()(hub, async () => true, () => true)
+  expect(bind().canInvoke("verified.clean-data")).toBe(false)
+  expect(bind().canInvoke("community.clean-data")).toBe(false)
+  await writeFile(verifiedPath, legacyRecord(promoted))
+  const before = bind()
+  expect(await before.handlers.installed({}, rpcCall())).toMatchObject({
+    damaged: false, skills: [{ skillID: "verified.clean-data", status: "ready" }],
+  })
+  expect(before.resolve("community.clean-data")).toBe("verified.clean-data")
+  expect(await before.handlers.history({}, rpcCall())).toEqual({ events: [] })
+  expect(await before.handlers.remove(selection, rpcCall())).toEqual({})
+  expect(bind().canInvoke("community.clean-data")).toBe(false)
+  const removed = (await bind().handlers.history({}, rpcCall())).events[0]
+  if (!removed) throw new Error("Missing removal")
+  expect(removed.canRevert).toBe(true)
+  await rm(oldPath)
+  expect(await bind().handlers.revert({ id: original.id, event: removed.id }, rpcCall())).toEqual({})
+  const restarted = bind()
+  expect(restarted.resolve("community.clean-data")).toBe("verified.clean-data")
+  expect(restarted.canInvoke("verified.clean-data")).toBe(true)
+  expect((await restarted.handlers.history({}, rpcCall())).events.map(({ kind }) => kind)).toEqual(["revert", "remove"])
+})
+
+test("undoing the first Hub install removes it across locations even when the catalog is unavailable", async () => {
+  await using hub = await fixture()
+  let online = true
+  const profile = hubSkillsProfile()
+  const service = profile(hub, async () => online, () => true)
+  const other = profile(hub, async () => online, () => true)
+  const selection = { tier: "community", id: "clean-data", version: "1.2.0" } as const
+  const preview = await service.handlers.preview(selection, rpcCall())
+  if (!("ticket" in preview)) throw new Error("Missing signed preview")
+  const installed = await service.handlers.install({ ticket: preview.ticket, accepted: true }, rpcCall())
+  expect(installed).toMatchObject({ status: "ready" })
+  online = false
+  const before = hub.requests()
+  const first = (await other.handlers.history({}, rpcCall())).events[0]
+  expect(first).toMatchObject({ kind: "install", canRevert: true })
+  if (!first) throw new Error("Missing install event")
+
+  const revert = { id: selection.id, event: first.id }
+  expect(await other.handlers.revert(revert, rpcCall())).toEqual({})
+  expect(await service.handlers.revert(revert, rpcCall())).toEqual({})
+  expect(await service.handlers.installed({}, rpcCall())).toEqual({ skills: [], damaged: false })
+  expect(other.canInvoke("community.clean-data")).toBe(false)
+  expect((await other.handlers.history({}, rpcCall())).events.map(({ kind }) => kind)).toEqual(["revert", "install"])
+  expect(hub.requests()).toBe(before)
 })
