@@ -20,6 +20,8 @@ import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { Worktree } from "@opencode/schema/worktree"
 import path from "node:path"
 import { appVerifiedSummary } from "../../../loginom-agent/src/app-verified"
+import { packageStateRpc } from "../../../loginom-agent/src/package-state-contract"
+import { DiagnosticsRpc } from "../../../loginom-host/src/diagnostics-rpc"
 import type { ModelServerRpc } from "../../../loginom-host/src/model-server-rpc"
 import { PackageRecheck, type PackageAccess } from "../../../loginom-host/src/package-access"
 import { StoredPackage } from "../../../loginom-host/src/package-folder"
@@ -29,6 +31,12 @@ import {
   type InstructionsDefinition,
   type StatusResult,
 } from "../../../loginom-host/src/settings-rpc"
+import {
+  ResumeWriteCheck,
+  StepCheckRequest,
+  WriteOutcomeAccept,
+  WriteOutcomeInput,
+} from "../../../loginom-host/src/step-state"
 import type { WindowList } from "../../../loginom-host/src/windows"
 import { Effect, Layer, Option, Predicate, Schema } from "effect"
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http"
@@ -205,8 +213,6 @@ export interface MockServerConfig {
     sessionID?: string
     body: unknown
   }) => MockRpcAnswer | Promise<MockRpcAnswer>
-  // Connection state for the default saved diagram read. An absent Host cannot read it.
-  storedSchemaConnection?: Resolvable<{ generation: number; connected: boolean } | undefined>
   events?: () => OpenCodeEvent[]
   eventRetry?: number
   // Idle event streams send a comment every 15 s like the real server. Set false only to test the client's stall watchdog.
@@ -717,9 +723,21 @@ function addSandbox(config: MockServerConfig, directory: string) {
   project.sandboxes = [...(project.sandboxes ?? []), directory]
 }
 
-// The requested `location[directory]`; absent or empty (a server-level read) means the server directory.
-function requestDirectory(config: MockServerConfig, request: { url: string }) {
-  return new URL(request.url, "http://localhost").searchParams.get("location[directory]") || config.directory
+function requestDirectory(
+  config: MockServerConfig,
+  request: { url: string; headers?: Readonly<Record<string, string | undefined>> },
+) {
+  const query = new URL(request.url, "http://localhost").searchParams.get("location[directory]")
+  if (query) return query
+
+  const header = request.headers?.["x-opencode-directory"]
+  if (!header) return config.directory
+
+  try {
+    return decodeURIComponent(header)
+  } catch {
+    return header
+  }
 }
 
 // Match the server's Location canonicalization for POSIX paths and native Windows paths.
@@ -851,55 +869,56 @@ function mockHandlers(
       if (ctx.params.sessionID && ctx.params.rpcID === "loginom.exports" && ctx.params.method === "turn")
         return { output: { files: [] } }
 
-      if (ctx.params.rpcID === "loginom.package-state")
-        return yield* Effect.fail(new MockRpcError({ type: "rpc.unavailable", message: "RPC unavailable" }))
-
       const { rpcID, method } = ctx.params
       const input = Predicate.hasProperty(ctx.payload, "input") ? ctx.payload.input : undefined
+      const scopedInput = sessionScopedRpcInputs.get(`${rpcID}/${method}`)
+      const busy = rpcID === "loginom.work" && method === "busy"
+      const recheck = rpcID === "loginom.package-access" && method === "recheck"
+      const usesSessionHeader = busy || recheck || scopedInput !== undefined
+      const routeID = ctx.params.sessionID
+      const headerID = routeID === undefined && usesSessionHeader ? ctx.request.headers["x-opencode-session"] : undefined
+      const locationSessionID = routeID ?? headerID
       const sessionByID = (id: string) => config.sessions.find((session) => session.id === id)
-
       const sessionDirectory = (session: MockSession) =>
         canonicalDirectory(currentSession(session, config.directory).location.directory)
+      const locationSession = locationSessionID === undefined ? undefined : sessionByID(locationSessionID)
+      const requestedDirectory = canonicalDirectory(requestDirectory(config, ctx.request))
+      const invalidSession = new MockRpcError({ type: "invalid_session", message: sessionUnavailable, data: {} })
 
-      const routeSession = ctx.params.sessionID === undefined ? undefined : sessionByID(ctx.params.sessionID)
-      // The session URL supplies the whole Location. The ordinary RPC route starts in the directory's default workspace.
-      const directory = routeSession
-        ? sessionDirectory(routeSession)
-        : canonicalDirectory(requestDirectory(config, ctx.request))
-      const sessionAt = (sessionID: string, matchWorkspace = true) => {
+      if (routeID !== undefined && !locationSession)
+        return yield* Effect.fail(new MockSessionNotFound({ sessionID: routeID, message: `Session not found: ${routeID}` }))
+
+      if (headerID !== undefined) {
+        const workspaceID = url.searchParams.get("location[workspaceID]")
+        if (
+          !locationSession ||
+          !Predicate.hasProperty(input, "sessionID") ||
+          input.sessionID !== headerID ||
+          sessionDirectory(locationSession) !== requestedDirectory ||
+          (workspaceID !== null && workspaceID !== locationSession.location?.workspaceID)
+        )
+          return yield* Effect.fail(new MockRpcError({ type: "rpc.invalid_input", message: sessionUnavailable }))
+      }
+
+      // Session routing supplies the workspace. Ordinary RPCs without session routing use the directory's default workspace.
+      const directory = locationSession ? sessionDirectory(locationSession) : requestedDirectory
+      const sessionAt = (sessionID: string) => {
         const session = sessionByID(sessionID)
         if (
           session &&
           sessionDirectory(session) === directory &&
-          (!matchWorkspace || session.location?.workspaceID === routeSession?.location?.workspaceID)
+          session.location?.workspaceID === locationSession?.location?.workspaceID
         )
           return session
       }
-      const routedSessionID = ctx.params.sessionID === undefined ? ctx.request.headers["x-opencode-session"] : undefined
-      const sessionUnavailable = "The conversation is unavailable in this location"
-      const sessionInput = <S extends Schema.ConstraintDecoder<{ readonly sessionID: string }>>(schema: S) =>
-        Effect.gen(function* () {
-          if (routedSessionID !== undefined) {
-            const session = sessionAt(routedSessionID, false)
-            const workspaceID = url.searchParams.get("location[workspaceID]")
-            if (
-              !Predicate.hasProperty(input, "sessionID") ||
-              input.sessionID !== routedSessionID ||
-              !session ||
-              (workspaceID !== null && workspaceID !== session.location?.workspaceID)
-            )
-              return yield* Effect.fail(new MockRpcError({ type: "rpc.invalid_input", message: sessionUnavailable }))
 
-            return yield* decodeRpcInput(schema, input)
-          }
+      if (scopedInput) {
+        const { sessionID } = yield* decodeRpcInput(scopedInput, input)
+        if (sessionID !== undefined && !sessionAt(sessionID)) return yield* Effect.fail(invalidSession)
+      }
 
-          const parsed = yield* decodeRpcInput(schema, input)
-          // A direct busy read checks the directory. Recheck also requires the handler's workspace.
-          if (!sessionAt(parsed.sessionID, rpcID !== "loginom.work"))
-            return yield* Effect.fail(new RpcInternalError({ type: "rpc.internal", message: "RPC call failed" }))
-
-          return parsed
-        })
+      if (rpcID === "loginom.package-state")
+        return yield* Effect.fail(new MockRpcError({ type: "rpc.unavailable", message: "RPC unavailable" }))
 
       if (rpcID === "loginom.windows" && method === "list") {
         // An empty list still shows the menu. A server without the product plugin has no windows RPC.
@@ -913,13 +932,18 @@ function mockHandlers(
         return { output: [] satisfies typeof WindowList.Type }
       }
 
-      if (rpcID === "loginom.work" && method === "busy") {
-        yield* sessionInput(BusyInput)
+      if (busy) {
+        const { sessionID } = yield* decodeRpcInput(BusyInput, input)
+        if (!sessionAt(sessionID)) return yield* Effect.fail(invalidSession)
+
         return { output: { busy: null } satisfies typeof LoginomWorkRpc.methods.busy.output.Type }
       }
 
-      if (rpcID === "loginom.package-access" && method === "recheck") {
-        const { packagePath } = yield* sessionInput(PackageRecheck)
+      if (recheck) {
+        const { sessionID, packagePath } = yield* decodeRpcInput(PackageRecheck, input)
+        if (!sessionAt(sessionID))
+          return yield* Effect.fail(new RpcInternalError({ type: "rpc.internal", message: "RPC call failed" }))
+
         return { output: { packagePath, kind: "unavailable" } satisfies PackageAccess }
       }
 
@@ -935,8 +959,11 @@ function mockHandlers(
         return { output: { ok: false, issue: "unavailable" } satisfies StatusResult }
       }
 
-      if (rpcID === "loginom.connection" && method === "probe")
+      if (rpcID === "loginom.connection" && method === "probe") {
+        yield* decodeRpcInput(ConnectionSettingsRpc.methods.probe.input, input)
+
         return { output: { reachable: false } satisfies typeof ConnectionSettingsRpc.methods.probe.output.Type }
+      }
 
       if (rpcID === "loginom.own-skills" && method === "list")
         return {
@@ -965,9 +992,7 @@ function mockHandlers(
         const session = sessionAt(sessionID)
 
         if (!session || (session.projectID ?? config.project.id) !== location(config, directory).project.id)
-          return yield* Effect.fail(
-            new MockRpcError({ type: "invalid_session", message: sessionUnavailable, data: {} }),
-          )
+          return yield* Effect.fail(invalidSession)
 
         return { output: { snapshot: null } }
       }
@@ -976,15 +1001,9 @@ function mockHandlers(
         const stored = yield* decodeRpcInput(StoredSchemaInput, input)
         if (!Schema.is(StoredPackage)(stored)) return { output: { snapshot: null } }
 
-        const connection = resolve(config.storedSchemaConnection)
-        if (connection && connection.generation !== stored.generation) return { output: { snapshot: null } }
-
-        if (!connection?.connected)
-          return yield* Effect.fail(
-            new MockRpcError({ type: "unavailable", message: "Could not read the saved package diagram" }),
-          )
-
-        return { output: { snapshot: null } }
+        return yield* Effect.fail(
+          new MockRpcError({ type: "unavailable", message: "Could not read the saved package diagram" }),
+        )
       }
 
       return yield* Effect.fail(
@@ -1553,7 +1572,11 @@ function mockHandlers(
             cursor: { next: offset + limit < ordered.length ? String(offset + limit) : undefined },
           })
         },
-        rpcCall,
+        // The session-not-found response belongs to the session URL.
+        rpcCall: (ctx) =>
+          rpcCall(ctx).pipe(
+            Effect.catch((error) => error instanceof MockSessionNotFound ? Effect.die(error) : Effect.fail(error)),
+          ),
         sessionRpcCall: rpcCall,
         sessionActive: () => {
           const status = resolve(config.sessionStatus ?? {})
@@ -1995,6 +2018,18 @@ const decodeRevertStage = Schema.decodeUnknownOption(Schema.Struct({ messageID: 
 const decodePermissionReply = Schema.decodeUnknownOption(Schema.Struct({ decision: Permission.Reply }))
 
 const BusyInput = Schema.Struct({ sessionID: Session.ID })
+
+const sessionUnavailable = "The conversation is unavailable in this location"
+
+const sessionScopedRpcInputs = new Map<string, Schema.ConstraintDecoder<{ readonly sessionID?: string }>>([
+  [`${packageStateRpc.id}/snapshot`, packageStateRpc.methods.snapshot.input],
+  ["loginom.write-outcome/check", WriteOutcomeInput],
+  ["loginom.write-outcome/accept", WriteOutcomeAccept],
+  ["loginom.write-outcome/checkBeforeContinue", ResumeWriteCheck],
+  ["loginom.step/checkState", StepCheckRequest],
+  [`${DiagnosticsRpc.id}/status`, DiagnosticsRpc.methods.status.input],
+  [`${DiagnosticsRpc.id}/report`, DiagnosticsRpc.methods.report.input],
+])
 
 const PackageSchemaInput = Schema.Struct({
   sessionID: Schema.NonEmptyString,

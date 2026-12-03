@@ -428,6 +428,7 @@ const Group = HttpApiGroup.make("mock")
         MockServiceUnavailable.pipe(HttpApiSchema.status(503)),
         MockRpcError,
         RpcInternalError,
+        MockSessionNotFound.pipe(HttpApiSchema.status(404)),
       ],
     }),
   )
