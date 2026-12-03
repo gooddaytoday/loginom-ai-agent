@@ -5291,13 +5291,14 @@ for (const width of [1440, 390]) {
       })
     })
 
-    const url = (tab: string, state: UpdaterState) =>
+    const url = (tab: string, state: UpdaterState, result?: UpdaterState) =>
       `/e2e/utils/settings-wsl.html?${new URLSearchParams({
         server: SERVER,
         mode: "stopped",
         locale: "ru",
         path: `/settings?tab=${tab}`,
         "updater-state": JSON.stringify(state),
+        ...(result && { "updater-check-result": JSON.stringify(result) }),
       })}`
 
     test("shows the product version in Help", async ({ page }, info) => {
@@ -5306,6 +5307,16 @@ for (const width of [1440, 390]) {
       await expect(settings.getByText("Версия 0.5.0", { exact: true })).toBeVisible()
       await expect(settings.getByText(/2\.3\.0/)).toHaveCount(0)
       await page.screenshot({ path: info.outputPath(`about-${width}.png`) })
+    })
+
+    test("confirms the manual download when the check response arrives before the state event", async ({ page }) => {
+      await page.goto(url("general", { status: "idle" }, { status: "download-required", version: "0.5.1" }))
+      await page.getByRole("button", { name: "Проверить сейчас" }).click()
+      const dialog = page.getByRole("dialog")
+      await expect(dialog.getByText(/Установщик версии 0\.5\.1/)).toBeVisible()
+      await expect(page.getByLabel("Updater actions")).toHaveText("updater:check")
+      await dialog.getByRole("button", { name: "Скачать установщик" }).click()
+      await expect(page.getByLabel("Updater actions")).toHaveText("updater:check,updater:install")
     })
 
     for (const [name, state, description] of [

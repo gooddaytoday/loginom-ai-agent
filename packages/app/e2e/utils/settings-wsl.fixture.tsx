@@ -40,6 +40,7 @@ export function mount(input: {
   /** Enables the updater Ipc; check and install reject with this message, which may be empty. */
   updater?: string | null
   updaterState?: string | null
+  updaterCheckResult?: string | null
   groupedSettings?: boolean
   loginomWindow?: string | null
 }) {
@@ -57,6 +58,10 @@ export function mount(input: {
   const updaterState = input.updaterState
     ? Schema.decodeUnknownSync(Schema.fromJsonString(UpdaterState))(input.updaterState)
     : undefined
+
+  const updaterCheckResult = input.updaterCheckResult
+    ? Schema.decodeUnknownSync(Schema.fromJsonString(UpdaterState))(input.updaterCheckResult)
+    : updaterState
 
   const storage = (name?: string) => {
     const item = (key: string) => (name ? `${name}:${key}` : key)
@@ -271,7 +276,7 @@ export function mount(input: {
         if (request.ipc === "updater" && updaterState) {
           setStore("calls", (calls) => [...calls, `updater:${request.method}`])
 
-          return request.method === "check" ? updaterState : null
+          return request.method === "check" ? updaterCheckResult : null
         }
 
         const method = methods.get(request.ipc)?.[request.method]

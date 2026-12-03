@@ -14,14 +14,23 @@ type Context = SetupContext<typeof definition>
  * Restarts into the staged update, or confirms a manual installer download.
  */
 export function install(ctx: Context, client: Client) {
-  const download = () => client.install().catch((cause: unknown) => requestFailed(ctx, cause))
-
   const state = client.state()
 
-  if (state?.status !== "download-required") return download()
+  if (state?.status === "download-required") return confirmDownload(ctx, client, state.version)
 
+  return client.install().catch((cause: unknown) => requestFailed(ctx, cause))
+}
+
+function confirmDownload(ctx: Context, client: Client, version: string) {
   ctx.dialogs.open(
-    (dialog) => <DialogManualDownload ctx={ctx} dialog={dialog} version={state.version} download={download} />,
+    (dialog) => (
+      <DialogManualDownload
+        ctx={ctx}
+        dialog={dialog}
+        version={version}
+        download={() => client.install().catch((cause: unknown) => requestFailed(ctx, cause))}
+      />
+    ),
     { replace: true },
   )
 
@@ -41,7 +50,7 @@ export async function check(ctx: Context, client: Client) {
   // Every settled check says what happened; only an install already underway stays quiet.
   switch (state.status) {
     case "download-required":
-      return install(ctx, client)
+      return confirmDownload(ctx, client, state.version)
     case "up-to-date":
       return void showToast({
         variant: "success",
