@@ -24,12 +24,11 @@ type SidebarOperationsInput = {
     | "removeProject"
     | "removeConversation"
     | "conversation"
-    | "claimSidebarChange"
     | "releaseSidebarChange"
     | "startProjectMove"
     | "finishProjectMove"
     | "projectMovePending"
-  >
+  > & { claimSidebarChange(): Promise<string | null> }
   project(id: string): TargetProject | undefined
   hidden(session: SessionInfo): boolean
   busy(session: SessionInfo): boolean

@@ -252,6 +252,8 @@ export default {
   "close.saveFailed": "Не удалось подтвердить сохранение и закрытие пакета в Loginom.",
   "close.needsDestination": "Выберите путь и сохраните пакет в окне Loginom, затем повторите закрытие.",
   "close.keptOpen": "Разговор остался открыт.",
+  "close.removedPackageOpen":
+    "Разговор «{{conversation}}» удалён. Закрытие пакета «{{package}}» не подтверждено. Если пакет остался открыт, переключитесь на его окно Loginom через панель задач или Alt+Tab. Закройте пакет в Loginom и при необходимости сохраните изменения.",
   "close.savedNote": "Вы сохранили «{{package}}» перед закрытием",
   "close.discardedNote": "Закрыто без сохранения",
   "schema.changesTitle": "Изменения в «{{name}}»",

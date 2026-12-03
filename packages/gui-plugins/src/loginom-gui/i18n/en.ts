@@ -246,6 +246,8 @@ export default {
   "close.saveFailed": "Could not confirm that the package was saved and closed in Loginom.",
   "close.needsDestination": "Choose a destination and save the package in the Loginom window, then try closing again.",
   "close.keptOpen": "The conversation is still open.",
+  "close.removedPackageOpen":
+    "The conversation “{{conversation}}” was deleted. Closing “{{package}}” could not be confirmed. If the package is still open, switch to its Loginom window from the taskbar or with Alt+Tab. Close it in Loginom and save any changes you want to keep.",
   "close.savedNote": "You saved “{{package}}” before closing",
   "close.discardedNote": "Closed without saving",
   "schema.changesTitle": "Changes in “{{name}}”",

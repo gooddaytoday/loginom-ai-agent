@@ -142,7 +142,7 @@ export const packageStateRpc = Rpc.define({
       errors: action.errors,
       input: {
         type: "object",
-        properties: { sessionID, path, targetId, workspaceID },
+        properties: { sessionID, path, targetId, workspaceID, decision: { enum: ["clean", "discard"] } },
         required: ["sessionID", "path", "targetId"],
         additionalProperties: false,
       },

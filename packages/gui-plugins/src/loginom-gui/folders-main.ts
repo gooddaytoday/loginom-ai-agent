@@ -78,7 +78,7 @@ async function countFiles(directory: string): Promise<number> {
 
 export function managedFolders(documents: string, profile: string, today = () => new Date(), moveEntry = rename) {
   const drafts = path.join(profile, "drafts")
-  let sidebarChange: string | null = null
+  let sidebarChange: { token: string; unwatch?: () => void } | undefined
   const marker = (directory: string) => path.join(directory, ".loginom-move-pending")
 
   const allocate = (folder: string, name: string) =>
@@ -181,14 +181,25 @@ export function managedFolders(documents: string, profile: string, today = () =>
       if (!(error instanceof Error) || !hasCode(error, ["ENOENT", "ENOTEMPTY", "EEXIST", "EPERM", "EBUSY"])) throw error
     })
 
+  function releaseSidebarChange(token: string) {
+    if (sidebarChange?.token !== token) return
+
+    const { unwatch } = sidebarChange
+    sidebarChange = undefined
+    unwatch?.()
+  }
+
   return {
-    async claimSidebarChange() {
+    async claimSidebarChange(watchOwner?: (release: () => void) => () => void) {
       if (sidebarChange) return null
-      sidebarChange = randomUUID()
-      return sidebarChange
+
+      const claim: { token: string; unwatch?: () => void } = { token: randomUUID() }
+      sidebarChange = claim
+      claim.unwatch = watchOwner?.(() => releaseSidebarChange(claim.token))
+      return claim.token
     },
     async releaseSidebarChange(token: string) {
-      if (sidebarChange === token) sidebarChange = null
+      releaseSidebarChange(token)
     },
     async startProjectMove({ directory, move }: { directory: string; move: PendingProjectMove }) {
       // Unconfirmed transfers survive the window and the main process.

@@ -432,7 +432,7 @@ function createServerController(
     commit: (plan: {
       beforeRemove(sessionID: string): Promise<boolean>
       afterRemove(sessionID: string): Promise<boolean>
-      remove(sessionID: string): Promise<void>
+      remove(sessionID: string): Promise<boolean>
     }) => Promise<T>,
   ): Promise<T | false> {
     const api = sdk.api
@@ -442,21 +442,25 @@ function createServerController(
     const trees = new Map<string, readonly string[]>()
     const targets = (ids: readonly string[]) => ids.map((sessionID) => ({ server: connKey, sessionID }))
 
-    function remove(sessionID: string) {
+    async function remove(sessionID: string) {
       const confirmedSessionIDs = trees.get(sessionID)
+      let confirmed = false
 
-      return data.session.remove(sessionID, async () => {
+      await data.session.remove(sessionID, async () => {
         if (sdk.api !== api) throw new Error(language.t("session.delete.failed.title"))
 
         if (!confirmedSessionIDs) return api.session.remove({ sessionID })
 
         try {
           await api.experimental.session.tree.remove({ sessionID, confirmedSessionIDs })
+          confirmed = true
         } catch (error) {
           if (isConflictError(error)) throw new Error(language.t("session.delete.treeChanged"), { cause: error })
           throw error
         }
       })
+
+      return confirmed
     }
 
     function failed(description: string): false {
@@ -539,8 +543,7 @@ function createServerController(
         if (!(await beforeRemove(sessionID))) return false
 
         return async () => {
-          await remove(sessionID)
-          void afterRemove(sessionID)
+          if (await remove(sessionID)) void afterRemove(sessionID)
         }
       })
     },
@@ -553,10 +556,9 @@ function createServerController(
 
           // A package RPC can take long enough for the conversation to start working again.
           await callbacks.beforeRemove?.(id)
-          await remove(id)
-          const cleaned = await afterRemove(id)
+          const confirmed = await remove(id)
           callbacks.onRemoved(id)
-          if (!cleaned) return false
+          if (confirmed && !(await afterRemove(id))) return false
         }
 
         return true

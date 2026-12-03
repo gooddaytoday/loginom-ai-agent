@@ -1084,10 +1084,15 @@ export default (
         ...(loginom && { metadata: { loginom } }),
       }
     }
-    const pendingDiscards = new Map<string, {
+    const preparePackageRemovalInput = Schema.Struct({
+      ...savePackageInput.fields,
+      decision: Schema.optional(Schema.Literals(["clean", "discard"])),
+    })
+    const pendingPackageCloses = new Map<string, {
       sessionID: string
       path: string | null
       targetId: string
+      decision: "clean" | "discard"
       expiresAt: number
     }>()
     await ctx.rpc.register(packageStateRpc, {
@@ -1127,32 +1132,38 @@ export default (
         })
       },
       prepareDiscard: async (value, call) => {
-        const input = Schema.decodeUnknownSync(savePackageInput)(value)
+        const input = Schema.decodeUnknownSync(preparePackageRemovalInput)(value)
         const session = await packageConversation(input.sessionID, input.workspaceID)
         if (!session) return call.error("invalid_session", "The conversation is unavailable in this location", {})
         call.signal.throwIfAborted()
 
         const now = Date.now()
-        for (const [ticket, pending] of pendingDiscards) {
+        for (const [ticket, pending] of pendingPackageCloses) {
           if (pending.expiresAt > now) break
-          pendingDiscards.delete(ticket)
+          pendingPackageCloses.delete(ticket)
         }
-        if (pendingDiscards.size >= 1024) throw new Error("Too many pending package discards")
+        if (pendingPackageCloses.size >= 1024) throw new Error("Too many pending package closes")
 
         const ticket = crypto.randomUUID()
-        pendingDiscards.set(ticket, { sessionID: session.id, path: input.path, targetId: input.targetId, expiresAt: now + 300_000 })
+        pendingPackageCloses.set(ticket, {
+          sessionID: session.id,
+          path: input.path,
+          targetId: input.targetId,
+          decision: input.decision ?? "discard",
+          expiresAt: now + 300_000,
+        })
         return ticket
       },
       discardRemoved: async (value, call) => {
         const { ticket } = Schema.decodeUnknownSync(discardRemovedInput)(value)
-        const pending = pendingDiscards.get(ticket)
+        const pending = pendingPackageCloses.get(ticket)
         if (!pending || pending.expiresAt <= Date.now()) return { status: "blocked" }
         if (await readSession(pending.sessionID)) return { status: "blocked" }
         call.signal.throwIfAborted()
-        if (pending.expiresAt <= Date.now() || !pendingDiscards.delete(ticket)) return { status: "blocked" }
+        if (pending.expiresAt <= Date.now() || !pendingPackageCloses.delete(ticket)) return { status: "blocked" }
 
-        const { sessionID, path, targetId } = pending
-        return actOnPackage({ sessionID, path, targetId, decision: "discard", close: true, record: false })
+        const { sessionID, path, targetId, decision } = pending
+        return actOnPackage({ sessionID, path, targetId, decision, close: true, record: false })
       },
       close: async (value, call) => {
         const input = Schema.decodeUnknownSync(closePackageInput)(value)

@@ -148,3 +148,25 @@ test("rejects a redirected managed project even when it stays under a user-owned
   await expect(api.removeProject(link)).rejects.toThrow("Redirected managed folder")
   expect((await stat(other)).isDirectory()).toBe(true)
 })
+
+test("a second window can claim a sidebar change after the owner goes away", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "loginom-sidebar-owner-"))
+  roots.push(root)
+  const folders = managedFolders(root, root)
+  const owner = new AbortController()
+
+  const first = await folders.claimSidebarChange((release: () => void) => {
+    owner.signal.addEventListener("abort", release, { once: true })
+    return () => owner.signal.removeEventListener("abort", release)
+  })
+  if (!first) throw new Error("The first window could not claim the sidebar change")
+  expect(await folders.claimSidebarChange()).toBeNull()
+
+  owner.abort()
+  const second = await folders.claimSidebarChange()
+  if (!second) throw new Error("The second window could not claim the sidebar change")
+  await folders.releaseSidebarChange(first)
+  expect(await folders.claimSidebarChange()).toBeNull()
+  await folders.releaseSidebarChange(second)
+  expect(await folders.claimSidebarChange()).toEqual(expect.any(String))
+})

@@ -39,7 +39,7 @@ async function openConversation(
     timelineText?: string
     draft?: boolean
     sidebar?: "conversation" | "project"
-    projectDeletion?: { failsOn?: string }
+    projectDeletion?: { failsOn?: string; cleanupFailsOn?: string }
   } = {},
 ) {
   const records = options.batch
@@ -89,8 +89,9 @@ async function openConversation(
   const snapshots: string[] = []
   const decisions: string[] = []
   const closedSessions: string[] = []
+  const earlyCloses: string[] = []
   const preparedDiscards: string[] = []
-  const discardTickets = new Map<string, CloseFixtureSession>()
+  const closeTickets = new Map<string, { record: CloseFixtureSession; decision: "clean" | "discard" }>()
   const confirmedRemovals = new Set<string>()
   const releaseSave = Promise.withResolvers<void>()
   const releaseClose = Promise.withResolvers<void>()
@@ -152,25 +153,36 @@ async function openConversation(
       const body = request.postDataJSON()
       const record =
         method === "discardRemoved"
-          ? discardTickets.get(body.input?.ticket)
+          ? closeTickets.get(body.input?.ticket)?.record
           : sessions.find((item) => item.id === body.input?.sessionID)
       const headers = { "access-control-allow-origin": "*" }
 
       if (!record) throw new Error("Missing fixture conversation")
 
       if (method === "prepareDiscard") {
-        expect(body).toEqual({ input: { sessionID: record.id, path: packagePath, targetId: target(record.id) } })
+        const decision = state === "clean" ? "clean" : "discard"
+        expect(body).toEqual({
+          input: {
+            sessionID: record.id,
+            path: packagePath,
+            targetId: target(record.id),
+            ...(decision === "clean" && { decision }),
+          },
+        })
         preparedDiscards.push(record.id)
         await releaseClose.promise
         const ticket = crypto.randomUUID()
-        discardTickets.set(ticket, record)
+        closeTickets.set(ticket, { record, decision })
         return route.fulfill({ headers, json: { output: ticket } })
       }
 
       if (method === "discardRemoved") {
         expect(confirmedRemovals.has(record.id)).toBe(true)
-        expect(discardTickets.delete(body.input?.ticket)).toBe(true)
-        decisions.push("discard")
+        const ticket = closeTickets.get(body.input?.ticket)
+        if (!ticket) throw new Error("Missing package close ticket")
+        closeTickets.delete(body.input?.ticket)
+        if (record.id === projectDeletion?.cleanupFailsOn) return route.abort("connectionreset")
+        decisions.push(ticket.decision)
         closedSessions.push(record.id)
         return route.fulfill({ headers, json: { output: { status: "closed" } } })
       }
@@ -218,6 +230,7 @@ async function openConversation(
 
       decisions.push(decision)
       closedSessions.push(record.id)
+      if (projectDeletion && decision === "clean" && !confirmedRemovals.has(record.id)) earlyCloses.push(record.id)
 
       if (decision === "save") {
         await releaseSave.promise
@@ -260,6 +273,7 @@ async function openConversation(
     snapshots,
     decisions,
     closedSessions,
+    earlyCloses,
     preparedDiscards,
     releaseSave,
     releaseClose,
@@ -599,62 +613,109 @@ for (const viewport of [
     })
   })
 
-  for (const [index, failedItem] of [child, other, conversation].entries()) {
-    test(`project deletion preserves remaining packages after failure ${index + 1} at ${viewport.width}px`, async ({
-      page,
-    }) => {
-      await page.setViewportSize(viewport)
-      const narrow = viewport.width === 390
+  for (const state of ["dirty", "clean"] as const) {
+    for (const [index, failedItem] of [child, other, conversation].entries()) {
+      test(`project deletion preserves remaining packages after failure ${index + 1} (${state}) at ${viewport.width}px`, async ({
+        page,
+      }) => {
+        await page.setViewportSize(viewport)
+        const narrow = viewport.width === 390
 
-      const fixture = await openConversation(page, "dirty", "saved", false, {
-        batch: "tabs",
-        sidebar: "project",
-        projectDeletion: { failsOn: failedItem.id },
+        const fixture = await openConversation(page, state, "saved", false, {
+          batch: "tabs",
+          sidebar: "project",
+          projectDeletion: { failsOn: failedItem.id },
+        })
+
+        const navigation = projectSidebar(page, narrow)
+
+        const failed = page.waitForResponse(
+          (response) =>
+            response.request().method() === "DELETE" && new URL(response.url()).pathname === treePath(failedItem.id),
+        )
+
+        await navigation.remove()
+
+        for (const item of state === "dirty" ? [child, other, conversation] : []) {
+          await expect(dialog(page)).toContainText(item.title)
+          expect(fixture.removeRequests).toEqual([])
+          expect(fixture.closedSessions).toEqual([])
+          await discard(page).click()
+        }
+
+        expect((await failed).status()).toBe(503)
+        const items = [child, other, conversation]
+        const alert = navigation.confirmation.getByRole("alert")
+        await expect(alert).toBeVisible()
+        expect(fixture.removeRequests).toEqual(items.slice(0, index + 1).map((item) => treePath(item.id)))
+        expect(fixture.earlyCloses).toEqual([])
+        expect(fixture.closedSessions).toEqual(items.slice(0, index).map((item) => item.id))
+        expect(fixture.decisions).toEqual(items.slice(0, index).map(() => (state === "dirty" ? "discard" : "clean")))
+        if (index) {
+          await expect(alert).toContainText(
+            `Удалено разговоров: ${index}. Осталось в проекте: ${items.length - index}.`,
+          )
+        } else await expect(alert).toHaveText("Не удалось выполнить действие. Попробуйте снова.")
+        await navigation.cancel.click()
+        await expect(navigation.confirmation).toBeHidden()
+        await navigation.expand()
+        for (const item of items.slice(0, index)) await expect(navigation.row(item.title)).toHaveCount(0)
+        for (const item of items.slice(index)) await expect(navigation.row(item.title)).toBeVisible()
+
+        if (narrow) {
+          const drawer = page.locator('[data-slot="mobile-drawer-content"][data-side="left"]')
+          await expect(drawer).toBeInViewport({ ratio: 1 })
+        }
+
+        await page.screenshot({
+          path: test.info().outputPath(`project-delete-${state}-${index + 1}-${viewport.width}.png`),
+          animations: "disabled",
+        })
       })
-
-      const navigation = projectSidebar(page, narrow)
-
-      const failed = page.waitForResponse(
-        (response) =>
-          response.request().method() === "DELETE" && new URL(response.url()).pathname === treePath(failedItem.id),
-      )
-
-      await navigation.remove()
-
-      for (const item of [child, other, conversation]) {
-        await expect(dialog(page)).toContainText(item.title)
-        expect(fixture.removeRequests).toEqual([])
-        expect(fixture.closedSessions).toEqual([])
-        await discard(page).click()
-      }
-
-      expect((await failed).status()).toBe(503)
-      const items = [child, other, conversation]
-      const alert = navigation.confirmation.getByRole("alert")
-      await expect(alert).toBeVisible()
-      expect(fixture.removeRequests).toEqual(items.slice(0, index + 1).map((item) => treePath(item.id)))
-      expect(fixture.closedSessions).toEqual(items.slice(0, index).map((item) => item.id))
-      expect(fixture.decisions).toEqual(items.slice(0, index).map(() => "discard"))
-      if (index) {
-        await expect(alert).toContainText(`Удалено разговоров: ${index}. Осталось в проекте: ${items.length - index}.`)
-      } else await expect(alert).toHaveText("Не удалось выполнить действие. Попробуйте снова.")
-      await navigation.cancel.click()
-      await expect(navigation.confirmation).toBeHidden()
-      await navigation.expand()
-      for (const item of items.slice(0, index)) await expect(navigation.row(item.title)).toHaveCount(0)
-      for (const item of items.slice(index)) await expect(navigation.row(item.title)).toBeVisible()
-
-      if (narrow) {
-        const drawer = page.locator('[data-slot="mobile-drawer-content"][data-side="left"]')
-        await expect(drawer).toBeInViewport({ ratio: 1 })
-      }
-
-      await page.screenshot({
-        path: test.info().outputPath(`project-delete-${index + 1}-${viewport.width}.png`),
-        animations: "disabled",
-      })
-    })
+    }
   }
+
+  test(`project deletion reports a package cleanup failure after DELETE at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const navigation = projectSidebar(page, viewport.width === 390)
+    const fixture = await openConversation(page, "dirty", "saved", false, {
+      sidebar: "project",
+      projectDeletion: { cleanupFailsOn: other.id },
+    })
+
+    await navigation.remove()
+
+    for (const item of [other, conversation]) {
+      await expect(dialog(page)).toContainText(item.title)
+      await discard(page).click()
+    }
+
+    const notice = page.getByRole("dialog", { name: "Не удалось закрыть пакет в Loginom." })
+    await expect(notice).toBeVisible()
+    await expect(page.locator("dialog[open]")).toHaveCount(0)
+    await expect(dialog(page)).toBeHidden()
+    await expect(notice).toContainText(`Разговор «${other.title}» удалён.`)
+    await expect(notice).toContainText("Если пакет остался открыт")
+    await expect(notice).toContainText("Alt+Tab")
+    if (viewport.width === 1440) await expect(navigation.row(other.title)).toHaveCount(0)
+    expect(fixture.removeRequests).toEqual([treePath(other.id)])
+    expect(fixture.closedSessions).toEqual([])
+
+    await page.screenshot({
+      path: test.info().outputPath(`project-delete-cleanup-failure-${viewport.width}.png`),
+      animations: "disabled",
+    })
+
+    await notice.getByRole("button", { name: /ок/i }).click()
+    await expect(notice).toBeHidden()
+    await expect(navigation.confirmation.getByRole("alert")).toContainText(
+      "Удалено разговоров: 1. Осталось в проекте: 1.",
+    )
+    await navigation.cancel.click()
+    await navigation.expand()
+    await expect(navigation.row(other.title)).toHaveCount(0)
+    await expect(navigation.row(conversation.title)).toBeVisible()
+  })
 
   test(`project deletion keeps a conversation that starts running during confirmation at ${viewport.width}px`, async ({
     page,

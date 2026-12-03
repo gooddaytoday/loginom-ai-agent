@@ -300,6 +300,28 @@ it.live("serves package state only for a conversation in the requested Location"
       { method: "package.action", input: { ...ticketRequest, decision: "discard", close: true } },
     ])
 
+    const clean = yield* create(otherWorkspace)
+    const cleanTarget = { ...ticketRequest, sessionID: clean.id }
+    const cleanIssued = yield* request("prepareDiscard", {
+      ...cleanTarget,
+      workspaceID: otherWorkspace.workspaceID,
+      decision: "clean",
+    })
+    expect(cleanIssued).toEqual({ status: 200, body: { output: expect.any(String) } })
+    const cleanTicket = { ticket: cleanIssued.body.output }
+    expect(yield* request("discardRemoved", cleanTicket)).toEqual({ status: 200, body: { output: { status: "blocked" } } })
+    expect(calls.splice(0)).toEqual([])
+    const cleanDeletion = yield* Effect.promise(() => routes.fetch(`http://opencode.local/api/experimental/session/${clean.id}/tree`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirmedSessionIDs: [clean.id] }),
+    }))
+    expect(cleanDeletion.status).toBe(204)
+    expect(yield* request("discardRemoved", cleanTicket)).toEqual({ status: 200, body: { output: { status: "closed" } } })
+    expect(calls.splice(0)).toEqual([
+      { method: "package.action", input: { ...cleanTarget, decision: "clean", close: true } },
+    ])
+
     response = snapshot
 
     const database = Context.get(routes.context, Database.Service).db
