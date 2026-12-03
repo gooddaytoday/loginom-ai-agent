@@ -138,7 +138,8 @@
       "id": "CAT-04",
       "title": "Upstream endpoints: updates, installer, sharing",
       "notes": {
-        "packages/gui-plugins/src/updater/section.tsx": "LAB-3371 shows the installed app version in Desktop update settings.",
+        "packages/gui-plugins/src/updater/renderer.tsx": "LAB-3407 indexes the current version in Desktop settings when it is available.",
+        "packages/gui-plugins/src/updater/section.tsx": "LAB-3371 shows the installed app version in Desktop update settings. LAB-3407 gives the version row a settings search target.",
         "packages/gui-plugins/src/updater/actions.tsx": "LAB-3371 shows the installed version in the successful check notification. The number uses the wrapping description."
       },
       "paths": [
@@ -917,7 +918,7 @@
         "packages/app/e2e/regression/settings.spec.ts": "Checks settings visibility, grouped navigation, and manual permission replies after the old shortcut or with saved auto-approval.",
         "packages/app/src/settings/surface.tsx": "C2.4: preserves the originating composer's effective model when opening settings.",
         "packages/app/src/shell/routes/session-ui-provider.tsx": "C2.4: supplies the originating composer's model selection to settings.",
-        "packages/app/e2e/regression/settings-search.spec.ts": "Checks navigation to every visible browser client control in the catalog and return from project settings opened through the command palette.",
+        "packages/app/e2e/regression/settings-search.spec.ts": "Checks navigation to every visible browser client control in the catalog and return from project settings opened through the command palette. LAB-3407 checks that search reveals the current version in Desktop Updates and omits it in Web.",
         "packages/app/e2e/regression/multi-server.spec.ts": "Auto-approval scenarios require the product flag.",
         "packages/app/e2e/regression/session-request-docks.spec.ts": "The automatic retry scenario requires the product flag.",
         "packages/app/e2e/regression/tabs.spec.ts": "Attention scenarios that exercise automatic retries require the product flag."
@@ -1016,7 +1017,7 @@
         "packages/session-ui/src/timeline-next/rules.ts": "LAB-2842: honor standalone application notices in the new timeline.",
         "packages/session-ui/src/components/message-part.css": "LAB-2653: reserve the placeholder height when a file group first renders an accordion header.",
         "packages/app/src/new-session/route.tsx": "LAB-2648: read the draft ID from the shell route during lazy navigation so a stale query lookup cannot redirect a valid draft to Home. C2.4: use the resolved draft ID for the composer model in Diagnostics.",
-        "packages/app/e2e/utils/app.ts": "LAB-2648: gate the lazy session and draft modules on reload in both dev and production builds. LAB-2653: match the lazy file viewer by source when intercepting hashed file chunks. LAB-2676: Type the shared project, session, and model seeds.",
+        "packages/app/e2e/utils/app.ts": "LAB-2648: gate the lazy session and draft modules on reload in both dev and production builds. LAB-2653: match the lazy file viewer by source when intercepting hashed file chunks. LAB-2676: Type the shared project, session, and model seeds. LAB-3407 simulates a ready service worker for Web Updates settings.",
         "packages/app/e2e/tsconfig.json": "LAB-2656: check Playwright configs and load the app and Vite declarations for browser code reached by e2e fixtures. Vite also supplies the inline asset declaration previously kept in e2e/assets.d.ts.",
         "packages/app/e2e/utils/loginom-windows.ts": "LAB-2592 provides idle responses for scenarios that opt into the built-in header RPCs from PR #1533.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-3165: expose the protocol's internal RPC error and session-not-found error for conversation RPCs.",
