@@ -1,4 +1,5 @@
 import type { ConversationSkillDraft } from "@loginom-ai-agent/loginom-agent/conversation-skill"
+import { checkToolName, improveCheckMarker, type CheckReport } from "@loginom-ai-agent/loginom-host/package-check-rpc"
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
 import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
@@ -10,18 +11,22 @@ import {
   QuestionRenderer,
   ShellNavigation,
   TimelineInstructionSource,
+  ToolRenderer,
   subscribeBuiltinDeepLinks,
   type NavigationActivity,
   type NavigationSession,
   type ProviderSetupProps,
   type ShellNavigationInput,
 } from "@opencode/plugin/gui/builtin"
+import { Button } from "@opencode/ui/button"
+import { Card, CardTitle } from "@opencode/ui/card"
 import { uuid } from "@opencode/util/uuid"
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
 import { unwrap } from "solid-js/store"
 import setupAppVerified from "./app-verified"
 import closeConversation from "./close-conversation"
+import { checkAction, documentAction, improveAction, isReady, stageDEntriesEnabled } from "./catalog"
 import { registerComposer } from "./composer"
 import {
   DashboardLink,
@@ -33,6 +38,7 @@ import {
 } from "./contract"
 import { registerConversationSkill } from "./conversation-skill"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
+import { transitionImproveRequests, type ImproveRequest } from "./machine"
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import { registerFilesAndSteps } from "./files-and-steps"
@@ -42,13 +48,15 @@ import { createNavigationActions } from "./navigation-actions"
 import setupPackageSchema from "./package-schema/renderer"
 import type { SidebarActions } from "./sidebar-actions"
 import { registerNodeContext } from "./node-context-renderer"
+import type { CheckConversation } from "./package-check"
+import { PackageCheckResult, readCheckReport } from "./package-check-result"
 import { remember } from "./package-model"
 import { watchPackageSelection, watchPackageVariables } from "./package-selection"
 import PermissionPrompt from "./permission-dock"
 import { permissionDescription } from "./permission-model"
 import { LoginomRepeatDock } from "./repeat-dock"
 import { registerPackageWindows } from "./package-windows"
-import { profileService } from "./profile-service"
+import { profileDirectory, profileService } from "./profile-service"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
 import setupPackageChanges from "./package-changes-renderer"
@@ -142,11 +150,154 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const connection = createConnection(ctx)
 
   const Documentation = lazy(() => import("./documentation"))
-  const [chatAction, setChatAction] = createSignal<ChatAction>()
+  const Check = lazy(() => import("./package-check"))
+
+  const [chatAction, setChatAction] = createSignal<
+    ChatAction | { kind: "draft-prompt"; server: string; sessionID: string; prompt: string }
+  >()
+
+  const [opened, setOpened] = createSignal<{ server: string; sessionID: string; selection: RemotePackageSelection }>()
+  const [checked, setChecked] = createSignal<{ source: PackageInput; conversation?: CheckConversation }>()
+  const router = builtinContext(ctx).router
+  const checkTarget = () => new URLSearchParams(router.path().split("?", 2)[1]).has("source") ? undefined : checked()
+
+  const [improveRequests, setImproveRequests] = createSignal<readonly ImproveRequest[]>([])
+
+  function beginImproveRequest(request: ImproveRequest) {
+    const pending = improveRequests()
+    const next = transitionImproveRequests(pending, { type: "started", request })
+
+    if (pending === next) return
+    setImproveRequests(next)
+
+    return () => {
+      if (!ctx.signal.aborted) {
+        setImproveRequests((current) => transitionImproveRequests(current, { type: "finished", request }))
+      }
+    }
+  }
+
+  const improve = async (conversation: CheckConversation, report: CheckReport) => {
+    const { id, server } = conversation
+
+    if (report.source !== "loginom") {
+      setChatAction({ kind: "draft-prompt", sessionID: id, server: server.id, prompt: ctx.t("check.improvePrompt", { name: report.name }) })
+      ctx.tabs.open({ server: server.id, id }, { focus: true })
+
+      return
+    }
+
+    if (!report.sourcePath || !report.sourceVerified) {
+      ctx.toast.show({ variant: "error", title: ctx.t("check.improveRecheck") })
+
+      return
+    }
+
+    const finish = beginImproveRequest({ kind: "send", server: server.id, sessionID: id })
+
+    if (!finish) return
+
+    try {
+      await server.client.session.prompt(
+        {
+          sessionID: id,
+          text: ctx.t("check.improveServerPrompt", { path: JSON.stringify(report.sourcePath) }),
+          delivery: "queue",
+          metadata: { [improveCheckMarker]: true },
+        },
+        { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)]) },
+      )
+
+      if (!ctx.signal.aborted) ctx.tabs.open({ server: server.id, id }, { focus: true })
+    } catch {
+      if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
+    } finally {
+      finish()
+    }
+  }
+
+  const openImprove = async (selection: RemotePackageSelection) => {
+    const server = ctx.servers.get(selection.connection.server)
+
+    if (!server) return
+    const finish = beginImproveRequest({ kind: "open" })
+
+    if (!finish) return
+
+    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(15_000)])
+    const path = router.path()
+
+    try {
+      const directory = await profileDirectory(server, signal)
+
+      if (ctx.signal.aborted || router.path() !== path) return
+
+      if (!directory) throw Error("Loginom conversation directory unavailable")
+
+      const session = await server.client.session.create(
+        { title: `${ctx.t("composerImprove")} · ${selection.package.name}`, agent: "build", location: { directory } },
+        { signal },
+      )
+
+      if (ctx.signal.aborted || router.path() !== path) return
+      setOpened({ server: server.id, sessionID: session.id, selection })
+      setChatAction({
+        kind: "draft-prompt",
+        server: server.id,
+        sessionID: session.id,
+        prompt: ctx.t("composerImprovePrompt", { path: JSON.stringify(selection.package.path) }),
+      })
+      builtinContext(ctx).tabs.open({ server: server.id, id: session.id }, {
+        focus: true,
+        onUnavailable: () => {
+          if (opened()?.sessionID === session.id) setOpened(undefined)
+
+          if (chatAction()?.sessionID === session.id) setChatAction(undefined)
+        },
+      })
+    } catch {
+      if (!ctx.signal.aborted) ctx.toast.show({ variant: "error", title: ctx.t("failed") })
+    } finally {
+      finish()
+    }
+  }
+
   // The package that «What to do with the package» handed to the wizard; the wizard opens with it.
   const [documented, setDocumented] = createSignal<PackageInput>()
 
   createKeyed(ctx.use(PackagePicker), (picker) => {
+    if (stageDEntriesEnabled(ctx.app.channel)) {
+      onCleanup(picker.register({
+        id: checkAction.id,
+        get title() {
+          return ctx.t("check.title")
+        },
+        get description() {
+          return ctx.t("catalog.item.package-linter.description")
+        },
+        acceptsFile: true,
+        run(input) {
+          setChecked({ source: input })
+          router.openPage("check-package")
+        },
+      }))
+
+      onCleanup(picker.register({
+        id: improveAction.id,
+        get title() {
+          return ctx.t("composerImprove")
+        },
+        get description() {
+          return ctx.t("catalog.item.package-improve.description")
+        },
+        run(input) {
+          if (input.kind === "loginom") void openImprove(input)
+        },
+      }))
+    }
+
+    if (!isReady(documentAction)) return
+
     onCleanup(
       picker.register({
         id: "document-package",
@@ -184,6 +335,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
       if (action.kind === "preview") ctx.links.open({ href: action.file, exact: true, session })
 
+      if (action.kind === "draft-prompt") {
+        screen.composer.insert(action.prompt)
+        screen.composer.focus()
+      }
+
       if (action.kind === "discuss") {
         for (const path of action.files) screen.composer.attach({ type: "file", path })
       }
@@ -199,6 +355,76 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         <Documentation source={documented()} onChatAction={setChatAction} />
       </Suspense>
     ),
+  })
+
+  ctx.add(Page, {
+    id: "check-package",
+    get title() {
+      return ctx.t("check.title")
+    },
+    render: () => (
+      <Suspense>
+        <Check
+          source={checkTarget()?.source}
+          candidate={checkTarget()?.conversation}
+          show={packageSchema.openChecked}
+          improve={improve}
+        />
+      </Suspense>
+    ),
+  })
+  ctx.add(ToolRenderer, {
+    tool: "loginom_dock_prepare",
+    get title() {
+      return ctx.t("permissionDeniedBySettings")
+    },
+    separate: true,
+    matches: (status, metadata) => status === "error" && metadata.permissionRefusal === "denied",
+    handlesFailure: (metadata) => metadata.permissionRefusal === "denied",
+    render: () => (
+      <Card variant="error" class="flex flex-col items-start gap-2">
+        <CardTitle variant="error">{ctx.t("permissionDeniedBySettings")}</CardTitle>
+        <Button size="small" variant="outline" onClick={() => ctx.layout.settings("permissions")}>
+          {ctx.t("permissionsOpen")}
+        </Button>
+      </Card>
+    ),
+  })
+  ctx.add(ToolRenderer, {
+    tool: checkToolName,
+    get title() {
+      return ctx.t("check.title")
+    },
+    separate: true,
+    matches: (status, metadata) => status === "completed" && Option.isSome(readCheckReport(metadata.packageCheck)),
+    render: (props) => {
+      const session = () => {
+        const current = ctx.sessions.current()
+
+        if (current?.key === props.sessionKey) return current
+      }
+
+      return (
+        <Show when={Option.getOrUndefined(readCheckReport(props.metadata.packageCheck))}>
+          {(report) => (
+            <PackageCheckResult
+              report={report()}
+              t={ctx.t}
+              show={(finding) => {
+                const current = session()
+
+                if (current) packageSchema.openChecked(current, finding)
+              }}
+              improve={() => {
+                const current = session()
+
+                if (current) void improve(current, report())
+              }}
+            />
+          )}
+        </Show>
+      )
+    },
   })
 
   const ModelServer = lazy(() => import("./model-server"))
@@ -348,7 +574,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
   })
 
-  const run = (action: PackageAction, selection: RemotePackageSelection) => {
+  const run = (action: PackageAction, selection: RemotePackageSelection, conversation?: CheckConversation) => {
     const { package: entry, connection } = selection
     history.update((draft) => {
       const items = draft.accounts[connection.key]
@@ -357,7 +583,10 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         draft.accounts[connection.key] = remember(items, { package: entry, usedAt: Date.now(), action: action.title })
     })
 
-    action.run(selection)
+    if (action.id === checkAction.id && conversation) {
+      setChecked({ source: selection, conversation })
+      router.openPage("check-package")
+    } else action.run(selection)
   }
 
   registerComposer(ctx, {
@@ -366,6 +595,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     choose: (select, showPage) => open({ select, showPage }),
     selected,
     showDiagram: setSelected,
+    opened,
+    clearOpened: () => setOpened(undefined),
     run,
   })
   registerStartScreen(ctx)
@@ -619,7 +850,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   registerSystemProxy(ctx)
 
   const Dashboard = lazy(() => import("./dashboard"))
-  const router = builtinContext(ctx).router
 
   const [store, setStore] = ctx.storage.memory<{ dashboard: DashboardState }>("dashboard", {
     initial: { dashboard: { nextAttempt: 1 } },
