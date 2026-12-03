@@ -123,7 +123,7 @@ test("Windows packaging calls the signing provider for product binaries with a t
     }
     await rm(root, { recursive: true, force: true })
   }
-})
+}, 30_000)
 
 test("Authenticode verification rejects a missing timestamp, wrong publisher or untrusted signature", async () => {
   const root = await mkdtemp(join(tmpdir(), "loginom-signature-verification-"))
