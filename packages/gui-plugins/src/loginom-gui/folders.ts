@@ -5,6 +5,43 @@ export const workspaceFolder = "Loginom AI Agent"
 
 export const conversationsFolder = "Без проекта"
 
+export const projectsFolder = "Проекты"
+
+const moveFilesInput = Schema.Struct({ source: Schema.String, project: Schema.String, title: Schema.String })
+const finishMoveInput = Schema.Struct({
+  source: Schema.String,
+  project: Schema.String,
+  directory: Schema.String,
+  keep: Schema.Boolean,
+})
+
+function managedFolderName(directory: string, folder: string) {
+  const parts = directory.split(/[\\/]+/).filter(Boolean)
+  const windows = /^[a-z]:[/\\]/i.test(directory) || directory.startsWith("//") || directory.startsWith("\\\\")
+  const normalize = (part: string | undefined) => (windows ? part?.toLowerCase() : part)
+
+  if (normalize(parts.at(-3)) !== normalize(workspaceFolder) || normalize(parts.at(-2)) !== normalize(folder)) return
+
+  return parts.at(-1)
+}
+
+export function isManagedProject(directory: string) {
+  return managedFolderName(directory, projectsFolder) !== undefined
+}
+
+export function isManagedConversation(directory: string) {
+  return /^\d{4}-\d{2}-\d{2} .+/.test(managedFolderName(directory, conversationsFolder) ?? "")
+}
+
+const MoveFilesResult = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("moved"), directory: Schema.String, count: Schema.Number }),
+  Schema.Struct({ type: Schema.Literals(["busy", "rollbackFailed"]) }),
+])
+export type MoveFilesResult = typeof MoveFilesResult.Type
+
+export const PendingProjectMove = Schema.Struct({ sessionID: Schema.String, destination: Schema.String })
+export type PendingProjectMove = typeof PendingProjectMove.Type
+
 export const ManagedFolders = Ipc.define({
   id: "loginom-gui.folders",
   methods: {
@@ -19,6 +56,23 @@ export const ManagedFolders = Ipc.define({
       input: Schema.Struct({ directory: Schema.String, text: Schema.String }),
       output: Schema.Void,
     },
+    claimSidebarChange: { output: Schema.NullOr(Schema.String) },
+    releaseSidebarChange: { input: Schema.String, output: Schema.Void },
+    startProjectMove: {
+      input: Schema.Struct({ directory: Schema.String, move: PendingProjectMove }),
+      output: Schema.Void,
+    },
+    finishProjectMove: { input: Schema.String, output: Schema.Void },
+    projectMovePending: { input: Schema.String, output: Schema.NullOr(PendingProjectMove) },
+    countConversationFiles: { input: Schema.String, output: Schema.Number },
+    validateProject: { input: Schema.String, output: Schema.Void },
+    removeConversation: { input: Schema.String, output: Schema.Void },
+    removeProject: { input: Schema.String, output: Schema.Void },
+    moveFiles: {
+      input: moveFilesInput,
+      output: MoveFilesResult,
+    },
+    finishMove: { input: finishMoveInput, output: Schema.Void },
   },
 })
 

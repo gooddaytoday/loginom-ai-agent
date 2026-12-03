@@ -499,7 +499,7 @@ test("verify-artifact accepts the installer listed in the manifest and rejects a
       expect(result.stderr.toString()).toContain(code)
     }
     await write("app/resources/loginom-ai-agent-cli.version", "2.3.0")
-    await failure("manifest.json", artifact.file, "Desktop service version file")
+    await failure("manifest.json", artifact.file, "RELEASE_SERVICE_VERSION_MISMATCH")
     await write("app/resources/loginom-ai-agent-cli.version", manifest.version)
     await Bun.write(host, 'export const marker = "con08-fault"')
     await failure("manifest.json", artifact.file, "RELEASE_CON08_FIXTURE_PRESENT")
