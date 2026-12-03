@@ -135,6 +135,8 @@ test("keeps a grouped tool summary stable as its calls complete", async ({ page 
   const context = page.locator(contextSelector)
   const label = "Used 4 Read, Glob, Grep, List"
   const trigger = context.locator(':scope > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
+  await expect(trigger).toHaveAttribute("aria-expanded", "false")
+  await expect(trigger).toHaveAccessibleName(label)
   // Open the group so each call shows whether it is still running.
   await trigger.click()
   await expect(trigger).toHaveAccessibleName(label)
@@ -189,6 +191,55 @@ test("keeps a grouped tool summary stable as its calls complete", async ({ page 
   expect(labels).toEqual([label])
   expect(issues, JSON.stringify(trace.samples, null, 2)).toEqual([])
 })
+
+for (const newTimeline of [false, true]) {
+  const timeline = newTimeline ? "new timeline" : "original timeline"
+
+  test(`keeps live commentary out of the accessibility tree and tab order (${timeline})`, async ({ page }) => {
+    const groupedText = "Grouped commentary link"
+    const separateText = "Streaming reply link"
+    await setupTimeline(page, {
+      settings: { newTimeline, timelineDetail: { ...timelinePresets[2].value, commentary: { placement: "grouped" } } },
+      messages: [
+        userMessage(),
+        assistantMessage(
+          [
+            toolPart("prt_live_glob", "glob", "running", { pattern: "**/*.ts" }),
+            textPart("prt_live_grouped", `[${groupedText}](https://example.test/grouped)`),
+            toolPart("prt_live_grep", "grep", "running", { pattern: "test" }),
+            textPart("prt_live_separate", `[${separateText}](https://example.test/separate)`),
+          ],
+          { completed: false },
+        ),
+      ],
+    })
+
+    const label = newTimeline ? "Explored 2 searches" : "Used 2 Glob, Grep"
+    const trigger = page.getByRole("button", { name: label, exact: true })
+    const focusedLink = () =>
+      page.evaluate(() => (document.activeElement instanceof HTMLAnchorElement ? document.activeElement.textContent : null))
+
+    await expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await expect(trigger).toHaveAccessibleName(label)
+    await expect(page.getByText(separateText, { exact: true })).toBeVisible()
+    await trigger.press("Tab")
+    const afterCollapsedGroup = await focusedLink()
+
+    await trigger.click()
+    await expect(trigger).toHaveAttribute("aria-expanded", "true")
+    await expect(trigger).toHaveAccessibleName(label)
+    await expect(page.getByText(groupedText, { exact: true })).toBeVisible()
+    await trigger.press("Tab")
+    const afterExpandedGroup = await focusedLink()
+
+    const accessibleLinks = await page.getByRole("link", { name: /^(Grouped commentary|Streaming reply) link$/ }).count()
+    expect({ accessibleLinks, afterCollapsedGroup, afterExpandedGroup }).toEqual({
+      accessibleLinks: 0,
+      afterCollapsedGroup: null,
+      afterExpandedGroup: null,
+    })
+  })
+}
 
 test("keeps a file diff anchored while it expands and collapses", async ({ page }) => {
   const id = "prt_file_projection_anchored_patch"

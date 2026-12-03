@@ -391,6 +391,7 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
         <div class="contents" data-notices-only={parts().every((part) => part.type === "notice") ? "" : undefined}>
           <ContextGroup
             parts={parts()}
+            hideNonToolContent={phase(row().userMessageID).live}
             patchGroupKey={(tools) => {
               const parts = tools.map((tool) => patchPartKeys.get(tool)!)
 
@@ -1213,7 +1214,7 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
       // Construct once per row key, not inside JSX that reruns when group refs change.
       const content = renderAssistant(current, onSizeChange)
 
-      const hideLiveAssistantContent = () => {
+      const hideLiveAssistantContent = createMemo(() => {
         const { userMessageID, group } = current()
 
         if (!phase(userMessageID).live) return false
@@ -1223,13 +1224,17 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
         const messages = input.projection.messageByID()
 
         return !refs.some(({ messageID, partID }) => resolveContent(messages.get(messageID), partID)?.type === "tool")
-      }
+      })
 
       return (
         <Frame row={current()}>
           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
             <Show when={!current().resultOnly}>
-              <div data-slot="session-turn-assistant-content" aria-hidden={hideLiveAssistantContent()}>
+              <div
+                data-slot="session-turn-assistant-content"
+                inert={hideLiveAssistantContent()}
+                aria-hidden={hideLiveAssistantContent()}
+              >
                 {content}
               </div>
             </Show>

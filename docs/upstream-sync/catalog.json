@@ -77,7 +77,7 @@
       "notes": {
         "packages/session-ui/src/timeline-next/projection.ts": "LAB-3029 (#64565): compute current reasoning visibility when rows are built, keeping the Loginom projection rules.",
         "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-3125: Register the custom model server form with the product setup ID. LAB-2985: register the Loginom Files and steps panel for active conversations.",
-        "packages/session-ui/src/tools/tool-renderer.tsx": "LAB-2985: share the existing localized tool titles with the Files and steps journal."
+        "packages/session-ui/src/tools/tool-renderer.tsx": "LAB-2985: share the existing localized tool titles with the Files and steps journal. LAB-3283: keep non-tool items in an expanded group hidden from assistive technology and out of the tab order during a live turn."
       }
     },
     {
@@ -502,6 +502,7 @@
         "packages/gui-plugins/README.md": "LAB-2394: document the stopped flag for built-in renderers.",
         "packages/session-ui/src/context/data.tsx": "LAB-2394: carry the stopped flag through renderer lookup and separation. LAB-2226: carry the optional failure notice renderer.",
         "packages/session-ui/src/tools/tool-renderer.tsx": "LAB-2394: forward the timeline's stopped flag to renderer lookup. LAB-2226: render receipt notices with the standard error card.",
+        "packages/session-ui/src/timeline-next/tools/context-group.tsx": "LAB-3283: keep non-tool items in an expanded group hidden from assistive technology and out of the tab order during a live turn.",
         "packages/session-ui/src/timeline-next/tools/tool-display.tsx": "LAB-2394: use the stopped flag declared in shared tool props. LAB-2226: render receipt notices with the standard error card.",
         "packages/session-ui/src/timeline-next/rules.ts": "LAB-2394: pass the stopped flag for grouping and limit the cancellation message fallback to shell.",
         "packages/app/e2e/utils/loginom-windows.ts": "C3.7b: simulate first save and schema replacement for the active package window alongside the confirmed copy path fixtures.",
@@ -790,9 +791,9 @@
         "packages/app/src/runtime/server/runtime.tsx": "LAB-2386: give each lookup its own deadline when checking whether a missing message belongs to a deleted conversation.",
         "packages/app/src/session/composer/region.tsx": "LAB-2985: use the same todo reader as the Files and steps panel.",
         "packages/session-ui/src/message/message-content.tsx": "LAB-2985: show the localized fork explanation in the menu so it is available on touch screens and to screen readers.",
-        "packages/app/e2e/regression/timeline-geometry.spec.ts": "LAB-3283: check the expanded tool group's accessible name during an active turn.",
-        "packages/session-ui/src/timeline-next/row.tsx": "Г1: expose controls on standalone tool rows during an active turn. LAB-3283: also expose tool groups.",
-        "packages/session-ui/src/timeline/session-timeline-row.tsx": "Г1: expose controls on standalone tool rows during an active turn. LAB-3283: also expose tool groups."
+        "packages/app/e2e/regression/timeline-geometry.spec.ts": "LAB-3283: check accessible names of collapsed and expanded tool groups and verify that live commentary is skipped by Tab and hidden from assistive technology.",
+        "packages/session-ui/src/timeline-next/row.tsx": "Г1: expose controls on standalone tool rows during an active turn. LAB-3283: expose tool groups and keep hidden content out of the tab order.",
+        "packages/session-ui/src/timeline/session-timeline-row.tsx": "Г1: expose controls on standalone tool rows during an active turn. LAB-3283: expose tool groups and keep hidden content out of the tab order."
       }
     },
     {
