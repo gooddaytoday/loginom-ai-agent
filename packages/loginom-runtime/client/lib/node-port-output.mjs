@@ -390,14 +390,14 @@ export function makeNodePortOutputCode(binding,request,options,quality=null) {
   ||typeof request.requireExactNumbers!=='boolean'
   ||request.execution?.verified!==true||request.execution.owner_verified!==true||request.execution.status!=='completed'
   ||typeof request.execution.execution_id!=='string'||typeof request.execution.process_id!=='string'||typeof request.execution.process_record_id!=='string'
-  ||!options||!['build,deadline,origin','build,cancelId,deadline,origin'].includes(Object.keys(options).sort().join(','))
+  ||!options||Object.keys(options).some(key=>!['build','deadline','origin','cancelId'].includes(key))
   ||Object.hasOwn(options,'cancelId')&&(!Number.isSafeInteger(options.cancelId)||options.cancelId<=0)
   ||typeof options.origin!=='string'||typeof options.build!=='string'||!Number.isSafeInteger(options.deadline))throw Error('Exact bounded completed port read required');
  if(quality&&(request.port!==4||typeof quality.binding_id!=='string'||typeof quality.read!=='function'||typeof quality.decode!=='function'))throw Error('Private Quality Moda capability required');
  return `async page=>(${readNodePortOutput.toString()})(page,${JSON.stringify(binding)},${JSON.stringify(request)},${JSON.stringify(options)},${readPreparedNodeContext.toString()},${readOutputContext.toString()},${decodePortCell.toString()},${readTreePortSource.toString()},${quality?JSON.stringify({binding_id:quality.binding_id,read:quality.read.toString(),decode:quality.decode.toString()}):'null'},${JSON.stringify(variantCapability)},${inspectCompletedPortExecution.toString()})`;
 }
 
-function inspectCompletedPortExecution({documentId,execution,nodeData},need,expected) {
+function inspectCompletedPortExecution({documentId,execution,nodeData,schemaLaunch},need,expected) {
  const trees=['ConsoleForm','MF;ConsoleForm'].flatMap(prefix=>
   [...document.querySelectorAll('[data-tid="'+prefix+';ProgressForm;trpProgress;treepanel;tree"]')]);
  need(trees.length===1,'execution_tree');
@@ -406,18 +406,38 @@ function inspectCompletedPortExecution({documentId,execution,nodeData},need,expe
  const prefix=documentId+':';need(execution.execution_id.startsWith(prefix),'foreign_execution');
  const parts=execution.execution_id.slice(prefix.length).split(':');
  need(parts.length===2&&String(root.internalId)===parts[0]&&/^[1-9][0-9]*$/.test(parts[1]),'execution_root_changed');
+ if(expected)need(store===expected.store&&root===expected.root,'binding_changed');
+ const executionGroup=BigInt(parts[1]);
  const records=[],parents=new Map(),seen=new Set();
- const walk=parent=>{need(Array.isArray(parent.childNodes),'process_children');for(const r of parent.childNodes){need(!seen.has(r)&&records.length<2000&&!r.data.loading,'process_bound');seen.add(r);records.push(r);parents.set(r,parent);walk(r);}};walk(root);
+ const walk=(parent,group)=>{
+  need(Array.isArray(parent.childNodes),'process_children');
+  for(const record of parent.childNodes){
+   need(!seen.has(record)&&records.length<2000&&!record.data.loading,'process_bound');
+   seen.add(record);records.push(record);parents.set(record,parent);
+   const ownerGroup=group??record;
+   // A native upstream launch can stale the label while the output stays readable.
+   if(schemaLaunch?.dependencies.has(record.data.ModelNode)){
+    const id=String(ownerGroup.data.id);
+    need(/^[1-9][0-9]*$/.test(id),'schema_process_group');
+    if(BigInt(id)>executionGroup){
+     schemaLaunch.invalidate();
+     need(false,'stale_schema_execution');
+    }
+   }
+   walk(record,ownerGroup);
+  }
+ };
+ walk(root);
  const groups=records.filter(r=>String(r.data.id)===parts[1]);
  need(groups.length===1&&parents.get(groups[0])===root&&groups[0].data.Status===3&&groups[0].data.ErrorDetails===''&&groups[0].data.loaded===true,'execution_incomplete');
  const own=records.filter(r=>r.data.ModelNode===nodeData),children=own.filter(r=>String(r.data.id)===execution.process_id&&String(r.internalId)===execution.process_record_id);
  need(children.length===1&&children[0].data.Status===3&&children[0].data.ErrorDetails===''
-  &&String(children[0].data.id).startsWith(parts[1]+'.')&&!own.some(r=>BigInt(String(r.data.id).split('.')[0])>BigInt(parts[1])),'stale_execution');
+  &&String(children[0].data.id).startsWith(parts[1]+'.')&&!own.some(r=>BigInt(String(r.data.id).split('.')[0])>executionGroup),'stale_execution');
  let ancestor=parents.get(children[0]);while(ancestor&&ancestor!==groups[0])ancestor=parents.get(ancestor);need(ancestor===groups[0],'execution_owner');
  const relevant=[groups[0],...own];
  const fingerprint=JSON.stringify(relevant.map(r=>[r.internalId,r.data.id,r.data.Status,r.data.ErrorDetails,r.data.loaded,r.data.ModelNode===nodeData]));
  if(expected){
-  need(store===expected.store&&root===expected.root&&fingerprint===expected.fingerprint
+  need(fingerprint===expected.fingerprint
    &&relevant.length===expected.records.length&&relevant.every((record,index)=>record===expected.records[index]),'binding_changed');
   return expected;
  }
@@ -489,8 +509,6 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
     process};
   };
   const same=(a,b)=>Object.keys(a).every(k=>a[k]===b[k]);
-  const links=new WeakMap();
-  let linked=false;
   const inputSource=()=>{
    try{
     const {root}=baseline.process;
@@ -535,18 +553,22 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
    return {helper,identity,interfaceId,treeInterface,treeInterfaceId,batchProxy,getValues:batchProxy?.GetValues,getValueAsString,session:value(dataSource,'$S'),owner:value(identity,'$OW'),object:value(identity,'$O'),outputIdentity,outputOwner:value(outputIdentity,'$OW'),outputObject:value(outputIdentity,'$O')};
   };
   const stable=()=>{need(same(baseline,snapshot()),'binding_changed');if(sourceBaseline){need(same(sourceBaseline,source()),'source_changed');if(sourceBaseline.interfaceId===116&&!cacheBaseline&&value(sourceBaseline.helper,'$FCacheInitialized')===true)cacheBaseline={data:value(sourceBaseline.helper,'$FData'),initialized:true};}if(cacheBaseline)need(value(sourceBaseline.helper,'$FData')===cacheBaseline.data&&value(sourceBaseline.helper,'$FCacheInitialized')===cacheBaseline.initialized,'cache_changed');};
-  let inputBefore;
+  let inputBefore,schemaLaunch;
   try {
    live();baseline=snapshot();
    if(q.captureInput&&target.kind!=='tree')inputBefore=inputSource();
-   const nativeLinks=baseline.diagram.FLinks?.FCollection;
-   if(!sampling&&target.kind!=='tree'&&Array.isArray(nativeLinks)&&nativeLinks.length<=400)for(const link of nativeLinks){
-    const input=link.FTargetPort,owner=input?.parent;
-    if(link.FSourcePort!==baseline.port||input?.FType!==0||input.FSubType!==1||!input.data||!input.FGuid
-     ||!owner?.data||!owner.FGuid||input.FCell?.parent!==owner.FCell)continue;
-    links.set(link,{input,owner,linkCell:link.FCell,inputCell:input.FCell,inputData:input.data,inputGuid:input.FGuid,
-     ownerCell:owner.FCell,ownerData:owner.data,ownerGuid:owner.FGuid});
-    linked=true;
+   if(!sampling&&target.kind!=='tree'){
+    const launch=baseline.prep.schemaLaunches?.get(b.node.node_id), process=baseline.process;
+    if(launch?.confirmed&&launch.node===baseline.node&&launch.diagram===baseline.diagram&&launch.workflow===baseline.workflow
+     &&launch.rootId===String(process.root.internalId)&&launch.current()
+     &&[...launch.outputs.values()].some(connection=>connection.output===baseline.port)){
+     const group=process.records[0];
+     const newGroups=process.root.childNodes.filter(record=>!launch.previousIds.includes(String(record.data.id)));
+     if(launch.group?launch.group===group:newGroups.length===1&&newGroups[0]===group){
+      launch.group=group;
+      schemaLaunch=launch;
+     }
+    }
    }
    acquiring=true;output=await baseline.portData.get_Output();acquiring=false;live();stable();
    acquiring=true;dataSource=await output.QueryInterface(target.kind==='tree'?bg.IBGDataTree:bg.IBGDataSource);acquiring=false;live();sourceBaseline=source();stable();
@@ -698,11 +720,12 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
   if(!result)return {verified:false,cleanup_complete:true,reason,...(readDiagnostic?{read_diagnostic:readDiagnostic}:{})};
   // Publish the native link bindings only after the outer node check succeeds.
   let schema_sequence;
-  if(linked&&Number.isSafeInteger(result.row_count)){
+  if(schemaLaunch&&Number.isSafeInteger(result.row_count)){
    const {prep,workflow,diagram,node,nodeCell,nodeData,port,portCell,portData,process}=baseline;
    schema_sequence=prep.schemaPortSequence=(prep.schemaPortSequence??0)+1;
-   prep.pendingSchemaPortReceipt={schema_sequence,workflow,diagram,node,nodeCell,nodeData,port,portCell,portData,process,links,inspect,
-    nodeGuid:b.node.node_id,port_guid:result.port_guid,row_count:result.row_count,
+   prep.pendingSchemaPortReceipt={schema_sequence,workflow,diagram,node,nodeCell,nodeData,port,portCell,portData,process,inspect,
+    launch:schemaLaunch,nodeGuid:b.node.node_id,port_guid:result.port_guid,row_count:result.row_count,
+    execution_started_at:schemaLaunch.startedAt,
     execution:{execution_id:result.execution_id,process_id:q.execution.process_id,process_record_id:q.execution.process_record_id}};
   }
   return {verified:true,cleanup_complete:true,output:result,schema_sequence,
@@ -716,7 +739,10 @@ export async function readNodePortOutput(page,binding,request,options,readNode=r
   const prep=globalThis.__loginomDockPreparationV1,pending=prep?.pendingSchemaPortReceipt;
   if(prep?.document!==document||prep.id!==documentId||pending?.schema_sequence!==sequence)return;
   delete prep.pendingSchemaPortReceipt;
-  if(verified)(prep.schemaPortReceipts??=new WeakMap()).set(pending.port,pending);
+  if(!verified||prep.schemaLaunches?.get(pending.nodeGuid)!==pending.launch||!pending.launch.current())return;
+  pending.inspect({documentId,execution:pending.execution,nodeData:pending.nodeData,schemaLaunch:pending.launch},
+   ok=>{if(!ok)throw Error('Schema execution changed');},pending.process);
+  (prep.schemaPortReceipts??=new WeakMap()).set(pending.port,pending);
  },{documentId:binding.document_id,sequence:schema_sequence,verified}).catch(()=>{});
  if(!verified)return {verified:false,cleanup_complete:sampling&&result.cleanup_complete,reason:'node_context_changed'};
  if(!result.verified)return result;

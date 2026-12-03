@@ -72,6 +72,7 @@ test("package RPCs confine window, path and saved snapshots to the full Location
               port_guid: "9dc72a3f-56bf-3bfc-84ec-f979daf4da6b",
             },
             last_execution_row_count: 0,
+            last_execution_started_at: Date.UTC(2026, 10, 27, 14, 5),
           },
         ],
       },

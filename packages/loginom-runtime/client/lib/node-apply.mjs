@@ -568,7 +568,10 @@ export async function applyNode({request, operation, handlers, drivers, record,
       return result;
     }
     if(!readingOnly){
-    await phase('input_mapping',ctx=>drivers.mapPorts(request.mappings.filter(m=>m.direction==='input'),ctx));
+    await phase('input_mapping',async ctx=>{
+      await drivers.noteSchemaSettingsChange?.(ctx);
+      return drivers.mapPorts(request.mappings.filter(m=>m.direction==='input'),ctx);
+    });
     await phase('open',ctx=>openRecovery?.wizard_open?openRecovery.value:drivers.openWizard(ctx));
     await phase('configure',ctx=>handler.configure(ctx,request.parameters,drivers));
     // A separate port wizard can open only after the node settings are saved.

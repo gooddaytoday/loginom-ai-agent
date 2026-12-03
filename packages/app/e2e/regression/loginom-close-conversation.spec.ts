@@ -530,10 +530,53 @@ test("deletes a conversation only after accepting the unsaved package decision",
   await expect(tab(page)).toHaveCount(0)
 })
 
+test("opens the delete conversation confirmation from the command palette at 390px", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const fixture = await openConversation(page, "clean")
+
+  await page.keyboard.press("ControlOrMeta+Shift+P")
+  const input = page.getByRole("combobox")
+  await expect(input).toBeFocused()
+  await input.fill("Удалить разговор")
+  await page.getByRole("option", { name: "Удалить разговор", exact: true }).click()
+
+  const confirm = deleteDialog(page)
+  await expect(confirm).toContainText(conversation.title)
+  await confirm.getByRole("button", { name: "Отмена", exact: true }).click()
+  await expect(confirm).toBeHidden()
+  await expectSessionTitle(page, conversation.title)
+  expect(fixture.removeRequests).toEqual([])
+})
+
 for (const viewport of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ]) {
+  for (const input of ["Enter", "Space", "click"]) {
+    test(`opens and dismisses sidebar conversation actions with ${input} at ${viewport.width}px`, async ({ page }) => {
+      await page.setViewportSize(viewport)
+      await openConversation(page, "clean", "saved", false, { sidebar: "conversation" })
+
+      if (viewport.width === 390) {
+        await page.getByRole("button", { name: "Вкладки", exact: true }).click()
+        const drawer = page.getByRole("dialog", { name: "Вкладки", exact: true })
+        await expect(drawer.getByRole("button", { name: "Новый разговор", exact: true })).toBeFocused()
+      }
+
+      const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
+      const actions = sidebar.getByRole("button", { name: `Действия — ${conversation.title}`, exact: true })
+      if (input === "click") await actions.click()
+      else await actions.press(input)
+
+      const remove = page.getByRole("menuitem", { name: "Удалить", exact: true })
+      await expect(remove).toBeVisible()
+      await expect(remove).toBeEnabled()
+      await page.keyboard.press("Escape")
+      await expect(remove).toBeHidden()
+      await expect(actions).toBeFocused()
+    })
+  }
+
   test(`deletes the active conversation from the sidebar after the package decision at ${viewport.width}px`, async ({
     page,
   }) => {

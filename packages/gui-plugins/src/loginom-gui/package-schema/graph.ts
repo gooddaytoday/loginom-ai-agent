@@ -131,7 +131,27 @@ export function buildDiagram(graph: Graph, parent?: Node) {
     const source = edge(link.source, "output")
     const target = edge(link.target, "input")
 
-    return source && target ? [{ source, target, link }] : []
+    if (!source || !target) return []
+
+    const bend = Math.max(32, Math.min(90, Math.abs(target.port.x - source.port.x) / 2))
+
+    const curve = { from: source.port, to: target.port, bend }
+    const steps = 16
+    // Pad the chords by the cubic's maximum horizontal interpolation error.
+    const error = (0.75 * Math.abs(curve.to.x - curve.from.x - 3 * bend)) / steps ** 2
+    const points = Array.from({ length: steps + 1 }, (_, step) => linkPoint(curve, step / steps))
+    const segments = points.slice(1).map((end, index) => {
+      const start = points[index]
+
+      return {
+        left: Math.min(start.x, end.x) - error,
+        right: Math.max(start.x, end.x) + error,
+        top: Math.min(start.y, end.y),
+        bottom: Math.max(start.y, end.y),
+      }
+    })
+
+    return [{ source, target, link, curve, segments }]
   })
 
   return {
@@ -143,6 +163,65 @@ export function buildDiagram(graph: Graph, parent?: Node) {
 }
 
 export type Diagram = ReturnType<typeof buildDiagram>
+
+export type LinkLabelAnchor = { x: number; y: number; width: number; compact: boolean }
+
+function linkPoint(
+  curve: { from: { x: number; y: number }; to: { x: number; y: number }; bend: number },
+  step: number,
+) {
+  const rest = 1 - step
+  const targetWeight = step ** 2 * (3 - 2 * step)
+
+  return {
+    x: curve.from.x + (curve.to.x - curve.from.x) * targetWeight + 3 * curve.bend * rest * step * (rest - step),
+    y: curve.from.y + (curve.to.y - curve.from.y) * targetWeight,
+  }
+}
+
+export function linkLabelAnchor(
+  diagram: Diagram,
+  link: Diagram["links"][number],
+  width: number | undefined,
+  occupied: readonly LinkLabelAnchor[],
+): LinkLabelAnchor | undefined {
+  const points = [0.5, 0.375, 0.625, 0.25, 0.75, 0.125, 0.875].map((step) => linkPoint(link.curve, step))
+
+  const fits = (point: (typeof points)[number], halfWidth: number) =>
+    point.x >= halfWidth &&
+    point.x <= diagram.width - halfWidth &&
+    diagram.nodes.every(
+      (node) =>
+        point.x + halfWidth <= node.x - 4 ||
+        point.x - halfWidth >= node.x + cardWidth + 4 ||
+        point.y + 12 <= node.y - 4 ||
+        point.y - 12 >= node.y + cardHeight + 4,
+    ) &&
+    occupied.every(
+      (label) => Math.abs(label.x - point.x) >= label.width / 2 + halfWidth + 4 || Math.abs(label.y - point.y) >= 28,
+    ) &&
+    diagram.links.every(
+      (other) =>
+        other === link ||
+        other.segments.every(
+          (segment) =>
+            point.x + halfWidth + 1 < segment.left ||
+            point.x - halfWidth - 1 > segment.right ||
+            point.y + 13 < segment.top ||
+            point.y - 13 > segment.bottom,
+        ),
+    )
+
+  if (width !== undefined) {
+    const point = points.find((point) => fits(point, width / 2))
+
+    if (point) return { ...point, width, compact: false }
+  }
+
+  const point = points.find((point) => fits(point, 12))
+
+  if (point) return { ...point, width: 24, compact: true }
+}
 
 // Components the Loginom runtime knows, by the stem of their names. A saved package names a component by its engine
 // class (`TBGFilterDataEngine`); the window by the runtime's handler id (`transform.filter_data`) or, for a component
