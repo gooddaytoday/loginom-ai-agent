@@ -32,6 +32,7 @@ export const Product = Object.freeze({
   support: "https://github.com/gooddaytoday/loginom-ai-agent/issues",
   artifactName: "loginom-ai-agent-${os}-${arch}.${ext}",
   connection: Object.freeze({ url: "https://app.loginom.ai", username: "user" }),
+  hub: Object.freeze({ url: "https://hub.loginom.ai/" }),
   stores: Object.freeze({ settings: "loginom-ai-agent.settings", updater: "loginom-ai-agent.updater" }),
   config: Object.freeze({
     directory: ".loginom-ai-agent",
@@ -52,6 +53,10 @@ export function productChannel(value: string | undefined) {
 
 export function productSlug(channel: keyof typeof Product.channels) {
   return channel === "prod" ? Product.slug : `${Product.slug}-${channel}`
+}
+
+export function desktopScheme(channel: keyof typeof Product.channels, platform: string) {
+  return platform === "win32" ? productSlug(channel) : Product.scheme
 }
 
 export function productName(channel: keyof typeof Product.channels) {

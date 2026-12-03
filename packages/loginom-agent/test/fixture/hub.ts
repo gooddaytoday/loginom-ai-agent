@@ -1,5 +1,6 @@
 import { generateKeyPairSync, sign } from "node:crypto"
 import { buildCatalog } from "@loginom-ai-agent/loginom-hub-schema/build"
+import { Metadata, MetadataKind, Signature } from "@tufjs/models"
 
 function signer() {
   const keys = generateKeyPairSync("ed25519")
@@ -17,7 +18,7 @@ const presets = {
 
 type Build = Parameters<typeof buildCatalog>[0]
 
-export function testCatalog() {
+export function testCatalog(historyFile: string) {
   const signers = {
     root: signer(),
     timestamp: signer(),
@@ -103,9 +104,10 @@ export function testCatalog() {
       },
     },
   ]
-  return (version: number, patch: Partial<Build> & { foreignVerifiedKey?: boolean } = {}) =>
+  const build = (version: number, patch: Partial<Build> & { foreignVerifiedKey?: boolean } = {}) =>
     buildCatalog({
       entries,
+      historyFile,
       revoked: [],
       signers: patch.foreignVerifiedKey
         ? { ...signers, verified: { ...signers.verified, sign: signers.community.sign } }
@@ -114,4 +116,42 @@ export function testCatalog() {
       version,
       ...patch,
     })
+
+  return Object.assign(build, {
+    async rotateRoot(version: number, rotateOnlineKeys = false) {
+      const current = Metadata.fromJSON(MetadataKind.Root, JSON.parse(Buffer.from((await build(1)).root).toString()))
+      const rootSigner = signer()
+      const next = await build(version, {
+        signers: {
+          ...signers,
+          root: rootSigner,
+          ...(rotateOnlineKeys ? { timestamp: signer(), snapshot: signer() } : {}),
+        },
+      })
+      const template = Metadata.fromJSON(MetadataKind.Root, JSON.parse(Buffer.from(next.root).toString()))
+      const rotated = Metadata.fromJSON(MetadataKind.Root, {
+        signed: { ...template.signed.toJSON(), version: 2 },
+        signatures: [],
+      })
+      rotated.sign(
+        (bytes) =>
+          new Signature({
+            keyID: template.signed.roles.root.keyIDs[0],
+            sig: Buffer.from(rootSigner.sign(bytes)).toString("hex"),
+          }),
+      )
+      rotated.sign(
+        (bytes) =>
+          new Signature({
+            keyID: current.signed.roles.root.keyIDs[0],
+            sig: Buffer.from(signers.root.sign(bytes)).toString("hex"),
+          }),
+        true,
+      )
+
+      const root = Buffer.from(JSON.stringify(rotated.toJSON()))
+      next.files.set("metadata/2.root.json", root)
+      return { root, files: next.files }
+    },
+  })
 }

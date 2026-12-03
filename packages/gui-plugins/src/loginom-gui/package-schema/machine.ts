@@ -1,3 +1,5 @@
+import { overlayWorkflows, pathIn } from "../compare-schemas"
+import type { ChangesWithSchema } from "../package-changes-data"
 import { guid, type Finding, type Node, type SessionSnapshot, type Snapshot, type StepNode, type Workflow } from "./contract"
 
 export type SessionTarget =
@@ -12,21 +14,37 @@ export type StoredRequest = { serverID: string; path: string; generation: number
 
 export type Request = SessionRequest | StoredRequest | { file: File }
 
+type Comparison = {
+  changes: ChangesWithSchema
+  overlay: ChangesWithSchema["schemaDiff"]["after"]
+  mode: "after" | "before"
+}
+
 export type State =
   | { status: "closed" }
   | { status: "loading" | "empty" | "failed"; request: Request }
   | { status: "missing"; request: Request; reason: "unavailable" | "otherSnapshot" | "saveRequired" | "removed" | "workspaceUnavailable" }
-  | { status: "ready"; request: Request; snapshot: Snapshot; path: readonly Workflow[]; selected?: number }
+  | {
+      status: "ready"
+      request: Request
+      snapshot: Snapshot
+      path: readonly Workflow[]
+      selected?: number
+      comparison?: Comparison
+    }
 
 export type LoadResult = Omit<SessionSnapshot, "reason"> & { reason?: SessionSnapshot["reason"] | "workspaceUnavailable" }
 
 export type Event =
   | { type: "open"; request: Request }
+  | { type: "open-changes"; request: SessionRequest; changes: ChangesWithSchema }
+  | { type: "mode"; mode: Comparison["mode"] }
   | ({ type: "loaded"; request: Request } & LoadResult)
   | { type: "failed"; request: Request }
   | { type: "close" }
   | { type: "module"; workflow: Workflow }
   | { type: "select"; index: number }
+  | { type: "focus"; guid: string }
   | { type: "enter"; workflow: Workflow }
   | { type: "leave" }
 
@@ -61,8 +79,43 @@ export function locateNode(snapshot: Snapshot, nodeGuid: string) {
   return findNodes(snapshot.workflows, match).next().value
 }
 
+export function locateSavedNode(snapshot: Snapshot, value: string) {
+  if (snapshot.source !== "saved") return
+  const target = guid(value) ?? value
+  const [match, duplicate] = findNodes(snapshot.workflows, (node) => node.guid === target)
+
+  if (!duplicate) return match
+}
+
 export function transition(state: State, event: Event): State {
   switch (event.type) {
+    case "open-changes": {
+      const { before, after } = event.changes.schemaDiff
+      const overlay = { ...after, workflows: overlayWorkflows(before.workflows, after.workflows) }
+
+      return {
+        status: "ready",
+        request: event.request,
+        snapshot: overlay,
+        path: overlay.workflows.slice(0, 1),
+        comparison: { changes: event.changes, overlay, mode: "after" },
+      }
+    }
+    case "mode": {
+      if (state.status !== "ready" || !state.comparison || state.comparison.mode === event.mode) return state
+      const snapshot = event.mode === "before" ? state.comparison.changes.schemaDiff.before : state.comparison.overlay
+      const path = pathIn(snapshot.workflows, state.path)
+      const guid = state.path.at(-1)?.nodes[state.selected ?? -1]?.guid
+      const index = guid ? path.at(-1)?.nodes.findIndex((node) => node.guid === guid && !node.boundary_role) : undefined
+
+      return {
+        ...state,
+        snapshot,
+        path,
+        selected: index === -1 ? undefined : index,
+        comparison: { ...state.comparison, mode: event.mode },
+      }
+    }
     case "open":
       return { status: "loading", request: event.request }
     case "close":
@@ -138,6 +191,13 @@ export function transition(state: State, event: Event): State {
       return state.status === "ready" ? { ...state, path: [event.workflow], selected: undefined } : state
     case "select":
       return state.status === "ready" ? { ...state, selected: event.index } : state
+    case "focus": {
+      if (state.status !== "ready") return state
+      const match = locateSavedNode(state.snapshot, event.guid)
+
+      return match ? { ...state, ...match } : state
+    }
+
     case "enter":
       return state.status === "ready" ? { ...state, path: [...state.path, event.workflow], selected: undefined } : state
     case "leave": {
