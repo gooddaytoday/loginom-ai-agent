@@ -1,4 +1,4 @@
-import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
+import * as HostNetwork from "./host-network.js"
 export * as AISDK from "./aisdk.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -168,7 +168,7 @@ function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Fetch) {
     if (tls && https && !certified) throw new Error("Client certificates aren't supported on this runtime")
     // A followed redirect keeps the TLS options, so it would present the client certificate to another host.
     if (certified) Object.assign(opts, certified.init, { redirect: "error" })
-    const send = ServiceHost.protectModelFetch(
+    const send = HostNetwork.protectModelFetch(
       certified ? certified.fetch : isFetch(customFetch) ? customFetch : outbound,
     )
     const middleware = httpMiddleware.getStore()

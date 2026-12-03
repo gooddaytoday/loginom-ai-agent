@@ -1,7 +1,7 @@
 export * as Shell from "./shell.js"
 
 import path from "path"
-import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
+import * as HostNetwork from "./host-network.js"
 import {
   Context,
   Deferred,
@@ -919,7 +919,7 @@ const layer = () =>
         }
         yield* annotate(info)
 
-        const online = yield* Effect.promise(ServiceHost.onlineSignal)
+        const online = yield* Effect.promise(HostNetwork.onlineSignal)
         if (online?.aborted)
           return yield* new AppProcess.AppProcessError({
             command: invocation.command,
@@ -930,7 +930,7 @@ const layer = () =>
             runFork(
               Effect.raceFirst(
                 wait(started.id).pipe(Effect.ignore),
-                ServiceHost.networkClosed(online).pipe(Effect.andThen(stop(started.id, "killed")), Effect.ignore),
+                HostNetwork.networkClosed(online).pipe(Effect.andThen(stop(started.id, "killed")), Effect.ignore),
               ),
             )
           return started

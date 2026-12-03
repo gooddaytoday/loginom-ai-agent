@@ -84,16 +84,32 @@ describe("serve on a 0.3.9/0.4 database", () => {
     db.close()
     const original = await hash(path.join(root, "loginom-ai-agent.db"))
 
-    const child = serve(root)
+    const child = serve(root, ["--service"])
     const url = await listening(child)
     if (url) child.kill("SIGTERM")
     const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
 
     expect(url).toBeUndefined()
     expect(stderr).toContain("could not be migrated, so the server does not start: cannot copy session zzz")
+    expect(JSON.parse(stderr.trimEnd().split("\n").at(-1) ?? "")).toEqual({
+      code: "LEGACY_MIGRATION_FAILED",
+      source: path.join(root, "loginom-ai-agent.db"),
+      state: "preserved",
+      files: ["loginom-ai-agent.db"],
+    })
     expect(code).toBe(1)
     expect(await hash(path.join(root, "loginom-ai-agent.db"))).toBe(original)
-    expect((await fs.readdir(root)).filter((name) => name.includes(".db"))).toEqual(["loginom-ai-agent.db"])
+    expect((await fs.readdir(root)).filter((name) => name.endsWith(".db"))).toEqual(["loginom-ai-agent.db"])
+
+    const restarted = serve(root, ["--service"])
+    const restartedUrl = await listening(restarted)
+    if (restartedUrl) restarted.kill("SIGTERM")
+    const [restartedStderr, restartedCode] = await Promise.all([new Response(restarted.stderr).text(), restarted.exited])
+
+    expect(restartedUrl).toBeUndefined()
+    expect(restartedCode).toBe(1)
+    expect(restartedStderr).toContain("The previous migration did not finish")
+    expect(await hash(path.join(root, "loginom-ai-agent.db"))).toBe(original)
   }, 60_000)
 })
 
@@ -105,9 +121,9 @@ async function profile(version: "0.3.9" | "0.4") {
   return root
 }
 
-function serve(root: string) {
+function serve(root: string, args: string[] = []) {
   // The CLI entry needs the preload from this package's bunfig.toml.
-  return Bun.spawn([process.execPath, path.join(cli, "src/index.ts"), "serve", "--port", "0"], {
+  return Bun.spawn([process.execPath, path.join(cli, "src/index.ts"), "serve", "--port", "0", ...args], {
     cwd: cli,
     env: isolatedEnv(root, { LOGINOM_AI_AGENT_PASSWORD: password }),
     stdout: "pipe",

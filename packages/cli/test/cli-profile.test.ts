@@ -146,6 +146,23 @@ describe("the writer latch", () => {
     await held.release()
   })
 
+  test.each(["", '{"pid":', "3c46b7d1-1dc4-4f69-89ea-a4ed70a6ac11"])(
+    "the writer latch explains manual recovery for an empty, truncated or nonce-only owner (%j)",
+    async (contents) => {
+      const root = await temporary()
+      const lock = path.join(root, ".writer")
+      const ownerFile = path.join(lock, "owner")
+      await fs.mkdir(lock)
+      await fs.writeFile(ownerFile, contents)
+
+      const error = await CliProfile.take(root, false).catch((cause) => cause)
+      expect(error).toBeInstanceOf(CliProfile.Busy)
+      expect(error.message).toContain("The writer latch owner cannot be verified")
+      expect(error.message).toContain(`confirm that no process is using this profile before removing ${lock}`)
+      expect(await fs.readFile(ownerFile, "utf8")).toBe(contents)
+    },
+  )
+
   test("a live owner, a 0.4 latch and a latch without an owner are never taken; a foreign owner is never removed", async () => {
     const root = await temporary()
     const lock = path.join(root, ".writer")

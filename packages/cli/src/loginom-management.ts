@@ -13,6 +13,8 @@ import { Option, Schema } from "effect"
 import { hostError } from "@loginom-ai-agent/loginom-host/errors"
 import { Loginom } from "@loginom-ai-agent/loginom-host/loginom"
 import { launchNodeHost, NodeHostStartupError } from "@loginom-ai-agent/loginom-host/node-client"
+import { networkRevoked } from "@loginom-ai-agent/product/loopback"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { CliProfile } from "./profile"
 import { CliResources } from "./resources"
 
@@ -58,7 +60,7 @@ export async function command(args: string[]) {
     return undefined
   })
   if (!latch) return 3
-  const code = await manage(parsed, paths.loginom).catch(async (error: unknown) => {
+  const code = await manage(parsed, paths).catch(async (error: unknown) => {
     if (error instanceof Error && error.message === "LOGINOM_HOST_CLEANUP_FAILED") return error
     await latch.release()
     throw error
@@ -73,14 +75,14 @@ export async function command(args: string[]) {
   return code
 }
 
-async function manage(parsed: NonNullable<ReturnType<typeof parse>>, root: string) {
+async function manage(parsed: NonNullable<ReturnType<typeof parse>>, paths: ReturnType<typeof CliProfile.apply>) {
   const format = parsed.values.format
   const bundle = await resources().catch((error: Error) => error)
   if (bundle instanceof Error) return failure(bundle, format)
   const host = await launchNodeHost({
     node: bundle.node,
     entry: bundle.entry,
-    root,
+    root: paths.loginom,
     resources: bundle.resources,
     headless: parsed.values.headless && !parsed.values["no-headless"],
     environment: process.env,
@@ -110,6 +112,7 @@ async function manage(parsed: NonNullable<ReturnType<typeof parse>>, root: strin
       return result.state === "recoverable-error" || result.failure ? 1 : 0
     }
     const result = await loginomManagement(host, action, {
+      config: paths.config,
       stdinJSON: parsed.values["stdin-json"],
       acknowledge: parsed.values.acknowledge,
       ids: parsed.positionals.slice(2),
@@ -306,6 +309,7 @@ export async function loginomManagement(
   host: Pick<Awaited<ReturnType<typeof launchNodeHost>>, "request">,
   command: string,
   options: {
+    config: string
     stdinJSON: boolean
     acknowledge: boolean
     ids?: string[]
@@ -333,27 +337,50 @@ export async function loginomManagement(
   }
   if (command === "check") {
     if (!current.generation) throw new Error("LOGINOM_CONFIG_REQUIRED")
-    const checked = validation(await host.request("connection.check", setupCandidate("{}", current)))
-    if (Option.isNone(checked)) throw new Error("LOGINOM_REPLY_INVALID")
+    const checked = await checkConnection(host, setupCandidate("{}", current), options.config)
     return {
       ok: true,
       code: "LOGINOM_CONNECTION_VALID",
       help: { state: "ready" },
-      browser: checked.value.browser ?? { state: "unknown" },
+      browser: checked.browser ?? { state: "unknown" },
     }
   }
   if (command !== "setup") throw new Error("CLI_ARGUMENT_INVALID")
   const candidate = options.stdinJSON ? setupCandidate(await readSetup(), current) : await interactiveSetup(current)
   await host.request("connection.verify-resources", {})
-  const checked = validation(await host.request("connection.check", candidate))
-  if (Option.isNone(checked)) throw new Error("LOGINOM_REPLY_INVALID")
+  const checked = await checkConnection(host, candidate, options.config)
   const saved = view(
-    await host.request("connection.save", { revision: current.revision, validationId: checked.value.validationId }),
+    await host.request("connection.save", { revision: current.revision, validationId: checked.validationId }),
   )
   if (Option.isNone(saved)) throw new Error("LOGINOM_REPLY_INVALID")
   if (saved.value.failure) throw new Error(saved.value.failure, { cause: saved.value.cleanupFailure })
   if (saved.value.state === "recoverable-error") throw new Error("LOGINOM_RECOVERY_REQUIRED")
   return saved.value
+}
+
+async function checkConnection(
+  host: Parameters<typeof loginomManagement>[0],
+  candidate: Loginom.Candidate,
+  config: string,
+) {
+  const network = NetworkMode.live(config)
+  const snapshot = await network.snapshot()
+  const monitor = new AbortController()
+  const signal = AbortSignal.any([snapshot.outbound, monitor.signal])
+  // A standalone command has no service polling the active machine policy.
+  const refresh = setInterval(() => {
+    void network.snapshot().catch(() => monitor.abort(Error(networkRevoked)))
+  }, 1000).unref()
+  try {
+    const checked = validation(await host.request("connection.check", {
+      ...candidate, networkMode: snapshot.mode, allowedOrigins: NetworkMode.origins(snapshot),
+    }, 240_000, signal))
+    signal.throwIfAborted()
+    if (Option.isNone(checked)) throw new Error("LOGINOM_REPLY_INVALID")
+    return checked.value
+  } finally {
+    clearInterval(refresh)
+  }
 }
 
 async function readSetup() {

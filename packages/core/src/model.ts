@@ -1,4 +1,4 @@
-import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
+import * as HostNetwork from "./host-network.js"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
@@ -188,7 +188,7 @@ const layer = Layer.effect(
     // An unedited model keeps its shared definition object across rebuilds, so its merged output is reusable.
     const merged = new WeakMap<Info, { provider: Provider.Info | undefined; model: Info }>()
     const read = Effect.fn("Model.snapshot")(function* () {
-      const freeDisabled = disableFree || ((yield* Effect.promise(ServiceHost.onlineSignal))?.aborted ?? false)
+      const freeDisabled = disableFree || ((yield* Effect.promise(HostNetwork.onlineSignal))?.aborted ?? false)
       while (true) {
         const current = yield* providers.snapshot()
         if (input !== current) {

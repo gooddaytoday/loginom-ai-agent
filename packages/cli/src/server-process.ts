@@ -4,6 +4,7 @@ import { NodeServices } from "@effect/platform-node"
 import { withBundledRipgrep } from "@loginom-ai-agent/loginom-host/bundled-ripgrep"
 import { liveServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
 import { Service } from "@opencode/client/effect/service"
+import * as HostNetwork from "@opencode/core/host-network"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { LOGINOM_AI_AGENT_ARTIFACT, LOGINOM_AI_AGENT_CHANNEL, LOGINOM_AI_AGENT_VERSION } from "./version"
@@ -22,6 +23,7 @@ import { ServiceRegistration } from "./services/service-registration"
 import { RemoteTunnel } from "./services/remote-tunnel"
 import { WebUi } from "./services/web-ui"
 import { databasePath } from "./database-path"
+import { announceMigrationWait } from "./migration-wait"
 import { CliProfile } from "./profile"
 import { CliResources } from "./resources"
 import { NetworkMode } from "./network-mode"
@@ -116,7 +118,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         yield* RetainedImage.retain(global.cache, "service")
       // Loginom AI Agent (B3.1b): a 0.3.9/0.4 database at this path is migrated before v2 opens it, or the start fails.
       const { LegacyMigrate } = yield* Effect.promise(() => import("@opencode/server/legacy-migrate"))
-      yield* LegacyMigrate.guard(databasePath(global.data))
+      // Older standalone profiles may already contain an interrupted explicit migration with no attempt record.
+      yield* LegacyMigrate.guard(databasePath(global.data), profile !== undefined, announceMigrationWait)
       // Loginom AI Agent (B2.7a2, B2.7a2b): a built product CLI takes the resources next to its binary, or stops here.
       const browserRecovery = profile ? yield* CliResources.apply() : false
       // Loginom AI Agent (B2.7a10b): as in 0.4, glob and grep find the resources' rg on PATH before core downloads one.
@@ -156,6 +159,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       // Loginom AI Agent (B2.3): the product's Loginom Host lives as long as this server. It recovers the leases a stopped
       // process left before any Location activates or a suspended session resumes.
       const { ServiceHost } = yield* Effect.promise(() => import("@loginom-ai-agent/loginom-agent/host"))
+      yield* Effect.acquireRelease(Effect.sync(() => HostNetwork.register(ServiceHost)), (release) => Effect.sync(release))
       const host = yield* Effect.acquireRelease(
         Effect.promise(() =>
           // A CLI profile keeps its Host in `<root>/loginom`, next to the connection 0.4 saved there.
