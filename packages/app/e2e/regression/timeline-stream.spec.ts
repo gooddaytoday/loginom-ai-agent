@@ -5197,19 +5197,67 @@ for (const width of [1280, 390]) {
       ],
     })
 
-    await expect(page.getByText("Узел не выполнился: В источнике отсутствует столбец «Дата»")).toBeVisible()
-    await expect(page.getByText("Loginom сообщил после запуска: Нет доступа к источнику")).toBeVisible()
-    await expect(page.getByText("Хост Loginom уже выполняет другой запрос", { exact: true })).toBeVisible()
-    await expect(page.getByText("Узел не выполнился: Поле «Выручка» не найдено")).toBeVisible()
-    await expect(page.getByText(/Не удалось сверить состояние схемы Loginom/)).toBeVisible()
-    await expect(page.getByText(
-      "Вы изменили схему во время шага: шаг остановлен, ваши правки остались в окне",
-      { exact: true },
-    )).toBeVisible()
-    await expect(page.getByRole("button", { name: "Показать на схеме" })).toHaveCount(0)
-    await expect(page.getByText("LOGINOM_CALL_BUSY")).toHaveCount(0)
-    await expect(page.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
+    const scroller = page.locator('[data-slot="session-timeline-scroll"] > [data-scrollable]')
+    const pending = scroller.locator('[data-timeline-part-id="prt_old_pending"]')
+    await expect(pending.getByText("Получил промежуточный результат Loginom", { exact: true })).toBeVisible()
     await expect(page.getByText(/Агент работает в окне Loginom/)).toHaveCount(0)
+
+    const diagramLink = page.getByRole("button", { name: "Показать на схеме" })
+    const busyCode = page.getByText("LOGINOM_CALL_BUSY")
+    await expect(diagramLink).toHaveCount(0)
+    await expect(busyCode).toHaveCount(0)
+
+    // The conversation opens at its newest row. Walk backwards through the virtualized failures.
+    for (const [id, text] of [
+      ["prt_manual_edit", "Вы изменили схему во время шага: шаг остановлен, ваши правки остались в окне"],
+      ["prt_graph_conflict", /Не удалось сверить состояние схемы Loginom/],
+      ["prt_unbound_failure", "Узел не выполнился: Поле «Выручка» не найдено"],
+      ["prt_host_failure", "Хост Loginom уже выполняет другой запрос"],
+      ["prt_launch_message", "Loginom сообщил после запуска: Нет доступа к источнику"],
+      ["prt_node_failure", "Узел не выполнился: В источнике отсутствует столбец «Дата»"],
+    ] as const) {
+      const row = scroller.locator(`[data-timeline-part-id="${id}"]`)
+      await expect
+        .poll(async () => {
+          if (await row.count()) return true
+
+          await scroller.evaluate((element) => element.scrollBy({ top: -element.clientHeight / 2, behavior: "instant" }))
+
+          return false
+        }, { message: `Mount failure row ${id} by scrolling up` })
+        .toBe(true)
+
+      const message = row.getByText(text, { exact: true })
+      await message.scrollIntoViewIfNeeded()
+      await expect(message).toBeVisible()
+      await expect(message).toBeInViewport({ ratio: 1 })
+      await expect(diagramLink).toHaveCount(0)
+      await expect(busyCode).toHaveCount(0)
+
+      if (width === 390) {
+        expect(await scroller.evaluate((element) => element.scrollWidth - element.clientWidth), id).toBe(0)
+        expect(await row.evaluate((element) => element.scrollWidth - element.clientWidth), id).toBe(0)
+
+        // The virtual row clips overflow, so also check the actual text fragments.
+        const layout = await message.evaluate((element) => {
+          const bounds = element.getBoundingClientRect()
+          const range = document.createRange()
+          range.selectNodeContents(element)
+          const lines = [...range.getClientRects()]
+
+          return {
+            fits: lines.length > 0 && lines.every((line) => line.left >= bounds.left - 1 && line.right <= bounds.right + 1),
+            rows: new Set(lines.map((line) => Math.round(line.top))).size,
+          }
+        })
+
+        expect(layout.fits, id).toBe(true)
+
+        if (id === "prt_manual_edit") expect(layout.rows, id).toBeGreaterThan(1)
+      }
+    }
+
+    if (width === 390) expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
     await page.screenshot({ path: testInfo.outputPath(`loginom-failures-${width}.png`), animations: "disabled" })
   })
 }
