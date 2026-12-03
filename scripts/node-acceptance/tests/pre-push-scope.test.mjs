@@ -15,7 +15,7 @@ function classify(input) {
 
 test('skips typecheck only for a nonempty list of documentation paths', () => {
   assert.equal(classify('docs/studio-capabilities/index.tsv\nREADME.md\n'), 10);
-  assert.equal(classify('docs/map.md\npackages/example/index.mjs\n'), 0);
+  assert.equal(classify('docs/map.md\nsrc/example.mjs\n'), 0);
   assert.equal(classify(''), 0);
   assert.equal(classify('\n'), 0);
   assert.equal(classify(' docs/example.mjs\n'), 0);
