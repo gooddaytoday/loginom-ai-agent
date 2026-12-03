@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { isAbsolute } from "node:path"
 import { networkRevoked } from "@loginom-ai-agent/product/loopback"
+import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
 import { createLoginomHost } from "./host"
@@ -43,11 +44,11 @@ const port: HostPort = {
   start() {},
 }
 const probeInput = Schema.decodeUnknownSync(Schema.Struct({ allowedOrigins: Schema.optionalKey(Schema.Array(Schema.String)) }))
-const settingsCandidate = Schema.decodeUnknownOption(Schema.Struct({
+const candidate = Schema.decodeUnknownOption(Schema.Struct({
   ...Loginom.Candidate.fields,
+  networkMode: Schema.optionalKey(MachinePolicy.Network),
   allowedOrigins: Schema.optionalKey(Schema.Array(Schema.String)),
 }))
-const candidate = Schema.decodeUnknownOption(Loginom.Candidate)
 const save = Schema.decodeUnknownOption(Loginom.Save)
 const turn = Schema.decodeUnknownOption(
   Schema.Struct({ id: Schema.String, session: Schema.NonEmptyString, active: Schema.Boolean }),
@@ -305,13 +306,17 @@ async function dispatch(message: unknown) {
       else events.emit("message", { data: message })
       return
     }
-    if (message.method === "connection.settings.check") {
-      const value = settingsCandidate(input)
+    if (message.method === "connection.settings.check" || message.method === "connection.check") {
+      const value = candidate(input)
       if (Option.isNone(value)) throw new Error("LOGINOM_CANDIDATE_INVALID")
       const controller = new AbortController()
       cancellable.set(message.id, controller)
       try {
-        const result = await state.host.api.check(value.value, true, controller.signal, value.value.allowedOrigins)
+        const { networkMode, allowedOrigins } = value.value
+        // The private caller must explicitly admit Internet access. Without admission, only loopback is allowed.
+        const origins = networkMode === "online" ? undefined : networkMode === "intranet" ? allowedOrigins ?? [] : []
+        const settings = message.method === "connection.settings.check"
+        const result = await state.host.api.check(value.value, settings, controller.signal, origins)
         reply({ id: message.id, result })
       } finally {
         cancellable.delete(message.id)
@@ -384,11 +389,6 @@ async function management(method: string, input: unknown, host: Awaited<ReturnTy
     if (Option.isNone(value)) throw new Error("LOGINOM_INPUT_INVALID")
     host.turn(value.value.id, chatId(value.value.session), value.value.active)
     return {}
-  }
-  if (method === "connection.check") {
-    const value = candidate(input)
-    if (Option.isNone(value)) throw new Error("LOGINOM_CANDIDATE_INVALID")
-    return host.api.check(value.value)
   }
   if (method === "connection.save" || method === "connection.settings.save") {
     const value = save(input)

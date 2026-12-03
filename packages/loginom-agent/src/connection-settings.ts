@@ -98,9 +98,9 @@ export function connectionSettings(
     async check(candidate: Candidate, context: { signal: AbortSignal }) {
       try {
         if (!Schema.is(Address)(candidate.url)) return { ok: false, issue: "invalidAddress" }
-        const { input, lifetime } = await connectionAdmission(context.signal)
+        const { network, input, lifetime } = await connectionAdmission(context.signal)
         const { validationId, expiresAt } = Schema.decodeUnknownSync(Loginom.Validation)(
-          await request("connection.settings.check", { ...candidate, ...input }, 240_000, lifetime),
+          await request("connection.settings.check", { ...candidate, ...input, networkMode: network?.mode }, 240_000, lifetime),
         )
         lifetime.throwIfAborted()
         return { ok: true, value: { validationId, expiresAt } }
@@ -133,11 +133,10 @@ export function connectionSettings(
 
 async function connectionAdmission(signal: AbortSignal) {
   const network = await ServiceHost.networkSnapshot()
+  const allowedOrigins = network && NetworkMode.origins(network)
   return {
     network,
-    input: network && network.mode !== "online"
-      ? { allowedOrigins: network.mode === "intranet" ? NetworkMode.destinations(network.policy) : [] }
-      : {},
+    input: allowedOrigins ? { allowedOrigins } : {},
     lifetime: network ? AbortSignal.any([signal, network.outbound]) : signal,
   }
 }

@@ -506,7 +506,7 @@ for (const result of ["blocked", "no-receipt"] as const) {
     fixture.releaseSave.resolve()
 
     await expect(page.getByText("Не удалось подтвердить сохранение и закрытие пакета в Loginom.")).toBeVisible()
-    await expect(page.getByText("Разговор остался открыт.")).toBeVisible()
+    await expect(page.getByText("Разговор остаётся открытым.")).toBeVisible()
     await expect(page).toHaveURL(sessionHref(conversation.id))
     await expect(tab(page)).toBeVisible()
     expect(fixture.decisions).toEqual(["save"])

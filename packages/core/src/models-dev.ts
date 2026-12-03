@@ -32,7 +32,7 @@ import { Variant } from "./variant.js"
 import { KV } from "./kv.js"
 import snapshotText from "./models-dev/snapshot.txt" with { type: "text" }
 import { isV1, toV2 } from "./models-dev/v1.js"
-import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
+import * as HostNetwork from "./host-network.js"
 
 // Only the fields opencode reads are decoded. Unknown keys are ignored, and a model that
 // doesn't match is skipped rather than failing the whole catalog.
@@ -623,7 +623,7 @@ export const layer = (options?: Options) =>
         )
 
       const fetchApi = Effect.fn("ModelsDev.fetchApi")(function* (etag?: string) {
-        const online = yield* Effect.promise(ServiceHost.onlineSignal)
+        const online = yield* Effect.promise(HostNetwork.onlineSignal)
         if (online?.aborted) return yield* new NetworkClosed()
         const request = fetchPath(catalogPath, etag).pipe(
           // A custom mirror may only serve the v1 catalog, which is converted when decoded.
@@ -633,7 +633,7 @@ export const layer = (options?: Options) =>
             () => fetchPath("/api.json", etag),
           ),
         )
-        return yield* (online ? Effect.raceFirst(request, ServiceHost.networkClosed(online).pipe(Effect.andThen(new NetworkClosed()))) : request)
+        return yield* (online ? Effect.raceFirst(request, HostNetwork.networkClosed(online).pipe(Effect.andThen(new NetworkClosed()))) : request)
       })
 
       const loadFromFile = options?.file
@@ -700,7 +700,7 @@ export const layer = (options?: Options) =>
       const get = (): Effect.Effect<readonly Snapshot[]> => cachedGet
 
       const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false, checkAvailability = false) {
-        if ((yield* Effect.promise(ServiceHost.onlineSignal))?.aborted) return
+        if ((yield* Effect.promise(HostNetwork.onlineSignal))?.aborted) return
         yield* lock
           .withPermit(
             Effect.gen(function* () {
@@ -756,7 +756,7 @@ export const layer = (options?: Options) =>
         refresh,
         remoteAvailable: refreshEnabled
           ? Effect.gen(function* () {
-              const online = yield* Effect.promise(ServiceHost.onlineSignal)
+              const online = yield* Effect.promise(HostNetwork.onlineSignal)
               if (online?.aborted) return false
               yield* refresh(false, true)
               return !online?.aborted && (checked?.available ?? false)

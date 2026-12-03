@@ -7,6 +7,7 @@ import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
 import { randomBytes } from "crypto"
 import path from "path"
 import { selfCommand } from "../util/process"
+import { forwardMigrationWait } from "../migration-wait"
 import { RemoteTunnel } from "./remote-tunnel"
 
 // The CLI's service configuration file, plus the Service.EnsureOptions binding that
@@ -157,6 +158,7 @@ export const options = Effect.fnUntraced(function* (input: { readonly checkVersi
     version: input.checkVersion ? LOGINOM_AI_AGENT_VERSION : undefined,
     env: processEnv((yield* read()).env),
     command: [...selfCommand(), "serve", "--service"],
+    onStderrLine: forwardMigrationWait,
   }
 })
 

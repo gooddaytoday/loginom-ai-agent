@@ -1,4 +1,4 @@
-import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
+import * as HostNetwork from "./host-network.js"
 export * as ModelResolver from "./model-resolver.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -498,10 +498,10 @@ export const layer = Layer.effect(
         ...selectedVariant,
         settings: Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings)),
       }
-      const network = yield* Effect.promise(ServiceHost.networkSnapshot)
+      const network = yield* Effect.promise(HostNetwork.networkSnapshot)
       const endpoint = runtimeInfo.settings?.baseURL
       const url = typeof endpoint === "string" ? URL.parse(endpoint) : null
-      if (network && url && !ServiceHost.allowsDestination(network, url)) return yield* blocked(runtimeInfo)
+      if (network && url && !HostNetwork.allowsDestination(network, url)) return yield* blocked(runtimeInfo)
       const connection = yield* integrations.connection.active(
         provider?.integrationID ?? Integration.ID.make(selected.providerID),
       )
@@ -522,14 +522,14 @@ export const layer = Layer.effect(
           : model
       const route = authenticated.route
       const transportFetch = transportFetches.map((resolve) => resolve(runtimeInfo)).find((fetch) => fetch !== undefined)
-      const guardedFetch = transportFetch && Object.assign(ServiceHost.protectModelFetch(transportFetch), {
+      const guardedFetch = transportFetch && Object.assign(HostNetwork.protectModelFetch(transportFetch), {
         preconnect: transportFetch.preconnect,
       })
       const runtime = LanguageModel.update(authenticated, {
         route: {
           ...route,
           prepareTransport: (body, request, options) =>
-            Effect.promise(ServiceHost.networkSnapshot).pipe(Effect.flatMap((network) =>
+            Effect.promise(HostNetwork.networkSnapshot).pipe(Effect.flatMap((network) =>
               route.prepareTransport(
                 body,
                 guardedFetch ? { ...request, fetch: guardedFetch } : request,
@@ -537,9 +537,9 @@ export const layer = Layer.effect(
               ),
             )),
           streamPrepared: (prepared, request, transport, options) =>
-            Stream.unwrap(Effect.promise(ServiceHost.networkSnapshot).pipe(Effect.map((network) => {
+            Stream.unwrap(Effect.promise(HostNetwork.networkSnapshot).pipe(Effect.map((network) => {
               const stream = route.streamPrepared(prepared, request, transport, options)
-              return network ? stream.pipe(Stream.interruptWhen(ServiceHost.networkClosed(network.outbound))) : stream
+              return network ? stream.pipe(Stream.interruptWhen(HostNetwork.networkClosed(network.outbound))) : stream
             }))),
         },
       })

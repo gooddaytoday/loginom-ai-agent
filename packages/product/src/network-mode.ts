@@ -21,8 +21,12 @@ export function destinations(policy: MachinePolicy.Result) {
   return policy.kind === "valid" ? (policy.fields.allowedDestinations ?? []).map((value) => new URL(value).origin) : []
 }
 
-export function allows({ mode, policy }: Snapshot, url: URL) {
-  return allowsOrigin(url, mode === "online" ? undefined : mode === "intranet" ? destinations(policy) : [])
+export function origins({ mode, policy }: Snapshot) {
+  return mode === "online" ? undefined : mode === "intranet" ? destinations(policy) : []
+}
+
+export function allows(snapshot: Snapshot, url: URL) {
+  return allowsOrigin(url, origins(snapshot))
 }
 
 // The settings use a separate profile file so they cannot overwrite concurrent edits to permissions and providers.

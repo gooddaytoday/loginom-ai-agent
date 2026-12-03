@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { once } from "node:events"
 import { constants } from "node:fs"
 import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
@@ -12,6 +13,8 @@ const browser =
   process.env.LOGINOM_DOCK_TEST_BROWSER ||
   (process.env.PLAYWRIGHT_BROWSERS_PATH &&
     join(process.env.PLAYWRIGHT_BROWSERS_PATH, `chromium-${release.chromiumRevision}`, "chrome-linux64", "chrome"))
+const explicitBrowser = process.env.LOGINOM_DOCK_TEST_BROWSER
+let explicitBrowserDigest: Promise<string> | undefined
 export const hasConnectionFixture = process.platform === "linux" && process.arch === "x64" && Boolean(browser)
 
 export async function loginomConnectionFixture(
@@ -29,6 +32,9 @@ export async function loginomConnectionFixture(
     await cp(dirname(browser), join(resources, "browsers"), { ...copy, recursive: true })
     await symlink(resolve(import.meta.dir, "../../../loginom-runtime"), join(resources, "runtime"))
     await writeHelp(join(resources, "help"))
+    const browserDigest = explicitBrowser
+      ? await (explicitBrowserDigest ??= readFile(explicitBrowser).then((bytes) => createHash("sha256").update(bytes).digest("hex")))
+      : release.browserSha256
     await writeFile(
       join(resources, "resource-manifest.json"),
       JSON.stringify({
@@ -40,7 +46,7 @@ export async function loginomConnectionFixture(
         actionManifestSha256: release.actionManifestSha256,
         files: [
           { path: "bin/node", sha256: release.nodeSha256 },
-          { path: browserFile, sha256: release.browserSha256 },
+          { path: browserFile, sha256: browserDigest },
         ],
       }),
     )
@@ -63,10 +69,11 @@ export async function loginomConnectionFixture(
 }
 
 export async function serveLoginomConnection(options: {
+  hostname?: string
   packages?: Readonly<Record<string, { file: string; name: string }>>
   onOpen?: (path: string) => void
   beforeNavigationReply?: () => Promise<void>
-  beforeLoginReply?: (username: string) => Promise<void>
+  beforeLoginReply?: (username: string, response: ServerResponse) => Promise<void>
 } = {}) {
   const packages = options.packages && new Map(Object.entries(options.packages))
   const directories = new Set(["/common", "/first-user", "/second-user", ...Array.from(packages?.keys() ?? [], posix.dirname)])
@@ -108,7 +115,7 @@ export async function serveLoginomConnection(options: {
             fields.get("password") !== "fixture-password"
           )
             return response.writeHead(403).end()
-          await options.beforeLoginReply?.(username)
+          await options.beforeLoginReply?.(username, response)
           logins.push({
             username,
             cookie: `fixture-auth=${logins.length + 1}`,
@@ -221,12 +228,12 @@ export async function serveLoginomConnection(options: {
     }
   }
   try {
-    server.listen(0, "127.0.0.1")
+    server.listen(0, options.hostname ?? "127.0.0.1")
     await once(server, "listening")
     const address = server.address()
     if (!address || typeof address === "string") throw Error("Missing fixture server address")
     return {
-      url: `http://127.0.0.1:${address.port}/app/`,
+      url: `http://${address.address}:${address.port}/app/`,
       requests,
       logins,
       sessions,
