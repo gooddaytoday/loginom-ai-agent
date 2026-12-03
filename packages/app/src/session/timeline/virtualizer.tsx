@@ -8,7 +8,7 @@ import {
 } from "@tanstack/solid-virtual"
 import { isScrollKeyTarget, scrollKey, scrollKeyOwner, ScrollView } from "@opencode/ui/scroll-view"
 import { Predicate } from "effect"
-import { Timeline, TimelineRow } from "@opencode/session-ui/timeline/projection"
+import { Timeline, TimelineRow, type PartRef } from "@opencode/session-ui/timeline/projection"
 import { useLanguage } from "@/runtime/i18n/language"
 import {
   batch,
@@ -107,6 +107,7 @@ type Input = {
   /** Whether what the user opened or closed survives a change of detail setting, as in the New timeline. */
   keepsDisclosure?: boolean
   projection: Projection
+  revealActivity?: (matches: (ref: PartRef) => boolean) => void
   working: Accessor<boolean>
   showHeader: Accessor<boolean>
   extraHeaderHeight?: Accessor<number>
@@ -573,6 +574,8 @@ export function createTimelineVirtualizer(input: Input) {
       )
     }
 
+    input.revealActivity?.(matches)
+
     const found = input.projection
       .rows()
       .flatMap((row) =>
@@ -724,6 +727,8 @@ export function createTimelineVirtualizer(input: Input) {
     })
     input.setRevealMessage?.((id, partID) => {
       if (!active()) return
+
+      if (partID) input.revealActivity?.((ref) => ref.partID === partID)
 
       const part = partID
         ? input.projection

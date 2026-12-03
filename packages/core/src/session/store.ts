@@ -154,7 +154,7 @@ const layer = Layer.effect(
         )
         .orderBy(order === "asc" ? asc(SessionMessageTable.seq) : desc(SessionMessageTable.seq))
       const rows = yield* (input.limit === undefined ? query.all() : query.limit(input.limit).all()).pipe(Effect.orDie)
-      return direction === "previous" ? rows.toReversed() : rows
+      return yield* SessionHistory.withFirstExecutionStart(db, direction === "previous" ? rows.toReversed() : rows)
     })
 
     const messageRow = (messageID: SessionMessage.ID) =>
