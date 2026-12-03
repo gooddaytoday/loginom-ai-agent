@@ -1,6 +1,6 @@
 import { packageCopyJournal } from "./package-copy-source.mjs"
 import { packageCopyStorage } from './package-copy-storage.mjs'
-import { PackageCopyError } from '../client/lib/package-copy.mjs'
+import { PackageCopyError, packageCopyPath } from '../client/lib/package-copy.mjs'
 import { createRequire } from "node:module"
 import { randomUUID } from "node:crypto"
 import { isAbsolute, join } from "node:path"
@@ -961,6 +961,11 @@ async function handle(message) {
       throw Error("LOGINOM_REQUEST_INVALID")
     if (message.input.packageArtifact !== undefined && message.input.name !== "dock_prepare")
       throw Error("LOGINOM_REQUEST_INVALID")
+    const checkedCopy = message.input.checkedCopy
+    if (checkedCopy !== undefined && (!checkedCopy || message.input.packageArtifact !== undefined ||
+        !packageCopyPath(checkedCopy.path) || typeof checkedCopy.sha256 !== "string" ||
+        checkedCopy.sha256.length !== 64 || !/^[a-f0-9]+$/.test(checkedCopy.sha256)))
+      throw Error("LOGINOM_REQUEST_INVALID")
     const { controller, schemaRead } = reserveBrowserCall()
     state.updateWindow?.()
     const unsubscribeBusy = message.input.stepProgress === true
@@ -982,12 +987,14 @@ async function handle(message) {
       if (graphBefore) send({ id: message.id, progress: { graphBefore } })
       const before = state.session.metadata.workspacePreparation
       const { name, arguments: args, packageArtifact, scanReceipt, writeReceipt, observeOnly } = message.input
+      let dispatched = false
       const reply = await toolInvocation.run(message.input.invocation, () => withStepProgress({
         name,
         signal: controller.signal,
         lastReply: () => state.lastLoginomReplyAt,
         send: message.input.stepProgress === true ? progress => send({ id: message.id, progress }) : undefined,
       }, () => state.bridge.trackedStep(name, args, continuation => {
+        dispatched = true
         if (continuation) return state.bridge.resumeCheckedStep(args, continuation, {
           ...options, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeout)]),
         })
@@ -1000,10 +1007,11 @@ async function handle(message) {
               if (upload) send({ id: message.id, progress: { upload } })
             } : undefined,
           })
+        if (checkedCopy && name === "dock_prepare") return state.bridge.prepareCheckedPackage(args, checkedCopy.sha256, options)
         if (scanReceipt !== undefined) return state.bridge.applyWithScanReceipt(args, scanReceipt, options)
         if (observeOnly === true && name === "dock_operation_inspect") return state.bridge.inspectWithoutRecovery(args, options)
         return state.client.callTool({ name, arguments: args }, undefined, options)
-      }, controller.signal)))
+      }, controller.signal, checkedCopy)))
       const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)
       if (writeReceipt?.saveProof && writeReceipt.owner === state.owner.attempt) {
         const { recordSavedWriteProof } = await import("./saved-copy-readback.mjs")
@@ -1023,7 +1031,9 @@ async function handle(message) {
       const packagePath = message.input.name === "dock_prepare" && result.isError !== true
         && state.session.metadata.workspaceReady === true && pkg?.persisted === true && pkg.read_only === true
         ? pkg.path : undefined
-      const writeVerdict = writeReceipt ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args) : undefined
+      const writeVerdict = writeReceipt
+        ? (await import("../client/lib/write-outcome.mjs")).writeReplyVerdict(result, name, args, !dispatched)
+        : undefined
       const recoveryPending = state.bridge.hasUnsettledWork()
       const graphAfter = recoveryPending ? null : await snapshot()
       const node = name.startsWith("dock_node_")

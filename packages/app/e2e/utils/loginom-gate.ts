@@ -36,7 +36,14 @@ const readStatus = Schema.decodeUnknownSync(
     saveBrowserCalls: Schema.Array(Schema.String),
     outageModelRequests: Schema.Int,
     calls: Schema.Array(Schema.String),
-    graph: Schema.optional(Schema.Struct({ links: Schema.Array(Schema.String), resultRows: Schema.Number, importLabel: Schema.String })),
+    check: Schema.optionalKey(Schema.Struct({
+      local: Schema.String, remote: Schema.String, clean: Schema.String,
+      storageCalls: Schema.Array(Schema.String), modelRequests: Schema.Int, hostAcquisitions: Schema.Int,
+    })),
+    improve: Schema.optional(Schema.Struct({
+    calls: Schema.Array(Schema.String), original: Schema.String, copy: Schema.String,
+  })),
+  graph: Schema.optional(Schema.Struct({ links: Schema.Array(Schema.String), resultRows: Schema.Number, importLabel: Schema.String })),
   }),
 )
 
@@ -143,15 +150,18 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   const local = [appOrigin, ready.origin].map((origin) => RegExp.escape(origin)).join("|")
   await page.route(new RegExp(`^(?!(?:${local})/)https?://`), (route) => route.abort("blockedbyclient"))
   await seed(page, {
-    locale: scenario === "7" || scenario === "7b" || scenario === "8" ? "ru" : "en",
+    locale: scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "check" ? "ru" : "en",
     servers: [ready.origin],
+    storage: scenario === "check" ? { "opencode.e2e.loginom-composer": "1" } : undefined,
     tabs: [{ session: ready.session, server: ready.origin }],
     settings: {
       general: { followUpBehavior: "queue" },
       notifications: { turnFinished: scenario === "8", errors: scenario === "8" },
     },
   })
-  await page.goto(sessionHref(ready.session, ready.origin))
+  const href = sessionHref(ready.session, ready.origin)
+
+  await page.goto(scenario === "check" ? new URL(href, ready.origin).href : href)
   await expectSessionTitle(page, ready.title)
   const composer = page.locator('[data-component="composer"]')
   const editor = composer.locator('[data-component="composer-editor"]')
@@ -161,6 +171,7 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
   await expect(model).toContainText(ready.modelName)
 
   return {
+    directory: ready.directory,
     editor,
     model,
     submit,
@@ -169,6 +180,9 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
       await expect(response).toBeOK()
 
       return readStatus(await response.json())
+    },
+    async controlCheck(action: "hold" | "change-package" | "change-connection" | "reuse-copy") {
+      await expect(await page.request.post(ready.origin + "/__gate/check/" + action)).toBeOK()
     },
     async waitForHostStep() {
       await expect(await page.request.get(ready.origin + "/__gate/step", { timeout: 0 })).toBeOK()

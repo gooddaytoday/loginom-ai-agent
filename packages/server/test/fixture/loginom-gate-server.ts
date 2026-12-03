@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Agent } from "@opencode/core/agent"
@@ -10,15 +11,20 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
+import { Context, Effect, Exit, Layer, Schema, Scope, Stream } from "effect"
 import { AIError, LanguageModel, LLMClient, QuotaExceededError } from "../../../ai/src/effect"
 import { OpenAIChat } from "../../../ai/src/protocols/openai-chat"
 import { TestLLM } from "../../../ai/src/testing"
 import { ServiceHost } from "../../../loginom-agent/src/host"
+import { CheckedCopy } from "../../../loginom-host/src/package-check-rpc"
 import { productSkills } from "../../../loginom-host/src/bundled-skills"
 import { resourceInventory } from "../../../loginom-runtime/src/resource-inventory.mjs"
 import { reservedSkillNames } from "../../../product/src/skills"
 import { scriptedHost } from "./loginom-dock-host"
+import { projectPackageReview } from "../../../loginom-host/src/package-review-project"
+import { savedPackageSchema } from "../../../loginom-host/src/package-schema"
+import { savedCheckFixture } from "../../../loginom-host/test/package-check.fixture"
+import { checkModel, checkPackageName, cleanPackageName } from "./loginom-check-model"
 import { gateGraph } from "./loginom-gate-graph"
 import { gateRuntime } from "./loginom-gate-runtime"
 import { catalogSkill, gatePrompts, gateRestart, gateScenarios, gateSkill, modelCalls, packagePath, salesFile, uploadPath } from "./loginom-gate-scenarios"
@@ -31,7 +37,7 @@ const toolFailure = Schema.decodeUnknownSync(
 )
 
 const [scenario, root, appOrigin, modelRef, gatePolicy] = Bun.argv.slice(2)
-assert(scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "9" || scenario === "10")
+assert(scenario === "7" || scenario === "7b" || scenario === "8" || scenario === "9" || scenario === "10" || scenario === "check")
 assert(root && appOrigin && modelRef === "test/gate")
 const browserOrigin = new URL(appOrigin).origin
 assert.equal(browserOrigin, appOrigin)
@@ -54,6 +60,19 @@ let continuations = 0
 const openedAt = Date.now()
 let received = 0
 let outageModelRequests = 0
+let checkRequests = 0
+const storageCalls: string[] = []
+const checkPath = "/user/" + checkPackageName
+const improvedPath = "/user/Копии агента/Продажи — правка агента.lgp"
+const prepareCopy = { intent: "open_package", copy_for_edit: true, package_path: checkPath }
+const checkpoint = { action_key: "package.save_checkpoint", parameters: { path: improvedPath, conflict_policy: "replace" } }
+const reply = (value: object) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
+const copyCalls: string[] = []
+let holdCheckReply = false
+let reuseOpenCopy = false
+let checkUsername = "test"
+
+
 const host = scriptedHost({
   catalog: runtime.catalog,
   admit: runtime.admit,
@@ -63,6 +82,35 @@ const host = scriptedHost({
       : null,
   ...(scenario === "10" && { artifactUploadTarget: { name: salesFile, destination: uploadPath } }),
   call: async (request) => {
+    if (scenario === "check") {
+      if (request.checkedCopy !== undefined) {
+        const checked = Schema.decodeUnknownSync(CheckedCopy)(request.checkedCopy)
+        assert.equal(checked.path, checkPath)
+        if (await digest(serverCheck) !== checked.sha256)
+          return { ...reply({ status: "NOT_APPLIED", error: { code: "checked_source_changed", message: "Проверьте пакет заново." } }), isError: true }
+      }
+      if (request.name === "dock_prepare") {
+        assert.partialDeepStrictEqual(request.args, prepareCopy)
+        if (!(await Bun.file(serverCopy).exists())) {
+          await fs.mkdir(path.dirname(serverCopy), { recursive: true })
+          await fs.copyFile(serverCheck, serverCopy)
+        }
+        copyCalls.push("begin")
+        return reply({ prepared: true, agent_copy: { path: improvedPath, originalPath: checkPath } })
+      }
+
+      assert.equal(request.name, "dock_action_run")
+      assert.partialDeepStrictEqual(request.args, checkpoint)
+      await Bun.write(serverCopy, await savedCheckFixture("improved"))
+      copyCalls.push("checkpoint")
+      const review = await projectPackageReview({
+        originalPath: checkPath, copyPath: improvedPath, revision: "a".repeat(64),
+        original: (await fs.readFile(serverCheck)).toString("base64"),
+        copy: (await fs.readFile(serverCopy)).toString("base64"),
+      })
+      assert(review)
+      return { ...reply({ status: "SUCCEEDED", output: { package_ref: { path: improvedPath } } }), _meta: { packageCopyReview: review } }
+    }
     const expected = expectedCalls[received]
     try {
       assert(expected, `Unexpected Loginom call: ${request.name}`)
@@ -131,6 +179,18 @@ const directory = gatePolicy === "dashboard"
   ? path.join(Global.Path.data, "dashboards", "gate", "work")
   : path.join(root, "workspace")
 await Promise.all([directory, system].map((dir) => fs.mkdir(dir, { recursive: true })))
+const localCheck = path.join(directory, checkPackageName)
+const cleanCheck = path.join(directory, cleanPackageName)
+const serverCheck = path.join(root, "stored", checkPath)
+const serverCopy = path.join(root, "stored", improvedPath)
+const digest = async (file: string) => createHash("sha256").update(await fs.readFile(file)).digest("hex")
+if (scenario === "check") {
+  await fs.mkdir(path.dirname(serverCheck), { recursive: true })
+  const sales = await savedCheckFixture()
+  await Bun.write(localCheck, sales)
+  await Bun.write(serverCheck, sales)
+  await Bun.write(cleanCheck, await savedCheckFixture("clean"))
+}
 if (scenario === "9") {
   await Bun.write(
     path.join(system, "loginom-ai-agent.json"),
@@ -176,6 +236,35 @@ await Effect.runPromise(
             connect: async () => ({
               ...(await host.connect()),
               async request(method, input) {
+                if (scenario === "check") {
+                  if (method === "connection.status") return {
+                    generation: 1, revision: 1, state: "ready", url: "http://127.0.0.1/",
+                    username: checkUsername, folder: "/user", hasPassword: false,
+                  }
+                  if (method === "packages.list") {
+                    assert.partialDeepStrictEqual(input, { generation: 1 })
+                    assert(typeof input === "object" && input && "folder" in input)
+                    const folder = input.folder
+                    assert.equal(folder, "/user")
+                    return { listings: [{ folder, entries: [{
+                      kind: "package", name: checkPackageName, path: checkPath, modifiedAt: "", sizeBytes: (await fs.stat(serverCheck)).size,
+                    }], slow: false }], skippedFolders: [], truncated: false }
+                  }
+                  if (method === "packages.schema") {
+                    assert.deepEqual(input, { path: checkPath, generation: 1 })
+                    return savedPackageSchema(checkPackageName, await fs.readFile(serverCheck))
+                  }
+                  if (method === "packages.download") {
+                    assert.deepEqual(input, { path: checkPath, generation: 1 })
+                    storageCalls.push(method)
+                    return (await fs.readFile(serverCheck)).toString("base64")
+                  }
+                  if (method === "package-copy.status") {
+                    assert.partialDeepStrictEqual(input, { copyPath: improvedPath })
+                    return { kind: (await Bun.file(serverCopy).exists()) ? "draft" : "unavailable" }
+                  }
+                  if (method.startsWith("packages.")) storageCalls.push(method)
+                }
                 if (method === "connection.probe") return { reachable: runtime.reachable() }
                 if (method === "package.state") return runtime.packageState()
                 if (method === "windows.list") {
@@ -223,6 +312,47 @@ await Effect.runPromise(
         const prompt = request.messages[user]?.content
           .flatMap((item) => (item.type === "text" ? [item.text] : []))
           .join("\n")
+        if (scenario === "check" && prompt?.startsWith("Проверь сценарий") && request.tools.length) {
+          checkRequests++
+          const response = checkModel(request, prompt.includes(cleanPackageName))
+          if (holdCheckReply && response.some((event) => event.type === "text-delta")) {
+            stepStarted.resolve()
+            return Stream.unwrap(Effect.promise(() => stepReleased.promise).pipe(
+              Effect.as(Stream.fromIterable(response)),
+            ))
+          }
+          return response
+        }
+        if (scenario === "check" && prompt?.includes(JSON.stringify(checkPath)) && request.tools.length) {
+          const answers = request.messages.slice(user + 1)
+          const dock = answers.flatMap((message) =>
+            message.role === "tool" ? message.content.filter((part) => part.name.startsWith("loginom_dock_")) : [],
+          )
+          const copy = dock[0]
+          if (!copy) {
+            if (!request.tools.some((tool) => tool.name === "loginom_dock_prepare")) {
+              assert.equal(answers.filter((message) => message.role === "assistant").length, 0)
+              return TestLLM.toolCall(crypto.randomUUID(), "skill", { id: automationSkill })
+            }
+            return reuseOpenCopy
+              ? TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_action_run", { ...checkpoint, operation_id: crypto.randomUUID() })
+              : TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_prepare", { ...prepareCopy, operation_id: crypto.randomUUID() })
+          }
+          assert.equal(copy.name, reuseOpenCopy ? "loginom_dock_action_run" : "loginom_dock_prepare")
+          if (copy.result.type === "error") {
+            const error = copy.result.value
+            const text = JSON.stringify(error).includes("Проверьте пакет заново")
+              ? "Проверьте пакет заново."
+              : "Копия не создана."
+            return TestLLM.text(text, crypto.randomUUID())
+          }
+          assert.equal(copy.result.type, "text")
+          assert(typeof copy.result.value === "string" && copy.result.value.includes(improvedPath))
+          if (reuseOpenCopy) return TestLLM.text("Внёс правки в рабочую копию.", crypto.randomUUID())
+          if (!dock[1]) return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_action_run", { ...checkpoint, operation_id: crypto.randomUUID() })
+          assert.equal(dock[1].result.type, "text")
+          return TestLLM.text("Внёс правки в рабочую копию.", crypto.randomUUID())
+        }
         if (scenario === "8" && prompt?.startsWith(gateRestart.resume) && request.tools.length) {
           continuations++
           assert.equal(continuationChecks, 2)
@@ -433,7 +563,32 @@ await Effect.runPromise(
               outageModelRequests,
               calls: host.requests("call").map((call) => call.name),
               graph: graph?.snapshot(),
+              ...(scenario === "check" && {
+                ...(copyCalls.length && { improve: { calls: copyCalls, original: await digest(serverCheck), copy: await digest(serverCopy) } }),
+                check: {
+                  local: await digest(localCheck), remote: await digest(serverCheck), clean: await digest(cleanCheck),
+                  storageCalls, modelRequests: checkRequests, hostAcquisitions: host.requests("acquire").length,
+                },
+              }),
             })
+          if (scenario === "check" && request.method === "POST") {
+            if (url.pathname === "/__gate/check/hold") {
+              holdCheckReply = true
+              return new Response(null, { status: 204 })
+            }
+            if (url.pathname === "/__gate/check/change-package") {
+              await Bun.write(serverCheck, await savedCheckFixture("replacement"))
+              return new Response(null, { status: 204 })
+            }
+            if (url.pathname === "/__gate/check/reuse-copy") {
+              reuseOpenCopy = true
+              return new Response(null, { status: 204 })
+            }
+            if (url.pathname === "/__gate/check/change-connection") {
+              checkUsername = "another-user"
+              return new Response(null, { status: 204 })
+            }
+          }
           if (url.pathname === "/__gate/step" && request.method === "GET") {
             await stepStarted.promise
             return new Response(null, { status: 204 })
@@ -442,6 +597,8 @@ await Effect.runPromise(
             stepReleased.resolve()
             return new Response(null, { status: 204 })
           }
+          if (scenario === "check" && !url.pathname.startsWith("/api/"))
+            return fetch(new URL(url.pathname + url.search, appOrigin), { signal: request.signal })
           if (scenario === "8" && url.pathname === "/__gate/restart" && request.method === "POST") {
             // Restart the application services at the same origin so the browser can reopen the same session.
             await Effect.runPromise(Scope.close(routeScope, Exit.void))
@@ -456,7 +613,8 @@ await Effect.runPromise(
             "access-control-allow-headers": request.headers.get("access-control-request-headers") ?? "content-type",
             "access-control-expose-headers": "x-opencode-request-id",
           }
-          if (request.headers.has("origin") && request.headers.get("origin") !== browserOrigin)
+          const origin = request.headers.get("origin")
+          if (origin && origin !== browserOrigin && (scenario !== "check" || origin !== url.origin))
             return new Response(null, { status: 403 })
           if (request.method === "OPTIONS") return new Response(null, { status: 204, headers })
           const result = await routes.handler(request)

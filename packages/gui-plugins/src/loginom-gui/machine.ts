@@ -19,6 +19,23 @@ import type { SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
 import type { Package } from "./package-model"
 
+export type ImproveRequest = { kind: "open" } | { kind: "send"; server: string; sessionID: string }
+
+export function transitionImproveRequests(
+  state: readonly ImproveRequest[],
+  event: { type: "started" | "finished"; request: ImproveRequest },
+): readonly ImproveRequest[] {
+  const { request } = event
+
+  if (event.type === "finished") return state.filter((entry) => entry !== request)
+
+  const pending = state.some((entry) => entry.kind === "open"
+    ? request.kind === "open"
+    : request.kind === "send" && entry.server === request.server && entry.sessionID === request.sessionID)
+
+  return pending ? state : [...state, request]
+}
+
 export type VariablesSnapshot = Omit<PackageVariablesSnapshot, "source"> & { source: "saved" | "window" }
 
 export type VariablesState<Entry extends object = object> =

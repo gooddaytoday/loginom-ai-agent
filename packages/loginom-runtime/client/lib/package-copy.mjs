@@ -74,6 +74,12 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
     if (expected && expected !== hash) throw notApplied();
     return hash;
   }
+  const changedCheckedSource = path => new PackageCopyError('checked_source_changed', {
+    packagePath:path,
+  });
+  async function checkSource(path, expected) {
+    if (expected !== undefined && await storage.digest(path) !== expected) throw changedCheckedSource(path);
+  }
   async function unlocked(path) {
     if (!await storage.busy(path)) return;
     if (await storage.workspace(path)) throw new PackageCopyError('package_busy', {packagePath:path, kind:'read_only', lockMarker:'unknown'});
@@ -286,6 +292,7 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         return {...settled.result, recordID:copyRecordID(backupPath, state.backups[backupPath])};
       }
       if (JSON.stringify(settled.input) === JSON.stringify(input)) {
+        if (action === 'begin') await checkSource(input.originalPath, input.checkedSHA256);
         if (action === 'save-version' && settled.review) {
           const {path} = settled.result;
           return {...settled.result, recordID:copyRecordID(path, state.versions[path])};
@@ -304,14 +311,17 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
       const directory = root + '/Копии агента';
       if (!packageCopyPath(original) || !(original.startsWith(root + '/') || original.startsWith('/common/')) || original.startsWith(directory + '/'))
         throw new PackageCopyError('access_denied');
+      const expected = input.checkedSHA256;
+      await checkSource(original, expected);
       if (activeDraft(copy)) {
         if (copy.original === original) {
+          if (expected !== undefined && copy.baseline !== expected) throw changedCheckedSource(original);
           await exact(copy.path);
           return draft(copy);
         }
         throw notApplied();
       }
-      const hash = await exact(original);
+      const hash = expected ?? await exact(original);
       const stem = posix.basename(original).slice(0,-4);
       const path = await nextPath(directory, n => stem + ' — правка агента' + (n === 1 ? '' : ' ' + n) + '.lgp', 1);
       const part = stage(path);
@@ -546,14 +556,26 @@ export function createPackageCopy({ file, root, storage, checkpoint, prepareSave
         return await rollbackStagedWrite(state, {writeID:id}) ? 'rolled_back' : 'not_applicable';
       });
     },
-    reusePrepared(prepared, signal) {
+    reusePrepared(prepared, signal, checkedSHA256) {
       return enqueue(async () => {
         abortBeforeDispatch(signal);
         const {copy, pending} = await read();
         if (pending || !activeDraft(copy) || copy.path !== prepared.path || copy.original !== prepared.originalPath
             || copyRevision(copy) !== prepared.revision) return;
+        await checkSource(copy.original, checkedSHA256);
+        if (checkedSHA256 !== undefined && copy.baseline !== checkedSHA256) throw changedCheckedSource(copy.original);
         await exact(copy.path);
         return draft(copy);
+      });
+    },
+    verifyCheckedDraft({path, sha256}, activePath, signal) {
+      return enqueue(async () => {
+        abortBeforeDispatch(signal);
+        await checkSource(path, sha256);
+        abortBeforeDispatch(signal);
+        const {copy, pending} = await read();
+        if (pending || !activeDraft(copy) || copy.path !== activePath || copy.original !== path || copy.baseline !== sha256)
+          throw new PackageCopyError('checked_copy_required', {packagePath:path});
       });
     },
     async draftFor(path) {

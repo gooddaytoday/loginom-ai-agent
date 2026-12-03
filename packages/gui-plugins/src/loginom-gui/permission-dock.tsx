@@ -23,8 +23,17 @@ const decodeDetails = Schema.decodeUnknownOption(
 )
 
 const decodeInput = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+
 const decodeUpload = Schema.decodeUnknownOption(
   Schema.Struct({ file: Schema.NonEmptyString, destination: Schema.NonEmptyString }),
+)
+
+const decodeCopy = Schema.decodeUnknownOption(
+  Schema.Struct({
+    Пакет: Schema.NonEmptyString,
+    Папка: Schema.NonEmptyString,
+    Копия: Schema.optionalKey(Schema.NonEmptyString),
+  }),
 )
 
 const isString = Schema.is(Schema.String)
@@ -63,12 +72,13 @@ export default function PermissionPrompt(props: PermissionDockInput) {
   const { name, folder } = packageLocation(path)
   const save = scope === "scopeSave" && request.action !== "dashboard_publish"
   const copying = scope === "scopePackageCopy"
+  const copy = copying ? Option.getOrUndefined(decodeCopy(request.metadata?.input)) : undefined
   const uploadingPackage = isPackageUpload(request)
   const descriptionKey = permissionDescription(request)
   const uploading = descriptionKey === "permissionUploadData"
   const upload = uploading ? Option.getOrUndefined(decodeUpload(request.metadata?.input)) : undefined
   const legacyUpload = uploadingPackage ? details?.upload : undefined
-  const showTable = !uploading && (save || path)
+  const showTable = !copy && !uploading && (save || path)
 
   const savingPackage =
     request.action === "loginom_dock_action_run" &&
@@ -92,13 +102,14 @@ export default function PermissionPrompt(props: PermissionDockInput) {
 
   const file = upload?.file ?? legacyUpload?.name
   const label = file ?? name
+
   const description = uploadingPackage && file
     ? ctx.t("permissionUpload", { name: file })
     : label
       ? `${operation} «${label}»`
       : operation
 
-  const input = uploading ? [] : Option.getOrElse(Option.map(decodeInput(request.metadata?.input), Object.entries), () => [])
+  const input = uploading || copy ? [] : Option.getOrElse(Option.map(decodeInput(request.metadata?.input), Object.entries), () => [])
   const resources = uploading || copying ? [] : request.resources.filter((resource) => !save || resource !== "*")
   const decodeFailure = Schema.is(Schema.Struct({ type: Schema.Literal("not_grantable") }))
 
@@ -214,6 +225,27 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       header={
         <>
           <strong class="block px-3 py-2 text-sm">{copying && request.message ? request.message : ctx.t("permissionTitle", { action: description })}</strong>
+          <Show when={copy}>
+            {(target) => (
+              <dl class="mx-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
+                <dt class="font-medium">{ctx.t("permissionPackage")}</dt>
+                <dd class="break-all">{target().Пакет}</dd>
+                <dt class="font-medium">{ctx.t("permissionFolder")}</dt>
+                <dd class="break-words">{target().Папка}</dd>
+                <Show when={target().Копия}>
+                  {(name) => (
+                    <>
+                      <dt class="font-medium">{ctx.t("permissionCopyName")}</dt>
+                      <dd class="min-w-0 break-words">
+                        <span>{name()}</span>
+                        <small class="block text-text-weak">{ctx.t("permissionCopyNameNumber")}</small>
+                      </dd>
+                    </>
+                  )}
+                </Show>
+              </dl>
+            )}
+          </Show>
           <Show when={upload} fallback={
             <Show when={legacyUpload}>
               {(target) => (
