@@ -1,9 +1,11 @@
 import { verifyProductionHost } from "../../../loginom-host/script/verify-production-host"
 import { Schema } from "effect"
 import { createHash } from "node:crypto"
+import { createReadStream } from "node:fs"
 import { lstat, readdir, readFile, readlink, realpath, stat } from "node:fs/promises"
 import { isAbsolute, join, relative, sep } from "node:path"
 import { verifyProductSkills } from "@loginom-ai-agent/loginom-host/bundled-skills"
+import { isDeveloperId, macSigningSkipped } from "./mac-signing-policy"
 
 const text = Schema.String
 const nullable = Schema.Union([text, Schema.Null])
@@ -72,7 +74,23 @@ export const Manifest = Schema.Struct({
   updater: Schema.Struct({ feed: nullable, channel: text, previousVersion: nullable }),
   signing: Schema.Union([
     WindowsSigning,
-    Schema.Struct({ status: Schema.Literals(["unsigned", "ad-hoc"]), identity: nullable, notarized: Schema.Literal(false) }),
+    Schema.Struct({
+      status: Schema.Literals(["unsigned", "ad-hoc"]),
+      identity: nullable,
+      notarized: Schema.Literal(false),
+    }),
+    Schema.Struct({
+      status: Schema.Literal("none"),
+      identity: Schema.Literal("-"),
+      notarized: Schema.Literal(false),
+      note: Schema.Literal(macSigningSkipped),
+    }),
+    Schema.Struct({
+      status: Schema.Literal("developer-id"),
+      identity: text,
+      teamId: text,
+      notarized: Schema.Literal(true),
+    }),
   ]),
   installation: Schema.Struct({
     scope: Schema.Literals(["machine", "user"]),
@@ -95,7 +113,11 @@ export const Manifest = Schema.Struct({
 })
 
 export const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex")
-export const fileHash = async (path: string) => hash(await readFile(path))
+export async function fileHash(path: string) {
+  const digest = createHash("sha256")
+  for await (const chunk of createReadStream(path)) digest.update(chunk)
+  return digest.digest("hex")
+}
 export function relativePath(value: string) {
   if (
     !value ||
@@ -109,7 +131,8 @@ export function relativePath(value: string) {
 export function decodeManifest(value: unknown) {
   const manifest = Schema.decodeUnknownSync(Manifest, { onExcessProperty: "error" })(value)
   if (
-    (manifest.signing.status === "authenticode" || manifest.signing.status === "none") &&
+    (manifest.signing.status === "authenticode" ||
+      (manifest.signing.status === "none" && manifest.signing.identity === null)) &&
     (manifest.target.platform !== "win32" ||
       (manifest.signing.status === "authenticode" && !manifest.signing.identity.trim()))
   )
@@ -133,11 +156,18 @@ export function decodeManifest(value: unknown) {
     throw Error("RELEASE_MANIFEST_INVALID")
   if (manifest.target.platform === "darwin" ? manifest.target.arch !== "arm64" : manifest.target.arch !== "x64")
     throw Error("RELEASE_TARGET_INVALID")
-  if (
-    manifest.target.platform === "darwin" &&
-    (manifest.signing.status !== "ad-hoc" || manifest.signing.identity !== "-" || manifest.target.minimumOS !== "14.0")
-  )
+  const signing = manifest.signing
+  if (manifest.target.platform === "darwin") {
+    if (
+      manifest.target.minimumOS !== "14.0" ||
+      signing.status === "unsigned" ||
+      (signing.status === "ad-hoc" && signing.identity !== "-") ||
+      (signing.status === "developer-id" && !isDeveloperId(signing.identity, signing.teamId))
+    )
+      throw Error("RELEASE_MAC_POLICY_INVALID")
+  } else if ((signing.status === "none" && signing.identity === "-") || signing.status === "developer-id") {
     throw Error("RELEASE_MAC_POLICY_INVALID")
+  }
   const seen = new Set<string>()
   for (const item of manifest.artifacts) {
     relativePath(item.file)
