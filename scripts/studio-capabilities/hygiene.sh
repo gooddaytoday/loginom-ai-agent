@@ -192,6 +192,9 @@ def chrome_profile(proc, runs):
     if not tmp.is_relative_to(runs) or not re.fullmatch(r"lbw[A-Za-z0-9]{6}", profile.name):
         return None
     parts = tmp.relative_to(runs).parts
+    directory = runs / parts[0]
+    if not owned(directory, stat.S_ISDIR):
+        return None
     if requested == profile:
         if len(parts) != 2 or parts[1] != "tmp":
             return None
@@ -201,12 +204,17 @@ def chrome_profile(proc, runs):
         marker = read_json(tmp.parent.parent / "cli-profile.json")
         if marker.get("format") != "loginom-cli" or marker.get("version") != 1:
             return None
-    if not owned(profile, stat.S_ISDIR) or profile.resolve() != profile:
+    info = owned(profile, stat.S_ISDIR)
+    if not info or profile.resolve() != profile:
         return None
+    if requested != profile:
+        mounted = owned(proc / "root" / profile.relative_to("/"), stat.S_ISDIR)
+        if not mounted or not os.path.samestat(info, mounted):
+            return None
     env = (proc / "environ").read_bytes().split(b"\0")
     if b"TMPDIR=" + os.fsencode(requested.parent) not in env:
         return None
-    return profile if finished_run(runs / parts[0]) else None
+    return profile if finished_run(directory) else None
 
 
 def rotate_log(log, dry_run):

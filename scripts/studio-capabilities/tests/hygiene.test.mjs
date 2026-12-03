@@ -356,6 +356,18 @@ sys.argv = [str(script), str(root)]
 assert handlers["main"]() == 0
 assert out.is_dir(), "a live Chrome using a namespace-local alias must preserve its run"
 assert handlers["chrome_profile"](proc, runs) == real_profile
+owned = handlers["owned"]
+mounted_profile = namespace / real_profile.relative_to("/")
+foreign_profile = root / "foreign-profile"
+foreign_profile.mkdir()
+handlers["owned"] = lambda path, kind: owned(foreign_profile if path == mounted_profile else path, kind)
+assert handlers["chrome_profile"](proc, runs) is None, "a different child mount must block the signal"
+assert handlers["main"]() == 0
+assert out.is_dir(), "a different child mount must preserve the live run"
+handlers["owned"] = lambda path, kind: None if path == out else owned(path, kind)
+assert handlers["chrome_profile"](proc, runs) is None, "a run owned by another user must block the signal"
+assert out.name in handlers["reap_chrome"](runs, True), "an unowned run must retain its live-profile protection"
+handlers["owned"] = owned
 mirror.unlink()
 (mirror / real_tmp.relative_to(runs)).mkdir(parents=True)
 assert handlers["main"]() == 0
