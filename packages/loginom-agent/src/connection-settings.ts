@@ -11,6 +11,7 @@ import {
   type Recovery,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Schema } from "effect"
 import { ServiceHost } from "./host"
@@ -85,7 +86,17 @@ export function connectionSettings(
     },
     async probe(_input, { signal }) {
       if (!ServiceHost.connected()) return { reachable: false }
-      return Schema.decodeUnknownSync(ConnectionProbe)(await request("connection.probe", {}, 4500, signal))
+      const network = await ServiceHost.networkSnapshot()
+      const allowedOrigins = network?.mode === "intranet" ? NetworkMode.destinations(network.policy) : []
+      const input = network && network.mode !== "online" ? { allowedOrigins } : {}
+      const lifetime = network ? AbortSignal.any([signal, network.outbound]) : signal
+      try {
+        const reply = await request("connection.probe", input, 4500, lifetime)
+        return lifetime.aborted ? { reachable: false } : Schema.decodeUnknownSync(ConnectionProbe)(reply)
+      } catch (error) {
+        if (network?.outbound.aborted) return { reachable: false }
+        throw error
+      }
     },
     async check(candidate: Candidate, context: { signal: AbortSignal }) {
       try {

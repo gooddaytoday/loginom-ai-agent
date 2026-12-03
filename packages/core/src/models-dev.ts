@@ -623,7 +623,6 @@ export const layer = (options?: Options) =>
         )
 
       const fetchApi = Effect.fn("ModelsDev.fetchApi")(function* (etag?: string) {
-        if (!fetch) return
         const online = yield* Effect.promise(ServiceHost.onlineSignal)
         if (online?.aborted) return yield* new NetworkClosed()
         const request = fetchPath(catalogPath, etag).pipe(
@@ -701,7 +700,7 @@ export const layer = (options?: Options) =>
       const get = (): Effect.Effect<readonly Snapshot[]> => cachedGet
 
       const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false, checkAvailability = false) {
-        if (!fetch || (yield* Effect.promise(ServiceHost.onlineSignal))?.aborted) return
+        if ((yield* Effect.promise(ServiceHost.onlineSignal))?.aborted) return
         yield* lock
           .withPermit(
             Effect.gen(function* () {

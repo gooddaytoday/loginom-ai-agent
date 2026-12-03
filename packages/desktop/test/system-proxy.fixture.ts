@@ -104,6 +104,8 @@ const awaitingDetection = Promise.withResolvers<void>()
 const launches: Array<Readonly<Record<string, string>>> = []
 
 const cold = scenario.startsWith("cold ")
+const inherited = scenario.includes("inherited") ? { HTTPS_PROXY: "http://127.0.0.1:1", NO_PROXY: "*" } : {}
+const direct = scenario.endsWith("direct")
 const traffic = { tcp: 0, connect: 0, pac: 0 }
 const observer = createServer((socket) => {
   traffic.tcp++
@@ -149,12 +151,15 @@ try {
           lifecycle.state,
           preference,
           { mode: network, policy },
-          (enabled: boolean, signal: AbortSignal, destinations?: string[]) => {
-            attempts.push(signal)
+          (options) => {
+            const { enabled, signal, urls } = options
+            if (signal) attempts.push(signal)
 
             if (proxyAddress) {
-              if (network === "intranet") expect(destinations).toEqual(["https://model.example.invalid"])
-              const chromium = scenario.endsWith("pac")
+              if (network === "intranet") expect(urls).toEqual(["https://model.example.invalid"])
+              const chromium = direct
+                ? async () => "DIRECT"
+                : scenario.endsWith("pac")
                 ? async () => {
                     const pac = await fetch(`http://${proxyAddress}/proxy.pac`)
                     await pac.text()
@@ -162,13 +167,12 @@ try {
                   }
                 : undefined
               return desktopServiceProxy({
-                enabled,
-                signal,
+                ...options,
                 platform: "win32",
-                environment: {},
+                environment: inherited,
                 windows: { ...windows, proxy: chromium ? "" : proxyAddress },
                 chromium,
-                urls: destinations ?? ["https://model.example.invalid/"],
+                urls: network === "intranet" ? urls : ["https://model.example.invalid/"],
                 probe: (url, abort) => probeProxyUrl(url, 1000, abort),
               })
             }
@@ -203,15 +207,16 @@ try {
         )
 
         if (cold) {
-          const env = yield* proxy.environment({})
+          const env = yield* proxy.environment(inherited)
           const permitted = network !== "device"
           const pac = permitted && scenario.endsWith("pac") ? 1 : 0
-          const connect = permitted ? 1 : 0
-          const source = pac ? "chromium" : permitted ? "windows" : "disabled"
+          const connect = permitted && !direct ? 1 : 0
+          const source = direct ? "none" : pac ? "chromium" : permitted ? "windows" : "disabled"
           console.log(JSON.stringify({ scenario, ...traffic }))
           expect(traffic).toEqual({ tcp: pac + connect, connect, pac })
           expect(env.LOGINOM_AI_AGENT_RUNTIME_PROXY_SOURCE).toBe(source)
-          expect(env.HTTPS_PROXY).toBe(permitted ? `http://${proxyAddress}` : undefined)
+          expect(env.HTTPS_PROXY).toBe(connect ? `http://${proxyAddress}` : "")
+          expect(env.NO_PROXY?.split(",")).not.toContain("*")
           expect(env.NO_PROXY?.split(",")).toContain("localhost")
           return
         }
