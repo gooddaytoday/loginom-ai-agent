@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { $ } from "bun"
 import { createPackage } from "@electron/asar"
+import { Product } from "@loginom-ai-agent/product"
 import { verifyMacArtifact, verifyMacBrowserSignature } from "./verify-macos"
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -443,7 +444,7 @@ test.skipIf(process.platform !== "darwin")(
       await Bun.write(join(resources, "host/node-host.mjs"), "export {}")
       const marker = join(bundle, "Contents/Resources/marker.txt")
       await writeFile(marker, "sealed resource")
-      await writeVersionFixture(directory, join(bundle, "Contents/Resources"), "1.0.0")
+      await writeVersionFixture(directory, join(bundle, "Contents/Resources"), "1.0.0", "darwin")
       await $`codesign --force --sign - ${bundle}`.quiet()
       const manifest = decodeManifest({
         ...releaseManifest("linux"),
@@ -552,7 +553,7 @@ test("verify-artifact accepts the installer listed in the manifest and rejects a
     for (const path of ["loginom-ai-agent.exe", "LICENSE.electron.txt", "LICENSES.chromium.html"])
       await writeFile(join(directory, "app", path), path.endsWith(".exe") ? executable : path)
     await write("app/resources/icons/icon.ico", "icon.ico")
-    await writeVersionFixture(directory, join(directory, "app/resources"), base.version)
+    await writeVersionFixture(directory, join(directory, "app/resources"), base.version, "win32")
     const artifact = {
       file: "loginom-ai-agent-win-x64.exe",
       kind: "nsis",
@@ -605,9 +606,15 @@ test("verify-artifact accepts the installer listed in the manifest and rejects a
   }
 }, 30_000)
 
-async function writeVersionFixture(directory: string, resources: string, version: string) {
+async function writeVersionFixture(directory: string, resources: string, version: string, platform: "win32" | "darwin") {
   const app = join(directory, "asar-source")
-  await Bun.write(join(app, "package.json"), JSON.stringify({ version }))
+  await Bun.write(join(app, "package.json"), JSON.stringify({
+    name: Product.namespace + "/desktop",
+    version,
+    productName: "Loginom AI Agent",
+    desktopName: "com.loginom.aiagent.desktop",
+    ...(platform === "win32" && { updaterCacheDirName: "@loginom-ai-agentdesktop-updater" }),
+  }))
   await createPackage(app, join(resources, "app.asar"))
   await Bun.write(join(resources, "loginom-ai-agent-cli.version"), version)
 }

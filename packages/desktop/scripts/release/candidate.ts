@@ -7,6 +7,7 @@ import { verifyProductionHost } from "../../../loginom-host/script/verify-produc
 import { assertCliVersion } from "../../../loginom-host/script/assert-cli-version"
 import { Product } from "@loginom-ai-agent/product"
 import { decodeManifest, verifyResourceTree } from "./manifest"
+import { feedMatrix, feedSidecars, prepareFeed } from "./feed-assets"
 
 // B5.2b: verifies one platform's candidate artifacts downloaded from a loginom-{linux,windows,macos}.yml run. `prepare`
 // takes the Desktop payload out of the installer, writes the release manifest from it and statically verifies every
@@ -78,11 +79,20 @@ async function prepare(
   if (installers.length !== config.installers.length) throw Error(`Expected one of ${config.installers.join(", ")}: ${installers.join(", ")}`)
   const signing = files.filter((file) => basename(file) === "windows-signing.json")
   if (platform === "windows" && signing.length !== 1) throw Error("Expected one Windows signing policy from packaging")
+  const nativePlatform = platform === "macos" ? "darwin" : platform === "windows" ? "win32" : "linux"
+  const { metadata } = feedMatrix[nativePlatform]
+  const feedFiles = [metadata, ...feedSidecars(nativePlatform).filter(() => nativePlatform !== "linux")]
+  const assets = feedFiles.map((name) => {
+    const matches = files.filter((file) => basename(file) === name)
+    if (matches.length !== 1) throw Error(`Expected one ${name} in the platform output`)
+    return matches[0]
+  })
   const resources = await extractPayload(platform, installers, join(work, "payload"))
 
   const dist = join(work, "dist")
   await mkdir(dist, { recursive: true })
-  await Promise.all(installers.map((file) => cp(file, join(dist, basename(file)))))
+  await Promise.all([...installers, ...assets].map((file) => cp(file, join(dist, basename(file)))))
+  await prepareFeed(dist, nativePlatform, version, channel)
   // The corresponding source of the build is the commit itself.
   await $`git archive --format=tar.gz --prefix=loginom-ai-agent-${version}/ -o ${join(dist, `loginom-ai-agent-${version}-${config.source}.tar.gz`)} HEAD`.cwd(root)
 
@@ -110,6 +120,7 @@ async function prepare(
       cp(file, join(output, basename(file))),
     ),
   )
+  await cp(join(dist, metadata), join(output, metadata))
   await Bun.write(join(work, "resources"), resources)
   await Bun.write(join(work, "cli-archive"), cli[0])
   console.log(`prepared ${platform} ${version}: ${decoded.artifacts.length} manifest artifacts`)

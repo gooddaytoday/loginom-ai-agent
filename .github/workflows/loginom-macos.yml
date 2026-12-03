@@ -160,11 +160,10 @@ jobs:
           bun packages/loginom-host/script/verify-cli-candidate.ts "$check" "$GITHUB_WORKSPACE"
           app=$(ls -d packages/desktop/dist/mac-arm64/*.app)
           bun packages/desktop/script/check-macos-signature.ts "$PWD/$app"
-          cp dist/desktop/*.dmg dist/desktop/*.zip "$RUNNER_TEMP/candidate/"
+          cp dist/desktop/*.dmg dist/desktop/*.zip dist/desktop/*.blockmap dist/desktop/latest-mac.yml "$RUNNER_TEMP/candidate/"
           bun packages/desktop/scripts/release/candidate.ts prepare --platform macos \
             --version "$LOGINOM_AI_AGENT_VERSION" --channel "$LOGINOM_AI_AGENT_CHANNEL" \
             --downloads "$RUNNER_TEMP/candidate" --work "$RUNNER_TEMP/work" --output "$RUNNER_TEMP/release"
-          cp dist/desktop/*.blockmap dist/desktop/latest-mac.yml "$RUNNER_TEMP/release/"
       - name: Check missing resources with the existing G5 control
         run: |
           bun packages/desktop/scripts/release/candidate.ts g5 --platform macos \
@@ -178,7 +177,7 @@ jobs:
         working-directory: ${{ runner.temp }}/release
         run: |
           cp "$RUNNER_TEMP/candidate/cli/cli-manifest.json" .
-          shasum -a 256 -- *.dmg *.zip *.tar.gz *.blockmap latest-mac.yml > SHA256SUMS
+          shasum -a 256 -- *.dmg *.zip *.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: loginom-macos15-arm64-${{ github.run_number }}

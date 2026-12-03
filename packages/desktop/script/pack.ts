@@ -38,13 +38,12 @@ if (app) {
   // The installer uses the channel's icons; the rest of the app is already built and signed.
   await $`bun ./script/copy-icons.ts ${resolveChannel()}`
   await $`bunx electron-builder ${flags} --prepackaged ${app}`
-  await cp(`dist/${Product.slug}-win-${cli.cpu}.exe`, path.join(out, `${Product.slug}-win-${cli.cpu}.exe`))
+  await copyUpdateAssets((file) => file.endsWith(".exe"))
 }
 
 if (!app && os === "linux") {
   await $`bunx electron-builder ${flags}`
-  const files = (await readdir("dist")).filter((file) => /\.(AppImage|deb|rpm)$/.test(file))
-  await Promise.all(files.map((file) => cp(path.join("dist", file), path.join(out, file))))
+  await copyUpdateAssets((file) => /\.(AppImage|deb|rpm)$/.test(file))
 }
 
 if (!app && os === "mac") {
@@ -72,6 +71,16 @@ if (!app && os === "win") {
   const unpacked = path.join("dist", cli.cpu === "arm64" ? "win-arm64-unpacked" : "win-unpacked")
   await writeUpdateConfig(path.join(unpacked, "resources"))
   await cp(unpacked, path.join(out, "app"), { recursive: true })
+}
+
+async function copyUpdateAssets(installer: (file: string) => boolean) {
+  const files = (await readdir("dist")).filter(
+    (file) =>
+      installer(file) ||
+      (file.endsWith(".blockmap") && installer(file.slice(0, -".blockmap".length))) ||
+      /^latest(?:-linux|-mac)?\.yml$/.test(file),
+  )
+  await Promise.all(files.map((file) => cp(path.join("dist", file), path.join(out, file))))
 }
 
 // electron-builder writes resources/app-update.yml only for dmg, zip and nsis targets, not for --dir builds.
