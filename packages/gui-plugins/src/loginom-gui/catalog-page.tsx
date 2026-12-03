@@ -464,7 +464,7 @@ export default function CatalogPage(props: { openPackage: (selection: RemotePack
                           : `catalog.use.${item.kind}`)}
                       </ui.Button>
                       <span class="text-xs text-v2-text-text-muted">
-                        {hub?.version ?? t("catalog.included")}
+                        {hub?.version ?? t("catalog.available")}
                         <Show when={installed()}>{(entry) => ` · ${t(`catalog.hub.installed.${entry().status}`)}`}</Show>
                       </span>
                     </div>

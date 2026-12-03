@@ -68,7 +68,19 @@ export function SettingsScreen() {
   let root: HTMLDivElement | undefined
 
   onMount(() => {
-    root?.focus({ preventScroll: true })
+    const fields = root?.querySelectorAll<HTMLElement>(
+      '[role="tabpanel"] :is(input:not([type="hidden"], [type="radio"]), input[type="radio"]:checked, textarea, select, [role="combobox"], [role="switch"], [role="checkbox"])' +
+        ':not(:disabled, [readonly], [aria-disabled="true"], [tabindex="-1"])',
+    )
+
+    const field =
+      surface.route().type === "session" && fields
+        ? Array.from(fields).find((element) => element.getClientRects().length > 0)
+        : undefined
+
+    const target = field ?? root
+
+    target?.focus({ preventScroll: true })
     onCleanup(surface.search.attach(root!))
   })
   createEffect(() => surface.search.sync(surface.view()))

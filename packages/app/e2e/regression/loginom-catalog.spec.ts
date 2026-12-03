@@ -250,6 +250,7 @@ test("the catalog filters bundled actions and skills and resets filters when swi
 
   await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
   await expect(cards).toHaveCount(4)
+  await expect(cards.getByText("Доступно", { exact: true })).toHaveCount(4)
   await expect(page.getByRole("button", { name: "Создать своё" })).toBeEnabled()
 
   await tiers.getByRole("button", { name: "Сообщество" }).click()
@@ -557,4 +558,36 @@ test("an open Hub preview cannot install a version withdrawn by signed metadata"
       output: { skillID: "loginom.describe-metrics", status: "ready" },
     })
   })
+})
+
+test("the catalog names the review submission for an own skill", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "Catalog",
+    seed: { locale: "ru" },
+    provider: mockModel,
+    onRpc: ({ rpcID, method }) => {
+      if (rpcID !== "loginom.own-skills" || method !== "list") return
+
+      return {
+        output: {
+          skills: [
+            {
+              id: "my.0123456789abcdef0123456789abcdef",
+              name: "Проверка таблицы",
+              description: "Проверяет пропуски",
+              origin: "scratch",
+              status: "draft",
+              accepted: false,
+              blocked: false,
+            },
+          ],
+          importAvailable: true,
+          scratchAvailable: true,
+        },
+      }
+    },
+  })
+  await page.goto("/page/loginom-gui/catalog?tab=mine")
+  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Проверка таблицы" }) })
+  await expect(card.getByRole("button", { name: "Отправить на проверку", exact: true })).toBeVisible()
 })
