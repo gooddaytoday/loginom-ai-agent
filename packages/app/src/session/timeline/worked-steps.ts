@@ -3,13 +3,7 @@ import { Timeline, TimelineRow } from "@opencode/session-ui/timeline/projection"
 import { Predicate } from "effect"
 
 function isStep(row: TimelineRow.TimelineRow, messages: ReadonlyMap<string, SessionMessageInfo>) {
-  if (Predicate.isTagged(row, "Notice")) {
-    const message = messages.get(row.messageID)
-
-    return (
-      message?.type === "skill" || (message?.type === "system" && message.metadata?.notice === "permission-replied")
-    )
-  }
+  if (Predicate.isTagged(row, "Notice")) return messages.get(row.messageID)?.type === "skill"
 
   if (!Predicate.isTagged(row, "AssistantPart")) return false
 
@@ -29,7 +23,12 @@ export function groupWorkedSteps(
   const parents = new Map<string, string>()
 
   const visible = rows.filter((row) => {
-    if (Predicate.isTagged(row, "Worked") && row.instructions && row.userMessageID !== liveTurn) {
+    if (
+      Predicate.isTagged(row, "Worked") &&
+      row.instructions &&
+      row.userMessageID !== liveTurn &&
+      !row.summarized
+    ) {
       turns.set(row.userMessageID, { key: TimelineRow.key(row), steps: [] })
     }
 

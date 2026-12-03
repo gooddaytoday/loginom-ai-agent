@@ -266,6 +266,7 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
     const answer = page.getByText(gateScenarios.instructions.answer, { exact: true })
     await sendGatePrompt(page, existingConversation.first.prompt)
     await expect(page.getByText(existingConversation.first.answer, { exact: true })).toBeVisible()
+    await expect(summary).toHaveCount(0)
     await expect(page).toHaveURL(/\/session\//)
     const existing = page.url()
 
@@ -277,20 +278,32 @@ test("Сценарий 4. Правила отдела", async ({ page, baseURL }
       await text.fill(rules)
       await save.click()
       await expect(settings.getByRole("status")).toHaveText("")
+      let failedReads = 0
+      // Keep the one-shot route on the context so expiry cannot detach in-flight renderer routes.
+      await page.context().route(
+        (target) => target.origin === url && target.pathname === "/api/rpc/loginom.instructions/read",
+        async (route) => {
+          failedReads++
+          await route.abort()
+        },
+        { times: 1 },
+      )
       await page.reload()
       await expect(text).toHaveValue(rules)
-      await expect(settings.getByText(/При ответвлении агент берёт инструкции исходного разговора/)).toBeVisible()
+      expect(failedReads).toBe(1)
+      await expect(settings.getByText(/во всех разговорах этого профиля/)).toBeVisible()
     })
-    await test.step("Следующий ход в открытом ранее разговоре сохраняет прежний контекст", async () => {
+    await test.step("Следующий ход в открытом ранее разговоре учитывает правила отдела", async () => {
       await page.goto(existing)
       const { prompt, answer } = existingConversation.followUp
       await sendGatePrompt(page, prompt)
       await expect(page.getByText(answer, { exact: true })).toBeVisible()
+      await expect(summary).toBeVisible()
+      await summary.click()
+      await expect(label).toBeVisible()
       const request = requests.findLast((request) => gateMessageContents(request, "user").includes(prompt))
-      expect(request).toBeDefined()
-      expect(gateMessageContents(request, "system").join("\n")).not.toContain(rules)
-      await expect(label).toHaveCount(0)
-      await expect(summary).toHaveCount(0)
+      expect(gateMessageContents(request, "system").join("\n")).toContain(rules)
+      await gateScreenshot(page, info, "4-existing-conversation")
     })
     await test.step("Дымовая проверка чтения пакета «Продажи» в новом разговоре", async () => {
       await page.goto(new URL(draftHref("gate-rules"), url).href)

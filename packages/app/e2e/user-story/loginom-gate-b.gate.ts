@@ -5,6 +5,7 @@ import { Schema } from "effect"
 import {
   catalogSkill,
   gatePrompts,
+  gateRestart,
   gateSkill,
   packagePath,
   salesCsv,
@@ -54,13 +55,13 @@ test("7б · Сохранить навык из разговора", async ({ pa
     await gate.editor.fill(gatePrompts.skillContext)
     await gate.submit.click()
     await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
-    const create = page.getByRole("button", { name: "Save as skill", exact: true })
+    const create = page.getByRole("button", { name: "Сохранить как навык", exact: true })
     await create.click()
-    await expect(page.getByText("Could not prepare a skill draft. Try again.", { exact: true })).toBeVisible()
+    await expect(page.getByText("Не удалось подготовить черновик навыка. Попробуйте ещё раз.", { exact: true })).toBeVisible()
     await create.click()
 
     await expect(page.getByRole("heading", { name: "Новый навык", exact: true })).toBeVisible()
-    await expect(page.getByRole("button", { name: "From conversation", exact: true })).toHaveAttribute(
+    await expect(page.getByRole("button", { name: "Из разговора", exact: true })).toHaveAttribute(
       "aria-pressed",
       "true",
     )
@@ -75,7 +76,7 @@ test("7б · Сохранить навык из разговора", async ({ pa
       page
         .getByRole("listitem")
         .filter({ has: page.getByText(value, { exact: true }) })
-        .getByRole("button", { name: "Remove", exact: true })
+        .getByRole("button", { name: "Убрать", exact: true })
 
     const save = page.getByRole("button", { name: "Сохранить черновик", exact: true })
     await remove("Продажи.lgp").click()
@@ -130,7 +131,7 @@ test("7б · Сохранить навык из разговора", async ({ pa
 
     await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
     const saved = page.getByRole("article").filter({ has: page.getByRole("heading", { name: edited, exact: true }) })
-    await expect(saved.getByText("From conversation", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Из разговора", { exact: true })).toBeVisible()
     await expect(saved.getByText("Черновик", { exact: true })).toBeVisible()
     await expect(page.getByRole("heading", { name: gateSkill.draft.name, exact: true })).toHaveCount(0)
     await page.reload()
@@ -141,7 +142,7 @@ test("7б · Сохранить навык из разговора", async ({ pa
     const revisedInstructions = savedInstructions + "\nСверь типы колонок."
     await instructions.fill(revisedInstructions)
     await page.getByRole("button", { name: "Сохранить", exact: true }).click()
-    await expect(saved.getByText("From conversation", { exact: true })).toBeVisible()
+    await expect(saved.getByText("Из разговора", { exact: true })).toBeVisible()
     await saved.getByRole("button", { name: "Изменить", exact: true }).click()
     await expect(instructions).toHaveValue(revisedInstructions)
     await page.getByRole("main").getByRole("button", { name: "Мои", exact: true }).click()
@@ -159,7 +160,7 @@ test("7б · В разговоре дашборда нет действия со
     await expect(gate.submit).toBeDisabled()
     await page.reload()
     await expect(page.getByText(gateSkill.answer, { exact: true })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Save as skill", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Сохранить как навык", exact: true })).toHaveCount(0)
     await gateScreenshot(page, info, "07b-dashboard")
   })
 })
@@ -215,8 +216,12 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await gateScreenshot(page, info, "07-new-skill")
       await button("Сохранить черновик").click()
       await expect(skillCard().getByText("Черновик", { exact: true })).toBeVisible()
+      await expect(
+        page.getByRole("group", { name: "Разделы каталога" }).getByRole("button", { name: "Мои", exact: true }),
+      ).toHaveAttribute("aria-pressed", "true")
       await expect(skillCard().getByRole("button", { name: "Отправить на проверку" })).toBeDisabled()
       await expect(skillCard().getByText("Скоро")).toBeVisible()
+      await gateScreenshot(page, info, "07-saved-draft")
       await page.getByRole("group", { name: "Разделы каталога" }).getByRole("button", { name: "Каталог" }).click()
       await page.getByRole("group", { name: "Кто подготовил" }).getByRole("button", { name: "Свои" }).click()
       await expect(page.getByRole("article").getByRole("heading")).toHaveText([catalogSkill.name])
@@ -226,7 +231,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await skillCard().getByRole("button", { name: "Попробовать" }).click()
       await openTrial(page, gate.editor)
       await expect(gate.editor.locator('[data-mention="skill"]')).toHaveText(`@${catalogSkill.name}`)
-      await expect(gate.editor).toContainText("Покажи на примере")
+      await expect(gate.editor).toContainText("Покажи на примере, как работает навык")
       await expect(page.getByRole("status").filter({ hasText: `Проба навыка «${catalogSkill.name}»` })).toBeVisible()
       await gateScreenshot(page, info, "07-skill-trial")
       await gate.submit.click()
@@ -291,7 +296,7 @@ test("7 · Каталог и своё", async ({ page, baseURL }, info) => {
       await openCatalog(page, "Каталог")
       await button("Создать своё").click()
       await button("Из файла").click()
-      const input = page.getByLabel("Выбрать SKILL.md, ZIP или файл навыка", { exact: true })
+      const input = page.getByLabel("Выбрать SKILL.md", { exact: true })
       await input.setInputFiles({
         name: "SKILL.md",
         mimeType: "text/markdown",
@@ -569,7 +574,7 @@ test("E8 · локальный цикл навыка в «Моих»", async ({ 
 
     await button("Создать своё").click()
     await button("Из файла").click()
-    await page.getByLabel("Выбрать SKILL.md, ZIP или файл навыка", { exact: true }).setInputFiles(file)
+    await page.getByLabel("Выбрать SKILL.md", { exact: true }).setInputFiles(file)
     await expect(page.getByLabel("Название", { exact: true })).toHaveValue(updatedName)
     await expect(instructions).toHaveValue(updatedInstructions)
     await expect(button("Включить")).toBeDisabled()
@@ -683,7 +688,7 @@ test("E8 · экспорт требует исправить секреты и �
     await download.saveAs(file)
     await button("Создать своё").click()
     await button("Из файла").click()
-    await page.getByLabel("Выбрать SKILL.md, ZIP или файл навыка", { exact: true }).setInputFiles(file)
+    await page.getByLabel("Выбрать SKILL.md", { exact: true }).setInputFiles(file)
     await expect(instructions).toHaveValue("Сверь типы по текстовой справке.")
     await page.getByText(reference, { exact: true }).click()
     await expect(page.getByText("Типы перечислены в справке: https://example.invalid/docs/types")).toBeVisible()
@@ -767,7 +772,6 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       await expect(repeats).toHaveCount(1)
       expect((await gate.status()).calls).toEqual(stoppedCalls)
     })
-    await test.step.skip("C3.16 · «Ход прерван» и «Продолжить»: #1502 в базе, интерфейс ещё не подключён", async () => {})
     await test.step(
       "LAB-2228 · модель повторяет чтение один раз, приложение останавливает ход после второго отказа",
       async () => {
@@ -798,6 +802,51 @@ test("8 · Сбои", async ({ page, baseURL }, info) => {
       await expect(packageStatus.getByText("Продажи.lgp", { exact: true })).toBeVisible()
       await expect(packageStatus.getByText("только чтение", { exact: true })).toBeVisible()
       await gateScreenshot(page, info, "08-package-access")
+    })
+    await test.step("Б4 · UI «Ход прерван» и «Продолжить» после перезапуска", async () => {
+      const heading = page.getByRole("heading", { name: "Ход прерван", exact: true })
+      await expect(heading).toHaveCount(0)
+      await gate.editor.fill(gateRestart.prompt)
+      await gate.submit.click()
+      await expect.poll(gate.status).toMatchObject({ waitingWrite: true })
+
+      const sessionURL = page.url()
+      await gate.restart()
+      await expect(page).toHaveURL(sessionURL)
+      const notice = page.getByRole("status").filter({ has: heading })
+      await expect(notice.getByText("Причина — перезапуск.", { exact: false })).toBeVisible()
+      await expect(notice.getByText(/^Последняя активность — /)).toBeVisible()
+      await expect(
+        notice.getByText("Последний завершённый шаг — сохранил «Продажи.lgp» в /gate", { exact: true }),
+      ).toBeVisible()
+      const recovered = await gate.status()
+      expect(recovered).toMatchObject({ continuationChecks: 0, continuations: 0 })
+      const resume = page.getByRole("button", { name: "Продолжить", exact: true })
+      await expect(resume).toBeEnabled()
+      await resume.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "08-turn-interrupted")
+
+      await resume.click()
+      await expect(notice.getByText("Не удалось подтвердить исход записи в Loginom.", { exact: true })).toBeVisible()
+      await expect(page.getByText("Продолжить прерванный ход", { exact: true })).toHaveCount(0)
+      expect(await gate.status()).toMatchObject({ continuationChecks: 1, continuations: 0, calls: recovered.calls })
+      await gateScreenshot(page, info, "08-turn-check-needed")
+
+      await resume.click()
+      await expect(page.getByText("Продолжить прерванный ход", { exact: true })).toHaveCount(1)
+      const reply = page.getByText(gateRestart.reply, { exact: true })
+      await expect(reply).toBeVisible()
+      await expect(page).toHaveURL(sessionURL)
+      await expect(heading).toHaveCount(0)
+      await expect(resume).toHaveCount(0)
+      expect(await gate.status()).toMatchObject({
+        continuationChecks: 2,
+        continuations: 1,
+        calls: recovered.calls,
+        saveBrowserCalls: [...recovered.saveBrowserCalls, `receipt:${gateRestart.pending}`],
+      })
+      await reply.scrollIntoViewIfNeeded()
+      await gateScreenshot(page, info, "08-turn-continued")
     })
     await test.step("Лимит модели останавливает ход, приложение отправляет системное уведомление", async () => {
       await expect.poll(() => recorded.notifications).toContainEqual({ title: "Ход закончен", body: "Шлюз C · 8" })
@@ -976,17 +1025,20 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
     })
     await test.step("S10-9 · под ответом о сохранении видны подтверждённые факты и границы проверки", async () => {
       const summary = await gate.rpc("loginom.appVerified/summary", { promptID: savePromptID })
+
       const saveSource = expect.objectContaining({
         operationId: "gate-save",
         messageID: expect.any(String),
         toolCallID: expect.any(String),
       })
+
       const runSource = expect.objectContaining({
         operationId: "gate-verify-saved-result",
         messageID: expect.any(String),
         toolCallID: expect.any(String),
         nodeGuid: "result",
       })
+
       const executionId = "gate-verify-saved-result:execution"
       expect(summary).toMatchObject({
         output: {
@@ -1009,6 +1061,7 @@ test("10 · Собрать вместе с Loginom", async ({ page, baseURL }, i
           notVerified: expect.arrayContaining([expect.objectContaining({ status: "unconfirmed" })]),
         },
       })
+
       const card = page.getByRole("region", { name: "Verified by the app", exact: true }).filter({
         has: page.getByRole("button", { name: `Package saved to ${packagePath}`, exact: true }),
       })
