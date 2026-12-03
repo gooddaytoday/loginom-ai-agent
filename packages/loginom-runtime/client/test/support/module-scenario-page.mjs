@@ -6,14 +6,15 @@ const prefix='MF;TF-1';
 const tabTid='MF;cntMain;cntWorkspace;Workspace;t.br;tb-1';
 const base='Сервер>Пакеты>Пакет';
 const crumbTid=path=>prefix+';cnrNaviMode;b.s_'+path;
-const moduleTid=prefix+';PackageListForm;headercontainer;title_Контроль';
+const moduleTid=prefix+';PackageListForm;cntTile;ListView;headercontainer;title_Контроль';
 const targetTid=prefix+';ListViewForm;MapTreeForm;colNavigation_'+base+'>Контроль>Сценарий';
 const graphTid=prefix+';ModelForm;cmpDiagram';
 
-export function modulePage({lostClick=false,duplicate=false,changeOwner=false}={}) {
+export function modulePage({lostClick=false,duplicate=false,changeOwner=false,foreignControl=null}={}) {
   class PackageTreeNode {}
   class WorkFlowTreeNode {}
   class ModelForm {}
+  class ListViewForm {}
   const pkg=new PackageTreeNode(), module={ParentNode:pkg}, targetModule={ParentNode:pkg};
   const source=Object.assign(new WorkFlowTreeNode(),{ParentNode:module});
   const target=Object.assign(new WorkFlowTreeNode(),{ParentNode:targetModule});
@@ -27,6 +28,12 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false}={
   const scenarioRow=element(targetTid,'Сценарий');
   const graph=element(graphTid);
   tabController.FController.FDiagram={FmxGraph:{container:graph}};
+  const graphForm=tabController.FController;
+  const packageRoot=element(prefix+';PackageListForm'),moduleRoot=element(prefix+';ListViewForm');
+  const packageForm={FView:{el:{dom:packageRoot}}};
+  const moduleForm=Object.assign(new ListViewForm(),{FView:{el:{dom:moduleRoot}}});
+  moduleCard.parentElement=packageRoot;
+  scenarioRow.parentElement=moduleRoot;
   const fixedCrumbs=[element(crumbTid('Сервер'),'Сервер'),element(crumbTid('Сервер>Пакеты'),'Пакеты'),pkgCrumb];
   const unitCrumb=element(crumbTid(base+'>Модуль1'),'Модуль1',false,module);
   const targetCrumb=element(crumbTid(base+'>Контроль'),'Контроль',false,targetModule);
@@ -37,7 +44,8 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false}={
   const gestures=[];
   function element(tid,textContent='',active=false,node=null) {
     return {tid,id:tid,textContent,node,isConnected:true,getAttribute:()=>tid, getBoundingClientRect:()=>({width:20,height:20}),
-      classList:{contains:()=>active}};
+      contains(child){return child?.parentElement===this;},
+      querySelectorAll(selector){return document.querySelectorAll(selector).filter(child=>this.contains(child));},classList:{contains:()=>active}};
   }
   const document={querySelectorAll(selector){
     const elems=[tabEl,...controls];
@@ -59,19 +67,24 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false}={
     }}});
   const setNode=node=>{tabController.Node.data.node=node;};
   const gesture=(tid,options)=>{
-    if(options.trial){if(changeOwner&&tid===moduleTid)connection.UserName='changed';return;}
+    if(options.trial){
+      if(changeOwner&&tid===moduleTid)connection.UserName='changed';
+      if(foreignControl==='module'&&tid===moduleTid)moduleCard.parentElement=element('other-package-form');
+      if(foreignControl==='scenario'&&tid===targetTid)scenarioRow.parentElement=element('other-module-form');
+      return;
+    }
     gestures.push(tid);
     switch(tid){
       case pkgCrumb.tid:
-        setNode(pkg);
-        controls=[...fixedCrumbs,moduleCard,...(duplicate?[element(moduleTid,moduleCard.textContent)]:[])];
+        setNode(pkg);tabController.FController=packageForm;
+        controls=[...fixedCrumbs,moduleCard,...(duplicate?[Object.assign(element(moduleTid,moduleCard.textContent),{parentElement:packageRoot})]:[])];
         break;
       case moduleTid:
-        setNode(targetModule);
+        setNode(targetModule);tabController.FController=moduleForm;
         controls=[...fixedCrumbs,targetCrumb,scenarioRow];
         break;
       case targetTid:
-        setNode(target);
+        setNode(target);tabController.FController=graphForm;
         controls=[...fixedCrumbs,targetCrumb,element(crumbTid(base+'>Контроль>Сценарий'),'Сценарий',false,target),graph];
         if(lostClick)throw Error('Click acknowledgement lost');
         break;
@@ -89,5 +102,5 @@ export function modulePage({lostClick=false,duplicate=false,changeOwner=false}={
     workflow_ref:workflowRef,package_ref:{path:null,persisted:false},created_draft:true};
   const metadata={sessionId:'session',workspaceReady:true,workflowRef,
     workspacePreparation:{operation_id:'open',identity:JSON.stringify({operation_id:'open',intent:'new_draft'}),state:prepared}};
-  return {page,metadata,state,gestures,origin,expectedGestures:[pkgCrumb.tid,moduleTid,targetTid]};
+  return {page,metadata,state,gestures,origin,tabController,expectedGestures:[pkgCrumb.tid,moduleTid,targetTid]};
 }

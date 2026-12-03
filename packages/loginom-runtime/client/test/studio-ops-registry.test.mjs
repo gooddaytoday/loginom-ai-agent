@@ -116,6 +116,28 @@ test('inspection cannot publish a successful lost reply after the native account
   assert.deepEqual(f.gestures,f.expectedGestures);
 });
 
+for (const changed of ['account','graph']) test('a lost no-op receipt requires its original native '+changed,async()=>{
+  const f=fixture({lostReply:true}),source=f.state.receipts.get('open');
+  const held=await f.runtime.runStudioOp(op,{...request,module_label:'Модуль1'});
+  assert.equal(held.status,'AMBIGUOUS');
+  if(changed==='account')source.stepSession.connection.UserName='changed';
+  else f.tabController.Node.data.node={ParentNode:source.packageNode};
+  const inspect=()=>f.runtime.inspect({operationId:request.operation_id});
+  const refused=await inspect();
+  assert.equal(refused.output.state,'pending');
+  assert.equal(f.runtime.hasUnsettledWork(),true);
+  assert.notEqual(refused.output.outcome.status,'SUCCEEDED');
+  source.stepSession.connection.UserName=source.stepSession.account;
+  f.tabController.Node.data.node=source.stepWorkflowNode;
+  const verified=await inspect();
+  assert.equal(verified.output.state,'resolved');
+  assert.equal(verified.output.outcome.status,'SUCCEEDED');
+  assert.equal(verified.output.outcome.effect_possible,false);
+  assert.equal(f.runtime.hasUnsettledWork(),false);
+  assert.equal(f.metadata.workflowRef.workflow_id,'old');
+  assert.deepEqual(f.gestures,[]);
+});
+
 test('already on the exact module is a verified no-op',async()=>{
   const f=fixture(), before=f.metadata.workspacePreparation;
   const result=await f.runtime.runStudioOp(op,{...request,module_label:'Модуль1'});
@@ -123,6 +145,15 @@ test('already on the exact module is a verified no-op',async()=>{
   assert.equal(result.effect_possible,false);
   assert.deepEqual(f.gestures,[]);
   assert.equal(f.metadata.workspacePreparation,before);
+});
+
+for (const [phase,completed] of [['module',1],['scenario',2]]) test('an exact visible '+phase+' control reparented to a foreign form receives no click',async()=>{
+  const f=fixture({foreignControl:phase});
+  const result=await f.runtime.runStudioOp(op,request);
+  assert.equal(result.status,'AMBIGUOUS');
+  assert.deepEqual(f.gestures,f.expectedGestures.slice(0,completed));
+  assert.equal(f.metadata.workflowRef.workflow_id,'old');
+  assert.equal(f.runtime.hasUnsettledWork(),true);
 });
 
 for (const options of [{duplicate:true},{changeOwner:true}]) test('MOD-05 stops before the next gesture when '+Object.keys(options)[0],async()=>{
@@ -148,7 +179,7 @@ test('the MCP route gates preparation, preserves its structured receipt and reta
   browser.setRequestHandler(CallToolRequestSchema,async({params})=>{
     const code=params.arguments.code;
     const value=await runInNewContext(code)(ui.page);
-    if(code.includes('function browserReceipt(')&&!code.includes('"receipt_read":true'))throw Error('Studio reply was lost');
+    if(['switch','offline-lost'].includes(value.operation_id)&&code.includes('function browserReceipt(')&&!code.includes('"receipt_read":true'))throw Error('Studio reply was lost');
     return {content:[{type:'text',text:JSON.stringify(value)}]};
   });
   const [browserTransport,serverTransport]=InMemoryTransport.createLinkedPair();
@@ -173,6 +204,23 @@ test('the MCP route gates preparation, preserves its structured receipt and reta
     metadata.workspaceReady=true;
     const invalid=await call(op.tool.name,{operation_id:'switch',module_name:'Контроль'});
     assert.equal(invalid.isError,true);
+    assert.deepEqual(ui.gestures,[]);
+    const connection=ui.state.receipts.get('open').stepSession.connection;
+    connection.Connected=false;
+    const disconnected=await call(op.tool.name,{...request,operation_id:'offline'});
+    assert.equal(disconnected.structuredContent.status,'NOT_APPLIED',JSON.stringify(disconnected));
+    assert.equal(disconnected.structuredContent.effect_possible,false);
+    assert.deepEqual(ui.gestures,[]);
+    assert.equal(bridge.hasUnsettledWork(),false);
+    const offline=await call('dock_operation_inspect',{operation_id:'offline'});
+    assert.equal(JSON.parse(offline.content[0].text).output.outcome.status,'NOT_APPLIED');
+    const lostRefusal=await call(op.tool.name,{...request,operation_id:'offline-lost'});
+    assert.equal(lostRefusal.structuredContent.status,'AMBIGUOUS');
+    assert.equal(bridge.hasUnsettledWork(),true);
+    connection.Connected=true;
+    const receipt=await call('dock_operation_inspect',{operation_id:'offline-lost'});
+    assert.equal(JSON.parse(receipt.content[0].text).output.outcome.status,'NOT_APPLIED');
+    assert.equal(bridge.hasUnsettledWork(),false);
     assert.deepEqual(ui.gestures,[]);
     const switched=await call(op.tool.name,request);
     assert.deepEqual(JSON.parse(switched.content[0].text),switched.structuredContent);

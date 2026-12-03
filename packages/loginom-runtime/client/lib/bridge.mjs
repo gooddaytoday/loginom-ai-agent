@@ -272,7 +272,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         cacheDirectory:join(session.directory,'server-cache'),
         ...(replay?createCandidateNodeSupport({targetOrigin:config.loginomUrl?new URL(config.loginomUrl).origin:undefined,targetBuild:pinned.compatibility?.loginom_build,storageDirectories:config.storageDirectories,redactor}):{}),
         getStorageBinding: () => session.metadata.storageBinding ?? null,
-        studioWorkspace: {metadata:session.metadata, loginomUrl:config.loginomUrl,
+        studioWorkspace: {metadata:session.metadata, loginomUrl:config.loginomUrl, requireStorageBinding:!!config.storageDirectories,
           remember:state=>userWorkflows.remember(state), save:()=>session.save(catalog)},
         getPreparationReceipt: operationId => {
           const preparation=session.metadata.workspacePreparation;
@@ -286,9 +286,10 @@ export async function createBridge(config, session, { browserTransport: managedB
         ...(userProfile && config.storageDirectories && reauthenticateReload ? {
           reopenNodePackage: input => reopenNodePackage({...input,saveWorkspace:()=>session.save(catalog)}),
         } : {}),
-        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, studioReadOnlyConnection, ...options } = {}) => {
+        targetOrigin: config.loginomUrl ? new URL(config.loginomUrl).origin : undefined, execute: async (code, { onPendingReconnect, studioConnection, ...options } = {}) => {
         const response = await browser.callTool({ name: 'browser_run_code_unsafe', arguments: {
-          code: !config.storageDirectories ? code : studioReadOnlyConnection ? withConnectedStudio(code, session.metadata.storageBinding)
+          code: !config.storageDirectories || studioConnection==='in-receipt' ? code
+            : studioConnection==='observe' ? withConnectedStudio(code, session.metadata.storageBinding)
             : withStorageIdentity(code, session.metadata.storageBinding, options.storageSession, onPendingReconnect),
         } }, undefined, options);
         try{return parseCapabilityResult(response,{redactor});}

@@ -2456,9 +2456,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     operation.studioOp.validateReceipt(operation, outcome);
   };
-  const verifyStudioTarget = async (operation,signal) => {
+  const verifyStudioTarget = async (operation,signal,verifyNoOp=false) => {
     const proof=assertActionOutcome(await execute(operation.studioOp.verifyCode({...operation.browserTask,
-      operationId:operation.id,deadline:now()+5000}),{signal,timeout:6000,studioReadOnlyConnection:true}));
+      operationId:operation.id,deadline:now()+5000,verifyNoOp}),{signal,timeout:6000,studioConnection:'observe'}));
     validateStudioReceipt(operation,proof);
     if (proof.status!=='SUCCEEDED') throw Error('The active graph does not prove the requested module scenario');
     return proof;
@@ -2481,7 +2481,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       receipt_id: reference.id, receipt_signature: reference.signature, receipt_read: true, operation_id: operation.id })})`;
     // Leave time for the original Loginom reconnect guard to return its verdict.
     const value = await execute(code, { timeout: filterReconnectPending(operation) ? 20000 : 10000,
-      ...(operation.studioOp ? {studioReadOnlyConnection:true} : {}),
+      ...(operation.studioOp ? {studioConnection:'observe'} : {}),
       ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) });
     assertActionOutcome(value);
     if (operation.studioOp && (value.action_key !== 'operation.inspect' || value.action_revision !== '1'
@@ -2763,8 +2763,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         try {
           const state = await readReceipt(operation);
           if (state.state !== 'completed') return failed(operation, 'OPERATION_STILL_PENDING', 'The original Studio receipt is not complete');
-          if (operation.studioOp.verifyCode && state.receipt.status==='SUCCEEDED' && state.receipt.effect_possible) {
-            const proof=await verifyStudioTarget(operation,signal);
+          if (operation.studioOp.verifyCode && state.receipt.status==='SUCCEEDED') {
+            const proof=await verifyStudioTarget(operation,signal,!state.receipt.effect_possible);
             if (fingerprint('target',proof.output)!==fingerprint('target',state.receipt.output))
               throw Error('The active module differs from the original receipt');
           }
@@ -3451,7 +3451,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const code = op.browserCode({...prepared.browserTask, operationId: id, deadline: operation.deadline});
         observations.clear();
         const receipt = receiptOptions(operation, id, operation.action.action_key, signature);
-        const outcome = assertActionOutcome(await execute(withBrowserReceipt(code, {...receipt, operation_id: id}), {signal, timeout: op.action.timeout_ms + 5000, studioReadOnlyConnection:!!op.verifyCode}));
+        const outcome = assertActionOutcome(await execute(withBrowserReceipt(code, {...receipt, operation_id: id}), {signal, timeout: op.action.timeout_ms + 5000, studioConnection:op.connectionGuard}));
         await settleStudioOp(operation, outcome, 'studio_op_completed');
         return structuredClone(outcome);
       } catch (error) {
@@ -4034,7 +4034,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       signal?.throwIfAborted();
       const browserOptions=(limit=35000)=>{
         signal?.throwIfAborted();const timeout=Math.min(limit,deadlineAt===undefined?limit:deadlineAt-now());
-        if(timeout<1)throw Error('Observation deadline elapsed');return {signal,timeout,...(pending?.studioOp ? {studioReadOnlyConnection:true} : {})};
+        if(timeout<1)throw Error('Observation deadline elapsed');return {signal,timeout,...(pending?.studioOp ? {studioConnection:'observe'} : {})};
       };
       if (scope !== undefined && !['bootstrap', 'all', 'palette', 'graph', 'dialogs', 'roots', 'wizard'].includes(scope)) throw new Error('Unknown observation scope');
       if (cursor !== undefined && (typeof cursor !== 'string' || !cursor || scope !== undefined)) throw new Error('Use cursor alone to continue the original observation scope');

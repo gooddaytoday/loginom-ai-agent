@@ -15,7 +15,9 @@ export const moduleScenarioOp = {
   action: {action_key:'module.scenario.open',revision:'1',capability:'module.scenario.open',timeout_ms:30_000,
     output_schema:{type:'object',additionalProperties:false,required:['document_id','workflow_ref'],properties:{document_id:string,workflow_ref:workflow}}},
   enabled: ({userProfile}) => userProfile,
-  prepare(request, {studioWorkspace}) {
+  // A known pre-gesture disconnect must be retained as a no-effect Page receipt.
+  connectionGuard:'in-receipt',
+  prepare(request, {studioWorkspace,getStorageBinding}) {
     const {metadata,loginomUrl} = studioWorkspace;
     const source = metadata.workspacePreparation;
     const state = source?.state;
@@ -24,6 +26,12 @@ export const moduleScenarioOp = {
     const url = new URL(loginomUrl);
     const checkpoint = {sourceOperation:source.operation_id, documentId:state.document_id, workflowRef:state.workflow_ref,
       account:state.loginom_account, sessionId:metadata.sessionId, build:state.target.loginom_build, origin:url.origin, pathname:url.pathname};
+    if (studioWorkspace.requireStorageBinding) {
+      const storage=getStorageBinding();
+      if (storage?.document_id!==checkpoint.documentId || storage.loginom_account!==checkpoint.account
+        || storage.session_id!==checkpoint.sessionId || storage.origin!==checkpoint.origin || storage.loginom_build!==checkpoint.build)
+        throw Error('The prepared storage binding differs from the module workspace');
+    }
     return {parameters:{module_label:request.module_label},checkpoint,
       browserTask:{...checkpoint,moduleLabel:request.module_label}};
   },
@@ -74,7 +82,7 @@ export const moduleScenarioOp = {
 // Navigation changes the active graph. Bind every gesture to the original native
 // package/tab and record its stage before dispatch. Verification never clicks.
 async function openModuleScenario(page, task) {
-  let effectPossible=task.verifyOnly===true;
+  let effectPossible=task.verifyOnly===true && !task.verifyNoOp;
   const remaining=()=>{
     const ms=task.deadline-Date.now();
     if(ms<=0)throw Error('MODULE_SCENARIO_TIMEOUT');
@@ -88,7 +96,7 @@ async function openModuleScenario(page, task) {
     if (Date.now()>=task.deadline || location.origin!==task.origin || location.pathname!==task.pathname
       || app?.Version!==task.build || prep?.document!==document || prep.id!==task.documentId
       || prep.stepActivation || [...prep.receipts.values()].some(r=>r.restore?.pending||r.restore?.replaced)
-      || !owned || !conn?.Connected || !conn.Session || main.FReconnecting===true
+      || prep.connectionGuard?.get(task.sessionId)?.pending || !owned || conn?.Connected!==true || !conn.Session || main.FReconnecting===true
       || conn.UserName!==task.account || owned.account!==task.account || owned.connection!==conn
       || owned.nativeSession!==conn.Session || owned.remote!==conn.FRemoteSession || owned.local!==conn.FSession
       || source.workflowId!==ref.workflow_id || JSON.parse(source.request).session!==task.sessionId
@@ -126,6 +134,15 @@ async function openModuleScenario(page, task) {
       return controller?.FController instanceof app.ModelForm && roots.length===1 && controller.FController.FDiagram?.FmxGraph?.container===roots[0];
     };
     const result=workflow_ref=>({document_id:prep.id,workflow_ref});
+    const view=controller?.FController,root=view?.FView?.el?.dom;
+    const inActiveForm=(selector,label)=>{
+      if(!root || !visible(root) || (phase==='scenario' && view.constructor.name!=='ListViewForm'))
+        throw Error('MODULE_FORM_CHANGED');
+      const matches=e=>visible(e)&&e.textContent.trim()===label;
+      const owned=[...root.querySelectorAll(selector)].filter(matches);
+      if(!owned.length && elements(selector).some(matches))throw Error('MODULE_CONTROL_CHANGED');
+      return owned;
+    };
     let controls;
     if(phase==='package'){
       if(active!==original || !graph() || path.length!==ref.navigation_path.length || !path.every((c,i)=>same(c,ref.navigation_path[i])&&same(c,source.crumbs[i]))
@@ -137,8 +154,7 @@ async function openModuleScenario(page, task) {
       if(attempt?.stage!=='package')throw Error('MODULE_STAGE_CHANGED');
       if(active===original)return null;
       if(active!==pkg || path.length!==packageIndex+1)throw Error('MODULE_PACKAGE_UNVERIFIED');
-      controls=elements('[data-tid^='+JSON.stringify(ref.prefix+';PackageListForm;')+']')
-        .filter(e=>e.getAttribute('data-tid').includes(';headercontainer;title_') && e.textContent.trim()===task.moduleLabel);
+      controls=inActiveForm('[data-tid^='+JSON.stringify(ref.prefix+';PackageListForm;cntTile;ListView;headercontainer;title_')+']',task.moduleLabel);
     }else if(phase==='scenario'){
       if(attempt?.stage!=='module')throw Error('MODULE_STAGE_CHANGED');
       if(active===pkg)return null;
@@ -146,7 +162,7 @@ async function openModuleScenario(page, task) {
         || path.length!==packageIndex+2 || native(crumbs.at(-1))!==active || path.at(-1).label!==task.moduleLabel)
         throw Error('MODULE_TARGET_UNVERIFIED');
       const branch=path.at(-1).tid.slice((ref.prefix+';cnrNaviMode;b.s_').length);
-      controls=exact(ref.prefix+';ListViewForm;MapTreeForm;colNavigation_'+branch+'>Сценарий').filter(e=>e.textContent.trim()==='Сценарий');
+      controls=inActiveForm('[data-tid='+JSON.stringify(ref.prefix+';ListViewForm;MapTreeForm;colNavigation_'+branch+'>Сценарий')+']','Сценарий');
     }else{
       if(attempt?.stage!=='scenario')throw Error('MODULE_STAGE_CHANGED');
       if(active===attempt.module || !graph())return null;
@@ -167,6 +183,14 @@ async function openModuleScenario(page, task) {
     }
     if(controls.length>1)throw Error('MODULE_CONTROL_AMBIGUOUS');
     if(controls.length!==1)return null;
+    if(phase!=='package'){
+      if(control){
+        const owner=attempt.controlOwner;
+        if(owner?.controller!==controller || owner.view!==view || owner.root!==root || owner.active!==active
+          || owner.element!==control || !root.contains(control))throw Error('MODULE_CONTROL_CHANGED');
+        delete attempt.controlOwner;
+      }else attempt.controlOwner={controller,view,root,active,element:controls[0]};
+    }
     if(control){
       if(control!==controls[0])throw Error('MODULE_CONTROL_CHANGED');
       const record=attempt??{request:source.request,phase:'effect_possible',navigationSource:source,moduleLabel:task.moduleLabel};
@@ -189,6 +213,11 @@ async function openModuleScenario(page, task) {
     operation_id:task.operationId,phase:status==='SUCCEEDED'?'verified':effectPossible?'verification':'preconditions',
     effect_possible:effectPossible,cleanup_complete:status!=='AMBIGUOUS',trace:[]});
   try {
+    if(task.verifyNoOp){
+      const current=await inspect('package');
+      if(!current?.workflow_ref)throw Error('MODULE_SOURCE_UNVERIFIED');
+      return receipt('SUCCEEDED',current,null);
+    }
     if(!task.verifyOnly)for(const phase of ['package','module','scenario']){
       const observed=await wait(phase);
       if(observed.workflow_ref)return receipt('SUCCEEDED',observed,null);
