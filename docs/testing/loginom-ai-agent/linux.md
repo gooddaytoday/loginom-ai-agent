@@ -33,6 +33,8 @@ npm ci --ignore-scripts --omit=dev --no-audit --fund=false --workspaces=false
 ```sh
 export NODE_OPTIONS=--max-old-space-size=6144
 export LOGINOM_AI_AGENT_CHANNEL=prod
+: "${LOGINOM_AI_AGENT_VERSION:?Задайте версию продукта для комплекта Desktop и CLI}"
+export LOGINOM_AI_AGENT_VERSION
 export LOGINOM_AI_AGENT_NODE_SOURCE=/absolute/cache/node-v24.19.0-linux-x64/bin/node
 export LOGINOM_AI_AGENT_BROWSER_SOURCE=/absolute/cache/browsers
 export LOGINOM_AI_AGENT_PTY_BIN=/absolute/cache/pty/loginom-ai-agent-pty
@@ -56,7 +58,14 @@ Node.js. Сборка ищет npm рядом с ним по пути `../lib/no
 
 DEB появится в `packages/desktop/dist/loginom-ai-agent-linux-amd64.deb`.
 Desktop для цели `linux-x64` берёт уже собранный CLI из
-`packages/cli/dist/cli-linux-x64-baseline`.
+`packages/cli/dist/cli-linux-x64-baseline`. Укажите одну продуктовую версию
+в `LOGINOM_AI_AGENT_VERSION` до начала обеих сборок. После упаковки проверьте
+фактические версии из корня репозитория.
+
+```sh
+test "$(dpkg-deb -f packages/desktop/dist/loginom-ai-agent-linux-amd64.deb Version)" = "$LOGINOM_AI_AGENT_VERSION"
+test "$(packages/cli/dist/cli-linux-x64-baseline/bin/opencode --version)" = "$LOGINOM_AI_AGENT_VERSION"
+```
 Чтобы получить все Linux-форматы (AppImage, DEB и RPM), из `packages/desktop`
 вместо прямого вызова `electron-builder` выполните `bun run pack`, как в CI.
 Runtime вне ASAR включает собственные Node, Playwright/MCP, Chromium и исходники клиента Dock. Ресурсы проверяются по `resource-manifest.json`. При первом запуске не выполняется установка npm или браузера.
@@ -68,13 +77,13 @@ Sandbox Chromium остаётся включённым; запуск root и `--
 Исходный архив создавать из того же проверенного commit:
 
 ```sh
-git archive --format=tar.gz --output=packages/desktop/dist/loginom-ai-agent-0.1.0-source.tar.gz HEAD
+git archive --format=tar.gz --output=packages/desktop/dist/loginom-ai-agent-"$LOGINOM_AI_AGENT_VERSION"-source.tar.gz HEAD
 ```
 
 Команда выполняется из корня репозитория. После фиксации всех build inputs и завершения сборки, из `packages/desktop`:
 
 ```sh
-bun scripts/release/write-manifest.ts --target linux-x64 --version 0.1.0 --channel prod --dist dist --resources resources/loginom --output dist/release-manifest.json
+bun scripts/release/write-manifest.ts --target linux-x64 --version "$LOGINOM_AI_AGENT_VERSION" --channel prod --dist dist --resources resources/loginom --output dist/release-manifest.json
 bun scripts/release/verify-artifact.ts --manifest dist/release-manifest.json --artifact dist/loginom-ai-agent-linux-amd64.deb --report dist/static-deb.json
 (
   umask 022
