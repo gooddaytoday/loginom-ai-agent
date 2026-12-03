@@ -274,12 +274,12 @@ export async function setupPackageChanges(
         return new MockRpcError({ type: "copy_changed", message: "Пакет изменился после сверки карточки.", data: {} })
 
       if (method === "open") {
-        const path = Option.getOrUndefined(decodePath(input))
+        const target = Option.getOrUndefined(decodePath(input))
 
-        if (path) {
+        if (target) {
           await options.openPackageReply
 
-          return { output: { path } }
+          return { output: target }
         }
       }
 

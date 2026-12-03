@@ -849,6 +849,7 @@ for (const newTimeline of [false, true]) {
       }
 
       await expect(open).toBeEnabled()
+      await expect(first.card.getByRole("alert")).toHaveCount(0)
       await expect(first.card.getByRole("status")).toHaveText(restored)
       await expect(first.card.getByRole("button", { name: restore })).toHaveCount(0)
       expect(first.calls.map(({ method }) => method)).toEqual(["replace-original", "open"])
