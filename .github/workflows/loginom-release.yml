@@ -171,6 +171,10 @@ jobs:
         run: bun packages/desktop/scripts/release/candidate.ts prepare --platform linux --version "$VERSION" --channel "$CHANNEL" --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
       - name: G5, resources are complete and the check is red without a file
         run: bun packages/desktop/scripts/release/candidate.ts g5 --platform linux --work "$WORK" --output "$RELEASE"
+      - name: G12, installed CLI, migration and removal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun packages/desktop/scripts/release/candidate.ts g12 --platform linux --work "$WORK" --output "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
       - name: G5 mutation, an undamaged copy turns the control red
         run: |
@@ -236,6 +240,10 @@ jobs:
         run: bun packages/desktop/scripts/release/candidate.ts prepare --platform windows --version "$VERSION" --channel "$CHANNEL" --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
       - name: G5, resources are complete and the check is red without a file
         run: bun packages/desktop/scripts/release/candidate.ts g5 --platform windows --work "$WORK" --output "$RELEASE"
+      - name: G12, installed CLI, migration and removal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun packages/desktop/scripts/release/candidate.ts g12 --platform windows --work "$WORK" --output "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
       - name: G5 mutation, an undamaged copy turns the control red
         run: |
@@ -250,9 +258,34 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  verify-macos-cli:
+    name: G12, installed CLI on macOS
+    needs: macos
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: loginom-macos15-arm64-${{ github.run_number }}
+          path: ${{ runner.temp }}/macos
+      - name: G12, installed CLI, migration and removal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun packages/desktop/scripts/release/candidate.ts g12 --platform macos --work "$RUNNER_TEMP/work" --output "$RUNNER_TEMP/macos" --downloads "$RUNNER_TEMP/macos"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: loginom-release-macos-cli
+          path: ${{ runner.temp }}/macos/cli-installed-macos.json
+          if-no-files-found: error
+          retention-days: 14
+
   collect:
     name: SHA256SUMS
-    needs: [verify-linux, verify-windows, macos]
+    needs: [verify-linux, verify-windows, macos, verify-macos-cli]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
