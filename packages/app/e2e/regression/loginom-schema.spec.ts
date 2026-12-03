@@ -1,11 +1,7 @@
 import { expect, test } from "@playwright/test"
-import { openLoginomSchemaConversation, packageFinding } from "../utils/loginom-schema"
+import { openConversationDiagram, openLoginomSchemaConversation, packageFinding } from "../utils/loginom-schema"
 import { sessionHref } from "../utils/app"
-
-async function openConversationDiagram(page: Parameters<typeof openLoginomSchemaConversation>[0]) {
-  await page.getByRole("button", { name: "Schema", exact: true }).click()
-  await page.getByRole("menuitem", { name: "Схема разговора" }).click()
-}
+import { setupPackageChanges } from "../utils/loginom-package-changes"
 
 for (const width of [1280, 390]) {
   test(`a finding opens the saved Loginom diagram and returns to the conversation at ${width}px`, async ({
@@ -22,7 +18,9 @@ for (const width of [1280, 390]) {
     const csv = graph.getByRole("button", { name: "CSV продаж" })
     const unpositioned = graph.getByRole("button", { name: "Без координат" })
     await expect(filter).toHaveAttribute("aria-pressed", "true")
-    await expect(filter.getByText("Замечание", { exact: true })).toBeVisible()
+    const status = filter.getByText("Замечание", { exact: true })
+    await expect(status).toBeVisible()
+    expect(await status.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(12)
     await expect(group.getByText("Замечание", { exact: true })).toBeVisible()
     await expect(page.getByText(packageFinding, { exact: false })).toBeVisible()
     await expect(page.getByText("Узел Loginom", { exact: true })).toBeVisible()
@@ -151,4 +149,103 @@ test("selecting a node on a short phone brings its details into view", async ({ 
   await expect(page.getByRole("heading", { name: "CSV продаж" })).toBeInViewport({ ratio: 1 })
   await expect(page.getByText("Имя файла/URL", { exact: true })).toBeInViewport({ ratio: 1 })
   await page.screenshot({ path: testInfo.outputPath("loginom-schema-390-inspector.png") })
+})
+for (const width of [1280, 390]) {
+  test(`opens both diagram modes from a published Save review at ${width}px`, async ({ page }, testInfo) => {
+    const { card, calls, sessionID, version, revision, savedRecordID } = await setupPackageChanges(page, {
+      review: "changes",
+      width,
+    })
+    const recorded = "Настройки и связи"
+    const group = "Выручка по регионам"
+    const input = /^Вход «Входной источник данных» /
+    const secrets = /demoUser|examplePass|stubQuery|stubFragment/
+    await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+    const row = card.getByRole("listitem").filter({ has: page.getByText(group, { exact: true }) })
+    await row.getByText(recorded, { exact: true }).click()
+    const beforeAfter = width === 390
+      ? ["Было: ← «Фильтр по дате»", "Стало: ← «Проверка пустых значений»"]
+      : ["← «Фильтр по дате»", "← «Проверка пустых значений»"]
+    await expect(row.getByRole("row", { name: input }).getByRole("cell")).toHaveText(beforeAfter, { useInnerText: true })
+    await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+
+    const schema = page.getByRole("main").filter({ has: page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" }) })
+    const changed = schema.getByRole("region", { name: "Схема пакета с изменениями" })
+    const prior = schema.getByRole("region", { name: "Схема пакета до изменений" })
+    const withChanges = schema.getByRole("button", { name: "С изменениями" })
+    const asBefore = schema.getByRole("button", { name: "Как было" })
+    const added = "Проверка пустых значений"
+    const removed = "Промежуточная выгрузка"
+    await expect(withChanges).toHaveAttribute("aria-pressed", "true")
+    await expect(changed.getByRole("button", { name: added })).toHaveAccessibleDescription("Новый")
+    await expect(changed.getByRole("button", { name: group })).toHaveAccessibleDescription("Изменён")
+    await expect(changed.getByRole("button", { name: removed })).toHaveAccessibleDescription("Удалён")
+    await changed.getByRole("button", { name: group }).click()
+    const table = schema.getByRole("table", { name: recorded })
+    await expect(table.getByRole("row", { name: input }).getByRole("cell")).toHaveText(beforeAfter, { useInnerText: true })
+    await page.screenshot({ path: testInfo.outputPath(`loginom-schema-diff-${width}.png`), animations: "disabled" })
+
+    await asBefore.click()
+    await expect(asBefore).toHaveAttribute("aria-pressed", "true")
+    await expect(prior.getByRole("button", { name: group })).toHaveAttribute("aria-pressed", "true")
+    await expect(prior.getByRole("button", { name: added })).toHaveCount(0)
+    await expect(prior.getByRole("button", { name: removed })).toBeVisible()
+    await prior.getByRole("button", { name: "Импорт продаж" }).click()
+    await expect(schema.getByText("продажи.csv|https://example.test/sales.csv", { exact: true })).toBeVisible()
+    await expect(page.getByText(secrets)).toHaveCount(0)
+
+    if (width === 1280) {
+      await schema.getByRole("button", { name: "Сохранить новой версией" }).click()
+      await expect(schema.getByRole("region", { name: "Изменения пакета" }).getByRole("status")).toContainText(
+        "Продажи — v2.lgp",
+      )
+      await expect(withChanges).toHaveAttribute("aria-pressed", "true")
+      await expect(changed.getByRole("button", { name: "Импорт продаж" })).toHaveAttribute("aria-pressed", "true")
+    }
+    await schema.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await expect(page).toHaveURL(sessionHref(sessionID))
+    await expect(card).toBeVisible()
+    if (width === 1280) {
+      await card.getByRole("button", { name: "Отменить сохранение" }).click()
+      await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+      expect(calls.filter(({ method }) => method === "save-version" || method === "undo-save")).toEqual([
+        { method: "save-version", input: { sessionID, revision } },
+        { method: "undo-save", input: { sessionID, path: version, recordID: savedRecordID } },
+      ])
+    }
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`marks a confirmed CSV encoding change on the diagram at ${width}px`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { review: "encoding", width })
+
+    await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+    const nodes = card.getByRole("list", { name: "Изменённые узлы" })
+    await expect(nodes.getByRole("listitem")).toHaveCount(1)
+    await expect(nodes.getByText("Импорт продаж", { exact: true })).toBeVisible()
+    await expect(nodes.getByText("изменены настройки")).toBeVisible()
+    await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+
+    const changed = page.getByRole("region", { name: "Схема пакета с изменениями" })
+    const changedImporter = changed.getByRole("button", { name: "Импорт продаж" })
+    await expect(changedImporter).toHaveAccessibleDescription("Изменён")
+    await expect(changedImporter.getByText("Изменён", { exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`loginom-schema-encoding-${width}.png`), animations: "disabled" })
+
+    await page.getByRole("button", { name: "Как было" }).click()
+    const prior = page.getByRole("region", { name: "Схема пакета до изменений" })
+    const importer = prior.getByRole("button", { name: "Импорт продаж" })
+    await expect(importer).toBeVisible()
+    await expect(importer).not.toHaveAccessibleDescription("Изменён")
+  })
+}
+
+test("keeps the Save card when its diagram belongs to another revision", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "changes", wrongSchemaRevision: true })
+
+  await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
+  await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toHaveCount(0)
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await expect(card.getByText("Проверка пустых значений", { exact: true })).toBeVisible()
 })

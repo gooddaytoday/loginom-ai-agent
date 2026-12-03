@@ -2,6 +2,8 @@ import { Schema } from "effect"
 import { stepOperationIdPattern } from "./step-operation-id"
 
 export const StepOperationId = Schema.String.check(Schema.isPattern(stepOperationIdPattern))
+export const ResumeWriteCheck = Schema.Struct({ sessionID: Schema.NonEmptyString })
+export const ResumeWriteResult = Schema.Struct({ ready: Schema.Boolean })
 const Label = Schema.String.check(Schema.isMaxLength(240))
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const StepRef = Schema.Struct({ operationId: StepOperationId, label: Label })
@@ -10,6 +12,7 @@ export const Step = Schema.Struct({
   outcome: Schema.Literals(["completed", "not_applied", "check_required"]),
   retryAvailable: Schema.Boolean,
   reason: Schema.optional(Schema.Literals(["unknown_write", "graph_conflict", "partial_effect"])),
+  manualEditObserved: Schema.optionalKey(Schema.Literal(true)),
   persistence: Schema.Literals(["saved_through", "step_unsaved", "unknown"]),
   save: Schema.NullOr(Save),
 })

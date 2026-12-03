@@ -4,6 +4,8 @@ export const LOGINOM_METADATA_FIELD_MAX_BYTES: Readonly<{
   upload: number
   busy: number
   step: number
+  stepNode: number
+  export: number
   manualEdits: number
   verificationStale: number
   savedPackageGraph: number
@@ -14,6 +16,7 @@ export const LOGINOM_METADATA_FIELD_MAX_BYTES: Readonly<{
   packageAccess: number
   packageVariables: number
   agentCopy: number
+  outputConfiguration: number
   package_schema: number
   error: number
 }>

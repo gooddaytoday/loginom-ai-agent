@@ -1,5 +1,5 @@
 import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageUser } from "@opencode/client/promise"
-import { Match, Switch, type ComponentProps } from "solid-js"
+import { For, Match, Show, Switch, type ComponentProps } from "solid-js"
 import type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 import { AssistantReasoningContent, AssistantTextContent, CurrentUserMessageDisplay } from "./message-content"
 import {
@@ -10,11 +10,12 @@ import {
 } from "../tools/tool-renderer"
 import { currentToolError, currentToolInput, currentToolMetadata, currentToolOutput } from "./current-tool-state"
 import type { UserRun } from "../timeline/user-runs"
+import { useI18n } from "@opencode/ui/context/i18n"
 import type { TurnSources } from "../sources/sources"
 
 export type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 
-export { SessionShellMessage } from "../tools/tool-renderer"
+export { SessionShellMessage, toolTitle } from "../tools/tool-renderer"
 
 export { currentContentDefaultOpen } from "./current-tool-state"
 
@@ -38,26 +39,39 @@ export function SessionUserMessage(props: {
   expanded?: boolean
   onExpandedChange?: (expanded: boolean) => void
 }) {
+  const i18n = useI18n()
+
   return (
-    <CurrentUserMessageDisplay
-      sessionID={props.sessionID}
-      message={props.message}
-      text={props.displayText ?? props.message.text}
-      comments={props.comments}
-      references={props.references}
-      voice={props.voice}
-      agent={props.historicalAgent}
-      model={props.historicalModel}
-      actions={props.actions}
-      run={props.run}
-      latest={props.latest}
-      runSnaps={props.runSnaps}
-      runHovered={props.runHovered}
-      onMenuOpenChange={props.onMenuOpenChange}
-      fold={props.fold}
-      expanded={props.expanded}
-      onExpandedChange={props.onExpandedChange}
-    />
+    <>
+      <CurrentUserMessageDisplay
+        sessionID={props.sessionID}
+        message={props.message}
+        text={props.displayText ?? props.message.text}
+        comments={props.comments}
+        references={props.references}
+        voice={props.voice}
+        agent={props.historicalAgent}
+        model={props.historicalModel}
+        actions={props.actions}
+        run={props.run}
+        latest={props.latest}
+        runSnaps={props.runSnaps}
+        runHovered={props.runHovered}
+        onMenuOpenChange={props.onMenuOpenChange}
+        fold={props.fold}
+        expanded={props.expanded}
+        onExpandedChange={props.onExpandedChange}
+      />
+      <For each={props.message.skills}>
+        {(skill) => (
+          <Show when={skill.text}>
+            <div data-component="applied-skill" class="mt-2 text-sm text-v2-text-text-muted">
+              {i18n.t("ui.sessionTimeline.notice.appliedSkill", { name: skill.name })}
+            </div>
+          </Show>
+        )}
+      </For>
+    </>
   )
 }
 

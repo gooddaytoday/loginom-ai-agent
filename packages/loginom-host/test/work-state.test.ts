@@ -76,7 +76,7 @@ async function fixture(desktopWindow = false) {
       }
       if (message.operation === 'work') send(work);
       if (message.operation === 'packageState')
-        send({ open: true, path: '/user/package.lgp', modified: true, modifiedDetectedAt: 101, lastSave: null });
+        send(quit.inventoryUnreadable ? null : { open: true, path: '/user/package.lgp', modified: true, modifiedDetectedAt: 101, lastSave: null });
       if (message.operation === 'preparePackageQuit') {
         quit.locked = true;
         send(quit.allowed);
@@ -203,6 +203,48 @@ test("a missed Runtime release acknowledgment leaves Host admission closed", asy
     await f.close()
   }
 }, 10_000)
+
+test("partial quit still locks and validates runtimes outside the approved unreadable session", async () => {
+  const f = await fixture()
+  const uncheckedSession = "ses_unreadable"
+  const knownSession = "ses_known"
+  try {
+    const knownChat = createHash("sha256").update(knownSession).digest("hex")
+    const uncheckedChat = createHash("sha256").update(uncheckedSession).digest("hex")
+    const known = await f.host.runtime(1, knownChat)
+    const unreadable = await f.host.runtime(1, uncheckedChat)
+    await unreadable.request("fixture.quit", { allowed: false, inventoryUnreadable: true })
+    expect(await f.host.packageInventory([uncheckedSession])).toEqual([{ sessionID: uncheckedSession, state: null }])
+
+    const uncheckedTurn = f.host.acquire("unchecked-turn", uncheckedChat)
+    const knownTurn = f.host.acquire("known-turn", knownChat)
+    expect(uncheckedTurn).toBeDefined()
+    expect(knownTurn).toBeDefined()
+    expect(await f.host.preparePackageQuit("other-active", [uncheckedSession])).toBe(false)
+    knownTurn?.release()
+
+    await known.request("fixture.quit", { allowed: false })
+    expect(await f.host.preparePackageQuit("dirty", [uncheckedSession])).toBe(false)
+    expect(await known.request("fixture.quit")).toBe(false)
+
+    await known.request("fixture.quit", { allowed: true })
+    expect(await f.host.preparePackageQuit("clean", [uncheckedSession])).toBe(true)
+    expect(await known.request("fixture.quit")).toBe(true)
+    expect(await unreadable.request("fixture.quit")).toBe(false)
+    expect(f.host.acquire("late")).toBeUndefined()
+    expect(await f.host.releasePackageQuit("clean")).toBe(true)
+    expect(await known.request("fixture.quit")).toBe(false)
+    uncheckedTurn?.release()
+
+    await unreadable.request("fixture.exit")
+    await unreadable.exited
+    expect(await f.host.preparePackageQuit("full")).toBe(false)
+    expect(await f.host.preparePackageQuit("lost-excluded", [uncheckedSession])).toBe(true)
+    expect(await f.host.releasePackageQuit("lost-excluded")).toBe(true)
+  } finally {
+    await f.close()
+  }
+})
 
 test("headed conversation windows are listed and invalidated when the window closes or its generation retires", async () => {
   const f = await fixture()

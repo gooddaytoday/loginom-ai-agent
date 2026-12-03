@@ -234,7 +234,9 @@ export function ConversationSidebar(props: {
           }}
         >
           <span class="min-w-0 flex-1" dir="auto">
-            <span class="block truncate">{item().title}</span>
+            <span class="block truncate" title={item().title}>
+              {item().title}
+            </span>
             <Show when={inPinned && project()}>
               <span class="block truncate text-xs text-v2-text-text-muted">{project()?.title}</span>
             </Show>

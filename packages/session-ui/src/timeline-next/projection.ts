@@ -1,3 +1,4 @@
+import { instructionWorkedRow } from "../timeline/worked"
 import type { ToolSeparation } from "../context/data"
 import { currentToolMetadata } from "../message/current-tool-state"
 import { collapseToolGroups, toolGroupSummary } from "../message/tool-group"
@@ -11,7 +12,7 @@ import type {
   SessionStatus,
 } from "@opencode/client/promise"
 import { Effect, Option, Predicate, Schema } from "effect"
-import { createComputed, createMemo, createSignal, mapArray, type Accessor } from "solid-js"
+import { createComputed, createMemo, createSignal, mapArray, untrack, type Accessor } from "solid-js"
 import { timelineNoticeRequired, type TimelineDetail } from "../timeline/detail"
 import { TimelineRow, type PartGroup, type PartRef } from "../timeline/timeline-row"
 import {
@@ -72,6 +73,7 @@ type Input = {
   queuedCompactionIDs: readonly string[]
   turnDiffs: boolean
   toolSeparate?: ToolSeparation
+  instructionSources?: ReadonlySet<string>
   /** Whether a part shows. Text and thoughts are read through signals, so a streamed delta does not rebuild the rows. */
   shows: (content: Content) => boolean
 }
@@ -107,6 +109,7 @@ export function createNextTimelineProjection(input: {
   /** Summarize each finished turn's changed files after it. */
   turnDiffs?: Accessor<boolean>
   toolSeparate?: Accessor<ToolSeparation | undefined>
+  instructionSources?: Accessor<ReadonlySet<string>>
 }) {
   const sessionMessageByID = createMemo(
     () => new Map(input.sessionMessages().map((message) => [message.id, message] as const)),
@@ -131,7 +134,15 @@ export function createNextTimelineProjection(input: {
       const [visible, setVisible] = createSignal(false)
       createComputed(() => setVisible(textShows(content)))
 
-      return [content, visible] as const
+      // The signal only says when visibility flips, one computation after the write that flipped it. Rows built from
+      // its value in between list a part that no longer shows, so the value comes from the part itself.
+      const shows = () => {
+        visible()
+
+        return untrack(() => textShows(content))
+      }
+
+      return [content, shows] as const
     },
   )
 
@@ -148,6 +159,7 @@ export function createNextTimelineProjection(input: {
       queuedCompactionIDs: input.queuedCompactionIDs?.() ?? [],
       turnDiffs: input.turnDiffs?.() ?? false,
       toolSeparate: input.toolSeparate?.(),
+      instructionSources: input.instructionSources?.(),
       shows: (content) =>
         content.type === "tool"
           ? contentShows(detail, content)
@@ -219,24 +231,6 @@ export function createNextTimelineProjection(input: {
  * How long a turn the user stopped worked: from its start, the user's message or else the agent's first step, to the end
  * of the step the user stopped. A stopped step may not record its end, so its parts' latest time stands in.
  */
-export function workedDuration(user: SessionMessageUser | undefined, steps: readonly SessionMessageAssistant[]) {
-  const start = user?.time.created ?? steps[0]?.time.created
-  const stopped = steps.find((step) => isInterruptedError(step.error))
-
-  if (start === undefined || !stopped) return undefined
-
-  const end =
-    stopped.time.completed ??
-    Math.max(
-      stopped.time.created,
-      ...stopped.content.flatMap((content) =>
-        content.type === "text" ? [] : [content.time?.completed ?? content.time?.created ?? stopped.time.created],
-      ),
-    )
-
-  return Math.max(0, end - start)
-}
-
 /** A part of an assistant message by its ID: a tool's own ID, or `<message>:<text|reasoning>:<n>`. */
 export function resolveContent(message: SessionMessageInfo | undefined, partID: string): Content | undefined {
   if (message?.type !== "assistant") return undefined
@@ -316,7 +310,16 @@ function constructRows(input: Input) {
           ),
         ]
 
-      return turnRows(turn, index > 0, phaseOf(turn), input.detail, visible, commentary, input.toolSeparate)
+      return turnRows(
+        turn,
+        index > 0,
+        phaseOf(turn),
+        input.detail,
+        visible,
+        commentary,
+        input.toolSeparate,
+        input.instructionSources,
+      )
     }),
   ]
 
@@ -456,6 +459,7 @@ function turnRows(
   isVisible: (content: Content) => boolean,
   commentary: ReadonlySet<Content>,
   toolSeparate?: ToolSeparation,
+  instructionSources?: ReadonlySet<string>,
 ) {
   const rows: TimelineRow.TimelineRow[] = []
   const assistantMessages = turn.entries.flatMap((entry) => (entry.type === "assistant" ? [entry.message] : []))
@@ -467,6 +471,9 @@ function turnRows(
   if (previousTurn) rows.push(new TimelineRow.TurnGap({ userMessageID: turn.id }))
 
   if (turn.user) rows.push(new TimelineRow.UserMessage({ userMessageID: turn.id }))
+  const worked = instructionWorkedRow(turn.id, assistantMessages, instructionSources)
+
+  if (worked) rows.push(worked)
 
   let assistantGroupIndex = 0
   let previousAssistantTool = false
@@ -510,7 +517,7 @@ function turnRows(
     // The user stopped the turn, so the timeline confirms it whatever the setting. Where the setting hides all of the
     // agent's activity, the work stopped first says how long it ran.
     if (interruptedAt >= 0) {
-      if (hidesActivity(detail) && !rows.some((row) => Predicate.isTagged(row, "Worked")))
+      if (hidesActivity(detail) && !worked && !rows.some((row) => Predicate.isTagged(row, "Worked")))
         rows.push(new TimelineRow.Worked({ userMessageID: turn.id }))
       rows.push(new TimelineRow.TurnDivider({ userMessageID: turn.id }))
       appendGroups(after)

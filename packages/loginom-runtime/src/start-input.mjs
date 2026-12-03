@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path"
+import { basename, dirname, isAbsolute } from "node:path"
 import { validWindowBounds } from "./browser-window.mjs"
 
 // Mirrors the acceptanceCleanupPackage check in ../client/lib/config.mjs. The
@@ -19,6 +19,9 @@ export function validateStartInput(input) {
   )
     throw Error("LOGINOM_START_INVALID")
   if (input.startupDeadline !== undefined && (!Number.isSafeInteger(input.startupDeadline) || input.startupDeadline <= 0))
+    throw Error("LOGINOM_START_INVALID")
+  if (input.startupLogDir !== undefined && (typeof input.startupLogDir !== "string" ||
+      dirname(input.startupLogDir) !== input.stateDir || !/^startup-\d+$/.test(basename(input.startupLogDir))))
     throw Error("LOGINOM_START_INVALID")
   if (input.desktopWindow !== undefined && (typeof input.desktopWindow !== "boolean" ||
       (input.desktopWindow && input.validation === true)))
@@ -41,6 +44,9 @@ export function validateStartInput(input) {
     throw Error("LOGINOM_START_INVALID")
   const validationLogout = input.validationLogout === undefined ? false : input.validationLogout
   if (typeof validationLogout !== "boolean" || (validationLogout && (input.validation !== true || input.chat === "readiness")))
+    throw Error("LOGINOM_START_INVALID")
+  if (input.validationJournalByHost !== undefined && (typeof input.validationJournalByHost !== "boolean" ||
+      (input.validationJournalByHost && input.validation !== true)))
     throw Error("LOGINOM_START_INVALID")
   if (
     cleanup !== null &&

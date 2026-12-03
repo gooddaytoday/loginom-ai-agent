@@ -67,10 +67,10 @@ function reloadedPage() {
       const name = selector.split(";").at(-1).split('"')[0]
       const field = {
         locator: () => field,
-        or: () => ({ first: () => ({ waitFor: async () => {
+        first: () => ({ waitFor: async () => {
           state.formVisible = true
           state.onForm?.()
-        } }) }),
+        } }),
         isVisible: async () => state.avatarVisible,
         fill: async () => { calls.push(name); state.onFill?.(name) },
         press: async () => { state.onTab?.() },
@@ -193,9 +193,9 @@ function fixture(failure, error, authenticated = false, rejected = false) {
     click: async () => { await run("submit", "click"); loggedIn = true },
   })
   const avatar = {
-    or: () => ({ first: () => ({ waitFor: async options => {
+    first: () => ({ waitFor: async options => {
       assert.deepEqual(options, {state:"visible",timeout:60000}); await run("form", "wait")
-    } }) }),
+    } }),
     isVisible: async () => { await run("form", "visible"); return loggedIn },
     waitFor: async options => { assert.deepEqual(options, {state:"visible",timeout:30000}); await run("submit", "wait") },
   }
@@ -216,7 +216,7 @@ function fixture(failure, error, authenticated = false, rejected = false) {
       return { jsonValue: async () => status, dispose: async () => {} }
     },
     goto: async (url, options) => { assert.equal(url, "https://example.test/app/?opaque=private-query&testable=true#private-fragment")
-      assert.deepEqual(options, {waitUntil:"domcontentloaded",timeout:60000}); await run("goto", "navigate") },
+      assert.deepEqual(options, {waitUntil:"commit",timeout:60000}); await run("goto", "navigate") },
     locator: selector => selector.includes("btnAvatar") ? avatar : field(selector),
     evaluate: async fn => {
       if (fn.name === "themeStylesheetMissing") return false
@@ -378,6 +378,14 @@ test("login redacts short credentials and bounds arbitrary error fields", async 
       return true
     })
   }
+})
+
+test("login diagnostics mask known secret case variants including short credentials", async () => {
+  const f = fixture("submit:click", Error("aB qz7casevalue qz7case"));
+  await assert.rejects(loginPage(f.page, {...candidate,password:"Ab",apiKey:"QZ7CASEVALUE"}), error => {
+    assert.equal(error.cause.login.original_message, "[redacted] [redacted] qz7case");
+    return true
+  })
 })
 
 test("successful and already authenticated logins keep the original gestures and result", async () => {

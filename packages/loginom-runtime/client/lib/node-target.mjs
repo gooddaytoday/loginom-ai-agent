@@ -48,6 +48,10 @@ export function normalizeGraphRefusal(effect,receipt){
    return {...receipt,status:'NOT_APPLIED',native_status:'FAILED'};
  return receipt;
 }
+const settledGraphRefusal=(effect,recovery,receipt,graph)=>recovery?.completed===true&&recovery.cleanup_complete===true
+ &&receipt?.status==='NOT_APPLIED'&&receipt.effect_possible===false&&receipt.cleanup_complete===true
+ &&(receipt.native_status==='FAILED'||effect.kind==='create')&&sameDomainGraph(effect.before,graph);
+
 const keepBefore = (effect,request) => effect.kind==='move'||effect.kind==='connect'
   &&(effect.parameters.edge.kind==='variables'||request.target.type==='transform.join_data'&&effect.parameters.edge.input===1);
 const conflict = message => Object.assign(Error(message), {code:'NODE_GRAPH_CONFLICT'});
@@ -309,6 +313,14 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     && before.workflow_ref.workflow_id===after.workflow_ref.workflow_id;
   const graphRefusal = (before,after,message,options) => sameTarget(before,after)&&!samePlacementGraph(before,after,{...options,contentOnly:true})
     ? conflict(message):Error(message);
+  const beforeGestureRefusal = (before,after,message,options) => {
+    const refusal=graphRefusal(before,after,message,options);
+    // Two complete observations of the same ready workflow, before dispatch.
+    if(refusal.code==='NODE_GRAPH_CONFLICT'&&before.interaction_ready&&after.interaction_ready
+      &&!samePlacementGraph(before,after,{contentOnly:true}))
+      state.manualEditObserved=true;
+    return refusal;
+  };
   const lateNativeCaption = (checkpoint,graph) => {
     const prior=state.receipts.at(-1),edge=prior?.parameters?.edge;
     if(prior?.kind!=='connect'||!prior.verified||edge?.target!==state.targetId||!prior.before||!graph.interaction_ready)return false;
@@ -326,13 +338,13 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     let original = await observe();
     const checkpoint=state.last_graph??state.baseline;
     if(checkpoint&&!sameDomainGraph(checkpoint,original)&&!lateNativeCaption(checkpoint,original))
-      throw graphRefusal(checkpoint,original,'Graph changed since the last verified target checkpoint');
+      throw beforeGestureRefusal(checkpoint,original,'Graph changed since the last verified target checkpoint');
     for(let refresh=0;refresh<3;refresh++){
       budget();
       const before=refresh===0?original:await observe();
       const refreshOptions={allowOutputBoundaryRelayout:false};
       if(!sameDomainGraph(original,before,refreshOptions)&&!lateNativeCaption(original,before))
-        throw graphRefusal(original,before,'Graph target changed before local refresh',refreshOptions);
+        throw beforeGestureRefusal(original,before,'Graph target changed before local refresh',refreshOptions);
       if(addOnly&&kind==='remove_link'&&![...before.links,...before.variable_links??[],...before.rest_connection_links??[]]
         .some(edge=>same(edge,parameters.edge)))throw Error('Owned add-only link identity changed before deletion');
       if(['remove_link','connect'].includes(kind)&&state.replacements?.some(r=>r.created.target===parameters.edge.target&&r.created.input===parameters.edge.input)){
@@ -420,7 +432,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
     let graph = await observe();
     const checkpoint=state.last_graph??state.baseline;
     if(state.graph_conflict_reconciled&&!state.pending&&!state.completed&&!sameDomainGraph(checkpoint,graph))
-      throw graphRefusal(checkpoint,graph,'Graph changed again after the checked target checkpoint');
+      throw beforeGestureRefusal(checkpoint,graph,'Graph changed again after the checked target checkpoint');
     if(state.move_mismatch)return structuredClone(state.result);
     if (state.pending) {
       // Adapter reads the receipt; it is never allowed to reissue the gesture.
@@ -428,8 +440,7 @@ export async function prepareNodeTarget({ request, operation, adapter, record, s
       if(recovery?.completed===true&&recovery.cleanup_complete===true
         &&await settleMoveMismatch({operation,state,effect:state.pending,receipt:recovery.receipt,graph,adapter,record}))return structuredClone(state.result);
       const refused=normalizeGraphRefusal(state.pending,recovery?.receipt);
-      if(recovery?.completed===true&&refused?.status==='NOT_APPLIED'&&refused.native_status==='FAILED'
-        &&recovery.cleanup_complete===true&&sameDomainGraph(state.pending.before,graph)){
+      if(settledGraphRefusal(state.pending,recovery,refused,graph)){
         await save('node_target_refusal_observed',{refusal:{effect:state.pending,receipt:structuredClone(refused),after_graph:graph}});
         (state.refusals??=[]).push({id:state.pending.id,kind:state.pending.kind,receipt:structuredClone(refused)});
         state.pending=null;state.last_graph=structuredClone(graph);state.effect_possible=state.receipts.length>0;
@@ -733,8 +744,7 @@ export async function inspectNodeTarget({request,operation,adapter,record,deadli
       operation.targetPhase=state;return structuredClone(state.result);
     }
     const refused=normalizeGraphRefusal(effect,recovery.receipt);
-    if(recovery.completed===true&&refused?.native_status==='FAILED'&&refused.status==='NOT_APPLIED'
-      &&recovery.cleanup_complete===true&&sameDomainGraph(effect.before,graph)){
+    if(settledGraphRefusal(effect,recovery,refused,graph)){
       (state.refusals??=[]).push({id:effect.id,kind:effect.kind,receipt:structuredClone(refused)});
       state.pending=null;state.last_graph=structuredClone(graph);state.effect_possible=state.receipts.length>0;
     }else{

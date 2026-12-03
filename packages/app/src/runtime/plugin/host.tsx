@@ -24,6 +24,7 @@ import {
 import { createStore } from "solid-js/store"
 import { LifetimeContext, liveAccessor, PluginContext, type Bridge, type Entry } from "@opencode/plugin/gui/host"
 import {
+  BeforeSessionClose,
   BuiltinContract,
   ComposerNoteHandler,
   BuiltinProviderSetup,
@@ -34,7 +35,10 @@ import {
   PermissionDock,
   QuestionRenderer,
   ShellNavigation,
+  TimelineInstructionSource,
   ToolRenderer,
+  TurnPresentation,
+  TurnResultRenderer,
   type BuiltinCatalog,
   type BuiltinContext,
 } from "@opencode/plugin/gui/builtin"
@@ -841,7 +845,13 @@ function createHost(input: HostInput) {
         const toolRenderer = registryID === ToolRenderer.id
         const restrictSlot = registryID === BuiltinSlot.id && !builtin
 
+        if (registryID === BeforeSessionClose.id && !builtin)
+          throw new Error("Only built-in plugins can guard session closes")
+
         if (toolRenderer && !builtin) throw new Error("Only built-in plugins can add tool renderers")
+
+        if (registryID === TimelineInstructionSource.id && !builtin)
+          throw new Error("Only built-in plugins can add timeline instruction sources")
 
         if (registryID === ComposerAddItem.id && !builtin)
           throw new Error("Only built-in plugins can add composer menu items")
@@ -852,7 +862,13 @@ function createHost(input: HostInput) {
         if (registryID === QuestionRenderer.id && !builtin)
           throw new Error("Only built-in plugins can add question renderers")
 
+        if (registryID === TurnResultRenderer.id && !builtin)
+          throw new Error("Only built-in plugins can add turn result renderers")
+
         if (registryID === PermissionDock.id && !builtin) throw new Error("Only built-in plugins can add permission docks")
+
+        if (registryID === TurnResultRenderer.id && !builtin)
+          throw new Error("Only built-in plugins can add turn result renderers")
 
         if (registryID === ComposerNoteHandler.id && !builtin)
           throw new Error("Only built-in plugins can add composer note handlers")
@@ -864,6 +880,9 @@ function createHost(input: HostInput) {
 
         if (registryID === ShellNavigation.id && !builtin)
           throw new Error("Only built-in plugins can add shell navigation")
+
+        if (registryID === TurnPresentation.id && !builtin)
+          throw new Error("Only built-in plugins can add turn presentations")
 
         let active = toolRenderer
         let claimed: string | undefined

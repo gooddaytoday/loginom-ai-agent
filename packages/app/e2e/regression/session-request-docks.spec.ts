@@ -1012,6 +1012,7 @@ test("shows the Loginom upload folder before asking to upload a local package co
 for (const decision of [
   "once",
   "conversation",
+  "copy-conversation",
   "conversation-save-failed",
   "conversation-closed",
   "reject",
@@ -1024,6 +1025,8 @@ for (const decision of [
 
   test(name, async ({ page }, info) => {
     const id = "per_save_package"
+    const copying = decision === "copy-conversation"
+    const copyQuestion = "Сделать копию «Продажи.lgp» в «Копии агента»?"
     const conflictPolicy = decision === "once" ? "replace" : "fail"
     const replies: unknown[] = []
 
@@ -1048,12 +1051,17 @@ for (const decision of [
           {
             id,
             sessionID,
-            action: "loginom_dock_action_run",
+            action: copying ? "loginom_dock_prepare:copy" : "loginom_dock_action_run",
             resources: ["*"],
-            save: ["*"],
-            metadata: {
-              loginom: { path: "C:\\Проекты\\ABC-анализ.lgp", operation: "package.save_as", conflictPolicy },
-            },
+            save: copying ? [] : ["*"],
+            message: copying ? copyQuestion : undefined,
+            metadata: copying
+              ? {
+                  approvalScope: "conversation",
+                  loginomQuestion: copyQuestion,
+                  input: { Пакет: "/user/Продажи.lgp", Папка: "Копии агента" },
+                }
+              : { loginom: { path: "C:\\Проекты\\ABC-анализ.lgp", operation: "package.save_as", conflictPolicy } },
           },
         ],
       },
@@ -1141,20 +1149,36 @@ for (const decision of [
     const allowOnce = dock.getByRole("button", { name: "Разрешить один раз", exact: true })
     const allowConversation = dock.getByRole("button", { name: "Разрешать в этом разговоре", exact: true })
     const deny = dock.getByRole("button", { name: "Отклонить", exact: true })
-    const scope = "В этом разговоре: сохранять пакеты в Loginom и публиковать дашборды"
+    const scope = copying
+      ? "делать копии пакетов для редактирования"
+      : "сохранять пакеты в Loginom и публиковать дашборды"
+    const scopeDescription = `В этом разговоре: ${scope}`
     await expect(page.getByText("Жду вашего разрешения — внизу")).toBeVisible()
     await expect(details).toBeVisible()
     await expect(dock.getByRole("table")).toBeHidden()
-    await expect(dock.getByText(scope, { exact: true })).toBeHidden()
-    await expect(allowConversation).toHaveAccessibleDescription(scope)
+    await expect(dock.getByText(scopeDescription, { exact: true })).toBeHidden()
+    await expect(allowConversation).toHaveAccessibleDescription(scopeDescription)
     await expect(page.locator('[data-component="composer"]')).toHaveCount(0)
 
-    const action =
+    const saveAction =
       conflictPolicy === "replace"
         ? "Сохранить или заменить пакет в Loginom «ABC-анализ.lgp»"
         : "Сохранить пакет в Loginom «ABC-анализ.lgp»"
 
-    await expect(dock.getByText(`${action}?`, { exact: true })).toBeVisible()
+    const action = copying ? "Сделать копию пакета" : saveAction
+    const conversationNotice = `Вы разрешили в этом разговоре: ${action}. Область разрешения: ${scope}.`
+    await expect(dock.getByText(copying ? copyQuestion : `${action}?`, { exact: true })).toBeVisible()
+
+    if (copying) {
+      await details.click()
+      await expect(dock.getByText(scopeDescription, { exact: true })).toBeVisible()
+
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 900 })
+        await expect(allowConversation).toBeInViewport({ ratio: 1 })
+        await page.screenshot({ path: info.outputPath(`copy-permission-${width}.png`), animations: "disabled" })
+      }
+    }
 
     if (decision === "once") {
       for (const [width, height] of [
@@ -1176,7 +1200,7 @@ for (const decision of [
       await expect(dock.getByRole("row", { name: /Изменится/ })).toContainText(
         "Если пакет по этому пути уже существует, он будет заменён",
       )
-      await expect(dock.getByText(scope, { exact: true })).toBeVisible()
+      await expect(dock.getByText(scopeDescription, { exact: true })).toBeVisible()
       await expect(allowOnce).toBeInViewport({ ratio: 1 })
       await details.click()
       await expect(dock.getByRole("table")).toBeHidden()
@@ -1186,6 +1210,7 @@ for (const decision of [
       expect(replies).toEqual([{ decision: "once", notice: `Вы разрешили один раз: ${action}` }])
     } else if (
       decision === "conversation" ||
+      copying ||
       decision === "conversation-save-failed" ||
       decision === "conversation-closed"
     ) {
@@ -1219,7 +1244,7 @@ for (const decision of [
         await expect(page.getByText("Запрос разрешения уже закрыт. Ваш ответ не применён.")).toBeVisible()
         await expect(page.getByText(/Вы разрешили|Действие разрешено один раз/)).toHaveCount(0)
       } else {
-        await expect(page.getByText(/^Вы разрешили в этом разговоре:.*публиковать дашборды/)).toBeVisible()
+        await expect(page.getByText(conversationNotice, { exact: true })).toBeVisible()
       }
 
       expect(grants).toEqual([
@@ -1227,7 +1252,7 @@ for (const decision of [
           input: {
             sessionID,
             requestID: id,
-            notice: `Вы разрешили в этом разговоре: ${action}. Область разрешения: сохранять пакеты в Loginom и публиковать дашборды.`,
+            notice: conversationNotice,
             onceNotice: `Вы разрешили один раз: ${action}`,
           },
         },
@@ -1262,6 +1287,11 @@ for (const decision of [
     }
 
     if (decision !== "conversation-save-failed") await expect(dock).toHaveCount(0)
+
+    if (copying) {
+      await page.reload()
+      await expect(page.getByText(conversationNotice, { exact: true })).toBeVisible()
+    }
 
     if (decision === "once") {
       history.push({ id: "msg_later", type: "user", text: "After permission", time: { created: created + 1 } })

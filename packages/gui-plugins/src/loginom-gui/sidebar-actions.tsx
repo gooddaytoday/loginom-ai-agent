@@ -3,7 +3,7 @@ import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
 import { createSignal, For, Show, type JSX } from "solid-js"
-import type { SidebarActionEvent, SidebarActionState } from "./machine"
+import type { SidebarActionEvent, SidebarActionPrompt, SidebarActionState } from "./machine"
 import type { SidebarConversation, SidebarProject, SidebarText } from "./sidebar"
 import { projectPin, sessionPin } from "./sidebar-pins"
 import { fileCountKey } from "./sidebar-text"
@@ -192,17 +192,27 @@ export function ProjectMenu(props: { project: SidebarProject; actions: SidebarAc
 
 export function SidebarActionDialog(props: { actions: SidebarActions; text: SidebarText }) {
   let dialog: HTMLDialogElement | undefined
+
   const view = () => {
     const state = props.actions.state()
+
     return "dialog" in state ? state.dialog : undefined
   }
+
   const blocked = () => props.actions.state().type !== "editing"
 
+  const visible = () => {
+    const prompt = view()?.prompt
+
+    // The shell can open the unsaved-package dialog while deletion is pending.
+    return !!prompt && !(props.actions.state().type === "working" && isDeletePrompt(prompt))
+  }
+
   createKeyed(
-    () => !!view(),
+    visible,
     () =>
       queueMicrotask(() => {
-        if (view() && dialog?.isConnected && !dialog.open) dialog.showModal()
+        if (visible() && dialog?.isConnected && !dialog.open) dialog.showModal()
       }),
     {
       otherwise: () => {
@@ -223,7 +233,7 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
     >
       <Show when={view()?.prompt} keyed>
         {(prompt) => {
-          const deleting = prompt.type === "deleteProject" || prompt.type === "deleteConversation"
+          const deleting = isDeletePrompt(prompt)
           const title = props.text(prompt.type)
           const count = () => view()?.count
           const issue = () => view()?.issue
@@ -296,4 +306,8 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
       </Show>
     </dialog>
   )
+}
+
+function isDeletePrompt(prompt: SidebarActionPrompt) {
+  return prompt.type === "deleteProject" || prompt.type === "deleteConversation"
 }

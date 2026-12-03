@@ -140,7 +140,7 @@ export default function NetworkPage() {
         </ui.SettingsSection>
         <Show when={port()?.editable && port()}>
           {(status) => (
-            <div id="loginom-network-port-message" class="text-11-regular text-v2-text-text-muted">
+            <div id="loginom-network-port-message" class="text-12-regular text-v2-text-text-muted">
               <p role="status">
                 {ctx.t(
                   reconciling()

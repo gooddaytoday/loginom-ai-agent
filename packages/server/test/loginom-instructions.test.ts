@@ -2,6 +2,8 @@ import { expect } from "bun:test"
 import path from "node:path"
 import { Agent } from "@opencode/core/agent"
 import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Location } from "@opencode/schema/location"
@@ -17,13 +19,14 @@ import { it } from "../../core/test/lib/effect"
 import { serveRoutes } from "./fixture/routes"
 
 it.live(
-  "snapshots profile instructions for new sessions and sends them to Claude Code across request kinds",
+  "sends current profile and project instructions to Claude Code across conversations and request kinds",
   () =>
     Effect.gen(function* () {
       const profile = (yield* tmpdirScoped("loginom-instructions-profile-")).path
       const project = (yield* tmpdirScoped("loginom-instructions-project-")).path
-      const projectText = "Project instructions: use test data."
+      const projectText = "Project instructions: use a test dataset."
       const profileText = "Profile instructions: answer in Russian."
+      const updatedProfileText = "Profile instructions: answer in English."
       const provider = Provider.ID.claudeAgent
       yield* Effect.promise(() => Bun.write(path.join(project, "AGENTS.md"), projectText))
       const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
@@ -76,16 +79,17 @@ it.live(
           return response.json()
         })
       const sessions = Context.get(server.context, Session.Service)
+      const location = Location.Ref.make({ directory: AbsolutePath.make(project) })
       const create = (title: string) =>
         sessions.create({
           title,
           agent: Agent.ID.make("build"),
           model: model.ref,
-          location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
+          location,
         })
-      const entries = (sessionID: string) =>
+      const messages = (sessionID: string) =>
         Effect.promise(async () => {
-          const response = await server.fetch(`http://test.local/api/experimental/session/${sessionID}/instructions/entries`)
+          const response = await server.fetch(`http://test.local/api/session/${sessionID}/message?type=assistant`)
           expect(response.status).toBe(200)
           return response.json()
         })
@@ -109,9 +113,11 @@ it.live(
               typeof instructions === "string" && instructions.includes(expected),
               `${kind}: profile text in Claude Code instructions`,
             ).toBe(true)
-          } else {
-            expect(system).not.toContain(profileText)
-            expect(instructions).not.toContain(profileText)
+          }
+          for (const text of [profileText, updatedProfileText]) {
+            if (expected?.includes(text)) continue
+            expect(system).not.toContain(text)
+            expect(instructions).not.toContain(text)
           }
         })
       expect(yield* rpc(profile, "read")).toEqual({ output: { text: "" } })
@@ -125,39 +131,97 @@ it.live(
 
       expect(yield* rpc(profile, "save", { text: profileText })).toEqual({ output: { text: profileText } })
       expect(yield* rpc(project, "read")).toEqual({ output: { text: profileText } })
-      const original = yield* create("Saved instructions")
+      const original = yield* create("Legacy conversation")
+      const legacy = yield* Effect.promise(() =>
+        server.fetch(`http://test.local/api/experimental/session/${original.id}/instructions/entries/loginom-profile`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ value: profileText }),
+        }),
+      )
+      expect(legacy.status).toBe(204)
       yield* sessions.prompt({ sessionID: original.id, text: "Test conversation" })
       yield* sessions.wait(original.id)
       yield* checkRequest(original.id, "primary", profileText)
-      expect(yield* entries(original.id)).toEqual({ data: [{ key: "loginom-profile", value: profileText }] })
 
+      const recordedSource = {
+        data: [expect.objectContaining({ metadata: { instructionSources: ["core/instructions", "api/loginom-profile"] } })],
+      }
+      expect(yield* messages(original.id)).toMatchObject(recordedSource)
+      const inline = yield* create("Instructions after an inline heading")
+      const multiline = yield* create("Instructions after a standalone heading")
+      const dropped = yield* create("Dropped instructions")
+      const short = yield* create("Dropped short instruction")
+      const services = Context.get(server.context, LocationServiceMap.Service).get(location)
+      const hooks = yield* PluginHooks.Service.pipe(Effect.provide(services))
+      const headings = new Map([
+        [inline.id, "Department rules: "],
+        [multiline.id, "# Department rules\n"],
+      ])
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          const header = headings.get(event.sessionID)
+          if (header === undefined && event.sessionID !== dropped.id && event.sessionID !== short.id) return
+
+          const body = event.sessionID === short.id ? "a" : profileText
+          const block = `<context key="loginom-profile">\n${body}\n</context>`
+          const replacement = header === undefined ? "" : header + body
+          event.system = event.system.map((part) => {
+            if (!part.text.includes(block)) return part
+
+            const text = part.text.replace(block, replacement)
+
+            return event.sessionID === inline.id ? { type: part.type, text } : { ...part, text }
+          })
+          const claudeInstructions = event.options.claudeCodeInstructions
+          if (typeof claudeInstructions === "string")
+            event.options.claudeCodeInstructions = claudeInstructions.replace(block, replacement)
+        }),
+      )
+      for (const [id, heading] of headings) {
+        yield* sessions.prompt({ sessionID: id, text: "Use the reformatted instructions" })
+        yield* sessions.wait(id)
+        yield* checkRequest(id, "primary", heading + profileText)
+        const reformattedMessages = yield* messages(id)
+
+        expect(reformattedMessages).toMatchObject(recordedSource)
+        expect(JSON.stringify(reformattedMessages)).not.toContain(profileText)
+      }
+
+      for (const [session, text] of [[dropped, profileText], [short, "a"]] as const) {
+        yield* rpc(profile, "save", { text })
+        yield* sessions.prompt({ sessionID: session.id, text: "Continue with the remaining context" })
+        yield* sessions.wait(session.id)
+        yield* checkRequest(session.id, "primary")
+        expect(yield* messages(session.id)).toMatchObject({
+          data: [expect.objectContaining({ metadata: { instructionSources: ["core/instructions"] } })],
+        })
+      }
+
+      yield* rpc(profile, "save", { text: profileText })
       const unprompted = yield* create("Generate before any prompt")
       yield* sessions.generate({ sessionID: unprompted.id, prompt: "First request" })
       yield* checkRequest(unprompted.id, "generate", profileText)
 
-      yield* rpc(profile, "save", { text: "New defaults" })
+      yield* rpc(profile, "save", { text: updatedProfileText })
       const newer = yield* create("New instructions")
-      expect(yield* entries(newer.id)).toEqual({ data: [{ key: "loginom-profile", value: "New defaults" }] })
       const child = yield* sessions.create({ parentID: original.id })
-      expect(yield* entries(child.id)).toEqual(yield* entries(original.id))
       const forked = yield* sessions.fork({ sessionID: original.id })
-      expect(yield* entries(forked.id)).toEqual({ data: [{ key: "loginom-profile", value: profileText }] })
-
-      yield* sessions.prompt({ sessionID: original.id, text: "Follow up" })
-      yield* sessions.wait(original.id)
-      yield* checkRequest(original.id, "primary", profileText)
+      for (const session of [original, newer, child, forked]) {
+        yield* sessions.prompt({ sessionID: session.id, text: "Continue with the current profile rules" })
+        yield* sessions.wait(session.id)
+        yield* checkRequest(session.id, "primary", updatedProfileText)
+      }
       yield* sessions.generate({ sessionID: original.id, prompt: "Side question" })
-      yield* checkRequest(original.id, "generate", profileText)
+      yield* checkRequest(original.id, "generate", updatedProfileText)
       yield* sessions.compact({ sessionID: original.id })
       yield* sessions.wait(original.id)
-      yield* checkRequest(original.id, "compaction", profileText)
+      yield* checkRequest(original.id, "compaction", updatedProfileText)
 
       for (const text of ["", " \n "]) {
         expect(yield* rpc(profile, "save", { text })).toEqual({ output: { text } })
-        const session = yield* create("Empty instructions")
-        expect(yield* entries(session.id)).toEqual({ data: [] })
-        yield* sessions.generate({ sessionID: session.id, prompt: "Side question" })
-        yield* checkRequest(session.id, "generate")
+        yield* sessions.generate({ sessionID: original.id, prompt: "Side question after clearing instructions" })
+        yield* checkRequest(original.id, "generate")
       }
     }).pipe(Effect.scoped),
   30_000,

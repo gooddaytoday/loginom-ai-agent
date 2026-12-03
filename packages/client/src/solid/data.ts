@@ -1086,6 +1086,7 @@ export function createData(config: CreateDataInput) {
       case "session.step.first-token":
         message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
           assistant.time.firstToken = event.created
+          if (event.metadata) assistant.metadata = { ...assistant.metadata, ...event.metadata }
         })
         return
       case "session.step.ended": {
@@ -1258,6 +1259,7 @@ export function createData(config: CreateDataInput) {
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),
           type: "idle",
+          metadata: event.metadata,
           outcome:
             event.type === "session.execution.succeeded"
               ? "succeeded"
@@ -1265,6 +1267,9 @@ export function createData(config: CreateDataInput) {
                 ? "failed"
                 : "interrupted",
           ...(event.type === "session.execution.failed" ? { error: event.data.error } : {}),
+          ...(event.type === "session.execution.interrupted"
+            ? { interruption: { reason: event.data.reason, lastKnown: event.data.lastKnown } }
+            : {}),
           time: { created: event.created },
         })
         if (
@@ -1430,6 +1435,7 @@ export function createData(config: CreateDataInput) {
     switch (event.type) {
       case "provider.updated":
         refreshLocation("provider", result.location.provider, location)
+        refreshLocation("integration", result.location.integration, location)
         break
       case "model.updated":
         refreshLocation("model", result.location.model, location)

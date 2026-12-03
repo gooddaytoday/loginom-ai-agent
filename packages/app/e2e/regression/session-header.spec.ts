@@ -637,6 +637,7 @@ test.describe("rename", () => {
       const input = page.locator('input[data-slot="session-title-child"]')
       await expect(input).toBeFocused()
       await input.fill("Renamed session")
+
       const saved = page.waitForResponse(
         (response) =>
           response.request().method() === "PATCH" &&
@@ -930,15 +931,50 @@ test.describe("revert", () => {
 })
 
 for (const width of [1280, 390]) {
+  test(`Loginom copies the confirmed path from the working package row at ${width}px`, async ({ page, context }, testInfo) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"])
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const loginom = await openLoginomWindowFixture(page, 1, { canCopy: true })
+    const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
+    const copy = row.getByRole("button", { name: "Скопировать путь", exact: true })
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
+    const newPath = "/demo/Продажи — версия 2.lgp"
+
+    await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(copy).toBeVisible()
+    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
+    await copy.click()
+    await expect.poll(clipboard).toBe("/demo/Продажи.lgp")
+
+    await loginom.save(newPath)
+    await copy.click()
+    await expect.poll(clipboard).toBe(newPath)
+    await expect(row.getByText(newPath, { exact: true })).toBeVisible()
+    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`working-package-copy-${width}.png`), animations: "disabled" })
+
+    await loginom.closePackage()
+    await expect(row.getByText("Путь последнего сохранения", { exact: true })).toBeVisible()
+    await page.evaluate(() => navigator.clipboard.writeText(""))
+    await copy.click()
+    await expect.poll(clipboard).toBe(newPath)
+
+    loginom.setUnavailable(true)
+    await copy.click()
+    await expect(page.getByText("Путь пакета недоступен", { exact: true })).toBeVisible()
+    expect(await clipboard()).toBe(newPath)
+    await expect(copy).toHaveCount(0)
+  })
+
   test(`Loginom package state and window menu at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     await page.clock.install()
-    const loginom = await openLoginomWindowFixture(page, 1, { accessFailures: 1 })
+    const loginom = await openLoginomWindowFixture(page, 1, { accessFailures: 1, storedPath: true })
     const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
     await expect(row).toBeInViewport({ timeout: 30_000 })
     await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
     await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
-    await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(row.getByText("/common/demo/Продажи.lgp", { exact: true })).toBeVisible()
     await expect(row.getByText(/Правка обнаружена: .+/)).toBeVisible()
     await expect(row.getByText("окно открыто", { exact: true })).toBeVisible()
     expect(loginom.snapshotRequests[0]).toEqual({
@@ -946,14 +982,14 @@ for (const width of [1280, 390]) {
       body: { input: { sessionID: fixture.targetID } },
     })
 
-    loginom.save()
+    await loginom.save()
     await expect(row.getByText("сохранено", { exact: true })).toBeVisible()
     await expect(row.getByText("не сохранено", { exact: true })).toHaveCount(0)
     await expect(row.getByText(/Сохранение подтверждено: .+/)).toBeVisible()
     await expect(row.getByText("только чтение", { exact: true })).toBeVisible()
     expect(loginom.accessRequests).toEqual([
-      { input: { sessionID: fixture.targetID, packagePath: "/demo/Продажи.lgp" } },
-      { input: { sessionID: fixture.targetID, packagePath: "/demo/Продажи.lgp" } },
+      { input: { sessionID: fixture.targetID, packagePath: "/common/demo/Продажи.lgp" } },
+      { input: { sessionID: fixture.targetID, packagePath: "/common/demo/Продажи.lgp" } },
     ])
 
     loginom.setBusy()
@@ -961,7 +997,7 @@ for (const width of [1280, 390]) {
     loginom.setBusyUnavailable(true)
     loginom.setUnavailable(true)
     await expect(row.getByText(/данные устарели/)).toBeVisible()
-    await expect(row.getByText("/demo/Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(row.getByText("/common/demo/Продажи.lgp", { exact: true })).toBeVisible()
     await expect(row.getByText("только чтение", { exact: true })).toHaveCount(0)
     await expect(row.getByText("Агент работает в окне", { exact: true })).toBeVisible()
     loginom.setBusyUnavailable(false)
@@ -969,6 +1005,23 @@ for (const width of [1280, 390]) {
     await expect(row.getByText(/данные устарели/)).toHaveCount(0)
     await expect(row.getByText("только чтение", { exact: true })).toBeVisible()
     await page.screenshot({ path: testInfo.outputPath(`package-row-${width}.png`) })
+
+    const variables = page.getByText("Переменные", { exact: true })
+    await expect(variables).toBeVisible()
+    const table = page.getByRole("table", { name: "Переменные", exact: true })
+    await expect(table).toHaveCount(0)
+    expect(loginom.variableRequests).toHaveLength(0)
+    await variables.click()
+    await expect(page.getByText("Из сохранённого файла · список может быть неполным")).toBeVisible()
+    const period = table.getByRole("row", { name: /Период/ })
+    await expect(period).toContainText("Ноябрь")
+    await expect(period.getByText("Фильтр продаж · Filter.Expression", { exact: true })).toBeVisible()
+    await expect(period.getByRole("button")).toHaveCount(0)
+    await expect(table.getByRole("row", { name: /Режим/ }).getByRole("cell", { name: "—", exact: true })).toHaveCount(2)
+    expect(loginom.variableRequests).toEqual([
+      { directory: fixture.directory, body: { input: { path: "/common/demo/Продажи.lgp", generation: 7 } } },
+    ])
+    await page.screenshot({ path: testInfo.outputPath(`conversation-variables-${width}.png`) })
 
     const trigger = page.getByRole("button", { name: "Loginom", exact: true })
     await trigger.click()
@@ -1012,6 +1065,8 @@ for (const width of [1280, 390]) {
     await expect(row.getByText("Нет открытого пакета", { exact: true })).toBeVisible()
     await expect(row.getByText("Пакет без имени", { exact: true })).toHaveCount(0)
     await expect(row.getByText("Агент работает в окне", { exact: true })).toHaveCount(0)
+    await expect(variables).toHaveCount(0)
+    await expect(table).toHaveCount(0)
 
     if (width === 1280) {
       await page.getByRole("button", { name: "Главная", exact: true }).click()
@@ -1019,6 +1074,64 @@ for (const width of [1280, 390]) {
       const calls = loginom.snapshotRequests.length
       await page.clock.fastForward(10_000)
       expect(loginom.snapshotRequests).toHaveLength(calls)
+    }
+  })
+}
+
+for (const width of [1280, 390]) {
+  test(`Loginom untitled package shows unread variables until it has a saved file at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const loginom = await openLoginomWindowFixture(page, 1, { untitled: true, storedPath: true })
+    const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
+    const unread = page.getByRole("region", { name: "Переменные", exact: true })
+    const table = page.getByRole("table", { name: "Переменные", exact: true })
+
+    await expect(row.getByText("Пакет без имени", { exact: true })).toBeVisible()
+    await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
+    await expect(unread.getByText("Не прочитано", { exact: true })).toBeVisible()
+    await expect(table).toHaveCount(0)
+    expect(loginom.variableRequests).toHaveLength(0)
+    expect(loginom.schemaRequests).toHaveLength(0)
+    await page.screenshot({ path: testInfo.outputPath(`untitled-variables-${width}.png`) })
+
+    await loginom.save()
+    await expect(row.getByText("Продажи.lgp", { exact: true })).toBeVisible()
+    await expect(unread).toHaveCount(0)
+    expect(loginom.variableRequests).toHaveLength(0)
+    await page.getByText("Переменные", { exact: true }).click()
+    await expect(table.getByRole("row", { name: /Период/ })).toContainText("Ноябрь")
+    expect(loginom.variableRequests).toHaveLength(1)
+
+    await loginom.closePackage()
+    await expect(row.getByText("Нет открытого пакета", { exact: true })).toBeVisible()
+    await expect(page.getByText("Переменные", { exact: true })).toHaveCount(0)
+  })
+
+  test(`Loginom working package variables open schema nodes at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const loginom = await openLoginomWindowFixture(page, 1, { savedSchema: true, storedPath: true })
+    const graph = page.getByRole("region", { name: "Схема пакета" })
+
+    for (const label of ["Фильтр продаж", "Внутренняя проверка"]) {
+      loginom.setSchemaAvailable(true)
+      const before = loginom.schemaRequests.length
+      await page.getByText("Переменные", { exact: true }).click()
+      const table = page.getByRole("table", { name: "Переменные", exact: true })
+      const usage = table.getByRole("button", { name: `${label} · Filter.Expression`, exact: true })
+
+      await expect(usage).toBeVisible()
+      loginom.setSchemaAvailable(false)
+      await usage.click()
+      await expect(page.getByRole("status", { name: "Рабочий пакет", exact: true })).toHaveCount(0)
+      await expect(graph.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-pressed", "true")
+      await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible()
+      expect(loginom.schemaRequests).toHaveLength(before + 1)
+
+      if (label === "Внутренняя проверка")
+        await page.screenshot({ path: testInfo.outputPath(`conversation-schema-node-${width}.png`) })
+
+      await page.getByRole("button", { name: "Вернуться к разговору", exact: true }).click()
+      await expect(page.getByRole("status", { name: "Рабочий пакет", exact: true })).toBeVisible()
     }
   })
 }
@@ -1128,6 +1241,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await expect(reports).toBeVisible()
     if ((await reports.getAttribute("aria-expanded")) !== "true") await reports.click()
 
+    await expect(sidebar.getByTitle("Продажи по регионам", { exact: true })).toBeVisible()
+
     const actions = sidebar.getByRole("button", { name: "Действия — Продажи по регионам", exact: true })
     await actions.click()
     await page.getByRole("menuitem", { name: "Переименовать", exact: true }).click()
@@ -1144,7 +1259,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     }
 
     const pinned = sidebar.getByRole("region", { name: "Закреплённые", exact: true })
+    await expect(pinned.getByTitle("Продажи по регионам", { exact: true })).toBeVisible()
     await pinned.getByRole("button", { name: /^Действия — / }).click()
+    await expect(page.getByRole("menuitem", { name: "Удалить", exact: true })).toBeVisible()
+    await page.screenshot({ path: test.info().outputPath(`sidebar-actions-${viewport.width}.png`), animations: "disabled" })
     await page.getByRole("menuitem", { name: "Удалить", exact: true }).click()
     const confirm = page.getByRole("dialog", { name: "Удалить", exact: true })
     await expect(confirm.getByRole("button", { name: "Удалить", exact: true })).toBeEnabled()

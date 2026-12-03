@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test"
 import type { Status } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { initial, initialSidebarAction, transition, transitionSidebarAction, view } from "./machine"
+import type { RemotePackageSelection } from "./contract"
+import {
+  initial,
+  initialSidebarAction,
+  initialVariables,
+  transition,
+  transitionSidebarAction,
+  transitionVariables,
+  view,
+  type VariablesSnapshot,
+} from "./machine"
 
 const fresh = {
   revision: 0,
@@ -27,6 +37,41 @@ function check(state = form()) {
 
 const validation = { ok: true, value: { validationId: "checked", expiresAt: 5000 } } as const
 
+test("closing and reopening package variables discards the previous reply", () => {
+  const entry = {
+    kind: "loginom",
+    package: { name: "Report.lgp", path: "/user/Report.lgp", folder: "/user", size: 12, modified: "2026-11-30" },
+    connection: { server: "local", key: "account", generation: 1 },
+  } satisfies RemotePackageSelection
+
+  const snapshot = {
+    source: "saved",
+    definitionsCoverage: "complete",
+    defaultsCoverage: "complete",
+    usagesCoverage: "partial",
+    definitions: [],
+    defaults: [],
+    usages: [],
+    truncated: false,
+  } satisfies VariablesSnapshot
+
+  const first = new AbortController()
+  const second = new AbortController()
+  const started = transitionVariables(initialVariables, { type: "open", entry, attempt: first })
+  const closed = transitionVariables(started, { type: "close" })
+  const stale = { type: "settled", attempt: first, snapshot } as const
+
+  expect(transitionVariables(closed, stale).kind).toBe("closed")
+  const reopened = transitionVariables(closed, { type: "open", entry, attempt: second })
+
+  expect(transitionVariables(reopened, stale).kind).toBe("loading")
+  expect(transitionVariables(reopened, { type: "settled", attempt: second, snapshot })).toMatchObject({
+    kind: "ready",
+    snapshot,
+  })
+  expect(transitionVariables(reopened, { type: "settled", attempt: second, snapshot: null }).kind).toBe("unavailable")
+})
+
 test("an empty password belongs to the password field unless passwordless was selected", () => {
   const state = form()
   expect(view(state).draft?.noPassword).toBe(true)
@@ -47,6 +92,7 @@ test("settings still ask for a new password after activation fails with a lost k
     secretServiceKeyMissing: true,
     pendingNotice: "failed-activation",
   })
+
   expect(view(state)).toMatchObject({ message: "secretServiceKeyMissing", draft: { password: "", noPassword: false } })
   const submitted = check(state)
   expect(submitted.effects).toEqual([])

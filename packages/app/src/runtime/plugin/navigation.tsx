@@ -340,6 +340,15 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
                 props.onNavigate?.()
                 settingsSurface.openProject({ server: key(), project: directory })
               },
+              async removeSession(id) {
+                const remove = await ctx()?.prepareSessionRemove(id)
+
+                if (!remove) return false
+
+                await remove()
+
+                return true
+              },
               sessionRemoved(id, directory) {
                 ctx()?.data.session.forget(id)
                 notifySessionTabsRemoved({ server: key(), directory, sessionIDs: [id] })

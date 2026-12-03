@@ -13,7 +13,7 @@ import type { SidebarAction, SidebarActionIssue } from "./machine"
 type TargetProject = { directory: string; title: string }
 
 type SidebarOperationsInput = {
-  session: Pick<OpenCodeClient["session"], "get" | "list" | "active" | "move" | "remove" | "update">
+  session: Pick<OpenCodeClient["session"], "get" | "list" | "active" | "move" | "update">
   folders: Pick<
     ReturnType<typeof managedFolders>,
     | "countConversationFiles"
@@ -37,6 +37,7 @@ type SidebarOperationsInput = {
   forgetLoose(directory: string): Promise<boolean>
   forgetNewProject(directory: string): Promise<boolean>
   observe?(session: SessionInfo): void
+  removeSession(id: string): Promise<boolean>
   sessionDeleted(id: string, directory: string): void
   projectDeleted(id: string, directory: string): Promise<void>
 }
@@ -69,13 +70,11 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
   async function removeSession(item: SessionInfo, check: { idle: boolean }) {
     await validateCascade([item], item.projectID, check)
 
-    try {
-      await session.remove({ sessionID: item.id })
-    } catch (cause) {
-      if (!isSessionNotFoundError(cause)) throw cause
-    }
+    if (!(await input.removeSession(item.id))) return false
 
     input.sessionDeleted(item.id, item.location.directory)
+
+    return true
   }
 
   async function listAll(filter: NonNullable<Parameters<typeof session.list>[0]>) {
@@ -142,7 +141,8 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
       })
 
       if (!current || current.projectID !== id) continue
-      await removeSession(current, { idle: true })
+
+      if (!(await removeSession(current, { idle: true }))) return
     }
 
     const remaining = await session.list({ project: id, limit: 1 })
@@ -322,7 +322,8 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
         input.observe?.(item)
 
         if (action.type === "move") return move(item, action.target)
-        await removeSession(item, { idle: false })
+
+        if (!(await removeSession(item, { idle: false }))) return
 
         if (action.files && privateFolder(item)) await folders.removeConversation(item.location.directory)
       })

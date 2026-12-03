@@ -3,6 +3,7 @@ export * as ApplicationLifecycle from "./index"
 import { app, BrowserWindow, dialog } from "electron"
 import type { Event } from "electron"
 import { Context, Effect, Layer } from "effect"
+import { once } from "node:events"
 import { DeepLinks } from "../deep-links"
 import { DashboardLinks } from "../loginom/dashboard-links"
 import { showQuitDialog } from "../loginom/quit-dialog"
@@ -14,6 +15,7 @@ import { DesktopStorage } from "../storage"
 import { safeWebContentsURL } from "../windows/state"
 import { getLastFocusedWindow, getMainWindows, mainWindows } from "../windows"
 import type { Scope } from "@opencode/plugin/gui/host"
+import { APP_SCHEME } from "../constants"
 import { protocolUrls, startupUrls } from "./deep-link"
 import { marks } from "./marks"
 import {
@@ -96,13 +98,36 @@ const runtime = Layer.effect(
         })
       },
       stop: (): Promise<void> => {
-        if (!restoresWindows(driver.state())) for (const window of getMainWindows()) window.hide()
+        const stop = shutdown.stop.pipe(
+          Effect.timeoutOrElse({
+            duration: "90 seconds",
+            orElse: () => Effect.logError("shutdown timed out, continuing anyway"),
+          }),
+        )
+
+        if (restoresWindows(driver.state())) return runPromise(stop)
+
+        // Let each renderer unload and release its connections before stopping the service it is talking to.
         return runPromise(
-          shutdown.stop.pipe(
+          Effect.forEach(
+            getMainWindows(),
+            (window) =>
+              Effect.promise(async (signal) => {
+                if (window.isDestroyed()) return
+                const closed = once(window, "closed", { signal })
+                window.close()
+                await closed
+              }),
+            { concurrency: "unbounded", discard: true },
+          ).pipe(
             Effect.timeoutOrElse({
-              duration: "90 seconds",
-              orElse: () => Effect.logError("shutdown timed out, continuing anyway"),
+              duration: "2 seconds",
+              orElse: () =>
+                Effect.sync(() => {
+                  for (const window of getMainWindows()) window.destroy()
+                }),
             }),
+            Effect.andThen(stop),
           ),
         )
       },
@@ -152,7 +177,7 @@ const runtime = Layer.effect(
 
     const deepLinks = yield* DeepLinks.make(focusWindow)
 
-    const dashboards = DashboardLinks.make((link, result) => {
+    const dashboards = DashboardLinks.make(APP_SCHEME, (link, result) => {
       runFork(
         result.status === "fulfilled"
           ? Effect.logInfo("dashboard link prepared", { ...link, reply: result.value })
@@ -167,10 +192,10 @@ const runtime = Layer.effect(
       dashboards.receive(urls)
     }
 
-    receive(startupUrls(process.argv, process.platform))
+    receive(startupUrls(process.argv, process.platform, APP_SCHEME))
 
     const secondInstance = (_event: Event, argv: string[]) => {
-      const urls = protocolUrls(argv)
+      const urls = protocolUrls(argv, APP_SCHEME)
 
       if (urls.length) {
         runFork(Effect.logInfo("deep link received via second-instance", { urls }))

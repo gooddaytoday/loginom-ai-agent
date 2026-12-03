@@ -367,6 +367,38 @@ test('delivery combines only pages of the same retained observation',async()=>{
  }
 });
 
+test('delivery reaches the authorized upload while a populated Files view settles',async()=>{
+ const vm=await import('node:vm');
+ const {createActionRuntime}=await import('../lib/executor.mjs');
+ const {Page,origin,build}=await import('./support/workspace-ui-fixture.mjs');
+ const page=new Page(),prefix='MF;TF-1';
+ page.add('div',prefix+';FileStorageForm;pnlFileStorage;tbl');
+ for(let i=0;i<40;i++)page.add('table',prefix+';FileStorageForm;list-'+i);
+ const nav=page.add('div',prefix+';NavigationBar;NavigationPanel');
+ for(const [index,name] of ['Файлы','user','devices'].entries()){
+  const button=page.add('div',prefix+';cnrNaviMode;b.s-'+index,'',undefined,nav);
+  page.add('span',null,name,undefined,button).attrs.class='x-btn-inner-default-toolbar-small';
+ }
+ const mask=page.add('div',null,'Загрузка');mask.attrs.class='x-mask-msg';
+ const {artifact}=fixture(),staged=[],revisions=[];
+ artifact.upload={...artifact.upload,directory:'/user/devices',destination:'/user/devices/input.csv',overwrite:'reject'};
+ const runtime=createActionRuntime({pinned:{actions:new Map(),selectors:new Map(),pins:{}},allowCandidate:true,
+  targetOrigin:origin,targetBuild:build,artifactStore:{getUploadGrant:()=>artifact,stageUpload:async id=>{
+   staged.push(id);throw Error('End of destination probe at local staging');
+  }},onRecord:async event=>{
+   const state=event.outcome?.output;
+   if(event.phase==='observation_completed'&&state?.observation_kind==='roots'&&revisions.length<6){
+    revisions.push(state.dom_epoch.revision);
+    mask.style.display=mask.style.display==='none'?'':'none';
+    page.mutationObserver.pending.push({type:'attributes',attributeName:'style',target:mask});
+   }
+   return event;
+  },execute:code=>vm.runInContext(`(${code})`,page.context)(page)});
+ const result=await runtime.deliverArtifact(request);
+ assert.deepEqual(staged,[artifact.artifact_id],JSON.stringify({result,revisions}));
+ assert.equal(result.phase,'upload');
+});
+
 test('runtime delivery gate blocks competing UI and preparation until the operation settles',async()=>{
  const {createActionRuntime}=await import('../lib/executor.mjs');
  const f=fixture();let release;

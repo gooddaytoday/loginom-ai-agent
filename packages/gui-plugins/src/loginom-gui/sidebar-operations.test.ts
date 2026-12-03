@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import { mkdtemp, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { OpenCode, isInvalidRequestError } from "@opencode/client/promise"
+import { OpenCode, isInvalidRequestError, isSessionNotFoundError } from "@opencode/client/promise"
 import { managedFolders } from "./folders-main"
 import { createSidebarOperations } from "./sidebar-operations"
 
@@ -45,6 +45,13 @@ async function fixture(
       },
       registerLoose: async () => {},
       forgetLoose: async () => true,
+      async removeSession(sessionID) {
+        await session.remove({ sessionID }).catch((cause: unknown) => {
+          if (!isSessionNotFoundError(cause)) throw cause
+        })
+
+        return true
+      },
       sessionDeleted: (id) => deleted.push(id),
       projectDeleted: async (id) => {
         deleted.push(id)

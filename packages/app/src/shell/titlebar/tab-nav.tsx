@@ -124,7 +124,7 @@ export function TabNavItem(
     if (current) ctx?.data.session.remember({ ...current, title })
   }
 
-  // A pointer resting on a row usually clicks it next, so its transcript loads during the dwell. Passing over loads nothing.
+  // A pointer resting on the tab link usually selects it next, so its transcript loads during the dwell.
   let intent: number | undefined
 
   const hover = (hovered: boolean) => {
@@ -452,8 +452,6 @@ export function TabNavItem(
       aria-description={stopped() ? language.t("session.modelStop.indicator") : undefined}
       data-dragging={props.dragging}
       data-state={props.active || props.pressed ? "pressed" : undefined}
-      onPointerEnter={() => hover(true)}
-      onPointerLeave={() => hover(false)}
       onMouseDown={(event) => {
         if (event.button !== MIDDLE_MOUSE_BUTTON) return
         event.preventDefault()
@@ -477,6 +475,8 @@ export function TabNavItem(
         aria-current={props.active ? "page" : undefined}
         href={props.href}
         draggable={false}
+        onPointerEnter={() => hover(true)}
+        onPointerLeave={() => hover(false)}
         onDragStart={(event) => {
           event.preventDefault()
           event.stopPropagation()
