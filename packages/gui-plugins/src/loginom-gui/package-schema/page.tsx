@@ -4,7 +4,9 @@ import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from "solid-js"
 import { linkKey, schemaNodeChanges, workflowAt } from "../compare-schemas"
 import { FactsTable, PackageChangesCard } from "../package-changes"
+import type { ReplacementRequests } from "../package-changes-replacements"
 import { nodeRows } from "../package-changes-data"
+import type { PackageChangeActions } from "../package-changes-model"
 import type { PackageSelection } from "../contract"
 import type { PackageCopy } from "../copy"
 import { profileDirectory } from "../profile-service"
@@ -214,6 +216,7 @@ function WorkflowView(props: {
 
     return new Map(current ? nodeRows(current, props.t).map((row) => [guid(row.guid) ?? row.guid, row]) : [])
   })
+
   const marks = createMemo(() => {
     const pair = diff()
 
@@ -550,7 +553,7 @@ type DiagramProps = {
   packageCopy?: Accessor<PackageCopy | undefined>
   copyPackage?: () => void
   copyText?: (text: string) => void
-  comparisonSession?: MountedSession
+  comparison?: { session: MountedSession; actions: PackageChangeActions; replacements: ReplacementRequests }
 }
 
 function SchemaDiagram(props: DiagramProps) {
@@ -601,13 +604,15 @@ function SchemaDiagram(props: DiagramProps) {
       </Show>
       <Show when={props.back && props.state().status !== "closed"}>
         <footer class="loginom-schema-section" classList={{ "loginom-schema-actions": !!ready()?.comparison }}>
-          <Show when={props.comparisonSession}>
-            {(session) => (
+          <Show when={props.comparison}>
+            {(comparison) => (
               <Show when={ready()?.comparison?.changes} keyed>
                 {(changes) => (
                   <PackageChangesCard
                     changes={changes}
-                    session={session()}
+                    session={comparison().session}
+                    actions={comparison().actions}
+                    replacements={comparison().replacements}
                     actionsOnly
                     onSaved={() => props.dispatch({ type: "mode", mode: "after" })}
                   />

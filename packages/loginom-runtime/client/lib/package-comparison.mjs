@@ -60,7 +60,11 @@ export function packageComparisons({ storage, prepared }) {
         if (copy.path !== copyPath || copy.hash !== copyHash) continue
         const original = receipts.find((item) => item.path === originalPath && item.hash === originalHash &&
           item.node === copy.node && item.port === copy.port && item.run.executionId !== copy.run.executionId)
-        if (original) return { original: { run: original.run, table: original.table }, copy: { run: copy.run, table: copy.table } }
+        if (original) return {
+          original: { run: original.run, table: original.table },
+          copy: { run: copy.run, table: copy.table },
+          output: { node: copy.node, port: copy.port },
+        }
       }
     },
   }

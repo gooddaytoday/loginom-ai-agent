@@ -29,10 +29,10 @@ class FixtureFiles extends Map {
   bytes(path) { return fixtureBytes(super.get(path)); }
 }
 
-async function fixture(t, {start = true} = {}) {
+async function fixture(t, {start = true, originalBytes = 'original package', copyBytes = edited} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'package-copy-'));
   t.after(() => rm(directory, {recursive:true, force:true}));
-  const files = new FixtureFiles([[original, 'original package']]);
+  const files = new FixtureFiles([[original, originalBytes]]);
   const folders = new Set(['/user']);
   const events = [];
   const native = {
@@ -128,7 +128,7 @@ async function fixture(t, {start = true} = {}) {
   const {path:copy, revision} = await server.execute('begin', {originalPath:original});
   assert.equal(copy, '/user/Копии агента/Продажи — правка агента.lgp');
   assert.equal(files.get(copy), files.get(original));
-  files.set(copy, edited);
+  files.set(copy, copyBytes);
   return {files, native, events, runtime, server, copy, revision, storage, save, journal,
     status: revision => readPackageCopyStatus(journal, {copyPath:copy, revision}), review(dirty = false) {
     openCopy = copy;
@@ -473,7 +473,14 @@ test('lost response after publish is reconciled from storage and never dispatche
 });
 
 test('checking an interrupted reviewed save confirms the existing version without publishing again', async t => {
-  const {files, native, runtime, server, events, review, status, storage, copy} = await fixture(t);
+  const [originalBytes, copyBytes] = await Promise.all([
+    'observed-purchase-cohort-retention-business',
+    'retail-customer-readiness-business',
+  ].map(task => readFile(new URL(`../../../evals/tasks/analytic-business/${task}/reference.lgp`, import.meta.url))));
+  const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+  const originalHash = sha256(originalBytes);
+  const copyHash = sha256(copyBytes);
+  const {files, native, runtime, server, events, review, status, storage, copy} = await fixture(t, {originalBytes, copyBytes});
   const {revision} = await review();
   const move = native.MoveFile.bind(native);
   const digest = storage.digest;
@@ -486,7 +493,15 @@ test('checking an interrupted reviewed save confirms the existing version withou
     return result;
   };
   await assert.rejects(server.execute('save-version', {revision}), {code:'state_check_required'});
-  assert.equal(files.get(firstVersion), edited);
+  const published = files.raw(firstVersion);
+  const endSignature = end.subarray(0, 4);
+  assert.ok(published);
+  assert.equal(published.lastIndexOf(endSignature), copyBytes.lastIndexOf(endSignature));
+  const commentLengthOffset = copyBytes.lastIndexOf(endSignature) + 20;
+  assert.deepEqual(published.subarray(0, commentLengthOffset), copyBytes.subarray(0, commentLengthOffset));
+  assert.notDeepEqual(published.subarray(commentLengthOffset), copyBytes.subarray(commentLengthOffset));
+  assert.equal(published.readUInt16LE(commentLengthOffset), published.length - commentLengthOffset - 2);
+  t.diagnostic(`SHA-256 original ${originalHash}, copy ${copyHash}, publication ${sha256(published)}`);
   assert.deepEqual(await status(revision), {kind:'pending',action:'save-version'});
 
   storage.digest = digest;
@@ -500,7 +515,12 @@ test('checking an interrupted reviewed save confirms the existing version withou
   assert.deepEqual(await status(revision), saved);
   assert.deepEqual(await reopened.execute('check-save', input), saved);
   assert.equal(events.filter(event => event.action === 'save-version' && event.phase === 'package_copy_admitted').length, 1);
-  assert.equal(files.size, 3);
+  assert.deepEqual([...files.keys()].filter(path => / — v\d+\.lgp$/.test(path)), [firstVersion]);
+  assert.deepEqual(files.raw(firstVersion), published);
+  await reopened.execute('undo-save', {path:saved.path, recordID:saved.recordID});
+  assert.deepEqual([...files.keys()], [original, copy]);
+  assert.equal(sha256(files.raw(original)), originalHash);
+  assert.equal(sha256(files.raw(copy)), copyHash);
 });
 
 test('checking an interrupted save clears its staged file and creates no public version', async t => {
@@ -525,7 +545,7 @@ test('a known storage denial has no effect and a later authorized save can proce
   const {files, native, runtime, server} = await fixture(t);
   const create = native.CreateFile.bind(native);
   native.CreateFile = () => { throw Error('System error, (OS Code 13): Permission denied'); };
-  await assert.rejects(server.execute('save-version'), {code:'access_denied'});
+  await assert.rejects(server.execute('save-version'), {code:'access_denied', data:{path:firstVersion}});
   assert.equal(files.has(firstVersion), false);
   native.CreateFile = create;
   assert.equal((await runtime().execute('save-version')).path, firstVersion);
@@ -729,12 +749,13 @@ for (const reconciledByGuard of [false, true]) {
   });
 }
 
-test('binary hashes are exact across chunks and oversized packages fail before publication', async t => {
-  const {copy, files, native, server, storage} = await fixture(t);
+test('binary hashes are exact across chunks and oversized packages skip review or fail before publication', async t => {
+  const {copy, files, native, review, server, storage} = await fixture(t);
   const payload = Buffer.alloc(2 * 1024 * 1024 + 37);
   for (let i = 0; i < payload.length; i++) payload[i] = i % 251;
   files.set(copy, payload);
   assert.equal(await storage.digest(copy), createHash('sha256').update(payload).digest('hex'));
+  await assert.rejects(review(), {code:'package_too_large'});
   native.GetFileInfo = () => ({Size:32 * 1024 * 1024 + 1});
   await assert.rejects(server.execute('save-version'), {code:'package_too_large'});
   assert.equal(files.has(firstVersion), false);

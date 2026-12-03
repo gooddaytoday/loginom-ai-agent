@@ -60,6 +60,7 @@ import { profileDirectory, profileService } from "./profile-service"
 import { ConversationSidebar, folderActivity, type SidebarText } from "./sidebar"
 import { registerStartScreen } from "./start-screen"
 import setupPackageChanges from "./package-changes-renderer"
+import { createReplacementRequests } from "./package-changes-replacements"
 import { registerStepFailure } from "./step-failure/register"
 import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
@@ -135,10 +136,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const failure = registerStepFailure(ctx)
   registerTurnInterruption(ctx)
   const protection = createStepProtection(() => ctx.sessions.current())
-  const packageSchema = setupPackageSchema(ctx)
+  const replacements = createReplacementRequests()
+  const packageSchema = setupPackageSchema(ctx, replacements)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
   registerFilesAndSteps(ctx)
-  setupPackageChanges(ctx, packageSchema)
+  setupPackageChanges(ctx, packageSchema, replacements)
   closeConversation(ctx)
   registerNodeContext(ctx)
   setupTurnPresentation(ctx, failure.confirmed)
