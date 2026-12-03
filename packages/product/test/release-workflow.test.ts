@@ -96,7 +96,7 @@ describe("loginom-release workflow", () => {
     expect(Object.keys(macDoc.on)).not.toContain("push")
   })
 
-  test("the release passes every macOS signing secret through the reusable workflow", () => {
+  test("only release tag pushes pass macOS signing secrets to the reusable workflow", () => {
     const names = [
       "CSC_LINK",
       "CSC_KEY_PASSWORD",
@@ -105,7 +105,10 @@ describe("loginom-release workflow", () => {
       "APPLE_ID",
       "APPLE_APP_SPECIFIC_PASSWORD",
     ]
-    expect(doc.jobs.macos.secrets).toEqual(Object.fromEntries(names.map((name) => [name, `\${{ secrets.${name} }}`])))
+    const tag = "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'"
+    expect(doc.jobs.macos.secrets).toEqual(
+      Object.fromEntries(names.map((name) => [name, "\${{ " + tag + " && secrets." + name + " || '' }}"])),
+    )
     expect(macDoc.on.workflow_call.secrets).toEqual(Object.fromEntries(names.map((name) => [name, { required: true }])))
   })
 

@@ -25,6 +25,7 @@ export function createSessionHeaderFit() {
       limit: 0,
       hasActions: false,
       actionsWidth: 0,
+      actionsLimit: Number.POSITIVE_INFINITY,
     }
 
     const settled = { type: "compact.settled" as const, actionsWidth: 0 }
@@ -36,9 +37,9 @@ export function createSessionHeaderFit() {
       const actions = root.querySelector<HTMLElement>(".session-header-actions")
       const trigger = root.querySelector<HTMLElement>('[data-slot="session-location-trigger"]')
       const project = trigger?.querySelector<HTMLElement>('[data-slot="session-location-project"]')
-      const worktree = trigger?.querySelector<HTMLElement>('[data-slot="session-location-worktree"]')
+      const worktree = location?.querySelector<HTMLElement>('[data-slot="session-location-worktree"]')
 
-      if (!location || !title || !measure || !trigger || !project || !root.clientWidth) return
+      if (!location || !title || !measure || !trigger || !root.clientWidth) return
 
       const gap = Number.parseFloat(getComputedStyle(trigger).columnGap)
       // Ancestors can fill the space a hidden name freed. Apply their cap to each reconstructed candidate.
@@ -47,7 +48,7 @@ export function createSessionHeaderFit() {
       measured.locationWidth = location.getBoundingClientRect().width
       measured.titleBoxWidth = title.getBoundingClientRect().width
       measured.titleWidth = measureTitleWidth(title, measure)
-      measured.projectWidth = project.getBoundingClientRect().width + gap
+      measured.projectWidth = project ? project.getBoundingClientRect().width + gap : 0
       measured.worktreeWidth = worktree ? worktree.getBoundingClientRect().width + gap : 0
       measured.hasWorktree = !!worktree
       measured.limit =
@@ -56,6 +57,7 @@ export function createSessionHeaderFit() {
           : Number.parseFloat(max) * (max.endsWith("%") ? root.getBoundingClientRect().width / 100 : 1)
       measured.hasActions = !!actions
       measured.actionsWidth = actions?.getBoundingClientRect().width ?? 0
+      measured.actionsLimit = getComputedStyle(root).display === "grid" ? root.clientWidth : Number.POSITIVE_INFINITY
 
       const current = untrack(state)
       const next = transitionHeaderFit(current, measured)
