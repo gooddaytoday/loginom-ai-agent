@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { createRoot } from "solid-js"
+import { unwrap } from "solid-js/store"
 import { createData, type CreateDataInput } from "../src/solid"
 import { OpenCode, type OpenCodeEvent, type SessionInboxCompaction, type SessionInboxInfo } from "../src/promise"
 
@@ -13,7 +14,7 @@ test("admits compaction before model setup and serializes the following prompt",
   expect(fixture.data.session.status(sessionID)).toBe("idle")
 
   const prompt = fixture.data.session.prompt({ sessionID, text: "Follow up" })
-  expect(fixture.data.session.message.list(sessionID)).toMatchObject([{ type: "user", text: "Follow up" }])
+  expect(unwrap(fixture.data.session.message.list(sessionID))).toMatchObject([{ type: "user", text: "Follow up" }])
   await wait(() => fixture.calls.length === 1)
   expect(fixture.calls).toEqual(["model"])
   fixture.model.resolve()
@@ -97,7 +98,9 @@ test.each(["started", "cancelled", "failed"])(
     await request
     expect(fixture.data.session.pending.list(sessionID)).toEqual([])
     if (kind === "started") {
-      expect(fixture.data.session.message.list(sessionID)).toMatchObject([{ type: "compaction", status: "running" }])
+      expect(unwrap(fixture.data.session.message.list(sessionID))).toMatchObject([
+        { type: "compaction", status: "running" },
+      ])
       const model = { providerID: "demo", id: "model" }
       const native = { messages: [] }
       const tokens = { input: 10, output: 4, reasoning: 0, cache: { read: 3, write: 0 } }
@@ -115,7 +118,7 @@ test.each(["started", "cancelled", "failed"])(
         },
       })
       // The live fold carries the provider window and request usage so the label matches a reloaded session.
-      expect(fixture.data.session.message.list(sessionID)).toMatchObject([
+      expect(unwrap(fixture.data.session.message.list(sessionID))).toMatchObject([
         {
           type: "compaction",
           status: "completed",
@@ -143,7 +146,7 @@ test.each(["model", "compact"])("rolls back a rejected %s RPC and releases the f
   expect(await failed).toBeInstanceOf(Error)
   await prompt
   expect(fixture.data.session.pending.list(sessionID).map((row) => row.type)).toEqual(["user"])
-  expect(fixture.data.session.message.list(sessionID)).toMatchObject([{ type: "user", text: "Follow up" }])
+  expect(unwrap(fixture.data.session.message.list(sessionID))).toMatchObject([{ type: "user", text: "Follow up" }])
 })
 
 test.each(["proposed", "canonical", "existing"])(
@@ -186,7 +189,7 @@ test("uses a fresh control ID when the known pending compaction starts during mo
   expect(await proposed.promise).not.toBe("msg_existing")
   expect(await result).toEqual(item(await proposed.promise))
   expect(fixture.data.session.pending.list(sessionID)).toEqual([item(await proposed.promise)])
-  expect(fixture.data.session.message.list(sessionID)).toMatchObject([
+  expect(unwrap(fixture.data.session.message.list(sessionID))).toMatchObject([
     { id: "msg_existing", type: "compaction", status: "running" },
   ])
 })
@@ -213,7 +216,9 @@ test.each(["compaction", "canonical compaction", "user"])(
     expect(await result).toBeInstanceOf(Error)
     expect(fixture.data.session.pending.list(sessionID)).toEqual([durable])
     if (type === "user")
-      expect(fixture.data.session.message.list(sessionID)).toMatchObject([{ id, type: "user", text: "Follow up" }])
+      expect(unwrap(fixture.data.session.message.list(sessionID))).toMatchObject([
+        { id, type: "user", text: "Follow up" },
+      ])
   },
 )
 
@@ -292,7 +297,7 @@ test.each(["gate", "prepare"])(
     await Promise.all([compact, following])
     expect(fixture.calls).toEqual(["model", "compact", "model", "prompt"])
     expect(prepared.at(-1)).toBe("following")
-    expect(fixture.data.session.message.list(sessionID)).toMatchObject([{ type: "user", text: "Follow up" }])
+    expect(unwrap(fixture.data.session.message.list(sessionID))).toMatchObject([{ type: "user", text: "Follow up" }])
   },
 )
 

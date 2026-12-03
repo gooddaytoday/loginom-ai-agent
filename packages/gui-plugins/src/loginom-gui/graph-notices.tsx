@@ -46,6 +46,30 @@ export function readManualEdits(value: unknown) {
   return Option.getOrUndefined(decodeManualEdits(fields?.manualEdits))
 }
 
+function readSavedRenames(value: ToolRendererProps["metadata"]["loginom"]) {
+  const fields = Option.getOrUndefined(readGraphFields(value))
+  const graph = Option.getOrUndefined(decodeSavedGraph(fields?.savedPackageGraph))
+
+  if (!graph) return []
+
+  return graph.changes.flatMap((change) => {
+    const rename = Option.getOrUndefined(decodeRename(change))
+
+    if (!rename) return []
+
+    return {
+      ...rename,
+      byLoginom: graph.renameAttribution === "observed_during_save" && rename.before === rename.observedBeforeSave,
+    }
+  })
+}
+
+export function hasGraphNotices(value: ToolRendererProps["metadata"]["loginom"]) {
+  const report = readManualEdits(value)
+
+  return (report !== undefined && report.edits.length + report.omitted > 0) || readSavedRenames(value).length > 0
+}
+
 export function GraphNotices(props: {
   ctx: Context
   metadata: ToolRendererProps["metadata"]
@@ -54,8 +78,6 @@ export function GraphNotices(props: {
   schema: PackageSchemaNavigation
 }) {
   const t = props.ctx.t
-  const fields = createMemo(() => Option.getOrUndefined(readGraphFields(props.metadata.loginom)))
-
   const editsReport = createMemo(() => readManualEdits(props.metadata.loginom))
   const edits = () => editsReport()?.edits ?? []
   const omitted = () => editsReport()?.omitted ?? 0
@@ -68,22 +90,7 @@ export function GraphNotices(props: {
 
   const preview = createLatest(inspection, async ({ key, load }) => ({ key, snapshot: await load() }))
 
-  const renames = createMemo(() => {
-    const graph = Option.getOrUndefined(decodeSavedGraph(fields()?.savedPackageGraph))
-
-    if (!graph) return []
-
-    return graph.changes.flatMap((change) => {
-      const rename = Option.getOrUndefined(decodeRename(change))
-
-      if (!rename) return []
-
-      return {
-        ...rename,
-        byLoginom: graph.renameAttribution === "observed_during_save" && rename.before === rename.observedBeforeSave,
-      }
-    })
-  })
+  const renames = createMemo(() => readSavedRenames(props.metadata.loginom))
 
   const name = (label: string) => label.trim() || t("graph.node.unnamed")
 

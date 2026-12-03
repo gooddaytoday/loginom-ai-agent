@@ -287,15 +287,27 @@ def package_save_states(receipts, since, parts):
                 and metadata.get('status') == 'SUCCEEDED' and isinstance(metadata.get('operationId'), str)
                 and isinstance(metadata.get('evidence'), list)):
             file_reads[metadata['operationId']] = metadata['evidence']
-    for event in receipts:
-        if event.get('phase') == 'saved_package_state_observed' and event.get('recorded_at', '') >= since:
+    observed = [event for event in receipts if event.get('recorded_at', '') >= since
+                and event.get('phase') in ('saved_package_state_observed', 'saved_package_node_settings_observed')]
+    settings = {event.get('operation_id'): event for event in observed
+                if event['phase'] == 'saved_package_node_settings_observed'}
+    observed_saves = {event.get('operation_id') for event in observed if event['phase'] == 'saved_package_state_observed'}
+    unpaired_paths = {fact.get('path') for operation, facts in file_reads.items() if operation not in observed_saves
+                      for fact in facts if isinstance(fact, dict) and fact.get('kind') == 'saved'}
+    for event in observed:
+        if event['phase'] == 'saved_package_state_observed':
             state = event['state']
             facts = [fact for fact in file_reads.get(event.get('operation_id'), []) if isinstance(fact, dict)]
             matching_save = any(fact.get('kind') == 'saved' and fact.get('path') == state.get('package_path')
                                 for fact in facts)
             versions = [fact.get('file') for fact in facts
                         if fact.get('kind') == 'savedFileRead' and fact.get('scope') == 'package']
-            yield dict(state, file_version=versions[0] if matching_save and len(versions) == 1 else None)
+            version = versions[0] if matching_save and len(versions) == 1 else None
+            save = dict(state, file_version=version)
+            snapshot = settings.get(event.get('operation_id'), {})
+            if version is not None and snapshot.get('file_version') == version and state.get('package_path') not in unpaired_paths:
+                save['node_settings'] = snapshot.get('nodes')
+            yield save
 
 
 class LiveChain:
@@ -314,6 +326,8 @@ class LiveChain:
         self.screen = b''
         self.saved = self.turn_saved = None
         self.port_readbacks = []
+        self.port_checkpoints = {}
+        self.save_history = []
         self.previous_acks = set()
         self.previous_attempts = set()
         self.browsers_seen = set()
@@ -504,6 +518,7 @@ class LiveChain:
             if saved and all(state.get('account') == self.account and state.get('package_path') == self.package
                              for state in saved):
                 self.saved = self.turn_saved = saved[-1]
+                self.save_history.extend(saved)
         # Terminal tool evidence takes precedence when the tool refused the operation before Save.
         if failure:
             self.log('turn_failed', case=folder.name, sessionID=finished_session, code=failure)
