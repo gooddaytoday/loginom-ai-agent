@@ -1,7 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { idleLoginomHeaderRpc, openLoginomWindowFixture } from "../utils/loginom-windows"
 import { expect, test, type Page } from "@playwright/test"
-import { REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
+import { holdRoute, REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
 import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
@@ -1224,6 +1224,62 @@ test("Loginom package state stays in the header at the newest message of a long 
   const row = page.getByRole("status", { name: "Рабочий пакет", exact: true })
   await expect(row).toBeInViewport()
   await expect(row.getByText("не сохранено", { exact: true })).toBeVisible()
+})
+
+test("the narrow session location menu works when the project loads after the conversation", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await seed(page, { storage: { "opencode.e2e.loginom-navigation": "1" } })
+  const projectResponse = Promise.withResolvers<Awaited<ReturnType<typeof holdRoute>>>()
+  await openLoginomWindowFixture(page, 1, {
+    beforeOpen: async () => projectResponse.resolve(await holdRoute(page, /\/api\/project(\?|$)/, { method: "GET" })),
+  })
+
+  const location = page.locator('[data-slot="session-location-bar"]')
+  const trigger = location.locator('[data-slot="session-location-trigger"]')
+  const name = fixture.project.name
+  const projectButton = location.locator('button[data-slot="session-location-project"]')
+  const error = page.getByText("Что-то пошло не так", { exact: true })
+  const transcript = page.getByText("Соберём отчёт по продажам.", { exact: true })
+  const hold = await projectResponse.promise
+  try {
+    await hold.arrived
+    await expectAppVisible(transcript)
+    await expect(trigger).toBeVisible()
+    await expect(projectButton).toHaveCount(0)
+  } finally {
+    hold.release()
+  }
+
+  await expect(projectButton.or(error)).toBeVisible()
+  expect(await error.allTextContents()).toEqual([])
+  await expect(projectButton).toHaveAccessibleName(name)
+  await expect(transcript).toBeVisible()
+  await trigger.click()
+  await page.getByRole("menu", { name, exact: true }).getByRole("menuitem", { name, exact: true }).click()
+  await expect(page.getByRole("tab", { name: "Разговоры", exact: true })).toBeVisible()
+})
+
+test("the saved project conversation survives five reloads at 390px", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await seed(page, { storage: { "opencode.e2e.loginom-navigation": "1" } })
+  await openLoginomWindowFixture(page)
+
+  const transcript = page.getByText("Соберём отчёт по продажам.", { exact: true })
+  const location = page.locator('[data-slot="session-location-bar"]')
+  const projectButton = location.locator('button[data-slot="session-location-project"]')
+  const trigger = location.locator('[data-slot="session-location-trigger"]')
+  const error = page.getByText("Что-то пошло не так", { exact: true })
+  await expectAppVisible(transcript)
+
+  for (let reload = 1; reload <= 5; reload++) {
+    await test.step(`reload ${reload}`, async () => {
+      await page.reload()
+      await expect(projectButton.or(error)).toBeVisible()
+      expect(await error.allTextContents()).toEqual([])
+      await expect(transcript).toBeVisible()
+      await expect(trigger).toBeVisible()
+    })
+  }
 })
 
 // Every way into a project opens the built-in navigation's project page, not Home filtered by the project.

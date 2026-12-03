@@ -227,7 +227,7 @@ export function SessionLocation(props: {
     </>
   )
 
-  const menu = (
+  const menu = () => (
     <>
       {/* The shift lines the card's icons and labels up with the trigger's: 2px card + 8px row padding vs the trigger's 6px. */}
       <Menu placement="bottom-start" gutter={4} shift={-4} modal={false} onOpenChange={onOpenChange}>
@@ -457,13 +457,13 @@ export function SessionLocation(props: {
       when={projectPage()}
       fallback={
         <>
-          {menu}
+          {menu()}
           {separator()}
         </>
       }
     >
       <div class="session-location-project-navigation flex min-w-0 max-w-full items-center">
-        {menu}
+        {menu()}
         <button
           type="button"
           data-slot="session-location-project"
