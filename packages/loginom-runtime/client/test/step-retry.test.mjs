@@ -139,6 +139,24 @@ test('a proved node release can be the first terminal reply after a running step
   assert.ok(f.retry.admit(save,checkpoint)?.step);
 });
 
+for(const method of ['check','dock_operation_inspect'])test('a first node release blocks Save until '+method,async()=>{
+  const f=fixture();
+  const original={operation_id:'write',action_key:'node.apply',status:'FAILED',effect_possible:true,cleanup_complete:true,
+    output:{checkpoint_kind:'local_node_released'}};
+  const first=await f.finish(apply,'write',original);
+  assert.deepEqual(first,{outcome:'check_required',retryAvailable:false,reason:'released_unverified',persistence:'unknown',save:null});
+  assert.equal(f.retry.admit(save,checkpoint).blocked.operationId,'write');
+
+  const checked=method==='check'?await f.retry.check('write',signal):undefined;
+  if(checked)assert.equal(checked.state,'observed');
+  const step=checked?.step??(await f.retry.finish(method,{operation_id:'write'},{structuredContent:{
+    status:'SUCCEEDED',action_key:'operation.inspect',operation_id:'write',
+    output:{state:'resolved',cleanup_confirmed:true,outcome:original},
+  }},undefined,signal))._meta.loginomFields.step;
+  assert.deepEqual(step,{outcome:'released',retryAvailable:false,reason:'partial_effect',persistence:'unknown',save:null});
+  assert.ok(f.retry.admit(save,checkpoint)?.step);
+});
+
 test('confirmed cleanup permits a fresh operation and keeps the edited draft blocked for its original ID',async()=>{
   let edited=true;
   const f=fixture({beforeObserve:(_window,id)=>edited&&id==='write'

@@ -3,8 +3,13 @@ import { expect, test } from "@playwright/test"
 import type { JsonValue, OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Schema } from "effect"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
+import { once } from "node:events"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { isolatedEnv } from "../../../cli/test/fixture/environment"
 import { graphSteps } from "../../../loginom-host/src/manual-edits"
 import { unknownWriteStep } from "../../../loginom-host/src/step-state"
 import { windowPackageSchema } from "../../../loginom-host/src/package-schema"
@@ -3534,6 +3539,112 @@ test("Loginom: checks an uncertain Save by its operation ID", async ({ page }) =
   await expect(retry).toHaveCount(0)
   expect(checks).toBe(1)
 })
+
+for (const scope of ["workspace", "local"] as const) {
+  test(`Loginom: checks and continues writes through the session RPC (${scope})`, async ({ page }, testInfo) => {
+    const root = await mkdtemp(join(tmpdir(), "loginom-write-recovery-"))
+    const entry = fileURLToPath(new URL("../utils/loginom-write-recovery-backend.ts", import.meta.url))
+    const backend = spawn("bun", [entry, sessionID, scope], {
+      env: isolatedEnv(root, { TMPDIR: root }),
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    })
+    const exited = once(backend, "exit")
+    try {
+      const [message] = await Promise.race([
+        once(backend, "message", { signal: AbortSignal.timeout(15_000) }),
+        exited.then(([code]) => {
+          throw Error(`Loginom RPC fixture exited during startup (${code})`)
+        }),
+      ])
+      const { directory, url } = Schema.decodeUnknownSync(
+        Schema.Struct({ directory: Schema.String, url: Schema.String }),
+      )(message)
+      const responses: { method: string; status: number; sessionHeader: string | undefined }[] = []
+      const prompts: unknown[] = []
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width: 1440, height: 900 },
+        sessionMessages: [
+          userMessage(),
+          assistantMessage([
+            toolPart(
+              "prt_browser_recovery",
+              writeTool,
+              "error",
+              {},
+              {
+                error: "LOGINOM_CALL_UNCERTAIN",
+                metadata: { loginom: { v: 1, operationId: "browser-recovery", state: "settled", status: "AMBIGUOUS" } },
+              },
+            ),
+          ]),
+          {
+            id: "msg_loginom_restart",
+            type: "idle",
+            time: { created: 1700000003000 },
+            outcome: "interrupted",
+            interruption: { reason: "restart" },
+          },
+        ],
+        beforeNavigate: async () => {
+          await page.route((target) => target.pathname.startsWith("/api/rpc/loginom.write-outcome/"), async (route) => {
+            // The timeline uses a synthetic directory. Forward the browser's session header and body to the real RPC.
+            const request = route.request()
+            const original = new URL(request.url())
+            const endpoint = new URL(original.pathname + original.search, url)
+            endpoint.searchParams.set("location[directory]", directory)
+            const response = await route.fetch({ url: endpoint.href })
+            responses.push({
+              method: endpoint.pathname.split("/").at(-1) ?? "",
+              status: response.status(),
+              sessionHeader: request.headers()["x-opencode-session"],
+            })
+            await route.fulfill({ response })
+          })
+        },
+        onRpc: ({ rpcID, method }) => {
+          if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+          if (rpcID === "loginom.appVerified" && method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+          if (rpcID === "loginom.package-state" && method === "snapshot")
+            return {
+              output: {
+                open: false,
+                path: null,
+                modified: null,
+                modifiedDetectedAt: null,
+                lastSave: null,
+                staleForSeconds: null,
+              },
+            }
+        },
+        onPrompt: ({ body }) => void prompts.push(body),
+      })
+
+      await page.getByRole("button", { name: "Проверить состояние", exact: true }).click()
+      const applied = page.getByRole("heading", { name: "Шаг применён" })
+      await expect(applied).toBeVisible()
+      await applied.scrollIntoViewIfNeeded()
+      expect(prompts).toEqual([])
+      await page.screenshot({ path: testInfo.outputPath(`write-check-${scope}-1440.png`), animations: "disabled" })
+
+      await expect(page.getByRole("heading", { name: "Ход прерван" })).toBeVisible()
+      const resume = page.getByRole("button", { name: "Продолжить", exact: true })
+      await resume.click()
+      await expect.poll(() => prompts).toMatchObject([{ metadata: { displayText: "Продолжить прерванный ход" } }])
+      await expect(resume).toBeDisabled()
+      await page.screenshot({ path: testInfo.outputPath(`write-continue-${scope}-1440.png`), animations: "disabled" })
+      expect(responses).toEqual([
+        { method: "check", status: 200, sessionHeader: sessionID },
+        { method: "checkBeforeContinue", status: 200, sessionHeader: sessionID },
+      ])
+    } finally {
+      if (backend.connected) backend.disconnect()
+      await exited.catch(() => {})
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}
 
 test("Loginom: refreshed history updates the save on the mounted failure", async ({ page }) => {
   const toolID = "prt_loginom_save_refresh"
