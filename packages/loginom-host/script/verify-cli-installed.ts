@@ -233,7 +233,7 @@ try {
     }
     const node = join(resources, "bin", win ? "node.exe" : "node")
     assert.equal((await run("node", { args: [node, "--version"], env })).trim(), `v${metadata.dependencies.node}`)
-    const status = JSON.parse(await run("host", cli(["loginom", "status", "--format", "json"])))
+    const status = JSON.parse(await run("host", cli(["loginom", "status", "--format", "json"], undefined, freshEnv)))
     assert.equal(status.state, "unconfigured")
 
     await Bun.write(freshConfig, config)
