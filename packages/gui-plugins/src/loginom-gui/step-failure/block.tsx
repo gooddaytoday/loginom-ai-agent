@@ -184,10 +184,12 @@ export default function Block(props: {
     if (!lifetime.signal.aborted) dispatch({ type: "retried", ok, requestID })
   }
 
+  const readMessage = () => props.failure.tool === "loginom_dock_prepare" ? "failure.openInterrupted" : "failure.readTwice"
+
   const copy = async () => {
     const failure = props.failure
     const code = failure.kind === "read" ? "LOGINOM_READ_FAILED" : "LOGINOM_WRITE_OUTCOME_CHECK_REQUIRED"
-    const text = ctx.t(failure.kind === "read" ? "failure.readTwice" : "failure.write")
+    const text = ctx.t(failure.kind === "read" ? readMessage() : "failure.write")
 
     const ok = await ctx.system.copy(`${code}: ${text}`).then(
       () => true,
@@ -234,7 +236,7 @@ export default function Block(props: {
           )}
         </h2>
         <Show when={props.failure.kind === "read"}>
-          <p>{ctx.t("failure.readTwice")}</p>
+          <p>{ctx.t(readMessage())}</p>
         </Show>
         <Show when={props.failure.kind === "write"}>
           <p>

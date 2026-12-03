@@ -300,6 +300,7 @@ export default {
   "failure.nodeRemoved": "The node was deleted. You can continue working with the package.",
   "failure.released": "The check confirmed that you can continue working with the package.",
   "failure.readTwice": "Loginom did not complete the read after two attempts.",
+  "failure.openInterrupted": "The connection to Loginom was lost while opening the package.",
   "failure.write": "Loginom may have changed the package. Check its state before trying again.",
   "failure.notApplied": "The check found that the step was not applied.",
   "failure.unknown": "The check could not confirm what happened. Do not repeat the step yet.",
