@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { resolve } from "node:path"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 import { trackedSnapshot } from "./tracked"
 
 // B5.2b: the release candidate workflow. Nothing runs it before CI, so what it calls, what it waits for, the artifact
@@ -31,9 +33,32 @@ describe("loginom-release workflow", () => {
       ["windows", "./.github/workflows/loginom-windows.yml"],
       ["macos", "./.github/workflows/loginom-macos.yml"],
     ])
-    for (const [name] of calls) expect([doc.jobs[name].needs].flat()).toContain("plan")
-    expect(doc.jobs.macos.with.version).toBe("${{ needs.plan.outputs.version }}")
-    expect(doc.jobs.plan.steps.at(-1).run).toContain('"$GITHUB_REF_NAME" != "v$version"')
+    for (const [name] of calls) {
+      expect([doc.jobs[name].needs].flat()).toContain("plan")
+      expect(doc.jobs[name].with.version).toBe("${{ needs.plan.outputs.version }}")
+      expect(doc.jobs[name].with.channel).toBe("${{ needs.plan.outputs.channel }}")
+    }
+  })
+
+  test.skipIf(process.platform === "win32")("the tag plan emits only the version that matches the locked manifests", async () => {
+    const root = resolve(import.meta.dir, "../../..")
+    const version = JSON.parse(read("packages/desktop/package.json")).version
+    const directory = await mkdtemp(join(tmpdir(), "loginom-release-plan-"))
+    try {
+      const step = doc.jobs.plan.steps.at(-1).run
+      const output = join(directory, "output")
+      const plan = (tag: string) =>
+        Bun.spawnSync(["bash", "-e", "-c", step], {
+          cwd: root,
+          env: { ...process.env, GITHUB_REF_TYPE: "tag", GITHUB_REF_NAME: tag, GITHUB_OUTPUT: output },
+        })
+      expect(plan("v0.0.0").exitCode).not.toBe(0)
+      expect(await Bun.file(output).exists()).toBe(false)
+      expect(plan(`v${version}`).exitCode).toBe(0)
+      expect(await Bun.file(output).text()).toBe(`version=${version}\n`)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   test.each(platforms)("%s is verified on its own platform after its build", (platform, job) => {
