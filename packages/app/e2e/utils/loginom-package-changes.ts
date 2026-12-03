@@ -125,6 +125,16 @@ export async function setupPackageChanges(
   const calls: { method: string; input: unknown }[] = []
   let statusReads = 0
   const state = options.state ?? packageChangesState()
+  const recordInterruptedReplace = (outcome: CopyOutcome) => {
+    state.outcome = {
+      kind: "pending",
+      action: "replace-original",
+      sourcePath: outcome.path ?? copy,
+      fingerprint: outcome.fingerprint ?? revision,
+      recordID: outcome.recordID,
+    }
+  }
+
   const oldLink = { source: "import", output: "old", target: "filter", input: "in" }
   const continuationID = "msg_loginom_new_user"
 
@@ -327,13 +337,7 @@ export async function setupPackageChanges(
         if (options.beforeReplaceResponse) await options.beforeReplaceResponse()
 
         if (options.interruptedReplace && (outcome.kind === "draft" || outcome.kind === "saved")) {
-          state.outcome = {
-            kind: "pending",
-            action: "replace-original",
-            sourcePath: outcome.path ?? copy,
-            fingerprint: outcome.fingerprint ?? revision,
-            recordID: outcome.recordID,
-          }
+          recordInterruptedReplace(outcome)
 
           return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
         }
@@ -386,6 +390,8 @@ export async function setupPackageChanges(
 
       if (options.beforeReplaceResponse) await options.beforeReplaceResponse()
 
+      if (options.interruptedReplace) recordInterruptedReplace(state.outcome)
+
       if (options.failedReplaceResponse === "disconnect") return route.abort("connectionreset")
 
       await route.fulfill({ status: 503, json: { message: "Подтверждение потеряно." } })
@@ -396,6 +402,8 @@ export async function setupPackageChanges(
     card: page.getByRole("region", { name: "Изменения пакета" }),
     calls,
     statusReads: () => statusReads,
+    failNextStatus: () => page.route(/\/loginom\.package-copy\/status(?:\?|$)/, (route) =>
+      route.fulfill({ status: 503, json: { message: "Temporary status failure" } }), { times: 1 }),
     timeline,
     async interruptLatestReview() {
       await page.route(
@@ -411,6 +419,7 @@ export async function setupPackageChanges(
         async (route) => {
           const body = Option.getOrUndefined(decodeRequest(route.request().postDataJSON()))
           calls.push({ method: "replace-original", input: body?.input })
+          recordInterruptedReplace(state.outcome)
           await route.abort("connectionreset")
         },
         { times: 1 },

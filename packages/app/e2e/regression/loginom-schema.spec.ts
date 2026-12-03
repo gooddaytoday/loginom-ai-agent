@@ -251,7 +251,7 @@ for (const width of [1440, 390]) {
       { method: "check-save", input: { sessionID, revision, copyPath: copy } },
     ])
     expect(state.publications).toBe(1)
-    expect(statusReads()).toBe(2)
+    expect(statusReads()).toBeGreaterThanOrEqual(3)
   })
 
   test(`retries a replacement interrupted before dispatch and recovers after dispatch at ${width}px`, async ({ page }) => {
@@ -364,7 +364,7 @@ test("returning before the save reply checks for an undo in another tab once the
 
     await page.getByRole("button", { name: "Вернуться к разговору" }).click()
     await expect(save).toBeDisabled()
-    expect(first.statusReads()).toBe(1)
+    await expect.poll(first.statusReads).toBeGreaterThanOrEqual(3)
   } finally {
     saveReply.resolve()
   }
@@ -373,7 +373,7 @@ test("returning before the save reply checks for an undo in another tab once the
   await expect(save).toBeEnabled()
   await expect(first.card.getByRole("button", { name: "Открыть", exact: true })).toHaveCount(0)
   expect(state.publications).toBe(1)
-  expect(first.statusReads()).toBe(2)
+  expect(first.statusReads()).toBeGreaterThanOrEqual(4)
 })
 
 for (const width of [1440, 390]) {
@@ -402,7 +402,7 @@ for (const width of [1440, 390]) {
 
       await page.getByRole("button", { name: "Вернуться к разговору" }).click()
       await expect(open).toBeDisabled()
-      expect(first.statusReads()).toBe(1)
+      await expect.poll(first.statusReads).toBeGreaterThanOrEqual(3)
     } finally {
       openReply.resolve()
     }
@@ -412,7 +412,7 @@ for (const width of [1440, 390]) {
     await expect(open).toHaveCount(0)
     await expect(first.card.getByText("Не удалось открыть пакет в Loginom.", { exact: true })).toHaveCount(0)
     expect(state.publications).toBe(1)
-    expect(first.statusReads()).toBe(2)
+    expect(first.statusReads()).toBeGreaterThanOrEqual(4)
   })
 }
 

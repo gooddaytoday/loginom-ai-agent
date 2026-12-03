@@ -3,16 +3,15 @@ import { nodeCounts } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
-import { For, Match, Show, Switch, createMemo, getOwner, onCleanup, onMount, runWithOwner } from "solid-js"
+import { For, Match, Show, Switch, batch, createMemo, createRoot, createSignal, getOwner, onCleanup, onMount, runWithOwner } from "solid-js"
 import type definition from "./index"
-import { canRecover, loadedOutcome, transition, type Action, type Event, type Outcome, type Replacement, type State } from "./package-changes-machine"
+import { canRecover, loadedOutcome, type Action, type Outcome, type Replacement } from "./package-changes-machine"
 import { createPackageChangeActions, type PackageChangeActions } from "./package-changes-model"
 import { comparisonRows, nodeRows, packageChangeDiagram, type ChangesWithSchema, type PackageChanges } from "./package-changes-data"
 import type { FactRow } from "./package-changes-facts"
-import type { ReplacementRequests } from "./package-changes-replacements"
+import type { JournalCheck, ReplacementRequests } from "./package-changes-replacements"
 import {
   decodeEmpty,
-  decodeReplaced,
   decodeRestored,
   decodeRpcError,
   decodeSaveCheck,
@@ -89,18 +88,6 @@ export function PackageChangesCard(props: {
   const card = () => props.changes
   const actions = props.actions ?? createPackageChangeActions()
   const { state, send, setState } = actions
-  const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
-
-  const pendingReplacement = () => {
-    const request = replacementRequest()
-
-    return request !== undefined && request.result() === undefined
-  }
-
-  function applyReplacement(result: State) {
-    setState({ ...result, openFailed: state().openFailed })
-  }
-
   const session = () => {
     if (props.actionsOnly) {
       const owner = props.session
@@ -121,48 +108,100 @@ export function PackageChangesCard(props: {
 
   const editing = () => props.session.server.data.session.status(props.session.id) === "running"
   const controller = new AbortController()
+  let closeConfirmation: (() => void) | undefined
+  let readGeneration = 0
+  const [checkedOutcome, setCheckedOutcome] = createSignal<Outcome>()
+  const [journal, setJournal] = createSignal<"checking" | "fresh" | "failed">("checking")
+  const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
+  const pendingReplacement = () => replacementRequest() !== undefined
+
   onCleanup(() => {
     controller.abort()
-
-    if (state().kind === "confirming") send({ kind: "cancel" })
+    if (closeConfirmation && state().kind === "confirming") send({ kind: "cancel" })
+    closeConfirmation?.()
   })
 
-  createKeyed(() => replacementRequest()?.result(), applyReplacement)
+  createKeyed(() => replacementRequest()?.check(), (checked) => void readStatus(checked))
 
   onMount(() => {
-    send({ kind: "refresh" })
+    const mountedState = state()
 
-    const value = state()
+    if (mountedState.kind === "working" || mountedState.kind === "opening") send({ kind: "refresh" })
+    if (mountedState.kind !== "loading" && !replacementRequest()?.check()) void readStatus()
 
-    if (value.outcome.kind === "pendingReplace" || (value.kind === "working" && value.action === "replace"))
-      void readStatus()
+    createKeyed(() => state().kind === "loading" && !replacementRequest()?.check(), () => void readStatus())
 
-    createKeyed(
-      () => state().kind === "loading",
-      () => void readStatus(),
-    )
+    const refresh = () => {
+      if (document.visibilityState === "visible") void readStatus()
+    }
+
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", refresh)
+    onCleanup(() => {
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", refresh)
+    })
   })
 
-  async function readStatus() {
-    const observedReplacement = replacementRequest()
+  async function readStatus(check?: Promise<JournalCheck>) {
+    const generation = ++readGeneration
+    setJournal("checking")
 
-    try {
-      const outcome = await readCopyOutcome(props.session, card(), controller.signal)
+    const { outcome, failure } = await (check ?? readCopyOutcome(props.session, card(), controller.signal).then(
+      (outcome): JournalCheck => ({ outcome }),
+      (): JournalCheck => ({ outcome: { kind: "unavailable" } }),
+    ))
 
-      if (controller.signal.aborted) return
+    if (controller.signal.aborted || generation !== readGeneration) return
 
-      props.replacements.reconcile(observedReplacement, outcome)
-      send({ kind: "loaded", outcome })
-    } catch {
-      if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
-    }
+    const current = state()
+    const previous = checkedOutcome()
+    const confirmed = previous?.kind === "replaced" || previous?.kind === "restored" ? previous : undefined
+    const failed = outcome.kind === "unavailable"
+    const next = failed && confirmed ? confirmed : outcome
+    const unchanged = JSON.stringify(next) === JSON.stringify(current.outcome)
+
+    batch(() => {
+      setJournal(failed ? "failed" : "fresh")
+      setCheckedOutcome(next)
+
+      // An interrupted Save, Undo or Discard can still be awaiting admission.
+      if (!check && !replacementOutcome(next) &&
+          (current.outcome.kind === "pendingSave" || current.outcome.kind === "pendingUndo" ||
+            current.outcome.kind === "pendingDiscard")) return
+
+      if (current.kind === "opening" || (current.kind === "working" &&
+          (current.action !== "replace" && current.action !== "restore" || unchanged && !failed))) return
+
+      if (current.kind === "confirming") {
+        if (unchanged && !failed) return
+        closeConfirmation?.()
+      }
+
+      if (!check && !failed && unchanged && current.kind === "ready") return
+
+      setState({
+        kind: "ready",
+        outcome: next,
+        openFailed: current.openFailed,
+        failure: failed || failure === "unconfirmed" ? undefined : failure,
+      })
+    })
   }
 
   const rows = createMemo(() => nodeRows(card(), ctx.t))
   const counts = createMemo(() => card().summary ?? nodeCounts(rows()))
   const comparison = createMemo(() => comparisonRows(card().comparison))
   const diagram = createMemo(() => props.openSchema && packageChangeDiagram(card()))
-  const outcome = () => state().outcome
+  const replacementOutcome = (value: Outcome) =>
+    value.kind === "replaced" || value.kind === "restored" || value.kind === "pendingReplace" || value.kind === "pendingRestore"
+
+  const outcome = (): Outcome => {
+    const checked = checkedOutcome()
+    if (checked && replacementOutcome(checked)) return checked
+    const current = state().outcome
+    return replacementOutcome(current) ? { kind: "unavailable" } : current
+  }
 
   const saved = () => {
     const value = outcome()
@@ -177,9 +216,11 @@ export function PackageChangesCard(props: {
   }
 
   const recoveryWarning = () =>
-    ["pendingDiscard", "pendingUndo", "pendingReplace", "pendingRestore"].includes(outcome().kind) && failure() === "unconfirmed"
+    outcome().kind === "pendingReplace" || outcome().kind === "pendingRestore" ||
+    (["pendingDiscard", "pendingUndo"].includes(outcome().kind) && failure() === "unconfirmed")
 
-  const ready = () => state().kind === "ready" && !pendingReplacement()
+  const ready = () => state().kind === "ready" && !pendingReplacement() && journal() !== "checking"
+  const freshActions = () => journal() === "fresh" && !pendingReplacement()
 
   const disabled = (action?: Action) => {
     const value = state()
@@ -189,7 +230,7 @@ export function PackageChangesCard(props: {
     // The dialog restores focus to its opener, which must stay enabled.
     if (value.kind === "confirming") return action !== value.action
 
-    return !session() || editing() || !ready() || failure() === "stale" ||
+    return !session() || editing() || !ready() || journal() !== "fresh" || failure() === "stale" ||
       (failure() === "unconfirmed" && !canRecover(outcome(), action))
   }
 
@@ -217,7 +258,6 @@ export function PackageChangesCard(props: {
     if (!current || !ready() || disabled(action)) return
 
     let actionState = send({ kind: "start", action })
-    let replacement: Replacement | undefined
     let dispatched = false
 
     try {
@@ -225,18 +265,23 @@ export function PackageChangesCard(props: {
         const restoring = actionState.action === "restore"
 
         // The click has no Solid owner. Open under the card so its cleanup also closes the dialog.
-        const confirmed = await runWithOwner(cardOwner, () =>
-          ctx.dialogs.confirm({
+        const confirmed = await runWithOwner(cardOwner, () => createRoot((dispose) => {
+          closeConfirmation = dispose
+
+          return ctx.dialogs.confirm({
             title: ctx.t(restoring ? "changes.restoreTitle" : "changes.confirmTitle"),
             description: ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName }),
             confirm: ctx.t(restoring ? "changes.restore" : "changes.confirmReplace"),
             danger: true,
-          }),
-        )
+          }).finally(() => {
+            dispose()
+            if (closeConfirmation === dispose) closeConfirmation = undefined
+          })
+        }))
 
         if (state() !== actionState || controller.signal.aborted) return
 
-        if (!confirmed || session()?.visit !== current.visit || editing()) {
+        if (!confirmed || journal() !== "fresh" || session()?.visit !== current.visit || editing()) {
           send({ kind: "cancel" })
 
           return
@@ -262,7 +307,10 @@ export function PackageChangesCard(props: {
 
       const latest = mutatesCopy ? await latestReview(client, sessionID, controller.signal) : undefined
 
-      if (controller.signal.aborted || editing() || pendingReplacement()) {
+      const active = state()
+      if (active.kind !== "working" || active.action !== action) return
+
+      if (controller.signal.aborted || editing() || pendingReplacement() || journal() !== "fresh") {
         send({ kind: "cancel" })
 
         return
@@ -282,7 +330,36 @@ export function PackageChangesCard(props: {
       const options = { location: { directory: current.directory } }
       dispatched = true
 
-      const work = (async (): Promise<Outcome> => {
+      if (action === "replace" || action === "restore") {
+        const from = actionState.outcome
+        const write = async () => {
+          if (action === "restore") {
+            if (from.kind === "replaced" || from.kind === "pendingRestore")
+              return rpc["restore-previous"]({ sessionID, backupPath: from.backupPath, recordID: from.recordID }, options)
+
+            return
+          }
+
+          let selection: Replacement | undefined
+
+          if (from.kind === "pendingReplace") selection = from.selection
+          if (from.kind === "draft") selection = { sourcePath: card().copyPath, fingerprint: revision }
+          if (from.kind === "saved" && from.fingerprint)
+            selection = { sourcePath: from.path, fingerprint: from.fingerprint, recordID: from.recordID }
+
+          if (selection) return rpc["replace-original"]({ sessionID, ...selection, confirmed: true }, options)
+        }
+
+        const receipt = card()
+        batch(() => {
+          void props.replacements.track(current, receipt, write, () => readCopyOutcome(current, receipt, ctx.signal, client))
+          send({ kind: "cancel" })
+        })
+
+        return
+      }
+
+      const result = await (async (): Promise<Outcome> => {
         switch (action) {
           case "save":
             return { kind: "saved", ...decodeSaved(await rpc["save-version"]({ sessionID, revision }, options)) }
@@ -295,73 +372,12 @@ export function PackageChangesCard(props: {
             }, options))
 
             return { kind: "draft" }
-          case "replace": {
-            const from = actionState.outcome
-
-            if (from.kind === "pendingReplace") replacement = from.selection
-
-            if (from.kind === "draft") replacement = { sourcePath: card().copyPath, fingerprint: revision }
-
-            if (from.kind === "saved" && from.fingerprint)
-              replacement = { sourcePath: from.path, fingerprint: from.fingerprint, recordID: from.recordID }
-
-            if (!replacement) return from
-
-            return {
-              kind: "replaced",
-              ...decodeReplaced(await rpc["replace-original"]({
-                sessionID, ...replacement, confirmed: true,
-              }, options)),
-            }
-          }
-
-          case "restore":
-            if (actionState.outcome.kind !== "replaced" && actionState.outcome.kind !== "pendingRestore") return actionState.outcome
-
-            return {
-              kind: "restored",
-              ...decodeRestored(
-                await rpc["restore-previous"]({
-                  sessionID, backupPath: actionState.outcome.backupPath, recordID: actionState.outcome.recordID,
-                }, options),
-              ),
-            }
           case "discard":
             decodeEmpty(await rpc.discard({ sessionID, revision }, options))
 
             return { kind: "discarded" }
         }
       })()
-
-      if (action === "replace") {
-        const receipt = card()
-        const settle = props.replacements.track(current, receipt, () => readCopyOutcome(current, receipt, ctx.signal, client))
-
-        const finish = async (event: Event) => {
-          if (ctx.signal.aborted) return
-
-          const result = await settle(transition(actionState, event))
-
-          if (ctx.signal.aborted) return
-
-          // A diagram visit can keep the originating action state after this card unmounts.
-          const value = state()
-
-          if (result && controller.signal.aborted && value.kind === "working" && value.action === "replace")
-            applyReplacement(result)
-        }
-
-        void work.then(
-          (outcome) => finish({ kind: "success", outcome }),
-          (error) => finish({
-            kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error)), action), replacement,
-          }),
-        )
-
-        return
-      }
-
-      const result = await work
 
       if (ctx.signal.aborted) return
       send({ kind: "success", outcome: result })
@@ -379,7 +395,7 @@ export function PackageChangesCard(props: {
       }
 
       const failure = rpcFailure(Option.getOrUndefined(decodeRpcError(error)), action)
-      send({ kind: "failure", failure, replacement })
+      send({ kind: "failure", failure })
     }
   }
 
@@ -390,8 +406,8 @@ export function PackageChangesCard(props: {
   }
 
   const status = () => {
-    if (pendingReplacement()) return ctx.t("changes.loading")
     const value = outcome()
+    if (pendingReplacement() && value.kind !== "replaced" && value.kind !== "restored") return ctx.t("changes.loading")
 
     switch (value.kind) {
       case "draft":
@@ -407,7 +423,7 @@ export function PackageChangesCard(props: {
       case "stale":
         return ctx.t("changes.error.stale")
       case "unavailable":
-        return ctx.t(state().kind === "loading" ? "changes.loading" : "changes.unavailable")
+        return ctx.t(journal() === "checking" ? "changes.loading" : "changes.unavailable")
       case "pendingDiscard":
         return ctx.t("changes.pendingDiscard")
       case "pendingSave":
@@ -461,6 +477,11 @@ export function PackageChangesCard(props: {
           {(version) => <>{" "}<span class="block [overflow-wrap:anywhere]">{version().path}</span></>}
         </Show>
       </p>
+      <Show when={journal() === "failed"}>
+        <Button size="small" class="justify-self-start" onClick={() => void readStatus()}>
+          {ctx.t("changes.retryStatus")}
+        </Button>
+      </Show>
       <Show when={!props.actionsOnly && outcome().kind !== "discarded"}>
         <Show when={comparison()}>
           {(values) => (
@@ -503,12 +524,12 @@ export function PackageChangesCard(props: {
                 {ctx.t("changes.checkSave")}
               </Button>
             </Match>
-            <Match when={outcome().kind === "pendingReplace"}>
+            <Match when={outcome().kind === "pendingReplace" && freshActions()}>
               <Button size="small" variant="contrast" disabled={disabled("replace")} onClick={() => void act("replace")}>
                 {ctx.t("changes.resumeReplace")}
               </Button>
             </Match>
-            <Match when={outcome().kind === "pendingRestore"}>
+            <Match when={outcome().kind === "pendingRestore" && freshActions()}>
               <Button size="small" variant="contrast" disabled={disabled("restore")} onClick={() => void act("restore")}>
                 {ctx.t("changes.resumeRestore")}
               </Button>
@@ -556,7 +577,7 @@ export function PackageChangesCard(props: {
                 {ctx.t("changes.undo")}
               </Button>
             </Match>
-            <Match when={outcome().kind === "replaced"}>
+            <Match when={outcome().kind === "replaced" && freshActions()}>
               <Button size="small" variant="ghost" disabled={disabled("restore")} onClick={() => void act("restore")}>
                 {ctx.t("changes.restore")}
               </Button>
