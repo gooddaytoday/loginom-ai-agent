@@ -137,7 +137,7 @@ export function HubImportDialog(props: {
         </>
       }
     >
-      <div class="flex min-w-0 flex-col gap-4 text-sm">
+      <div class="flex max-h-[calc(100dvh-12rem)] min-w-0 flex-col gap-4 overflow-y-auto text-sm">
         <Switch>
           <Match when={state().type === "choose"}>
             <p>{t(props.unconfigured ? "catalog.import.unconfigured" : "catalog.import.intro")}</p>
@@ -226,8 +226,8 @@ export function HubImportDialog(props: {
                                   <For each={files()}>
                                     {({ path, text }) => (
                                       <section class="min-w-0">
-                                        <h4 class="font-semibold">{path}</h4>
-                                        <pre class="whitespace-pre-wrap break-words rounded-md bg-v2-background-bg-layer-02 p-2">{visibleText(text)}</pre>
+                                        <h4 class="break-all font-semibold">{visibleText(path)}</h4>
+                                        <pre class="whitespace-pre-wrap rounded-md bg-v2-background-bg-layer-02 p-2 [overflow-wrap:anywhere]">{visibleText(text)}</pre>
                                       </section>
                                     )}
                                   </For>
