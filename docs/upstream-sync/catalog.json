@@ -163,6 +163,7 @@
         "packages/server/src/handlers/permission.ts", "packages/server/test/loginom-permissions.test.ts",
         "packages/server/test/loginom-package-docs.test.ts",
         "packages/server/test/loginom-dock-catalog.test.ts", "packages/client/src/solid/data.ts",
+        "packages/client/test/solid-data.test.ts",
         "packages/client/src/effect/api/api.ts", "packages/client/src/effect/generated/client.ts",
         "packages/client/src/promise/generated/client.ts", "packages/client/src/promise/generated/types.ts",
         "packages/plugin/src/effect/permission.ts", "packages/plugin/src/promise/permission.ts", "packages/plugin/src/permission.ts",
@@ -182,7 +183,8 @@
         "packages/core/test/config/reload.test.ts": "LAB-2840: verify that a policy-only edit updates integration recommendations.",
         "packages/server/src/handlers/integration.ts": "LAB-2840: include current recommendation eligibility in the integration response.",
         "packages/server/test/integration-policy.test.ts": "LAB-2840: compare model availability and integration recommendations through HTTP, including a well-known gateway.",
-        "packages/client/src/solid/data.ts": "LAB-2840: refresh loaded integration recommendations when the provider catalog changes. LAB-2926: preserve the interruption reason and last-known activity in the live transcript.",
+        "packages/client/src/solid/data.ts": "LAB-2840: refresh loaded integration recommendations when the provider catalog changes. LAB-2926: preserve the interruption reason and last-known activity in the live transcript. LAB-3205: merge durable parts with live content and completion state by ordinal or tool call ID, retain deltas during ordinal-gap refresh and ignore superseded deltas and retries.",
+        "packages/client/test/solid-data.test.ts": "LAB-3205: cover both arrival orders for snapshots and stream events, reconnect reads overlapping new parts or step completion, ordinal gaps, finalized text and retry notifications.",
         "packages/core/src/permission.ts": "C3.2: a competing reply returns ReplyInProgressError while the request remains pending. C3.23: explicit save: [] skips saved project permissions. LAB-3029 (#65899): recognize blanket action denies followed by narrow denies. LAB-3029 (#66000): calculate the saved scope for web approvals and match root queries with or without a slash.",
         "packages/core/test/permission.test.ts": "C3.2: concurrent replies. C3.23: empty save scope cannot inherit or create saved project permissions. LAB-3029 (#65899): cover blanket denies and reachable exceptions. LAB-3029 (#66000): cover persisted web approval for a repeated slashless query, a different host and port, and configured denial.",
         "packages/server/test/loginom-dock-catalog.test.ts": "LAB-2697: check that a copy-only conversation grant leaves a simultaneous ordinary Save question pending.",
@@ -312,7 +314,7 @@
         "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
       }
     },
-    { "id": "CAT-08", "title": "CLI, worker, configuration of the agent package", "paths": [], "pending": "B2.7" },
+    { "id": "CAT-08", "title": "CLI, worker, configuration of the agent package", "paths": ["packages/cli/src/update-notifier.ts"], "pending": "B2.7" },
     {
       "id": "CAT-29",
       "title": "Stored turn history for server plugins (S10-9)",
@@ -485,6 +487,7 @@
         "packages/app/e2e/regression/session-request-docks.spec.ts": "LAB-2697: check the copy-only grant in the permission dock and saved timeline notice.",
         "packages/app/e2e/regression/tabs.spec.ts": "LAB-2961: control the browser clock in the transcript prefetch hover test so slow pointer actions cannot turn a pass into a dwell. LAB-3027: dwell over the close button and verify the child transcript is never requested.",
         "packages/app/src/shell/titlebar/tab-nav.tsx": "LAB-3027: start and cancel transcript prefetch on the tab link so hovering the close button does not read the transcript.",
+        "packages/app/e2e/utils/settings-wsl.fixture.tsx": "C2.4: grouped settings exercises the built-in Diagnostics page without a synthetic contribution.",
         "packages/app/src/session/requests/auto-approve.ts": "C3.2 (В-31). Terminal requests always require an explicit one-time user decision, including under project auto-accept.",
         "packages/app/src/runtime/plugin/host.tsx": "LAB-2697: preserve built-in-only registration for both permission docks and turn result renderers after merging C3.2.",
         "packages/app/src/session/requests/session-permission-dock.tsx": "C3.2 (В-22, В-31). Штатный док предлагает разовое разрешение и отказ для любых действий, в том числе при сбое встроенного дока.",
@@ -846,6 +849,8 @@
       ],
       "notes": {
         "packages/app/e2e/regression/settings.spec.ts": "Checks settings visibility, grouped navigation, and manual permission replies after the old shortcut or with saved auto-approval.",
+        "packages/app/src/settings/surface.tsx": "C2.4: preserves the originating composer's effective model when opening settings.",
+        "packages/app/src/shell/routes/session-ui-provider.tsx": "C2.4: supplies the originating composer's model selection to settings.",
         "packages/app/e2e/regression/settings-search.spec.ts": "Checks navigation to every visible browser client control in the catalog and return from project settings opened through the command palette.",
         "packages/app/e2e/regression/multi-server.spec.ts": "Auto-approval scenarios require the product flag.",
         "packages/app/e2e/regression/session-request-docks.spec.ts": "The automatic retry scenario requires the product flag.",
@@ -896,6 +901,7 @@
       "paths": [
         "packages/client/src/promise/api.ts",
         "packages/app/**", "packages/ui/**", "packages/session-ui/**",
+        "packages/gui-plugins/README.md",
         "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
@@ -943,7 +949,7 @@
         "packages/session-ui/src/timeline/detail.ts": "LAB-2842: render an application notice with explicit standalone placement even in a compact timeline.",
         "packages/session-ui/src/timeline-next/rules.ts": "LAB-2842: honor standalone application notices in the new timeline.",
         "packages/session-ui/src/components/message-part.css": "LAB-2653: reserve the placeholder height when a file group first renders an accordion header.",
-        "packages/app/src/new-session/route.tsx": "LAB-2648: read the draft ID from the shell route during lazy navigation so a stale query lookup cannot redirect a valid draft to Home.",
+        "packages/app/src/new-session/route.tsx": "LAB-2648: read the draft ID from the shell route during lazy navigation so a stale query lookup cannot redirect a valid draft to Home. C2.4: use the resolved draft ID for the composer model in Diagnostics.",
         "packages/app/e2e/utils/app.ts": "LAB-2648: gate the lazy session and draft modules on reload in both dev and production builds. LAB-2653: match the lazy file viewer by source when intercepting hashed file chunks. LAB-2676: Type the shared project, session, and model seeds.",
         "packages/app/e2e/tsconfig.json": "LAB-2656: check Playwright configs and load the app and Vite declarations for browser code reached by e2e fixtures. Vite also supplies the inline asset declaration previously kept in e2e/assets.d.ts.",
         "packages/app/e2e/utils/loginom-windows.ts": "LAB-2592 provides idle responses for scenarios that opt into the built-in header RPCs from PR #1533.",
@@ -955,7 +961,7 @@
         "packages/app/e2e/regression/new-session.spec.ts": "LAB-2620: remove an unused branch option locator.",
         "packages/app/e2e/regression/review.spec.ts": "LAB-2620: align the completed compaction fixture with the current protocol. LAB-2985: verify the Russian Files and steps panel at 1440, 900 and 390 pixels, including confirmed creations, a reopened REST checkpoint, journal labels and applied instructions. Verify that a confirmed upload to the public stand appears in the timeline and is omitted from the journal.",
         "packages/app/e2e/regression/session-panel-scrollbar.spec.ts": "LAB-2620: remove an unused chat panel locator.",
-        "packages/app/e2e/regression/settings.spec.ts": "C2.12 (CON-06): Loginom settings drain, catalog readiness, and applied/failed RPC events. C2.6: own-server ordering after reconnect and short-key warning. LAB-2308: automatic startup across plugin registration, Host handshake, one dropped status request, and catalog readiness. C5 (CON-08): Retry unavailable status RPCs, refresh on the restored connection's ready event, and acknowledge the failure notice from the form. LAB-2521: retry after unlocking Secret Service and enter a replacement password if the key is missing. LAB-2620: type the activity fixture and handle an optional Web Locks name.",
+        "packages/app/e2e/regression/settings.spec.ts": "C2.12 (CON-06): Loginom settings drain, catalog readiness, and applied/failed RPC events. C2.6: own-server ordering after reconnect and short-key warning. LAB-2308: automatic startup across plugin registration, Host handshake, one dropped status request, and catalog readiness. C5 (CON-08): Retry unavailable status RPCs, refresh on the restored connection's ready event, and acknowledge the failure notice from the form. LAB-2521: retry after unlocking Secret Service and enter a replacement password if the key is missing. LAB-2620: type the activity fixture and handle an optional Web Locks name. C2.4: Diagnostics belongs to the Application group, treats a starting Host as neutral and distinguishes the bundled catalog from the disconnected external source.",
         "packages/gui-plugins/src/loginom-gui/machine.ts": "LAB-2521: keep connection settings editable when a Secret Service key is lost, distinguish a keyring failure from a Loginom service outage, and reread the profile only on explicit Retry.",
         "packages/gui-plugins/src/loginom-gui/page.tsx": "LAB-2521: forward explicit Retry to the settings RPC and allow for the keyring lookup deadline.",
         "packages/gui-plugins/src/loginom-gui/i18n/en.ts": "LAB-2521: give separate instructions for a missing profile key and an unavailable keyring. LAB-2986: clarify provider setup and package restoration and name available catalog entries.",

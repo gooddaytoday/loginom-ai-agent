@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createExecutionJournal, journalCopy } from '../lib/execution-journal.mjs';
 import {createRedactor} from '../lib/redact.mjs';
 
@@ -174,4 +176,132 @@ test('a cancelled append to a stalled journal does not hold the process exit', a
   const outcome = await once(child, 'exit', { signal: AbortSignal.timeout(5000) })
     .catch(error => { child.kill('SIGKILL'); return error.code; });
   assert.deepEqual(outcome, [1, null], 'the exit must not wait for a stalled journal request');
+});
+
+test('a stalled journal does not delay a write to another journal', { skip: process.platform === 'win32' }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-concurrent-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const blockedDirectory = join(directory, 'blocked');
+  await mkdir(blockedDirectory);
+  assert.equal(spawnSync('mkfifo', [join(blockedDirectory, 'execution-events.jsonl')]).status, 0);
+  const blocked = createExecutionJournal({ directory: blockedDirectory, metadata: {} });
+  const healthy = createExecutionJournal({ directory, metadata: {} });
+  const controller = new AbortController();
+  const deadline = AbortSignal.timeout(5000);
+  await healthy({ phase: 'before' }, { signal: deadline });
+  const refused = assert.rejects(blocked({ phase: 'blocked' }, { signal: controller.signal }), { name: 'AbortError' });
+  try {
+    await healthy({ phase: 'during' }, { signal: deadline });
+  } finally {
+    controller.abort();
+    await refused;
+  }
+  await healthy({ phase: 'after' }, { signal: deadline, terminal: true });
+  const contents = await readFile(join(directory, 'execution-events.jsonl'), 'utf8');
+  assert.deepEqual(contents.trim().split('\n').map(line => JSON.parse(line).phase), ['before', 'during', 'after']);
+});
+
+async function fifoOpenPending(pid) {
+  const task = `/proc/${pid}/task`;
+  const threads = await readdir(task);
+  const waitPoints = await Promise.all(threads.map(tid => readFile(join(task, tid, 'wchan'), 'utf8').catch(error => {
+    if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error;
+  })));
+  return waitPoints.includes('wait_for_partner');
+}
+
+for (const duringStartup of [false, true]) test(
+  `a journal writer exits after its runtime is killed ${duringStartup ? 'during writer startup' : 'during a stalled append'}`,
+  { skip: process.platform !== 'linux' }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-orphan-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const journal = join(directory, 'execution-events.jsonl');
+  assert.equal(spawnSync('mkfifo', [journal]).status, 0);
+  const marker = join(directory, 'startup-listening');
+  const env = { ...process.env };
+  if (duringStartup) {
+    const preload = join(directory, 'wait-for-disconnect.mjs');
+    const writerEntry = fileURLToPath(new URL('../lib/audit-file-writer.mjs', import.meta.url));
+    await writeFile(preload, `
+      import { once } from 'node:events';
+      import { writeFileSync } from 'node:fs';
+      if (process.argv[1] === ${JSON.stringify(writerEntry)}) {
+        const disconnected = once(process, 'disconnect');
+        writeFileSync(${JSON.stringify(marker)}, '');
+        await disconnected;
+      }
+    `);
+    env.NODE_OPTIONS = '--import=' + pathToFileURL(preload).href;
+  }
+  const runtime = spawn(process.execPath, ['--input-type=module', '-e', `
+    const { createExecutionJournal } = await import(${JSON.stringify(new URL('../lib/execution-journal.mjs', import.meta.url).href)});
+    const record = createExecutionJournal({ directory: ${JSON.stringify(directory)}, metadata: {} });
+    const keepAlive = setInterval(() => {}, 1000);
+    await record({ phase: 'native_connection_timeline' }, { signal: new AbortController().signal });
+    clearInterval(keepAlive);
+  `], { stdio: ['ignore', 'ignore', 'inherit'], env });
+  const exited = once(runtime, 'exit');
+  let writerPid;
+  try {
+    const startup = AbortSignal.timeout(5000);
+    while (!writerPid) {
+      const children = await readFile(`/proc/${runtime.pid}/task/${runtime.pid}/children`, 'utf8');
+      writerPid = Number(children.trim().split(/\s+/)[0]);
+      if (!writerPid) await delay(10, undefined, { signal: startup });
+    }
+    const ready = duringStartup ? () => stat(marker).then(() => true, error => {
+      if (error.code !== 'ENOENT') throw error;
+      return false;
+    }) : () => fifoOpenPending(writerPid);
+    while (!await ready()) await delay(10, undefined, { signal: startup });
+    runtime.kill('SIGKILL');
+    assert.deepEqual(await exited, [null, 'SIGKILL']);
+    const deadline = AbortSignal.timeout(5000);
+    while (true) {
+      const status = await readFile(`/proc/${writerPid}/status`, 'utf8').catch(error => {
+        if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error;
+      });
+      if (!status || /^State:\s+Z/m.test(status)) {
+        writerPid = undefined;
+        return;
+      }
+      assert.equal(deadline.aborted, false, 'the writer is still running after its runtime exited');
+      await delay(10);
+    }
+  } finally {
+    if (runtime.kill('SIGKILL')) await exited;
+    // Clean up any orphan left by a failing implementation.
+    if (writerPid) {
+      try { process.kill(writerPid, 'SIGKILL'); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
+    }
+  }
+});
+
+test('an append started before close cannot stall runtime exit', { skip: process.platform !== 'linux' }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'dock-execution-before-close-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  assert.equal(spawnSync('mkfifo', [join(directory, 'execution-events.jsonl')]).status, 0);
+  const runtime = spawn(process.execPath, ['--input-type=module', '-e', `
+    const { createExecutionJournal } = await import(${JSON.stringify(new URL('../lib/execution-journal.mjs', import.meta.url).href)});
+    const record = createExecutionJournal({ directory: ${JSON.stringify(directory)}, metadata: {} });
+    process.once('message', () => process.exit(0));
+    void record({ phase: 'intent' }).catch(() => {});
+  `], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const exited = once(runtime, 'exit');
+  try {
+    const startup = AbortSignal.timeout(5000);
+    while (true) {
+      const tasks = `/proc/${runtime.pid}/task/${runtime.pid}/children`;
+      const children = (await readFile(tasks, 'utf8')).trim().split(/\s+/).filter(Boolean);
+      if ((await Promise.all([runtime.pid, ...children].map(fifoOpenPending))).some(Boolean)) break;
+      await delay(10, undefined, { signal: startup });
+    }
+    const stopped = once(runtime, 'exit', { signal: AbortSignal.timeout(5000) });
+    runtime.send('exit');
+    const outcome = await stopped.catch(error => error.code);
+    assert.deepEqual(outcome, [0, null], 'an already pending journal write blocked forced runtime exit');
+  } finally {
+    if (runtime.kill('SIGKILL')) await exited;
+  }
 });
