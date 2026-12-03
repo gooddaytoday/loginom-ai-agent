@@ -142,6 +142,11 @@ test("lint rejects private tracker URLs anywhere in the map without printing the
     assert.match(result.stderr, /evidence\/notes.txt: private tracker URL/)
     assert.ok(!result.stderr.includes(address))
   }
+  writeFileSync(notes, "See https://tracker.example.invalid/lab/issues.")
+  const bare = run(dir, "lint", dir)
+  assert.equal(bare.status, 1, bare.stderr)
+  assert.match(bare.stderr, /evidence\/notes.txt: private tracker URL/)
+
   writeFileSync(notes, "See https://docs.example.invalid/lab/issues-guide")
   const clean = run(dir, "lint", dir)
   assert.equal(clean.status, 0, clean.stderr)

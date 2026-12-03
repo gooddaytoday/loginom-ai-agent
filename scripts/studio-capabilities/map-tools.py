@@ -163,7 +163,7 @@ def lint(files):
         raise ValueError("missing index.tsv")
     areas = {}
     for name, content in files.items():
-        if any(TRACKER_PATH.match(unquote(path)) for path in HTTP_PATH.findall(content)):
+        if any(TRACKER_PATH.match(unquote(path.rstrip("?!.,:*_~"))) for path in HTTP_PATH.findall(content)):
             raise ValueError(f"{name}: private tracker URL")
         if name.startswith("areas/") and name.endswith(".md"):
             card_ids = set(CARD_HEADING.findall(content))
