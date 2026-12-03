@@ -788,14 +788,18 @@ describe("product defaults of the server", () => {
         const previewReport = await call("POST", `/api/rpc/loginom.diagnostics/report?${query}`, { input: { sessionID, model } })
         await active(call, otherProject)
         const otherQuery = `location[directory]=${encodeURIComponent(otherProject)}`
+        const modelRequests = service.requests.length
+        // Another Location must not read this conversation (#1741), so the report is refused before Host or the model.
         const unrelated = await call("POST", `/api/rpc/loginom.diagnostics/report?${otherQuery}`, { input: { sessionID, model } })
+          .catch((error: Error) => error.message)
         return {
           selected: selected.output,
           report: JSON.parse(report.output),
           profile: profile.output,
           preview: preview.output,
           previewReport: JSON.parse(previewReport.output),
-          unrelated: JSON.parse(unrelated.output),
+          unrelated,
+          unrelatedModelRequests: service.requests.slice(modelRequests),
         }
       })
       expect(requests).toEqual([])
@@ -805,7 +809,9 @@ describe("product defaults of the server", () => {
       expect(value.profile).toMatchObject({ model: { id: "test/review-default", available: true } })
       expect(value.preview).toMatchObject({ model: { id: "test/review-preview", available: false } })
       expect(value.previewReport).toMatchObject({ model: "test/review-preview" })
-      expect(value.unrelated).toMatchObject({ model: null })
+      expect(value.unrelated).toMatch(/: 400 .*"invalid_session"/)
+      expect(value.unrelated).not.toContain("review-selected")
+      expect(value.unrelatedModelRequests).toEqual([])
     } finally {
       await service.server.stop(true)
     }
