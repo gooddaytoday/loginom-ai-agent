@@ -1,5 +1,6 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm,writeFile } from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {runInContext,runInNewContext} from 'node:vm';
@@ -83,7 +84,7 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         assert.equal(session.metadata.workspaceReady,false,'open must not reuse the prior READY');
       if(openFailure&&code.includes('async function prepareWorkspace(')&&!code.includes('"identityOnly":true')){
         const failure=openFailure;openFailure=null;
-        return {content:[{type:'text',text:JSON.stringify({status:'NOT_READY',reason:'UI_BLOCKED',authenticated:true,
+        return {content:[{type:'text',text:JSON.stringify({status:'NOT_READY',reason:failure.reason??'UI_BLOCKED',authenticated:true,
           trace:[{blocking_windows:{windows:[{message_box:{title:'Loginom',text:'UNIT-NONSECRET',buttons:[]}}]}}],
           created_draft:false,target:compatibility,effect_possible:failure.effect_possible,operation_id:expectedOperation})}]};
       }
@@ -378,6 +379,9 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     assert.equal(restores,1);assert.equal(deliveryReads,1);
     connectionPage=null;
     reloadedPage=new Page();reloadedPage.app.Version=compatibility.loginom_build;
+    const pageEvents = new EventEmitter();
+    reloadedPage.on = pageEvents.on.bind(pageEvents);
+    reloadedPage.off = pageEvents.off.bind(pageEvents);
     Object.assign(reloadedPage.location,{origin:'https://loginom.invalid',pathname:'/'});
     Object.assign(reloadedPage.context,{innerWidth:1000,innerHeight:800,outerWidth:1000,outerHeight:900,screen:{availWidth:1000,availHeight:900}});
     class PackageTreeNode {constructor(path){this.PackageFileName=path;}}
@@ -406,6 +410,10 @@ test('managed user preparation returns local pins and dynamic knowledge without 
     const rebound=JSON.parse(reopened.content[0].text);
     assert.equal(rebound.prepared,true,JSON.stringify(rebound.workspace));assert.equal(rebound.workspace.status,'READY');
     assert.equal(rebound.workspace.package_ref.path,'/user/existing.lgp');
+    assert.deepEqual(reopened._meta?.loginom, {
+      v:1, operationId:'server-after-reload', state:'settled', status:'SUCCEEDED', kind:'read',
+    });
+    assert.equal(pageEvents.listenerCount('requestfailed'), 0);
     assert.notEqual(rebound.workspace.document_id,'fixture-document');
     assert.equal(session.metadata.storageBinding.document_id,rebound.workspace.document_id);
     const afterPrepare=await client.callTool({name:'dock_node_apply',arguments:{...undescribed,
@@ -618,5 +626,23 @@ test('managed user preparation returns local pins and dynamic knowledge without 
         assert.equal(packageDeliveries.length,deliveriesBefore);
       }finally{await isolated.close();}
     }
+
+    const outageSession = {...session, metadata:{client:'unit-test', clientRevision:'d'.repeat(64), sessionId:'outage-read'}};
+    const outageBridge = await createBridge(config, outageSession, {browserTransport:new ExternalTransport()});
+    const outageClient = new Client({name:'outage-agent', version:'1'});
+    try {
+      const [agent, server] = InMemoryTransport.createLinkedPair();
+      await Promise.all([outageClient.connect(agent), outageBridge.server.connect(server)]);
+      expectedOperation = 'interrupted-saved-read';
+      openFailure = {reason:'LOGINOM_DISCONNECTED', effect_possible:true};
+      const interrupted = await outageClient.callTool({name:'dock_prepare', arguments:{
+        intent:'open_package', operation_id:expectedOperation, package_path:'/user/existing.lgp',
+      }});
+      assert.equal(interrupted.isError, true);
+      assert.deepEqual(interrupted._meta?.loginom, {
+        v:1, operationId:expectedOperation, state:'settled', status:'FAILED', phase:'open_interrupted', kind:'read',
+      });
+      assert.equal(outageBridge.hasReadCleanupPending(), true);
+    } finally { await outageClient.close(); await outageBridge.close(); }
   } finally { await client.close(); await bridge.close(); }
 });

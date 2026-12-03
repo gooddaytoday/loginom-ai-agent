@@ -303,6 +303,7 @@ export default {
   "failure.checkTitle": "Нужно проверить состояние",
   "failure.appliedTitle": "Шаг применён",
   "failure.readTwice": "Loginom не завершил чтение после двух попыток.",
+  "failure.openInterrupted": "Связь с Loginom прервалась при открытии пакета.",
   "failure.write": "Loginom мог изменить пакет. Проверьте его состояние перед повтором.",
   "failure.notApplied": "Проверка показала: шаг не применён.",
   "failure.unknown": "Проверка не подтвердила исход. Пока не повторяйте шаг.",
