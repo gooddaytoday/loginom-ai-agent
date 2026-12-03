@@ -119,15 +119,19 @@ const preflight = {
   events: {},
 } as const
 
+const invalidSessionErrors = { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({})) }
+
 const writeOutcome = {
   id: "loginom.write-outcome",
   methods: {
     check: {
       input: Schema.toStandardSchemaV1(WriteOutcomeInput),
+      errors: invalidSessionErrors,
       output: Schema.toStandardSchemaV1(WriteOutcomeResult),
     },
     checkBeforeContinue: {
       input: Schema.toStandardSchemaV1(ResumeWriteCheck),
+      errors: invalidSessionErrors,
       output: Schema.toStandardSchemaV1(ResumeWriteResult),
     },
   },
@@ -139,7 +143,7 @@ const loginomStep = {
   methods: {
     checkState: {
       input: Schema.toStandardSchemaV1(StepCheckRequest),
-      errors: { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({})) },
+      errors: invalidSessionErrors,
       output: Schema.toStandardSchemaV1(StepCheckResult),
     },
   },
@@ -174,6 +178,8 @@ export function usesSessionRpcLocation(rpcID: string, method: string) {
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
     (rpcID === loginomStep.id && method === "checkState") ||
+    (rpcID === writeOutcome.id && (method === "check" || method === "checkBeforeContinue")) ||
+    (rpcID === DiagnosticsRpc.id && (method === "status" || method === "report")) ||
     (rpcID === LoginomWorkRpc.id && method === "busy")
   )
 }
@@ -932,7 +938,16 @@ export default (
       },
     })
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, loginomSettings)
-    await ctx.rpc.register(DiagnosticsRpc, await diagnostics(ctx.model, connection, ctx))
+    await ctx.rpc.register(DiagnosticsRpc, await diagnostics(ctx.model, connection, {
+      location: ctx.location,
+      session: {
+        ...ctx.session,
+        async get(input, options) {
+          if (!(await ownsSession(input.sessionID))) throw Error("LOGINOM_SCOPE_DENIED")
+          return ctx.session.get(input, options)
+        },
+      },
+    }))
     const network = ServiceHost.networkSettings()
     if (network) await ctx.rpc.register(NetworkSettingsRpc, network)
     await ctx.rpc.register(InstructionsDefinition, {
@@ -953,14 +968,17 @@ export default (
       save: async (sessionID) => !await rules({ sessionID }, "loginom_dock_action_run") &&
         !await rules({ sessionID }, "loginom_package_copy"),
     })
-    await ctx.rpc.register(LoginomWorkRpc, {
-      busy: async ({ sessionID }, call) => {
-        const { location } = await ctx.session.get({ sessionID })
-        if (location.directory !== ctx.location.directory) throw Error("LOGINOM_SCOPE_DENIED")
-        call.signal.throwIfAborted()
-        return { busy: await LoginomHost.busy(sessionID) }
+    await ctx.rpc.register(
+      { ...LoginomWorkRpc, methods: { busy: { ...LoginomWorkRpc.methods.busy, errors: invalidSessionErrors } } },
+      {
+        busy: async ({ sessionID }, call) => {
+          if (!(await ownsSession(sessionID).catch(() => false)))
+            return call.error("invalid_session", "The conversation is unavailable in this location", {})
+          call.signal.throwIfAborted()
+          return { busy: await LoginomHost.busy(sessionID) }
+        },
       },
-    })
+    )
     await ctx.rpc.register(packageAccessRpc, {
       recheck: async (input) => {
         if (!(await ownsSession(input.sessionID).catch(() => false))) throw new Error("LOGINOM_SCOPE_DENIED")
@@ -1018,14 +1036,16 @@ export default (
     })
     await ctx.rpc.register(writeOutcome, {
       check: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
         await bound(input.sessionID)
-        await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
         return ServiceHost.checkWriteOutcome(input, call.signal)
       },
       checkBeforeContinue: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
         await bound(input.sessionID)
-        await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
         return ServiceHost.checkBeforeContinue(input, call.signal)
       },

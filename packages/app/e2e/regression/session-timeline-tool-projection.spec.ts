@@ -3271,6 +3271,37 @@ test("Loginom: checks an uncertain Save by its operation ID", async ({ page }) =
   expect(checks).toBe(1)
 })
 
+test("Loginom: continuing a restarted turn checks writes before sending", async ({ page }) => {
+  const requests: string[] = []
+  await setupTimeline(page, {
+    locale: "ru",
+    sessionMessages: [
+      userMessage(),
+      {
+        id: "msg_loginom_restart",
+        type: "idle",
+        time: { created: 1700000003000 },
+        outcome: "interrupted",
+        interruption: { reason: "restart" },
+      },
+    ],
+    onRpc({ rpcID, method, body }) {
+      if (rpcID !== "loginom.write-outcome" || method !== "checkBeforeContinue") return
+      expect(body).toEqual({ input: { sessionID } })
+      requests.push("checked")
+      return { output: { ready: true } }
+    },
+    onPrompt({ body }) {
+      expect(body).toMatchObject({ metadata: { displayText: "Продолжить прерванный ход" } })
+      requests.push("sent")
+    },
+  })
+
+  await expect(page.getByRole("heading", { name: "Ход прерван" })).toBeVisible()
+  await page.getByRole("button", { name: "Продолжить", exact: true }).click()
+  await expect.poll(() => requests).toEqual(["checked", "sent"])
+})
+
 test("Loginom: refreshed history updates the save on the mounted failure", async ({ page }) => {
   const toolID = "prt_loginom_save_refresh"
 
