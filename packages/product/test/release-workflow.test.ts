@@ -96,6 +96,19 @@ describe("loginom-release workflow", () => {
     expect(Object.keys(macDoc.on)).not.toContain("push")
   })
 
+  test("the release passes every macOS signing secret through the reusable workflow", () => {
+    const names = [
+      "CSC_LINK",
+      "CSC_KEY_PASSWORD",
+      "LOGINOM_MAC_SIGNING_IDENTITY",
+      "APPLE_TEAM_ID",
+      "APPLE_ID",
+      "APPLE_APP_SPECIFIC_PASSWORD",
+    ]
+    expect(doc.jobs.macos.secrets).toEqual(Object.fromEntries(names.map((name) => [name, `\${{ secrets.${name} }}`])))
+    expect(macDoc.on.workflow_call.secrets).toEqual(Object.fromEntries(names.map((name) => [name, { required: true }])))
+  })
+
   test("the Linux job also runs cli-resources.test.ts", () => {
     expect(workflow).toContain("bun test --timeout 60000 test/cli-resources.test.ts")
   })
@@ -107,7 +120,7 @@ describe("loginom-release workflow", () => {
   })
 
   test("signs only verified tag builds in the release environment", () => {
-    const { ["sign-wsl"]: signing, ...candidate } = doc.jobs
+    const { ["sign-wsl"]: signing, macos: _macos, ...candidate } = doc.jobs
     expect(JSON.stringify(candidate)).not.toContain("secrets.")
     expect(signing.needs).toEqual(["plan", "collect"])
     expect(signing.if).toBe(

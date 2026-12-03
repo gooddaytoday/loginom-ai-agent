@@ -107,6 +107,8 @@
         "packages/cli/script/build.ts": "LAB-2826: exclude the Windows ia32 ffi-rs optional binding from the x64 and arm64 Bun executables.",
         ".github/workflows/loginom-linux.yml": "LAB-3086: verify the standalone CLI's product name and version.",
         ".github/workflows/loginom-macos.yml": "LAB-3086: verify the standalone CLI's product name and version. LAB-3267: finalize, hash and verify both macOS installers in the candidate job.",
+        ".github/workflows/loginom-release.yml": "LAB-3267: pass the six macOS signing secrets to the reusable workflow.",
+        "packages/desktop/scripts/release/verify-macos.ts": "LAB-3267: require the configured Developer ID and Team ID when verifying macOS installers on a release tag.",
         ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version."
       }
     },

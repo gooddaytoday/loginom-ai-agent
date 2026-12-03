@@ -15,6 +15,14 @@ on:
         description: Bake temporary browser recovery into this candidate (demo and acceptance builds)
         type: boolean
         default: false
+    # Required mappings keep the caller wired even when the release environment has no signing credentials.
+    secrets:
+      CSC_LINK: { required: true }
+      CSC_KEY_PASSWORD: { required: true }
+      LOGINOM_MAC_SIGNING_IDENTITY: { required: true }
+      APPLE_TEAM_ID: { required: true }
+      APPLE_ID: { required: true }
+      APPLE_APP_SPECIFIC_PASSWORD: { required: true }
   workflow_dispatch:
     inputs:
       version:

@@ -3,6 +3,7 @@ import { Product } from "@loginom-ai-agent/product"
 import { dirname, join, resolve } from "node:path"
 import { mkdir, readdir, readFile, stat } from "node:fs/promises"
 import { decodeManifest, verifyContainedLinks, verifyResourceTree, relativePath } from "./manifest"
+import { macSigning } from "./mac-signing"
 
 export async function verifyMacArtifact(input: {
   manifest: ReturnType<typeof decodeManifest>
@@ -10,8 +11,17 @@ export async function verifyMacArtifact(input: {
   kind: "dmg" | "zip"
   directory: string
 }) {
-  if (process.platform !== "darwin") throw Error("RELEASE_MAC_VERIFICATION_REQUIRES_MACOS")
   const signing = input.manifest.signing
+  if (process.env.GITHUB_REF_TYPE === "tag") {
+    const expected = macSigning()
+    if (
+      expected.status === "developer-id" &&
+      (signing.status !== "developer-id" || signing.identity !== expected.identity || signing.teamId !== expected.teamId)
+    )
+      throw Error("RELEASE_MAC_SIGNING_MISMATCH")
+  }
+
+  if (process.platform !== "darwin") throw Error("RELEASE_MAC_VERIFICATION_REQUIRES_MACOS")
   const root = join(input.directory, "extracted")
   await mkdir(root)
   if (input.kind === "dmg") {

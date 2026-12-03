@@ -65,6 +65,13 @@ jobs:
     uses: ./.github/workflows/loginom-macos.yml
     with:
       version: ${{ needs.plan.outputs.version }}
+    secrets:
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+      LOGINOM_MAC_SIGNING_IDENTITY: ${{ secrets.LOGINOM_MAC_SIGNING_IDENTITY }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
 
   verify-linux:
     name: verify linux
