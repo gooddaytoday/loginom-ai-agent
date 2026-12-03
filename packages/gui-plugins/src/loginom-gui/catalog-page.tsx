@@ -94,6 +94,22 @@ export function CatalogDetail(props: {
   )
 }
 
+function keepCheckedRestores(entries: readonly HubHistoryEntry[], checked: readonly HubHistoryEntry[]) {
+  const previous = new Map(checked.map((entry) => [entry.id, entry.canRevert]))
+  const changed = new Set<string>()
+
+  for (const entry of entries) {
+    const card = entry.after ?? entry.before
+
+    if (card && !previous.has(entry.id)) changed.add(card.id)
+  }
+
+  // Journal changes append an event. Keep the last signed verdict for untouched skills.
+  return entries.map((entry) =>
+    entry.before && previous.get(entry.id) && !changed.has(entry.before.id) ? { ...entry, canRevert: true } : entry,
+  )
+}
+
 export default function CatalogPage() {
   const ctx = usePlugin<typeof definition>()
   const { t, ui } = ctx
@@ -108,15 +124,32 @@ export default function CatalogPage() {
   const historySource = createMemo(() => {
     const server = tab() === "history" && profile.server()
 
-    return server && { server, client: server.client }
+    return server ? { server, client: server.client } : undefined
   })
 
-  const [history, historyActions] = createResource(historySource, async (current) => {
-    const result = await profile.requestHub(current.server, ({ rpc, options }) => rpc.history({}, options))
-      .catch(() => undefined)
+  type HistorySource = NonNullable<ReturnType<typeof historySource>>
 
-    return { current, result }
-  })
+  type HistorySnapshot = { current: HistorySource; result: { events: readonly HubHistoryEntry[] } | undefined }
+
+  const [history, historyActions] = createResource<HistorySnapshot, HistorySource, "local">(
+    historySource,
+    async (current, { refetching, value }) => {
+      const localOnly = refetching === "local"
+
+      const result = await profile.requestHub(current.server, ({ rpc, options }) =>
+        rpc.history(localOnly ? { localOnly: true } : {}, options),
+      ).catch(() => undefined)
+
+      const previous = value?.current === current ? value.result : undefined
+
+      return {
+        current,
+        result: localOnly && result && previous
+          ? { events: keepCheckedRestores(result.events, previous.events) }
+          : result,
+      }
+    },
+  )
 
   const historySnapshot = () =>
     (history.state === "ready" || history.state === "refreshing") && history.latest?.current === historySource()
@@ -150,11 +183,14 @@ export default function CatalogPage() {
     ({ card }) => card.id === item.id && card.tier === item.tier && card.version === item.version,
   )
 
-  const hubUpdates = () => {
+  const hubUpdates = createMemo(() => {
     const hub = profile.hub()
 
-    return hub?.status === "ready" ? (hub.updates ?? []) : []
-  }
+    if (hub?.status !== "ready") return []
+    const installedIDs = new Set(hubInstallations().map(({ card }) => card.id))
+
+    return (hub.updates ?? []).filter(({ id }) => installedIDs.has(id))
+  })
 
   const isUpdate = ({ id, version, tier }: HubCard) => hubUpdates().some(
     (card) => card.id === id && card.version === version && card.tier === tier,
@@ -280,11 +316,15 @@ export default function CatalogPage() {
     ))
   }
 
-  const refreshHubProfile = () => {
+  const refreshLocalHubProfile = (mode?: "local") => {
     void profile.refreshInstalled()
-    void profile.refreshHub()
 
-    if (tab() === "history") void historyActions.refetch()
+    if (tab() === "history") void historyActions.refetch(mode)
+  }
+
+  const refreshHubProfile = () => {
+    refreshLocalHubProfile()
+    void profile.refreshHub()
   }
 
   function remove(installation: HubInstallation) {
@@ -326,7 +366,8 @@ export default function CatalogPage() {
           try {
             await profile.requestHub(server, ({ rpc, options }) => rpc.revert({ id: card.id, event: entry.id }, options), signal)
           } finally {
-            refreshHubProfile()
+            if (entry.before) refreshHubProfile()
+            else refreshLocalHubProfile("local")
           }
         }}
       />

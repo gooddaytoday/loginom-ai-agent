@@ -151,7 +151,7 @@ export function hubSkillsProfile() {
         const { skills, damaged } = installed()
         return { skills, damaged }
       },
-      history: async (_, { signal }) => {
+      history: async ({ localOnly }, { signal }) => {
         const journals = state.list().ids.map((id) => state.read(id))
         const entries = (catalog?: SignedCatalog) =>
           journals
@@ -173,6 +173,7 @@ export function hubSkillsProfile() {
             .sort((a, b) => b.date.localeCompare(a.date))
 
         if (
+          localOnly ||
           !journals.some(({ events }) => {
             const last = events.at(-1)
             return last?.before && last.kind !== "revert"

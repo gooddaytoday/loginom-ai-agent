@@ -587,6 +587,15 @@ for (const width of [1440, 390]) {
       const ticket = preview(await (await hub.request("preview", initial)).json()).output.ticket
       expect((await hub.request("install", { ticket, accepted: false })).ok).toBe(true)
 
+      const another = { tier: "loginom", id: "describe-metrics", version: "1.2.0" }
+      const anotherTicket = preview(await (await hub.request("preview", another)).json()).output.ticket
+      const anotherInstall = await hub.request("install", { ticket: anotherTicket, accepted: false })
+      expect(anotherInstall.ok).toBe(true)
+      const { revision } = installedRevision(await anotherInstall.json()).output
+      expect((await hub.request("remove", { ...another, revision })).ok).toBe(true)
+
+      const initialList = Promise.withResolvers<void>()
+      let lists = 0
       const holdHistory = () => ({ requested: Promise.withResolvers<void>(), response: Promise.withResolvers<void>() })
       const opening = holdHistory()
       const refreshing = holdHistory()
@@ -601,6 +610,14 @@ for (const width of [1440, 390]) {
             const current = historyCalls[nextHistory++]
             current?.requested.resolve()
             await current?.response.promise
+          }
+
+          if (call.rpcID === "loginom.hub-catalog" && call.method === "list") {
+            lists++
+            const result = await hub.onRpc(call)
+            initialList.resolve()
+
+            return result
           }
 
           return hub.onRpc(call)
@@ -621,6 +638,12 @@ for (const width of [1440, 390]) {
         await gateScreenshot(page, info, "hub-history-loading")
         opening.response.resolve()
 
+        const removed = page.getByRole("article").filter({ hasText: "Описать показатели" }).filter({ hasText: "Removed" })
+        const restoreRemoved = removed.getByRole("button", { name: "Restore previous state", exact: true })
+        await expect(restoreRemoved).toBeEnabled()
+        await initialList.promise
+        const requestsBeforeUndo = await hub.requests()
+        const listsBeforeUndo = lists
         await installed.getByRole("button", { name: "Restore previous state", exact: true }).click()
         const confirm = page.getByRole("dialog", { name: "Restore the previous state?", exact: true })
         await expect(confirm.getByText(/will be removed/)).toBeVisible()
@@ -633,7 +656,11 @@ for (const width of [1440, 390]) {
         refreshing.response.resolve()
 
         await expect(page.getByText("Restored", { exact: true })).toBeVisible()
-        expect(await (await hub.request("installed", {}, "other")).json()).toMatchObject({ output: { skills: [] } })
+        const location = await hub.request("installed", {}, "other")
+        expect(await location.json()).toMatchObject({ output: { skills: [] } })
+        expect(await hub.requests()).toBe(requestsBeforeUndo)
+        expect(lists).toBe(listsBeforeUndo)
+        await expect(restoreRemoved).toBeEnabled()
       } finally {
         for (const call of historyCalls) call.response.resolve()
       }

@@ -133,7 +133,8 @@ export function hubSkillState(profile: string) {
         return {
           events: [],
           active: { card: verified.card },
-          ...(verified.valid && community.valid && { legacyPromotion: true }),
+          // Keep the link provenance while the verified files await repair.
+          ...(community.valid && { legacyPromotion: true }),
           damaged: false,
         }
     }

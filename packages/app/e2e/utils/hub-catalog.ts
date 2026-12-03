@@ -33,6 +33,7 @@ export async function withHubCatalog(
     api: (path: string, input?: Schema.JsonObject, location?: "other") => Promise<Response>
     publish: (name: Release) => Promise<void>
     restart: () => Promise<void>
+    requests: () => Promise<number>
   }) => Promise<void>,
 ) {
   const root = await mkdtemp(join(tmpdir(), "loginom-hub-browser-"))
@@ -56,12 +57,15 @@ export async function withHubCatalog(
           TEMP: tmp,
         }),
       })
+
       const closed = once(child, "close")
       const started = once(child, "message", { signal: AbortSignal.timeout(APP_READY_TIMEOUT) })
+
       const stop = async () => {
         child.kill()
         await closed
       }
+
       try {
         const fixture = await Promise.race([
           started.then(([message]) => ready(message)),
@@ -69,6 +73,7 @@ export async function withHubCatalog(
             throw new Error(`Hub fixture exited during startup (${code})`)
           }),
         ])
+
         return { fixture, stop }
       } catch (error) {
         await stop()
@@ -78,8 +83,10 @@ export async function withHubCatalog(
 
     let current = await start()
     let release: Release | undefined
+
     async function publish(name: Release) {
       const response = await fetch(new URL(`fixture/${name}`, current.fixture.hub), { method: "POST" })
+
       if (!response.ok) throw new Error(`Hub fixture refused to publish ${name}`)
       release = name
     }
@@ -113,7 +120,9 @@ export async function withHubCatalog(
           const { fixture } = current
           const url = new URL(path, fixture.rpc)
           url.searchParams.set("location[directory]", location === "other" ? fixture.otherDirectory : fixture.directory)
+
           if (input === undefined) return fetch(url)
+
           return fetch(url, {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -121,9 +130,17 @@ export async function withHubCatalog(
           })
         },
         publish,
+        async requests() {
+          const response = await fetch(new URL("fixture/requests", current.fixture.hub))
+
+          if (!response.ok) throw new Error("Could not read the Hub request count")
+
+          return Schema.decodeUnknownSync(Schema.Number)(await response.json())
+        },
         async restart() {
           await current.stop()
           current = await start()
+
           if (release) await publish(release)
         },
       })

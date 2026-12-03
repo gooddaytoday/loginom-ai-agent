@@ -78,6 +78,7 @@ await writeFile(join(resources, "hub", "root.json"), valid.root)
 process.env.LOGINOM_AI_AGENT_RESOURCES = resources
 
 let files = valid.files
+let requests = 0
 const hub = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -88,6 +89,8 @@ const hub = Bun.serve({
       files = release
       return new Response(null, { status: 204 })
     }
+    if (path === "/fixture/requests") return Response.json(requests)
+    requests++
     const bytes = files.get(path.slice(1))
     return bytes ? new Response(Buffer.from(bytes)) : new Response(null, { status: 404 })
   },

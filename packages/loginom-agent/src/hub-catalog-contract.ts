@@ -65,7 +65,7 @@ export const HubCatalogRpc = Rpc.define({
       output: Schema.toStandardSchemaV1(Schema.Struct({ skills: Schema.Array(Installed), damaged: Schema.Boolean })),
     },
     history: {
-      input: Schema.toStandardSchemaV1(Schema.Struct({})),
+      input: Schema.toStandardSchemaV1(Schema.Struct({ localOnly: Schema.optionalKey(Schema.Literal(true)) })),
       output: Schema.toStandardSchemaV1(Schema.Struct({ events: Schema.Array(HubHistoryEntry) })),
     },
     remove: {
