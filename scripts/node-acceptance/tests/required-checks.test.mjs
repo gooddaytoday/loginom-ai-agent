@@ -30,6 +30,16 @@ const rows=text=>text.split('\n').filter(line=>/^\| `[a-z-]+` \|/.test(line));
 const ids=text=>rows(text).map(line=>line.split('`')[1]);
 const result=(row,status='exit 0')=>`${row} ${status} |`;
 
+test('JSON list resolves both refs and preserves protected paths with delimiters',t=>{
+ const r=repo(t),mergeBase=r.git('rev-parse','base');
+ const path='packages/opencode/src/first, '+(process.platform==='win32'?'':'\n')+'second.ts';
+ const head=r.commit(path);r.git('branch','proposed');
+ r.git('checkout','-q','base');const base=r.commit('unrelated.md');
+ assert.deepEqual(JSON.parse(r.list('--json','--head','proposed')),{
+  head,base,merge_base:mergeBase,paths:{'main-chat-approval':[path]},
+ });
+});
+
 for(const [path,id,command] of [
  ['packages/loginom-runtime/src/connection-check.mjs','host-unit','cd packages/loginom-host && bun test'],
  ['packages/loginom-runtime/client/test/login-retry.test.mjs','client-full','nice -n 19 node --test test/*.test.mjs'],

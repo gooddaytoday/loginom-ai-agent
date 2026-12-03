@@ -6,6 +6,7 @@ verify outcomes: exit 0 | FAIL; журнал: path:N | NOT_RUN; причина: 
 """
 import argparse
 from fnmatch import fnmatchcase
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -405,6 +406,8 @@ def main():
         p = sub.add_parser(name)
         p.add_argument('--base', required=True)
         p.add_argument('--head', default='HEAD')
+        if name == 'list':
+            p.add_argument('--json', action='store_true', help='Print resolved commits and paths per check as JSON.')
         if name == 'verify':
             p.add_argument('--report', type=Path, required=True)
     args = parser.parse_args()
@@ -416,6 +419,12 @@ def main():
             print('Недостающие / неполные ID: ' + ', '.join(missing) if missing
                   else 'Все ID отражены (только сверка текста; FAIL и NOT_RUN не означают приёмку).')
             return 1 if missing else 0
+        if args.json:
+            print(json.dumps({
+                'head': head, 'base': base, 'merge_base': ancestor,
+                'paths': {key: paths for key, _, _, paths in checks},
+            }))
+            return 0
         print(f'head: {head}; base: {base}; merge-base: {ancestor}\n')
         print('Команды из корня репозитория. $PAIR — каталог тестовой пары. Проверки здесь не запускаются.\n')
         print('| ID | Команда | Почему / пути |\n|---|---|---|')
