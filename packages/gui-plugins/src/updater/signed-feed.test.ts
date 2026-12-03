@@ -6,9 +6,9 @@ import { createServer, request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NsisUpdater } from "electron-updater/out/NsisUpdater.js"
-import { checkAutomaticUpdate, loadSignedUpdate } from "./signed-feed"
+import { checkAutomaticUpdate, downloadSignedUpdate, loadSignedUpdate } from "./signed-feed"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
-import { desktopUpdateNetwork, readUpdateBytes, readUpdateSettings, updateAssetUrl, updateTargetAllowed } from "../update-feed"
+import { desktopUpdateNetwork, readUpdateBytes, readUpdateSettings, updateAssetUrl, updateTargetAllowed, UpdateHttpError } from "../update-feed"
 
 const installedVersion = "0.4.4"
 
@@ -79,7 +79,21 @@ test.each([
     offered: nextVersion,
   },
   { name: "invalid policy fails closed", policy: { updates: "false" }, error: "POLICY_INVALID" },
-  { name: "device mode in policy denies a valid feed", policy: { network: "device", feedUrl: override } },
+  {
+    name: "device mode in policy denies a valid feed even for an online profile",
+    network: "online",
+    policy: { network: "device", feedUrl: override },
+  },
+  {
+    name: "organization mode in policy denies all update requests",
+    policy: { network: "organization", feedUrl: override },
+    error: "POLICY_INVALID",
+  },
+  {
+    name: "intranet mode in policy denies all update requests",
+    policy: { network: "intranet", feedUrl: override },
+    error: "POLICY_INVALID",
+  },
   { name: "the imported preference is used", preference: "unstable", path: "/updates/unstable", offered: nextVersion },
   {
     name: "policy overrides the imported preference and built-in sources",
@@ -296,6 +310,63 @@ test("UPDATE-01: a machine-policy feed refuses installer and WSL archive redirec
     ].filter((url) => updateTargetAllowed(url, source)),
   ).toEqual([])
 })
+
+test.each(["matching", "different version", "different digest", "managed"] as const)(
+  "a 503 on the approved installer only retries a matching signed mirror (%s)",
+  async (scenario) => {
+    const sources = policySources(scenario === "managed" ? { feedUrl: policyFeed } : undefined)
+    const mirror = "updates.s3.example.test"
+    const requests: string[] = []
+    const load = (candidates: typeof sources) =>
+      loadSignedUpdate({
+        sources: candidates,
+        file: "latest.yml",
+        currentVersion: installedVersion,
+        keys,
+        read: async (target) => {
+          const url = new URL(target)
+          requests.push(url.hostname)
+          if (url.pathname === "/releases/latest")
+            return Buffer.from(JSON.stringify({ tag_name: `v${nextVersion}`, draft: false, prerelease: false }))
+
+          const version = url.hostname === mirror && scenario === "different version" ? "0.5.1" : nextVersion
+          const digest = url.hostname === mirror && scenario === "different digest"
+            ? createHash("sha512").update("different installer").digest("base64")
+            : hash
+          const yaml = Buffer.from(
+            manifest(`releases/${version}/loginom-ai-agent-probe.deb`, version).replaceAll(hash, digest),
+          )
+
+          return url.pathname.endsWith(".sig") ? Buffer.from(sign(null, yaml, trusted.privateKey).toString("base64")) : yaml
+        },
+      })
+
+    const selected = await load(sources)
+    if (!selected) throw Error("Expected an update offer")
+
+    requests.length = 0
+    const download = downloadSignedUpdate({
+      selected,
+      fallback: () => load(sources.filter((source) => source.kind !== "github")),
+      download: async (release) => {
+        const url = new URL(release.url("releases/" + nextVersion + "/loginom-ai-agent-probe.deb"))
+        requests.push(url.hostname)
+        if (url.hostname !== mirror) throw new UpdateHttpError(503)
+        return "fixture installer"
+      },
+    })
+    if (scenario === "matching") {
+      expect(await download).toBe("fixture installer")
+      expect(requests).toEqual(["download.example.test", mirror, mirror, mirror])
+    } else if (scenario === "managed") {
+      await expect(download).rejects.toThrow("LOGINOM_UPDATE_FEED_HTTP_503")
+      expect(requests).toEqual(["corp.example.test"])
+    } else {
+      await expect(download).rejects.toThrow("LOGINOM_UPDATE_MANIFEST_MISMATCH")
+      expect(requests).toEqual(["download.example.test", mirror, mirror])
+    }
+  },
+)
 
 test("UPDATE-01: without a machine policy GitHub may redirect to its CDN", () => {
   const sources = policySources()

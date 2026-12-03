@@ -11,7 +11,7 @@ export function updateMode(platform: NodeJS.Platform, appImage?: string) {
   return platform === "win32" || (platform === "linux" && Boolean(appImage)) ? "automatic" : "notify"
 }
 
-type SelectedUpdate = {
+export type SelectedUpdate = {
   source: UpdateSource
   feed: string
   signed: SignedUpdateInfo
@@ -77,19 +77,6 @@ export async function loadSignedUpdate(input: {
   }
 
   throw Error("LOGINOM_UPDATE_SOURCES_UNAVAILABLE (" + failures.join("; ") + ")")
-}
-
-export function updateNotificationLink(selected: SelectedUpdate, file: string) {
-  const url = selected.url(file, false)
-
-  return {
-    url,
-    resolve: (requested: string) => {
-      if (requested !== url) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
-
-      return selected.url(file)
-    },
-  }
 }
 
 async function githubUpdateRelease(
@@ -187,33 +174,30 @@ export async function checkAutomaticUpdate(updater: AppUpdater, selected: Select
   return { info: result.updateInfo, selected }
 }
 
-export async function downloadSignedUpdate(
-  updater: AppUpdater,
-  selected: SelectedUpdate,
-  fallback: () => Promise<SelectedUpdate | undefined>,
-  preferArm64 = false,
-) {
-  updater.allowDowngrade = false
+export async function downloadSignedUpdate<A>(input: {
+  selected: SelectedUpdate
+  fallback: () => Promise<SelectedUpdate | undefined>
+  download: (target: SelectedUpdate) => Promise<A>
+}) {
+  const { selected, fallback, download } = input
 
   try {
-    return await updater.downloadUpdate()
+    return await download(selected)
   } catch (error) {
     if (selected.source.kind !== "github" || !(error instanceof Error) || !isUpdateTransportError(error)) throw error
-    const next = await fallback()
+  }
 
-    if (!next) throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
-    // A download fallback cannot silently replace the version already shown in
-    // the UI. It needs the same signed target, rollout and minimum version.
-    matchUpdateManifest(selected.signed, next.signed)
+  const next = await fallback()
 
-    if (!(await checkAutomaticUpdate(updater, next, preferArm64))) throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
+  if (!next) throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
+  // The download must match the signed release already offered to the user.
+  matchUpdateManifest(selected.signed, next.signed)
 
-    try {
-      return await updater.downloadUpdate()
-    } catch (error) {
-      if (!(error instanceof Error) || !isUpdateTransportError(error)) throw error
-      throw Error("LOGINOM_UPDATE_SOURCES_UNAVAILABLE (github; generic download)")
-    }
+  try {
+    return await download(next)
+  } catch (error) {
+    if (!(error instanceof Error) || !isUpdateTransportError(error)) throw error
+    throw Error("LOGINOM_UPDATE_SOURCES_UNAVAILABLE (github; generic download)")
   }
 }
 

@@ -13,7 +13,7 @@ import {
   loadSignedUpdate,
   matchUpdateManifest,
   updateMode,
-  updateNotificationLink,
+  type SelectedUpdate,
 } from "./signed-feed"
 import { readUpdateBytes, updateTargetAllowed, type readDesktopUpdateSettings, type UpdateSource } from "../update-feed"
 import type { Platform } from "./machine"
@@ -107,8 +107,17 @@ export const make = Effect.fn("Updater.platform")(function* (
     return settings.sources
   }
 
+  const loadFallback = async (signal: AbortSignal) =>
+    loadSignedUpdate({
+      sources: (await currentSources(signal)).filter((source) => source.kind !== "github"),
+      file,
+      currentVersion,
+      read,
+      productChannel,
+    })
+
   let approved: Awaited<ReturnType<typeof checkAutomaticUpdate>>
-  let notification: (ReturnType<typeof updateNotificationLink> & { sha512: string; source: UpdateSource }) | undefined
+  let notification: { selected: SelectedUpdate; url: string; file: SelectedUpdate["signed"]["files"][number] } | undefined
 
   return {
     checkForUpdate: Effect.tryPromise({
@@ -145,7 +154,7 @@ export const make = Effect.fn("Updater.platform")(function* (
 
           if (!(await updateClient.isUserWithinRollout(selected.signed))) return undefined
           signal.throwIfAborted()
-          notification = { ...updateNotificationLink(selected, installer.url), sha512: installer.sha512, source: selected.source }
+          notification = { selected, url: selected.url(installer.url, false), file: installer }
 
           return { mode: "external", version: selected.signed.version, url: notification.url } as const
         }
@@ -167,19 +176,17 @@ export const make = Effect.fn("Updater.platform")(function* (
           matchUpdateManifest(selected.signed, info)
           await currentSources(signal)
 
-          return downloadSignedUpdate(
-            updateClient,
+          updateClient.allowDowngrade = false
+          return downloadSignedUpdate({
             selected,
-            async () =>
-              loadSignedUpdate({
-                sources: (await currentSources(signal)).filter((source) => source.kind !== "github"),
-                file,
-                currentVersion,
-                read,
-                productChannel,
-              }),
-            preferArm64,
-          )
+            fallback: () => loadFallback(signal),
+            download: async (target) => {
+              if (target !== selected && !(await checkAutomaticUpdate(updateClient, target, preferArm64)))
+                throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
+
+              return updateClient.downloadUpdate()
+            },
+          })
         },
         catch: (error) => failure(error instanceof Error ? error.message : String(error)),
       }).pipe(Effect.flatMap(unpackInstaller)),
@@ -190,16 +197,22 @@ export const make = Effect.fn("Updater.platform")(function* (
               try: async (signal) => {
                 await currentSources(signal)
 
-                if (!notification) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
+                const target = notification
+                if (!target || target.url !== url) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
 
-                const installer = await downloadInstaller({
-                  directory: app.getPath("downloads"),
-                  url: notification.resolve(url),
-                  sha512: notification.sha512,
-                  source: notification.source,
-                  session: updateClient.netSession,
-                  login,
-                  signal,
+                const installer = await downloadSignedUpdate({
+                  selected: target.selected,
+                  fallback: () => loadFallback(signal),
+                  download: (release) =>
+                    downloadInstaller({
+                      directory: app.getPath("downloads"),
+                      url: release.url(target.file.url),
+                      sha512: target.file.sha512,
+                      source: release.source,
+                      session: updateClient.netSession,
+                      login,
+                      signal,
+                    }),
                 })
 
                 shell.showItemInFolder(installer)
