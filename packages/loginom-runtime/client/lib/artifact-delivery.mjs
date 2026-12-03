@@ -78,7 +78,7 @@ export function createArtifactDelivery({runtime,artifactStore,record,admit,admit
     }
    }
   };
-  const roots=()=>observe({scope:'roots'});
+  const roots=()=>observe({scope:'roots',whole:true});
   const click=async(s,element,verb='click',extra={},allowStaleFolder=false)=>{
    check();const id=job.id+':nav'+(job.navigationStep=(job.navigationStep??0)+1);
    const previousEffect=effectPossible,previousUncertain=job.navigationUncertain===true;
