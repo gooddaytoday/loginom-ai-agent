@@ -18,7 +18,7 @@ import { mockRemoteServer, mockWorkspace, openDraft, openSession, openSettings, 
 import { CONSOLE_URL, consoleGateway, consoleSignIn } from "../utils/console"
 import { recordNotifications } from "../utils/notifications"
 import { installSseTransport } from "../utils/sse-transport"
-import { inboxDelivered, inboxEnqueued } from "../utils/timeline"
+import { assistantMessage, inboxDelivered, inboxEnqueued, toolPart, userMessage, validateTimelineMessages } from "../utils/timeline"
 import { APP_READY_TIMEOUT } from "../utils/waits"
 import {
   loginomAddress,
@@ -671,6 +671,112 @@ for (const { width, height, mode, scenario } of [
       await expect(page.getByRole("textbox", { name: "Пользователь", exact: true })).toHaveValue(username)
     } else {
       await expect(pill.getByText("Не подключён", { exact: true })).toBeVisible()
+    }
+  })
+}
+
+for (const width of [1440, 390]) {
+  test(`focus after actions: holds focus through the Loginom connection card actions at ${width}px`, async ({ page }) => {
+    const { status, onRpc } = loginomSettingsFixture()
+    const refresh = Promise.withResolvers<void>()
+    const recover = Promise.withResolvers<void>()
+    const connect = Promise.withResolvers<void>()
+    let holdRefresh = false
+    let recovered = false
+    let connected = false
+
+    const messages = validateTimelineMessages([
+      userMessage(),
+      assistantMessage([
+        toolPart("call_loginom_connection_card", "loginom_connection_required", "completed", {}, {
+          metadata: { connectionRequired: true },
+        }),
+      ]),
+    ])
+
+    await page.setViewportSize({ width, height: 900 })
+
+    const { editor } = await openSession(page, {
+      name: "Loginom connection card",
+      seed: { locale: "ru" },
+      plugins: [loginomProductPlugin],
+      pageMessages: () => ({ items: messages }),
+      async onRpc(request) {
+        if (request.rpcID !== "loginom.connection") return
+
+        switch (request.method) {
+          case "status":
+            if (holdRefresh) await refresh.promise
+
+            return { output: { ok: true, value: connected ? status : {
+              ...status,
+              state: recovered ? "unconfigured" : "recoverable-error",
+              failed: !recovered,
+              recoveryPending: !recovered,
+              recoveryToken: recovered ? undefined : "fixture-recovery",
+            } } }
+          case "recover":
+            await recover.promise
+            recovered = true
+
+            return { output: { ok: true, value: { ...status, state: "unconfigured" } } }
+          case "check":
+            await connect.promise
+
+            return onRpc(request)
+          case "save":
+            connected = true
+
+            return onRpc(request)
+          default:
+            return onRpc(request)
+        }
+      },
+      onSynthetic: ({ sessionID }) => ({
+        id: "inb_loginom_connection_card",
+        sessionID,
+        type: "synthetic",
+        delivery: "steer",
+        time: { created: 4 },
+        payload: { text: "Loginom подключён. Продолжи предыдущую задачу пользователя." },
+      }),
+    })
+
+    const card = page.getByRole("region", { name: "Подключиться к Loginom", exact: true })
+    const check = card.getByRole("button", { name: "Проверить состояние", exact: true })
+    const finish = card.getByRole("button", { name: "Завершить восстановление", exact: true })
+    const connectButton = card.getByRole("button", { name: "Подключить", exact: true })
+
+    try {
+      await expect(check).toBeEnabled()
+      holdRefresh = true
+      await check.press("Enter")
+      await expect(check).toBeDisabled()
+      expect.soft(await card.evaluate((element) => element === document.activeElement)).toBe(true)
+      refresh.resolve()
+      await expect(check).toBeEnabled()
+      await expect.soft(check).toBeFocused()
+
+      await expect(finish).toBeEnabled()
+      await finish.press("Enter")
+      const confirmation = page.getByRole("dialog", { name: "Завершить восстановление", exact: true })
+      await confirmation.getByRole("button", { name: "Завершить восстановление", exact: true }).press("Enter")
+      await expect(finish).toBeDisabled()
+      expect.soft(await card.evaluate((element) => element === document.activeElement)).toBe(true)
+      recover.resolve()
+      await expect(connectButton).toBeEnabled()
+      await expect.soft(connectButton).toBeFocused()
+
+      await connectButton.press("Enter")
+      await expect(card.getByRole("button", { name: "Проверяем…", exact: true })).toBeDisabled()
+      expect.soft(await card.evaluate((element) => element === document.activeElement)).toBe(true)
+      connect.resolve()
+      await expect(card).toHaveCount(0)
+      await expect(editor).toBeFocused()
+    } finally {
+      refresh.resolve()
+      recover.resolve()
+      connect.resolve()
     }
   })
 }

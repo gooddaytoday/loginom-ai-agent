@@ -1,5 +1,5 @@
 import { decodeLoginomMetadata, type LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
-import { expect, test } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
 import type { JsonValue, OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Schema } from "effect"
@@ -280,7 +280,46 @@ test("confirms replacement on a narrow screen and restores the previous version"
   ])
 })
 
+async function focusedAXNode(page: Page) {
+  const devtools = await page.context().newCDPSession(page)
+
+  try {
+    const { root } = await devtools.send("DOM.getDocument")
+    const { nodeId } = await devtools.send("DOM.querySelector", { nodeId: root.nodeId, selector: ":focus" })
+
+    if (!nodeId) return
+
+    const { nodes: [focused] } = await devtools.send("Accessibility.getPartialAXTree", { nodeId, fetchRelatives: false })
+
+    return { role: focused?.role?.value, name: focused?.name?.value }
+  } finally {
+    await devtools.detach()
+  }
+}
+
 for (const width of [1440, 390]) {
+  test(`focus after actions: holds focus while opening the changed package at ${width}px`, async ({ page }, testInfo) => {
+    const open = Promise.withResolvers<void>()
+    const { card } = await setupPackageChanges(page, { width, beforeOpen: () => open.promise })
+    const button = card.getByRole("button", { name: "Посмотреть в Loginom", exact: true })
+    await expect(button).toBeEnabled()
+
+    try {
+      await button.press("Enter")
+      await expect(button).toBeDisabled()
+      expect.soft(await card.evaluate((element) => element === document.activeElement)).toBe(true)
+      expect.soft(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+      await page.screenshot({ path: testInfo.outputPath(`open-package-focus-${width}.png`), animations: "disabled" })
+
+      open.resolve()
+      await expect(button).toBeEnabled()
+      await expect(button).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Посмотреть в Loginom" })
+    } finally {
+      open.resolve()
+    }
+  })
+
   test(`focus after actions: restoring the previous version moves focus to the new action at ${width}px`, async ({ page }) => {
     const { card } = await setupPackageChanges(page, { width })
     await card.getByRole("button", { name: "Заменить исходный…" }).click()
@@ -1858,6 +1897,49 @@ for (const { reason, metadata, execution } of unconfirmedReadResults) {
 }
 
 for (const width of [1440, 390]) {
+  test(`focus after actions: holds focus while checking the failed step connection at ${width}px`, async ({ page }, testInfo) => {
+    const probe = Promise.withResolvers<void>()
+    let holdProbe = false
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 900 },
+      reducedMotion: true,
+      messages: [
+        userMessage(),
+        assistantMessage([
+          toolPart("prt_connection_read_first", readTool, "error", {}),
+          toolPart("prt_connection_read_second", readTool, "error", {}),
+        ]),
+      ],
+      async onRpc({ rpcID, method }) {
+        if (rpcID !== "loginom.connection" || method !== "probe") return
+
+        if (holdProbe) await probe.promise
+
+        return { output: { reachable: true } }
+      },
+    })
+    const card = page.getByRole("group", { name: "Шаг не выполнен", exact: true })
+    const button = card.getByRole("button", { name: "Проверить подключение", exact: true })
+    await expect(card.getByRole("button", { name: "Повторить шаг", exact: true })).toBeEnabled()
+
+    try {
+      holdProbe = true
+      await button.press("Enter")
+      await expect(button).toBeDisabled()
+      expect.soft(await card.evaluate((element) => element === document.activeElement)).toBe(true)
+      expect.soft(await focusedAXNode(page)).toEqual({ role: "group", name: "Шаг не выполнен" })
+      await page.screenshot({ path: testInfo.outputPath(`check-connection-focus-${width}.png`), animations: "disabled" })
+
+      probe.resolve()
+      await expect(button).toBeEnabled()
+      await expect(button).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Проверить подключение" })
+    } finally {
+      probe.resolve()
+    }
+  })
+
   test(`focus after actions: holds focus while retrying a failed read at ${width}px`, async ({ page }, testInfo) => {
     const probe = Promise.withResolvers<boolean>()
     const prompt = Promise.withResolvers<void>()

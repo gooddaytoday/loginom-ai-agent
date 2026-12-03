@@ -141,10 +141,12 @@ export function PackageChangesCard(props: {
       (failure() === "unconfirmed" && !canRecover(outcome(), action))
   }
 
-  async function openPackage(path: string) {
+  async function openPackage(path: string, button: HTMLButtonElement) {
     const current = session()
 
     if (!current || editing() || !ready()) return
+
+    const finishFocus = holdActionFocus(cardElement, button)
     send({ kind: "open" })
 
     try {
@@ -156,6 +158,8 @@ export function PackageChangesCard(props: {
       if (!controller.signal.aborted) send({ kind: "opened", ok: decodeRestored(reply).path === path })
     } catch {
       if (!controller.signal.aborted) send({ kind: "opened", ok: false })
+    } finally {
+      finishFocus()
     }
   }
 
@@ -446,7 +450,9 @@ export function PackageChangesCard(props: {
               size="small"
               data-primary-action={outcome().kind === "draft" ? undefined : ""}
               disabled={!session() || !ready()}
-              onClick={() => void openPackage(viewedPackage())}
+              onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) =>
+                void openPackage(viewedPackage(), event.currentTarget)
+              }
             >
               {ctx.t(outcome().kind === "saved" ? "changes.open" : "changes.loginom")}
             </Button>

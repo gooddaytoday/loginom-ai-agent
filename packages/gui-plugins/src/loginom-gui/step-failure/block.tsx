@@ -183,6 +183,16 @@ export default function Block(props: {
     finishFocus()
   }
 
+  const checkConnection = async (button: HTMLButtonElement) => {
+    const finishFocus = holdActionFocus(card, button)
+
+    try {
+      await refresh()
+    } finally {
+      finishFocus()
+    }
+  }
+
   const retry = async () => {
     const failure = props.failure
 
@@ -368,7 +378,7 @@ export default function Block(props: {
               type="button"
               variant="outline"
               disabled={connection() === "checking" || !props.session.server.connected}
-              onClick={() => void refresh()}
+              onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => void checkConnection(event.currentTarget)}
             >
               {ctx.t("failure.checkConnection")}
             </Button>

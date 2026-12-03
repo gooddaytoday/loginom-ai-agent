@@ -113,6 +113,7 @@ export async function setupPackageChanges(
     review?: Case
     wrongSchemaRevision?: boolean
     state?: ReturnType<typeof packageChangesState>
+    beforeOpen?: () => Promise<void>
   } = {},
 ) {
   const calls: { method: string; input: unknown }[] = []
@@ -217,7 +218,7 @@ export async function setupPackageChanges(
         outcome: "interrupted", interruption: { reason: "user" },
       },
     ] : undefined,
-    onRpc({ rpcID, method, body }) {
+    async onRpc({ rpcID, method, body }) {
       if (rpcID !== "loginom.package-copy") return
       const input = Option.getOrUndefined(decodeRequest(body))?.input
 
@@ -250,6 +251,8 @@ export async function setupPackageChanges(
         return new MockRpcError({ type: "copy_changed", message: "Пакет изменился после сверки карточки.", data: {} })
 
       if (method === "open") {
+        await options.beforeOpen?.()
+
         const path = Option.getOrUndefined(decodePath(input))
 
         if (path) return { output: { path } }
