@@ -2,6 +2,7 @@ import { posix } from "node:path"
 import { PackagePath } from "./package-access"
 import { CopyRevision } from "./package-copy"
 import { PackageReview, PackageRun, type PackageReviewSchemas } from "./package-review"
+import { projectVerifiedSavePair } from "./package-review-schema"
 import { Option, Schema } from "effect"
 
 type Graph = Awaited<ReturnType<typeof import("./package-docs/extract-bytes").reviewGraph>>
@@ -32,9 +33,11 @@ export async function projectPackageReview(value: unknown) {
 
   if (!data) return
   const { reviewGraph } = await import("./package-docs/extract-bytes")
+  const original = Buffer.from(data.original, "base64")
+  const copy = Buffer.from(data.copy, "base64")
   const [before, after] = await Promise.all([
-    reviewGraph(Buffer.from(data.original, "base64")),
-    reviewGraph(Buffer.from(data.copy, "base64")),
+    reviewGraph(original),
+    reviewGraph(copy),
   ]).catch(() => [])
 
   if (!before || !after) return
@@ -106,6 +109,25 @@ export async function projectPackageReview(value: unknown) {
     after: historySchema(after, affected, before),
   }
   const schemas = jsonBytes(fullSchemas) <= maxSchemaBytes ? fullSchemas : settingsSchema(before, after, edits)
+  const schemaPair = await projectVerifiedSavePair({
+    revision: data.revision,
+    original: {
+      path: data.originalPath,
+      bytes: original,
+      settings: (guid) => {
+        const node = before.nodes.get(guid)
+        if (node) return historyNode(node)
+      },
+    },
+    copy: {
+      path: data.copyPath,
+      bytes: copy,
+      settings: (guid) => {
+        const node = after.nodes.get(guid)
+        if (node) return historyNode(node, before.nodes.get(guid))
+      },
+    },
+  })
   return {
     packageName: posix.basename(data.originalPath),
     copyPath: data.copyPath,
@@ -113,6 +135,7 @@ export async function projectPackageReview(value: unknown) {
     revision: data.revision,
     edits,
     ...(schemas ? { schemas } : {}),
+    ...(schemaPair ? { schemaPair } : {}),
     ...(data.comparison ? { comparison: data.comparison } : {}),
   }
 }

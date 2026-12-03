@@ -380,6 +380,9 @@ test.each(["loaded", "listed"] as const)("a restart interruption refreshes a %s 
     const info = setup.data.session.get(session.id)
     expect(info?.time.updated).toBe(50)
     expect(setup.data.session.apply(info ? [info] : [])[0]?.time.updated).toBe(50)
+    expect(setup.data.session.message.list(session.id)).toMatchObject([
+      { type: "idle", outcome: "interrupted", interruption: { reason: "restart", lastKnown: { at: 30, stepID: "msg_step" } } },
+    ])
   } finally {
     setup.dispose()
   }

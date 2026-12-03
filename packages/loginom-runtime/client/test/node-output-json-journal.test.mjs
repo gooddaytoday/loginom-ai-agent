@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import vm from 'node:vm';
@@ -35,6 +35,52 @@ test('ordinary JSON preview keeps the preparation_error data field',()=>{
  const value='{"preparation_error":"ordinary data","rows":3}';
  const preview=redactOutputRows([[{type:'string',value}]],[{name:'example', type:'string'}],createRedactor());
  assert.equal(preview[0][0].value,value);
+});
+
+test('known secret case variants are masked in returned cells and on disk',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'node-known-secret-'));
+ try{
+  const knownSecrets=['QZ7.Known+Value','ExistingValue','ABCDE','cdeFG','password','mixed'];
+  const cases=[
+   ['qz7.known+VALUE ExistingValue qz7.known qz7Xknown+value','[redacted] [redacted] qz7.known qz7Xknown+value'],
+   ['ABcdeFG ordinary','[redacted][redacted] ordinary'],
+   ['PASSWORD=unrelated-driver-value;UID=reader','[redacted]= [redacted];UID=reader'],
+   ['https://example.test/?key=old-key&view=qz7.known+VALUE&token=old-token',
+    'https://example.test/?key=%5Bredacted%5D&view=[redacted]&token=%5Bredacted%5D'],
+   ['https://Mixed.test/Uppercase?token=old-token','[URL omitted: invalid]'],
+   ['https://Mixed.test:443/Uppercase?token=old-token','[URL omitted: invalid]'],
+  ];
+  const output={ports:[{port:0,sample:cases.map(([value])=>[{type:'string',value}])}]};
+  const result=nodeOutputForJournal(output,createRedactor(knownSecrets));
+  const record=createExecutionJournal({directory,metadata:{sessionId:'test'},knownSecrets});
+  await record({phase:'node_phase_completed',output,returned:result});
+  const journal=JSON.parse(await readFile(join(directory,'execution-events.jsonl'),'utf8'));
+  const expected=cases.map(([,masked])=>masked);
+  assert.deepEqual([result,journal.output,journal.returned].map(item=>item.ports[0].sample.map(([cell])=>cell.value)),
+   [expected,expected,expected]);
+ }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+test('known secrets stay masked after URL path normalization in results and in the journal file',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'node-url-mask-'));
+ try{
+  const knownSecrets=['QZ7KnownValue','élite','vault/PrivateValue'];
+  const cases=[
+   ['/before/../qz7knownvalue/after/..','/[redacted]/'],
+   ['/qz7knownvalue/','/[redacted]/'],
+   ['/before/%2E%2E/%C3%89LITE/after/../keep','/[redacted]/keep'],
+   ['/vault/cancel/../PrivateValue/end','/[redacted]/end'],
+   ['/before/../qz7known/after/..','/qz7known/'],
+  ];
+  const output={ports:[{port:0,sample:cases.map(([path])=>[{type:'string',value:'https://example.test'+path+'?token=fixture'}])}]};
+  const result=nodeOutputForJournal(output,createRedactor(knownSecrets));
+  const record=createExecutionJournal({directory,metadata:{sessionId:'test'},knownSecrets});
+  await record({phase:'node_phase_completed',output,returned:result});
+  const journal=JSON.parse(await readFile(join(directory,'execution-events.jsonl'),'utf8'));
+  const expected=cases.map(([,path])=>'https://example.test'+path+'?token=%5Bredacted%5D');
+  for(const item of [result,journal.output,journal.returned])
+   assert.deepEqual(item.ports[0].sample.map(([cell])=>cell.value),expected);
+ }finally{await rm(directory,{recursive:true,force:true});}
 });
 
 test('JSON source numbers survive secret redaction and repeated durable ACK without binary64 conversion',async()=>{

@@ -26,6 +26,7 @@ import { scriptedHost } from "./fixture/loginom-dock-host"
 import { pluginsLoaded } from "./fixture/routes"
 import { ServiceHost } from "../../loginom-agent/src/host"
 import { rememberSavedPackage } from "../../loginom-agent/src/package-schema"
+import { savedPackageWithNodes } from "../../loginom-host/test/fixture/text-import-package"
 
 const fixture = join(import.meta.dir, "../../../evals/tasks/filter-active-rows/reference.lgp")
 
@@ -254,6 +255,52 @@ test("package RPCs confine window, path and saved snapshots to the full Location
       expect(yield* call(project, schema, { ...own, source: "saved" })).toMatchObject({
         status: 200, body: { output: { snapshot: { source: "saved" } } },
       })
+      const sensitive = join(project, "import-sources.lgp")
+      yield* Effect.promise(async () => {
+        await writeFile(
+          sensitive,
+          await savedPackageWithNodes(`
+          <Item Name="Remote">
+            <Component><Engine xsi:type="TBGImportTextFile"
+              FileName="https://fixture-user:fixture-password@example.invalid/orders.csv?download=fixture-query#fixture-fragment"/>
+            </Component>
+          </Item>
+          <Item Name="Local">
+            <Component><Engine xsi:type="TBGImportTextFile" FileName="C:\\Data\\orders.csv"/></Component>
+          </Item>
+        `),
+        )
+      })
+      const importSession = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(project) }),
+        model: model.ref,
+      })
+      yield* sessions.prompt({
+        sessionID: importSession.id,
+        text: "Import schema",
+        files: [{ uri: pathToFileURL(sensitive).href }],
+      })
+      yield* sessions.wait(importSession.id)
+      const imported = yield* call(project, schema, { sessionID: importSession.id, source: "saved" })
+      expect(imported).toMatchObject({
+        status: 200,
+        body: {
+          output: {
+            snapshot: {
+              workflows: [
+                {
+                  nodes: [
+                    { text_import: { file_or_url: "https://example.invalid/orders.csv" } },
+                    { text_import: { file_or_url: "C:\\Data\\orders.csv" } },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      })
+      expect(JSON.stringify(imported.body)).not.toMatch(/fixture-user|fixture-password|fixture-query|fixture-fragment/)
+
       const original = yield* Effect.promise(() => readFile(path))
       const preparedPath = join(other, "prepared.lgp")
       yield* Effect.promise(() => copyFile(fixture, preparedPath))

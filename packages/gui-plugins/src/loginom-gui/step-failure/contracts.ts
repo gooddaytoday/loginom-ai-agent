@@ -1,4 +1,4 @@
-import { Step, StepOperationId, WriteVerdict } from "@loginom-ai-agent/loginom-host/step-state"
+import { ResumeWriteCheck, ResumeWriteResult, Step, StepOperationId, WriteVerdict } from "@loginom-ai-agent/loginom-host/step-state"
 import { Rpc } from "@opencode/schema/rpc"
 import { Schema } from "effect"
 
@@ -18,6 +18,7 @@ export const WriteOutcomeRpc = Rpc.define({
         }),
       ),
     },
+    checkBeforeContinue: { input: wire(ResumeWriteCheck), output: wire(ResumeWriteResult) },
   },
   events: {},
 })

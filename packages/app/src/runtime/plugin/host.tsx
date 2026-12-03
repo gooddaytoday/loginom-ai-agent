@@ -37,6 +37,7 @@ import {
   ShellNavigation,
   TimelineInstructionSource,
   ToolRenderer,
+  TurnPresentation,
   TurnResultRenderer,
   type BuiltinCatalog,
   type BuiltinContext,
@@ -879,6 +880,9 @@ function createHost(input: HostInput) {
 
         if (registryID === ShellNavigation.id && !builtin)
           throw new Error("Only built-in plugins can add shell navigation")
+
+        if (registryID === TurnPresentation.id && !builtin)
+          throw new Error("Only built-in plugins can add turn presentations")
 
         let active = toolRenderer
         let claimed: string | undefined

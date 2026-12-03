@@ -3,6 +3,8 @@ import { stepOperationIdPattern } from "./step-operation-id"
 
 export const StepOperationId = Schema.String.check(Schema.isPattern(stepOperationIdPattern))
 export const WriteVerdict = Schema.Literals(["applied", "not_applied", "released", "unknown"])
+export const ResumeWriteCheck = Schema.Struct({ sessionID: Schema.NonEmptyString })
+export const ResumeWriteResult = Schema.Struct({ ready: Schema.Boolean })
 const Label = Schema.String.check(Schema.isMaxLength(240))
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 const StepRef = Schema.Struct({ operationId: StepOperationId, label: Label })

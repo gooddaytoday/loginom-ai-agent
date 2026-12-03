@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+// This module also runs in the browser for local package previews (package-schema.ts).
 import { createRedactor } from "../../../loginom-runtime/client/lib/redact.mjs"
 import type { PackageReviewSchemas } from "../package-review"
 import {
@@ -32,12 +32,18 @@ type ReviewNode = {
   facts: ReviewNodeFacts
 }
 
+async function sha256Hex(value: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+}
+
 export function reviewGraph(bytes: Uint8Array) {
   return withSavedPackage(bytes, 16 * 1024 * 1024, async ({ xml, units }) => {
     const nodes = new Map<string, ReviewNode>()
     const links = new Map<string, SavedWorkflow["links"][number]>()
 
-    function register(node: SavedNode) {
+    // Nodes register one at a time: the duplicate GUID check runs before the digest is awaited.
+    async function register(node: SavedNode) {
       const component = child(node.element, "Component")
       const engine = child(component, "Engine")
       const { guid, label, engine_type } = nodeIdentity(node, engine)
@@ -50,28 +56,28 @@ export function reviewGraph(bytes: Uint8Array) {
       const file = engine_type === "TBGImportTextFile" && engine?.hasAttribute("FileName")
         ? engine.getAttribute("FileName")
         : undefined
-      const fileFingerprint = file == null ? undefined : createHash("sha256").update(file).digest("hex")
+      const fileFingerprint = file == null ? undefined : await sha256Hex(file)
       const filter = engine_type === "TBGFilterDataEngine" ? child(engine, "Filter") : undefined
       const rawFilterConditions = filter && items(filter).map(readFilterCondition)
       const facts = reviewNodeFacts(node.element, component, engine, engine_type, file, rawFilterConditions)
-      const settings = createHash("sha256")
-        .update(JSON.stringify(Array.from(engine?.attributes ?? [])
-          .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort()))
-        .update(children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join(""))
-        .update(JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(String).sort()))
-        .update(JSON.stringify([facts.grouping_fields, facts.ports]))
-        .digest("hex")
+      const settings = await sha256Hex(
+        JSON.stringify(Array.from(engine?.attributes ?? [])
+          .map(({ namespaceURI, localName, value }) => [namespaceURI, localName, value]).sort()) +
+        children(engine).filter((field) => field.localName !== "ModelUnit").map(String).join("") +
+        JSON.stringify(items(child(child(component, "PropBinder"), "PropertyBindSavers")).map(String).sort()) +
+        JSON.stringify([facts.grouping_fields, facts.ports]),
+      )
       nodes.set(guid, { guid, label: label.slice(0, 160), x, y, settings, fileFingerprint, rawFilterConditions, facts })
     }
 
-    function visit(graph: SavedWorkflow) {
+    async function visit(graph: SavedWorkflow) {
       if (!graph.root) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
 
       for (const node of graph.nodes) {
-        register(node)
-        if (node.submodel) visit(node.submodel)
+        await register(node)
+        if (node.submodel) await visit(node.submodel)
       }
-      for (const element of items(child(graph.root, "ServiceNodes"))) register(readSavedNode(element))
+      for (const element of items(child(graph.root, "ServiceNodes"))) await register(readSavedNode(element))
 
       for (const link of graph.links) {
         const key = JSON.stringify([link.source_node_guid, link.source_port_guid, link.target_node_guid, link.target_port_guid])
@@ -86,7 +92,7 @@ export function reviewGraph(bytes: Uint8Array) {
 
     if (!paths.length || paths.length > 50) throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")
 
-    for (const path of paths) visit(readSavedWorkflow(child(await xml(path + "/Unit.xml"), "WorkFlow"), 12))
+    for (const path of paths) await visit(readSavedWorkflow(child(await xml(path + "/Unit.xml"), "WorkFlow"), 12))
 
     if ([...links.values()].some((link) => !nodes.has(link.source_node_guid) || !nodes.has(link.target_node_guid)))
       throw Error("PACKAGE_REVIEW_GRAPH_UNAVAILABLE")

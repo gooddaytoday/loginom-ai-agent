@@ -54,7 +54,12 @@ export declare namespace Source {
 }
 
 /** Ordered sources; identical values render identical bytes. */
-export type List = ReadonlyArray<Source>
+export type List = ReadonlyArray<Source | LiveSource>
+
+/** Request-scoped context that is rendered in the system prompt without entering session history. */
+interface LiveSource extends Rendered {
+  readonly live: true
+}
 
 export type ReadResult = ReadonlyArray<{
   readonly key: Key
@@ -135,7 +140,7 @@ export function combine(values: ReadonlyArray<List>): List {
 
 export function read(value: List): Effect.Effect<ReadResult> {
   return Effect.forEach(
-    value,
+    value.filter((source): source is Source => "read" in source),
     (source) => source.read.pipe(Effect.map((observed) => ({ key: source.key, value: observed }))),
     { concurrency: "unbounded" },
   )
@@ -168,6 +173,7 @@ export interface Rendered {
 
 export function renderInitial(value: List, values: Readonly<Record<string, Schema.Json>>): ReadonlyArray<Rendered> {
   return value.flatMap((source) => {
+    if ("live" in source) return [{ key: source.key, text: source.text }]
     if (!Object.hasOwn(values, source.key)) return []
     const text = source.initial(values[source.key])
     return text === undefined ? [] : [{ key: source.key, text }]
@@ -186,7 +192,7 @@ export function renderUpdate(
 ) {
   return render(
     value.flatMap((source) => {
-      if (!Object.hasOwn(delta, source.key)) return []
+      if ("live" in source || !Object.hasOwn(delta, source.key)) return []
       const current = delta[source.key]
       if (Option.isNone(current)) {
         if (!Object.hasOwn(previous, source.key)) return []
