@@ -491,7 +491,7 @@ for (const grouped of [true, false]) {
             type: "assistant",
             agent: "build",
             model: { id: "claude-opus-4-6", providerID: "opencode" },
-            time: { created: 2, ...(id === fixture.sourceID ? {} : { completed: 3 }) },
+            time: id === fixture.sourceID ? { created: 2 } : { created: 2, completed: 3 },
             content: [
               {
                 type: "tool",
@@ -550,10 +550,12 @@ for (const grouped of [true, false]) {
     await expect(shell).toHaveCount(0)
     expect(await original!.evaluate((element) => element.isConnected)).toBe(false)
     await expect(page.locator("[data-timeline-virtual-content]")).toHaveCount(1)
+
     const active = {
       location: { directory: fixture.directory },
       data: { sessionID: fixture.sourceID, assistantMessageID: `msg_assistant_${fixture.sourceID}`, ordinal: 1 },
     }
+
     await mock.push([
       {
         ...active,
@@ -618,6 +620,7 @@ function followupPart(page: Page, sessionID: string) {
 
 function inlinePathReply(sessionID: string, directory: string): OpenCodeEvent[] {
   const data = { sessionID, assistantMessageID: `followup_${sessionID}` }
+
   const event = (seq: number) => ({
     id: `evt_text_${sessionID}_${seq}`,
     created: 4 + seq,

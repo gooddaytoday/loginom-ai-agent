@@ -1539,6 +1539,7 @@ test.describe("Working", () => {
     await expect(working).toBeVisible()
 
     const scheduled = status("retry")
+
     if (scheduled.type !== "session.retry.scheduled") throw new Error("Expected a scheduled retry")
     await timeline.send(scheduled)
     const retry = page.locator('[data-timeline-row="Retry"]')
