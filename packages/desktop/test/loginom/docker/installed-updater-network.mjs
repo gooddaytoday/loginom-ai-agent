@@ -11,7 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 
 // Run with the bundled Node and Xvfb as an unprivileged user in a network-isolated Linux container.
 // The container's root must map updates.test to 127.0.0.1 and set root-owned policy.json to
-// {"feedUrl":"https://updates.test:29483/"} with mode 0644. The installed beta needs a product update feed.
+// {"updates":"on","feedUrl":"https://updates.test:29483/"} with mode 0644. The installed beta needs a product update feed.
 const slug = "loginom-ai-agent-beta"
 
 const executable = process.env.LOGINOM_AI_AGENT_EXECUTABLE ?? join("/opt", slug, slug)
@@ -30,7 +30,7 @@ assert.equal(policyInfo.uid, 0)
 
 assert.equal(policyInfo.mode & 0o022, 0)
 
-assert.deepEqual(JSON.parse(await readFile(policy, "utf8")), { feedUrl: feed.href })
+assert.deepEqual(JSON.parse(await readFile(policy, "utf8")), { updates: "on", feedUrl: feed.href })
 
 assert.deepEqual(await lookup(feed.hostname, { all: true }), [{ address: "127.0.0.1", family: 4 }])
 
@@ -161,7 +161,7 @@ for (const mode of ["online", "device", "intranet"]) {
 
         assert.equal(status.network.mode, mode)
 
-        if (mode === "online") {
+        if (mode !== "device") {
           await until(app, () => (route === "manual" ? counts.feedConnect > 0 : counts.pacGET > 0 && counts.feedTCP > 0))
         } else {
           await sleep(2000)
