@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
 import { $ } from "bun"
+import { createPackage } from "@electron/asar"
+import { Product } from "@loginom-ai-agent/product"
 import { verifyMacArtifact, verifyMacBrowserSignature } from "./verify-macos"
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -334,6 +336,19 @@ test("native executable validation rejects another platform's binary", () => {
   expect(() => verifyExecutable(mac, "linux-x64")).toThrow("RELEASE_EXECUTABLE_INVALID")
 })
 
+async function writeDesktopMetadata(root: string, resources: string, platform: string) {
+  const source = join(root, "asar-source")
+  await Bun.write(join(source, "package.json"), JSON.stringify({
+    name: Product.namespace + "/desktop",
+    version: "1.0.0",
+    productName: "Loginom AI Agent",
+    desktopName: "com.loginom.aiagent.desktop",
+    ...(platform === "win32" && { updaterCacheDirName: "@loginom-ai-agentdesktop-updater" }),
+  }))
+  await createPackage(source, join(resources, "app.asar"))
+  await Bun.write(join(resources, "loginom-ai-agent-cli.version"), "1.0.0")
+}
+
 test.skipIf(process.platform !== "darwin")(
   "macOS verifies a bundle seal and rejects missing or changed resources",
   async () => {
@@ -370,6 +385,7 @@ test.skipIf(process.platform !== "darwin")(
       await Bun.write(join(resources, "host/node-host.mjs"), "export {}")
       const marker = join(bundle, "Contents/Resources/marker.txt")
       await writeFile(marker, "sealed resource")
+      await writeDesktopMetadata(directory, join(bundle, "Contents/Resources"), "darwin")
       await $`codesign --force --sign - ${bundle}`.quiet()
       const manifest = decodeManifest({
         ...releaseManifest("linux"),
@@ -477,8 +493,8 @@ test("verify-artifact accepts the installer listed in the manifest and rejects a
     await mkdir(join(directory, "app/resources/icons"), { recursive: true })
     for (const path of ["loginom-ai-agent.exe", "LICENSE.electron.txt", "LICENSES.chromium.html"])
       await writeFile(join(directory, "app", path), path.endsWith(".exe") ? executable : path)
-    for (const path of ["resources/app.asar", "resources/icons/icon.ico"])
-      await writeFile(join(directory, "app", path), path)
+    await write("app/resources/icons/icon.ico", "icon")
+    await writeDesktopMetadata(directory, join(directory, "app/resources"), "win32")
     const artifact = {
       file: "loginom-ai-agent-win-x64.exe",
       kind: "nsis",

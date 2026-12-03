@@ -24,6 +24,7 @@ export async function loadSignedUpdate(input: {
   file: string
   currentVersion: string
   keys?: readonly string[]
+  productChannel?: keyof typeof Product.channels
 }): Promise<SelectedUpdate | undefined> {
   const failures: string[] = []
 
@@ -53,13 +54,13 @@ export async function loadSignedUpdate(input: {
       // a racing transport error. Every request has a total wall-clock deadline.
       const raw = await read(updateAssetUrl(source, feed, input.file))
       const signature = await read(updateAssetUrl(source, feed, input.file + ".sig"))
-      const signed = verifyUpdateManifest(raw, signature.toString("utf8"), feed, input.keys)
+      const signed = verifyUpdateManifest(raw, signature.toString("utf8"), feed, input.keys, input.productChannel)
 
       if (release && release.tag_name !== "v" + signed.version) throw Error("LOGINOM_UPDATE_RELEASE_MISMATCH")
 
       // An older signed feed (an S3 mirror behind GitHub, or an installed
       // pre-release) means no update, as on GitHub; downgrades stay disabled.
-      if (compareUpdateVersions(signed.version, input.currentVersion) < 0) return undefined
+      if (compareUpdateVersions(signed.version, input.currentVersion) <= 0) return undefined
 
       return {
         source: source.kind,
@@ -237,9 +238,12 @@ function verifyUpdateManifest(
   signature: string,
   feed: string,
   keys: readonly string[] = updateKeys,
+  productChannel: keyof typeof Product.channels = "prod",
 ): SignedUpdateInfo {
   if (!verifyUpdateSignature(raw, signature, keys)) throw Error("LOGINOM_UPDATE_SIGNATURE_INVALID")
   const info = parseUpdateInfo(raw.toString("utf8"), "latest.yml", new URL(feed))
+  if ("productChannel" in info && info.productChannel !== productChannel)
+    throw Error("LOGINOM_UPDATE_CHANNEL_MISMATCH")
   const minimum = "minSupportedVersion" in info ? info.minSupportedVersion : undefined
 
   if (!Predicate.isString(minimum)) throw Error("LOGINOM_UPDATE_VERSION_INVALID")
@@ -287,6 +291,7 @@ export function matchUpdateManifest(signed: SignedUpdateInfo, info: UpdateInfo) 
       signed.files,
       signed.minSupportedVersion,
       signed.stagingPercentage,
+      "productChannel" in signed ? signed.productChannel : undefined,
     ]) !==
       JSON.stringify([
         info.version,
@@ -295,6 +300,7 @@ export function matchUpdateManifest(signed: SignedUpdateInfo, info: UpdateInfo) 
         info.files,
         "minSupportedVersion" in info ? info.minSupportedVersion : undefined,
         info.stagingPercentage,
+        "productChannel" in info ? info.productChannel : undefined,
       ])
   )
     throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")

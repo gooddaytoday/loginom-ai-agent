@@ -5,7 +5,13 @@ import { Product } from "@loginom-ai-agent/product"
 import { session } from "electron"
 import { updateProxy } from "../update-proxy"
 import { updateRequest } from "../update-request"
-import { readUpdateSettings, updatePolicyPath, UpdateHttpError, UpdateTransportError } from "../update-feed"
+import {
+  desktopUpdateMode,
+  readUpdateSettings,
+  updatePolicyPath,
+  UpdateHttpError,
+  UpdateTransportError,
+} from "../update-feed"
 import { downloadWslRelease } from "./wsl-release"
 
 export async function fetchWslRelease(input: {
@@ -13,8 +19,10 @@ export async function fetchWslRelease(input: {
   destination: string
   signal: AbortSignal
   systemProxyEnabled: boolean
+  channel: keyof typeof Product.channels
 }) {
   const { sources } = readUpdateSettings({
+    network: await desktopUpdateMode(input.channel),
     policyPath: updatePolicyPath(process.platform, process.env.ProgramData),
     s3Path: join(process.resourcesPath, "updates-s3.json"),
     feed: Product.updateFeed,

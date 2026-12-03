@@ -82,6 +82,7 @@ export function redactUpdateMessage(message: string) {
     .replace(/X-Amz-(?:Credential|Signature|Security-Token)=[^&\s<>"']+/gi, "X-Amz-REDACTED")
 }
 
+// Both production keys are pinned by the shipped 0.4.4 and 0.4.5 clients.
 export const UPDATE_PUBLIC_KEYS = Object.freeze([
   "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAekkV+yIMJpDlzXoJAWpT9ifgHKbKe5PJdtGC8FjmJ2c=\n-----END PUBLIC KEY-----\n",
   "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAuVor7DX+ReBZ+tg8gXaygsXqxF+WKA9dijYEIDNHTtc=\n-----END PUBLIC KEY-----\n",

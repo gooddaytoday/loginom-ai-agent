@@ -61,9 +61,9 @@ export const Manifest = Schema.Struct({
   }),
   updater: Schema.Struct({ feed: nullable, channel: text, previousVersion: nullable }),
   signing: Schema.Struct({
-    status: Schema.Literals(["unsigned", "ad-hoc"]),
+    status: Schema.Literals(["unsigned", "ad-hoc", "signed"]),
     identity: nullable,
-    notarized: Schema.Literal(false),
+    notarized: flag,
   }),
   installation: Schema.Struct({
     scope: Schema.Literals(["machine", "user"]),
@@ -86,7 +86,11 @@ export const Manifest = Schema.Struct({
 })
 
 export const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex")
-export const fileHash = async (path: string) => hash(await readFile(path))
+export async function fileHash(path: string) {
+  const hasher = createHash("sha256")
+  for await (const chunk of Bun.file(path).stream()) hasher.update(chunk)
+  return hasher.digest("hex")
+}
 export function relativePath(value: string) {
   if (
     !value ||
@@ -118,11 +122,17 @@ export function decodeManifest(value: unknown) {
     throw Error("RELEASE_MANIFEST_INVALID")
   if (manifest.target.platform === "darwin" ? manifest.target.arch !== "arm64" : manifest.target.arch !== "x64")
     throw Error("RELEASE_TARGET_INVALID")
-  if (
-    manifest.target.platform === "darwin" &&
-    (manifest.signing.status !== "ad-hoc" || manifest.signing.identity !== "-" || manifest.target.minimumOS !== "14.0")
-  )
+  const { status, identity, notarized } = manifest.signing
+  const mac = manifest.target.platform === "darwin"
+  if (mac && (manifest.target.minimumOS !== "14.0" || status === "unsigned"))
     throw Error("RELEASE_MAC_POLICY_INVALID")
+  if (
+    (status === "ad-hoc" && (!mac || identity !== "-")) ||
+    (status === "unsigned" && identity !== null) ||
+    (status === "signed" && (!identity || identity === "-" || manifest.target.platform === "linux")) ||
+    (notarized && (!mac || status !== "signed"))
+  )
+    throw Error("RELEASE_SIGNING_POLICY_INVALID")
   const seen = new Set<string>()
   for (const item of manifest.artifacts) {
     relativePath(item.file)

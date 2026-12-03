@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NsisUpdater } from "electron-updater/out/NsisUpdater.js"
 import { checkAutomaticUpdate, loadSignedUpdate } from "./signed-feed"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { readUpdateBytes, readUpdateSettings } from "../update-feed"
 
 const installedVersion = "0.4.3"
@@ -66,6 +67,16 @@ test.each([
     target: "releases/0.4.2/loginom-ai-agent-win-x64.exe",
   },
   { name: "updates off makes no requests", policy: { updates: "off" } },
+  { name: "device mode disables even the policy feed", network: "device", policy: { feedUrl: override } },
+  { name: "organization mode without policy makes no requests", network: "organization", githubStatus: 200 },
+  {
+    name: "organization mode uses only the machine policy feed",
+    network: "organization",
+    githubStatus: 200,
+    policy: { updates: "on", channel: "unstable", feedUrl: override },
+    path: "/alternate/unstable",
+    offered: nextVersion,
+  },
   { name: "invalid policy fails closed", policy: { updates: "false" }, error: "POLICY_INVALID" },
   { name: "the imported preference is used", preference: "unstable", path: "/updates/unstable", offered: nextVersion },
   {
@@ -92,12 +103,13 @@ test.each([
   { name: "an absent GitHub release does not fall back", githubStatus: 404 },
 ])(
   "UPDATE-01: $name",
-  async ({ path, offered, signer, tamper, policy, preference, error, target, version, githubStatus }) => {
+  async ({ path, offered, signer, tamper, policy, preference, error, target, version, githubStatus, network }) => {
     const root = mkdtempSync(join(tmpdir(), "loginom-updates-"))
     const policyPath = join(root, "policy.json")
     const s3Path = join(root, "updates-s3.json")
 
     if (policy) writeFileSync(policyPath, JSON.stringify(policy))
+    if (network) writeFileSync(join(root, "loginom-ai-agent.jsonc"), JSON.stringify({ network }))
     writeFileSync(
       s3Path,
       JSON.stringify({
@@ -160,6 +172,7 @@ test.each([
     const check = async () => {
       const settings = readUpdateSettings({
         policyPath,
+        network: await NetworkMode.readUpdateMode(root),
         s3Path,
         feed: githubStatus ? null : feed,
         preference,
@@ -193,7 +206,7 @@ test.each([
       else expect(await check()).toBe(offered)
       expect(emitted).toEqual(offered ? [offered] : [])
       expect(observed).toEqual([
-        ...(githubStatus ? ["/releases/latest"] : []),
+        ...(githubStatus && network !== "organization" ? ["/releases/latest"] : []),
         ...(path ? [`${path}/latest.yml`, `${path}/latest.yml.sig`] : []),
       ])
     } finally {
