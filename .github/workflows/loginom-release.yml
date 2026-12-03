@@ -22,10 +22,10 @@ on:
       - .github/workflows/loginom-windows.yml
       - .github/workflows/loginom-macos.yml
       - packages/desktop/scripts/release/**
+      - script/release-notes.ts
       - packages/cli/src/commands/handlers/migrate.ts
       - packages/loginom-host/script/build-cli-installer.ts
       - packages/loginom-host/script/verify-cli-installed.ts
-      - script/release-notes.ts
 
 permissions:
   contents: read
