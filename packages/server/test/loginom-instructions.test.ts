@@ -145,7 +145,7 @@ it.live(
       yield* checkRequest(original.id, "primary", profileText)
 
       const recordedSource = {
-        data: [expect.objectContaining({ metadata: { instructionSources: ["api/loginom-profile"] } })],
+        data: [expect.objectContaining({ metadata: { instructionSources: ["core/instructions", "api/loginom-profile"] } })],
       }
       expect(yield* messages(original.id)).toMatchObject(recordedSource)
       const inline = yield* create("Instructions after an inline heading")
@@ -193,7 +193,9 @@ it.live(
         yield* sessions.prompt({ sessionID: session.id, text: "Continue with the remaining context" })
         yield* sessions.wait(session.id)
         yield* checkRequest(session.id, "primary")
-        expect(JSON.stringify(yield* messages(session.id))).not.toContain("api/loginom-profile")
+        expect(yield* messages(session.id)).toMatchObject({
+          data: [expect.objectContaining({ metadata: { instructionSources: ["core/instructions"] } })],
+        })
       }
 
       yield* rpc(profile, "save", { text: profileText })
