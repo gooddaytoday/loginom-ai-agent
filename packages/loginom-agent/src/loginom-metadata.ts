@@ -187,6 +187,9 @@ export const ExportMetadata = Schema.Struct({
   destination: id,
   bytes: count,
   sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  freshnessBasis: Schema.optionalKey(
+    Schema.Literals(["native_absence_check_and_completed_execution", "explicit_replace_and_completed_native_execution"]),
+  ),
   node: Schema.Struct({ documentId: id, workflowId: id, nodeId: id }),
 })
 
