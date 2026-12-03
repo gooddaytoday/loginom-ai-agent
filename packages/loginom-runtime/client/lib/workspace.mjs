@@ -112,12 +112,18 @@ async function captureWorkspaceStep(page, options) {
     if(continuation){
       // Only a settled gesture of this operation can identify a retained window.
       const {node,observed}=continuation,ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
-      if(!samePath(source.crumbs,crumbs.slice(0,source.crumbs.length))||ui?.document!==document
-        ||ui.epoch!==observed.document||ui.ids.get(source.tab)!==observed.tab)return {status:'UNAVAILABLE'};
+      const inputOpening=observed.inputOpeningId;
+      if(!samePath(source.crumbs,crumbs.slice(0,source.crumbs.length))||ui?.document!==document)return {status:'UNAVAILABLE'};
       const root=node.surface==='graph'?graph[0]:model?.FView?.el?.dom;
       if(!root?.isConnected||!visible(root))return {status:'UNAVAILABLE'};
-      if(node.surface!=='graph'&&(root.getAttribute('data-tid')!==node.tid
-        ||node.surface==='wizard'&&ui.ids.get(root)!==observed.wizard))return {status:'UNAVAILABLE'};
+      if(inputOpening){
+        // A newly opened port has a native receipt before it has an observation ID.
+        const opening=state.inputPortOpenReceipts?.get(inputOpening);
+        if(opening?.phase!=='verified'||opening.wizard!==model||opening.wizardRoot!==root
+          ||opening.workflow!==owner||opening.packageNode!==packageNode)return {status:'UNAVAILABLE'};
+      }else if(ui.epoch!==observed.document||ui.ids.get(source.tab)!==observed.tab
+        ||node.surface==='wizard'&&ui.ids.get(root)!==observed.wizard)return {status:'UNAVAILABLE'};
+      if(node.surface!=='graph'&&root.getAttribute('data-tid')!==node.tid)return {status:'UNAVAILABLE'};
       const windows=blockers.filter(e=>e.matches('[role="dialog"],.x-window,.bg-dialog,.x-message-box'));
       const dialogs=windows.filter(e=>!windows.some(parent=>parent!==e&&parent.contains(e)));
       const dialogRefs=dialogs.map(e=>ui.ids.get(e));
@@ -334,7 +340,14 @@ async function prepareWorkspace(page, options) {
     else if (value?.connection_restore) connectionRestore = value.connection_restore;
     return value;
   };
-  const inspectPage = async mode => page.evaluate(async ({ mode, options, deadline }) => {
+  let connectionLost = false;
+  let watchingRequestFailures = false;
+  const requestFailed = request => {
+    if (['fetch','xhr'].includes(request.resourceType()) && request.url().startsWith(options.origin + '/')
+        && /^net::ERR_(?:CONNECTION_(?:REFUSED|RESET|CLOSED|ABORTED)|EMPTY_RESPONSE|INCOMPLETE_CHUNKED_ENCODING|INTERNET_DISCONNECTED|NETWORK_CHANGED)$/
+          .test(request.failure()?.errorText)) connectionLost = true;
+  };
+  const inspectPage = async mode => page.evaluate(async ({ mode, options, deadline, connectionLost }) => {
     const key = '__loginomDockPreparationV1';
     let state = globalThis[key];
     if (!state || state.document !== document) state = globalThis[key] = {
@@ -644,6 +657,11 @@ async function prepareWorkspace(page, options) {
       if(blockingWindows?.windows.some(w=>w.message_box?.buttons.length>0))return {error:'NATIVE_MESSAGE_BOX_BLOCKED',
         ...(settled==='waiting'?{connection_restore:'attempted'}:{}),blocking_windows:blockingWindows};
       if(settled==='waiting')return {pending:true,connection_restore:'awaiting_original_attempt',blocking_windows:blockingWindows};
+      // Replacing an unprepared browser can only discard the interrupted Open.
+      if(connectionLost && !ready && current?.openSubmitted && current.packageInventoryBefore===0
+          && mainForm?.FMapTree?.PackageNodes?.Count===0 && serverConnection?.UserName===current.openAccount
+          && typeof current.openAccount==='string' && current.openAccount.length>0)
+        return {error:'LOGINOM_DISCONNECTED'};
       if (!ready) return blockingWindows?{pending:true,blocking_windows:blockingWindows}:null;
       if(options.saveOperationId!==null){
         const saved=state.savedWorkspaceBinding,ref=options.workflowRef,diagram=form?.FDiagram;
@@ -709,7 +727,7 @@ async function prepareWorkspace(page, options) {
     }
     return {document_id:state.id,requested_tab_present:!!knownWorkflow && tabs.includes(knownWorkflow.tab) && knownWorkflow.tab.getAttribute('data-tid')===options.workflowRef?.tab_tid,blocked:blockers.length>0,hard_blocked:hardBlocked,unsaved,ready,files_ready:filesReady,home_ready:home?.length===1 && visible(home[0]),package_path:path,tab_tid:tabTid,
       ...(blockingWindows?{blocking_windows:blockingWindows}:{})};
-  }, {mode, options, deadline});
+  }, {mode, options, deadline, connectionLost});
   try {
     const current = page.url() === 'about:blank' ? null : await page.evaluate(() => ({origin:location.origin,pathname:location.pathname}));
     if (page.url() !== 'about:blank' && (current.origin !== options.origin || current.pathname !== options.pathname)) {
@@ -840,6 +858,10 @@ async function prepareWorkspace(page, options) {
         const submitted=await inspect('open_submit');
         if(submitted.error)return result('NOT_READY',submitted.error);
         stage = 'package_open_click';
+        if (options.recoverInterruptedRead) {
+          page.on('requestfailed', requestFailed);
+          watchingRequestFailures = true;
+        }
         await tid('OpenDialogForm;btnOpen').click({timeout:remaining()});
       }
       }
@@ -905,6 +927,8 @@ async function prepareWorkspace(page, options) {
         code:typeof code === 'string' || Number.isFinite(code) ? code : '[redacted]'};
     }
     return result('NOT_READY','PREPARATION_INTERRUPTED',extra);
+  } finally {
+    if (watchingRequestFailures) page.off('requestfailed', requestFailed);
   }
 }
 
@@ -1100,7 +1124,7 @@ async function navigatePreparedGraph(page, options) {
   }
 }
 
-export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null, saveOperationId = null, captureFailure = false }) {
+export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestLogin = false, testLoginUser = null, platform = process.platform, sessionId = "standalone", operationId = "prepare", intent = "new_draft", packagePath = null, workflowRef = null, graphNavigation = null, timeoutMs = 120000, recoverOnly = false, refreshVerified = false, identityOnly = false, storageBinding = null, bindOpenOnly = false, recoveryAccount = null, saveOperationId = null, captureFailure = false, recoverInterruptedRead = false }) {
   const url = new URL(loginomUrl);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash
       || [...url.searchParams.keys()].some(key => /token|password|secret|auth|api.?key/i.test(key))) {
@@ -1141,6 +1165,7 @@ export function makeWorkspacePrepareCode({ loginomUrl, compatibility, allowTestL
   const options = { url: url.href, origin: url.origin, pathname: url.pathname,
     sessionId, operationId, intent, packagePath, workflowRef, graphNavigation, timeoutMs, recoverOnly, refreshVerified, identityOnly, storageBinding, bindOpenOnly, recoveryAccount, saveOperationId, captureFailure,
     expectedBuild: compatibility?.loginom_build ?? null, profileId: compatibility?.profile_id,
+    recoverInterruptedRead: recoverInterruptedRead && intent === 'open_package' && !recoveryAccount && !identityOnly && !bindOpenOnly,
     platform: ({ darwin: 'macos', linux: 'linux', win32: 'windows' })[platform] ?? platform,
     allowTestLogin: allowTestLogin === true, testLoginUser: allowTestLogin ? testLoginUser : null };
   if (compatibility?.platform !== options.platform || compatibility?.browser !== 'chromium') {
@@ -1165,12 +1190,15 @@ function retainedWindowEvidence(receipt,key) {
 
 export function retainedDraftCaptureCode() {
   return `async (page,options,receipt,key)=>{
-    const evidence=(${retainedWindowEvidence.toString()})(receipt,key);
-    if(!evidence)return;
+    const inputOpening=receipt?.action_key==='node.input_port.open.internal';
+    const evidence=inputOpening?null:(${retainedWindowEvidence.toString()})(receipt,key);
+    if(inputOpening?!['SUCCEEDED','AMBIGUOUS'].includes(receipt.status):!evidence)return;
     const node=await (${readPreparedNodeContext.toString()})(page,options.binding);
-    if(JSON.stringify(node)!==JSON.stringify(evidence.node))return;
+    if(inputOpening){
+      if(node?.verified!==true||node.surface!=='wizard'||node.input_port?.opening_operation_id!==receipt.operation_id)return;
+    }else if(JSON.stringify(node)!==JSON.stringify(evidence.node))return;
     await (${captureWorkspaceStep.toString()})(page,{...options,workflowRef:{...options.binding.workflow_ref,document_id:options.binding.document_id},
-      captureDraft:true,continuation:evidence});
+      captureDraft:true,continuation:inputOpening?{node,observed:{key,inputOpeningId:receipt.operation_id,dialogs:[],modalMasks:[]}}:evidence});
   }`;
 }
 

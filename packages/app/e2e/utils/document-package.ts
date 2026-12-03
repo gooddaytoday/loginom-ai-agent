@@ -86,6 +86,9 @@ export async function mockDocumentPackage(
         },
       }),
     )
+    await page.route(/\/api\/rpc\/loginom\.connection\/probe(?:\?|$)/, (route) =>
+      route.fulfill({ json: { output: { reachable: true } } }),
+    )
     await page.route(/\/api\/rpc\/loginom\.packages\/list(?:\?|$)/, (route) =>
       route.fulfill({
         json: {

@@ -47,8 +47,9 @@ test.each(["finish", "reject", "release", "close", "uncertain", "disconnect", "k
         if (m.operation === 'start') process.send({id:m.id,result:{protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true}});
         if (m.operation === 'close') { owner.port1.close(); owner.port2.close(); process.send({id:m.id,result:{closed:true}},()=>process.disconnect()); }
         if (m.operation === 'list') process.send({id:m.id,result:{prepared:true,tools:['dock_node_wait','dock_action_describe'].map(name=>({name,inputSchema:{type:'object'}}))}});
-        if (m.operation === 'nodeOutput') process.send({id:m.id,result:m.input.operationId==='confirmed'&&m.input.executionId==='execution'&&m.input.portGuid==='port'
-          ?{rows:[[{value:'live sample'}]]}:null});
+        if (m.operation === 'nodeOutput') process.send({id:m.id,result:{
+          sample:m.input.operationId==='confirmed'&&m.input.executionId==='execution'&&m.input.portGuid==='port'
+            ?{rows:[[{value:'live sample'}]]}:null}});
         if (m.operation === 'call' && m.input.name === 'dock_prepare') { process.send({id:m.id,result:{result:{},recoveryPending:false,activeWork:false}}); return; }
         if (m.operation !== 'call') return;
         const action = m.input.arguments.action;
@@ -724,7 +725,7 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       join(resources, "runtime/src/managed-entry.mjs"),
       `
     import { appendFileSync } from 'node:fs';
-    let sampleDrained=false;
+    let sampleCleanupPending=false;
     process.on('message', m => {
       if (m.operation === 'start') {
         process.send({id:m.id,result:{protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true}});
@@ -733,9 +734,13 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       if (m.operation === 'close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
       if (m.operation === 'list') process.send({id:m.id,result:{prepared:true,tools:['dock_node_wait','dock_action_describe'].map(name=>({name,inputSchema:{type:'object'}}))}});
       if (m.operation === 'fixture-exit') process.exit(1);
-      if (m.operation === 'fixture-sample-drained') {
-        sampleDrained=true;
+      if (m.operation === 'fixture-arm-sample') {
+        sampleCleanupPending=true;
         process.send({id:m.id,result:true});
+        return;
+      }
+      if (m.operation === 'prepareSampleRetirement') {
+        process.send({id:m.id,result:sampleCleanupPending?'ready':'released'});
         return;
       }
       if (m.operation === 'write-outcome.prepare') {
@@ -749,7 +754,7 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       if (m.operation === 'call' && m.input.name === 'dock_prepare') { process.send({id:m.id,result:{result:{},recoveryPending:false,activeWork:false}}); return; }
       if (m.operation !== 'call') return;
       const action = m.input.arguments.action;
-      if (action === 'sample-cleanup'&&!sampleDrained) {
+      if (action === 'sample-cleanup'&&sampleCleanupPending) {
         process.send({id:m.id,error:'LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED'}); return;
       }
       appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ action }) + '\\n');
@@ -851,17 +856,15 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       if (exitAt.endsWith("sample-cleanup")) {
         const chat = createHash("sha256").update("chat").digest("hex")
         const runtime = await host.runtime(1, chat)
+        await runtime.request("fixture-arm-sample")
         await expect(call("one", "sample-cleanup")).rejects.toThrow("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
         expect(await Bun.file(calls).exists()).toBe(false)
         expect(host.journal.pending()).toEqual([])
         if (host.writes) expect(host.writes.find(chat)).toMatchObject({ status: "not_applied" })
         await client.request("release", { run: "one" })
         expect(await client.request("acquire", { run: "next", session: "chat" })).toEqual({ generation: 1 })
-        expect(await host.runtime(1, chat)).toBe(runtime)
         await prepareRun(client, "next")
-        await expect(call("next", "sample-cleanup")).rejects.toThrow("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
-        expect(await Bun.file(calls).exists()).toBe(false)
-        expect(await runtime.request("fixture-sample-drained")).toBe(true)
+        expect(await host.runtime(1, chat)).not.toBe(runtime)
         expect(await call("next", "sample-cleanup")).toEqual({ action: "sample-cleanup" })
         expect(await readFile(calls, "utf8")).toBe('{"action":"sample-cleanup"}\n')
         return
