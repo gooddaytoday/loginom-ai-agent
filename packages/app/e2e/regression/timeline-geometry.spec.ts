@@ -135,6 +135,9 @@ test("keeps a grouped tool summary stable as its calls complete", async ({ page 
   const context = page.locator(contextSelector)
   const label = "Used 4 Read, Glob, Grep, List"
   const trigger = context.locator(':scope > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
+  const labelView = context.locator('[data-component="context-tool-group-trigger"]')
+  await expect(labelView).toBeVisible()
+  await expect(labelView).toHaveAttribute("aria-label", label)
   await expect(trigger).toHaveAttribute("aria-expanded", "false")
   await expect(trigger).toHaveAccessibleName(label)
   // Open the group so each call shows whether it is still running.
@@ -168,7 +171,7 @@ test("keeps a grouped tool summary stable as its calls complete", async ({ page 
   }
 
   for (const tool of contextTools) await expect(status(tool.tool)).toHaveAttribute("data-active", "false")
-  await expect(trigger).toHaveAccessibleName(label)
+  await expect(labelView).toHaveAttribute("aria-label", label)
   const trace = await stopVisualProbe<keyof typeof regions>(page)
 
   const labels = trace.samples
@@ -217,7 +220,9 @@ for (const newTimeline of [false, true]) {
     const label = newTimeline ? "Explored 2 searches" : "Used 2 Glob, Grep"
     const trigger = page.getByRole("button", { name: label, exact: true })
     const focusedLink = () =>
-      page.evaluate(() => (document.activeElement instanceof HTMLAnchorElement ? document.activeElement.textContent : null))
+      page.evaluate(() =>
+        document.activeElement instanceof HTMLAnchorElement ? document.activeElement.textContent : null,
+      )
 
     await expect(trigger).toHaveAttribute("aria-expanded", "false")
     await expect(trigger).toHaveAccessibleName(label)
