@@ -225,7 +225,7 @@ function reserveBrowserCall() {
 }
 
 async function readLoginomVersion(page) {
-  const version = await page.evaluate(() => globalThis.bg?.app?.Version ?? null).catch(() => undefined)
+  const version = await page?.evaluate(() => globalThis.bg?.app?.Version ?? null).catch(() => undefined)
   if (typeof version === "string" && version.length <= 110 && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/u.test(version)) return version
 }
 
