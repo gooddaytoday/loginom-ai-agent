@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 import type { OpenCodeEvent, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client/promise"
-import { holdRoute, provider, seed, sessionHref } from "../utils/app"
+import { provider, seed, sessionHref } from "../utils/app"
 import { openSession } from "../utils/workspace"
 
 test.use({ locale: "ru-RU", timezoneId: "UTC", video: "off" })
@@ -486,9 +486,12 @@ for (const release of ["reset", "deletion", "retry"] as const) {
     if (release === "retry") await page.setViewportSize(narrowViewport)
 
     const now = new Date("2026-11-27T02:00:00Z")
-    if (release === "reset") await page.clock.install({ time: now })
+
+    if (release !== "retry") await page.clock.install({ time: now })
+
     const directory = "C:/OpenCode/Unidentified limit release"
     const otherSession = "ses_unidentified_release"
+
     const failure = freeLimitFailure({
       sessionID: otherSession,
       directory,
@@ -497,7 +500,44 @@ for (const release of ["reset", "deletion", "retry"] as const) {
       time: now.getTime(),
       retryAfterMs: release === "reset" ? 3_600_000 : undefined,
     })
+
+    if (release === "deletion") {
+      await page.addInitScript(
+        ({ sessionPath, messagePath }) => {
+          // Put the native deadline on Playwright's clock alongside the simulated response delays.
+          const timeout = AbortSignal.timeout
+          AbortSignal.timeout = (ms) => {
+            if (ms !== 10_000) return timeout(ms)
+
+            const controller = new AbortController()
+            setTimeout(() => controller.abort(new DOMException("Request timed out", "TimeoutError")), ms)
+
+            return controller.signal
+          }
+
+          const originalFetch = window.fetch.bind(window)
+
+          const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+            const path = new URL(input instanceof Request ? input.url : input, location.href).pathname
+            const delay = path === messagePath ? 9_900 : path === sessionPath ? 200 : 0
+
+            if (delay) await new Promise<void>((resolve) => setTimeout(resolve, delay))
+
+            return originalFetch(input, init)
+          }
+
+          Object.defineProperty(window, "fetch", { configurable: true, writable: true, value: fetch })
+        },
+        {
+          sessionPath: `/api/session/${otherSession}`,
+          messagePath: `/api/session/${otherSession}/message/${failure.message.id}`,
+        },
+      )
+    }
+
     const prompts: unknown[] = []
+    let deletionChecks = 0
+
     const view = await openSession(page, {
       name: "Неопознанный лимит",
       directory,
@@ -507,20 +547,28 @@ for (const release of ["reset", "deletion", "retry"] as const) {
       ],
       provider: provider({ id: model.id, name: "Бесплатная модель" }),
       pageMessages: () => ({ items: [] }),
+      onSession: (id) => {
+        if (id === otherSession) deletionChecks++
+      },
       onPrompt: ({ body }) => void prompts.push(body.text),
     })
 
     const warning = page.getByRole("status").filter({ hasText: "Модель не определена" })
     const send = page.locator('[data-action="composer-submit"]')
     const retry = warning.getByRole("button", { name: "Попробовать снова", exact: true })
-    const sessionRoute = (url: URL) => url.pathname === `/api/session/${otherSession}`
-    const deletion = release === "deletion" ? await holdRoute(page, sessionRoute, { method: "GET" }) : undefined
 
-    const failed = page.waitForResponse(
-      (response) => response.url().includes(failure.message.id) && response.status() === 404,
-    )
+    if (release === "deletion") await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000))
+
+    const failed =
+      release !== "deletion"
+        ? page.waitForResponse((response) => response.url().includes(failure.message.id) && response.status() === 404)
+        : undefined
+
     await view.push([failure.event])
     await failed
+
+    if (release === "deletion") await page.clock.runFor(100)
+
     await expect(warning).toBeVisible()
     const draft = "Построй график"
     await view.editor.fill(draft)
@@ -536,10 +584,19 @@ for (const release of ["reset", "deletion", "retry"] as const) {
       await page.clock.fastForward(remaining - 10_000)
       await expect(send).toBeDisabled()
       await page.clock.fastForward(10_000)
-    } else if (deletion) {
-      await deletion.arrived
-      await expect(send).toBeDisabled()
-      deletion.release()
+    } else if (release === "deletion") {
+      await expect
+        .poll(
+          async () => {
+            await page.clock.runFor(1_000)
+
+            return send.isEnabled()
+          },
+          { intervals: [100] },
+        )
+        .toBe(true)
+      expect(deletionChecks).toBe(3)
+      await page.clock.resume()
     } else {
       await expect(retry).toBeVisible()
       await page.screenshot({ path: testInfo.outputPath("composer-unidentified-retry-390.png") })
@@ -547,7 +604,7 @@ for (const release of ["reset", "deletion", "retry"] as const) {
     }
 
     await expect(warning).toHaveCount(0)
-    if (deletion) expect(deletion.requests).toHaveLength(3)
+
     if (release !== "retry") {
       await expect(send).toBeEnabled()
       await send.click()

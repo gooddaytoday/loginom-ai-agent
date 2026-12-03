@@ -1,5 +1,6 @@
 import { Product } from "@loginom-ai-agent/product"
 import { readFileSync } from "node:fs"
+import { parseUpdateAdminPolicy, type UpdateAdminPolicy, type UpdateChannel } from "@loginom-ai-agent/product/update-policy"
 import {
   UPDATE_PUBLIC_KEYS,
   parseUpdateS3Config,
@@ -7,9 +8,7 @@ import {
   type UpdateS3Config,
 } from "@loginom-ai-agent/product/update-signature"
 import type { EventEmitter } from "node:events"
-import { Predicate, Schema } from "effect"
-
-type UpdateChannel = "stable" | "unstable"
+import { Predicate } from "effect"
 
 declare const LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: string | null
 
@@ -17,14 +16,6 @@ export const updateKeys =
   typeof LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY !== "undefined" && LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY
     ? [LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY]
     : UPDATE_PUBLIC_KEYS
-
-const UpdateAdminPolicy = Schema.Struct({
-  updates: Schema.optionalKey(Schema.Literals(["on", "off"])),
-  channel: Schema.optionalKey(Schema.Literals(["stable", "unstable"])),
-  feedUrl: Schema.optionalKey(Schema.String.check(Schema.isPattern(/\S/))),
-})
-
-type UpdateAdminPolicy = typeof UpdateAdminPolicy.Type
 
 function updateSettings(feed: string | null, preference: UpdateChannel | null | undefined, policy: UpdateAdminPolicy = {}) {
   const channel = policy.channel ?? (preference === "unstable" ? "unstable" : "stable")
@@ -50,8 +41,7 @@ export function readUpdateSettings(input: {
   let policy: UpdateAdminPolicy = {}
 
   try {
-    policy = Schema.decodeUnknownSync(UpdateAdminPolicy)(JSON.parse(readFileSync(input.policyPath, "utf8")))
-    updateSettings(null, "stable", policy)
+    policy = parseUpdateAdminPolicy(JSON.parse(readFileSync(input.policyPath, "utf8")))
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
       throw Error("LOGINOM_UPDATE_POLICY_INVALID")
