@@ -18,7 +18,7 @@
   Выпуск, подпись метаданных обновлятора Desktop, зеркало S3 и draft — этап G, отдельная команда владельца.
 - `plan` читает версию Desktop; `linux`, `windows`, `macos` вызывают `loginom-linux.yml`, `loginom-windows.yml`,
   `loginom-macos.yml` через `workflow_call` (macOS получает `version`). Отдельный push Linux убран: Linux собирается один раз внутри этого запуска.
-- `verify-linux/-windows/-macos` на своём раннере скачивают артефакты (`loginom-linux-x64-*`, `loginom-windows-unsigned-<run_id>`,
+- `verify-linux/-windows/-macos` на своём раннере скачивают артефакты (`loginom-linux-x64-*`, `loginom-windows-<run_id>`,
   `loginom-macos15-arm64-<run_number>`) и запускают `packages/desktop/scripts/release/candidate.ts prepare`: полезная нагрузка
   берётся из самого установщика (DEB `dpkg-deb`, NSIS `7z`, ZIP `ditto`), `git archive HEAD` даёт `*-source.tar.gz`,
   `write-manifest.ts` пишет `release-manifest.json` (`windows-`, `macos-`), `verify-artifact.ts` сверяет SHA256 каждого установщика с манифестом.
