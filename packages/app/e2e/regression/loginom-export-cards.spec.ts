@@ -373,7 +373,7 @@ for (const newTimeline of [false, true]) {
       inboxDelivered({ sessionID, inboxID: correctionID }),
       stepStarted(step),
       ...partUpdated({ ...confirmed("prt_export_live_correction", receipts.second, "loginom_dock_node_wait"), messageID: step.id }),
-      ...partUpdated({ ...textPart("prt_corrected_answer", "Готово с учётом поправки."), messageID: step.id }),
+      ...partUpdated(textPart("prt_corrected_answer", "Готово с учётом поправки.", step.id)),
       messageUpdated(step),
     ])
     await expect(page.getByText(correction, { exact: false })).toBeVisible()
@@ -384,7 +384,7 @@ for (const newTimeline of [false, true]) {
     await expect(page.getByRole("group", { name: report.name })).toBeVisible()
     expect(journalReads).toEqual([])
 
-    await timeline.send([messageUpdated(step), status("idle")])
+    await timeline.send(status("idle"))
     await expect(summary).toHaveCount(1)
     await expect(files).toHaveText(`Файлы этого хода: ${report.name} и ${detailReport.name}`)
     expect(journalReads).toContain(userID)
