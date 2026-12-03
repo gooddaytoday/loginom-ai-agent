@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { constants } from "node:fs"
-import { copyFile, mkdir, readFile, realpath, rmdir, stat, unlink, writeFile } from "node:fs/promises"
+import { copyFile, link, mkdir, mkdtemp, readFile, realpath, rmdir, stat, unlink, writeFile } from "node:fs/promises"
 import { basename, extname, isAbsolute, join, posix } from "node:path"
 import { promisify } from "node:util"
 import type { StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
@@ -145,7 +145,15 @@ export async function downloadDocumentation(
   const encoded = await ServiceHost.downloadPackage(input, signal)
   signal.throwIfAborted()
   if (typeof encoded !== "string") throw Error("PACKAGE_DOCS_DOWNLOAD_UNAVAILABLE")
-  await writeFile(join(run.directory, run.filename), Buffer.from(encoded, "base64"), { flag: "wx", mode: 0o600, signal })
+  const staging = await mkdtemp(join(run.directory, ".lgp-"))
+  const temporary = join(staging, "package")
+  try {
+    await writeFile(temporary, Buffer.from(encoded, "base64"), { flag: "wx", mode: 0o600, signal })
+    signal.throwIfAborted()
+    await link(temporary, join(run.directory, run.filename))
+  } finally {
+    await discardDocumentation({ directory: staging, filename: "package" })
+  }
   signal.throwIfAborted()
   await ctx.session.synthetic({
     sessionID: run.sessionID,

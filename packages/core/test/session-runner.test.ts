@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { instructionsKey, pluginID } from "@loginom-ai-agent/loginom-agent"
+import { KV } from "@opencode/core/kv"
+import { storageNamespace } from "@opencode/core/plugin/storage"
 import {
   AIError,
   CompactionPart,
@@ -520,6 +523,7 @@ const layer = Layer.unwrap(
         PluginHooks.node,
         Rpc.node,
         Job.node,
+        KV.node,
         echoNode,
         SessionRunnerModel.node,
         InstructionBuiltIns.node,
@@ -1601,6 +1605,30 @@ describe("SessionRunnerLLM", () => {
       { role: "user", content: [{ type: "text", text: "Second" }] },
     ])
     expect(yield* s.messages).toHaveLength(2)
+  })
+
+  scenario("uses the latest profile instructions in an existing conversation", function* (s) {
+    const kv = yield* KV.Service
+    const key = storageNamespace(pluginID) + instructionsKey
+    const rules = "Name every node in Russian."
+    const updated = "Name every node in English."
+    const prompt = () => s.requests.at(-1)?.system.map((part) => part.text).join("\n")
+
+    yield* s.runPrompt("First turn before saving rules")
+    expect(prompt()).not.toContain(rules)
+
+    yield* kv.set(key, rules)
+    yield* s.runPrompt("Next turn after saving rules")
+    expect(prompt()).toContain(rules)
+
+    yield* kv.set(key, updated)
+    yield* s.runPrompt("Next turn after updating rules")
+    expect(prompt()).toContain(updated)
+    expect(prompt()).not.toContain(rules)
+
+    yield* kv.set(key, "")
+    yield* s.runPrompt("Next turn after clearing rules")
+    expect(prompt()).not.toContain(updated)
   })
 
   scenario("marks the initial instruction sync as baseline metadata", function* (s) {

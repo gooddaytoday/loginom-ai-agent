@@ -1,7 +1,8 @@
 import { compareFacts, peerLabel, portLabel, snapshotFacts, type Direction, type FactRow, type TranslateFacts } from "./package-changes-facts"
 
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { PackageReview } from "@loginom-ai-agent/loginom-host/package-review"
+import { SchemaPair } from "./package-schema/contract"
 
 const metadata = Schema.Struct({
   loginomPackageChanges: Schema.Struct({
@@ -15,6 +16,20 @@ const metadata = Schema.Struct({
 export type PackageChanges = typeof metadata.Type.loginomPackageChanges
 
 export const decodePackageChanges = Schema.decodeUnknownOption(metadata)
+
+export type ChangesWithSchema = PackageChanges & { schemaDiff: SchemaPair }
+
+const decodeSchemaPair = Schema.decodeUnknownOption(SchemaPair)
+
+export function packageChangeDiagram(changes: PackageChanges): SchemaPair | undefined {
+  const pair = changes.schemaPair
+
+  if (!pair || pair.revision !== changes.revision || changes.copyPath === changes.originalPath) return
+  const decoded = Option.getOrUndefined(decodeSchemaPair(pair))
+
+  if (decoded?.before.packagePath === changes.originalPath && decoded.after.packagePath === changes.copyPath)
+    return decoded
+}
 
 type Position = { x: number; y: number }
 
@@ -133,6 +148,7 @@ export function nodeRows(changes: PackageChanges, t: TranslateFacts) {
     }
 
     return {
+      guid,
       label: row.label,
       kind: row.kind,
       reasons: row.reasons,

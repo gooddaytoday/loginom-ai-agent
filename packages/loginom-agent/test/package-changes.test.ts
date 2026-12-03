@@ -155,6 +155,17 @@ test("marks a hidden URL change without recording the old or new hidden text", a
     column_separator: ";",
     hidden_source_changed: true,
   })
+  expect(review?.schemaPair).toMatchObject({
+    revision: review?.revision,
+    before: { packagePath: review?.originalPath, complete: true, workflows: [{ nodes: [
+      { guid: "import", text_import: { file_or_url: "продажи.csv|https://example.test/sales.csv" } },
+      { guid: "filter" }, { guid: "revenue" }, { guid: "old" },
+    ] }] },
+    after: { packagePath: review?.copyPath, complete: true, workflows: [{ nodes: [
+      { guid: "import", text_import: { hidden_source_changed: true } },
+      { guid: "filter" }, { guid: "revenue" }, { guid: "old" },
+    ] }] },
+  })
   const history = JSON.stringify(reply.metadata)
   for (const value of ["stubQueryValue", "stubChangedValue", "stubQueryTail"]) expect(history).not.toContain(value)
 })
@@ -247,6 +258,9 @@ test("publishes only the fact that hidden filter values changed", async () => {
   expect(after?.filter_conditions).toEqual(before?.filter_conditions)
   expect(before?.hidden_filter_changed).toBeUndefined()
   expect(after?.hidden_filter_changed).toBe(true)
+  expect(review?.schemaPair?.after).toMatchObject({
+    workflows: [{ nodes: [{ guid: "access", hidden_filter_changed: true, filter_conditions: after?.filter_conditions }] }],
+  })
   expect(JSON.stringify(reply)).not.toMatch(/sample(?:Authorization|Password|Access|Russian|Lower|Upper)/)
 })
 

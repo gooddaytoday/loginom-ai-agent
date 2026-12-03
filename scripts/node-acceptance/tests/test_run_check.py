@@ -2266,6 +2266,151 @@ while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
                     self.assertNotIn('failure_class', instance.current)
 
 
+    def test_final_readback_accepts_renamed_output_when_unrelated_node_is_removed(self):
+        package = '/test/import.lgp'
+        output = dict(output_node_type='imports.text', output_node_label='Заказы', output_port=1,
+                      columns=[dict(name='Key', type='integer')], rows=[dict(Key=42)])
+        expected = dict(nodes=[dict(type='imports.text'), dict(type='transform.calculator')])
+        targets = [dict(node_id='orders', output=output)]
+        settings = dict(node_id='orders', component_sha256='a' * 64, engine_sha256='b' * 64)
+        on_turn = runner.case_port_expected(package, targets, expected)
+        final = runner.case_port_expected(package, targets, expected, save_index=0)
+        self.assertTrue(runner.saved_port_settings_unchanged(final['case_port_node_ids'], [
+            dict(node_settings=[dict(settings, label='Заказы'), dict(node_id='calculator')]),
+            dict(node_settings=[dict(settings, label='Заказы (проверено)')]),
+        ]))
+        matcher = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {parseExpectedOutputs, selectColdOutputReads, matchExpectedOutputs} from './scripts/node-acceptance/expected-outputs.mjs';
+const {on_turn, final} = JSON.parse(readFileSync(0, 'utf8'));
+const saved = {ref: {node_id: 'orders'}, type: 'imports.text', label: 'Заказы (проверено)', outputs: [0, 1]};
+const other = {...saved, ref: {node_id: 'other'}, label: 'Заказы'};
+const graph = {nodes: [other, saved]};
+const {outputs: turnOutputs} = parseExpectedOutputs(on_turn);
+assert.throws(() => selectColdOutputReads(graph, turnOutputs, {nodeIds: on_turn.case_port_node_ids}),
+  /COLD_EXTRA_OR_MISSING_OUTPUT_NODE/);
+const {outputs} = parseExpectedOutputs(final);
+const options = {nodeIds: final.case_port_node_ids};
+assert.deepEqual(selectColdOutputReads(graph, outputs, options), [{node: saved, ports: [{port: 1, content_candidate: false}]}]);
+const actual = {node: saved.ref, type: saved.type, label: saved.label, output_port: 1, data: {
+  row_count: 1, sample_complete: true, precision: {numbers_verified: true},
+  schema: [{name: 'Key', label: 'Key', type: 'integer'}],
+  sample: [[{type: 'integer', value: '42', is_null: false}]],
+}};
+assert.equal(matchExpectedOutputs([actual], outputs, options)[0].node.node_id, 'orders');
+for (const wrong of [{...actual, node: other.ref}, {...actual, output_port: 0},
+  {...actual, data: {...actual.data, sample: [[{type: 'integer', value: '9', is_null: false}]]}}]) {
+  assert.throws(() => matchExpectedOutputs([wrong], outputs, options), /COLD_OUTPUT_NOT_UNIQUELY_MATCHED/);
+}
+"""
+        result = subprocess.run(['node', '--input-type=module', '-e', matcher], cwd=runner.REPO,
+                                input=json.dumps(dict(on_turn=on_turn, final=final)), capture_output=True, text=True)
+        with self.subTest(change='output renamed'):
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with self.subTest(change='unrelated node removed'):
+            self.assertEqual(final['nodes'], [])
+            self.assertEqual(on_turn['nodes'], expected['nodes'])
+            self.assertEqual(on_turn['outputs'][0]['output_node_label'], 'Заказы')
+
+    def intermediate_port_run(self, later_node, *, final_matches=True, checkpoint_matches=True, calculator_saved=True):
+        from run_check_live import LiveChain
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / 'first'
+            stage.mkdir()
+            package = '/worker/fixture.lgp'
+            login = dict(url='https://example.invalid', username='worker', password='synthetic')
+            instance = runner.Runner.__new__(runner.Runner)
+            turn = dict(case='first', status='PASS', csv=runner.PENDING_PORT_READBACK)
+            instance.current = dict(turns=[turn, dict(case='last', status='PASS')])
+            live = LiveChain(root, root, root, 'worker', package, 'test/fake', '', None, None)
+            live.child = object()
+            live.close = lambda: setattr(live, 'child', None)
+            first_version = dict(mtime='2026-11-28T00:00:00.000Z', size=100, hash='a' * 64)
+            last_version = dict(first_version, hash='b' * 64)
+            settings = dict(node_id='import', component_sha256='a' * 64, engine_sha256='b' * 64)
+            first_settings = [settings, dict(node_id='calculator')] if calculator_saved else [settings]
+            live.saved = dict(file_version=first_version, node_settings=first_settings)
+            live.save_history.append(live.saved)
+            live.port_readbacks.append((stage, package, login, root / 'build', first_version))
+            expected = dict(nodes=[dict(type='imports.text'), dict(type='transform.calculator')])
+            targets = [dict(node_id='import', output=dict(output_node_type='imports.text', output_port=0))]
+            runner.write(stage / 'case-port-expected.json', runner.case_port_expected(package, targets, expected))
+            runner.write(stage / 'case-port-final-expected.json',
+                         runner.case_port_expected(package, targets, expected, save_index=0))
+            reads = []
+
+            def phase(name, command, folder, **kwargs):
+                self.assertIsNone(live.child)
+                if name.endswith('-sample-oracle'):
+                    return 0
+                saved = runner.read(command[command.index('--saved') + 1])
+                is_final = name == 'case-port-final-readback'
+                self.assertEqual(saved, dict(path=package, file_version=last_version if is_final else first_version))
+                reads.append(name)
+                output = command[command.index('--output') + 1]
+                output.mkdir()
+                matches = final_matches if is_final else checkpoint_matches
+                available = {'imports.text'}
+                if not is_final and calculator_saved:
+                    available.add('transform.calculator')
+                contract = runner.read(command[command.index('--expected') + 1])
+                missing = next((node['type'] for node in contract['nodes'] if node['type'] not in available), None)
+                error = None if matches else 'PORT_OUTPUT_MISMATCH'
+                if missing:
+                    error = f'COLD_NODE_TYPE_MISSING:{missing}'
+                runner.write(output / 'result.json', dict(path=package, file_version=saved['file_version'],
+                    cleanup=dict(package_closed=True, logged_out=True), status='FAIL' if error else 'PASS',
+                    error=error, correspondence=[] if error else [dict(node=dict(node_id='import'))]))
+                return 1 if error else 0
+
+            with patch.object(instance, 'phase', side_effect=phase):
+                try:
+                    instance.checkpoint_live_port_readback(live)
+                    if later_node is not None:
+                        mid_version = dict(first_version, hash='c' * 64)
+                        live.save_history.append(dict(file_version=mid_version, node_settings=[dict(settings, **later_node)]))
+                    # The final snapshot alone would miss a change that was reverted.
+                    live.saved = dict(file_version=last_version, node_settings=[settings])
+                    live.save_history.append(live.saved)
+                    instance.complete_live_port_readbacks(live)
+                except AssertionError as error:
+                    self.assertEqual((turn['status'], turn['failure_class']), ('FAIL', str(error).split(':')[0]))
+            return turn, reads
+
+    def test_intermediate_port_fails_when_a_required_node_is_missing_from_its_save(self):
+        turn, reads = self.intermediate_port_run(None, calculator_saved=False)
+        self.assertEqual((turn['status'], turn['csv'], turn.get('failure_class'), turn.get('readback_reason')),
+                         ('FAIL', 'FAIL', 'COLD_NODE_TYPE_MISSING', None))
+        self.assertEqual(reads, ['case-port-readback'])
+
+    def test_intermediate_port_passes_with_final_saved_package_match(self):
+        for checkpoint_matches in (True, False):
+            with self.subTest(checkpoint_matches=checkpoint_matches):
+                turn, reads = self.intermediate_port_run(None, checkpoint_matches=checkpoint_matches)
+                self.assertEqual(reads, ['case-port-readback', 'case-port-final-readback'])
+                self.assertEqual(turn['status'], 'PASS')
+                self.assertEqual(turn['readback_reason'], 'FINAL_SAVED_PACKAGE_PORT_MATCH')
+
+    def test_intermediate_port_uses_its_turn_read_when_guid_or_settings_change(self):
+        for change in (dict(node_id='replacement'), dict(component_sha256='c' * 64),
+                       dict(engine_sha256='d' * 64), dict(engine_sha256=None)):
+            with self.subTest(change=change):
+                turn, reads = self.intermediate_port_run(change)
+                self.assertEqual(reads, ['case-port-readback'])
+                self.assertEqual((turn['status'], turn['csv']), ('PASS', '— (native outputs PASS)'))
+                self.assertNotIn('readback_reason', turn)
+
+    def test_intermediate_port_mismatch_is_a_failure_in_the_selected_read(self):
+        for change, cp_ok, final_ok, read_count in ((None, True, False, 2), (dict(node_id='replacement'), False, True, 1)):
+            with self.subTest(change=change):
+                turn, reads = self.intermediate_port_run(change, final_matches=final_ok, checkpoint_matches=cp_ok)
+                self.assertEqual(len(reads), read_count)
+                self.assertEqual((turn['status'], turn['csv'], turn['failure_class']), ('FAIL', 'FAIL', 'PORT_OUTPUT_MISMATCH'))
+                self.assertNotIn('readback_reason', turn)
+
     def test_private_case_attaches_every_data_format_with_configured_model(self):
         with tempfile.TemporaryDirectory() as directory:
             commands = []

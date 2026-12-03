@@ -39,6 +39,26 @@ test("reading a selected storage package opens the exact file read-only and rele
   assert.deepEqual(fixtureBrowser.released, [info, stream])
 })
 
+test("a storage stream without Size reads the file's bytes while its size holds", async () => {
+  // The stand's FileStorage stream reports no Size; its ReadBuffer still returns the file's bytes.
+  const options = { path: "/user/Архив/Архив.lgp", origin, username, deadline: Date.now() + 20_000, unsizedStream: true }
+  const bytes = Buffer.from([80, 75, 3, 4, 0, 255])
+  for (const sizes of [[bytes.length, bytes.length], [bytes.length, bytes.length + 1]]) {
+    const fixtureBrowser = fixture()
+    const infos = sizes.map((Size) => ({ Size }))
+    const stream = { ReadBuffer: (buffer) => buffer.set(bytes.subarray(0, buffer.length)) }
+    Object.assign(fixtureBrowser.storage, {
+      GetFileInfo: () => infos.shift(),
+      OpenFile: () => stream,
+    })
+    const read = await readStoredPackage(fixtureBrowser.page, options)
+    // The file that grew after its size was taken is not read as a prefix.
+    assert.equal(read, sizes[1] === bytes.length ? bytes.toString("base64") : null)
+    assert.equal(infos.length, 0)
+    assert.equal(fixtureBrowser.released.at(-1), stream)
+  }
+})
+
 for (const stage of ["before", "during"]) {
   test(`rejects a stored package whose open stream disagrees with metadata ${stage} the read`, async () => {
     const browser = fixture()
