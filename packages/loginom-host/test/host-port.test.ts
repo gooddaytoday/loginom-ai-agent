@@ -24,7 +24,7 @@ async function prepareRun(client: ReturnType<typeof transport>, run: string) {
   await client.request("tools", { run })
 }
 
-test.each(["finish", "reject", "release", "close", "uncertain", "disconnect", "kill"])(
+test.each(["finish", "reject", "release", "close", "uncertain", "disconnect", "kill", "lost-save", "lost-node"])(
   "async operation journal retains ownership through waits: %s",
   async (ending) => {
     const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
@@ -46,10 +46,20 @@ test.each(["finish", "reject", "release", "close", "uncertain", "disconnect", "k
       process.on('message', m => {
         if (m.operation === 'start') process.send({id:m.id,result:{protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true}});
         if (m.operation === 'close') { owner.port1.close(); owner.port2.close(); process.send({id:m.id,result:{closed:true}},()=>process.disconnect()); }
-        if (m.operation === 'list') process.send({id:m.id,result:{prepared:true,tools:['dock_node_wait','dock_action_describe'].map(name=>({name,inputSchema:{type:'object'}}))}});
-        if (m.operation === 'nodeOutput') process.send({id:m.id,result:m.input.operationId==='confirmed'&&m.input.executionId==='execution'&&m.input.portGuid==='port'
-          ?{rows:[[{value:'live sample'}]]}:null});
+        if (m.operation === 'list') process.send({id:m.id,result:{prepared:true,tools:['dock_node_wait','dock_action_describe','dock_action_run','dock_node_apply'].map(name=>({name,inputSchema:{type:'object'}}))}});
+        if (m.operation === 'checkStepState' && ['lost-save','lost-node'].includes(m.input.operationId)) {
+          process.send({id:m.id,result:{state:'observed',retryAvailable:false,
+            window:{path:null,modified:true,nodeCount:1,linkCount:0},lastConfirmedStep:null,graphSinceLastConfirmedStep:'unknown',
+            step:{outcome:'released',retryAvailable:false,reason:'partial_effect',persistence:'unknown',save:null}}});
+          return;
+        }
+        if (m.operation === 'nodeOutput') process.send({id:m.id,result:{
+          sample:m.input.operationId==='confirmed'&&m.input.executionId==='execution'&&m.input.portGuid==='port'
+            ?{rows:[[{value:'live sample'}]]}:null}});
         if (m.operation === 'call' && m.input.name === 'dock_prepare') { process.send({id:m.id,result:{result:{},recoveryPending:false,activeWork:false}}); return; }
+        if (m.operation === 'call' && ['dock_action_run','dock_node_apply'].includes(m.input.name)) {
+          process.send({id:m.id,error:'LOGINOM_RUNTIME_FAILED'}); return;
+        }
         if (m.operation !== 'call') return;
         const action = m.input.arguments.action;
         appendFileSync(${JSON.stringify(join(directory, "calls.jsonl"))}, JSON.stringify({ action }) + '\\n');
@@ -112,6 +122,28 @@ test.each(["finish", "reject", "release", "close", "uncertain", "disconnect", "k
       await waitForKnowledge(host)
       expect(await client.request("acquire", { run: "one", session: "chat" })).toEqual({ generation: 1 })
       await prepareRun(client, "one")
+      if (ending === "lost-save" || ending === "lost-node") {
+        const save = ending === "lost-save"
+        await expect(client.request("call", {
+          run: "one",
+          name: save ? "dock_action_run" : "dock_node_apply",
+          userMessage: "original",
+          args: { operation_id: ending, ...(save ? { action_key: "package.save_checkpoint" } : {}) },
+        })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+        const pending = host.journal.pending()
+        expect(pending).toHaveLength(1)
+        const checked = await client.request("checkStepState", { sessionID: "chat", operationId: ending })
+        expect(checked).toMatchObject(save
+          ? { state: "unavailable", retryAvailable: false }
+          : { state: "observed", retryAvailable: false, step: { outcome: "released", reason: "partial_effect" } })
+        expect(host.journal.pending()).toEqual(save ? pending : [])
+        expect(await readdir(join(root, "recovery"))).toEqual(save ? pending.map((id) => id + ".json") : [])
+        await client.request("release", { run: "one" })
+        const next = client.request("acquire", { run: "next", session: "chat" })
+        if (save) await expect(next).rejects.toThrow("LOGINOM_RECOVERY_REQUIRED")
+        else await expect(next).resolves.toEqual({ generation: 1 })
+        return
+      }
       const exited =
         ending === "kill"
           ? (await host.runtime(1, createHash("sha256").update("chat").digest("hex"))).exited
@@ -202,7 +234,7 @@ test.each(["finish", "reject", "release", "close", "uncertain", "disconnect", "k
         expect(() => process.kill(pid, 0)).toThrow()
       }
       if (ending !== "disconnect") await host.close()
-      if (ending !== "finish" && ending !== "reject") {
+      if (!["finish", "reject", "lost-save", "lost-node"].includes(ending)) {
         const calls = await readFile(join(directory, "calls.jsonl"), "utf8")
         expect(
           calls
@@ -724,7 +756,7 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       join(resources, "runtime/src/managed-entry.mjs"),
       `
     import { appendFileSync } from 'node:fs';
-    let sampleDrained=false;
+    let sampleCleanupPending=false;
     process.on('message', m => {
       if (m.operation === 'start') {
         process.send({id:m.id,result:{protocol:1,generation:m.input.generation,chat:m.input.chat,ready:true}});
@@ -733,9 +765,13 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       if (m.operation === 'close') process.send({id:m.id,result:{closed:true}},()=>process.disconnect());
       if (m.operation === 'list') process.send({id:m.id,result:{prepared:true,tools:['dock_node_wait','dock_action_describe'].map(name=>({name,inputSchema:{type:'object'}}))}});
       if (m.operation === 'fixture-exit') process.exit(1);
-      if (m.operation === 'fixture-sample-drained') {
-        sampleDrained=true;
+      if (m.operation === 'fixture-arm-sample') {
+        sampleCleanupPending=true;
         process.send({id:m.id,result:true});
+        return;
+      }
+      if (m.operation === 'prepareSampleRetirement') {
+        process.send({id:m.id,result:sampleCleanupPending?'ready':'released'});
         return;
       }
       if (m.operation === 'write-outcome.prepare') {
@@ -749,7 +785,7 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       if (m.operation === 'call' && m.input.name === 'dock_prepare') { process.send({id:m.id,result:{result:{},recoveryPending:false,activeWork:false}}); return; }
       if (m.operation !== 'call') return;
       const action = m.input.arguments.action;
-      if (action === 'sample-cleanup'&&!sampleDrained) {
+      if (action === 'sample-cleanup'&&sampleCleanupPending) {
         process.send({id:m.id,error:'LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED'}); return;
       }
       appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ action }) + '\\n');
@@ -851,17 +887,15 @@ test.each(["after-call", "during-admission", "disconnect-before-exit", "strict-b
       if (exitAt.endsWith("sample-cleanup")) {
         const chat = createHash("sha256").update("chat").digest("hex")
         const runtime = await host.runtime(1, chat)
+        await runtime.request("fixture-arm-sample")
         await expect(call("one", "sample-cleanup")).rejects.toThrow("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
         expect(await Bun.file(calls).exists()).toBe(false)
         expect(host.journal.pending()).toEqual([])
         if (host.writes) expect(host.writes.find(chat)).toMatchObject({ status: "not_applied" })
         await client.request("release", { run: "one" })
         expect(await client.request("acquire", { run: "next", session: "chat" })).toEqual({ generation: 1 })
-        expect(await host.runtime(1, chat)).toBe(runtime)
         await prepareRun(client, "next")
-        await expect(call("next", "sample-cleanup")).rejects.toThrow("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
-        expect(await Bun.file(calls).exists()).toBe(false)
-        expect(await runtime.request("fixture-sample-drained")).toBe(true)
+        expect(await host.runtime(1, chat)).not.toBe(runtime)
         expect(await call("next", "sample-cleanup")).toEqual({ action: "sample-cleanup" })
         expect(await readFile(calls, "utf8")).toBe('{"action":"sample-cleanup"}\n')
         return

@@ -38,6 +38,67 @@ export function decision(policies: readonly ConfigPolicy.Info[], action: ConfigP
   return match(policies, action, resource)?.effect ?? "allow"
 }
 
+/** Tests whether the policy allows any resource in a fixed-length ASCII family. */
+export function allowsSome(
+  policies: readonly ConfigPolicy.Info[],
+  action: ConfigPolicy.Action,
+  family: { prefix: string; suffixCharacters: string; suffixLength: number },
+) {
+  const relevant = policies.filter((policy) => policy.action === action)
+  const fold = (value: string) =>
+    Wildcard.caseInsensitive() ? value.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : value
+
+  const globs = relevant
+    .flatMap(({ resource }) => {
+      const { body, optionalTail } = Wildcard.parts(fold(resource))
+      return optionalTail ? [body, body + " *"] : [body]
+    })
+    .map((pattern) => ({
+      pattern,
+      positions: Array.from(fold(family.prefix)).reduce(
+        (positions, letter) => advanceGlob(pattern, positions, letter),
+        [0],
+      ),
+    }))
+    .filter(({ positions }) => positions.length > 0)
+  const alphabet = Array.from(family.suffixCharacters, (letter) => ({ letter, folded: fold(letter) }))
+  const visited = Array.from({ length: family.suffixLength + 1 }, () => new Set<string>())
+
+  function search(resource: string, states: readonly number[][], length: number): boolean {
+    // At the same length, equal glob positions match the same completions. Check one representative.
+    const key = states.map((positions) => positions.join(",")).join(";")
+    if (visited[length].has(key)) return false
+    visited[length].add(key)
+
+    if (length === family.suffixLength) return decision(relevant, action, resource) === "allow"
+
+    return alphabet.some(({ letter, folded }) =>
+      search(
+        resource + letter,
+        states.map((positions, index) => advanceGlob(globs[index].pattern, positions, folded)),
+        length + 1,
+      ),
+    )
+  }
+
+  return search(family.prefix, globs.map(({ positions }) => positions), 0)
+}
+
+function advanceGlob(pattern: string, positions: readonly number[], letter: string) {
+  const next = new Set<number>()
+
+  for (const start of positions) {
+    let index = start
+    while (pattern[index] === "*") {
+      next.add(index)
+      index++
+    }
+    if (pattern[index] === "?" || pattern[index] === letter) next.add(index + 1)
+  }
+
+  return Array.from(next).sort((left, right) => left - right)
+}
+
 /**
  * The `integration.use` resource for what an integration supplies: `<integration>#<account>` when a connection with
  * a known account backs it, otherwise the bare integration ID (env keys, local config, the signed-out free tier).

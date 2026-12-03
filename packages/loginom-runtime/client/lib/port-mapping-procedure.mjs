@@ -179,7 +179,10 @@ export function resolveConfiguredOutputMapping(mapping,configured,native) {
     const matches=targets.filter(t=>{const s=t.source??t.exclusion_source;return s?.record_id===source.record_id&&s.field_id===source.field_id;});
     requireValue(matches.length===1,'One native output per configured source is required');
     const current=matches[0],name=field.name??(field.excluded&&current.excluded!==true?source.name:current.name),label=field.label??(field.excluded&&current.excluded!==true?(native.mapping_wizard==='DerivedDataSourceOutputSocketWizard'?source.name:source.label):current.label);
-    requireValue(field.excluded!==true||(source.required===false&&current.required===false),'Required or unverified output fields cannot be excluded');
+    if(field.excluded===true&&(source.required!==false||current.required!==false)) {
+      const required=value=>typeof value==='boolean'?String(value):'unverified';
+      throw new Error(`Required or unverified output fields cannot be excluded (source.required=${required(source.required)}, target.required=${required(current.required)})`);
+    }
     if(field.excluded===true&&native.mapping_wizard==='DerivedDataSourceOutputSocketWizard') {
       requireValue(current.inherited===false,'Inherited output fields cannot be excluded');
       requireValue(name===source.name&&label===source.name,'Excluded fields use their source name as name and label');

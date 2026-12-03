@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test"
+import { expect, type Page } from "@playwright/test"
 import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import { pageMessagesFrom, T0 } from "./app"
 import { loginomProductPlugin } from "./loginom-settings"
@@ -306,6 +306,15 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
       return options.onRpc?.(request)
     },
   })
+
+  // A completed turn with Loginom facts starts collapsed into its summary (C3.19); step actions belong to the
+  // expanded steps. A legacy step without those facts gets no summary and shows its actions directly.
+  const summary = page.getByRole("button", { name: /^Работал / })
+  await expect(summary.or(page.getByRole("button", { name: "Действия шага" }))).toBeVisible()
+  if (await summary.isVisible()) {
+    await summary.click()
+    await expect(summary).toHaveAttribute("aria-expanded", "true")
+  }
 
   return {
     ...conversation,

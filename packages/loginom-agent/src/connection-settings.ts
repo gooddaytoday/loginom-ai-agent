@@ -45,6 +45,7 @@ export function connectionSettings(
       hasPassword: view.hasPassword,
       state: view.state,
       ...(view.application ? { application: view.application } : {}),
+      ...(view.browser ? { browser: view.browser } : {}),
       failed: !!view.failure || view.state === "recoverable-error" || view.browser?.state === "failed",
       ...(view.failure === "LOGINOM_CREDENTIAL_KEY_MISSING" ? { secretServiceKeyMissing: true } : {}),
       ...(publicStandDisabled ? { publicStandDisabled: true } : {}),

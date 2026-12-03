@@ -13,11 +13,7 @@ const Card = lazy(async () => {
   return { default: PackageChangesCard }
 })
 
-function setup(
-  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
-  connection: PackageViewConnection,
-  openSchema: PackageSchemaNavigation["openPackage"],
-) {
+function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], schema: PackageSchemaNavigation, connection: PackageViewConnection) {
   ctx.add(TurnResultRenderer, {
     render(props) {
       const changes = createMemo(() => {
@@ -40,7 +36,7 @@ function setup(
             <Show when={changes()?.key === key && changes()?.review}>
               {(review) => (
                 <Suspense>
-                  <Card changes={review()} session={props.session} connection={connection} openSchema={openSchema} />
+                  <Card changes={review()} session={props.session} connection={connection} openSchema={schema.openChanges} openStoredSchema={schema.openPackage} />
                 </Suspense>
               )}
             </Show>

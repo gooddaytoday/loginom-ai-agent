@@ -17,7 +17,7 @@ import { packageCopySaveKey } from "../../loginom-runtime/src/package-copy-sourc
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
-import { WriteIntent, type WriteRecord } from "./connection/write-outcomes"
+import { stepWriteVerdict, WriteIntent, type WriteRecord } from "./connection/write-outcomes"
 import { graphSteps } from "./manual-edits"
 import { DockReply, LoginomReceiptIdentity, loginomReceiptId, loginomResultState } from "./loginom-result"
 import { Invocation } from "./step-progress"
@@ -116,7 +116,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
   const acquiring = new Map<string, string>()
   const state = { closed: false, stopping: undefined as Promise<void> | undefined }
   const pending = new Set<Promise<void>>()
-  const lostStepReplies = new Map<string, { operationId: string; generation: number; journalIds: string[] }>()
+  const lostStepReplies = new Map<string, { operationId: string; generation: number; journalIds: string[]; effect: "node" | "save" }>()
   async function abandon(run: NonNullable<ReturnType<typeof runs.get>>) {
     for (const id of run.active) await service.journal.settle(id, false)
     const retained = [...run.active].filter((id) => service.journal.pending().includes(id))
@@ -258,7 +258,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         }
         const result = await service.checkStepState(chat, check.operationId, lost?.generation)
         if (result === "owner_lost") throw Error("LOGINOM_REPLY_INVALID")
-        if (lost && result.state === "observed" && (result.retryAvailable || result.step.outcome === "completed")) {
+        if (lost && lost.effect !== "node" && result.state === "observed" && result.step.outcome === "released") {
+          reply({ id: data.id, result: { state: "unavailable", retryAvailable: false } })
+          return
+        }
+        if (lost && result.state === "observed" && stepWriteVerdict(result.step, result.retryAvailable)) {
           for (const id of lost.journalIds) await service.journal.settle(id, true)
           lostStepReplies.delete(chat)
           if (!service.journal.pending().length) {
@@ -576,6 +580,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
+          if (write) await service.verifyAcceptedWrite(write, runtime)
           if (write) await writes?.dispatch(write)
           if (cancelled || state.closed || run.released) {
             if (write?.status === "not_applied") await writes?.finish(write, "not_applied")
@@ -891,13 +896,16 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         const stepWrite = stepWriteTool(input.name, args)
         const lost = lostStepReplies.get(run.chat)
         if (stepWrite && lost) throw uncertainCall(lost.operationId)
+        const copyPreparation = input.name === prepareTool.name && args && typeof args === "object" &&
+          "copy_for_edit" in args && args.copy_for_edit === true
         const callArgs = stepWrite && input.name === "dock_action_run" && args && typeof args === "object"
           && (!("operation_id" in args) || args.operation_id === undefined)
           ? { ...args, operation_id: randomUUID() }
           : args
-        const stepId = stepWrite && callArgs && typeof callArgs === "object" && "operation_id" in callArgs
+        const requestedOperationId = callArgs && typeof callArgs === "object" && "operation_id" in callArgs
           && Schema.is(StepOperationId)(callArgs.operation_id)
           ? callArgs.operation_id : undefined
+        const stepId = stepWrite ? requestedOperationId : undefined
         const recovery = { id: undefined as string | undefined }
         const writes = service.writes
         let write: WriteRecord | undefined
@@ -951,6 +959,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             if (intent.effect === "control") {
               const pending = writes.pending(run.chat)
               if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&
+                (input.name !== "dock_operation_recover" || entry.effect === "node") &&
                 entry.receipt.owner === intent.owner && entry.receipt.operationID === intent.operationId)) throw uncertainCall()
             } else if (intent.effect !== "read") {
               const rollbackFailure = await service.rollbackPackageCopy(lease.generation, run.chat, runtime)
@@ -1009,6 +1018,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           const requestID = data.id
           const stepProgress = "stepProgress" in input && input.stepProgress === true
           if (writes && write) {
+            await service.verifyAcceptedWrite(write, runtime)
+            if (packageAborted()) throw Error("LOGINOM_RUN_ABORTED")
             if (!resumingWrite) await writes.dispatch(write)
             if (state.closed || run.released || run.packagePreparation?.signal.aborted ||
               (preparation?.waited && Date.now() >= preparation.deadline) || !service.hasRuntime(lease.generation, run.chat)) {
@@ -1040,6 +1051,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(write ? { writeReceipt: {
                 ...write.receipt,
                 ...(write.effect === "save" && { saveProof: { id: write.id, path: write.baseline.packagePath } }),
+                ...(write.operation === "dock_prepare" && write.copyRetryKey && { copyWriteID: write.id }),
               } } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
@@ -1069,32 +1081,44 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             typeof result !== "object" ||
             !("recoveryPending" in result) ||
             typeof result.recoveryPending !== "boolean" ||
+            ("prepared" in result && typeof result.prepared !== "boolean") ||
             ("readCleanupPending" in result && typeof result.readCleanupPending !== "boolean") ||
             !("result" in result)
           )
             throw new Error("LOGINOM_REPLY_INVALID")
           if (writes) {
             const step = Schema.is(StepReply)(result.result) ? result.result._meta.loginomFields : undefined
+            const verdict = step && stepWriteVerdict(step.step, step.step.outcome === "not_applied" || step.step.retryAvailable)
             if (write && !result.recoveryPending) {
-              if (stepWrite && step && step.operationId === stepId && step.step.outcome !== "check_required")
-                await writes.finish(write, step.step.outcome === "completed" ? "applied" : "not_applied", step.step)
+              if (stepWrite && step && step.operationId === stepId && verdict && (verdict !== "released" || write.effect === "node"))
+                await writes.finish(write, verdict, step.step)
               if (!stepWrite && "writeVerdict" in result && (result.writeVerdict === "applied"
                 || result.writeVerdict === "not_applied" && (!write.copyRetryKey || write.status !== "unknown")))
                 await writes.finish(write, result.writeVerdict)
             }
-            if (!write && input.name === "dock_node_wait" && step && step.step.outcome !== "check_required" && !result.recoveryPending) {
+            const checkedRelease = (input.name === "dock_operation_inspect" || input.name === "dock_operation_recover")
+              && verdict === "released"
+              && step?.operationId === requestedOperationId
+            if (!write && (input.name === "dock_node_wait" || checkedRelease) && step && verdict && !result.recoveryPending) {
               const entry = writes.find(run.chat, undefined, step.operationId)
               if (entry?.status === "unknown" && entry.receipt.fresh && entry.generation === lease.generation &&
+                (verdict !== "released" || entry.effect === "node") &&
                 "writeOwner" in result && result.writeOwner === entry.receipt.owner && writes.reserveCheck(entry)) {
-                try { await writes.finish(entry, step.step.outcome === "completed" ? "applied" : "not_applied", step.step) }
+                try { await writes.finish(entry, verdict, step.step) }
                 finally { writes.release(entry) }
               }
             }
           }
           const recoveryRequired = result.recoveryPending && !("activeWork" in result && result.activeWork === true)
-          if (recoveryRequired && !writes) await abandon(run)
-          if (recoveryRequired || ("readCleanupPending" in result && result.readCleanupPending === true))
+          if (recoveryRequired && write?.effect === "save") {
             service.markRuntimeStale(run.chat)
+            await service.retireRuntime(run.chat)
+            throw uncertainCall(stepId)
+          }
+          if (recoveryRequired && !writes) await abandon(run)
+          const readCleanupPending = "readCleanupPending" in result && result.readCleanupPending === true
+          if (recoveryRequired || readCleanupPending)
+            service.markRuntimeStale(run.chat, readCleanupPending ? "read-cleanup" : "uncertain")
           if (!writes && result.recoveryPending === false) {
             // Only this owner and runtime can prove completion of its prior async work.
             // Keep records durable across wait timeouts; a restart recovers them.
@@ -1123,7 +1147,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               .then(({ projectPackageReview }) => projectPackageReview(result.packageCopyReview))
               .catch(() => undefined)
             : undefined
-          const body = result.result
+          let body = result.result
+          if (input.name === prepareTool.name && "prepared" in result && result.prepared === true &&
+            !result.recoveryPending && Schema.is(DockReply)(body) &&
+            loginomResultState(body) === "completed" && service.takeReadCleanupRestart(run.chat))
+            body = { ...body, _meta: { ...body._meta, loginomWindowRestarted: true } }
           const manualEdits =
             pendingEdits && Schema.is(DockReply)(body) && loginomResultState(body) !== "failed" &&
             (Schema.is(LoginomReceiptIdentity)(body._meta?.loginom) ||
@@ -1156,6 +1184,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           reply({ id: data.id, result: body }, lease.generation)
         } catch (error) {
           if (error instanceof Error && error.message === "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED") {
+            service.markSampleCleanupPending(lease.generation, run.chat)
             if (writes && write) await writes.finish(write, "not_applied")
             if (recovery.id) {
               await service.journal.settle(recovery.id, true)
@@ -1165,7 +1194,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           if (writes && dispatched && write) {
             service.markRuntimeStale(run.chat)
-            throw uncertainCall(stepId)
+            throw uncertainCall(stepId ?? (copyPreparation ? write.receipt.operationID ?? undefined : undefined))
           }
           if (error instanceof Error && error.message === "LOGINOM_RUNTIME_UNAVAILABLE") throw error
           // A journal write failure precedes runtime dispatch and cannot establish
@@ -1174,6 +1203,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (stepId && dispatched) {
             lostStepReplies.set(run.chat, {
               operationId: stepId, generation: lease.generation, journalIds: [...run.active],
+              effect: input.name === "dock_action_run" ? "save" : "node",
             })
           }
           await abandon(run)

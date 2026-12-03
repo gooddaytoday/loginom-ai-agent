@@ -10,10 +10,19 @@ export async function writeCloseDiagnostics(directory, filename, rows, deadline)
   let writer
   try {
     writer = spawn(process.execPath, ["--input-type=module", "-e",
-      'import { appendFileSync } from "node:fs"; appendFileSync(process.argv[1], process.argv[2], { mode: 0o600 })',
-      join(directory, filename), rows.join("")], { stdio: "ignore", windowsHide: true })
+      `import { appendFile } from "node:fs/promises";
+      const ownerGone = () => process.kill(process.pid, "SIGKILL");
+      process.once("disconnect", ownerGone);
+      if (!process.connected) ownerGone();
+      try { await appendFile(process.argv[1], process.argv[2], { mode: 0o600 }); }
+      finally {
+        process.removeListener("disconnect", ownerGone);
+        if (process.connected) process.disconnect();
+      }`,
+      join(directory, filename), rows.join("")], { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true })
   } catch { return }
   writer.unref()
+  writer.channel.unref()
   await new Promise(resolve => {
     const done = () => { clearTimeout(timer); resolve() }
     const timer = setTimeout(() => { writer.kill("SIGKILL"); done() }, remaining).ref()
@@ -74,7 +83,7 @@ export async function closeManagedResources(state, requests, { deadline } = {}) 
     }
     record("bridge_ack", "fulfilled")
     const cleanup = bridge[0].value.package_cleanup
-    packageCleanupFailed = ["last_confirmed_own_save", "opened_saved_package", "unsaved_draft"].includes(cleanup?.policy)
+    packageCleanupFailed = ["last_confirmed_own_save", "opened_saved_package", "unsaved_draft", "user_confirmed_close"].includes(cleanup?.policy)
       && !(cleanup.status === "SKIPPED_UNPREPARED" && cleanup.policy === "last_confirmed_own_save"
         || cleanup.status === "SUCCEEDED" && cleanup.package_closed === true && cleanup.logged_out === true)
   }

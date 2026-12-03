@@ -46,6 +46,7 @@ const decodeRequest = Schema.decodeUnknownOption(Schema.Struct({ input: Schema.J
 const decodeRecord = Schema.decodeUnknownOption(Schema.Struct({ recordID: Schema.String }))
 
 const decodePath = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.String }))
+const decodeSaveSelection = Schema.decodeUnknownOption(Schema.Struct({ fingerprint: Schema.optionalKey(Schema.String) }))
 
 const evidence = (executionId: string, rowCount: number) => ({
   run: { kind: "executed", scope: "workspace", executionId },
@@ -56,11 +57,15 @@ const reviewFixture = fileURLToPath(new URL("../../../loginom-agent/test/fixture
 
 type Case = "changes" | "setting" | "large-setting" | "oversize-setting" | "replaced-import" | "large-replaced-import"
   | "oversize-replaced-import" | "hidden" | "ports" | "large-ports" | "range" | "union" | "credentials" | "fanout" | "snapshot-only"
+  | "encoding"
 
 function publishedReview(scenario: Case) {
   type Publication = {
     metadata: {
-      loginomPackageChanges?: { schemas?: { scope: string; before: JsonValue; after: JsonValue } }
+      loginomPackageChanges?: {
+        schemas?: { scope: string; before: JsonValue; after: JsonValue }
+        schemaPair?: { revision: string; before: JsonValue; after: JsonValue }
+      }
     }
   }
 
@@ -109,6 +114,7 @@ export async function setupPackageChanges(
     renames?: number
     newTimeline?: boolean
     review?: Case
+    wrongSchemaRevision?: boolean
     state?: ReturnType<typeof packageChangesState>
     onRpc?: MockServerConfig["onRpc"]
   } = {},
@@ -160,6 +166,12 @@ export async function setupPackageChanges(
 
   if (options.truncated) Object.assign(defaultReview, { summary: { added: 1, changed: 148, removed: 1 } })
   const review = options.review ? publishedReview(options.review) : defaultReview
+  if (options.wrongSchemaRevision) {
+    const pair = review && "schemaPair" in review ? review.schemaPair : undefined
+
+    if (!pair) throw Error("Expected a complete Save comparison")
+    pair.revision = "8".repeat(64)
+  }
 
   const messages = [
     userMessage([userText("Внеси улучшения в сценарий продаж.")]),
@@ -250,8 +262,8 @@ export async function setupPackageChanges(
         if (path) return { output: { path } }
       }
 
-      if (method === "save-version" && options.interrupted) {
-        const selected = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Struct({ fingerprint: Schema.optionalKey(Schema.String) }))(input))
+      if (method === "save-version" && options.interrupted === "draft") {
+        const selected = Option.getOrUndefined(decodeSaveSelection(input))
 
         state.outcome = { kind: "pending", action: "save-version", fingerprint: selected?.fingerprint }
 
@@ -264,10 +276,24 @@ export async function setupPackageChanges(
         return { output: state.outcome }
       }
 
+      if (method === "check-save" && outcome.action === "save-version") {
+        const { action, ...receipt } = outcome
+        state.outcome = { ...receipt, kind: "saved", fingerprint: savedFingerprint }
+
+        return { output: state.outcome }
+      }
+
       if (method === "save-version" || method === "check-save") {
         const output = {
           path: version, name: "Продажи — v2.lgp", fingerprint: savedFingerprint,
           recordID: String(++state.publications).padStart(64, "0"),
+        }
+
+        if (method === "save-version" && options.interrupted === "saved") {
+          const selected = Option.getOrUndefined(decodeSaveSelection(input))
+          state.outcome = { ...output, kind: "pending", action: "save-version", fingerprint: selected?.fingerprint }
+
+          return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
         }
 
         state.outcome = { kind: "saved", ...output }

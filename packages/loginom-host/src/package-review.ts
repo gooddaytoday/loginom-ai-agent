@@ -118,6 +118,10 @@ export const PackageReview = Schema.Struct({
   schemas: Schema.optionalKey(
     Schema.UndefinedOr(reviewSchemas).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
   ),
+  schemaPair: Schema.optionalKey(
+    Schema.UndefinedOr(Schema.Struct({ revision: CopyRevision, before: Schema.Json, after: Schema.Json }))
+      .pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  ),
   comparison: Schema.optionalKey(Schema.Struct({ original: PackageRun, copy: PackageRun })),
 })
 

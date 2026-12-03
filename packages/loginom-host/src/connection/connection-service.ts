@@ -577,10 +577,10 @@ export async function connectionService(
   await loadProfile()
   return {
     beginClose,
-    // Launcher-only update gate. Keep lease activity out of the public settings API.
-    updateWorkState() {
+    // Internal quit and update gate. Keep lease activity out of the public settings API.
+    updateWorkState(uncheckedTasks?: ReadonlySet<string>) {
       return {
-        activeWork: [...leases.values()].some((lease) => lease.active),
+        activeWork: [...leases.values()].some((lease) => lease.active && !uncheckedTasks?.has(lease.task)),
         unsettledWork: [...leases.values()].some((lease) => lease.recovery) || Boolean(recovery?.pending().length),
       }
     },

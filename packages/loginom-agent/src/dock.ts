@@ -31,7 +31,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Global } from "@opencode/util/global"
 import { Option, Schema } from "effect"
 import { local, type Profile } from "./access"
-import { exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
+import { confirmedLocalExport, exportRecord, fullExportDestination, missingExportReceipt, type exportReceipts } from "./export-receipts"
 import { exactScanReceipt } from "./file-profile-core"
 import type { ServiceHost } from "./host"
 import { permissionFailure, type localFiles } from "./local-file"
@@ -395,12 +395,14 @@ export async function dockTools(input: {
           toolCallId: call.id,
           operation: { operationId, state: "settled" },
           host: fields,
-        })
+        }, name === "dock_prepare" && forwarded.copy_for_edit === true ? operationId : undefined)
       })
     const fields: Readonly<Record<string, unknown>> = Option.getOrUndefined(decodeHostFields(result._meta?.loginomFields)) ?? {}
     const { export: candidate, ...host } = fields
     const file = !result.isError && task ? Option.getOrUndefined(decodeExport(candidate)) : undefined
-    const recorded = file ? input.recordExport(call.sessionID, task, exportRecord(file)) : undefined
+    const recorded = file
+      ? input.recordExport(call.sessionID, task, exportRecord(file), confirmedLocalExport(file, result._meta?.outputFiles))
+      : undefined
     const schemaRef = name === "dock_prepare" ? decodeSchemaRef(host) : undefined
     if (schemaRef?._tag === "Some" && forwarded.intent !== "existing_workflow") {
       // A new package supersedes the previous local file. Storage failure does not invalidate the prepared window.
@@ -450,15 +452,22 @@ export function prepareOperationId(callId: string) {
   return stepOperationIdPattern.test(callId) ? callId : "call:" + createHash("sha256").update(callId, "utf16le").digest("hex")
 }
 
-export function dockHostFailure(cause: unknown, generation?: Lease["generation"], feed?: LoginomMetadataInput) {
+export function dockHostFailure(
+  cause: unknown,
+  generation?: Lease["generation"],
+  feed?: LoginomMetadataInput,
+  copyOperationId?: string,
+) {
   const message = hostErrorText(cause)
   const { error: code, details } = hostFailure(cause)
   const metadata = { ...(generation === undefined ? {} : { generation }), isError: true }
 
-  if (details && "operationId" in details && details.operationId) {
-    const loginom = decodeLoginomMetadata(uncertainStep(details.operationId), feed && {
+  const reportedId = details && "operationId" in details ? details.operationId : undefined
+  const operationId = reportedId ?? (code === "LOGINOM_CALL_UNCERTAIN" ? copyOperationId : undefined)
+  if (operationId) {
+    const loginom = decodeLoginomMetadata(uncertainStep(operationId), feed && {
       ...feed,
-      operation: { operationId: details.operationId, state: "settled" },
+      operation: { operationId, state: "settled" },
     })
 
     return new Tool.Error({ message, metadata: { ...metadata, loginom } })
@@ -493,7 +502,8 @@ export async function dockToolResult(
         }
       : fields
   const notice = host && typeof host === "object" && "manualEdits" in host ? manualEditNotice(host.manualEdits) : undefined
-  const content = notice ? [notice, body].filter(Boolean).join("\n\n") : body
+  const windowRestarted = result._meta?.loginomWindowRestarted === true
+  const content = [windowRestarted ? "Окно Loginom перезапущено" : undefined, notice, body].filter(Boolean).join("\n\n")
   const operationId = notice && state !== "failed" ? loginomReceiptId(result) : undefined
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,
@@ -527,6 +537,7 @@ export async function dockToolResult(
     content: images.length ? [{ type: "text", text: content }, ...images] : content,
     metadata: {
       ...metadata,
+      ...(windowRestarted && { loginomWindowRestarted: true }),
       ...(review ? { loginomPackageChanges: { v: 1, ...feed?.packageReview, ...review } } : {}),
       ...(destination && { [fullExportDestination]: destination }),
       ...(feed?.missingExport ? { [missingExportReceipt]: feed.missingExport } : {}),

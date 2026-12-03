@@ -13,8 +13,8 @@ import { ReadFolder, StoredPackage } from "./package-folder"
 import { ReadReferences } from "./package-references-contract"
 import { UploadInput } from "./package-upload"
 import { WindowChat, WindowPlacement } from "./browser-window"
-import { WriteOutcomeInput, WriteOutcomeResult, writeStep } from "./connection/write-outcomes"
-import { ResumeWriteCheck, StepOperationId } from "./step-state"
+import { writeStep } from "./connection/write-outcomes"
+import { ResumeWriteCheck, StepOperationId, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult } from "./step-state"
 import { PackageRecheck, PackageViewRequest } from "./package-access"
 import { PackageQuitAttempt, PreparePackageQuit } from "./package-quit"
 
@@ -271,7 +271,8 @@ async function dispatch(message: unknown) {
       }
       return
     }
-    if (message.method === "loginom.write-outcome.check" || message.method === "loginom.write-outcome.checkBeforeContinue") {
+    if (message.method === "loginom.write-outcome.check" || message.method === "loginom.write-outcome.accept" ||
+        message.method === "loginom.write-outcome.checkBeforeContinue") {
       const host = state.host
       const controller = new AbortController()
       cancellable.set(message.id, controller)
@@ -279,6 +280,10 @@ async function dispatch(message: unknown) {
         if (message.method === "loginom.write-outcome.check") {
           const value = Schema.decodeUnknownSync(WriteOutcomeInput)(input)
           return reply({ id: message.id, result: await checkWriteOutcome(host, value, controller.signal) })
+        }
+        if (message.method === "loginom.write-outcome.accept") {
+          const value = Schema.decodeUnknownSync(WriteOutcomeAccept)(input)
+          return reply({ id: message.id, result: await checkWriteOutcome(host, value, controller.signal, true) })
         }
         const { sessionID } = Schema.decodeUnknownSync(ResumeWriteCheck)(input)
         const journal = host.writes
@@ -288,7 +293,11 @@ async function dispatch(message: unknown) {
           await checkWriteOutcome(host, { sessionID, writeID: entry.id }, controller.signal)
         }
         controller.signal.throwIfAborted()
-        reply({ id: message.id, result: { ready: journal.unsettled(chat).length === 0 } })
+        reply({ id: message.id, result: {
+          ready: journal.unsettled(chat).length === 0,
+          ...(journal.hasAcceptance(chat, "save") && { resolvedByUser: true }),
+          ...(journal.hasAcceptance(chat, "package") && { resolvedCopyByUser: true }),
+        } })
       } finally {
         cancellable.delete(message.id)
       }
@@ -319,16 +328,24 @@ async function dispatch(message: unknown) {
   }
 }
 
-async function checkWriteOutcome(host: Awaited<ReturnType<typeof createLoginomHost>>, input: typeof WriteOutcomeInput.Type, signal: AbortSignal): Promise<typeof WriteOutcomeResult.Type> {
+async function checkWriteOutcome(
+  host: Awaited<ReturnType<typeof createLoginomHost>>,
+  input: typeof WriteOutcomeInput.Type,
+  signal: AbortSignal,
+  accept = false,
+): Promise<typeof WriteOutcomeResult.Type> {
   signal.throwIfAborted()
   const journal = host.writes
-  const entry = journal?.find(createHash("sha256").update(input.sessionID).digest("hex"), input.writeID, input.operationId)
+  const entry = journal?.find(createHash("sha256").update(input.sessionID).digest("hex"), input.writeID, input.operationId, input.callID)
   if (!journal || !entry) return { status: "unknown" }
   const operationId = entry.receipt.operationID
   const ref = { writeID: entry.id, ...(Schema.is(StepOperationId)(operationId) ? { operationId } : {}) }
   if (journal.active(entry)) return { ...ref, status: "unknown", step: writeStep("unknown") }
-  if (entry.status !== "unknown") return { ...ref, status: entry.status, step: entry.step ?? writeStep(entry.status) }
-  const { observation, ...result } = await host.checkRecordedStep(entry, signal)
+  if (!accept && entry.status !== "unknown") return {
+    ...ref, status: entry.status, step: entry.step ?? writeStep(entry.status),
+    ...(entry.status === "resolved_by_user" && { acceptAvailable: journal.canReaccept(entry) }),
+  }
+  const { observation, ...result } = await host.checkRecordedStep(entry, signal, accept)
   return { ...ref, ...result }
 }
 

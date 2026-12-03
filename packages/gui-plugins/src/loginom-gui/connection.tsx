@@ -392,15 +392,15 @@ export function createConnection(ctx: Parameters<Plugin.Setup<typeof definition>
         <Popover.Trigger
           type="button"
           aria-label={ctx.t("connectionStatus")}
-          aria-description={page().connected ? undefined : ctx.t("disconnected")}
+          aria-description={page().reachable ? undefined : ctx.t("disconnected")}
           class="flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs text-text-base hover:bg-surface-raised-base-hover"
         >
-          <span aria-hidden="true" class={page().connected ? "text-v2-state-fg-success" : "text-v2-state-fg-warning"}>
+          <span aria-hidden="true" class={page().reachable ? "text-v2-state-fg-success" : "text-v2-state-fg-warning"}>
             <ctx.ui.Icon name="status-dot" />
           </span>
           <span class="flex flex-col items-start leading-3 sm:flex-row sm:items-center sm:gap-1">
             <span>{ctx.t("title")}</span>
-            <Show when={!page().connected}><span>{ctx.t("disconnected")}</span></Show>
+            <Show when={!page().reachable}><span>{ctx.t("disconnected")}</span></Show>
           </span>
         </Popover.Trigger>
         <Popover.Portal>

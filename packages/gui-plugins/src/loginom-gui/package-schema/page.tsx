@@ -1,10 +1,15 @@
-import { usePlugin, type Plugin } from "@opencode/plugin/gui"
+import { usePlugin, type MountedSession, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type Accessor, type JSX } from "solid-js"
+import { linkKey, schemaNodeChanges, workflowAt } from "../compare-schemas"
+import { FactsTable, PackageChangesCard } from "../package-changes"
+import { nodeRows } from "../package-changes-data"
+import type { PackageViewConnection } from "../package-view"
 import type { PackageSelection } from "../contract"
 import type { PackageCopy } from "../copy"
-import type { Node, Port } from "./contract"
+import { profileDirectory } from "../profile-service"
+import { guid, PackageSchema, type Node, type Port } from "./contract"
 import { buildDiagram, cardHeight, cardWidth, componentKey, componentName, nativePortKey, type Diagram } from "./graph"
 import { settings } from "./settings"
 import type definition from "../index"
@@ -200,6 +205,46 @@ function WorkflowView(props: {
           .map((model) => model.label)
   }
 
+  const comparison = () => props.state.comparison
+  const diff = () => comparison()?.changes.schemaDiff
+  const showingChanges = () => comparison()?.mode === "after"
+  const changes = createMemo(() => comparison()?.changes)
+
+  const rows = createMemo(() => {
+    const current = changes()
+
+    return new Map(current ? nodeRows(current, props.t).map((row) => [guid(row.guid) ?? row.guid, row]) : [])
+  })
+  const marks = createMemo(() => {
+    const pair = diff()
+
+    return pair ? schemaNodeChanges(pair) : undefined
+  })
+
+  const changeMark = (node: Node) => {
+    if (!showingChanges() || !node.guid || node.boundary_role) return
+
+    return marks()?.get(node.guid)?.kind ?? (rows().get(node.guid)?.kind === "changed" ? "changed" : undefined)
+  }
+
+  const selectedChange = () => {
+    const guid = selection()?.guid
+
+    if (showingChanges() && guid) return rows().get(guid)
+  }
+
+  const description = (node: Node) => {
+    const mark = changeMark(node)
+
+    if (mark) return props.t(`schema.${mark}`)
+  }
+
+  const originalEdges = createMemo(
+    () => new Set(workflowAt(diff()?.before.workflows ?? [], path())?.links.map(linkKey)),
+  )
+
+  const currentEdges = createMemo(() => new Set(workflowAt(diff()?.after.workflows ?? [], path())?.links.map(linkKey)))
+
   const [overflow, setOverflow] = createSignal(false)
 
   return (
@@ -210,7 +255,7 @@ function WorkflowView(props: {
           <Show when={!props.embedded}>
             <h2>{packageName()}</h2>
           </Show>
-          <p class="loginom-schema-muted">{props.t(snapshot().source)}</p>
+          <p class="loginom-schema-muted">{comparison() ? props.t("changes.copy") : props.t(snapshot().source)}</p>
           <Show when={snapshot().source === "window"}>
             <p class="loginom-schema-muted">{props.t("windowScope")}</p>
           </Show>
@@ -237,6 +282,39 @@ function WorkflowView(props: {
           )}
         </Show>
       </header>
+      <Show when={comparison()}>
+        {(change) => (
+          <div class="loginom-schema-toggle" role="group" aria-label={props.t("schema.mode")}>
+            <Button
+              type="button"
+              size="small"
+              variant={change().mode === "after" ? "outline" : "ghost"}
+              aria-pressed={change().mode === "after"}
+              onClick={() => props.dispatch({ type: "mode", mode: "after" })}
+            >
+              {props.t("schema.withChanges")}
+            </Button>
+            <Button
+              type="button"
+              size="small"
+              variant={change().mode === "before" ? "outline" : "ghost"}
+              aria-pressed={change().mode === "before"}
+              onClick={() => props.dispatch({ type: "mode", mode: "before" })}
+            >
+              {props.t("schema.asBefore")}
+            </Button>
+          </div>
+        )}
+      </Show>
+      <Show when={showingChanges()}>
+        <div class="loginom-schema-section loginom-schema-legend">
+          <span class="is-added">{props.t("schema.added")}</span>
+          <span class="is-changed">{props.t("schema.changed")}</span>
+          <span class="is-removed">{props.t("schema.removed")}</span>
+          <span class="loginom-schema-link-key is-added">{props.t("schema.linkAdded")}</span>
+          <span class="loginom-schema-link-key is-removed">{props.t("schema.linkRemoved")}</span>
+        </div>
+      </Show>
       <Show when={props.packageCopy !== undefined}>
         <PackagePath value={props.packageCopy} t={props.t} copy={props.copyPackage} />
       </Show>
@@ -256,7 +334,9 @@ function WorkflowView(props: {
             <div
               class="loginom-schema-viewport"
               role="region"
-              aria-label={props.t("schema")}
+              aria-label={props.t(
+                comparison() ? (showingChanges() ? "schema.graphAfter" : "schema.graphBefore") : "schema",
+              )}
               tabIndex={0}
               ref={(element) => {
                 const observer = new ResizeObserver(() => setOverflow(element.scrollWidth > element.clientWidth))
@@ -285,6 +365,10 @@ function WorkflowView(props: {
 
                       return (
                         <path
+                          classList={{
+                            "is-added": showingChanges() && !originalEdges().has(linkKey(link.link)),
+                            "is-removed": showingChanges() && !currentEdges().has(linkKey(link.link)),
+                          }}
                           d={`M${from.x} ${from.y}C${from.x + bend} ${from.y} ${to.x - bend} ${to.y} ${to.x} ${to.y}`}
                         />
                       )
@@ -304,6 +388,11 @@ function WorkflowView(props: {
                       <>
                         <Show when={marked(item.node)}>
                           <span class="loginom-schema-mark">{props.t("finding")}</span>
+                        </Show>
+                        <Show when={changeMark(item.node)}>
+                          {(mark) => (
+                            <span class={`loginom-schema-mark is-${mark()}`}>{props.t(`schema.${mark()}`)}</span>
+                          )}
                         </Show>
                         <Icon name="branch" />
                         <strong>{title}</strong>
@@ -355,8 +444,12 @@ function WorkflowView(props: {
                         classList={{
                           "is-marked": marked(item.node),
                           "is-submodel": componentKey(item.node) === "modelgeneric",
+                          "is-added": changeMark(item.node) === "added",
+                          "is-changed": changeMark(item.node) === "changed",
+                          "is-removed": changeMark(item.node) === "removed",
                         }}
                         aria-label={title}
+                        aria-description={description(item.node)}
                         aria-pressed={props.state.selected === index}
                         style={style}
                         ref={(element) => {
@@ -396,8 +489,27 @@ function WorkflowView(props: {
         )}
       </Show>
       <div class="loginom-schema-section" ref={details}>
-        <Show when={selection() && diagram()} fallback={props.t("select")}>
-          {(current) => <NodeDetails diagram={current()} index={props.state.selected ?? -1} t={props.t} />}
+        <Show when={selectedChange()} fallback={
+          <Show when={selection() && diagram()} fallback={props.t("select")}>
+            {(current) => <NodeDetails diagram={current()} index={props.state.selected ?? -1} t={props.t} />}
+          </Show>
+        }>
+          {(change) => (
+            <>
+              <h3>{selection()?.label}</h3>
+              <Show when={change().facts.length}>
+                <FactsTable facts={change().facts} component={change().component} />
+              </Show>
+              <Show when={change().settingsUnavailable}>
+                <p class="loginom-schema-muted">{props.t("facts.settingsUnavailable")}</p>
+              </Show>
+              <Show when={change().linkChanges.length}>
+                <ul aria-label={props.t("facts.linkChanges")}>
+                  <For each={change().linkChanges}>{(entry) => <li>{entry}</li>}</For>
+                </ul>
+              </Show>
+            </>
+          )}
         </Show>
         <Show when={props.copyText && selection()}>
           {(node) => (
@@ -439,6 +551,8 @@ type DiagramProps = {
   packageCopy?: Accessor<PackageCopy | undefined>
   copyPackage?: () => void
   copyText?: (text: string) => void
+  comparisonSession?: MountedSession
+  viewConnection?: PackageViewConnection
 }
 
 function SchemaDiagram(props: DiagramProps) {
@@ -488,7 +602,22 @@ function SchemaDiagram(props: DiagramProps) {
         </div>
       </Show>
       <Show when={props.back && props.state().status !== "closed"}>
-        <footer class="loginom-schema-section">
+        <footer class="loginom-schema-section" classList={{ "loginom-schema-actions": !!ready()?.comparison }}>
+          <Show when={props.comparisonSession}>
+            {(session) => (
+              <Show when={ready()?.comparison?.changes} keyed>
+                {(changes) => (
+                  <PackageChangesCard
+                    changes={changes}
+                    session={session()}
+                    connection={props.viewConnection}
+                    actionsOnly
+                    onSaved={() => props.dispatch({ type: "mode", mode: "after" })}
+                  />
+                )}
+              </Show>
+            )}
+          </Show>
           <Button type="button" variant="neutral" onClick={props.back}>
             {props.t("back")}
           </Button>
@@ -499,11 +628,21 @@ function SchemaDiagram(props: DiagramProps) {
 }
 
 export default function SchemaPage(props: DiagramProps & { packageView?: JSX.Element }) {
+  const changes = () => {
+    const current = props.state()
+
+    if (current.status === "ready") return current.comparison?.changes
+  }
+
   return (
     <main class="loginom-schema-page">
       <div class="loginom-schema-content">
         <p class="loginom-schema-muted">{props.t("loginom")}</p>
-        <h1>{props.t("packages")}</h1>
+        <h1>
+          <Show when={changes()} fallback={props.t("packages")}>
+            {(changes) => props.t("schema.changesTitle", { name: changes().packageName })}
+          </Show>
+        </h1>
         {props.packageView}
         <SchemaDiagram {...props} />
       </div>

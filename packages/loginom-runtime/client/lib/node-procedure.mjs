@@ -511,7 +511,8 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         deadline:operation.deadline});
       const envelope=`async page=>{const r=await (${code})(page);return {status:r.status,action_key:${JSON.stringify(actionKey)},action_revision:'1',operation_id:${JSON.stringify(id)},phase:'port_open',effect_possible:r.effect_possible,cleanup_complete:r.cleanup_complete,output:r,error:r.error?{code:'OUTPUT_PORT_OPEN_UNCONFIRMED',message:r.error}:null,trace:r.trace}}`;
       let result;
-      try{result=await execute(wrapMutation(envelope,{id,signature,action_key:actionKey}),{timeout:Math.max(1,operation.deadline-now())});}
+      // Leave time for input opening cleanup and receipt delivery at the native deadline.
+      try{result=await execute(wrapMutation(envelope,{id,signature,action_key:actionKey}),{timeout:Math.max(1,operation.deadline-now())+(direction==='input'?5000:0)});}
       catch(error){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw error;}
       if(result.operation_id!==id||result.action_key!==actionKey){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw Error('Port opening receipt identity differs');}
       operation.cleanupConfirmed=result.cleanup_complete===true;operation.nodeEffectPossible ||= result.effect_possible===true;
@@ -672,16 +673,22 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           }
           // Retain only bounded, non-content diagnostics: a root refusal must
           // not disappear behind a generic exception or leave usable refs.
+          const trace=Array.isArray(roots.trace)?roots.trace.slice(-12).map(e=>({event:String(e.event??'').slice(0,100),
+            ...(typeof e.limit_kind==='string'?{limit_kind:e.limit_kind.slice(0,40)}:{}),
+            ...(e.event==='ui_scan_limit'&&e.scan_stage==='import_definitions'?{scan_stage:e.scan_stage}:{})})):[];
+          const advice=roots.error?.code==='UI_SCAN_LIMIT'
+            &&trace.some(e=>e.event==='ui_scan_limit'&&e.limit_kind==='elements'&&e.scan_stage==='import_definitions')
+            ? 'Reduce the number of source columns before retrying.' : null;
           const outcome={status:roots.status,action_key:roots.action_key,phase:roots.phase,
             effect_possible:roots.effect_possible,cleanup_complete:roots.cleanup_complete,
-            error:{code:typeof roots.error?.code==='string'?roots.error.code.slice(0,100):null},
+            error:{code:typeof roots.error?.code==='string'?roots.error.code.slice(0,100):null,...(advice?{message:advice}:{})},
             binding_reason:['surface_unavailable','document','receipt','workflow_unbound','tab','package_or_workflow','node_guid','navigation','graph_binding','graph_node','wizard_model','views_model','views_binding','surface_ambiguous']
               .find(reason=>roots.error?.message?.endsWith(': '+reason))??null,
             surface_pending:roots.output?.prepared_node_context?.surface_pending===true,
-            trace:Array.isArray(roots.trace)?roots.trace.slice(-12).map(e=>({event:String(e.event??'').slice(0,100),
-              ...(typeof e.limit_kind==='string'?{limit_kind:e.limit_kind.slice(0,40)}:{})})):[]};
+            trace};
           await entry('node_observation_refused',{step,sample,internal_operation_id:id,condition,stage:'roots',outcome});
-          const error=new Error('Node procedure roots could not be observed'+(outcome.error.code?': '+outcome.error.code:''));
+          const error=new Error('Node procedure roots could not be observed'+(outcome.error.code?': '+outcome.error.code:'')
+            +(advice?'. '+advice:''));
           error.nodeObservationRefusal=outcome;
           throw error;
         }

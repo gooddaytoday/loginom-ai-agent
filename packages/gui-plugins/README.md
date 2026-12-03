@@ -122,7 +122,7 @@ createKeyed(ctx.use(Changes), (changes) =>
 
 ### The routed session
 
-Built-in window plugins can register `BeforeSessionClose` to check all conversations in a close or delete request. The guard can return a callback for package changes. The host calls those callbacks after every guard approves, and aborts the request when the owner dismisses the confirmation. The `session.timeline.end` built-in slot shows content below the messages.
+Built-in window plugins can register `BeforeSessionClose` to check all conversations in a close or delete request. The guard can return a callback that applies package changes for the supplied conversations. After every guard approves, the host applies the decisions for each tree as its deletion begins. Dismissing a confirmation aborts the request. The `session.timeline.end` built-in slot shows content below the messages.
 
 ```mermaid
 flowchart LR
@@ -247,6 +247,14 @@ keys, which address each call within its message. An edit can omit a redundant d
 display metadata. The app preserves the original transcript and displays it normally
 when the renderer is unavailable. The host restricts the narrow-screen slot, timeline preset access and `ToolRenderer` to
 built-in plugins.
+
+Built-ins can also register `TurnPresentation` with `ctx.add(TurnPresentation, { describe })`. The callback
+receives the assistant messages for a turn and either its current todos or elapsed duration. It can return a
+localized plan or summary for both timelines. The window host accepts registrations only from built-in plugins.
+Include the IDs of all foldable tool parts, independently of the summary label. Omit IDs for rows that still present useful data,
+such as confirmed node output and exports. The timeline owns disclosure, detail presets and navigation to hidden activity.
+A summary can also provide a footer for settled turns. Use `createLatest` for footer data and
+`client.experimental.rpc.session.call` for methods that belong to the instance that owns the session.
 
 [Lifetimes](#lifetimes) shows `createKeyed` in files.
 
@@ -387,11 +395,17 @@ contribution boundary. Renderers receive the mounted session, prompt ID, associa
 | `ctx.embeds` (main)          | `Embeds`                                                                           | `create(view, window)` places a web page                         |
 | `ctx.cli` (main)             | `Cli`                                                                              | The opencode CLI the app runs                                    |
 
+Use `ctx.desktop?.reveal(path, { checkOnly: true })` to check whether a local path can be revealed without opening it.
+Call `reveal(path)` on the user's action. Use `createLatest` for checks that refresh while the timeline is visible.
+Export cards get the path from the current local session's `loginom.exports.localFile` RPC. The artifact journal
+binds it to the producing session. Transcript metadata supplies the card's display data.
+
 ### Built-in only
 
 `ShellNavigation` replaces the local Desktop sidecar's conversation navigation. Register it with
 `ctx.add(ShellNavigation, navigation)` from `@opencode/plugin/gui/builtin`; the host rejects external registrations.
-Its render input supplies live inventories, on-demand project history, and navigation actions. A cancelled project
+Its render input supplies live inventories, on-demand project history, and navigation actions. Session removal runs
+the shell's close checks for all supplied roots before deleting any of them. A cancelled project
 creation can forget its metadata after removing the newly allocated empty folder. The draft policy chooses
 an empty private directory when the user is not in a project, honors the host's timeout signal, and discards that
 directory when a draft is closed or promoted. An explicit project directory is never removed by the policy.

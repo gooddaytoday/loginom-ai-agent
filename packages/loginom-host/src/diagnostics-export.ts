@@ -97,6 +97,27 @@ export type DiagnosticsInput = {
 type Source = { name: string; priority: number; entry?: DiagnosticsEntry; chat?: unknown }
 const MAX_DUMP_BYTES = 8 * 1024 * 1024
 
+export function administratorReport(input: {
+  network: "online" | "device" | null
+  policy: "absent" | "present" | "invalid"
+  address: string
+  model: string | null
+  knownSecrets: readonly string[]
+}) {
+  const clean = (value: string) => {
+    if (hasReportSecret(value, input.knownSecrets) || hasExportSecret(value)) return "[redacted]"
+    return value
+  }
+  const url = URL.canParse(input.address) ? new URL(input.address) : undefined
+  const address = url && (url.protocol === "http:" || url.protocol === "https:") ? url.origin : null
+  return JSON.stringify({
+    network: input.network,
+    policy: input.policy,
+    loginom: address && clean(address),
+    model: input.model && clean(input.model),
+  }, null, 2) + "\n"
+}
+
 function readWhole(path: string, limit: number) {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
@@ -259,12 +280,15 @@ export function exportHome(input: string | TrackedRedaction, home = homedir()) {
   return text.value
 }
 
+function urlVariants(value: string) {
+  return [encodeURIComponent(value.toWellFormed()), new URLSearchParams({ v: value }).toString().slice(2)]
+}
+
 function textVariants(value: string) {
   const json = JSON.stringify(value).slice(1, -1)
   return [
     value,
-    encodeURIComponent(value),
-    new URLSearchParams({ v: value }).toString().slice(2),
+    ...urlVariants(value),
     json,
     JSON.stringify(json).slice(1, -1),
   ]
@@ -273,6 +297,18 @@ function textVariants(value: string) {
 function variants(value: string) {
   const base64 = Buffer.from(value).toString("base64")
   return new Set([...textVariants(value), base64, base64.replace(/=+$/, ""), Buffer.from(value).toString("base64url")])
+}
+
+function hasReportSecret(text: string, values: readonly string[]) {
+  const normalized = text.replace(/%[\da-f]{2}/gi, (escape) => escape.toUpperCase())
+  for (const value of values) {
+    if (!value) continue
+    for (const variant of variants(value)) if (text.includes(variant)) return true
+    for (const variant of urlVariants(value)) {
+      if (variant.includes("%") && normalized.includes(variant)) return true
+    }
+  }
+  return false
 }
 
 function archiveSecretMask(values: string[], users: string[], allowed: readonly string[]) {
@@ -650,13 +686,18 @@ export async function profileSecrets(input: {
     }
     // Never create profile directories: read only an existing store. Any entry
     // counts: the store refuses a linked record, which is then reported unavailable.
-    if (lstatSync(join(directory, "connection.json"), { throwIfNoEntry: false }) || history.length) {
+    if (
+      lstatSync(join(directory, "connection.json"), { throwIfNoEntry: false }) ||
+      lstatSync(join(directory, "pending.json"), { throwIfNoEntry: false }) ||
+      history.length
+    ) {
       const store = input.codec && connectionStore(directory, input.codec)
       // Every generation, not only the active one: an older chat may echo the
       // login and password of an account the profile used before.
       const reads = store
         ? [
             () => store.read(),
+            () => store.pending(),
             ...history
               .filter((name) => /^\d+\.json$/.test(name))
               .map((name) => () => store.staged(Number(name.slice(0, -5)))),
@@ -716,7 +757,7 @@ export async function profileSecrets(input: {
     }
   }
   return {
-    secrets: [...new Set(secrets.filter((value) => typeof value === "string" && value.length >= 4))],
+    secrets: [...new Set(secrets.filter((value) => typeof value === "string" && value.length > 0))],
     users,
     status,
     retiredAt,
