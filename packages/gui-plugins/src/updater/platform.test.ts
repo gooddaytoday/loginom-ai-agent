@@ -12,8 +12,6 @@ type Reply = { location: string } | { status: number; body?: string }
 
 type Filter = (details: { url: string }, callback: (response: { cancel?: boolean }) => void) => void
 
-const sessions = new Map<string, FakeSession>()
-
 const requests: FakeRequest[] = []
 
 const network = { reply: (_url: string): Reply => ({ status: 404 }) }
@@ -86,13 +84,14 @@ const electron = {
     },
   },
   session: {
-    fromPartition: (partition: string) => {
-      const existing = sessions.get(partition)
+    partitions: new Map<string, FakeSession>(),
+    fromPartition(partition: string) {
+      const existing = this.partitions.get(partition)
 
       if (existing) return existing
 
       const created = new FakeSession(partition)
-      sessions.set(partition, created)
+      this.partitions.set(partition, created)
 
       return created
     },
@@ -166,7 +165,7 @@ test("UPDATE-01: the updater session refuses requests and redirects outside a ma
     "LOGINOM_UPDATE_REDIRECT_INVALID",
   )
   // electron-updater's own `netSession`, which also carries its installer download.
-  const updater = sessions.get("electron-updater")
+  const updater = electron.session.partitions.get("electron-updater")
   expect(requests.map((request) => [request.options.session, request.options.redirect, request.followed])).toEqual([
     [updater, "manual", []],
   ])
@@ -221,7 +220,7 @@ test.each([
     request.on("error", (error) => errors.push(error.message))
     request.end()
 
-    expect(sessions.get("loginom-wsl-downloads")?.filter).toBeUndefined()
+    expect(electron.session.partitions.get("loginom-wsl-downloads")?.filter).toBeUndefined()
     expect(errors).toEqual(scenario.followed ? [] : ["LOGINOM_UPDATE_REDIRECT_INVALID"])
     expect(requests.at(-1)?.followed).toEqual(scenario.followed ? [scenario.location] : [])
   },
