@@ -21,8 +21,8 @@ export async function savedCopySnapshot(context, path, binding = {}) {
   const read = async () => {
     const handle = await page.evaluateHandle(savedFile, { ...binding, path, verifyStableStream: true, snapshot: true });
     try {
-      const version = await handle.evaluate(value => value && ({size:value.size,time:value.time}));
-      if (!version) return null;
+      const version = await handle.evaluate(value => !value || value.missing ? value : {size:value.size,time:value.time});
+      if (!version || version.missing) return version;
       const hash = createHash('sha256');
       let remaining = version.size;
       while (remaining > 0) {
@@ -34,14 +34,16 @@ export async function savedCopySnapshot(context, path, binding = {}) {
       }
       return await handle.evaluate(reader => reader.stable()) ? { ...version, sha256: hash.digest('hex') } : null;
     } finally {
-      try { await handle.evaluate(reader => reader?.close()); }
+      try { await handle.evaluate(reader => reader?.close?.()); }
       finally { await handle.dispose(); }
     }
   };
   try {
     const first = await read();
     const fresh = first && await read();
-    if (fresh && fresh.sha256 === first.sha256 && fresh.size === first.size && fresh.time === first.time) return fresh;
+    if (first?.missing && fresh?.missing) return fresh;
+    if (first && fresh && !first.missing && !fresh.missing &&
+        fresh.sha256 === first.sha256 && fresh.size === first.size && fresh.time === first.time) return fresh;
   } catch {
     // An interrupted or unbound stream is never an accepted version.
   }
@@ -110,6 +112,8 @@ async function savedFile({ path, limit = Number.MAX_SAFE_INTEGER, origin, pathna
   };
   const before = await fileVersion();
   const size = before?.size;
+  if (snapshot && !before && ownsSession() && await storage.FileExists(path) === false && ownsSession())
+    return {missing:true};
   if (!ownsSession() || !Number.isSafeInteger(size) || size < 1 || size > limit) return null;
   if (snapshot && !Number.isFinite(before.time)) return null;
   const denyWrite = bg.TBGShareFileMode?.sfmShareDenyWrite;

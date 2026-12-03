@@ -34,6 +34,7 @@ export default function Block(props: {
   const checked = () => checkedOperation(props.failure, props.state)
   const applied = () => checked()?.kind === "applied"
   const accepted = () => checked()?.kind === "resolved_by_user"
+  const copy = () => props.failure.kind === "write" && props.failure.contents === "copy"
 
   const acceptWriteID = () => {
     const value = checked()
@@ -176,7 +177,7 @@ export default function Block(props: {
 
   createKeyed(
     () =>
-      props.failure.kind === "write" && props.failure.save && props.active && connection() === "ready"
+      props.failure.kind === "write" && props.failure.contents && props.active && connection() === "ready"
         ? operation()
         : undefined,
     () => {
@@ -227,7 +228,7 @@ export default function Block(props: {
   const readMessage = () =>
     props.failure.tool === "loginom_dock_prepare" ? "failure.openInterrupted" : "failure.readTwice"
 
-  const copy = async () => {
+  const copyError = async () => {
     const failure = props.failure
     const code = failure.kind === "read" ? "LOGINOM_READ_FAILED" : "LOGINOM_WRITE_OUTCOME_CHECK_REQUIRED"
     const text = ctx.t(failure.kind === "read" ? readMessage() : "failure.write")
@@ -285,9 +286,13 @@ export default function Block(props: {
               applied()
                 ? "failure.applied"
                 : accepted()
-                  ? "failure.accepted"
+                  ? copy()
+                    ? "failure.copyAccepted"
+                    : "failure.accepted"
                   : acceptWriteID()
-                    ? "failure.acceptExplanation"
+                    ? copy()
+                      ? "failure.copyAcceptExplanation"
+                      : "failure.acceptExplanation"
                     : checked()?.kind === "not_applied"
                       ? "failure.notApplied"
                       : checked()?.kind === "unknown"
@@ -350,7 +355,7 @@ export default function Block(props: {
             >
               {ctx.t("failure.checkConnection")}
             </Button>
-            <Button type="button" variant="ghost" onClick={() => void copy()}>
+            <Button type="button" variant="ghost" onClick={() => void copyError()}>
               {ctx.t("failure.copy")}
             </Button>
           </div>

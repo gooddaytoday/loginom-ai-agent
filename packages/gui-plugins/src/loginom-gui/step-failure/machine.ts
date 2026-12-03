@@ -2,7 +2,7 @@ import {
   attemptsIn,
   facts,
   failedRead,
-  interruptedSave,
+  interruptedWriteWithContents,
   isPoll,
   isRead,
   receiptPending,
@@ -85,7 +85,7 @@ function recoverTurn(
   const restarted = turn.some((message) => message.type === "idle" && message.interruption?.reason === "restart")
 
   for (const attempt of attempts) {
-    write = unresolvedWrite(attempt) ?? (restarted ? interruptedSave(attempt) : undefined)
+    write = unresolvedWrite(attempt) ?? (restarted ? interruptedWriteWithContents(attempt) : undefined)
 
     if (write) sources.set(write.id, { failure: write, messageID: attempt.messageID, call: attempt.call })
 

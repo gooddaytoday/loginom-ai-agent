@@ -284,7 +284,8 @@ async function dispatch(message: unknown) {
         controller.signal.throwIfAborted()
         reply({ id: message.id, result: {
           ready: journal.unsettled(chat).length === 0,
-          ...(journal.hasAcceptance(chat) && { resolvedByUser: true }),
+          ...(journal.hasAcceptance(chat, "save") && { resolvedByUser: true }),
+          ...(journal.hasAcceptance(chat, "package") && { resolvedCopyByUser: true }),
         } })
       } finally {
         cancellable.delete(message.id)

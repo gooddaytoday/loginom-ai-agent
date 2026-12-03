@@ -15,7 +15,7 @@ import { connectionService, type RuntimeHandle } from "./connection/connection-s
 import { connectionStore, type ActiveConnection } from "./connection/connection-store"
 import type { CredentialCodec } from "./connection/credentials"
 import { recoveryStore } from "./connection/recovery-store"
-import { SavedCopyDigest, SaveFileSnapshot, writeOutcomes, writeStep, type WriteRecord } from "./connection/write-outcomes"
+import { AcceptedTarget, FileObservation, SavedCopyDigest, writeOutcomes, writeStep, type WriteRecord } from "./connection/write-outcomes"
 import { StepCheckResult, StepOperationId, type WriteOutcomeResult } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
@@ -41,7 +41,7 @@ const PreparedCopy = Schema.Struct({
   original: PackagePath,
   path: PackagePath,
   baseline: SavedCopyDigest,
-  beginWriteID: Schema.String,
+  beginWriteID: Schema.optionalKey(Schema.String),
   discarded: Schema.optionalKey(Schema.Literal(false)),
   replacement: Schema.optionalKey(Schema.Never),
   version: Schema.optionalKey(Schema.Never),
@@ -1040,13 +1040,26 @@ export async function createLoginomHost(options: {
     return { ...copy, missingPaths }
   }
 
+  async function readReusableCopy(entry: WriteRecord) {
+    const current = generations.get((await service.api.status()).generation)
+    if (!current || packageCopyScope(current.connection) !== entry.copyScope ||
+        writeServer(current.connection.url) !== entry.server) return
+    const state = await readPackageCopyJournal(packageCopyJournal(runtimeStateDir, current.connection, entry.chat))
+      .catch(() => undefined)
+    if (!Schema.is(PreparedCopyJournal)(state)) return
+    const copy = state.copy
+    if (copy.beginWriteID !== entry.id && copy.original === entry.baseline.packagePath &&
+        entry.paths.includes(copy.original) && entry.paths.includes(copy.path) && copy.path !== copy.original &&
+        posix.dirname(copy.path) === "/" + current.connection.username + "/Копии агента") return copy
+  }
+
   async function readSavedWriteTarget(entry: WriteRecord, signal: AbortSignal, options?: {
     copy?: { path: string; missingPaths: string[] }
-    snapshot?: boolean
+    snapshotPaths?: readonly string[]
   }) {
-    const { copy, snapshot } = options ?? {}
+    const { copy, snapshotPaths } = options ?? {}
     const path = copy?.path ?? entry.baseline.packagePath
-    if (!path) return
+    if (!path && !snapshotPaths?.length) return
     signal.throwIfAborted()
     const lease = packageQuit ? undefined : service.acquire(randomUUID())
     if (!lease) return
@@ -1055,7 +1068,7 @@ export async function createLoginomHost(options: {
       const current = generations.get(lease.generation)
       if (!current || writeServer(current.connection.url) !== entry.server) return
       if (lease.generation !== entry.generation) {
-        if (!snapshot) return
+        if (!snapshotPaths) return
         const original = await connections.identity(entry.generation)
         if (!original || packageCopyScope(original) !== packageCopyScope(current.connection)) return
       }
@@ -1064,10 +1077,21 @@ export async function createLoginomHost(options: {
       signal.addEventListener("abort", cancel, { once: true })
       try {
         signal.throwIfAborted()
-        const result = await child.request("write-outcome.readback", {
-          packagePath: path, ...(copy && { copy: { missingPaths: copy.missingPaths } }), ...(snapshot && { snapshot }),
-        }, copy || snapshot ? 25_000 : 7_000)
-        if ((await service.api.status()).generation === lease.generation) return result
+        if (snapshotPaths) {
+          const targets: (typeof AcceptedTarget.Type)[] = []
+          for (const path of snapshotPaths) {
+            const file = await child.request("write-outcome.readback", { packagePath: path, snapshot: true }, 25_000)
+            signal.throwIfAborted()
+            if (!Schema.is(FileObservation)(file)) return
+            targets.push({ path, file })
+          }
+          if ((await service.api.status()).generation === lease.generation) return targets
+        } else {
+          const digest = await child.request("write-outcome.readback", {
+            packagePath: path, ...(copy && { copy: { missingPaths: copy.missingPaths } }),
+          }, copy ? 25_000 : 7_000)
+          if (Schema.is(SavedCopyDigest)(digest) && (await service.api.status()).generation === lease.generation) return digest
+        }
       } finally {
         signal.removeEventListener("abort", cancel)
         try { await child.close() }
@@ -1370,6 +1394,14 @@ export async function createLoginomHost(options: {
         .catch(() => ({ paths: [], legacyRecord: false }))
       return { copyScope, paths: [...new Set(paths)], ...(legacyRecord && { legacyRecord }) }
     },
+    async verifyAcceptedWrite(entry: WriteRecord, runtime: Runtime) {
+      for (const { path, file } of writes?.acceptedTargets(entry) ?? []) {
+        const current = await runtime.request("write-outcome.readback", { packagePath: path, snapshot: true }, 25_000)
+        if (!Schema.is(FileObservation)(current)) throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
+        if (("missing" in file ? !("missing" in current) : !("sha256" in current) || file.sha256 !== current.sha256))
+          throw Error("LOGINOM_ACCEPTED_FILE_CHANGED")
+      }
+    },
     async checkRecordedStep(
       entry: WriteRecord,
       signal?: AbortSignal,
@@ -1380,15 +1412,24 @@ export async function createLoginomHost(options: {
       const unknown = { status: "unknown", step: writeStep("unknown"), observation } as const
       if (!writes || !writes.reserveCheck(entry)) return unknown
       const accepted = { status: "resolved_by_user", step: writeStep("resolved_by_user"), observation } as const
+      const copyPreparation = entry.operation === "dock_prepare" && !!entry.copyRetryKey
       const acceptSnapshot = async (signal: AbortSignal) => {
-        const snapshot = await readSavedWriteTarget(entry, signal, { snapshot: true })
+        const copy = copyPreparation ? await readReusableCopy(entry) : undefined
+        const path = copy?.path ?? (!copyPreparation && entry.effect === "save" ? entry.baseline.packagePath : undefined)
+        if (!path) throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
+        const targets = await readSavedWriteTarget(entry, signal, {
+          snapshotPaths: copy ? [path, copy.original] : [path],
+        })
+        const current = copy ? await readReusableCopy(entry) : undefined
         signal.throwIfAborted()
-        if (!Schema.is(SaveFileSnapshot)(snapshot)) throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
-        await writes.accept(entry, snapshot)
+        if (!targets || typeof targets === "string" || !targets[0] || "missing" in targets[0].file ||
+            (copy && (!current || current.path !== copy.path || current.beginWriteID !== copy.beginWriteID)))
+          throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
+        await writes.accept(entry, targets)
         return { ...accepted, acceptAvailable: true }
       }
       try {
-        if (accept && (!signal || entry.effect !== "save" || !entry.baseline.packagePath)) return unknown
+        if (accept && (!signal || !copyPreparation && (entry.effect !== "save" || !entry.baseline.packagePath))) return unknown
         if (entry.status === "resolved_by_user") {
           const acceptAvailable = writes.canReaccept(entry)
           if (signal && accept) {
@@ -1398,10 +1439,11 @@ export async function createLoginomHost(options: {
           return { ...accepted, acceptAvailable }
         }
         if (entry.status !== "unknown") return { status: entry.status, step: entry.step ?? writeStep(entry.status), observation }
-        if (entry.operation === "dock_prepare" && entry.copyRetryKey) {
-          if (!signal || accept) return unknown
+        if (copyPreparation) {
+          if (!signal) return unknown
+          if (accept) return await acceptSnapshot(signal)
           const copy = await readPreparedCopy(entry)
-          if (!copy) return unknown
+          if (!copy) return await readReusableCopy(entry) ? { ...unknown, acceptAvailable: true } : unknown
           const digest = await readSavedWriteTarget(entry, signal, { copy })
           const confirmed = digest === copy.baseline ? await readPreparedCopy(entry) : undefined
           signal.throwIfAborted()

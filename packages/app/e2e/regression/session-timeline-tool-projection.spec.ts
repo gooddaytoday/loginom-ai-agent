@@ -2962,16 +2962,24 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
   })
 }
 
-for (const width of [1440, 390]) {
+for (const { width, copy } of [{ width: 1440, copy: false }, { width: 390, copy: false }, { width: 390, copy: true }]) {
   test(
-    "Loginom accepts the current contents after an uncertain Save at " + width + "px",
+    "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
     async ({ page }, testInfo) => {
-      const operationId = "interrupted-save"
+      const operationId = copy ? "interrupted-copy-prepare" : "interrupted-save"
+      const lookUpByCall = width === 390 && !copy
       const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
       let accepted = false
       const prompts: string[] = []
-      const blocked = "Исход сохранения неизвестен. Текущее содержимое файла станет исходным для дальнейших изменений."
-      const resolved = "Исход сохранения неизвестен. Текущее содержимое файла принято для дальнейших изменений."
+
+      const blocked = copy
+        ? "Исход подготовки копии неизвестен. Текущее содержимое копии и исходника, если он есть, станет исходным для дальнейших изменений."
+        : "Исход сохранения неизвестен. Текущее содержимое файла станет исходным для дальнейших изменений."
+
+      const resolved = copy
+        ? "Исход подготовки копии неизвестен. Содержимое копии и исходника, если он есть, принято для дальнейших изменений."
+        : "Исход сохранения неизвестен. Текущее содержимое файла принято для дальнейших изменений."
+
       const prompt = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String }))
 
       await setupTimeline(page, {
@@ -2979,19 +2987,18 @@ for (const width of [1440, 390]) {
         viewport: { width, height: 900 },
         reducedMotion: true,
         sessionMessages: [
-          userMessage([userText("Сохрани пакет.")]),
+          userMessage([userText(copy ? "Открой копию пакета." : "Сохрани пакет.")]),
           assistantMessage([
             toolPart(
               "prt_interrupted_save",
-              "loginom_dock_action_run",
-              width === 390 ? "running" : "error",
-              {
-                action_key: "package.save_checkpoint",
-                operation_id: operationId,
-              },
+              copy ? "loginom_dock_prepare" : "loginom_dock_action_run",
+              lookUpByCall ? "running" : "error",
+              copy
+                ? { intent: "open_package", copy_for_edit: true, package_path: "/fixture/package.lgp", operation_id: operationId }
+                : { action_key: "package.save_checkpoint", operation_id: operationId },
               {
                 error: "LOGINOM_CALL_UNCERTAIN",
-                ...(width === 1440 && {
+                ...(!lookUpByCall && {
                   metadata: { loginom: { v: 1, operationId, state: "settled", status: "AMBIGUOUS" } },
                 }),
               },
@@ -3020,7 +3027,7 @@ for (const width of [1440, 390]) {
 
           if (method === "checkBeforeContinue")
             return {
-              output: accepted ? { ready: true, resolvedByUser: true } : { ready: false },
+              output: accepted ? { ready: true, ...(copy ? { resolvedCopyByUser: true } : { resolvedByUser: true }) } : { ready: false },
             }
 
           if (method === "accept") {
@@ -3028,7 +3035,7 @@ for (const width of [1440, 390]) {
             accepted = true
           } else if (method === "check") {
             expect(body).toMatchObject({
-              input: width === 390 ? { sessionID, callID: "prt_interrupted_save" } : { sessionID, operationId },
+              input: lookUpByCall || copy ? { sessionID, callID: "prt_interrupted_save" } : { sessionID, operationId },
             })
           } else return
 
@@ -3053,7 +3060,7 @@ for (const width of [1440, 390]) {
       await expect(page.getByText("Не удалось подтвердить исход записи в Loginom.")).toBeVisible()
       expect(prompts).toEqual([])
       await accept.scrollIntoViewIfNeeded()
-      await page.screenshot({ path: testInfo.outputPath("save-unknown-" + width + ".png"), animations: "disabled" })
+      await page.screenshot({ path: testInfo.outputPath((copy ? "copy" : "save") + "-unknown-" + width + ".png"), animations: "disabled" })
 
       await accept.click()
       await expect(page.getByText(resolved, { exact: true })).toBeVisible()
@@ -3066,7 +3073,9 @@ for (const width of [1440, 390]) {
         .poll(() => prompts)
         .toEqual([
           "Продолжи прерванный ход. Сначала проверь текущее состояние в Loginom и не повторяй подтверждённые изменения. " +
-            "Исход прежнего сохранения неизвестен. Пользователь принял текущее содержимое файла. Сначала прочитай пакет заново.",
+            (copy
+              ? "Исход прежней подготовки копии неизвестен. Пользователь принял текущее содержимое копии и исходника, если он доступен. Сначала прочитай пакет заново."
+              : "Исход прежнего сохранения неизвестен. Пользователь принял текущее содержимое файла. Сначала прочитай пакет заново."),
         ])
     },
   )

@@ -177,9 +177,11 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
                   {
                     sessionID: id,
                     id: next.requestID,
-                    text: checked?.resolvedByUser
-                      ? ctx.t("interruption.prompt") + " " + ctx.t("interruption.acceptedSave")
-                      : ctx.t("interruption.prompt"),
+                    text: [
+                      ctx.t("interruption.prompt"),
+                      ...(checked?.resolvedByUser ? [ctx.t("interruption.acceptedSave")] : []),
+                      ...(checked?.resolvedCopyByUser ? [ctx.t("interruption.acceptedCopy")] : []),
+                    ].join(" "),
                     metadata: { displayText: ctx.t("interruption.promptLabel"), comments: [], attachments: [] },
                   },
                   { signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]) },

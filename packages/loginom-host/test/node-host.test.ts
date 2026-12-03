@@ -337,7 +337,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         activeWork:recoveryPending,readCleanupPending,writeVerdict:'applied',...(input.observeOnly ? {writeOwner:owner} : {})});
       const operationID=input.arguments.operation_id;
       const copyScenario = input.name === 'dock_prepare' && input.arguments.copy_for_edit === true
-        && copyPreparations.find(item => item.operation === operationID);
+        && (copyPreparations.find(item => item.operation === operationID)
+          ?? (operationID === 'second-copy' || operationID?.startsWith('q3-') ? copyPreparations[0] : undefined));
       if (copyScenario) {
         const copies = createPackageCopy({file:copyJournal, root:'/fixture', record:async () => {}, storage:{
           names:async () => [], ensureDirectory:async () => {},
@@ -352,7 +353,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         }});
         const beginWriteID = operationID.endsWith('unbound-copy') ? randomUUID() : input.writeReceipt?.copyWriteID;
         void copies.execute('begin', {originalPath:path, operationId:operationID}, undefined, beginWriteID)
-          .finally(() => process.send({id,error:'LOGINOM_RUNTIME_FAILED'}));
+          .then(result => operationID === 'q3-next' ? answer(result) : process.send({id,error:'LOGINOM_RUNTIME_FAILED'}))
+          .catch(() => process.send({id,error:'LOGINOM_RUNTIME_FAILED'}));
         return;
       }
       if (operationID === 'interrupted-copy-prepare') {
@@ -702,6 +704,53 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await host.request("connection.ready", {})
     expect(await checkBeforeContinue("published-copy")).toEqual({ ready: true })
     expect(await check("published-copy", "published-copy")).toMatchObject({ status: "applied" })
+    const q3 = copyPreparations[0]
+    const q3Session = q3.operation
+    const copyCall = (operation_id: string) => call("q3", "dock_prepare", {
+      intent: "open_package", package_path: q3.original, copy_for_edit: true, operation_id,
+    })
+    await prepare("q3", q3Session, q3.original)
+    await expect(copyCall("second-copy")).rejects.toMatchObject({
+      message: "LOGINOM_CALL_UNCERTAIN", details: { operationId: "second-copy" },
+    })
+    const q3Outcome = Schema.decodeUnknownSync(WriteOutcomeResult)(await check(q3Session, "second-copy"))
+    expect(q3Outcome).toMatchObject({ status: "unknown", acceptAvailable: true, step: { retryAvailable: false } })
+    if (!q3Outcome.writeID) throw Error("Missing second copy write reference")
+    expect(await host.request("loginom.write-outcome.check", { sessionID: q3Session, callID: "tool-call" }))
+      .toMatchObject({ status: "unknown", writeID: q3Outcome.writeID, acceptAvailable: true })
+    const first = await check(q3Session, q3.operation)
+    expect(first).toMatchObject({ status: "applied" })
+    expect(first).not.toMatchObject({ writeID: q3Outcome.writeID })
+    expect(await checkBeforeContinue(q3Session)).toEqual({ ready: false })
+    await expect(copyCall("q3-blocked")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
+    expect(await accept(q3Session, q3Outcome.writeID)).toMatchObject({
+      status: "resolved_by_user", step: { outcome: "check_required", persistence: "unknown" },
+    })
+    const q3Record = JSON.parse(await readFile(join(root, "write-outcomes", q3Outcome.writeID + ".json"), "utf8"))
+    expect(q3Record.acceptedTargets).toEqual([q3.copy, q3.original].map((path) => ({
+      path, file: { sha256: createHash("sha256").update(expectedCopy).digest("hex"),
+        size: expectedCopy.length, time: Date.parse("2026-12-02T00:00:00.000Z") },
+    })))
+    expect(await checkBeforeContinue(q3Session)).toEqual({ ready: true, resolvedCopyByUser: true })
+    await host.request("release", { run: "q3" })
+    await host.close()
+    host = await launch()
+    await host.request("connection.ready", {})
+    expect(await check(q3Session, "second-copy")).toMatchObject({ status: "resolved_by_user" })
+    await prepare("q3", q3Session, q3.original)
+    await writeFile(q3.copyFile, "manually changed copy")
+    await expect(copyCall("q3-copy-changed")).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
+    await writeFile(q3.copyFile, expectedCopy)
+    await rm(q3.sourceFile)
+    await expect(copyCall("q3-original-removed")).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
+    expect(await accept(q3Session, q3Outcome.writeID)).toMatchObject({ status: "resolved_by_user" })
+    await writeFile(q3.sourceFile, expectedCopy)
+    await expect(copyCall("q3-original-returned")).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
+    await rm(q3.sourceFile)
+    expect(await copyCall("q3-next")).toMatchObject({ path: q3.copy })
+    expect(await check(q3Session, "second-copy")).toMatchObject({ status: "resolved_by_user", acceptAvailable: false })
+    await writeFile(q3.sourceFile, expectedCopy)
+    await host.request("release", { run: "q3" })
     expect(await checkBeforeContinue("unsized-copy")).toEqual({ ready: true })
     expect(await check("unsized-copy", "unsized-copy")).toMatchObject({ status: "applied" })
     expect(await checkBeforeContinue("pending-copy")).toEqual({ ready: true })
@@ -806,11 +855,11 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       })
       expect(await checkBeforeContinue(id)).toEqual({ ready: true, resolvedByUser: true })
       const record = JSON.parse(await readFile(join(root, "write-outcomes", result.writeID + ".json"), "utf8"))
-      expect(record.acceptedFile).toEqual({
+      expect(record.acceptedTargets).toEqual([{ path, file: {
         sha256: createHash("sha256").update(expectedCopy).digest("hex"),
         size: expectedCopy.length,
         time: Date.parse("2026-12-02T00:00:00.000Z"),
-      })
+      } }])
       expect(await readFile(file)).toEqual(expectedCopy)
     }
 
