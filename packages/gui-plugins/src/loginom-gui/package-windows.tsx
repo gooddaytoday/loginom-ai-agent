@@ -540,9 +540,25 @@ export function registerPackageWindows(
       <Show when={current()?.windows()}>
         {(windows) => (
           <Menu appearance="standard" gutter={6} placement="bottom-end">
-            <Menu.Trigger as={Button} size="small" variant="ghost-muted">
-              {ctx.t("windows.menu")}
-              <Icon name="outline-chevron-down" />
+            <Menu.Trigger
+              as={Button}
+              size="small"
+              variant="ghost-muted"
+              class="max-[26rem]:group-has-[[data-slot=session-title-ancestors]]/session-location:px-1"
+              aria-label={ctx.t("windows.menu")}
+              title={ctx.t("windows.menu")}
+            >
+              <span class="max-[26rem]:group-has-[[data-slot=session-title-ancestors]]/session-location:hidden">
+                {ctx.t("windows.menu")}
+              </span>
+              <Icon
+                name="outline-chevron-down"
+                class="max-[26rem]:group-has-[[data-slot=session-title-ancestors]]/session-location:hidden"
+              />
+              <Icon
+                name="window-cursor"
+                class="hidden max-[26rem]:group-has-[[data-slot=session-title-ancestors]]/session-location:block"
+              />
             </Menu.Trigger>
             <Menu.Portal>
               <Menu.Content class="w-80 max-w-[calc(100vw-16px)] max-h-[60vh]" style={{ "overflow-y": "auto" }}>

@@ -84,18 +84,18 @@ export function registerSteps(
     },
   }
 
-  const renderDetail = (layout = "flex") => (
+  const renderDetail = () => (
     <div
       role="group"
       aria-label={ctx.t("detail.label")}
-      class={`w-fit shrink-0 rounded-md bg-v2-overlay-simple-overlay-hover p-0.5 ${layout}`}
+      class="inline-flex shrink-0 rounded-md bg-v2-overlay-simple-overlay-hover p-0.5"
     >
       <For each={modes}>
         {(mode) => (
           <Button
             variant="ghost"
             size="small"
-            class="whitespace-nowrap px-1.5 aria-pressed:bg-v2-overlay-simple-overlay-hover aria-pressed:text-v2-text-text-base"
+            class="whitespace-nowrap px-1.5 aria-pressed:bg-v2-overlay-simple-overlay-hover aria-pressed:text-v2-text-text-base max-[26rem]:group-has-[[data-slot=session-title-ancestors]]/session-location:px-1"
             aria-pressed={timeline.detail() === mode}
             onClick={() => timeline.setDetail(mode)}
           >
@@ -106,23 +106,8 @@ export function registerSteps(
     </div>
   )
 
-  ctx.add(Slot, {
-    at: "session.header",
-    order: 5,
-    render: () =>
-      renderDetail(
-        "hidden @min-[56rem]/session-header:group-not-has-[[data-slot=session-title-ancestors]]/session-header:flex",
-      ),
-  })
-  ctx.add(BuiltinSlot, {
-    at: "session.header.below",
-    order: -1,
-    render: () =>
-      renderDetail(
-        "ms-6 hidden @max-[56rem]/session-header:flex group-has-[[data-slot=session-title-ancestors]]/session-header:flex",
-      ),
-  })
-  ctx.add(BuiltinSlot, { at: "session.header.mobile", render: () => renderDetail() })
+  ctx.add(Slot, { at: "session.header", order: 5, render: renderDetail })
+  ctx.add(BuiltinSlot, { at: "session.header.mobile", render: renderDetail })
 
   ctx.add(ToolRenderer, {
     tool: "loginom_*",

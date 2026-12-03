@@ -25,6 +25,7 @@ export function createSessionHeaderFit() {
       limit: 0,
       hasActions: false,
       actionsWidth: 0,
+      actionsLimit: Number.POSITIVE_INFINITY,
     }
 
     const settled = { type: "compact.settled" as const, actionsWidth: 0 }
@@ -56,6 +57,7 @@ export function createSessionHeaderFit() {
           : Number.parseFloat(max) * (max.endsWith("%") ? root.getBoundingClientRect().width / 100 : 1)
       measured.hasActions = !!actions
       measured.actionsWidth = actions?.getBoundingClientRect().width ?? 0
+      measured.actionsLimit = getComputedStyle(root).display === "grid" ? root.clientWidth : Number.POSITIVE_INFINITY
 
       const current = untrack(state)
       const next = transitionHeaderFit(current, measured)
