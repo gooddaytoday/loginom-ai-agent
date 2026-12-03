@@ -77,7 +77,7 @@ test("step details display the omitted manual edits even when every edit was omi
   const details = (omitted: number) =>
     stepDetails(russianCopy(), Option.getOrUndefined(decodeFacts({ ...settled, manualEdits: { edits: [], omitted } })))
 
-  expect(details(2)).toEqual(["Не показано ручных правок · 2"])
+  expect(details(2)).toEqual(["Ручных правок не показано — 2"])
   expect(details(0)).toEqual([])
   expect(details(-1)).toEqual([])
 })
@@ -108,10 +108,10 @@ test("names the scope of the graph and distinguishes it from reading the saved f
   const copy = russianCopy()
 
   expect(loginomStepPhrase(copy, { kind: "reopenedGraphRead", scope: "activeWorkflow", nodeCount: 4 })).toBe(
-    "Граф активного сценария перечитан после открытия · узлов 4",
+    "После повторного открытия прочитана схема активного сценария · узлов: 4",
   )
   expect(loginomStepPhrase(copy, { kind: "reopenedGraphRead", scope: "package", nodeCount: 4 })).toBe(
-    "Граф пакета перечитан после открытия · узлов 4",
+    "После повторного открытия прочитана схема пакета · узлов: 4",
   )
   expect(loginomStepPhrase(copy, {
     kind: "savedFileRead",
