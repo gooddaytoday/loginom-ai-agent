@@ -41,6 +41,27 @@ const contributors = "https://api.github.com/repos/anomalyco/opencode/contributo
 
 test.use({ serviceWorkers: "block" })
 
+for (const width of [1440, 390]) {
+  test(`appearance offers a theme selector without upstream documentation (${width})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await mockWorkspace(page, { name: "Appearance", seed: { locale: "ru" } })
+    await page.goto("/settings")
+
+    const settings = page.getByTestId("settings-screen")
+
+    if (width === 390) {
+      await settings.getByRole("button", { name: "Общие", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: "Внешний вид", exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: "Внешний вид", exact: true }).click()
+    }
+
+    await expect(settings.getByRole("heading", { name: "Внешний вид", exact: true })).toBeVisible()
+    await expect(settings.locator('[data-action="settings-theme"]')).toBeEnabled()
+    await expect(settings.locator('a[href*="opencode.ai"]')).toHaveCount(0)
+  })
+}
+
 for (const { width, height, mode, scenario } of [
   { width: 1440, height: 900, mode: "resume", scenario: "resumes the original session (1440)" },
   { width: 390, height: 844, mode: "resume", scenario: "resumes the original session (390)" },
@@ -3956,6 +3977,65 @@ test("providers: a policy edit refreshes the open picker and disables its old ke
   await provider.click()
   await expect(page.getByRole("dialog", { name: "Connect OpenAI", exact: true })).toBeVisible()
 })
+
+for (const surface of ["settings", "connect dialog"]) {
+  test(`providers: ${surface} offers custom setup after the Location plugin activates`, async ({ page }) => {
+    let active = false
+    const coldResponse = () =>
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/rpc/loginom.model-server/catalogAvailable" &&
+          response.status() === 400,
+      )
+    const { settings, push } = await open(page, {
+      integrations: [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] }],
+      onRpc: ({ rpcID, method }) => {
+        if (rpcID === "loginom.model-server" && method === "catalogAvailable")
+          return active ? { output: { ok: true, value: true, connectAllowed: true } } : { unavailable: "rpc" }
+      },
+    })
+
+    const coldSettings = coldResponse()
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+    await coldSettings
+    if (surface === "connect dialog") {
+      const coldDialog = coldResponse()
+      await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
+      await coldDialog
+    }
+
+    active = true
+    await push([
+      { id: "evt_model_server_plugin_active", created: 1, type: "plugin.updated", location: { directory }, data: {} },
+    ])
+    const view = surface === "settings" ? settings : page.getByRole("dialog", { name: "Connect provider", exact: true })
+    await expect(view.getByText("Custom server (OpenAI-compatible)", { exact: true })).toBeVisible()
+  })
+
+  test(`providers: ${surface} hides custom setup when policy denies it`, async ({ page }) => {
+    let connectAllowed = true
+    const { settings, push } = await open(page, {
+      integrations: [{ id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] }],
+      onRpc: ({ rpcID, method }) =>
+        rpcID === "loginom.model-server" && method === "catalogAvailable"
+          ? { output: { ok: true, value: true, ...(connectAllowed ? {} : { connectAllowed }) } }
+          : undefined,
+    })
+
+    await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+    if (surface === "connect dialog")
+      await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
+
+    const view = surface === "settings" ? settings : page.getByRole("dialog", { name: "Connect provider", exact: true })
+    const customServer = view.getByText("Custom server (OpenAI-compatible)", { exact: true })
+    await expect(customServer).toBeVisible()
+
+    connectAllowed = false
+    await push([{ id: "evt_custom_server_denied", created: 1, type: "config.updated", location: { directory }, data: {} }])
+    await expect(customServer).toHaveCount(0)
+    await expect(view.getByText("OpenAI", { exact: true })).toBeVisible()
+  })
+}
 
 test("providers: settings and the connect dialog list popular providers in the same order", async ({ page }) => {
   const popular = [

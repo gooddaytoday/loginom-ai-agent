@@ -4,7 +4,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Menu } from "@opencode/ui/menu"
-import { BuiltinProviderSetup, type ProviderSetup } from "@opencode/plugin/gui/builtin"
+import type { ProviderSetup } from "@opencode/plugin/gui/builtin"
 import { OpenCodeLogo } from "@/providers/opencode-logo"
 import { showToast } from "@/shell/notifications/toast"
 import { useProviders } from "@/providers/catalog/providers"
@@ -12,11 +12,11 @@ import { consoleProviderGroup } from "@/providers/catalog/console"
 import { useIntegrations } from "@/providers/catalog/integrations"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack, type Component, For, type JSX, Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
-import { usePluginHost } from "@/runtime/plugin/host"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
 import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
+import { useProviderSetups } from "@/providers/connect/setups"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
 import { SettingsList } from "@/settings/list"
 import { activeProviderAccount, providerAccounts, type ProviderAccount } from "./accounts"
@@ -66,8 +66,7 @@ export const SettingsProviders: Component<{
   headerAction?: JSX.Element
 }> = (props) => {
   const dialog = useDialog()
-  const host = usePluginHost()
-  const setups = () => host.list(BuiltinProviderSetup)
+  const { entries: setups, visible: availableSetups } = useProviderSetups(() => props.directory)
   const language = useLanguage()
   const serverSdk = useServerSDK()
   const providers = useProviders(() => props.directory)
@@ -664,7 +663,7 @@ export const SettingsProviders: Component<{
                 }}
               </For>
             </Show>
-            <For each={setups()}>
+            <For each={availableSetups()}>
               {(entry) => (
                 <div class="settings-provider-row">
                   <div class="settings-provider-lead">
