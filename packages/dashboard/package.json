@@ -21,10 +21,12 @@
     "effect": "catalog:"
   },
   "devDependencies": {
+    "@loginom-ai-agent/product": "workspace:*",
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:"
+    "@typescript/native-preview": "catalog:",
+    "terser": "5.50.0"
   },
   "imports": {
     "#sqlite": {

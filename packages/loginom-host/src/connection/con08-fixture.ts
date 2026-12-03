@@ -3,6 +3,19 @@ import { join } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import type { RuntimeHandle } from "./connection-service"
 
+export function knowledgeAuthFixture(root: string) {
+  return async () => {
+    const armed = await unlink(join(root, "con03-help-auth")).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return false
+        throw error
+      },
+    )
+    if (armed) throw Error("LOGINOM_KNOWLEDGE_AUTH_FAILED")
+  }
+}
+
 export function connectionSwitchFixture(root: string) {
   return async (prepare: () => Promise<RuntimeHandle>, signal: AbortSignal): Promise<RuntimeHandle> => {
     const file = join(root, "con08-fault")

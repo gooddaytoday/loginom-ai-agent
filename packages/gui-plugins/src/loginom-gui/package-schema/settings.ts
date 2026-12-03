@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin/gui"
 import type definition from "../index"
+import { importSourceLabel } from "../import-source-label"
 import type { Node } from "./contract"
 
 type Translate = Parameters<Plugin.Setup<typeof definition>>[0]["t"]
@@ -108,7 +109,7 @@ export function settings(node: Node, translate: Translate) {
     { label: translate("condition"), value: conditions || undefined },
     { label: translate("keys"), value: groups || undefined },
     { label: translate("measures"), value: measures || undefined },
-    { label: translate("file"), value: node.text_import?.file_or_url },
+    { label: translate("file"), value: importSourceLabel(node.text_import?.file_or_url) },
     { label: translate("separator"), value: separator },
   ].filter((setting) => setting.value !== undefined)
 }

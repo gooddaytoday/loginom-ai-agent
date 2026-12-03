@@ -9,6 +9,7 @@ import {
   CopyRevision,
   CopySaveCheck,
   CopySaveRequest,
+  CopyRollbackPath,
   CopyStatus,
   CopyStatusRequest,
   CopyUndoTarget,
@@ -20,6 +21,8 @@ import type { Plugin } from "@opencode/plugin"
 import type { RpcCallContext } from "@opencode/plugin/promise/rpc"
 import { SessionID } from "@opencode/schema/session-id"
 import { Option, Schema } from "effect"
+import { PackagePath } from "@loginom-ai-agent/loginom-host/package-access"
+import { showWindow } from "./browser-window"
 import { ServiceHost } from "./host"
 import { visiblePackageAccess } from "./package-access"
 
@@ -29,6 +32,7 @@ const target = { sessionID: SessionID }
 const errors = {
   package_busy: standard(CopyBusy),
   path_exists: standard(CopyExists),
+  rollback_path_occupied: standard(CopyRollbackPath),
   access_denied: empty,
   copy_missing: empty,
   copy_changed: empty,
@@ -42,6 +46,7 @@ const rpc = {
     status: { input: standard(CopyStatusRequest), output: standard(CopyStatus), errors },
     "check-save": { input: standard(CopyStatusRequest), output: standard(CopySaveCheck), errors },
     "save-version": { input: standard(CopySaveRequest), output: standard(CopyVersion), errors },
+    open: { input: standard(Schema.Struct({ ...target, path: PackagePath })), output: standard(CopyRestore), errors },
     "undo-save": { input: standard(Schema.Struct({ ...target, ...CopyUndoTarget })), output: empty, errors },
     "replace-original": {
       input: standard(Schema.Struct({ sessionID: SessionID, confirmed: Schema.Literal(true), ...ReplacementSelection })),
@@ -58,7 +63,7 @@ const rpc = {
   events: {},
 } as const
 
-const unknownState = "Нужно проверить состояние пакета перед повтором операции."
+const unknownState = "Не удалось подтвердить состояние пакета. Проверьте пакет в Loginom."
 
 export function registerPackageCopy(ctx: Plugin.Context, access: {
   owns: (sessionID: SessionID) => Promise<boolean>
@@ -70,7 +75,7 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
     schema: S,
     call: RpcCallContext<typeof rpc.methods.discard>,
   ) {
-    if (!(await access.owns(sessionID)) || !(await access.save(sessionID)))
+    if (!(await access.owns(sessionID)) || (request.action !== "open" && !(await access.save(sessionID))))
       return call.error("access_denied", "Нет прав для доступа к пакету.", {})
     if (call.signal.aborted) return call.error("not_applied", "Операция отменена до запуска.", {})
     const lease = await ServiceHost.acquire(sessionID).catch(() => undefined)
@@ -83,7 +88,13 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
     if (Option.isNone(result)) return call.error("state_check_required", unknownState, {})
     if ("output" in result.value) {
       const output = Schema.decodeUnknownOption(schema)(result.value.output)
-      return Option.isSome(output) ? output.value : call.error("state_check_required", unknownState, {})
+      if (Option.isNone(output)) return call.error("state_check_required", unknownState, {})
+      if (request.action === "open") {
+        const shown = await showWindow({ sessionID }).catch(() => "no-window")
+        if (shown !== "focused" && shown !== "taskbar")
+          return call.error("not_applied", "Видимое окно Loginom недоступно.", {})
+      }
+      return output.value
     }
     const { code, data } = result.value.failure
     switch (code) {
@@ -101,6 +112,8 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
       }
       case "path_exists":
         return call.error(code, "Пакет с таким именем уже существует.", data)
+      case "rollback_path_occupied":
+        return call.error(code, "Исходный путь временного файла копии занят. Оба файла сохранены.", data)
       case "access_denied":
         return call.error(code, "Нет прав для изменения пакета.", {})
       case "copy_missing":
@@ -123,6 +136,7 @@ export function registerPackageCopy(ctx: Plugin.Context, access: {
       execute(sessionID, { action: "check-save", ...review }, CopySaveCheck, call),
     "save-version": ({ sessionID, ...selection }, call) =>
       execute(sessionID, { action: "save-version", ...selection }, CopyVersion, call),
+    open: ({ sessionID, path }, call) => execute(sessionID, { action: "open", path }, CopyRestore, call),
     "undo-save": ({ sessionID, ...target }, call) => execute(sessionID, { action: "undo-save", ...target }, CopyEmpty, call),
     "replace-original": ({ sessionID, ...selection }, call) =>
       execute(

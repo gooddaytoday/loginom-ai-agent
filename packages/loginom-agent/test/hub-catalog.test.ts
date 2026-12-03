@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { once } from "node:events"
+import { createServer } from "node:http"
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { readOnlineCatalog, readOnlineSkill } from "../src/hub-catalog"
@@ -8,28 +10,46 @@ import { testCatalog } from "./fixture/hub"
 async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "loginom-hub-"))
   const trustedRoot = join(directory, "root.json")
-  const build = testCatalog()
+  const profile = join(directory, "profile")
+  const build = testCatalog(join(directory, "versions.sqlite"))
   const first = await build(1)
   await writeFile(trustedRoot, first.root)
   let files = first.files
   let requests = 0
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch(request) {
-      requests++
-      const bytes = files.get(new URL(request.url).pathname.slice(1))
-      return bytes ? new Response(Buffer.from(bytes)) : new Response(null, { status: 404 })
-    },
+  let unavailable: string | undefined
+  let truncate: string | undefined
+  const server = createServer((request, response) => {
+    requests++
+    const path = request.url?.slice(1) ?? ""
+    const bytes = files.get(path)
+    if (path === unavailable || !bytes) {
+      response.writeHead(path === unavailable ? 503 : 404).end()
+      return
+    }
+    if (path === truncate) {
+      const headers = Buffer.from(`HTTP/1.1 200 OK\r\nContent-Length: ${bytes.length}\r\nConnection: close\r\n\r\n`)
+      request.socket.end(Buffer.concat([headers, bytes.subarray(0, 8)]))
+      return
+    }
+    response.end(bytes)
   })
-  const options = {
-    baseURL: server.url,
-    profile: join(directory, "profile"),
-    online: true,
-    trustedRoot,
-  }
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("Expected a loopback Hub address")
+  const baseURL = new URL(`http://127.0.0.1:${address.port}/`)
   return {
     build,
+    baseURL,
+    independentRelease: () => testCatalog(join(directory, "independent.sqlite"))(1),
+    profile,
+    installRoot: (root: Uint8Array) => writeFile(trustedRoot, root),
+    interruptAt(path?: string) {
+      unavailable = path
+    },
+    truncateAt(path?: string) {
+      truncate = path
+    },
     file(path: string, bytes: Uint8Array) {
       files.set(path, bytes)
     },
@@ -39,17 +59,22 @@ async function fixture() {
     requests: () => requests,
     list: (overrides?: { online?: boolean; trustedRoot?: string }) =>
       readOnlineCatalog({
-        ...options,
+        baseURL,
+        profile,
+        online: true,
+        trustedRoot,
         signal: AbortSignal.timeout(10_000),
         ...overrides,
       }),
     preview: () => readOnlineSkill(
-      { ...options, signal: AbortSignal.timeout(10_000) },
+      { baseURL, profile, online: true, trustedRoot, signal: AbortSignal.timeout(10_000) },
       { tier: "community", id: "clean-data", version: "1.2.0" },
       () => true,
+      (skill) => skill,
     ),
     async [Symbol.asyncDispose]() {
-      await server.stop(true)
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
       await rm(directory, { recursive: true, force: true })
     },
   }
@@ -93,7 +118,7 @@ test("a community signature cannot authorize the verified role, even in a signed
 
 test("a catalog signed under a different root cannot take over an empty profile", async () => {
   await using hub = await fixture()
-  hub.publish(await testCatalog()(1))
+  hub.publish(await hub.independentRelease())
   expect(await hub.list()).toEqual({ status: "invalid" })
 })
 
@@ -104,6 +129,112 @@ test("the persisted profile rejects a rollback after the first refresh completed
   expect((await hub.list()).status).toBe("ready")
   hub.publish(old)
   expect(await hub.list()).toEqual({ status: "invalid" })
+})
+
+test("replacing the installed root makes an existing profile reject the former repository", async () => {
+  await using hub = await fixture()
+  expect((await hub.list()).status).toBe("ready")
+
+  const replacement = await hub.independentRelease()
+  await hub.installRoot(replacement.root)
+  expect(await hub.list()).toEqual({ status: "invalid" })
+
+  hub.publish(replacement)
+  expect((await hub.list()).status).toBe("ready")
+})
+
+test("the legacy profile cache retains rollback protection when migrated", async () => {
+  await using hub = await fixture()
+  const current = await hub.build(2)
+  await mkdir(hub.profile)
+  const files = Object.fromEntries(
+    [...current.files].flatMap(([key, bytes]) => {
+      if (!key.startsWith("metadata/")) return []
+      return [[key.slice("metadata/".length).replace(/^\d+\./u, ""), Buffer.from(bytes).toString()]]
+    }),
+  )
+  await writeFile(join(hub.profile, "online.json"), JSON.stringify(files))
+
+  expect(await hub.list()).toEqual({ status: "invalid" })
+  hub.publish(current)
+  expect((await hub.list()).status).toBe("ready")
+})
+
+test("normal root rotation preserves rollback protection through a packaged root update", async () => {
+  await using hub = await fixture()
+  const old = await hub.build(1)
+  hub.publish(await hub.build(2))
+  expect((await hub.list()).status).toBe("ready")
+
+  const rotated = await hub.build.rotateRoot(2)
+  hub.publish(rotated)
+  expect((await hub.list()).status).toBe("ready")
+  await hub.installRoot(rotated.root)
+
+  hub.publish(old)
+  expect(await hub.list()).toEqual({ status: "invalid" })
+  hub.publish(rotated)
+  expect((await hub.list()).status).toBe("ready")
+})
+
+test("rotating online signing keys recovers from older version floors established by the previous keys", async () => {
+  await using hub = await fixture()
+  hub.publish(await hub.build(50))
+  expect((await hub.list()).status).toBe("ready")
+
+  hub.publish(await hub.build.rotateRoot(1, true))
+  expect((await hub.list()).status).toBe("ready")
+
+  hub.publish(await hub.build(51))
+  expect(await hub.list()).toEqual({ status: "invalid" })
+})
+
+test("an accepted timestamp prevents rollback even when loading its snapshot was interrupted", async () => {
+  await using hub = await fixture()
+  const old = await hub.build(1)
+  const next = await hub.build(2)
+  hub.publish(old)
+  expect((await hub.list()).status).toBe("ready")
+
+  hub.publish(next)
+  hub.interruptAt("metadata/2.snapshot.json")
+  expect(await hub.list()).toEqual({ status: "unavailable" })
+  hub.interruptAt()
+
+  hub.publish(old)
+  expect(await hub.list()).toEqual({ status: "invalid" })
+  hub.publish(next)
+  expect((await hub.list()).status).toBe("ready")
+})
+
+test("a response cut short after its headers is unavailable and retains rollback protection", async () => {
+  await using hub = await fixture()
+  const old = await hub.build(1)
+  const next = await hub.build(2)
+  expect((await hub.list()).status).toBe("ready")
+
+  hub.publish(next)
+  hub.truncateAt("metadata/2.snapshot.json")
+  const partial = await fetch(new URL("metadata/2.snapshot.json", hub.baseURL))
+  expect(partial.status).toBe(200)
+  await expect(partial.arrayBuffer()).rejects.toThrow()
+  expect(await hub.list()).toEqual({ status: "unavailable" })
+  hub.truncateAt()
+
+  hub.publish(old)
+  expect(await hub.list()).toEqual({ status: "invalid" })
+  hub.publish(next)
+  expect((await hub.list()).status).toBe("ready")
+})
+
+test("opening the catalog removes only abandoned refresh directories", async () => {
+  await using hub = await fixture()
+  await mkdir(join(hub.profile, "refresh-a1b2c3"), { recursive: true })
+  await mkdir(join(hub.profile, "refresh-not-tuf"))
+
+  expect((await hub.list()).status).toBe("ready")
+  expect(await readdir(hub.profile)).toContain("refresh-not-tuf")
+  expect(await readdir(hub.profile)).not.toContain("refresh-a1b2c3")
 })
 
 test("expired metadata cannot show cards on a fresh profile", async () => {
