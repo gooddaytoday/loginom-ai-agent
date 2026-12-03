@@ -35,6 +35,7 @@ export default function Block(props: {
   const applied = () => checked()?.kind === "applied"
   const released = () => checked()?.kind === "released"
   const accepted = () => checked()?.kind === "resolved_by_user"
+  const resolved = () => applied() || accepted()
   const copy = () => props.failure.kind === "write" && props.failure.contents === "copy"
 
   const acceptWriteID = () => {
@@ -255,9 +256,9 @@ export default function Block(props: {
       >
         <h2 class="flex items-center gap-2 text-14-medium">
           <Icon
-            name={applied() ? "circle-check" : "outline-hexagonal-warning"}
+            name={resolved() ? "circle-check" : "outline-hexagonal-warning"}
             size="small"
-            class={applied() ? "text-v2-state-fg-success" : "text-v2-state-fg-danger"}
+            class={resolved() ? "text-v2-state-fg-success" : "text-v2-state-fg-danger"}
           />
           {ctx.t(
             applied()

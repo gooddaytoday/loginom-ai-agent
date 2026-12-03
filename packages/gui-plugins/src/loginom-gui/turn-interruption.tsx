@@ -9,6 +9,7 @@ import { createMemo, onCleanup, Show } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import type definition from "./index"
 import { WriteOutcomeRpc } from "./step-failure/contracts"
+import type { registerStepFailure } from "./step-failure/register"
 import { messagePages } from "./step-failure/retry-origin"
 import { decodeFacts, loginomStepPhrase } from "./step-phrase"
 import { interruptionView, transition, type Event, type State } from "./turn-interruption-machine"
@@ -23,7 +24,10 @@ function completedStep(messages: readonly SessionMessageInfo[]) {
   if (completed?.state.status === "completed") return decodeFacts(completed.state.metadata?.loginom)
 }
 
-export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
+export function registerTurnInterruption(
+  ctx: Parameters<Plugin.Setup<typeof definition>>[0],
+  failure: Pick<ReturnType<typeof registerStepFailure>, "contentsToCheck" | "acceptedCalls">,
+) {
   ctx.add(BuiltinSlot, {
     at: "session.timeline.end",
     render(input) {
@@ -112,6 +116,14 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
           {(_) => {
             const [flow, setFlow] = createStore<{ state: State }>({ state: { kind: "ready" } })
             const view = createMemo(() => interruptionView(flow.state))
+            const contentsToCheck = () => failure.contentsToCheck(input.session.key)
+            const visibleError = () => {
+              const error = view().error
+
+              if (error === "check" && !contentsToCheck() && failure.acceptedCalls(input.session.key).length) return
+
+              return error
+            }
 
             const dispatch = (event: Event) => {
               const next = transition(flow.state, event)
@@ -172,6 +184,7 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
 
               if (next.kind !== "sending" || next.attempt !== attempt) return
 
+              const acceptedCalls = checked?.acceptedCalls ?? failure.acceptedCalls(input.session.key)
               const accepted = await client.session
                 .prompt(
                   {
@@ -182,7 +195,12 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
                       ...(checked?.resolvedByUser ? [ctx.t("interruption.acceptedSave")] : []),
                       ...(checked?.resolvedCopyByUser ? [ctx.t("interruption.acceptedCopy")] : []),
                     ].join(" "),
-                    metadata: { displayText: ctx.t("interruption.promptLabel"), comments: [], attachments: [] },
+                    metadata: {
+                      displayText: ctx.t("interruption.promptLabel"),
+                      comments: [],
+                      attachments: [],
+                      ...(acceptedCalls.length && { loginomAcceptedCalls: acceptedCalls.map(({ messageID, callID }) => ({ messageID, callID })) }),
+                    },
                   },
                   { signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(15_000)]) },
                 )
@@ -215,7 +233,12 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
                     )}
                   </Show>
                   <Show when={lastStep()}>{(step) => <p>{ctx.t("interruption.lastStep", { step: step() })}</p>}</Show>
-                  <Show when={view().error}>
+                  <Show when={contentsToCheck()}>
+                    {(contents) => (
+                      <p>{ctx.t(contents() === "save" ? "interruption.checkSave" : "interruption.checkCopy")}</p>
+                    )}
+                  </Show>
+                  <Show when={visibleError()}>
                     {(error) => (
                       <p>{ctx.t(error() === "check" ? "interruption.checkFailed" : "interruption.sendFailed")}</p>
                     )}

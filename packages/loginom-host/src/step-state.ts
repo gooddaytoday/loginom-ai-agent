@@ -3,10 +3,12 @@ import { stepOperationIdPattern } from "./step-operation-id"
 
 export const StepOperationId = Schema.String.check(Schema.isPattern(stepOperationIdPattern))
 export const ResumeWriteCheck = Schema.Struct({ sessionID: Schema.NonEmptyString })
+export const AcceptedWriteCall = Schema.Struct({ messageID: Schema.NonEmptyString, callID: Schema.NonEmptyString })
 export const ResumeWriteResult = Schema.Struct({
   ready: Schema.Boolean,
   resolvedByUser: Schema.optional(Schema.Boolean),
   resolvedCopyByUser: Schema.optional(Schema.Boolean),
+  acceptedCalls: Schema.optional(Schema.Array(AcceptedWriteCall)),
 })
 const Label = Schema.String.check(Schema.isMaxLength(240))
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))

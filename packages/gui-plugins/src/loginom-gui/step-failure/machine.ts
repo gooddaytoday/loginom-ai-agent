@@ -14,7 +14,7 @@ import {
   type OriginCall as StepOrigin,
   type WriteFailure,
 } from "@loginom-ai-agent/loginom-agent/step-attempts"
-import type { Step } from "@loginom-ai-agent/loginom-host/step-state"
+import { AcceptedWriteCall, type Step } from "@loginom-ai-agent/loginom-host/step-state"
 import type { SessionMessageAssistantTool, SessionMessageInfo } from "@opencode/client/promise"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { Option, Schema } from "effect"
@@ -51,6 +51,7 @@ type History = {
 }
 
 const retrySource = Schema.decodeUnknownOption(Schema.NonEmptyString)
+const acceptedCalls = Schema.decodeUnknownOption(Schema.Array(AcceptedWriteCall))
 
 function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failure?: WriteFailure) {
   if (failure) {
@@ -192,6 +193,16 @@ export function recoveryHistory(
     if (turn.confirmed) confirmed.add(turn.confirmed)
 
     if (turn.missing) missing.push(turn.missing)
+
+    const accepted = Option.getOrUndefined(acceptedCalls(message.metadata?.loginomAcceptedCalls))
+
+    if (accepted?.length) {
+      for (const [operationId, failure] of writes) {
+        if (failure.contents && accepted.some((call) => call.callID === failure.id && call.messageID === failure.messageID))
+          writes.delete(operationId)
+      }
+    }
+
     user = message
     start = index + 1
   }

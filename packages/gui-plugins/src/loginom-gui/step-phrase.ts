@@ -232,6 +232,8 @@ function actionTitle(copy: Copy, facts: Facts) {
 
 export function hostFailureTitle(copy: Copy, error?: string) {
   switch (error) {
+    case "LOGINOM_CALL_UNCERTAIN":
+      return copy.t("failure.host.uncertain")
     case "LOGINOM_CALL_BUSY":
       return copy.t("failure.host.busy")
     case "LOGINOM_HOST_CLOSED":
@@ -250,12 +252,14 @@ function manualEdit(facts?: Facts) {
 
 export function failureReason(copy: Copy, facts?: Facts) {
   if (manualEdit(facts)) return copy.t("failure.manualEdit")
+  if (facts?.step?.reason === "unknown_write") return copy.t("failure.host.uncertain")
 
   const error = facts?.error
 
   if (error?.code === "NODE_GRAPH_CONFLICT") return copy.t("failure.graphConflict")
 
-  if (error?.source === "host") return hostFailureTitle(copy, error.code)
+  if (error?.source === "host" || error?.code === "LOGINOM_CALL_UNCERTAIN")
+    return hostFailureTitle(copy, error.code)
 
   const message = error?.message.trim().split(/\r?\n/, 1)[0]?.trim()
 
@@ -270,7 +274,8 @@ export function failureReason(copy: Copy, facts?: Facts) {
 export function failureTitle(copy: Copy, facts?: Facts) {
   if (manualEdit(facts)) return copy.t("failure.manualEdit")
 
-  if (facts?.error?.source === "host") return failureReason(copy, facts) ?? copy.t("failure.generic")
+  if (facts?.error?.source === "host" || facts?.step?.reason === "unknown_write")
+    return failureReason(copy, facts) ?? copy.t("failure.generic")
 
   const action = (() => {
     const kind = operation(facts)

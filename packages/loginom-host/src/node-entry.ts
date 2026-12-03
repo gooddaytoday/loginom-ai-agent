@@ -282,10 +282,13 @@ async function dispatch(message: unknown) {
           await checkWriteOutcome(host, { sessionID, writeID: entry.id }, controller.signal)
         }
         controller.signal.throwIfAborted()
+        const ready = journal.unsettled(chat).length === 0
+        const accepted = ready ? journal.resumeAcceptances(chat) : []
         reply({ id: message.id, result: {
-          ready: journal.unsettled(chat).length === 0,
-          ...(journal.hasAcceptance(chat, "save") && { resolvedByUser: true }),
-          ...(journal.hasAcceptance(chat, "package") && { resolvedCopyByUser: true }),
+          ready,
+          ...(accepted.some((entry) => entry.effect === "save") && { resolvedByUser: true }),
+          ...(accepted.some((entry) => entry.effect === "package") && { resolvedCopyByUser: true }),
+          ...(accepted.length && { acceptedCalls: accepted.map((entry) => ({ messageID: entry.turn, callID: entry.call })) }),
         } })
       } finally {
         cancellable.delete(message.id)

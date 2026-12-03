@@ -196,6 +196,23 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
 
   return {
     Attention,
+    contentsToCheck(sessionKey: string) {
+      const history = histories[sessionKey]?.()
+
+      return history?.writes.find((failure) => {
+        if (!failure.contents || failure.step?.outcome === "not_applied") return false
+        const check = checkedOperation(failure, stateFor(sessionKey, failure))
+
+        return check === undefined || check.kind === "unknown"
+      })?.contents
+    },
+    acceptedCalls(sessionKey: string) {
+      const writes = histories[sessionKey]?.().writes ?? []
+
+      return writes
+        .filter((failure) => checkedOperation(failure, stateFor(sessionKey, failure))?.kind === "resolved_by_user")
+        .map((failure) => ({ messageID: failure.messageID, callID: failure.id }))
+    },
     confirmed: (sessionKey: string, id: string) => histories[sessionKey]?.().confirmed.has(id) === true,
   }
 }

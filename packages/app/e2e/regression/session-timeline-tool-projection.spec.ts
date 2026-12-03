@@ -6,6 +6,7 @@ import { Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { graphSteps } from "../../../loginom-host/src/manual-edits"
+import { unknownWriteStep } from "../../../loginom-host/src/step-state"
 import { windowPackageSchema } from "../../../loginom-host/src/package-schema"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
@@ -2997,7 +2998,8 @@ for (const { width, copy } of [
       const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
       let accepted = false
       let checks = 0
-      const prompts: string[] = []
+      const messageID = "msg_interrupted_save"
+      const acceptedCalls = [{ callID: "prt_interrupted_save", messageID }]
 
       const blocked = copy
         ? "Исход подготовки копии неизвестен. Текущее содержимое копии и исходника, если он есть, станет исходным для дальнейших изменений."
@@ -3007,47 +3009,60 @@ for (const { width, copy } of [
         ? "Исход подготовки копии неизвестен. Содержимое копии и исходника, если он есть, принято для дальнейших изменений."
         : "Исход сохранения неизвестен. Текущее содержимое файла принято для дальнейших изменений."
 
-      const prompt = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String }))
+      const prompt = Schema.decodeUnknownSync(
+        Schema.Struct({
+          id: Schema.String,
+          text: Schema.String,
+          metadata: Schema.Struct({
+            displayText: Schema.String,
+            comments: Schema.Array(Schema.Never),
+            attachments: Schema.Array(Schema.Never),
+            loginomAcceptedCalls: Schema.Array(Schema.Struct({ callID: Schema.String, messageID: Schema.String })),
+          }),
+        }),
+      )
+      const prompts: ReturnType<typeof prompt>[] = []
 
-      await setupTimeline(page, {
+      const history: SessionMessageInfo[] = [
+        userMessage([userText(copy ? "Открой копию пакета." : "Сохрани пакет.")]),
+        assistantMessage([
+          // Only the narrow Save case looks the step up by call ID, so its tool part is still running.
+          lookUpByCall
+            ? toolPart("prt_interrupted_save", "loginom_dock_action_run", "running", {
+                action_key: "package.save_checkpoint",
+                operation_id: operationId,
+              })
+            : toolPart(
+                "prt_interrupted_save",
+                copy ? "loginom_dock_prepare" : "loginom_dock_action_run",
+                "error",
+                copy
+                  ? {
+                      intent: "open_package",
+                      copy_for_edit: true,
+                      package_path: "/fixture/package.lgp",
+                      operation_id: operationId,
+                    }
+                  : { action_key: "package.save_checkpoint", operation_id: operationId },
+                {
+                  error: "LOGINOM_CALL_UNCERTAIN",
+                  metadata: { loginom: { v: 1, operationId, state: "settled", step: unknownWriteStep } },
+                },
+              ),
+        ], { id: messageID }),
+        {
+          id: "msg_save_interrupted",
+          type: "idle",
+          outcome: "interrupted",
+          time: { created: 1700000010000 },
+          interruption: { reason: "restart" },
+        },
+      ]
+      const timeline = await setupTimeline(page, {
         locale: "ru",
         viewport: { width, height: 900 },
         reducedMotion: true,
-        sessionMessages: [
-          userMessage([userText(copy ? "Открой копию пакета." : "Сохрани пакет.")]),
-          assistantMessage([
-            // Only the narrow Save case looks the step up by call ID, so its tool part is still running.
-            lookUpByCall
-              ? toolPart("prt_interrupted_save", "loginom_dock_action_run", "running", {
-                  action_key: "package.save_checkpoint",
-                  operation_id: operationId,
-                })
-              : toolPart(
-                  "prt_interrupted_save",
-                  copy ? "loginom_dock_prepare" : "loginom_dock_action_run",
-                  "error",
-                  copy
-                    ? {
-                        intent: "open_package",
-                        copy_for_edit: true,
-                        package_path: "/fixture/package.lgp",
-                        operation_id: operationId,
-                      }
-                    : { action_key: "package.save_checkpoint", operation_id: operationId },
-                  {
-                    error: "LOGINOM_CALL_UNCERTAIN",
-                    metadata: { loginom: { v: 1, operationId, state: "settled", status: "AMBIGUOUS" } },
-                  },
-                ),
-          ]),
-          {
-            id: "msg_save_interrupted",
-            type: "idle",
-            outcome: "interrupted",
-            time: { created: 1700000010000 },
-            interruption: { reason: "restart" },
-          },
-        ],
+        sessionMessages: history,
         onRpc({ rpcID, method, body }) {
           if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
 
@@ -3063,7 +3078,13 @@ for (const { width, copy } of [
 
           if (method === "checkBeforeContinue")
             return {
-              output: accepted ? { ready: true, ...(copy ? { resolvedCopyByUser: true } : { resolvedByUser: true }) } : { ready: false },
+              output: accepted
+                ? {
+                    ready: true,
+                    ...(copy ? { resolvedCopyByUser: true } : { resolvedByUser: true }),
+                    acceptedCalls,
+                  }
+                : { ready: false },
             }
 
           if (method === "accept") {
@@ -3085,7 +3106,18 @@ for (const { width, copy } of [
             },
           }
         },
-        onPrompt: ({ body }) => void prompts.push(prompt(body).text),
+        onPrompt({ body }) {
+          const sent = prompt(body)
+          prompts.push(sent)
+          const message = userMessage([userText(sent.text)], { id: sent.id, created: 1700000011000 })
+          message.metadata = {
+            displayText: sent.metadata.displayText,
+            comments: [...sent.metadata.comments],
+            attachments: [...sent.metadata.attachments],
+            loginomAcceptedCalls: sent.metadata.loginomAcceptedCalls.map((call) => ({ ...call })),
+          }
+          history.push(message)
+        },
       })
 
       const accept = page.getByRole("button", { name: "Принять текущее содержимое", exact: true })
@@ -3093,6 +3125,16 @@ for (const { width, copy } of [
       const check = page.getByRole("button", { name: "Проверить состояние", exact: true })
       const proceed = page.getByRole("button", { name: "Продолжить", exact: true })
       await expect(check).toBeEnabled()
+      const interruption = page.locator("section").filter({ has: page.getByRole("heading", { name: "Ход прерван" }) })
+      const instruction = interruption.getByText(
+        copy ? /^Сначала проверьте состояние подготовки копии/ : /^Сначала проверьте состояние сохранения/,
+      )
+      await expect(instruction).toBeVisible()
+      if (!lookUpByCall) {
+        const step = page.locator('[data-timeline-part-id="prt_interrupted_save"]')
+        await expect(step.getByText("Не удалось подтвердить исход записи в Loginom", { exact: true })).toBeVisible()
+        await expect(step.getByText("LOGINOM_CALL_UNCERTAIN", { exact: true })).toHaveCount(0)
+      }
       await expect(accept).toHaveCount(0)
       expect(checks).toBe(0)
       await check.click()
@@ -3107,8 +3149,17 @@ for (const { width, copy } of [
       await page.screenshot({ path: testInfo.outputPath((copy ? "copy" : "save") + "-unknown-" + width + ".png"), animations: "disabled" })
 
       await accept.click()
+      const acceptedHeading = page.getByRole("heading", { name: "Содержимое файла принято" })
+      await expect(acceptedHeading.locator(".text-v2-state-fg-success")).toBeVisible()
       await expect(page.getByText(resolved, { exact: true })).toBeVisible()
+      await expect(instruction).toHaveCount(0)
+      await expect(interruption.getByText("Не удалось подтвердить исход записи в Loginom.")).toHaveCount(0)
       await expect(page.getByRole("heading", { name: "Шаг применён" })).toHaveCount(0)
+      await acceptAgain.scrollIntoViewIfNeeded()
+      await page.screenshot({
+        path: testInfo.outputPath((copy ? "copy" : "save") + "-accepted-" + width + ".png"),
+        animations: "disabled",
+      })
       await page.reload()
       await expect(check).toBeEnabled()
       await expect(acceptAgain).toHaveCount(0)
@@ -3119,13 +3170,48 @@ for (const { width, copy } of [
       expect(checks).toBe(2)
       await proceed.click()
       await expect
-        .poll(() => prompts)
+        .poll(() => prompts.map(({ text }) => text))
         .toEqual([
           "Продолжи прерванный ход. Сначала проверь текущее состояние в Loginom и не повторяй подтверждённые изменения. " +
             (copy
               ? "Исход прежней подготовки копии неизвестен. Пользователь принял текущее содержимое копии и исходника, если он доступен. Сначала прочитай пакет заново."
               : "Исход прежнего сохранения неизвестен. Пользователь принял текущее содержимое файла. Сначала прочитай пакет заново."),
         ])
+      const [continuation] = prompts
+      if (!continuation) throw new Error("Continue was not sent")
+      expect(continuation.metadata.loginomAcceptedCalls).toEqual(acceptedCalls)
+      const { id, text, metadata } = continuation
+      await timeline.send([
+        inboxEnqueued({
+          sessionID,
+          inboxID: id,
+          item: {
+            type: "user",
+            delivery: "queue",
+            payload: {
+              text,
+              metadata: {
+                displayText: metadata.displayText,
+                comments: [...metadata.comments],
+                attachments: [...metadata.attachments],
+                loginomAcceptedCalls: metadata.loginomAcceptedCalls.map((call) => ({ ...call })),
+              },
+            },
+          },
+        }),
+        inboxDelivered({ sessionID, inboxID: id }),
+      ])
+      const continued = page.getByText("Продолжить прерванный ход", { exact: true })
+      await expect(continued).toBeVisible()
+      await expect(acceptAgain).toHaveCount(0)
+      await expect(acceptedHeading).toHaveCount(0)
+      await page.reload()
+      await expect(continued).toBeVisible()
+      await expect(check).toHaveCount(0)
+      await page.screenshot({
+        path: testInfo.outputPath((copy ? "copy" : "save") + "-continued-" + width + ".png"),
+        animations: "disabled",
+      })
     },
   )
 }
