@@ -322,8 +322,9 @@ ${source}
 
 test("Chrome eligibility and incomplete process observations preserve run results", (t) => {
   pythonFixture(t, `
-proc = root / "proc"
-proc.mkdir()
+processes = root / "processes"
+proc = processes / "123"
+proc.mkdir(parents=True)
 chrome = root / "chrome"
 (proc / "exe").symlink_to(chrome)
 (proc / "status").write_text("Uid:\\t" + "\\t".join([str(os.geteuid())] * 4))
@@ -337,7 +338,7 @@ fields[1] = "2"
 assert identity(proc, 4601, 100) is None
 manager = next((p for p in (Path("/usr/lib/systemd/systemd"), Path("/lib/systemd/systemd")) if p.is_file()), None)
 if manager:
-    guardian = root / "2"
+    guardian = processes / "2"
     guardian.mkdir()
     (guardian / "exe").symlink_to(manager)
     (guardian / "stat").write_text("2 (systemd) S 1")
@@ -364,14 +365,26 @@ assert worker.wait() == 0
 (proc / "environ").write_bytes(b"TMPDIR=" + os.fsencode(tmp) + bytes(1))
 profile_arg = b"--user-data-dir=" + os.fsencode(profile)
 (proc / "cmdline").write_bytes(profile_arg + bytes(1))
+namespace = proc / "root"
+mirror = namespace / runs.relative_to("/")
+mirror.parent.mkdir(parents=True)
+mirror.symlink_to(runs)
 assert handlers["chrome_profile"](proc, runs) == profile
+mirror.unlink()
+(mirror / profile.relative_to(runs)).mkdir(parents=True)
+assert handlers["chrome_profile"](proc, runs) is None, "a different direct profile mount must block the signal"
+handlers["Path"] = lambda value: processes if value == "/proc" else Path(value)
+assert out.name in handlers["reap_chrome"](runs, True), "a different direct profile mount must preserve the live run"
 (proc / "cmdline").write_bytes(profile_arg + bytes(1) + profile_arg + bytes(1))
 assert handlers["chrome_profile"](proc, runs) is None
+root_profile = runs / profile.name
+root_profile.mkdir()
+(proc / "cmdline").write_bytes(b"--user-data-dir=" + os.fsencode(root_profile) + bytes(1))
+assert handlers["chrome_profile"](proc, runs) is None, "a profile without a run directory must be rejected"
+(proc / "cmdline").unlink()
 (out / "results.json").write_text(json.dumps({"finished": time.time() - 31 * 86400}))
-processes = root / "processes"
-unreadable = processes / "123" / "cmdline"
+unreadable = processes / "124" / "cmdline"
 unreadable.mkdir(parents=True)
-handlers["Path"] = lambda value: processes if value == "/proc" else Path(value)
 sys.argv = [str(script), str(root)]
 assert handlers["main"]() == 0
 assert out.is_dir(), "a visible process whose cmdline could not be read must preserve old results"

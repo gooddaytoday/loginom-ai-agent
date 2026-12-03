@@ -189,7 +189,7 @@ def chrome_profile(proc, runs):
     requested = profiles[0]
     profile = resolve_chrome_alias(proc, requested)
     tmp = profile.parent
-    if not tmp.is_relative_to(runs) or not re.fullmatch(r"lbw[A-Za-z0-9]{6}", profile.name):
+    if tmp == runs or not tmp.is_relative_to(runs) or not re.fullmatch(r"lbw[A-Za-z0-9]{6}", profile.name):
         return None
     parts = tmp.relative_to(runs).parts
     directory = runs / parts[0]
@@ -207,10 +207,9 @@ def chrome_profile(proc, runs):
     info = owned(profile, stat.S_ISDIR)
     if not info or profile.resolve() != profile:
         return None
-    if requested != profile:
-        mounted = owned(proc / "root" / profile.relative_to("/"), stat.S_ISDIR)
-        if not mounted or not os.path.samestat(info, mounted):
-            return None
+    mounted = owned(proc / "root" / profile.relative_to("/"), stat.S_ISDIR)
+    if not mounted or not os.path.samestat(info, mounted):
+        return None
     env = (proc / "environ").read_bytes().split(b"\0")
     if b"TMPDIR=" + os.fsencode(requested.parent) not in env:
         return None
