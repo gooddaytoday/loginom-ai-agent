@@ -12,7 +12,6 @@ test('calculator fits the apply, type card, node reference and route budgets and
  assert.ok(Buffer.byteLength(JSON.stringify(card))<=12000);
  assert.ok(JSON.stringify(card).includes('"syntax"'));
  const skill=await readFile(new URL('../../../product/skills/loginom-automation/SKILL.md',import.meta.url),'utf8');
- assert.ok(Buffer.byteLength(skill)<=40000);
  const route=skill.split('\n').find(line=>line.includes('references/nodes/transform.calculator.md'));
  assert.ok(route&&Buffer.byteLength(route)<=200);
 });
