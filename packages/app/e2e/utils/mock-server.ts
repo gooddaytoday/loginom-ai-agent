@@ -1,7 +1,6 @@
 import { request } from "@loginom-ai-agent/loginom-agent/app-verified-contract"
 import type { OwnSkillsRpc } from "@loginom-ai-agent/loginom-agent/own-skills"
 import type { LoginomWorkRpc } from "@loginom-ai-agent/loginom-agent/work-contract"
-import { Product } from "@loginom-ai-agent/product"
 import type { Page } from "@playwright/test"
 import type {
   LocationNotFoundError,
@@ -19,14 +18,14 @@ import { Permission } from "@opencode/schema/permission"
 import type { Patch as ConfigPatch } from "@opencode/schema/config"
 import { artifactKind, artifactMime } from "@opencode/util/artifact"
 import { Worktree } from "@opencode/schema/worktree"
+import path from "node:path"
 import { appVerifiedSummary } from "../../../loginom-agent/src/app-verified"
 import type { ModelServerRpc } from "../../../loginom-host/src/model-server-rpc"
 import { PackageRecheck, type PackageAccess } from "../../../loginom-host/src/package-access"
 import { StoredPackage } from "../../../loginom-host/src/package-folder"
 import { PackageWorkflow } from "../../../loginom-host/src/package-schema"
 import {
-  settingsAddress,
-  type ConnectionSettingsRpc,
+  ConnectionSettingsRpc,
   type InstructionsDefinition,
   type StatusResult,
 } from "../../../loginom-host/src/settings-rpc"
@@ -103,8 +102,9 @@ export type MockProject = Omit<ProjectInfo, "canonical" | "time" | "sandboxes" |
 
 // A seed can omit defaults or use the legacy directory and path fields.
 export type MockSession = Pick<SessionInfo, "id"> &
-  Partial<Omit<SessionInfo, "time" | "title">> & {
+  Partial<Omit<SessionInfo, "location" | "time" | "title">> & {
     title?: string
+    location?: typeof Location.Ref.Encoded
     directory?: string
     path?: string
     time?: Partial<SessionInfo["time"]>
@@ -719,6 +719,15 @@ function requestDirectory(config: MockServerConfig, request: { url: string }) {
   return new URL(request.url, "http://localhost").searchParams.get("location[directory]") || config.directory
 }
 
+// Match the server's Location canonicalization for POSIX paths and native Windows paths.
+function canonicalDirectory(directory: string) {
+  const flavor = process.platform === "win32" && !directory.startsWith("/") ? path.win32 : path.posix
+  const normalized = flavor.normalize(directory)
+  const trailing = normalized.endsWith(flavor.sep) && normalized.length > flavor.parse(normalized).root.length
+
+  return trailing ? normalized.slice(0, -1) : normalized
+}
+
 function resolve<T>(value: Resolvable<T>) {
   // SAFETY: no resolvable scenario value is itself a function, so a function is the value's resolver.
   return Predicate.isFunction(value) ? (value as () => T)() : value
@@ -841,23 +850,46 @@ function mockHandlers(
 
       const { rpcID, method } = ctx.params
       const input = Predicate.hasProperty(ctx.payload, "input") ? ctx.payload.input : undefined
-      const directory = requestDirectory(config, ctx.request)
-      const sessionAt = (sessionID: string) =>
-        config.sessions.find(
-          (session) => session.id === sessionID && currentSession(session, config.directory).location.directory === directory,
+      const sessionByID = (id: string) => config.sessions.find((session) => session.id === id)
+
+      const sessionDirectory = (session: MockSession) =>
+        canonicalDirectory(currentSession(session, config.directory).location.directory)
+
+      const routeSession = ctx.params.sessionID === undefined ? undefined : sessionByID(ctx.params.sessionID)
+      // The session URL supplies the whole Location. The ordinary RPC route starts in the directory's default workspace.
+      const directory = routeSession
+        ? sessionDirectory(routeSession)
+        : canonicalDirectory(requestDirectory(config, ctx.request))
+      const sessionAt = (sessionID: string, matchWorkspace = true) => {
+        const session = sessionByID(sessionID)
+        if (
+          session &&
+          sessionDirectory(session) === directory &&
+          (!matchWorkspace || session.location?.workspaceID === routeSession?.location?.workspaceID)
         )
-      const routedSessionID = ctx.request.headers["x-opencode-session"] ?? ctx.params.sessionID
+          return session
+      }
+      const routedSessionID = ctx.params.sessionID === undefined ? ctx.request.headers["x-opencode-session"] : undefined
       const sessionUnavailable = "The conversation is unavailable in this location"
       const sessionInput = <S extends Schema.ConstraintDecoder<{ readonly sessionID: string }>>(schema: S) =>
         Effect.gen(function* () {
-          if (
-            routedSessionID !== undefined &&
-            (!Predicate.hasProperty(input, "sessionID") || input.sessionID !== routedSessionID || !sessionAt(routedSessionID))
-          )
-            return yield* Effect.fail(new MockRpcError({ type: "rpc.invalid_input", message: sessionUnavailable }))
+          if (routedSessionID !== undefined) {
+            const session = sessionAt(routedSessionID, false)
+            const workspaceID = url.searchParams.get("location[workspaceID]")
+            if (
+              !Predicate.hasProperty(input, "sessionID") ||
+              input.sessionID !== routedSessionID ||
+              !session ||
+              (workspaceID !== null && workspaceID !== session.location?.workspaceID)
+            )
+              return yield* Effect.fail(new MockRpcError({ type: "rpc.invalid_input", message: sessionUnavailable }))
+
+            return yield* decodeRpcInput(schema, input)
+          }
 
           const parsed = yield* decodeRpcInput(schema, input)
-          if (!sessionAt(parsed.sessionID))
+          // A direct busy read checks the directory. Recheck also requires the handler's workspace.
+          if (!sessionAt(parsed.sessionID, rpcID !== "loginom.work"))
             return yield* Effect.fail(new RpcInternalError({ type: "rpc.internal", message: "RPC call failed" }))
 
           return parsed
@@ -891,23 +923,11 @@ function mockHandlers(
         return { output: appVerifiedSummary(items, promptID) }
       }
 
-      if (rpcID === "loginom.connection" && method === "status")
-        return {
-          output: {
-            ok: true,
-            value: {
-              revision: 0,
-              generation: 0,
-              url: settingsAddress(Product.connection.url),
-              username: Product.connection.username,
-              folder: `/${Product.connection.username}`,
-              hasPassword: false,
-              state: "unconfigured",
-              failed: false,
-              recoveryPending: false,
-            },
-          } satisfies StatusResult,
-        }
+      if (rpcID === "loginom.connection" && method === "status") {
+        yield* decodeRpcInput(ConnectionSettingsRpc.methods.status.input, input)
+
+        return { output: { ok: false, issue: "unavailable" } satisfies StatusResult }
+      }
 
       if (rpcID === "loginom.connection" && method === "probe")
         return { output: { reachable: false } satisfies typeof ConnectionSettingsRpc.methods.probe.output.Type }
@@ -924,7 +944,11 @@ function mockHandlers(
       // The mock already serves a model catalog independently of the Loginom connection.
       if (rpcID === "loginom.model-server" && method === "catalogAvailable")
         return {
-          output: { ok: true, value: true } satisfies typeof ModelServerRpc.methods.catalogAvailable.output.Type,
+          output: {
+            ok: true,
+            value: true,
+            connectAllowed: true,
+          } satisfies typeof ModelServerRpc.methods.catalogAvailable.output.Type,
         }
 
       if (rpcID === "loginom.instructions" && method === "read")
