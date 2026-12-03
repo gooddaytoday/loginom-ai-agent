@@ -1,0 +1,54 @@
+[
+  {
+    "name": "Координатор Studio",
+    "provider": "codex",
+    "model": "gpt-6.2-astra",
+    "thinking_level": "ultra",
+    "service_tier": "default",
+    "runtime_name": "Codex (studio-local-work)",
+    "skills": ["ponytail"]
+  },
+  {
+    "name": "Исследователь Studio",
+    "provider": "codex",
+    "model": "gpt-6.2-sol",
+    "thinking_level": "ultra",
+    "service_tier": "default",
+    "runtime_name": "Codex (studio-local-work)",
+    "skills": ["loginom-automation-studio", "ponytail"]
+  },
+  {
+    "name": "Разработчик Studio",
+    "provider": "codex",
+    "model": "gpt-6.2-sol",
+    "thinking_level": "high",
+    "service_tier": "default",
+    "runtime_name": "Codex (studio-local-work)",
+    "skills": ["ponytail", "tdd"]
+  },
+  {
+    "name": "Проверяющий Studio",
+    "provider": "codex",
+    "model": "gpt-6.2-sol",
+    "thinking_level": "ultra",
+    "service_tier": "default",
+    "runtime_name": "Codex (studio-local-work)",
+    "skills": ["loginom-automation-studio", "ponytail", "ponytail-review"]
+  },
+  {
+    "name": "Ревьюер кода Cursor",
+    "provider": "cursor",
+    "service_tier": "",
+    "runtime_name": "Cursor (manual-testing-local)",
+    "skills": ["review-bugbot", "review-security"]
+  },
+  {
+    "name": "Ревьюер кода Codex",
+    "provider": "codex",
+    "model": "gpt-6.2-sol",
+    "thinking_level": "max",
+    "service_tier": "default",
+    "runtime_name": "Codex (studio-local-work)",
+    "skills": ["review-agent"]
+  }
+]
