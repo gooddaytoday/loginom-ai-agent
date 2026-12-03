@@ -6,7 +6,7 @@ name: Loginom release candidate
 #
 # Candidate: workflow_dispatch on any ref, or a push to oc2-migration that touches this workflow or the release scripts.
 # Release: a push of a v* tag (the tag must be v<version of packages/desktop/package.json>).
-# The release environment signs WSL metadata for tags only. Stage G handles Desktop feed signing and publication.
+# The release environment supplies native Windows signing and WSL metadata signing for tags only.
 #
 # The plan validates the release version once. Tag runs use prod; ordinary branch candidates default to dev.
 
@@ -109,6 +109,12 @@ jobs:
     secrets:
       LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
       LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
+      AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.AZURE_TRUSTED_SIGNING_ENDPOINT || '' }}
+      AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME || '' }}
+      AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE || '' }}
+      AZURE_CLIENT_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.AZURE_CLIENT_ID || '' }}
+      AZURE_TENANT_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.AZURE_TENANT_ID || '' }}
+      AZURE_CLIENT_SECRET: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && secrets.AZURE_CLIENT_SECRET || '' }}
 
   macos:
     needs: plan
@@ -190,6 +196,7 @@ jobs:
     name: verify windows
     needs: [plan, windows]
     runs-on: windows-2022
+    environment: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && 'release' || 'windows-candidate' }}
     timeout-minutes: 90
     defaults:
       run:
@@ -217,8 +224,19 @@ jobs:
         run: node packages/desktop/node_modules/electron/install.js
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: loginom-windows-unsigned-${{ github.run_id }}
+          name: loginom-windows-${{ github.run_id }}
           path: ${{ runner.temp }}/in
+      - name: Check the configured Windows signing policy
+        if: github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          LOGINOM_WINDOWS_PUBLISHER: ${{ vars.LOGINOM_WINDOWS_PUBLISHER }}
+        run: bun packages/desktop/scripts/release/windows-signing.ts --verify "$INPUT/windows-signing.json"
       # The payload is taken out of the installer itself, so the manifest describes the bytes that are published.
       - name: Write the manifest and verify every installer against it
         run: bun packages/desktop/scripts/release/candidate.ts prepare --platform windows --version "$VERSION" --channel "$CHANNEL" --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
