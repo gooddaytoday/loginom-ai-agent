@@ -3016,20 +3016,29 @@ for (const { width, copy } of [
         sessionMessages: [
           userMessage([userText(copy ? "Открой копию пакета." : "Сохрани пакет.")]),
           assistantMessage([
-            toolPart(
-              "prt_interrupted_save",
-              copy ? "loginom_dock_prepare" : "loginom_dock_action_run",
-              lookUpByCall ? "running" : "error",
-              copy
-                ? { intent: "open_package", copy_for_edit: true, package_path: "/fixture/package.lgp", operation_id: operationId }
-                : { action_key: "package.save_checkpoint", operation_id: operationId },
-              {
-                error: "LOGINOM_CALL_UNCERTAIN",
-                ...(!lookUpByCall && {
-                  metadata: { loginom: { v: 1, operationId, state: "settled", status: "AMBIGUOUS" } },
-                }),
-              },
-            ),
+            // Only the narrow Save case looks the step up by call ID, so its tool part is still running.
+            lookUpByCall
+              ? toolPart("prt_interrupted_save", "loginom_dock_action_run", "running", {
+                  action_key: "package.save_checkpoint",
+                  operation_id: operationId,
+                })
+              : toolPart(
+                  "prt_interrupted_save",
+                  copy ? "loginom_dock_prepare" : "loginom_dock_action_run",
+                  "error",
+                  copy
+                    ? {
+                        intent: "open_package",
+                        copy_for_edit: true,
+                        package_path: "/fixture/package.lgp",
+                        operation_id: operationId,
+                      }
+                    : { action_key: "package.save_checkpoint", operation_id: operationId },
+                  {
+                    error: "LOGINOM_CALL_UNCERTAIN",
+                    metadata: { loginom: { v: 1, operationId, state: "settled", status: "AMBIGUOUS" } },
+                  },
+                ),
           ]),
           {
             id: "msg_save_interrupted",
