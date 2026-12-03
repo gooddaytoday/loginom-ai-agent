@@ -63,5 +63,5 @@ for(const tool of [full,userNodeTool(full)])test('node caption rule reaches '+(t
 
 test('bundled main skill delivers caption restrictions without reading canvas.md',async t=>{
  const source=await createBundledSkillFixture(t),loaded=await createSkillLoader({resources:source.resources}).prepare();
- assert.match(loaded.detail.content,/`target.label` необязателен:.*без `; \| < >`.*сравнения и формулы.*`parameters`/);
+ assert.match(loaded.detail.content,/^`target\.label` is optional\. Use a short label in words without `; \| < >`, quotes, backslashes, or control characters\. Pass comparisons and formulas only in `parameters`\.$/m);
 });
