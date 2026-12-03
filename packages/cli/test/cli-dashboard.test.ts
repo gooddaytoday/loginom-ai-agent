@@ -267,6 +267,20 @@ describe.skipIf(process.platform !== "linux")("run --dashboard with the server's
   // (B2.9j): without `--auto` the run declines the question with 0.4's text and nothing is written; with `--auto` the
   // Host gets one publication. With «Разрешено» a publication asks nothing, so the run writes it without `--auto` (В-102).
   test("standalone dashboard preserves explicit publication approval", async () => {
+    // Publication builds the dashboard before asking for permission. CI installs both npm projects separately.
+    for (const { directory, file, flags } of [
+      { directory: "packages/dashboard/template", file: "vite/bin/vite.js", flags: "" },
+      { directory: "packages/loginom-runtime/client", file: "playwright-core/package.json", flags: " --omit=dev" },
+    ]) {
+      await fs.access(path.join(cli, "../..", directory, "node_modules", file)).catch((cause: unknown) => {
+        throw new Error(
+          `Missing ${directory}/node_modules/${file}. From the repository root, with the pinned Node on PATH, run\n` +
+            `npm ci --prefix ${directory} --ignore-scripts${flags} --workspaces=false`,
+          { cause },
+        )
+      })
+    }
+
     const steps: Step[] = []
     await using fixture = await dashboardFixture(steps)
     for (const mode of ["ask", "auto", "allowed"]) {

@@ -511,7 +511,9 @@ test.describe("application verification", () => {
 
       const step = page.getByText("Сохранил «Продажи и прибыль.lgp» в /user", { exact: true })
       const card = page.getByRole("region", { name: "Проверено приложением" })
+      const summary = page.getByRole("button", { name: /^Работал / })
 
+      await expect(summary).toHaveAttribute("aria-expanded", "false")
       await expect(card).toBeVisible()
       await expect(step).toHaveCount(0)
       await card.getByRole("button", { name: completedSave, exact: true }).click()
@@ -861,17 +863,21 @@ test("combines adjacent patch calls and repeated files into one group", async ({
 
   const timeline = await setupTimeline(page, {
     settings: { timelineDetail: { ...detailed, edit: { placement: "separate", details: "collapsed" } } },
+    sessionStatus: { [sessionID]: { type: "idle" } },
     messages: [
       userMessage(),
-      assistantMessage([
-        toolPart(
-          first,
-          "patch",
-          "completed",
-          { patchText: "Update src/first.ts" },
-          { metadata: { files: [patchFile("src/first.ts", "modified")] } },
-        ),
-      ]),
+      assistantMessage(
+        [
+          toolPart(
+            first,
+            "patch",
+            "completed",
+            { patchText: "Update src/first.ts" },
+            { metadata: { files: [patchFile("src/first.ts", "modified")] } },
+          ),
+        ],
+        { completed: false },
+      ),
     ],
   })
 
@@ -1532,14 +1538,17 @@ test.describe("Working", () => {
     const working = page.locator('[data-component="session-working"]')
     await expect(working).toBeVisible()
 
-    await timeline.send(status("retry"))
+    const scheduled = status("retry")
+
+    if (scheduled.type !== "session.retry.scheduled") throw new Error("Expected a scheduled retry")
+    await timeline.send(scheduled)
     const retry = page.locator('[data-timeline-row="Retry"]')
     // C3.4 (#1465) replaces the raw provider text with the product retry line.
     await expect(retry).toContainText("Model busy — retrying")
     await expect(working).toHaveCount(0)
     await expect(page.locator('[data-timeline-row="Thinking"]')).toHaveCount(0)
 
-    await timeline.send(stepStarted(assistant))
+    await timeline.send(stepStarted({ ...assistant, time: { created: scheduled.data.at } }))
     await expect(retry).toHaveCount(0)
     await expect(page.locator('[data-timeline-row="Thinking"]')).toHaveCount(0)
     await expect(working.locator('[data-component="text-shimmer"]')).toHaveAttribute("aria-label", "Working")
@@ -1589,10 +1598,12 @@ test("grows a streaming row without a ResizeObserver loop error", async ({ page 
   })
 
   const timeline = await setupTimeline(page, {
-    messages: [userMessage(), assistantMessage([textPart("prt_growth", "Streaming.")], { completed: false })],
+    messages: [userMessage(), assistantMessage([textPart("prt_growth", "")], { completed: false })],
   })
 
   const text = page.locator(`[data-timeline-part-id="${renderedPartID("prt_growth")}"]`)
+  await timeline.send(partDelta("prt_growth", "Streaming."))
+  await expect(text).toContainText("Streaming.")
 
   for (const line of [1, 2, 3, 4, 5, 6]) {
     await timeline.send(partDelta("prt_growth", `\n\nParagraph ${line}.`))
@@ -4757,12 +4768,21 @@ for (const width of [1280, 390]) {
     const sales = file("sales:upload", "sales.csv")
     const north = file("north:upload", "north.tsv")
     const uploads = [sales, sales, north]
+
     await setupTimeline(page, {
       locale: "ru",
       viewport: { width, height: 900 },
       settings: { newTimeline: width === 1280 },
       sessionMessages: [
         userMessage(),
+        assistantMessage(
+          [
+            toolPart("call_0", "loginom_dock_node_read", "completed", {}, {
+              metadata: decodeToolMetadata({ loginom: receipts.readAfterBusy }),
+            }),
+          ],
+          { id: "msg_ordinary_read", created: 1700000000500 },
+        ),
         ...uploads.map((loginom, index) =>
           assistantMessage([
             toolPart("call_0", "loginom_dock_artifact_delivery_status", "completed", {}, {
@@ -4772,6 +4792,10 @@ for (const width of [1280, 390]) {
         ),
       ],
     })
+
+    await expect(page.getByRole("button", { name: /^Работал / })).toHaveAttribute("aria-expanded", "false")
+    const read = page.getByText("Прочитал результат узла «Продажи»", { exact: true })
+    await expect(read).toHaveCount(0)
 
     for (const name of ["sales.csv", "north.tsv"]) {
       const receipt = page.getByText(`Загрузил «${name}» в /user`, { exact: true })
@@ -4824,6 +4848,7 @@ for (const width of [1280, 390]) {
         ]),
       ],
     })
+    await expect(page.getByRole("button", { name: /^Работал / })).toHaveAttribute("aria-expanded", "false")
     await expect(page.getByText("Не удалось подтвердить открытие пакета в Loginom", { exact: true })).toBeVisible()
     await expect(page.getByText("Загрузил «Demo.lgp» в /user", { exact: true })).toBeVisible()
     await expect(page.getByText("Прочитал результат узла «Sales»", { exact: true })).toBeVisible()

@@ -1,6 +1,6 @@
 import { inputStore, type InputFile } from "./inputs"
 import { appendFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path"
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path"
 import { tmpdir } from "node:os"
 import { createHash, randomUUID } from "node:crypto"
 import { setTimeout } from "node:timers/promises"
@@ -15,8 +15,8 @@ import { connectionService, type RuntimeHandle } from "./connection/connection-s
 import { connectionStore, type ActiveConnection } from "./connection/connection-store"
 import type { CredentialCodec } from "./connection/credentials"
 import { recoveryStore } from "./connection/recovery-store"
-import { readSavedWriteProof, SavedCopyDigest, writeOutcomes, writeStep, type WriteOutcomeResult, type WriteRecord } from "./connection/write-outcomes"
-import { StepCheckResult, StepOperationId } from "./step-state"
+import { AcceptedTarget, FileObservation, SavedCopyDigest, stepWriteVerdict, writeOutcomes, writeStep, type WriteRecord } from "./connection/write-outcomes"
+import { StepCheckResult, StepOperationId, type WriteOutcomeResult } from "./step-state"
 import { fileReferences } from "./file-reference"
 import { dashboardRequest, type DashboardStorageOperation } from "../../loginom-runtime/src/dashboard-storage.mjs"
 import { DashboardRead, DashboardDelete, DashboardDeleteResult, DashboardPublish, PublicationRef, PublicationSet, PublicationSource, PublicationWrite, decodeDashboardDeleteResult } from "./dashboard"
@@ -25,7 +25,7 @@ import { verifyResources } from "../../loginom-runtime/src/resources.mjs"
 import release from "../../product/loginom-release.json"
 import { startupDiagnostic } from "../../loginom-runtime/client/lib/catalog.mjs"
 import { launchNodeHost, NodeHostStartupError } from "./node-client"
-import type { NodeOutputReceipt } from "./node-output"
+import { NodeOutputReply, type NodeOutputReceipt } from "./node-output"
 import { decodeBusySnapshot } from "./step-progress"
 import { decodeFolderListings, decodePackageStorageListing, Package, packageConnectionError, ReadFolder, StoredPackage } from "./package-folder"
 import { readReferenceTarget, scanPackageReferences } from "./package-references"
@@ -36,6 +36,32 @@ import { startupWindowBounds, type WindowBounds, type WindowChat, type WindowPla
 import { maxPackageBytes, type PackageWorkflow, savedPackageSchema, windowPackageSchema } from "./package-schema"
 import { chatId } from "./host-port"
 import type { WindowIdentity } from "./window-identity"
+
+const PreparedCopy = Schema.Struct({
+  original: PackagePath,
+  path: PackagePath,
+  baseline: SavedCopyDigest,
+  beginWriteID: Schema.optionalKey(Schema.String),
+  publicationAccepted: Schema.optionalKey(Schema.Literal(true)),
+  discarded: Schema.optionalKey(Schema.Literal(false)),
+  replacement: Schema.optionalKey(Schema.Never),
+  version: Schema.optionalKey(Schema.Never),
+})
+const PreparedCopyJournal = Schema.Struct({
+  pending: Schema.optionalKey(Schema.Never),
+  copy: PreparedCopy,
+})
+const PendingCopyJournal = Schema.Struct({
+  pending: Schema.Struct({
+    id: Schema.String.check(Schema.isPattern(/^package-copy-[a-f0-9-]{36}$/)),
+    action: Schema.Literal("begin"),
+    input: Schema.Struct({ originalPath: PackagePath, operationId: Schema.NullOr(StepOperationId) }),
+    paths: Schema.Tuple([PackagePath, PackagePath, Schema.String]),
+    before: Schema.Record(Schema.String, Schema.NullOr(SavedCopyDigest)),
+    after: Schema.Record(Schema.String, Schema.NullOr(SavedCopyDigest)),
+    next: PreparedCopyJournal,
+  }),
+})
 
 function resourceStartupError(error: unknown) {
   // JSON parser errors can quote the contents of the damaged manifest.
@@ -275,6 +301,8 @@ export async function createLoginomHost(options: {
   const restarts = new Map<string, number>()
   const lost = new Set<string>()
   const stale = new Set<string>()
+  const sampleCleanupPending = new WeakSet<Promise<Runtime>>()
+  const readCleanupRestarts = new Set<string>()
   const windowListeners = new Set<() => void>()
   const windows = { closing: false }
   function windowsChanged() {
@@ -990,23 +1018,92 @@ export async function createLoginomHost(options: {
     return `/${current.connection.username}`
   }
 
-  async function readSavedWriteTarget(entry: WriteRecord, signal: AbortSignal) {
-    const path = entry.baseline.packagePath
-    if (!path) return
+  async function readPreparedCopy(entry: WriteRecord, generation = entry.generation) {
+    const current = generations.get(generation)
+    if (!current || packageCopyScope(current.connection) !== entry.copyScope ||
+      writeServer(current.connection.url) !== entry.server) return
+    const state = await readPackageCopyJournal(packageCopyJournal(runtimeStateDir, current.connection, entry.chat))
+      .catch(() => undefined)
+    const pending = Schema.is(PendingCopyJournal)(state) ? state.pending : undefined
+    const copy = pending?.next.copy ?? (Schema.is(PreparedCopyJournal)(state) ? state.copy : undefined)
+    if (!copy || copy.beginWriteID !== entry.id || copy.original !== entry.baseline.packagePath ||
+        !entry.paths.includes(copy.original) || copy.path === copy.original ||
+        posix.dirname(copy.path) !== `/${current.connection.username}/Копии агента`) return
+    const missingPaths: string[] = []
+    if (pending) {
+      const [source, target, stage] = pending.paths
+      const directory = posix.dirname(copy.path)
+      if (source !== copy.original || target !== copy.path || pending.input.originalPath !== source ||
+          pending.input.operationId !== entry.receipt.operationID || pending.before[source] !== copy.baseline ||
+          pending.before[target] !== null || pending.after[target] !== copy.baseline ||
+          pending.before[stage] !== null || pending.after[stage] !== null ||
+          posix.dirname(stage) !== directory || !/^\.agent-copy-[a-f0-9-]{36}\.part$/.test(posix.basename(stage))) return
+      missingPaths.push(stage, posix.join(directory, `.${pending.id}.rollback.part`))
+    }
+    return { ...copy, missingPaths, pendingID: pending?.id }
+  }
+
+  async function readCopyForAcceptance(entry: WriteRecord) {
+    const { generation } = await service.api.status()
+    return await readPreparedCopy(entry, generation) ??
+      await readReusableCopy(entry).then((copy) => copy && { ...copy, missingPaths: [], pendingID: undefined })
+  }
+
+  async function readReusableCopy(entry: WriteRecord) {
+    const current = generations.get((await service.api.status()).generation)
+    if (!current || packageCopyScope(current.connection) !== entry.copyScope ||
+        writeServer(current.connection.url) !== entry.server) return
+    const state = await readPackageCopyJournal(packageCopyJournal(runtimeStateDir, current.connection, entry.chat))
+      .catch(() => undefined)
+    if (!Schema.is(PreparedCopyJournal)(state)) return
+    const copy = state.copy
+    if (copy.beginWriteID !== entry.id && copy.original === entry.baseline.packagePath &&
+        entry.paths.includes(copy.original) && entry.paths.includes(copy.path) && copy.path !== copy.original &&
+        posix.dirname(copy.path) === "/" + current.connection.username + "/Копии агента") return copy
+  }
+
+  async function readSavedWriteTarget(entry: WriteRecord, signal: AbortSignal, options?: {
+    copy?: { path: string; missingPaths: string[] }
+    snapshotPaths?: readonly string[]
+  }) {
+    const { copy, snapshotPaths } = options ?? {}
+    const path = copy?.path ?? entry.baseline.packagePath
+    if (!path && !snapshotPaths?.length) return
     signal.throwIfAborted()
     const lease = packageQuit ? undefined : service.acquire(randomUUID())
     if (!lease) return
     const chat = createHash("sha256").update(randomUUID()).digest("hex")
     try {
       const current = generations.get(lease.generation)
-      if (!current || lease.generation !== entry.generation || writeServer(current.connection.url) !== entry.server) return
+      if (!current || writeServer(current.connection.url) !== entry.server) return
+      if (lease.generation !== entry.generation) {
+        if (!snapshotPaths) return
+        const original = await connections.identity(entry.generation)
+        if (!original || packageCopyScope(original) !== packageCopyScope(current.connection)) return
+      }
       const child = await retain(current, chat, launch(current.connection, chat, "dashboard", signal))
       const cancel = () => { void child.close().catch(() => undefined) }
       signal.addEventListener("abort", cancel, { once: true })
       try {
         signal.throwIfAborted()
-        const digest = await child.request("write-outcome.readback", { packagePath: path }, 7_000)
-        if (Schema.is(SavedCopyDigest)(digest) && (await service.api.status()).generation === entry.generation) return digest
+        if (snapshotPaths) {
+          const targets: (typeof AcceptedTarget.Type)[] = []
+          for (const path of snapshotPaths) {
+            const file = await child.request("write-outcome.readback", {
+              packagePath: path, snapshot: true,
+              ...(copy?.path === path && { copy: { missingPaths: copy.missingPaths } }),
+            }, 25_000)
+            signal.throwIfAborted()
+            if (!Schema.is(FileObservation)(file)) return
+            targets.push({ path, file })
+          }
+          if ((await service.api.status()).generation === lease.generation) return targets
+        } else {
+          const digest = await child.request("write-outcome.readback", {
+            packagePath: path, ...(copy && { copy: { missingPaths: copy.missingPaths } }),
+          }, copy ? 25_000 : 7_000)
+          if (Schema.is(SavedCopyDigest)(digest) && (await service.api.status()).generation === lease.generation) return digest
+        }
       } finally {
         signal.removeEventListener("abort", cancel)
         try { await child.close() }
@@ -1034,8 +1131,9 @@ export async function createLoginomHost(options: {
       expiry.unref()
       const lock: PackageQuit = { attempt, children: new Set(), expiry, cancelled: false }
       packageQuit = lock
-      const leases = service.updateWorkState()
       const unchecked = new Set(uncheckedSessions.map(chatKey))
+      // Service shutdown interrupts these approved turns and preserves their write outcomes.
+      const leases = service.updateWorkState(unchecked)
       const unavailable = () => [...lost, ...stale].some((chat) => !unchecked.has(chat))
       const tracked = [...generations.values()].flatMap((entry) =>
         [...entry.children].flatMap(([chat, child]) => unchecked.has(chat) ? [] : [child]),
@@ -1271,6 +1369,14 @@ export async function createLoginomHost(options: {
       if (!current) throw Error("LOGINOM_GENERATION_UNAVAILABLE")
       const scope = packageCopyScope(current.connection)
       const server = writeServer(current.connection.url)
+      for (const entry of writes.acceptedCopyPreparations(chat)) {
+        const copy = await readPreparedCopy(entry, generation)
+        if (!copy?.pendingID || copy.pendingID !== entry.acceptedPublication) continue
+        const adopted = await runtime.request("packageCopy.acceptPublication", {
+          id: copy.pendingID, writeID: entry.id,
+        }, 25_000).catch(() => false)
+        if (adopted !== true) return { code: "state_check_required" as const, data: {} }
+      }
       for (const entry of writes.pending(chat)) {
         const action = entry.operation === "dock_prepare" ? "begin"
           : entry.operation === "packageCopy.save-version" ? "save-version" : undefined
@@ -1308,41 +1414,102 @@ export async function createLoginomHost(options: {
         .catch(() => ({ paths: [], legacyRecord: false }))
       return { copyScope, paths: [...new Set(paths)], ...(legacyRecord && { legacyRecord }) }
     },
+    async verifyAcceptedWrite(entry: WriteRecord, runtime: Runtime) {
+      for (const { path, file } of writes?.acceptedTargets(entry) ?? []) {
+        const current = await runtime.request("write-outcome.readback", { packagePath: path, snapshot: true }, 25_000)
+        if (!Schema.is(FileObservation)(current)) throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
+        if (("missing" in file ? !("missing" in current) : !("sha256" in current) || file.sha256 !== current.sha256))
+          throw Error("LOGINOM_ACCEPTED_FILE_CHANGED")
+      }
+    },
     async checkRecordedStep(
       entry: WriteRecord,
       signal?: AbortSignal,
+      accept = false,
     ): Promise<typeof WriteOutcomeResult.Type & { observation: typeof StepCheckResult.Type }> {
       signal?.throwIfAborted()
       const observation = { state: "unavailable", retryAvailable: false } as const
       const unknown = { status: "unknown", step: writeStep("unknown"), observation } as const
       if (!writes || !writes.reserveCheck(entry)) return unknown
+      const accepted = { status: "resolved_by_user", step: writeStep("resolved_by_user"), observation } as const
+      const copyPreparation = entry.operation === "dock_prepare" && !!entry.copyRetryKey
+      const acceptSnapshot = async (signal: AbortSignal) => {
+        const copy = copyPreparation ? await readCopyForAcceptance(entry) : undefined
+        const path = copy?.path ?? (!copyPreparation && entry.effect === "save" ? entry.baseline.packagePath : undefined)
+        if (!path) throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
+        const targets = await readSavedWriteTarget(entry, signal, {
+          snapshotPaths: copy ? [path, copy.original] : [path],
+          ...(copy && { copy }),
+        })
+        const current = copy ? await readCopyForAcceptance(entry) : undefined
+        signal.throwIfAborted()
+        if (!targets || typeof targets === "string" || !targets[0] || "missing" in targets[0].file ||
+            (copy && (!current || current.path !== copy.path || current.beginWriteID !== copy.beginWriteID ||
+              current.pendingID !== copy.pendingID || current.baseline !== copy.baseline ||
+              (entry.status === "unknown" && copy.beginWriteID === entry.id && !copy.publicationAccepted &&
+                targets[0].file.sha256 === copy.baseline))))
+          throw Error("LOGINOM_ACCEPTED_FILE_UNAVAILABLE")
+        await writes.accept(entry, targets, copy?.pendingID)
+        return { ...accepted, acceptAvailable: true }
+      }
       try {
+        if (accept && (!signal || !copyPreparation && (entry.effect !== "save" || !entry.baseline.packagePath))) return unknown
+        if (entry.status === "resolved_by_user") {
+          const acceptAvailable = writes.canReaccept(entry)
+          if (signal && accept) {
+            if (!acceptAvailable) throw Error("LOGINOM_CALL_BUSY")
+            return await acceptSnapshot(signal)
+          }
+          return { ...accepted, acceptAvailable }
+        }
+        if (entry.status !== "unknown") return { status: entry.status, step: entry.step ?? writeStep(entry.status), observation }
+        if (copyPreparation) {
+          if (!signal) return unknown
+          if (accept) return await acceptSnapshot(signal)
+          const copy = await readPreparedCopy(entry)
+          if (!copy) return await readReusableCopy(entry) ? { ...unknown, acceptAvailable: true } : unknown
+          const digest = await readSavedWriteTarget(entry, signal, { copy })
+          const confirmed = digest ? await readPreparedCopy(entry) : undefined
+          signal.throwIfAborted()
+          if (confirmed?.path !== copy.path || confirmed.baseline !== copy.baseline ||
+              confirmed.pendingID !== copy.pendingID ||
+              !confirmed.missingPaths.every((path) => copy.missingPaths.includes(path))) return unknown
+          if (digest !== copy.baseline || copy.publicationAccepted || confirmed.publicationAccepted)
+            return { ...unknown, acceptAvailable: true }
+          const step = writeStep("applied")
+          await writes.finish(entry, "applied", step)
+          return { status: "applied", step, readback: "observed", observation }
+        }
         const operationId = entry.receipt.operationID
         if (generations.get(entry.generation)?.children.has(entry.chat)) {
-          if (!entry.receipt.fresh || !Schema.is(StepOperationId)(operationId)) return unknown
+          if (!Schema.is(StepOperationId)(operationId)) return unknown
           const result = await checkStepState(entry.chat, operationId, entry.generation, entry.receipt.owner)
           signal?.throwIfAborted()
           if (result !== "owner_lost") {
+            if (!entry.receipt.fresh || accept) return unknown
             if (result.state !== "observed") return { ...unknown, observation: result }
             const step = result.step
-            if (step.outcome === "completed" || (step.outcome === "not_applied" && result.retryAvailable)) {
-              const status = step.outcome === "completed" ? "applied" : "not_applied"
+            const status = stepWriteVerdict(step, result.retryAvailable)
+            if (status && (status !== "released" || entry.effect === "node" && !result.resumeAvailable)) {
               await writes.finish(entry, status, step)
               return { status, step, observation: result }
             }
+            if (step.outcome === "released") return unknown
             return { ...unknown, ...(step.outcome === "check_required" && { step }), observation: result }
           }
         }
         // The step endpoint reports a live window; only the write RPC reads saved storage.
         if (!signal) return unknown
-        const proof = await readSavedWriteProof(runtimeStateDir, entry)
+        const acceptAvailable = entry.effect === "save" && !!entry.baseline.packagePath
+        if (accept && acceptAvailable) return await acceptSnapshot(signal)
+        // After owner loss, the saved path only provides a byte observation. Matching the baseline
+        // can mean a later restore, and a stream matching a Save receipt may outlive its path.
         const digest = await readSavedWriteTarget(entry, signal)
         signal.throwIfAborted()
         const before = entry.baseline.savedDigest
-        const readback = !digest ? "unavailable" : !before ? "observed" : digest === before ? "unchanged" : "changed"
-        if (!proof || digest !== proof.digest) return { ...unknown, readback }
-        await writes.finish(entry, "applied", proof.step)
-        return { status: "applied", step: proof.step, readback, observation }
+        const readback = !Schema.is(SavedCopyDigest)(digest) ? "unavailable" : !before ? "observed"
+          : digest === before ? "unchanged" : "changed"
+        return { ...unknown, readback, ...(acceptAvailable && { acceptAvailable }) }
       } finally {
         writes.release(entry)
       }
@@ -1362,7 +1529,8 @@ export async function createLoginomHost(options: {
       restarts.delete(chat)
       lost.delete(chat)
     },
-    markRuntimeStale(chat: string) {
+    markRuntimeStale(chat: string, cause: "uncertain" | "read-cleanup" = "uncertain") {
+      if (cause === "read-cleanup") readCleanupRestarts.add(chat)
       if (stale.has(chat)) return
       stale.add(chat)
       for (const [generation, current] of generations) {
@@ -1370,13 +1538,33 @@ export async function createLoginomHost(options: {
         if (child && conversations.get(child) && windowSnapshots.has(child)) void activeWindowsChanged(generation)
       }
     },
+    markSampleCleanupPending(generation: number, chat: string) {
+      const child = generations.get(generation)?.children.get(chat)
+      if (child) sampleCleanupPending.add(child)
+    },
     async retireRuntime(chat: string) {
-      if (!stale.delete(chat)) return
+      const staleRuntime = stale.delete(chat)
       const closing: Promise<void>[] = []
-      for (const generation of generations.values()) {
+      for (const [generationID, generation] of generations) {
         const child = generation.children.get(chat)
         if (!child) continue
+        if (!staleRuntime) {
+          if (!sampleCleanupPending.has(child)) continue
+          const runtime = await child
+          const attempt = "sample-retirement"
+          const result = await runtime.request("prepareSampleRetirement", attempt, 10_000).catch(() => undefined)
+          if (result !== "ready" || generation.children.get(chat) !== child) {
+            if (await runtime.request("releasePackageQuit", attempt, 4_000).catch(() => false) !== true &&
+              generation.children.get(chat) === child) throw Error("LOGINOM_RUNTIME_UNAVAILABLE")
+            if (result === "released") sampleCleanupPending.delete(child)
+            continue
+          }
+          // Keep input locked through close so a package cannot be opened after the empty-window check.
+          readCleanupRestarts.add(chat)
+        }
         generation.children.delete(chat)
+        if (!staleRuntime && conversations.get(child) && windowSnapshots.has(child))
+          void activeWindowsChanged(generationID)
         closing.push(
           child
             .then((runtime) => runtime.close())
@@ -1386,9 +1574,13 @@ export async function createLoginomHost(options: {
             ),
         )
       }
+      if (!staleRuntime && !closing.length) return
       await Promise.all(closing)
       restarts.delete(chat)
       lost.delete(chat)
+    },
+    takeReadCleanupRestart(chat: string) {
+      return !stale.has(chat) && readCleanupRestarts.delete(chat)
     },
     async interruptAll() {
       for (const controller of dashboardOperations.keys()) controller.abort(new Error("DASHBOARD_CANCELLED"))
@@ -1408,9 +1600,17 @@ export async function createLoginomHost(options: {
     async readNodeOutput(chat: string, receipt: NodeOutputReceipt) {
       const status = await service.api.status()
       if (packageQuit || status.generation !== receipt.generation || lost.has(chat) || stale.has(chat)) return null
-      const child = generations.get(receipt.generation)?.children.get(chat)
+      const owner = generations.get(receipt.generation)
+      if (!owner) return null
+      const child = owner.children.get(chat)
       if (!child) return null
-      return (await child).request("nodeOutput", receipt, 21_000)
+      const reply = Schema.decodeUnknownSync(NodeOutputReply)(await (await child).request("nodeOutput", receipt, 21_000))
+      if (owner.children.get(chat) !== child) return null
+      if (reply.readCleanupPending) {
+        sampleCleanupPending.add(child)
+        return null
+      }
+      return reply.sample
     },
     packageState: (sessionID: string) => conversationPackageState(sessionID),
     async packageInventory(sessionIDs: readonly string[]) {

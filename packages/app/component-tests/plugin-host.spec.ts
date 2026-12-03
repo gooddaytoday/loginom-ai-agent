@@ -272,17 +272,21 @@ story("a restored plugin page shows a loader while waiting for settings and whil
   await host.evaluate((host) => host.unmount())
 })
 
-for (const registry of ["page", "question.renderer", "shell-navigation"]) {
+for (const registry of ["page", "question.renderer", "turn.presentation", "shell-navigation"] as const) {
   story(`a third-party plugin cannot register ${registry} with a public registry token`, async ({ page }) => {
     const result = await page.evaluate(async ({ fixture, registry }) => {
       const { mountPluginHost, Registry, until } = await import(fixture)
       const host = mountPluginHost()
 
-      const contribution =
-        registry === "page" ? { id: "overview", title: "Third-party page" } : { matches: () => true, render: () => null }
+      const contributions = {
+        page: { id: "overview", title: "Third-party page" },
+        "question.renderer": { matches: () => true, render: () => null },
+        "turn.presentation": { describe: () => undefined },
+        "shell-navigation": { render: () => null },
+      }
 
       try {
-        host.load((ctx: Context) => ctx.add(Registry.define(registry), contribution))
+        host.load((ctx: Context) => ctx.add(Registry.define(registry), contributions[registry]))
         await until(() => host.status() === "failed" || host.status() === "active")
 
         return { status: host.status(), entries: host.entries(registry) }

@@ -4,8 +4,8 @@ export * as ConfigFlag from "./flag.js"
 export const wildcard = "all"
 
 /**
- * Every feature flag, by key, with what it turns on. A flag is on in local and dev builds and off in released ones;
- * `experimental.<key>` in config and `LOGINOM_AI_AGENT_FLAGS` override that, and `LOGINOM_AI_AGENT_FLAGS=all` or
+ * Every feature flag, by key, with what it turns on. All flags default on in local and dev. The plan tool (`todo`)
+ * also defaults on in release builds. `experimental.<key>` in config and `LOGINOM_AI_AGENT_FLAGS` override that, and `LOGINOM_AI_AGENT_FLAGS=all` or
  * `experimental.all_flags: true` turn every flag on. Read one with Core's `Flag.enabled("<key>")`.
  */
 export const registry = {

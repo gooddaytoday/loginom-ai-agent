@@ -29,23 +29,33 @@ const document = (experimental?: ConstructorParameters<typeof ConfigExperimental
 const every = (state: Flag.State) => Record.map(ConfigFlag.registry, () => state)
 
 describe("Flag.resolve", () => {
-  test("turns flags on by default only in local and dev builds", () => {
-    const table = ["local", "dev", "beta", "latest", "my-branch", "unknown"].map((channel) => [
-      channel,
-      Flag.resolve({ entries: [], channel }).todo.enabled,
-    ])
-    expect(Object.fromEntries(table)).toEqual({
-      local: true,
-      dev: true,
-      beta: false,
-      latest: false,
-      "my-branch": false,
-      unknown: false,
-    })
+  test("turns on the plan tool and keeps other flags off in release channels", () => {
+    for (const channel of ["prod", "beta", "latest"]) {
+      expect(Flag.resolve({ entries: [], channel })).toEqual({
+        ...every({ enabled: false, source: "default" }),
+        todo: { enabled: true, source: "default" },
+      })
+    }
   })
 
-  test("every registered flag is off in a latest release build", () => {
-    expect(Flag.resolve({ entries: [], channel: "latest" })).toEqual(every({ enabled: false, source: "default" }))
+  test("turns flags on in local and dev and keeps them off in previews and unknown channels", () => {
+    for (const channel of ["local", "dev"]) {
+      expect(Flag.resolve({ entries: [], channel })).toEqual(every({ enabled: true, source: "default" }))
+    }
+    for (const channel of ["my-branch", "unknown"]) {
+      expect(Flag.resolve({ entries: [], channel })).toEqual(every({ enabled: false, source: "default" }))
+    }
+  })
+
+  test("the release plan tool can still be disabled explicitly", () => {
+    for (const channel of ["prod", "beta", "latest"]) {
+      const entries = [document({ todo: false })]
+      expect(Flag.resolve({ entries, channel }).todo).toEqual({ enabled: false, source: "config" })
+      expect(Flag.resolve({ entries: [], channel, overrides: "-todo" }).todo).toEqual({
+        enabled: false,
+        source: "env",
+      })
+    }
   })
 
   test("config overrides the default and LOGINOM_AI_AGENT_FLAGS overrides config", () => {
@@ -63,10 +73,10 @@ describe("Flag.resolve", () => {
 
   test("reads experimental from the highest-priority document that sets it, as before", () => {
     const flags = Flag.resolve({
-      entries: [document({ todo: true }), document({ subagent_depth: 2 }), document()],
+      entries: [document({ todo: false }), document({ subagent_depth: 2 }), document()],
       channel: "latest",
     })
-    expect([flags.todo.enabled, flags.todo.source]).toEqual([false, "default"])
+    expect(flags.todo).toEqual({ enabled: true, source: "default" })
   })
 
   test("LOGINOM_AI_AGENT_FLAGS=all turns every flag on, and a -key in the same list still wins", () => {
@@ -107,7 +117,7 @@ describe("Flag.resolve", () => {
       Flag.resolve({ entries: [global, document({ subagent_depth: 2, todo: false })], channel: "latest" }),
     ).toEqual({ ...every({ enabled: true, source: "config" }), todo: { enabled: false, source: "config" } })
     expect(Flag.resolve({ entries: [global, document({ all_flags: false })], channel: "latest" })).toEqual(
-      every({ enabled: false, source: "default" }),
+      Flag.resolve({ entries: [], channel: "latest" }),
     )
   })
 })
@@ -125,12 +135,12 @@ describe("Flag.enabled", () => {
       const config = yield* Config.Test
       expect(yield* Flag.enabled("artifacts")).toBe(true)
       expect(yield* Flag.enabled("schedules")).toBe(true)
-      expect(yield* Flag.enabled("todo")).toBe(false)
+      expect(yield* Flag.enabled("todo")).toBe(true)
       expect((yield* Flag.all).schedules).toEqual({ enabled: true, source: "env" })
 
-      yield* config.setEntries([document({ artifacts: false, todo: true })])
+      yield* config.setEntries([document({ artifacts: false, todo: false })])
       expect(yield* Flag.enabled("artifacts")).toBe(false)
-      expect(yield* Flag.enabled("todo")).toBe(true)
+      expect(yield* Flag.enabled("todo")).toBe(false)
     }),
   )
 })

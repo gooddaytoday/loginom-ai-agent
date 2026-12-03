@@ -4,6 +4,7 @@ import { conversationPackageAction, localPackageUploadPermission, packagePermiss
 // (`./host`); this plugin leases it for its sessions (B2.3) and offers its Dock catalog (B2.5d).
 import { basename, extname, join, resolve } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
+import { DiagnosticsRpc } from "@loginom-ai-agent/loginom-host/diagnostics-rpc"
 import { PermissionConversation } from "@loginom-ai-agent/loginom-host/permission-rpc"
 import { hostErrorText } from "@loginom-ai-agent/loginom-host/errors"
 import { Definition as NetworkSettingsRpc } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
@@ -19,8 +20,7 @@ import {
   TerminalPolicyRpc,
   type Status,
 } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { ResumeWriteCheck, ResumeWriteResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
-import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
+import { ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import { Plugin } from "@opencode/plugin"
 import type { SessionActivePrompt, SessionContext } from "@opencode/plugin/promise/session"
 import type { Permission } from "@opencode/schema/permission"
@@ -40,6 +40,7 @@ import { DashboardTarget } from "./dashboard-target"
 import { Definition as Packages } from "./package-list-contract"
 import { packageListHandlers } from "./package-list"
 import { dashboardTools } from "./dashboard-tools"
+import { diagnostics } from "./diagnostics"
 import { dockTools } from "./dock"
 import { documentationCopies } from "./documentation-copies"
 import { copiedExports, copiedExportTurn, exportReceiptsRpc, exportSummary, profileExportReceipts } from "./export-receipts"
@@ -90,7 +91,7 @@ export { registerWindowRpc } from "./browser-window"
 export { registerPackageReferencesRpc } from "./package-references"
 export { modelServerHandlers } from "./model-server"
 export { modelServerFetch } from "./model-server-network"
-export { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
+export { isModelServerID, modelServerIDFamily } from "@loginom-ai-agent/loginom-host/model-server-id"
 export { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
 
 export const instructionsKey = "profile-instructions"
@@ -124,6 +125,10 @@ const writeOutcome = {
       input: Schema.toStandardSchemaV1(WriteOutcomeInput),
       output: Schema.toStandardSchemaV1(WriteOutcomeResult),
     },
+    accept: {
+      input: Schema.toStandardSchemaV1(WriteOutcomeAccept),
+      output: Schema.toStandardSchemaV1(WriteOutcomeResult),
+    },
     checkBeforeContinue: {
       input: Schema.toStandardSchemaV1(ResumeWriteCheck),
       output: Schema.toStandardSchemaV1(ResumeWriteResult),
@@ -137,6 +142,7 @@ const loginomStep = {
   methods: {
     checkState: {
       input: Schema.toStandardSchemaV1(StepCheckRequest),
+      errors: { invalid_session: Schema.toStandardSchemaV1(Schema.Struct({})) },
       output: Schema.toStandardSchemaV1(StepCheckResult),
     },
   },
@@ -162,10 +168,15 @@ const permission = {
 
 export const pluginID = "loginom.product"
 
+export function requiresSessionRpcLocation(rpcID: string, method: string) {
+  return rpcID === exportReceiptsRpc.id && method === "localFile"
+}
+
 export function usesSessionRpcLocation(rpcID: string, method: string) {
   return (
     (rpcID === packageStateRpc.id && method === "snapshot") ||
     (rpcID === packageAccessRpc.id && method === "recheck") ||
+    (rpcID === loginomStep.id && method === "checkState") ||
     (rpcID === LoginomWorkRpc.id && method === "busy")
   )
 }
@@ -532,7 +543,8 @@ export default (
     // `package-docs` grant.
     const profiles = join(Global.Path.data, "file-profiles")
     const files = await localFiles(ctx, profiles)
-    const { settledStatus, ...loginomSettings } = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
+    const connection = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
+    const { settledStatus, ...loginomSettings } = connection
     const connectionNeeded = (value: Status) =>
       value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
       (value.state !== "ready" && value.failed)
@@ -856,6 +868,8 @@ export default (
       summary: appVerifiedHandler(ctx.session, ownsSession),
     })
     await ctx.rpc.register(exportReceiptsRpc, {
+      localFile: async (input) =>
+        (await ownsSession(input.sessionID).catch(() => false)) ? receipts.localFile(input) : null,
       turn: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))
           return call.error("not_found", "Turn not found")
@@ -865,7 +879,10 @@ export default (
         }).catch(() => undefined)
         if (!messages?.length) return call.error("not_found", "Turn not found")
         const stored = receipts.turn(input)
-        if (stored) return exportSummary(messages, stored.files)
+        if (stored) return exportSummary(messages, stored.files, {
+          incomplete: stored.incomplete,
+          allowsMetadata: (artifactID) => receipts.allowsMetadata(input, artifactID),
+        })
         const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
         const parent = session?.fork?.sessionID
         if (parent) {
@@ -910,13 +927,15 @@ export default (
     })
     await ctx.rpc.register(loginomStep, {
       checkState: async (input, call) => {
+        if (!(await ownsSession(input.sessionID).catch(() => false)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
         await bound(input.sessionID)
-        await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
         return ServiceHost.checkStepState(input)
       },
     })
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, loginomSettings)
+    await ctx.rpc.register(DiagnosticsRpc, await diagnostics(ctx.model, connection, ctx))
     const network = ServiceHost.networkSettings()
     if (network) await ctx.rpc.register(NetworkSettingsRpc, network)
     await ctx.rpc.register(InstructionsDefinition, {
@@ -1006,6 +1025,12 @@ export default (
         await ctx.session.get({ sessionID: input.sessionID })
         call.signal.throwIfAborted()
         return ServiceHost.checkWriteOutcome(input, call.signal)
+      },
+      accept: async (input, call) => {
+        await bound(input.sessionID)
+        await ctx.session.get({ sessionID: input.sessionID })
+        call.signal.throwIfAborted()
+        return ServiceHost.acceptWriteOutcome(input, call.signal)
       },
       checkBeforeContinue: async (input, call) => {
         await bound(input.sessionID)

@@ -279,8 +279,11 @@ test('only the verified artifact of this completed execution yields a redacted e
   assert.deepEqual(project(native).export, {
     artifactId:'file-1', verificationId:'operation:export-download', bytes:0, sha256:'a'.repeat(64),
     destination:'/exports/[redacted].csv', name:'[redacted].csv',
+    freshnessBasis:'native_absence_check_and_completed_execution',
     node:{documentId:'document', workflowId:'workflow', nodeId:'node-guid'},
   });
+  artifact.freshness_basis = 'explicit_replace_and_completed_native_execution';
+  assert.equal(project(native).export.freshnessBasis, 'explicit_replace_and_completed_native_execution');
   assert.equal(project(native, {outputFiles:[]}).export, undefined);
   assert.equal(project(native, {tool:'dock_node_read'}).export, undefined);
   native.outcome.output.execution.execution_id = 'different';
@@ -308,6 +311,7 @@ test('all node calls delivering a settled export return the same receipt without
   const expected = {
     artifactId:'exported', verificationId:'operation:export-download', bytes:4, sha256:artifact.sha256,
     name:'report.csv', destination:'/exports/report.csv',
+    freshnessBasis:artifact.freshness_basis,
     node:{documentId:'document', workflowId:'workflow', nodeId:'node-guid'},
   };
   for (const [tool, result] of [
