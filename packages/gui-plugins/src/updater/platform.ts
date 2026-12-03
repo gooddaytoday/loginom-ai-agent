@@ -150,7 +150,7 @@ export const make = Effect.fn("Updater.platform")(function* (
           matchUpdateManifest(selected.signed, info)
 
           const cancellation = new pkg.CancellationToken()
-          using abort = addAbortListener(signal, () => cancellation.cancel())
+          const abort = addAbortListener(signal, () => cancellation.cancel())
           return await downloadSignedUpdate(
             updateClient,
             selected,
@@ -163,7 +163,7 @@ export const make = Effect.fn("Updater.platform")(function* (
               }),
             preferArm64,
             cancellation,
-          )
+          ).finally(() => abort[Symbol.dispose]())
         },
         catch: (error) => failure(error instanceof Error ? error.message : String(error)),
       }).pipe(Effect.flatMap(unpackInstaller)),

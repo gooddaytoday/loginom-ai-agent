@@ -57,8 +57,8 @@ test.each([
         changed: () => {},
       })
 
-      yield* updater.check
-      yield* Effect.promise(() => started.promise)
+      yield* updater.check.pipe(Effect.forkScoped)
+      yield* Effect.tryPromise(() => started.promise).pipe(Effect.timeout("3 seconds"))
       expect(updater.state().status).toBe("downloading")
 
       const policy = MachinePolicy.parse(text, file)
