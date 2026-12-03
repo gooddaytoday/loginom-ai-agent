@@ -90,7 +90,7 @@ export async function withHubCatalog(
           if (!response.ok) throw new Error("Unable to drop the fixture upload reply")
         },
         async onRpc({ rpcID, method, body }) {
-          if (rpcID !== "loginom.hub-catalog" && (!scenario || !["loginom.connection", "loginom.package"].includes(rpcID)))
+          if (rpcID !== "loginom.hub-catalog" && (!scenario || !["loginom.connection", "loginom.package", "loginom.packages"].includes(rpcID)))
             return
 
           const response = await rpc(method, rpcBody(body), fixture.directory, rpcID)

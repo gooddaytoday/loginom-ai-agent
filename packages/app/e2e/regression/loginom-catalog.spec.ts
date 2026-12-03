@@ -1,8 +1,10 @@
+import { readFile } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
 import { Schema } from "effect"
 import { SERVER, draftHref, project } from "../utils/app"
 import { withHubCatalog } from "../utils/hub-catalog"
 import { gateScreenshot } from "../utils/loginom-gate"
+import { MockRpcError } from "../utils/mock-api"
 import { mockWorkspace, newSessionLocation, openDraft } from "../utils/workspace"
 
 const mockModel = {
@@ -28,7 +30,7 @@ for (const width of [1440, 390]) {
       })
       const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: scenarioTitle, exact: true }) })
       const dialog = page.getByRole("dialog", { name: scenarioTitle })
-      const confirmation = `Скопировать «${scenarioName}» в «Мою папку» в Loginom`
+      const confirmation = `Copy “${scenarioName}” to My folder in Loginom`
       const label = dialog.getByText(confirmation, { exact: true })
       const confirm = dialog.getByRole("checkbox", { name: confirmation })
       const copy = dialog.getByRole("button", { name: "Загрузить копию и открыть" })
@@ -36,8 +38,13 @@ for (const width of [1440, 390]) {
         await page.goto("/page/loginom-gui/catalog")
         await card.getByRole("button", { name: "Открыть", exact: true }).click()
         await expect(dialog.getByText("Показывает распределения и типы полей.", { exact: false })).toBeVisible()
-        await expect(dialog.getByText("Подключённый Loginom 7.4.2 совместим.")).toBeVisible()
+        await expect(dialog.getByText("The connected Loginom 7.4.2 is compatible.")).toBeVisible()
         await expect(dialog.getByText("Loginom >=7.4.2", { exact: true })).toBeVisible()
+        await expect(dialog.getByText("Version", { exact: true })).toBeVisible()
+        await expect(dialog.getByText("1.2.0", { exact: true })).toBeVisible()
+        await expect(dialog.getByText(/^\d+ bytes$/)).toBeVisible()
+        await expect(dialog.getByText("Works offline", { exact: true })).toBeVisible()
+        await expect(dialog.getByText("No example review recorded", { exact: true })).toBeVisible()
         await expect(copy).toBeDisabled()
       }
 
@@ -70,12 +77,115 @@ for (const width of [1440, 390]) {
       await label.click()
       await expect(confirm).toBeChecked()
       await copy.click()
-      await expect(dialog.getByRole("alert")).toContainText("уже есть пакет с таким именем")
+      await expect(dialog.getByRole("alert")).toContainText("My folder already contains a package with this name")
       await gateScreenshot(page, info, "scenario-name-taken")
       expect(Buffer.from(await (await hub.scenarioCopy()).arrayBuffer())).toEqual(before)
     }, true)
   })
 }
+
+test("checks My folder before recovering an uncertain Hub scenario upload", async ({ page }, info) => {
+  await withHubCatalog(async (hub) => {
+    const calls: string[] = []
+    await openDraft(page, {
+      name: "ScenarioRecovery",
+      provider: mockModel,
+      onRpc(request) {
+        if (request.rpcID === "loginom.hub-catalog" && request.method === "openScenario") calls.push("open")
+        if (request.rpcID === "loginom.packages" && request.method === "list") {
+          expect(request.body).toMatchObject({ input: { folder: "/user" } })
+          calls.push("check")
+        }
+        return hub.onRpc(request)
+      },
+    })
+    const dialog = page.getByRole("dialog", { name: scenarioTitle })
+    const copy = dialog.getByRole("button", { name: "Upload a copy and open" })
+    const consent = dialog.getByText(`Copy “${scenarioName}” to My folder in Loginom`, { exact: true })
+    const retry = dialog.getByRole("button", { name: "Retry", exact: true })
+    const check = dialog.getByRole("button", { name: "Check state", exact: true })
+    const seeScenario = async () => {
+      await page.goto("/page/loginom-gui/catalog")
+      await page.getByRole("article").filter({ has: page.getByRole("heading", { name: scenarioTitle, exact: true }) })
+        .getByRole("button", { name: "Open", exact: true }).click()
+    }
+
+    await seeScenario()
+    await consent.click()
+    await hub.loseUploadReply()
+    await copy.click()
+    await expect(dialog.getByRole("alert")).toBeVisible()
+    expect(calls).toEqual(["open"])
+    const saved = await readFile(scenarioPackage)
+    expect(Buffer.from(await (await hub.scenarioCopy()).arrayBuffer())).toEqual(saved)
+
+    await expect(retry).toHaveCount(0)
+    await expect(copy).toHaveCount(0)
+    await expect(check).toBeEnabled()
+    await seeScenario()
+    await expect(check).toBeEnabled()
+    expect(calls).toEqual(["open"])
+    await check.click()
+    await expect(dialog.getByRole("alert")).toContainText("A package with this name is in My folder")
+    await expect(retry).toHaveCount(0)
+    expect(calls).toEqual(["open", "check"])
+    expect(Buffer.from(await (await hub.scenarioCopy()).arrayBuffer())).toEqual(saved)
+    await gateScreenshot(page, info, "scenario-recovery-found")
+  }, true)
+})
+
+test("retries a Hub scenario upload after a successful check finds My folder empty", async ({ page }) => {
+  await withHubCatalog(async (hub) => {
+    const calls: string[] = []
+    await openDraft(page, {
+      name: "ScenarioRetry",
+      provider: mockModel,
+      onRpc(request) {
+        if (request.rpcID === "loginom.hub-catalog" && request.method === "openScenario") {
+          if (!calls.length) {
+            calls.push("open")
+            return new MockRpcError({ type: "uncertain", message: "Upload response lost" })
+          }
+          calls.push("open")
+        }
+        if (request.rpcID === "loginom.packages" && request.method === "list") {
+          expect(request.body).toMatchObject({ input: { folder: "/user" } })
+          if (!calls.includes("failed check")) {
+            calls.push("failed check")
+            return new MockRpcError({ type: "unavailable", message: "Folder unavailable" })
+          }
+          calls.push("check")
+        }
+        return hub.onRpc(request)
+      },
+    })
+    await page.goto("/page/loginom-gui/catalog")
+    await page.getByRole("article").filter({ has: page.getByRole("heading", { name: scenarioTitle, exact: true }) })
+      .getByRole("button", { name: "Open", exact: true }).click()
+    const dialog = page.getByRole("dialog", { name: scenarioTitle })
+    const label = `Copy “${scenarioName}” to My folder in Loginom`
+    const copy = dialog.getByRole("button", { name: "Upload a copy and open" })
+    const check = dialog.getByRole("button", { name: "Check state", exact: true })
+    const retry = dialog.getByRole("button", { name: "Retry", exact: true })
+
+    await dialog.getByText(label, { exact: true }).click()
+    await copy.click()
+    await check.click()
+    await expect(dialog.getByRole("alert")).toContainText("Could not check My folder")
+    await expect(retry).toHaveCount(0)
+    await expect(copy).toHaveCount(0)
+    expect(calls).toEqual(["open", "failed check"])
+    await check.click()
+    await expect(dialog.getByRole("status")).toContainText("My folder contains no package with this name")
+    await retry.click()
+    await expect(copy).toBeDisabled()
+    await expect(dialog.getByRole("checkbox", { name: label })).not.toBeChecked()
+    await dialog.getByText(label, { exact: true }).click()
+    await copy.click()
+    await expect(page.getByRole("heading", { name: scenarioName, exact: true })).toBeVisible()
+    expect(calls).toEqual(["open", "failed check", "check", "open"])
+  }, true)
+})
 
 test("refuses a withdrawn scenario and never replays an uncertain upload", async () => {
   await withHubCatalog(async (hub) => {
@@ -433,4 +543,3 @@ test("an open Hub preview cannot install a version withdrawn by signed metadata"
     })
   })
 })
-import { readFile } from "node:fs/promises"

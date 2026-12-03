@@ -911,6 +911,9 @@ export default {
   "catalog.scenario.connectionChanged": "The Loginom connection changed. Open a fresh preview.",
   "catalog.scenario.withdrawn": "Loginom withdrew this scenario version.",
   "catalog.scenario.nameTaken": "My folder already contains a package with this name. The existing package was preserved.",
+  "catalog.scenario.checkFailed": "Could not check My folder. Check the package state before trying again.",
+  "catalog.scenario.occupied": "A package with this name is in My folder. Find it on the Packages page.",
+  "catalog.scenario.absent": "My folder contains no package with this name. You can try again.",
   "catalog.use.connection": "Connect",
   "catalog.explain.action":
     "An action runs steps on a package and produces a report or a new file. You can review the request before sending it.",
