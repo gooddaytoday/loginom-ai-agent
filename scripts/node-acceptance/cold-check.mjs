@@ -361,7 +361,8 @@ page = context.pages()[0]
   // A deleted node must stay absent from the saved graph.
   for(const type of expected.absent_node_types??[])if(graph.nodes.some(node=>node.type===type))throw Error(`COLD_NODE_TYPE_PRESENT:${type}`)
 
-  const reads=expectedOutputs.length===0&&(Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
+  const reads=expectedOutputs.length===0&&(expected.case_port_node_ids?.length===0
+   ||Array.isArray(expected.tree_outputs)&&expected.tree_outputs.length>0
    ||state.variableInventory?.outputs.length===variableInventory?.outputs.length&&state.variableInventory.outputs.length>0)
    ?[]:selectColdOutputReads(graph,expectedOutputs,{exportInput,savedNode:multiple?undefined:saved.node,nodeIds:expected.case_port_node_ids});
   if(expected.tree_outputs){
@@ -685,7 +686,7 @@ page = context.pages()[0]
       loginomUrl: config.loginom_url,
       loginomBuild: "7.4.2",
       tabTid: prepared.workflow_ref.tab_tid,
-      diagnosticDiscard: true,
+      diagnosticDiscard: nodeIds?.length !== 0 || state.executionDispatched === true,
       diagnosticWaitForIdle: true,
     }),
   )

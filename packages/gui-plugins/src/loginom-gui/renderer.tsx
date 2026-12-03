@@ -59,6 +59,7 @@ import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
 import { registerTurnInterruption } from "./turn-interruption"
 import { registerSystemProxy } from "./system-proxy"
+import setupTurnPresentation from "./turn-presentation"
 import windowSetup from "./window-renderer"
 import { createConnection } from "./connection"
 
@@ -131,6 +132,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   setupPackageChanges(ctx, packageSchema)
   closeConversation(ctx)
   registerNodeContext(ctx)
+  setupTurnPresentation(ctx, failure.confirmed)
   windowSetup(ctx)
   registerPackageWindows(ctx, () => protection.active() !== undefined, packageSchema.openNode)
 
