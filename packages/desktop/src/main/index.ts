@@ -32,6 +32,7 @@ if (process.argv.includes("--verify-resources"))
 else if (acquireApplicationLock()) {
   // Buffer incoming links while the first window opens and before the lifecycle module loads.
   app.on("second-instance", captureSecondInstance)
+
   if (process.platform === "darwin") app.on("open-url", captureOpenUrl)
   app.once("quit", monitorMainCrashes(writeCrash))
   const logs = logFiles()

@@ -207,6 +207,7 @@ const runtime = Layer.effect(
 
     const receiveOpenUrl = (url: string) => {
       const urls = protocolUrls([url], APP_SCHEME)
+
       if (!urls.length) return
 
       runFork(Effect.logInfo("deep link received via open-url", { url }))
@@ -260,12 +261,15 @@ const runtime = Layer.effect(
     app.on("second-instance", secondInstance)
     app.on("open-url", openUrl)
     app.off("second-instance", captureSecondInstance)
+
     if (process.platform === "darwin") app.off("open-url", captureOpenUrl)
     const earlyUrls = takeEarlyUrls(APP_SCHEME)
+
     if (earlyUrls.length) {
       runFork(Effect.logInfo("deep links received during startup", { urls: earlyUrls }))
       receive(earlyUrls)
     }
+
     app.on("before-quit", beforeQuit)
     app.on("will-quit", willQuit)
     app.on("child-process-gone", childProcessGone)
