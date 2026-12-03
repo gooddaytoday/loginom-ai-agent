@@ -1241,6 +1241,7 @@ test("the narrow session location menu works when the project loads after the co
   const error = page.getByText("Что-то пошло не так", { exact: true })
   const transcript = page.getByText("Соберём отчёт по продажам.", { exact: true })
   const hold = await projectResponse.promise
+
   try {
     await hold.arrived
     await expectAppVisible(transcript)
