@@ -1,3 +1,4 @@
+import { serviceNetworkSnapshot } from "../service/service-identity"
 export * as Plugins from "./index"
 
 import { app } from "electron"
@@ -36,7 +37,7 @@ export const layer = Layer.effect(
     const shutdown = yield* Shutdown.Service
     const lifecycle = yield* ApplicationLifecycle.Service
     const desktopCli = yield* DesktopCli.Service
-    const { network, systemProxy } = yield* DesktopInitialization.Service
+    const { systemProxy } = yield* DesktopInitialization.Service
     const context = yield* Effect.context()
     const runFork = Effect.runForkWith(context)
     const runPromise = Effect.runPromiseWith(context)
@@ -52,7 +53,7 @@ export const layer = Layer.effect(
           module.createHost({
             db: storage.db,
             state: storage.state,
-            builtins: withSystemProxy(registry.withUpdaterNetwork(network), systemProxy),
+            builtins: withSystemProxy(registry.withUpdaterNetwork(serviceNetworkSnapshot), systemProxy),
             cli: () =>
               runPromise(desktopCli.resolve).then((cli) => ({
                 ...cli,

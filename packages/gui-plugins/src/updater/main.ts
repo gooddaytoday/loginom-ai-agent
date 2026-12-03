@@ -6,12 +6,13 @@ import type { Snapshot } from "@loginom-ai-agent/product/network-mode"
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { builtinMainContext } from "@opencode/plugin/gui/builtin"
 import { MenubarItem, type MainContext } from "@opencode/plugin/gui/main"
-import { Updater, type UpdaterState } from "@opencode/plugin/gui/updater"
+import { Updater } from "@opencode/plugin/gui/updater"
 import { logContext } from "./log"
-import { make } from "./machine"
+import { live, type Plan } from "./live"
+import { readUpdateSettings } from "../update-feed"
 import { systemProxyPreference } from "./proxy-preference"
 
-export async function setup(ctx: MainContext, { mode, policy }: Snapshot) {
+export async function setup(ctx: MainContext, read: (signal: AbortSignal) => Promise<Snapshot>) {
   const builtin = builtinMainContext(ctx)
   const build = ctx.app
   const lifecycle = builtin.lifecycle
@@ -28,52 +29,47 @@ export async function setup(ctx: MainContext, { mode, policy }: Snapshot) {
     from: { settings: "ready", file: Product.stores.updater },
   })
 
-  const managed = policy.kind === "valid" && MachinePolicy.updateManaged(policy.fields)
-  const withManagement = (state: UpdaterState): UpdaterState => (managed ? { ...state, managed: true } : state)
+  const preference = builtin.storage.store("channel", {
+    schema: Schema.NullOr(Schema.Literals(["stable", "unstable"])),
+    initial: null,
+    from: { settings: "channel", file: Product.stores.updater },
+  })
 
-  const settings =
-    build.packaged && build.channel !== "dev"
-      ? await (async () => {
-          const preference = builtin.storage.store("channel", {
-            schema: Schema.NullOr(Schema.Literals(["stable", "unstable"])),
-            initial: null,
-            from: { settings: "channel", file: Product.stores.updater },
-          })
+  const plan = async (signal: AbortSignal): Promise<Plan> => {
+    if (!build.packaged || build.channel === "dev") return { managed: false, organization: false, sources: [] }
 
-          const { readUpdateSettings } = await import("../update-feed")
-
-          try {
-            return readUpdateSettings({
-              policy,
-              network: mode,
-              s3Path: join(process.resourcesPath, "updates-s3.json"),
-              preference: preference.value,
-              feed: Product.updateFeed,
-              github: Product.updateGithub,
-            })
-          } catch {
-            ctx.log.write("error", "updater administrator policy or product feed rejected")
-          }
-        })()
-      : undefined
+    const { policy, mode } = await read(signal)
+    const organization = mode === "intranet"
+    const managed = policy.kind === "valid" && MachinePolicy.updateManaged(policy.fields)
+    try {
+      const settings = readUpdateSettings({
+        policy,
+        network: mode,
+        s3Path: join(process.resourcesPath, "updates-s3.json"),
+        preference: preference.value,
+        feed: Product.updateFeed,
+        github: Product.updateGithub,
+      })
+      return { managed, organization, sources: settings.enabled ? settings.sources : [] }
+    } catch {
+      return { managed, organization, sources: [] }
+    }
+  }
 
   if (ctx.signal.aborted) return
   const scope = Scope.makeUnsafe()
   ctx.onCleanup(() => runPromise(Scope.close(scope, Exit.void)))
 
-  const platform = settings?.enabled
-    ? await import("./platform").then((module) =>
-        runPromise(module.make(settings.sources, () => proxy.value).pipe(Scope.provide(scope))),
-      )
-    : undefined
-
-  if (ctx.signal.aborted) return
   const publish = { changed: () => {} }
 
   const updater = await runPromise(
-    make({
+    live({
       currentVersion: build.version,
-      platform,
+      plan,
+      platform: ({ sources, organization }) =>
+        Effect.promise(() => import("./platform")).pipe(Effect.flatMap(({ make }) =>
+          make(sources, () => proxy.value, organization),
+        )),
       // The updater stays active through the handoff, so a failed install returns to a state the user can retry.
       restart: (handoff) =>
         Effect.tryPromise({
@@ -90,8 +86,8 @@ export async function setup(ctx: MainContext, { mode, policy }: Snapshot) {
   )
 
   const provider = ctx.provide(Updater, {
-    state: () => withManagement(updater.state()),
-    check: () => runPromise(updater.check).then(withManagement),
+    state: updater.state,
+    check: () => runPromise(updater.check),
     install: () => runPromise(updater.install),
   })
 
@@ -151,10 +147,10 @@ export async function setup(ctx: MainContext, { mode, policy }: Snapshot) {
       id: "check",
       label: ctx.t("menu.check"),
       after: "about",
-      enabled: () => !!platform,
+      enabled: () => updater.state().status !== "disabled",
       run(window) {
         // Beta builds and external downloads report the result in the focused window.
-        if (build.channel !== "beta" && !platform?.externalInstall) return void runFork(show)
+        if (build.channel !== "beta" && !updater.external()) return void runFork(show)
 
         if (window) provider.emit("check", null, window.id)
       },

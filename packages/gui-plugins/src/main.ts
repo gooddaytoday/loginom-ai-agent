@@ -37,8 +37,8 @@ export const builtins = compose({
   "loginom-gui": { ...loginom, mainEntry: () => import("./loginom-gui/main") },
 })
 
-/** Attach the updater main entry once its host has resolved the startup network policy. */
-export function withUpdaterNetwork(network: Snapshot) {
+/** Attach the updater main entry with the host’s live network policy reader. */
+export function withUpdaterNetwork(network: (signal: AbortSignal) => Promise<Snapshot>) {
   return builtins.map((entry): Entry => {
     if (entry.id !== "updater") return entry
 

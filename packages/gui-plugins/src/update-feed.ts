@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events"
 import { Product } from "@loginom-ai-agent/product"
 import type { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { MachinePolicy } from "@loginom-ai-agent/product/policy"
@@ -150,8 +151,14 @@ type UpdateRequest = Pick<EventEmitter, "on"> & {
   end(): void
 }
 
-export function readUpdateBytes(url: string, request: (url: string) => UpdateRequest, timeout = 30_000) {
+export function readUpdateBytes(
+  url: string,
+  request: (url: string) => UpdateRequest,
+  timeout = 30_000,
+  signal?: AbortSignal,
+) {
   return new Promise<Buffer>((resolve, reject) => {
+    signal?.throwIfAborted()
     const req = request(url)
     let settled = false
 
@@ -159,11 +166,13 @@ export function readUpdateBytes(url: string, request: (url: string) => UpdateReq
       if (settled) return
       settled = true
       clearTimeout(timer)
+      abort?.[Symbol.dispose]()
       reject(error)
       req.abort()
     }
 
     const timer = setTimeout(() => fail(new UpdateTransportError("LOGINOM_UPDATE_FEED_TIMEOUT")), timeout)
+    const abort = signal && addAbortListener(signal, () => fail(Error("LOGINOM_UPDATE_CANCELLED")))
     req.setHeader("Cache-Control", "no-cache")
     req.setHeader("User-Agent", Product.slug)
 
@@ -197,6 +206,7 @@ export function readUpdateBytes(url: string, request: (url: string) => UpdateReq
       response.on("end", () => {
         settled = true
         clearTimeout(timer)
+        abort?.[Symbol.dispose]()
         resolve(Buffer.concat(chunks))
       })
     })

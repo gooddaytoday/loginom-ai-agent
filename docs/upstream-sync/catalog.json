@@ -133,6 +133,7 @@
       "title": "Upstream endpoints: updates, installer, sharing",
       "paths": [
         "packages/gui-plugins/src/updater/main.ts", "packages/gui-plugins/src/updater/platform.ts",
+        "packages/gui-plugins/src/updater/live.ts", "packages/gui-plugins/src/updater/live.test.ts",
         "packages/plugin/src/gui/updater.ts",
         "packages/gui-plugins/src/updater/signed-feed*.ts", "packages/desktop/src/main/plugin/storage.test.ts",
         "packages/gui-plugins/src/updater/whats-new.tsx", "packages/desktop/src/renderer/platform/notifications.ts",
@@ -140,6 +141,11 @@
         "packages/cli/test/updater-install.test.ts"
       ],
       "notes": {
+        "packages/gui-plugins/src/updater/signed-feed.ts": "LAB-3163: pass the cancellation token through both download paths and refuse fallback after cancellation.",
+        "packages/gui-plugins/src/update-feed.ts": "LAB-3163: propagate cancellation to manifest HTTP requests.",
+        "packages/gui-plugins/src/updater/platform.ts": "LAB-3163: cancel native downloads and enforce the approved origin on the updater session.",
+        "packages/gui-plugins/src/updater/live.test.ts": "LAB-3163: observe the download socket close and confirm no further updater checks under a tightened policy.",
+        "packages/gui-plugins/src/updater/live.ts": "LAB-3163: re-read policy on each updater action and poll for changes to cancel active work.",
         "packages/gui-plugins/src/updater/main.ts": "LAB-3017: use the effective Desktop startup snapshot (machine policy and saved service profile) for the updater.",
         "packages/plugin/src/gui/updater.ts": "LAB-3017: propagate the updater's optional machine-management flag to the settings window."
       }
@@ -595,7 +601,7 @@
       "notes": {
         "packages/desktop/src/main/index.ts": "LAB-3017: resolve the network mode before Electron ready and disable Chromium proxy/PAC in closed modes.",
         "packages/desktop/src/main/desktop.ts": "LAB-3017: pass the startup snapshot to Desktop initialization. LAB-3062: skip dictionary startup while the machine policy is invalid.",
-        "packages/desktop/src/main/plugin/index.ts": "LAB-3017: configure the updater main entry with the same startup snapshot used to gate Chromium and proxy setup.",
+        "packages/desktop/src/main/plugin/index.ts": "LAB-3017: configure the updater main entry with the service profile policy reader. LAB-3163: re-read policy for a running updater.",
         "packages/desktop/test/loginom/docker/installed-updater-network.mjs": "LAB-3017: verify updater traffic at cold start with a saved service profile and a machine feed, via manual proxy and PAC.",
         "packages/desktop/src/main/constants.ts": "LAB-2918: select the URI scheme for the desktop channel and platform.",
         "packages/desktop/src/main/lifecycle/environment.ts": "LAB-2918: register the desktop channel URI scheme. LAB-3017: configure the Node proxy only in Internet mode.",
@@ -935,7 +941,7 @@
         "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
-        "packages/gui-plugins/src/main.ts": "LAB-3017: attach the updater main entry when the host supplies the startup snapshot.",
+        "packages/gui-plugins/src/main.ts": "LAB-3017: attach the updater main entry when the host supplies the network policy reader.",
         "packages/app/component-tests/timeline-virtualizer.spec.ts": "LAB-3029 (#64565): verify rows keep their identities through removals and repeated keys.",
         "packages/app/test-browser/timeline-projection.test.ts": "LAB-3029 (#64565): verify empty completed reasoning disappears in one publication.",
         "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID. LAB-3008: keep the connection outage active until the variables alert appears so background polling cannot consume it.",
