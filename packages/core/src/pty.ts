@@ -1,6 +1,6 @@
 export * as Pty from "./pty.js"
 
-import * as HostNetwork from "./host-network.js"
+import { HostNetwork } from "./host-network.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { Disp, Proc } from "#pty"
 import { Context, Effect, Layer, Schema, Types } from "effect"

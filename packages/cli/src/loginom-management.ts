@@ -159,6 +159,7 @@ function failure(value: unknown, format: string) {
     "CLI_STDIN_REQUIRED",
     "CLI_CANCELLED",
     "LOGINOM_CONFIG_REQUIRED",
+    networkRevoked,
     "LOGINOM_RECOVERY_CONFIRMATION_REQUIRED",
     "LOGINOM_BUNDLE_REQUIRED",
     "LOGINOM_BUNDLE_INCOMPLETE",
@@ -167,6 +168,7 @@ function failure(value: unknown, format: string) {
   const cleanupFailure = value instanceof Error && value.cause === "LOGINOM_PENDING_CLEAR_FAILED" ? value.cause : undefined
   if (format === "json") process.stdout.write(JSON.stringify({ ok: false, code, cleanupFailure }) + "\n")
   process.stderr.write(code + "\n")
+  if (code === networkRevoked) process.stderr.write("Сетевая политика отозвала доступ к Loginom.\n")
   if (cleanupFailure) process.stderr.write(cleanupFailure + "\n")
   if (code === "CLI_CANCELLED") return 130
   if (["LOGINOM_RECOVERY_REQUIRED", "LOGINOM_CALL_UNCERTAIN", "LOGINOM_RECOVERY_CONFIRMATION_REQUIRED"].includes(code))

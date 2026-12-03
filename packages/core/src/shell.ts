@@ -1,7 +1,7 @@
 export * as Shell from "./shell.js"
 
 import path from "path"
-import * as HostNetwork from "./host-network.js"
+import { HostNetwork } from "./host-network.js"
 import {
   Context,
   Deferred,

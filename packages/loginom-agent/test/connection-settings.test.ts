@@ -95,6 +95,7 @@ test.skipIf(process.platform !== "linux")("saved connection checks follow the se
       })
       let contents = ""
       const network = NetworkMode.live(config, async () => MachinePolicy.parse(contents, join(config, "policy.json")))
+      let validationRequest: unknown
       try {
         await ServiceHost.start({
           data: config,
@@ -106,7 +107,10 @@ test.skipIf(process.platform !== "linux")("saved connection checks follow the se
               if (!signal) throw Error("Expected an operation signal")
               const { allowedOrigins } = probeInput(input)
               if (method === "connection.probe") return host.probe(signal, allowedOrigins)
-              if (method === "connection.settings.check") return host.api.check(Schema.decodeUnknownSync(Loginom.Candidate)(input), true, signal, allowedOrigins)
+              if (method === "connection.settings.check") {
+                validationRequest = input
+                return host.api.check(Schema.decodeUnknownSync(Loginom.Candidate)(input), true, signal, allowedOrigins)
+              }
               throw Error("Unexpected request")
             },
           }),
@@ -137,6 +141,7 @@ test.skipIf(process.platform !== "linux")("saved connection checks follow the se
           expect(hits - before).toBe(allowed ? 1 : 0)
           expect((await settings.check(candidate, context)).ok).toBe(allowed)
           expect(hits - before).toBe(allowed ? 2 : 0)
+          if (policy === '{"network":"online"}') expect(validationRequest).toMatchObject({ networkMode: "online" })
         }
       } finally {
         await ServiceHost.close()
