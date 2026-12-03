@@ -109,12 +109,18 @@ export function registerSteps(
   ctx.add(Slot, {
     at: "session.header",
     order: 5,
-    render: () => renderDetail("hidden @min-[56rem]/session-header:flex"),
+    render: () =>
+      renderDetail(
+        "hidden @min-[56rem]/session-header:group-not-has-[[data-slot=session-title-ancestors]]/session-header:flex",
+      ),
   })
   ctx.add(BuiltinSlot, {
     at: "session.header.below",
     order: -1,
-    render: () => renderDetail("ms-6 hidden @max-[56rem]/session-header:flex"),
+    render: () =>
+      renderDetail(
+        "ms-6 hidden @max-[56rem]/session-header:flex group-has-[[data-slot=session-title-ancestors]]/session-header:flex",
+      ),
   })
   ctx.add(BuiltinSlot, { at: "session.header.mobile", render: () => renderDetail() })
 

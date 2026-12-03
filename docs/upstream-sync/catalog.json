@@ -680,7 +680,7 @@
         "packages/gui-plugins/src/loginom-gui/i18n/ru.ts": "LAB-2985: add the Russian Files and steps panel copy.",
         "packages/gui-plugins/src/loginom-gui/documentation-run.ts": "LAB-2985: share the parser for completed local document output receipts.",
         "packages/gui-plugins/src/loginom-gui/step-phrase.ts": "LAB-2985: share the saved package path with the panel once the receipt confirms presence and reopening.",
-        "packages/gui-plugins/src/loginom-gui/step-renderer.tsx": "LAB-2985: read host error codes as strings at the step renderer boundary. LAB-2764 (В-54): move the timeline detail switch below a narrow desktop header and keep it in the header row on wide desktop and mobile layouts.",
+        "packages/gui-plugins/src/loginom-gui/step-renderer.tsx": "LAB-2985: read host error codes as strings at the step renderer boundary. LAB-2764 (В-54): move the timeline detail switch below narrow or nested desktop headers and keep it in the header row on wide top-level conversations and mobile layouts.",
         "packages/gui-plugins/src/loginom-gui/documentation-driver.ts": "LAB-3030: keep the run folder after a download failure and remove the unused conversation.",
         "packages/gui-plugins/src/loginom-gui/documentation-machine.ts": "LAB-3030: retain the requested copy disposition across cleanup retries.",
         "packages/gui-plugins/src/loginom-gui/sidebar.tsx": "LAB-2986: expose the full conversation title when hovering a truncated row."
