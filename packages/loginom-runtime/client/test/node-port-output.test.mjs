@@ -216,7 +216,9 @@ function addSchemaInput(f){
  return {donor,upstream};
 }
 
-test('a native F9 run of a source clears counts through the whole chain',async()=>{
+for(const cancelled of [false,true])test(cancelled
+ ?'a cancelled native F9 run never restores counts from the source or its downstream nodes'
+ :'a native F9 run of a source clears counts through the whole chain',async()=>{
  const f=fixture();
  const firstEdge=f.addLink('second-transform');
  const second=f.addTableOutput(firstEdge.FTargetPort.parent,'22222222-2222-2222-2222-222222222222');
@@ -229,6 +231,7 @@ test('a native F9 run of a source clears counts through the whole chain',async()
  f.diagram.FLinks.FCollection.pop();
  const independent=f.addTableOutput(unrelated.FTargetPort.parent,'33333333-3333-3333-3333-333333333333');
  f.addLink('independent-result',independent.port);
+ f.addLink('second-source-result',source.port);
  const unlabelled=(await f.schema()).links;
  const labels=async()=>(await f.schema()).links.map(edge=>edge.row_count_receipt?.row_count);
  const process=(number,node)=>({
@@ -245,29 +248,47 @@ test('a native F9 run of a source clears counts through the whole chain',async()
   return request;
  }
  f.root.childNodes.length=0;
- await executeAndRead(1,upstream,source);
+ const sourceRead=await executeAndRead(1,upstream,source);
  const firstRead=await executeAndRead(2,f.node,f);
  await executeAndRead(3,second.port.parent,second);
  await executeAndRead(4,independent.port.parent,independent);
- assert.deepEqual(await labels(),[1,1,1,1]);
+ assert.deepEqual(await labels(),[1,1,1,1,1]);
  const independentEdge=(await f.schema()).links[3];
 
  // F9 adds a native process group without a Dock receipt or a toolbar click.
  const sourceRun=process(5,upstream);
  sourceRun.data.Status=1;
  sourceRun.childNodes[0].data.Status=1;
+ upstream.FRunning=cancelled;
  f.root.childNodes.push(sourceRun);
- assert.deepEqual((await f.schema()).links,[...unlabelled.slice(0,3),independentEdge]);
- assert.equal((await f.run(firstRead)).output.row_count,1);
- assert.deepEqual(await labels(),[undefined,undefined,undefined,1]);
+ const stale=[...unlabelled.slice(0,3),independentEdge,unlabelled[4]];
+ assert.deepEqual((await f.schema()).links,stale);
 
+ if(cancelled){
+  for(const record of [sourceRun,...sourceRun.childNodes]){
+   record.data.ProgressBarCls='bg-progress-ptpsExplicitCanceled';
+   record.data.CanCancelProcess=false;
+  }
+  upstream.FRunning=false;
+  source.port.FStatus=0;
+  assert.deepEqual((await f.schema()).links,stale);
+ }
  f.root.childNodes.pop();
- assert.deepEqual(await labels(),[undefined,undefined,undefined,1]);
+ source.port.FStatus=1;
+ assert.deepEqual((await f.schema()).links,stale);
+ assert.equal((await f.run(firstRead)).output.row_count,1);
+ assert.equal((await source.run(sourceRead)).output.row_count,1);
+ assert.deepEqual((await f.schema()).links,stale);
+ if(cancelled){
+  await executeAndRead(6,upstream,source);
+  assert.deepEqual(await labels(),[undefined,undefined,1,1,1]);
+  return;
+ }
  sourceRun.data.Status=3;
  sourceRun.childNodes[0].data.Status=3;
  f.root.childNodes.push(sourceRun);
  await executeAndRead(6,f.node,f);
- assert.deepEqual(await labels(),[1,undefined,undefined,1]);
+ assert.deepEqual(await labels(),[1,undefined,undefined,1,undefined]);
 });
 
 test('a first read after disconnect cannot label the output from an earlier launch',async()=>{

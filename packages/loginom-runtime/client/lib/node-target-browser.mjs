@@ -120,7 +120,6 @@ export async function readGraph(page, task) {
         const connection=receipt?.launch?.outputs.get(link);
         if(!connection||receipt.workflow!==workflowNode||receipt.diagram!==diagram
           ||receipt.node!==source||receipt.nodeGuid!==source.FGuid||receipt.nodeCell!==source.FCell||receipt.nodeData!==source.data
-          ||source.FStatus!==1||source.FRunning!==false||output.FStatus!==1
           ||receipt.port_guid!==output.FGuid||receipt.portCell!==output.FCell||receipt.portData!==output.data
           ||connection.output!==output||connection.outputGuid!==output.FGuid
           ||connection.outputCell!==output.FCell||connection.outputData!==output.data
@@ -138,9 +137,11 @@ export async function readGraph(page, task) {
           }catch{}
           verifiedExecutions.set(receipt,current);
         }
-        return verifiedExecutions.get(receipt)?{...edge,row_count_receipt:{
+        // A running or inactive output can still expose a newer process that invalidates its old receipt.
+        if(!verifiedExecutions.get(receipt)||source.FStatus!==1||source.FRunning!==false||output.FStatus!==1)return edge;
+        return {...edge,row_count_receipt:{
           execution_id:receipt.execution.execution_id,port_guid:receipt.port_guid,row_count:receipt.row_count,
-          ...(receipt.execution_started_at!==undefined&&{execution_started_at:receipt.execution_started_at})}}:edge;
+          ...(receipt.execution_started_at!==undefined&&{execution_started_at:receipt.execution_started_at})}};
       });
       return {document:request.document_id,workflow:request.workflow_ref.workflow_id,nodes,links};
     }
