@@ -115,7 +115,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
   const acquiring = new Map<string, string>()
   const state = { closed: false, stopping: undefined as Promise<void> | undefined }
   const pending = new Set<Promise<void>>()
-  const lostStepReplies = new Map<string, { operationId: string; generation: number; journalIds: string[] }>()
+  const lostStepReplies = new Map<string, { operationId: string; generation: number; journalIds: string[]; effect: "node" | "save" }>()
   async function abandon(run: NonNullable<ReturnType<typeof runs.get>>) {
     for (const id of run.active) await service.journal.settle(id, false)
     const retained = [...run.active].filter((id) => service.journal.pending().includes(id))
@@ -257,6 +257,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         }
         const result = await service.checkStepState(chat, check.operationId, lost?.generation)
         if (result === "owner_lost") throw Error("LOGINOM_REPLY_INVALID")
+        if (lost && lost.effect !== "node" && result.state === "observed" && result.step.outcome === "released") {
+          reply({ id: data.id, result: { state: "unavailable", retryAvailable: false } })
+          return
+        }
         if (lost && result.state === "observed" && stepWriteVerdict(result.step, result.retryAvailable)) {
           for (const id of lost.journalIds) await service.journal.settle(id, true)
           lostStepReplies.delete(chat)
@@ -1158,6 +1162,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           if (stepId && dispatched) {
             lostStepReplies.set(run.chat, {
               operationId: stepId, generation: lease.generation, journalIds: [...run.active],
+              effect: input.name === "dock_action_run" ? "save" : "node",
             })
           }
           await abandon(run)

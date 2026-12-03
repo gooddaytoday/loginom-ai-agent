@@ -221,7 +221,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       }
       if (operation === 'checkStepState') {
         if (input.owner !== undefined && input.owner !== owner) return reply('owner_lost');
-        const observed = receipts.get(input.operationId);
+        const observed = input.operationId === 'partial' && !existsSync(${JSON.stringify(reconnect)}) && receipts.has(input.operationId)
+          ? step(input.operationId,'released','partial_effect') : receipts.get(input.operationId);
         if (!observed) return reply({state:'unavailable',retryAvailable:false});
         return reply({state:'observed',retryAvailable:observed.retryAvailable,step:observed,
           window:{path,modified:false,nodeCount:0,linkCount:0},lastConfirmedStep:null,graphSinceLastConfirmedStep:'unknown'});
@@ -585,7 +586,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     expect(await write("save-after-cancel-direct")).toMatchObject({ saved: true })
     await expect(write("partial")).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
     expect(await checkBeforeContinue()).toEqual({ ready: false })
-    const unknown = await check()
+    expect(await check()).toMatchObject({ status: "unknown", writeID: expect.any(String),
+      step: { outcome: "check_required", reason: "unknown_write", retryAvailable: false } })
     expect(await copy()).toEqual(uncertainCopy)
     await expect(call("one", "dock_prepare", { intent: "open_package", package_path: target,
       copy_for_edit: true, operation_id: "blocked-copy-prepare" })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
@@ -593,11 +595,11 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       "replace-original", "replace-original",
       "save-version", "check-save", "save-version", "check-save", "discard", "discard", "save-version",
     ])
-    expect(unknown).toMatchObject({ status: "unknown", writeID: expect.any(String), step: { outcome: "check_required", reason: "partial_effect", retryAvailable: false } })
     await writeFile(reconnect, "online")
     await host.request("connection.ready", {})
     expect(await call("one", "dock_workspace_observe")).toEqual({ path: target, reconnected: true })
-    expect(await check()).toEqual(unknown)
+    expect(await check()).toMatchObject({ status: "unknown", writeID: expect.any(String),
+      step: { outcome: "check_required", reason: "partial_effect", retryAvailable: false } })
     expect(await host.request("checkStepState", { sessionID: "chat", operationId: "partial" })).toMatchObject({
       state: "observed", retryAvailable: false, step: { outcome: "check_required", reason: "partial_effect" },
     })
