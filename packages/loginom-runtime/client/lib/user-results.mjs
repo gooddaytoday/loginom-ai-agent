@@ -340,7 +340,7 @@ export function loginomFeedMetadata(reply, {tool, outputFiles = [], knownSecrets
     if (verified) result.export = {
       artifactId: artifact.artifact_id, verificationId: artifact.verification_id,
       name: text(verified.name), destination: redactor.text(artifact.destination).toWellFormed(),
-      bytes: artifact.bytes, sha256: artifact.sha256,
+      bytes: artifact.bytes, sha256: artifact.sha256, freshnessBasis: artifact.freshness_basis,
       node: {documentId: receipt.node.document_id, workflowId: receipt.node.workflow_id, nodeId: receipt.node.node_id},
     };
   }

@@ -1,6 +1,7 @@
 export * as Shell from "./shell.js"
 
 import path from "path"
+import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import {
   Context,
   Deferred,
@@ -918,6 +919,23 @@ const layer = () =>
         }
         yield* annotate(info)
 
+        const online = yield* Effect.promise(ServiceHost.onlineSignal)
+        if (online?.aborted)
+          return yield* new AppProcess.AppProcessError({
+            command: invocation.command,
+            cause: "The network policy disables the terminal",
+          })
+        const monitor = (started: Info) => {
+          if (online)
+            runFork(
+              Effect.raceFirst(
+                wait(started.id).pipe(Effect.ignore),
+                ServiceHost.networkClosed(online).pipe(Effect.andThen(stop(started.id, "killed")), Effect.ignore),
+              ),
+            )
+          return started
+        }
+
         if (runs) {
           const created = yield* runs
             .create({
@@ -943,7 +961,7 @@ const layer = () =>
                   Effect.fail(new AppProcess.AppProcessError({ command: invocation.command, cause })),
               }),
             )
-          if (Option.isSome(created)) return created.value
+          if (Option.isSome(created)) return monitor(created.value)
         }
 
         // Spawn through the Environment and stream combined output to the file. The handle is scope-bound, so
@@ -1093,6 +1111,7 @@ const layer = () =>
               )
 
               yield* bus.publish(Shell.Event.Created, { info })
+              monitor(command.info)
               yield* Deferred.succeed(ready, command)
               // Hold the handle's scope open until the command terminates; closing it earlier would
               // release (kill) the process before its exit is observed.

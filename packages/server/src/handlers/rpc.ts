@@ -13,10 +13,18 @@ export const callRpc = ({
   params,
   payload,
 }: {
-  params: { rpcID: string; method: string }
+  params: { rpcID: string; method: string; sessionID?: string }
   payload: { input?: unknown }
 }) =>
   Effect.gen(function* () {
+    if (
+      PluginProduct.requiresSessionRpcLocation(params.rpcID, params.method) &&
+      (params.sessionID === undefined ||
+        !Predicate.hasProperty(payload.input, "sessionID") ||
+        payload.input.sessionID !== params.sessionID)
+    )
+      return yield* new RpcError({ type: "rpc.invalid_input", message: "The conversation must match the session route" })
+
     const rpc = yield* Rpc.Service
     const output = yield* rpc.call(params.rpcID, params.method, payload.input)
     return output === undefined ? {} : { output }

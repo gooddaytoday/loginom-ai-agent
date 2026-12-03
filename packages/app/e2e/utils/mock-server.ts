@@ -818,6 +818,10 @@ function mockHandlers(
           } satisfies NetworkStatus,
         }
 
+      // Completed turns in ordinary history have no recorded export receipts.
+      if (ctx.params.sessionID && ctx.params.rpcID === "loginom.exports" && ctx.params.method === "turn")
+        return { output: { files: [] } }
+
       if (ctx.params.rpcID === "loginom.package-state")
         return yield* Effect.fail(new MockRpcError({ type: "rpc.unavailable", message: "RPC unavailable" }))
 

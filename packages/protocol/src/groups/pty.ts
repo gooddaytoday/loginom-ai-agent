@@ -40,6 +40,7 @@ export const makePtyGroup = <LocationId extends HttpApiMiddleware.AnyId, Locatio
         query: LocationQuery,
         payload: Pty.CreateInput,
         success: Location.response(Pty.Info),
+        error: ForbiddenError,
       })
         .annotateMerge(locationQueryOpenApi)
         .annotateMerge(

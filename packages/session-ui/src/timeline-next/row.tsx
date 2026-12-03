@@ -106,6 +106,8 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
     set: (key: string, open: boolean) => void
     patchGroupKeys?: Map<string, string>
   }
+  /** Whether the host disclosed the turn's activity groups together. */
+  activityOpen?: (userMessageID: string) => true | undefined
   centered?: Accessor<boolean>
   padding?: Accessor<string>
   anchor?: (messageID: string) => string | undefined
@@ -410,7 +412,7 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
             onToolOpenChange={(id, open) => input.disclosure.set(`${row().group.key}:tool:${id}`, open)}
             fileOpen={(path) => input.disclosure.value(`patch:${path}`) ?? diffOpens(input.timelineDetail())}
             onFileOpenChange={(path, open) => input.disclosure.set(`patch:${path}`, open)}
-            open={input.disclosure.value(key()) === true}
+            open={(input.disclosure.value(key()) ?? input.activityOpen?.(row().userMessageID)) === true}
             onOpenChange={(open) => input.disclosure.set(key(), open)}
             onSizeChange={onSizeChange}
           />
@@ -444,7 +446,9 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
       return (
         <TimelineEventRow
           events={events()}
-          open={input.disclosure.value(`events:${row().group.key}`) === true}
+          open={
+            (input.disclosure.value(`events:${row().group.key}`) ?? input.activityOpen?.(row().userMessageID)) === true
+          }
           onOpenChange={(open) => {
             input.disclosure.set(`events:${row().group.key}`, open)
             onSizeChange?.()
@@ -471,7 +475,7 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
       return (
         <SessionReadToolGroup
           tools={tools()}
-          open={input.disclosure.value(row().group.key)}
+          open={input.disclosure.value(row().group.key) ?? input.activityOpen?.(row().userMessageID)}
           onOpenChange={(open) => input.disclosure.set(row().group.key, open)}
           onSizeChange={onSizeChange}
         />
@@ -1229,9 +1233,11 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
       return (
         <Frame row={current()}>
           <div data-slot="session-turn-message-container" class={`w-full ${padding()}`}>
-            <div data-slot="session-turn-assistant-content" aria-hidden={hideLiveAssistantContent()}>
-              {content}
-            </div>
+            <Show when={!current().resultOnly}>
+              <div data-slot="session-turn-assistant-content" aria-hidden={hideLiveAssistantContent()}>
+                {content}
+              </div>
+            </Show>
             {input.renderTurnResult?.(current, () => phase(current().userMessageID).settled)}
           </div>
         </Frame>
@@ -1298,6 +1304,7 @@ export function createNextTimelineRowRenderer<ErrorPresentation>(input: {
               user={input.projection.messageByID().get(id())}
               steps={input.projection.assistantMessagesByParent().get(id()) ?? emptyAssistantMessages}
               instructions={current().instructions}
+              summarized={current().summarized}
               grouped={input.work?.grouped(id())}
               detail={input.timelineDetail?.()}
               open={input.disclosure.value(disclosureKey()) ?? false}

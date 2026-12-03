@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { matchesExpectedOutput, parseExpectedOutputs } from './expected-outputs.mjs';
 
-export function checkCasePorts(expected, candidates, verified) {
+export function checkCasePorts(expected, candidates, verified, includeComplete = false) {
   const {outputs} = parseExpectedOutputs(expected);
   const readback = [];
   for (const want of outputs) {
@@ -23,10 +23,14 @@ export function checkCasePorts(expected, candidates, verified) {
           throw Error('CASE_PORT_SAMPLE_MISMATCH: ' + want.output_node_type);
         }
       }
-      readback.push({node_id: observed.node_id, output: want});
-      continue;
+    } else if (!matchesExpectedOutput(observed.data, want)) {
+      throw Error('CASE_PORT_OUTPUT_MISMATCH: ' + want.output_node_type);
     }
-    if (!matchesExpectedOutput(observed.data, want)) throw Error('CASE_PORT_OUTPUT_MISMATCH: ' + want.output_node_type);
+    if (includeComplete || observed.data.sample_complete === false) {
+      const target = {node_id: observed.node_id, output: want};
+      if (includeComplete) target.partial = observed.data.sample_complete === false;
+      readback.push(target);
+    }
   }
   return readback;
 }
@@ -88,6 +92,8 @@ function cellValue(cell, columnType) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [expected, candidates, verified] = process.argv.slice(2).map(path => JSON.parse(readFileSync(path, 'utf8')));
-  console.log(JSON.stringify(checkCasePorts(expected, candidates, verified)));
+  const args = process.argv.slice(2);
+  const includeComplete = args[0] === '--all';
+  const [expected, candidates, verified] = args.slice(includeComplete ? 1 : 0).map(path => JSON.parse(readFileSync(path, 'utf8')));
+  console.log(JSON.stringify(checkCasePorts(expected, candidates, verified, includeComplete)));
 }
