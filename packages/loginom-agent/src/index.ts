@@ -1035,6 +1035,7 @@ export default (
         (await ownsSession(input.sessionID)) ? options.readMessage(input) : undefined, value),
     })
     const quitAttemptInput = Schema.Struct({ attempt: Schema.String.check(Schema.isUUID()) })
+    const discardRemovedInput = Schema.Struct({ ticket: Schema.String.check(Schema.isUUID()) })
     const packageActionInput = Schema.Struct({
       sessionID: Schema.String,
       path: Schema.NullOr(Schema.String),
@@ -1142,7 +1143,8 @@ export default (
         pendingDiscards.set(ticket, { sessionID: session.id, path: input.path, targetId: input.targetId, expiresAt: now + 300_000 })
         return ticket
       },
-      discardRemoved: async ({ ticket }, call) => {
+      discardRemoved: async (value, call) => {
+        const { ticket } = Schema.decodeUnknownSync(discardRemovedInput)(value)
         const pending = pendingDiscards.get(ticket)
         if (!pending || pending.expiresAt <= Date.now()) return { status: "blocked" }
         if (await readSession(pending.sessionID)) return { status: "blocked" }
