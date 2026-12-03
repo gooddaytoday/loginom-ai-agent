@@ -60,8 +60,10 @@ async function fixture(
   // Only the browser boundary is controlled. Help uses the real entry over shipped Help files.
   await writeFile(
     join(resources, "runtime/src/managed-entry.mjs"),
-    `import {writeFileSync,existsSync,mkdirSync} from 'node:fs';
+    `import {writeFileSync,renameSync,existsSync,mkdirSync} from 'node:fs';
     import {join} from 'node:path';
+    const marker = ${JSON.stringify(marker)};
+    const stagingMarker = marker + '.' + process.pid + '.tmp';
     let starting;
     function ready() {
       process.send(${JSON.stringify(error)} ? {id:starting.id,error:${JSON.stringify(error)},startupDiagnostics:[{
@@ -77,7 +79,8 @@ async function fixture(
         const cache=join(message.input.stateDir,'http-cache');
         const cacheHit=message.input.validationHttpCache===true && existsSync(join(cache,'fixture-hit'));
         if(message.input.validationHttpCache===true){mkdirSync(cache,{recursive:true});writeFileSync(join(cache,'fixture-hit'),'owned fixture cache');}
-        writeFileSync(${JSON.stringify(marker)}, JSON.stringify({validation:message.input.validation,pid:process.pid,httpCache:message.input.validationHttpCache===true,cacheHit}));
+        writeFileSync(stagingMarker, JSON.stringify({validation:message.input.validation,pid:process.pid,httpCache:message.input.validationHttpCache===true,cacheHit}));
+        renameSync(stagingMarker, marker);
         if (!${holdStart}) ready();
       }
       if (message.operation === 'close') process.send({id:message.id,result:{closed:${!failClose}}},()=>process.exit(${failClose ? 1 : 0}));
