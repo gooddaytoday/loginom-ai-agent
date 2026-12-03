@@ -1,14 +1,364 @@
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { base64Encode } from "@opencode/util/encode"
+import { Schema } from "effect"
+import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
 import { SERVER, holdRoute, project, provider, session } from "../utils/app"
+import { loginomProductPlugin, loginomSettingsFixture } from "../utils/loginom-settings"
+import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { browseFiles, openFileLauncher, openReviewLauncher, reviewTabs } from "../utils/side-panel"
 import { mockOpenCodeServer } from "../utils/mock-server"
+import { assistantMessage, toolPart, userMessage, userText } from "../utils/timeline"
 import { fileDiff, fileNode, openSession } from "../utils/workspace"
 import { expectSessionTitle } from "../utils/waits"
 import { readFile } from "node:fs/promises"
 
 test.use({ viewport: { width: 1440, height: 900 } })
+
+for (const width of [1440, 900, 390]) {
+  test.describe(`Russian conversation (${width})`, () => {
+    const mobile = width === 390
+    const overlay = width <= 1000
+    test.use({ viewport: { width, height: mobile ? 844 : 900 }, hasTouch: mobile, isMobile: mobile })
+
+    test("shows the turn's plan, attached and created files, and completed steps", async ({ page }) => {
+      const history = [
+        userMessage([userText("Подготовь прошлый отчёт")], { id: "msg_0900_review", created: 1699999998000 }),
+        assistantMessage([
+          toolPart("tool_review_previous", "write", "completed", { path: "Прошлый.csv" }, {
+            output: "Created file successfully: Прошлый.csv",
+          }),
+        ], { id: "msg_0901_review", parentID: "msg_0900_review", created: 1699999999000 }),
+        userMessage([userText("Подготовь отчёт"), {
+          id: "prt_review_file",
+          type: "file",
+          filename: "Продажи.csv",
+          mime: "text/csv",
+          url: "data:text/csv;base64,Y2l0eSxhbW91bnQK",
+        }]),
+        {
+          ...assistantMessage([
+            toolPart("tool_review_plan", "todowrite", "completed", {
+              todos: [
+                { content: "Проверить продажи", status: "completed" },
+                { content: "Подготовить отчёт", status: "pending" },
+              ],
+            }),
+            toolPart("tool_review_run", "loginom_dock_step_submit", "completed", {}, {
+              metadata: {
+                loginom: {
+                  v: 1, operationId: "review", state: "settled", status: "SUCCEEDED", kind: "execute",
+                  node: { guid: "sales", label: "Продажи", type: "transformations.filter" },
+                },
+              },
+            }),
+            toolPart("tool_review_write", "write", "completed", { path: "Отчёт.csv" }, {
+              output: "Created file successfully: Отчёт.csv",
+            }),
+            toolPart("tool_review_export", "loginom_dock_step_submit", "completed", {}, {
+              metadata: {
+                loginom: {
+                  v: 1,
+                  operationId: "review-export",
+                  state: "settled",
+                  status: "SUCCEEDED",
+                  kind: "export",
+                  files: [{ artifactId: "verified", name: "Выгрузка.csv", bytes: 42 }],
+                  export: {
+                    artifactId: "verified",
+                    verificationId: "verification",
+                    name: "Выгрузка.csv",
+                    destination: "/outputs/Выгрузка.csv",
+                    bytes: 42,
+                    sha256: "a".repeat(64),
+                    freshnessBasis: "native_absence_check_and_completed_execution",
+                    node: { documentId: "document", workflowId: "workflow", nodeId: "node" },
+                  },
+                },
+              },
+            }),
+            toolPart("tool_review_replace_export", "loginom_dock_node_apply", "completed", { overwrite: "replace" }, {
+              metadata: {
+                loginom: {
+                  v: 1,
+                  operationId: "review-replace-export",
+                  state: "settled",
+                  status: "SUCCEEDED",
+                  kind: "export",
+                  files: [{ artifactId: "replacement", name: "Заменён.csv", bytes: 42 }],
+                  export: {
+                    artifactId: "replacement",
+                    verificationId: "verification-replace",
+                    name: "Заменён.csv",
+                    destination: "/outputs/Заменён.csv",
+                    bytes: 42,
+                    sha256: "a".repeat(64),
+                    freshnessBasis: "explicit_replace_and_completed_native_execution",
+                    node: { documentId: "document", workflowId: "workflow", nodeId: "node" },
+                  },
+                },
+              },
+            }),
+            toolPart(
+              "tool_review_save",
+              "loginom_dock_action_run",
+              "completed",
+              { action_key: "package.save_as", parameters: { conflict_policy: "fail" } },
+              {
+                metadata: {
+                  loginom: Schema.decodeUnknownSync(Schema.MutableJson)({
+                    ...receipts.save,
+                    evidence: [...receipts.save.evidence, { kind: "savedFilePresence", fileExists: true }],
+                  }),
+                },
+              },
+            ),
+            toolPart(
+              "tool_review_missing_save",
+              "loginom_dock_action_run",
+              "completed",
+              { action_key: "package.save_as", parameters: { conflict_policy: "fail" } },
+              {
+                metadata: {
+                  loginom: {
+                    ...receipts.save,
+                    operationId: "review-missing-save",
+                    evidence: [
+                      { kind: "saved", path: "/user/Не найден.lgp" },
+                      { kind: "reopenedGraphRead", nodeCount: 2, scope: "activeWorkflow" },
+                      { kind: "savedFilePresence", fileExists: false },
+                    ],
+                  },
+                },
+              },
+            ),
+            toolPart(
+              "tool_review_unopened_save",
+              "loginom_dock_action_run",
+              "completed",
+              { action_key: "package.save_as", parameters: { conflict_policy: "fail" } },
+              {
+                metadata: {
+                  loginom: {
+                    ...receipts.save,
+                    operationId: "review-unopened-save",
+                    evidence: [
+                      { kind: "saved", path: "/user/Не открыт.lgp" },
+                      { kind: "savedFilePresence", fileExists: true },
+                    ],
+                  },
+                },
+              },
+            ),
+            toolPart("tool_review_patch", "patch", "completed", {}, {
+              metadata: {
+                files: [
+                  { file: "Новый.md", status: "added" },
+                  { file: "Перезаписан.md", status: "added" },
+                ],
+                createdFiles: ["Новый.md"],
+              },
+            }),
+            toolPart("tool_review_read", "read", "completed", { path: "Новый.md" }),
+            toolPart("tool_review_overwrite", "write", "completed", { path: "Старый.csv" }, {
+              output: "Wrote file successfully: Старый.csv",
+            }),
+            toolPart("tool_review_failed", "write", "error", { path: "Не создан.csv" }),
+          ]),
+          metadata: { instructionSources: ["api/loginom-profile", "core/instructions"] },
+        },
+      ]
+
+      await openSession(page, {
+        name: "ReviewCopy",
+        sessions: [{ id: "ses_review_copy", title: "Проверка сценария" }],
+        seed: { locale: "ru" },
+        pageMessages: () => ({ items: history }),
+        onRpc: (request) => {
+          if (request.rpcID === "loginom.appVerified" && request.method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+
+          return idleLoginomHeaderRpc(request)
+        },
+      })
+
+      const panel = "Файлы и шаги"
+      const more = page.getByRole("tab", { name: "Ещё…", exact: true })
+      const toggle = page.getByRole("button", { name: panel, exact: true })
+
+      if (mobile) {
+        await more.click()
+        await page.getByRole("dialog", { name: "Дополнительные опции" }).getByRole("button", { name: panel }).click()
+        await expect(page.getByRole("dialog", { name: panel, exact: true })).toBeVisible()
+      } else {
+        await toggle.click()
+      }
+
+      await expect(page.getByRole("dialog", { name: panel, exact: true })).toHaveCount(overlay ? 1 : 0)
+
+      if (!overlay)
+        await expect(page.getByRole("tab", { name: panel, exact: true })).toHaveAttribute("aria-selected", "true")
+
+      const review = page.getByRole("region", { name: panel, exact: true })
+      await expect(review.getByRole("list", { name: "План" }).getByRole("listitem")).toHaveText([
+        /Проверить продажи.*Выполнено/,
+        /Подготовить отчёт.*Ожидает выполнения/,
+      ])
+      await expect(review.getByRole("heading", { name: "Агент учитывает" })).toBeVisible()
+      await expect(review.getByText("Инструкции из настроек", { exact: true })).toBeVisible()
+      await expect(review.getByText("Инструкции из файлов", { exact: true })).toBeVisible()
+      await review.getByRole("button", { name: "Файлы", exact: true }).click()
+      await expect(review.getByRole("list", { name: "Приложено" }).getByRole("listitem")).toHaveText(["Продажи.csv"])
+      await expect(review.getByRole("list", { name: "Создано" }).getByRole("listitem")).toHaveText([
+        "Отчёт.csv",
+        "Выгрузка.csv",
+        "ABC-анализ.lgp",
+        "Новый.md",
+      ])
+      await expect(review.getByRole("button", { name: "Журнал", exact: true })).toBeInViewport()
+      await review.getByRole("button", { name: "Журнал", exact: true }).click()
+      await expect(review.getByRole("list", { name: "Журнал" }).getByRole("listitem")).toHaveText([
+        "Выполнил узел «Продажи»",
+        "Создал файл «Отчёт.csv»",
+        "Выгрузил «Выгрузка.csv»",
+        "Выгрузил «Заменён.csv»",
+        "Сохранил «ABC-анализ.lgp» в /user",
+        "Сохранение пакета завершено",
+        "Сохранение пакета завершено",
+        "Выполнил инструмент «Патч»",
+        "Выполнил инструмент «Чтение»",
+        "Изменил файл «Старый.csv»",
+      ])
+      await expect(review.getByRole("button", { name: "Экспортировать сессию" })).toHaveCount(0)
+
+      if (overlay) {
+        await page.keyboard.press("Escape")
+        await expect(mobile ? more : toggle).toBeFocused()
+      } else {
+        await toggle.click()
+      }
+
+      await expect(review).toBeHidden()
+    })
+
+    test("shows the package created by a REST checkpoint", async ({ page }) => {
+      const path = "/user/data/packages/continued.lgp"
+      await openSession(page, {
+        name: "ReviewCheckpoint",
+        sessions: [{ id: "ses_review_checkpoint", title: "Сохранение пакета с REST-ссылкой" }],
+        seed: { locale: "ru" },
+        onRpc: (request) => {
+          if (request.rpcID === "loginom.appVerified" && request.method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+
+          return idleLoginomHeaderRpc(request)
+        },
+        pageMessages: () => ({
+          items: [
+            userMessage([userText("Сохрани пакет с REST-ссылкой")]),
+            assistantMessage([
+              toolPart(
+                "tool_review_checkpoint",
+                "loginom_dock_action_run",
+                "completed",
+                { action_key: "package.save_checkpoint", parameters: { path, conflict_policy: "fail" } },
+                { metadata: { loginom: Schema.decodeUnknownSync(Schema.MutableJson)(receipts.restCheckpoint) } },
+              ),
+            ]),
+          ],
+        }),
+      })
+
+      const panel = "Файлы и шаги"
+
+      if (mobile) {
+        await page.getByRole("tab", { name: "Ещё…", exact: true }).click()
+        await page.getByRole("dialog", { name: "Дополнительные опции" }).getByRole("button", { name: panel }).click()
+      } else {
+        await page.getByRole("button", { name: panel, exact: true }).click()
+      }
+
+      const review = page.getByRole("region", { name: panel, exact: true })
+      await review.getByRole("button", { name: "Журнал", exact: true }).click()
+      await expect(review.getByRole("list", { name: "Журнал" }).getByRole("listitem")).toHaveText([
+        "Сохранил «continued.lgp» в /user/data/packages",
+      ])
+      await review.getByRole("button", { name: "Файлы", exact: true }).click()
+      const created = review.getByRole("list", { name: "Создано" }).getByRole("listitem")
+      await expect(created).toHaveText(["continued.lgp"])
+      await expect(created).toHaveAttribute("title", path)
+    })
+
+    test("omits a transfer to the public stand from the journal", async ({ page }) => {
+      const { status } = loginomSettingsFixture()
+      const stand = { ...status, url: "https://app.loginom.ai/", username: "user", folder: "/user", hasPassword: false }
+      const upload = { operationId: "review-upload", name: "sales.csv", folder: "/user", destination: "/user/sales.csv" }
+
+      const connection = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === "/api/rpc/loginom.connection/status" && response.ok(),
+      )
+
+      await openSession(page, {
+        name: "ReviewPublic",
+        sessions: [{ id: "ses_review_public", title: "Импорт продаж" }],
+        seed: { locale: "ru" },
+        plugins: [loginomProductPlugin],
+        onRpc: (request) => {
+          if (request.rpcID === "loginom.connection" && request.method === "status")
+            return { output: { ok: true, value: stand } }
+
+          if (request.rpcID === "loginom.appVerified" && request.method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+
+          return idleLoginomHeaderRpc(request)
+        },
+        pageMessages: () => ({
+          items: [
+            userMessage([userText("Загрузи таблицу и выполни узел «Продажи»")]),
+            assistantMessage([
+              toolPart("tool_review_upload", "loginom_dock_artifact_delivery_status", "completed", {}, {
+                metadata: {
+                  generation: stand.generation,
+                  loginom: { v: 1, operationId: upload.operationId, state: "settled", status: "SUCCEEDED", kind: "upload", upload },
+                },
+              }),
+              toolPart("tool_review_import", "loginom_dock_node_apply", "completed", {}, {
+                metadata: {
+                  generation: stand.generation,
+                  loginom: {
+                    v: 1, operationId: "review-import", state: "settled", status: "SUCCEEDED", kind: "execute", upload,
+                    node: { guid: "sales", label: "Продажи", type: "transformations.filter" },
+                  },
+                },
+              }),
+            ]),
+          ],
+        }),
+      })
+
+      const ready = await connection
+      expect(await ready.json()).toMatchObject({ output: { ok: true, value: stand } })
+
+      const uploadTitle = "Загрузил «sales.csv» в /user"
+      await expect(page.getByText(uploadTitle, { exact: true })).toBeVisible()
+
+      const panel = "Файлы и шаги"
+
+      if (mobile) {
+        await page.getByRole("tab", { name: "Ещё…", exact: true }).click()
+        await page.getByRole("dialog", { name: "Дополнительные опции" }).getByRole("button", { name: panel }).click()
+      } else {
+        await page.getByRole("button", { name: panel, exact: true }).click()
+      }
+
+      const review = page.getByRole("region", { name: panel, exact: true })
+      await review.getByRole("button", { name: "Журнал", exact: true }).click()
+      const journal = review.getByRole("list", { name: "Журнал" })
+      await expect(journal.getByText(uploadTitle, { exact: true })).toHaveCount(0)
+      await expect(journal.getByRole("listitem")).toHaveText(["Выполнил узел «Продажи»"])
+    })
+  })
+}
 
 test("review toggle shows its tooltip with the side panel open or closed", async ({ page }) => {
   await openSession(page, {
