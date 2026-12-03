@@ -840,7 +840,7 @@ export async function createBridge(config, session, { browserTransport: managedB
               const fields = meta.loginomFields ??= {};
               fields.agentCopy = agentCopy;
             }
-            return ready && preparationRequest.intent === 'open_package'
+            return ready && !reply.isError && preparationRequest.intent === 'open_package'
               && isReadCall({name:'dock_prepare',arguments:args,packageArtifact:privatePackage}) && !copyAction
               ? withLoginomMetadata(reply, {operationId:workspace.operation_id,state:'settled',status:'SUCCEEDED',kind:'read'})
               : reply;
