@@ -18,6 +18,8 @@ import {
   type ProviderSetupProps,
   type ShellNavigationInput,
 } from "@opencode/plugin/gui/builtin"
+import { Button } from "@opencode/ui/button"
+import { Card, CardTitle } from "@opencode/ui/card"
 import { uuid } from "@opencode/util/uuid"
 import { Option, Schema } from "effect"
 import { createMemo, createSignal, lazy, onCleanup, Show, Suspense, type ComponentProps } from "solid-js"
@@ -363,6 +365,23 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           improve={improve}
         />
       </Suspense>
+    ),
+  })
+  ctx.add(ToolRenderer, {
+    tool: "loginom_dock_prepare",
+    get title() {
+      return ctx.t("permissionDeniedBySettings")
+    },
+    separate: true,
+    matches: (status, metadata) => status === "error" && metadata.permissionRefusal === "denied",
+    handlesFailure: (metadata) => metadata.permissionRefusal === "denied",
+    render: () => (
+      <Card variant="error" class="flex flex-col items-start gap-2">
+        <CardTitle variant="error">{ctx.t("permissionDeniedBySettings")}</CardTitle>
+        <Button size="small" variant="outline" onClick={() => ctx.layout.settings("permissions")}>
+          {ctx.t("permissionsOpen")}
+        </Button>
+      </Card>
     ),
   })
   ctx.add(ToolRenderer, {

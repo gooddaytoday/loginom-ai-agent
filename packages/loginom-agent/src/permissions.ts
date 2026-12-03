@@ -95,6 +95,11 @@ type Request = {
   readonly resources: readonly string[]
   readonly source?: unknown
   readonly effect: Permission.Effect
+  readonly metadata?: Readonly<Record<string, unknown>>
+}
+
+export function comparisonExportRequest(request: Pick<Request, "action" | "metadata">) {
+  return request.action === "loginom_dock_node_apply" && Array.isArray(request.metadata?.loginomExports)
 }
 
 /**
@@ -126,6 +131,8 @@ export function settle(
   // So does a dashboard's deletion, whatever allows «Сохранять пакеты в Loginom» (В-102, ux-spec).
   if (entry.action === "dashboard_delete")
     return { effect: request.effect === "allow" ? ("ask" as const) : request.effect }
+  // В-26: a comparison needs a decision on its specific list of exports.
+  if (entry.kind === "export" && comparisonExportRequest(request)) return { effect: "ask" as const }
   // A subagent's own rules (`explore` allows sites and reading outside the project) do not loosen the defaults.
   const effect = subagent && entry.effect === "ask" && request.effect === "allow" ? "ask" : request.effect
   if (effect === "ask" && eligible(entry) && granted.has(entry.kind)) return { effect: "allow" as const }
@@ -148,6 +155,7 @@ export const copyQuestion = (packagePath: string, personalFolder?: string) => ({
 export const exportsQuestion = (nodes: readonly { label: string }[]) => ({
   [question]: "Запускать сценарии с выгрузками?",
   loginomExports: nodes.map(({ label }) => label),
+  requireUserDecision: true,
 })
 
 export function questionText(metadata: Readonly<Record<string, unknown>> | undefined) {

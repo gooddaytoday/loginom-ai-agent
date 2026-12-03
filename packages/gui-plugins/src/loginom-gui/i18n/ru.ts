@@ -830,6 +830,8 @@ export default {
   "docs.checkState": "Проверить состояние",
   "docs.checking": "Проверяем состояние…",
   "docs.discuss": "Обсудить в чате",
+  permissionDeniedBySettings: "Действие запрещено в настройках",
+  permissionsOpen: "Открыть «Разрешения»",
   permissionsTitle: "Разрешения",
   permissionsDescription:
     "Что агент делает сам, что — спросив вас, а что не делает никогда. Кнопки, которые нажимаете вы, работают по правам вашей учётной записи Loginom.",

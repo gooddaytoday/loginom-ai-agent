@@ -62,6 +62,7 @@ import { packageVariablesHandler } from "./package-variables"
 import { PackageVariablesSnapshot, packageVariablesRpc } from "./package-variables-contract"
 import {
   classify,
+  comparisonExportRequest,
   copyQuestion,
   conversationGrantable,
   deniedKinds,
@@ -518,7 +519,7 @@ export default (
       const entry = classify(event.action, event.resources)
       const packageAction = conversationPackageAction(event)
       const grantScope = packageAction ?? (packagePermissionAction(event) ? undefined : entry?.kind)
-      const canGrant = eligible(entry, packageAction !== undefined)
+      const canGrant = !comparisonExportRequest(event) && eligible(entry, packageAction !== undefined)
       const granted =
         event.effect !== "deny" &&
         canGrant &&
@@ -1233,7 +1234,10 @@ export default (
         if (!request) return closed()
         const entry = classify(request.action, request.resources)
         const packageAction = conversationPackageAction(request)
-        if (!entry || !eligible(entry, packageAction !== undefined) || (packagePermissionAction(request) && !packageAction))
+        if (
+          !entry || comparisonExportRequest(request) || !eligible(entry, packageAction !== undefined) ||
+          (packagePermissionAction(request) && !packageAction)
+        )
           return call.error("not_grantable", `${request.action} is asked for every time`, { action: request.action })
         // A kind the administrator's policy denies, whole or in one of its entries, is a locked row: its requests are
         // answered one at a time (B2.6c, ux-spec «строки с замком в разговоре не разрешить»).
@@ -1286,8 +1290,8 @@ export default (
             .filter((item) => {
               const other = classify(item.action, item.resources)
               const otherPackage = conversationPackageAction(item)
-              return eligible(other, otherPackage !== undefined) && other?.kind === entry.kind &&
-                (packageAction ? otherPackage === packageAction : !packagePermissionAction(item))
+              return !comparisonExportRequest(item) && eligible(other, otherPackage !== undefined) &&
+                other?.kind === entry.kind && (packageAction ? otherPackage === packageAction : !packagePermissionAction(item))
             })
             .map((item) => ctx.permission.reply({ sessionID: input.sessionID, requestID: item.id, decision: "once" })),
         )

@@ -113,7 +113,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
       : operation
 
   const input = uploading || copy ? [] : Option.getOrElse(Option.map(decodeInput(request.metadata?.input), Object.entries), () => [])
-  const resources = uploading || copying ? [] : request.resources.filter((resource) => !save || resource !== "*")
+  const resources = uploading || copying || exports ? [] : request.resources.filter((resource) => !save || resource !== "*")
   const decodeFailure = Schema.is(Schema.Struct({ type: Schema.Literal("not_grantable") }))
 
   function receipt(decision: keyof typeof traces) {
@@ -190,7 +190,7 @@ export default function PermissionPrompt(props: PermissionDockInput) {
     if (!signal.aborted && !lifetimeSignal.aborted) props.confirm()
   }
 
-  const availableScope = () => (state().locked ? undefined : scope)
+  const availableScope = () => (state().locked || exports ? undefined : scope)
   const scopeID = `permission-scope-${request.id}`
 
   const argumentsView = () => (

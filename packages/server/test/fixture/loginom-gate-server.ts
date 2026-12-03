@@ -236,6 +236,13 @@ if (gatePolicy === "deny-copy")
       policies: [{ action: "tool.use", resource: `${serverPackageCopyPermission.action}:*`, effect: "deny" }],
     }),
   )
+if (gatePolicy === "deny-exports")
+  await Bun.write(
+    path.join(system, "loginom-ai-agent.json"),
+    JSON.stringify({
+      policies: [{ action: "tool.use", resource: "loginom_dock_node_apply:exports.*", effect: "deny" }],
+    }),
+  )
 const automationSkill = "loginom-automation"
 await fs.cp(
   new URL(`../../../product/skills/${automationSkill}/`, import.meta.url),
@@ -399,7 +406,10 @@ await Effect.runPromise(
           if (!saved) return TestLLM.toolCall(crypto.randomUUID(), "loginom_dock_action_run", { ...checkpoint, operation_id: crypto.randomUUID() })
           assert.equal(saved.result.type, "text")
           if (compareWithExports && dock[1]?.result.type === "error") {
-            assert(JSON.stringify(dock[1].result.value).includes("LOGINOM_PERMISSION_DECLINED:"))
+            const error = JSON.stringify(dock[1].result.value)
+            assert(gatePolicy === "deny-exports"
+              ? error.includes("LOGINOM_POLICY_DENIED:")
+              : /LOGINOM_PERMISSION_(DECLINED|DENIED):/.test(error))
             return TestLLM.text("Сверка запуском не выполнена.", crypto.randomUUID())
           }
           return TestLLM.text("Внёс правки в рабочую копию.", crypto.randomUUID())

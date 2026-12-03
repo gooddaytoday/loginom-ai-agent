@@ -53,7 +53,7 @@ const readStatus = Schema.decodeUnknownSync(
 const promptAdmission = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))
 
 export async function withLoginomGate(
-  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo; denyOwnSkills?: boolean; denyCopy?: boolean; dashboard?: boolean },
+  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo; denyOwnSkills?: boolean; denyCopy?: boolean; denyExports?: boolean; dashboard?: boolean },
   run: (gate: Awaited<ReturnType<typeof openGate>>) => Promise<void>,
 ) {
   const { page, baseURL, scenario, info } = input
@@ -82,6 +82,8 @@ export async function withLoginomGate(
     if (input.denyOwnSkills) args.push("deny-own-skills")
 
     if (input.denyCopy) args.push("deny-copy")
+
+    if (input.denyExports) args.push("deny-exports")
 
     if (input.dashboard) args.push("dashboard")
 

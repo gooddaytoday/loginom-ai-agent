@@ -841,6 +841,8 @@ export default {
   "docs.checkState": "Check status",
   "docs.checking": "Checking status…",
   "docs.discuss": "Discuss in chat",
+  permissionDeniedBySettings: "Action denied in settings",
+  permissionsOpen: "Open Permissions",
   permissionsTitle: "Permissions",
   permissionsDescription:
     "Choose what the agent can do on its own, what it must ask about, and what it can never do. Your own actions use your Loginom account permissions.",

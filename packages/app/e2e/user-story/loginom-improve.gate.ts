@@ -3,6 +3,10 @@ import { writeFile } from "node:fs/promises"
 import { Schema } from "effect"
 import { gateScreenshot, withLoginomGate } from "../utils/loginom-gate"
 
+test.beforeEach(async ({ page }, info) => {
+  if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
+})
+
 const source = "/user/Продажи.lgp"
 
 const copyQuestion = "Сделать копию «Продажи.lgp» в «Копии агента»?"
@@ -106,8 +110,6 @@ test("Improve drafts from catalog, a package and its composer", async ({ page, b
   if (!baseURL) throw Error("Missing Playwright app URL")
   test.setTimeout(120_000)
 
-  if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
-
   await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
     await fromPackage(page, info)
     const previous = page.url()
@@ -182,8 +184,6 @@ test("Make improvements sends a new turn for the exact checked path and Allow on
   if (!baseURL) throw Error("Missing Playwright app URL")
   test.setTimeout(120_000)
 
-  if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
-
   await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
     const original = (await gate.status()).check?.remote
     await gate.controlCheck("hold")
@@ -241,8 +241,6 @@ for (const change of ["change-package", "change-connection"] as const) {
     if (!baseURL) throw Error("Missing Playwright app URL")
     test.setTimeout(120_000)
 
-    if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
-
     await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
       const sessionID = await startCheck(page)
       const report = await openReport(page)
@@ -280,8 +278,6 @@ for (const change of ["change-package", "change-connection"] as const) {
 test("An open copy cannot be saved from an improvement after the checked source changes", async ({ page, baseURL }, info) => {
   if (!baseURL) throw Error("Missing Playwright app URL")
   test.setTimeout(120_000)
-
-  if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
 
   await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
     const sessionID = await startCheck(page)
@@ -347,8 +343,6 @@ for (const mode of ["declined", "settings", "policy"] as const) {
     if (!baseURL) throw Error("Missing Playwright app URL")
     test.setTimeout(120_000)
 
-    if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
-
     await withLoginomGate({ page, baseURL, scenario: "check", info, denyCopy: mode === "policy" }, async (gate) => {
       if (mode === "settings") {
         await page.goto(new URL("/settings?tab=permissions", page.url()).href)
@@ -377,7 +371,18 @@ for (const mode of ["declined", "settings", "policy"] as const) {
       const turn = await turnWithReply(page, prompt, refusedCopy[mode] + " Могу проверить исходный пакет без правок.")
       await expect(turn.getByRole("region", { name: "Изменения пакета" })).toHaveCount(0)
       await expect(copyDock(page)).toHaveCount(0)
+      const openPermissions = turn.getByRole("button", { name: "Открыть «Разрешения»", exact: true })
+      await expect(openPermissions).toHaveCount(mode === "settings" ? 1 : 0)
       await screenshot(page, info, "copy-" + mode)
+
+      if (mode === "settings") {
+        const conversation = page.url()
+        await openPermissions.click()
+        await expect(page).toHaveURL(/\/settings\?tab=permissions$/)
+        await expect(page.getByRole("combobox", { name: "Сохранять пакеты в Loginom", exact: true })).toHaveValue("deny")
+        await page.goBack()
+        await expect(page).toHaveURL(conversation)
+      }
 
       const after = await gate.status()
       expect(after.calls).toEqual([])
@@ -435,35 +440,48 @@ test("Check refuses a different package or a conversation with a write after the
   })
 })
 
-for (const allow of [false, true]) {
-  test(`Comparison ${allow ? "runs" : "stops"} only after the export permission`, async ({ page, baseURL }, info) => {
+for (const mode of ["declined", "approved", "settings", "policy"] as const) {
+  test(`Comparison handles the ${mode} export decision`, async ({ page, baseURL }, info) => {
     if (!baseURL) throw Error("Missing Playwright app URL")
     test.setTimeout(120_000)
 
-    if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
+    await withLoginomGate({ page, baseURL, scenario: "check", info, denyExports: mode === "policy" }, async (gate) => {
+      if (mode !== "policy") {
+        await page.goto(new URL("/settings?tab=permissions", page.url()).href)
+        const setting = page.getByRole("combobox", { name: "Запускать сценарии с выгрузками", exact: true })
+        const value = mode === "settings" ? "deny" : "allow"
+        await setting.selectOption(value)
+        await expect(setting).toBeEnabled()
+        await expect(setting).toHaveValue(value)
+      }
 
-    await withLoginomGate({ page, baseURL, scenario: "check", info }, async (gate) => {
       await gate.controlCheck("compare-exports")
       await fromPackage(page)
       const prompt = await startTurn(page)
       await copyDock(page).getByRole("button", { name: once, exact: true }).click()
 
-      const question = permission(page).filter({ hasText: "Запускать сценарии с выгрузками?" })
-      await expect(question.getByText("Запускать сценарии с выгрузками?", { exact: true })).toHaveCount(1)
-      await expect(question.getByRole("listitem")).toHaveText(["Выгрузка городов", "Выгрузка регионов"])
-      expect((await gate.status()).check?.comparisonExport).toBe(false)
-      expect((await gate.status()).calls).toEqual(["dock_prepare"])
-      const decision = question.getByRole("button", { name: allow ? once : "Отклонить", exact: true })
+      await expect(copyDock(page)).toHaveCount(0)
 
-      if (!allow) {
+      const questionText = "Запускать сценарии с выгрузками?"
+      const question = permission(page).filter({ hasText: questionText })
+      const checkpoint = permission(page).filter({ hasNotText: questionText })
+      const allow = mode === "approved"
+
+      if (mode === "approved" || mode === "declined") {
+        await expect(question.or(checkpoint)).toBeVisible()
+        const before = await gate.status()
+        expect(before.check?.comparisonExport).toBe(false)
+        expect(before.calls).toEqual(["dock_prepare"])
+        await expect(question.getByRole("listitem")).toHaveText(["Выгрузка городов", "Выгрузка регионов"])
+        await expect(question.getByRole("button", { name: "Разрешать в этом разговоре" })).toHaveCount(0)
+        const decision = question.getByRole("button", { name: allow ? once : "Отклонить", exact: true })
         await decision.click({ trial: true })
-        await screenshot(page, info, "export-question")
+        await screenshot(page, info, "export-question-" + mode)
+        await decision.click()
       }
 
-      await decision.click()
-
-      await permission(page).filter({ hasNotText: "Запускать сценарии с выгрузками?" })
-        .getByRole("button", { name: once, exact: true }).click()
+      await checkpoint.getByRole("button", { name: once, exact: true }).click()
+      await expect(question).toHaveCount(0)
       await gate.waitForConversation(conversationID(page))
       const after = await gate.status()
       expect(after.check?.comparisonExport).toBe(allow)
