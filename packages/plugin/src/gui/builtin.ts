@@ -1193,6 +1193,14 @@ export interface BuiltinDesktop extends Desktop {
    * @param enabled - Turns it on or off.
    */
   forceFocus(enabled: boolean): Promise<void>
+
+  /**
+   * Gets the local path of a file the user selected in this window, when the platform supports it.
+   *
+   * @param file - The file received from a picker or drop.
+   * @returns The absolute path, or undefined for a file created in the renderer.
+   */
+  pathForFile?(file: File): string | undefined
 }
 
 /** `Layout` with the abilities only built-ins use. */

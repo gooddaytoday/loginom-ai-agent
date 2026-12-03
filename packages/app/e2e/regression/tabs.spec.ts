@@ -1,5 +1,5 @@
 import { permissionAutoApproveEnabled } from "../../src/settings/pages"
-import { readFile } from "node:fs/promises"
+import { readFile, unlink } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
 import { fileURLToPath } from "node:url"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
@@ -27,6 +27,7 @@ import { fileNode, mockWorkspace, newSessionLocation, openSession } from "../uti
 import { expectSessionTitle } from "../utils/waits"
 import { openWithDirection } from "../utils/direction"
 import { packageNodeGuids, savedPackageFixture } from "../utils/loginom-schema"
+import { makeLocalPackage, openLocalPackageDiagram, openLocalPackages } from "../utils/loginom-local-packages"
 import { loginomProductPlugin } from "../utils/loginom-settings"
 
 const a = { id: "ses_tab_a", title: "Tab A session" }
@@ -251,6 +252,80 @@ for (const viewport of [
     await page.screenshot({ path: testInfo.outputPath("attached-package.png") })
   })
 
+  test(`reload restores the local package and its diagram at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport)
+    const directory = testInfo.outputPath("packages")
+    const file = await makeLocalPackage(directory, "demo.lgp")
+    await openLocalPackages(page, directory)
+    await openLocalPackageDiagram(page, file)
+    const node = page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Калькулятор", exact: true })
+    await expect(node).toBeVisible()
+
+    await page.reload()
+
+    await expect(page.getByRole("heading", { name: "Пакеты", exact: true })).toBeVisible()
+    await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()
+    await expect(node).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath("restored-package.png") })
+  })
+
+  test(`reload explains a missing local package at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport)
+    const directory = testInfo.outputPath("packages")
+    const file = await makeLocalPackage(directory, "demo.lgp")
+    await openLocalPackages(page, directory)
+    await openLocalPackageDiagram(page, file)
+    await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Калькулятор", exact: true })).toBeVisible()
+    await unlink(file)
+
+    await page.reload()
+
+    await expect(page.getByText("Локальный пакет недоступен. Выберите файл заново.")).toBeVisible()
+    await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("region", { name: "Схема пакета" })).toHaveCount(0)
+    await expect(page.getByRole("alert")).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath("missing-package.png") })
+  })
+
+  test(`reload keeps the local package selection in each window at ${viewport.width}px`, async ({ page, context }, testInfo) => {
+    const second = await context.newPage()
+    await page.setViewportSize(viewport)
+    await second.setViewportSize(viewport)
+    const directory = testInfo.outputPath("packages")
+    const demo = await makeLocalPackage(directory, "demo.lgp")
+    const reference = await makeLocalPackage(directory, "reference.lgp")
+    await openLocalPackages(page, directory)
+    await openLocalPackageDiagram(page, demo)
+    await openLocalPackages(second, directory, { startOnPackages: true })
+    await second.getByRole("button", { name: "Из Loginom", exact: true }).click()
+    await second.getByRole("dialog", { name: "Из Loginom" }).locator('input[accept=".lgp"]').setInputFiles(reference)
+    await expect(second.getByRole("heading", { name: "reference.lgp", exact: true })).toBeVisible()
+    await expect(second.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Export", exact: true })).toBeVisible()
+
+    await Promise.all([page.reload(), second.reload()])
+
+    await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()
+    await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Калькулятор", exact: true })).toBeVisible()
+    await expect(second.getByRole("heading", { name: "reference.lgp", exact: true })).toBeVisible()
+    await expect(second.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Export", exact: true })).toBeVisible()
+  })
+
+  test(`web reload shows the empty Packages page at ${viewport.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize(viewport)
+    const directory = testInfo.outputPath("packages")
+    const file = await makeLocalPackage(directory, "demo.lgp")
+    await openLocalPackages(page, directory, { desktop: false })
+    await openLocalPackageDiagram(page, file)
+    await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Калькулятор", exact: true })).toBeVisible()
+
+    await page.reload()
+
+    await expect(page.getByRole("heading", { name: "Пакеты", exact: true })).toBeVisible()
+    await expect(page.getByText("Откройте пакет из Loginom или загрузите копию с компьютера.")).toBeVisible()
+    await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toHaveCount(0)
+    await expect(page.getByRole("alert")).toHaveCount(0)
+  })
+
   test(`Loginom package picker and page at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport)
 
@@ -331,6 +406,7 @@ for (const viewport of [
         await holdStatus
 
         if (statusUnavailable) return route.fulfill({ status: 503 })
+
         if (status === "error")
           return route.fulfill({ status: 400, json: RpcError.make({ type: "unavailable", message: "Unavailable" }) })
 
@@ -2417,12 +2493,14 @@ test("five loaded workspace tabs stay rendered and reactive through repeated swi
   // A completed answer ignores late fragments, so the live update is the next step of the active session.
   const active = sessions[0]!
   const assistantMessageID = `msg_assistant_live_${active.id}`
+
   const event = (seq: number) => ({
     id: `evt_workspace_cycle_${seq}`,
     created: 3 + seq,
     location: { directory: active.directory },
     durable: { aggregateID: active.id, seq, version: 1 as const },
   })
+
   await mock.push([
     {
       ...event(1),

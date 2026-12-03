@@ -934,6 +934,7 @@ export default {
     "Could not confirm the upload or temporary file cleanup. Check My Folder in Loginom before retrying.",
   "packages.nameTaken": "My folder already contains a package with this name. Rename the file on your computer.",
   "packages.noSelection": "Open a package from Loginom or upload a copy from this computer.",
+  "packages.localUnavailable": "The local package is unavailable. Choose the file again.",
   "packages.diagram": "Package diagram",
   "packages.actions": "What to do with this package",
   "packages.noActions": "No package actions are installed.",
