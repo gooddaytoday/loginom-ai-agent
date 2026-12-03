@@ -22,7 +22,7 @@ import {
   type ParentProps,
 } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useOpenNavigationProject } from "@/runtime/plugin/navigation"
+import { useOpenNavigationProject, useShellNavigation } from "@/runtime/plugin/navigation"
 import { PluginSlot } from "@/runtime/plugin/render"
 import { containsDirectory, getFilename } from "@opencode/util/path"
 import { useServer } from "@/runtime/server/current"
@@ -52,7 +52,7 @@ export function SessionTitleHeader(props: ParentProps<{ extra?: JSX.Element; ext
   return (
     <>
       {/* The bottom inset reserves room for the fade without covering rows stuck below the bar. */}
-      <div data-session-title class="pointer-events-none sticky top-0 z-30 w-full pb-4">
+      <div data-session-title class="@container/session-header pointer-events-none sticky top-0 z-30 w-full pb-4">
         <div class="pointer-events-auto flex items-center bg-v2-background-bg-base pe-[var(--session-header-inset-end,12px)] ps-2.5">
           <CollapsedSidebarToggleSpace />
           <div class="min-w-0 flex-1">{props.children}</div>
@@ -117,10 +117,19 @@ export function SessionLocation(props: {
   const settingsSurface = useSettingsSurface()
   const navigate = useNavigate()
   const openProjectPage = useOpenNavigationProject()
+  const navigation = useShellNavigation()
   const collapse = useContext(SessionHeaderCollapse)
   const [store, setStore] = createStore({ open: false })
 
   const projectName = createMemo(() => displayName(props.project ?? { worktree: props.directory ?? "" }))
+
+  const projectPage = createMemo(
+    () =>
+      !!props.project?.id &&
+      !props.project.experimental?.hidden &&
+      server.conn.type === "sidecar" &&
+      !!navigation()?.value.projectPage,
+  )
 
   const worktree = createMemo(() => {
     const directory = props.directory
@@ -207,7 +216,18 @@ export function SessionLocation(props: {
     </SessionLocationDetail>
   )
 
-  return (
+  const inlineWorktree = () => (props.compact ? undefined : worktree())
+  const worktreeLabel = (name: () => string) => (
+    <>
+      <SessionHeaderSeparator gap={0} before={0} after={0} />
+      <Icon name="outline-worktree" class="session-location-worktree-icon shrink-0 text-v2-icon-icon-muted" />
+      <bdi dir="auto" data-slot="session-location-worktree" class="session-location-label min-w-0 truncate">
+        {name()}
+      </bdi>
+    </>
+  )
+
+  const menu = (
     <>
       {/* The shift lines the card's icons and labels up with the trigger's: 2px card + 8px row padding vs the trigger's 6px. */}
       <Menu placement="bottom-start" gutter={4} shift={-4} modal={false} onOpenChange={onOpenChange}>
@@ -230,22 +250,11 @@ export function SessionLocation(props: {
               variant={getProjectAvatarVariant(props.project?.icon?.color)}
               generated={getProjectAvatarGenerated(props.project)}
             />
-            <bdi dir="auto" data-slot="session-location-project" class="session-location-label min-w-0 truncate">
-              {projectName()}
-            </bdi>
-            <Show when={!props.compact && worktree()}>
-              {(name) => (
-                <>
-                  <SessionHeaderSeparator gap={0} before={0} after={0} />
-                  <Icon
-                    name="outline-worktree"
-                    class="session-location-worktree-icon shrink-0 text-v2-icon-icon-muted"
-                  />
-                  <bdi dir="auto" data-slot="session-location-worktree" class="session-location-label min-w-0 truncate">
-                    {name()}
-                  </bdi>
-                </>
-              )}
+            <Show when={!projectPage()}>
+              <bdi dir="auto" data-slot="session-location-project" class="session-location-label min-w-0 truncate">
+                {projectName()}
+              </bdi>
+              <Show when={inlineWorktree()}>{worktreeLabel}</Show>
             </Show>
           </Menu.Trigger>
         </Tooltip>
@@ -438,10 +447,42 @@ export function SessionLocation(props: {
           </Menu.Content>
         </Menu.Portal>
       </Menu>
-      <Show when={props.trailing}>
-        <SessionHeaderSeparator gap={8} before={6} after={4} />
-      </Show>
     </>
+  )
+
+  const separator = () => props.trailing && <SessionHeaderSeparator gap={8} before={6} after={4} />
+
+  return (
+    <Show
+      when={projectPage()}
+      fallback={
+        <>
+          {menu}
+          {separator()}
+        </>
+      }
+    >
+      <div class="session-location-project-navigation flex min-w-0 max-w-full items-center">
+        {menu}
+        <button
+          type="button"
+          data-slot="session-location-project"
+          class="h-7 min-w-0 truncate rounded-[6px] px-1 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-muted hover:text-v2-text-text-base hover:underline focus-visible:underline"
+          title={projectName()}
+          onClick={openProject}
+        >
+          <bdi dir="auto">{projectName()}</bdi>
+        </button>
+        <Show when={inlineWorktree()}>
+          {(name) => (
+            <span class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden pe-1.5 text-[13px] leading-[var(--line-height-compact)] tracking-[-0.04px] text-v2-text-text-muted">
+              {worktreeLabel(name)}
+            </span>
+          )}
+        </Show>
+        {separator()}
+      </div>
+    </Show>
   )
 }
 

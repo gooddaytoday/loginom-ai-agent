@@ -26,6 +26,8 @@ export type HeaderFitMeasuredEvent = {
   readonly limit: number
   readonly hasActions: boolean
   readonly actionsWidth: number
+  /** Space available to actions on their own track. */
+  readonly actionsLimit?: number
 }
 
 /** The actions were measured right after they rendered compact. */
@@ -62,15 +64,21 @@ export function transitionHeaderFit(state: HeaderFitState, event: HeaderFitEvent
         ? state.saved
         : Math.max(0, state.expandedWidth - event.actionsWidth)
 
-  // Everything outside the location and title sections is reserved for the actions, so candidates are fitted against
-  // expanded actions: compact actions expand again once the title fits beside them.
-  const available = event.locationWidth + event.titleBoxWidth - event.titleWidth - saved
+  // Charge the space recovered by compacting to the track that holds the actions.
+  const actionsLimit = event.actionsLimit ?? Number.POSITIVE_INFINITY
+  const available =
+    event.locationWidth + event.titleBoxWidth - event.titleWidth - (Number.isFinite(actionsLimit) ? 0 : saved)
+  const actionsFit = event.actionsWidth + saved <= actionsLimit
 
-  if (Math.min(expanded, event.limit) <= available) return INITIAL_HEADER_FIT_STATE
+  if (actionsFit && Math.min(expanded, event.limit) <= available) return INITIAL_HEADER_FIT_STATE
 
-  if (event.hasWorktree && Math.min(expanded - event.worktreeWidth, event.limit) <= available) return WORKTREE_HIDDEN
+  if (actionsFit && event.hasWorktree && Math.min(expanded - event.worktreeWidth, event.limit) <= available)
+    return WORKTREE_HIDDEN
 
-  if (!event.hasActions || Math.min(expanded - event.worktreeWidth - event.projectWidth, event.limit) <= available)
+  if (
+    !event.hasActions ||
+    (actionsFit && Math.min(expanded - event.worktreeWidth - event.projectWidth, event.limit) <= available)
+  )
     return PROJECT_HIDDEN
 
   if (state.status !== "compact") return { status: "compact", expandedWidth: event.actionsWidth, saved: 0 }
