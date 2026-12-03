@@ -1729,7 +1729,16 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   const step = assistantMessage([], result)
   const read = retryReadPart(runningRead)
   await timeline.transport.waitForConnection()
-  await timeline.send([stepStarted(step), ...partUpdated({ ...read, messageID: result.id })])
+  // The read step ends with tool-calls; the turn then ends with a text step while the receipt is still pending.
+  await timeline.send([
+    stepStarted(step),
+    ...partUpdated({ ...read, messageID: result.id }),
+    messageUpdated({ ...step, finish: "tool-calls" }),
+  ])
+  const answered = { id: "msg_loginom_retried_answer", parentID: retryID, created: 1700000005500 }
+  const answer = assistantMessage([], answered)
+  const note = textPart("prt_loginom_retried_answer", "Чтение ещё выполняется.", answered.id)
+  await timeline.send([stepStarted(answer), ...partUpdated(note), messageUpdated(answer)])
   await timeline.waitForPart(read.id)
   await expect(pending).toBeVisible()
   await expect(succeeded).toHaveCount(0)
@@ -1742,9 +1751,15 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
     { operation_id: "new-read" },
     { metadata: completedRead },
   )
-  const pollEvents = partUpdated({ ...poll, messageID: result.id })
-  history.push(assistantMessage([read, poll], result))
-  await timeline.send([...pollEvents, messageUpdated(step)])
+  const waited = { id: "msg_loginom_retried_wait", parentID: retryID, created: 1700000006000 }
+  const wait = assistantMessage([], waited)
+  const pollEvents = [stepStarted(wait), ...partUpdated({ ...poll, messageID: waited.id }), messageUpdated(wait)]
+  history.push(
+    { ...assistantMessage([read], result), finish: "tool-calls" },
+    assistantMessage([note], answered),
+    assistantMessage([poll], waited),
+  )
+  await timeline.send(pollEvents)
   await expect(succeeded).toBeVisible()
   const receiptRow = page.locator('[data-timeline-part-id="prt_loginom_read_poll"]')
   await expect(receiptRow.getByText("Вы повторили шаг", { exact: true })).toBeVisible()
