@@ -58,6 +58,11 @@ test.each<{ name: string; events: FollowEvent[]; following: boolean }>([
     following: false,
   },
   {
+    name: "stays at the start after a native jump from the end followed by a row resize",
+    events: [scroll(0, 263, 263), scroll(0, 0, 261, 263)],
+    following: false,
+  },
+  {
     name: "lets a nested scrollport own a touch drag",
     events: [
       { type: "touch.start", nested: true },

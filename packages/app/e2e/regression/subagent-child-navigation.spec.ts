@@ -4,6 +4,7 @@ import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { expectPath, SERVER, sessionHref } from "../utils/app"
 import { currentSession } from "../utils/mock-server"
+import { idleLoginomHeaderRpc } from "../utils/loginom-windows"
 import { assistantMessage, session, sessionID, setupTimeline, textPart, userMessage } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
 import { mockWorkspace } from "../utils/workspace"
@@ -193,6 +194,7 @@ test("restores the project name after closing review in a nested session", async
   const row = header.locator(".session-header-layout")
   const project = header.locator('[data-slot="session-location-project"]')
   const review = page.getByRole("button", { name: "Toggle review", exact: true })
+  await expect(header.getByRole("group", { name: "Timeline detail", exact: true })).toBeVisible()
   await expect(project).toBeVisible()
   const width = await row.evaluate((element) => element.getBoundingClientRect().width)
   await header.screenshot({ path: test.info().outputPath("nested-header-before-review.png") })
@@ -205,6 +207,187 @@ test("restores the project name after closing review in a nested session", async
   await expect(header.getByRole("heading", { name: "Review repository", exact: true })).toBeVisible()
   await header.screenshot({ path: test.info().outputPath("nested-header-restored.png") })
 })
+
+for (const sidebarOpen of [false, true]) {
+  const sidebar = sidebarOpen ? "open" : "closed"
+
+  test(`Loginom keeps the nested session project actionable with the sidebar ${sidebar}`, async ({ page }) => {
+    const name = "Проект с длинным названием для проверки заголовка"
+    const sessionPath = sessionHref(grandchildID, "sidecar")
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.setViewportSize({ width: 890, height: 900 })
+    await mockWorkspace(page, {
+      name,
+      directory,
+      sessions: [
+        { id: parentID, title: "Исследование изменений и проверка реализации во всём проекте" },
+        { id: childID, parentID, title: "Подробный анализ архитектуры и покрытия регрессионными тестами" },
+        { id: grandchildID, parentID: childID, title: grandchildTitle },
+      ],
+      onRpc: idleLoginomHeaderRpc,
+      seed: {
+        locale: "ru",
+        settings: { appearance: { sidebarOpen } },
+        storage: { "opencode.e2e.loginom-navigation": "1" },
+      },
+    })
+    const desktop = new URLSearchParams({ server: SERVER, mode: "stopped", path: sessionPath, loginomWindow: "taskbar" })
+    await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+
+    const header = page.locator("[data-session-title]")
+    const row = header.locator(".session-header-layout")
+    const project = row.locator('[data-slot="session-location-project"]')
+    const detail = header.getByRole("group", { name: "Подробность ленты", exact: true })
+    const review = page.getByRole("button", { name: "Показать или скрыть изменения", exact: true })
+    const projectPage = page.getByRole("tab", { name: "Разговоры", exact: true })
+
+    await expect(header.getByRole("heading", { name: grandchildTitle, exact: true })).toBeVisible()
+    await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toHaveAttribute("data-state", sidebar)
+    if (sidebarOpen) await expect(page.getByRole("region", { name: "Проекты", exact: true })).toBeVisible()
+
+    for (const width of [890, 1280, 1366, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 900 })
+      await expect(project).toHaveText(name)
+      await expect(project).toBeVisible()
+      await expect(project).toBeInViewport()
+      await expect(detail).toBeInViewport()
+      await page.screenshot({ path: test.info().outputPath(`loginom-${sidebar}-${width}.png`) })
+    }
+
+    await page.setViewportSize({ width: 890, height: 900 })
+    await project.click()
+    await expect(projectPage).toBeVisible()
+    await expect(page.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible()
+    await page.keyboard.press("ControlOrMeta+[")
+    await expect(header.getByRole("heading", { name: grandchildTitle, exact: true })).toBeVisible()
+
+    await expect(review).toHaveAttribute("aria-expanded", "false")
+    await review.click()
+    await expect(review).toHaveAttribute("aria-expanded", "true")
+    await expect(project).toBeVisible()
+    await expect(project).toBeInViewport()
+    const detailed = detail.getByRole("button", { name: "Подробно", exact: true })
+    await detailed.click()
+    await expect(detailed).toHaveAttribute("aria-pressed", "true")
+    await review.click()
+
+    await expect(review).toHaveAttribute("aria-expanded", "false")
+    await expect(project).toBeVisible()
+    await expect(project).toBeInViewport()
+    await expect(detail).toBeInViewport()
+    await project.click()
+    await expect(projectPage).toBeVisible()
+    await expect(page.getByRole("heading", { name, exact: true, level: 1 })).toBeVisible()
+  })
+}
+
+for (const width of [390, 768, 1024, 1280, 1440]) {
+  for (const sidebarOpen of [false, true]) {
+    const sidebar = sidebarOpen ? "open" : "closed"
+
+    test(`Loginom preserves conversation identity and navigation at ${width}px, sidebar ${sidebar}`, async ({
+      page,
+    }) => {
+      const projectName = "Продажи и отчёты"
+      const parentName = "Проверка отчёта"
+      const childName = "Разбор данных"
+      const parentPath = sessionHref(parentID, "sidecar")
+      const childPath = sessionHref(childID, "sidecar")
+      await page.emulateMedia({ reducedMotion: "reduce" })
+      await page.setViewportSize({ width, height: 900 })
+      await mockWorkspace(page, {
+        name: projectName,
+        directory,
+        sessions: [
+          { id: parentID, title: parentName },
+          { id: childID, parentID, title: childName },
+        ],
+        pageMessages: (id) => ({ items: id === parentID ? parentMessages(childName) : [] }),
+        onRpc: idleLoginomHeaderRpc,
+        seed: {
+          locale: "ru",
+          tabs: [parentID],
+          settings: { appearance: { sidebarOpen } },
+          storage: { "opencode.e2e.loginom-navigation": "1" },
+        },
+      })
+      const desktop = new URLSearchParams({
+        server: SERVER,
+        mode: "stopped",
+        path: parentPath,
+        loginomWindow: "taskbar",
+      })
+      await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+
+      const mobile = width === 390
+      const titlebar = page.locator('[data-slot="mobile-tabs-trigger"]')
+      const header = page.locator(mobile ? '[data-slot="session-location-bar"]' : "[data-session-title]")
+      const detail = header.getByRole("group", { name: "Подробность ленты", exact: true })
+      const currentTitle = (name: string) =>
+        mobile ? titlebar.getByText(name, { exact: true }) : header.getByRole("heading", { name, exact: true })
+      if (!mobile) {
+        await expect(page.locator('[data-slot="vertical-tabs-sidebar"]')).toHaveAttribute("data-state", sidebar)
+      }
+
+      await page.locator(`a[href="${childPath}"]`).click()
+      await expect(currentTitle(childName)).toBeVisible()
+      await expect(detail).toBeVisible()
+
+      // Hiding the switch should not free a row above the conversation.
+      const headerHeight = await header.evaluate((element) => element.getBoundingClientRect().height)
+      const heightWithoutDetail = await detail.evaluate((element) => {
+        const header = element.closest("[data-session-title], [data-slot=session-location-bar]")
+        const previous = element.style.display
+        element.style.display = "none"
+        const height = header?.getBoundingClientRect().height
+        element.style.display = previous
+        return height
+      })
+      expect(headerHeight).toBe(heightWithoutDetail)
+
+      const project = header.locator('[data-slot="session-location-project"]')
+      const parent = header.getByRole("button", { name: parentName, exact: true })
+      await expect(project).toHaveText(projectName)
+      for (const label of [project, parent, currentTitle(childName)]) {
+        await expect(label).toBeInViewport({ ratio: 1 })
+        await expect
+          .poll(() =>
+            label.evaluate((element, mobile) => {
+              if (element.scrollWidth - element.clientWidth < 2) return true
+              if (!mobile) return false
+
+              const style = getComputedStyle(element)
+              const canvas = document.createElement("canvas").getContext("2d")
+              if (!canvas) return false
+              canvas.font = style.font
+              const word = element.textContent?.trim().split(/\s/)[0]
+              const available =
+                element.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd)
+              return !!word && canvas.measureText(`${word}…`).width <= available + 1
+            }, mobile),
+          )
+          .toBe(true)
+      }
+      await header.getByRole("button", { name: "Loginom", exact: true }).click({ trial: true })
+      await page.screenshot({ path: test.info().outputPath(`loginom-${sidebar}-${width}.png`) })
+
+      if (mobile && sidebarOpen) {
+        await titlebar.click()
+        await expect(page.locator('[data-slot="mobile-tabs-drawer"]')).toBeVisible()
+        await page.screenshot({ path: test.info().outputPath("loginom-mobile-drawer.png") })
+        await page.keyboard.press("Escape")
+        await expect(page.locator('[data-slot="mobile-tabs-drawer"]')).toBeHidden()
+      }
+
+      const detailed = detail.getByRole("button", { name: "Подробно", exact: true })
+      await detailed.click()
+      await expect(detailed).toHaveAttribute("aria-pressed", "true")
+      await parent.click()
+      await expect(currentTitle(parentName)).toBeVisible()
+      await expect(project).toBeInViewport({ ratio: 1 })
+    })
+  }
+}
 
 test("shows parent lineage while the child timeline loads", async ({ page }) => {
   await setup(page)
@@ -444,7 +627,7 @@ async function openChildFromParent(page: Page) {
   await expect(page).toHaveURL(new RegExp(`/server/.+/session/${childID}$`), { timeout: 15_000 })
 }
 
-function parentMessages(): SessionMessageInfo[] {
+function parentMessages(description = taskDescription): SessionMessageInfo[] {
   const userID = "msg_user_0001"
   const assistantID = "msg_assistant_0001"
 
@@ -472,7 +655,7 @@ function parentMessages(): SessionMessageInfo[] {
           time: { created: 1700000001000, ran: 1700000001000, completed: 1700000002000 },
           state: {
             status: "completed",
-            input: { description: taskDescription, agent: "explore", prompt: "Inspect the delegated work." },
+            input: { description, agent: "explore", prompt: "Inspect the delegated work." },
             content: [{ type: "text", text: "Subagent finished" }],
             metadata: { sessionID: childID },
           },
