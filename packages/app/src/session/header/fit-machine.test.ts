@@ -25,7 +25,7 @@ function actions(compact: boolean, search = false) {
 function measured(
   state: HeaderFitState,
   row: number,
-  input: { search?: boolean; worktree?: boolean; actions?: boolean; limit?: number } = {},
+  input: { search?: boolean; worktree?: boolean; actions?: boolean; limit?: number; actionsLimit?: number } = {},
 ): HeaderFitMeasuredEvent {
   const worktree = input.worktree ?? true
   const collapse = headerFitCollapse(state)
@@ -35,7 +35,7 @@ function measured(
   return {
     type: "measured",
     locationWidth: location,
-    titleBoxWidth: row - location - width,
+    titleBoxWidth: row - location - (input.actionsLimit === undefined ? width : 0),
     titleWidth: title,
     projectWidth: 80,
     worktreeWidth: worktree ? 100 : 0,
@@ -43,6 +43,7 @@ function measured(
     limit: input.limit ?? Number.POSITIVE_INFINITY,
     hasActions: input.actions !== false,
     actionsWidth: width,
+    actionsLimit: input.actionsLimit,
   }
 }
 
@@ -122,6 +123,12 @@ describe("transitionHeaderFit", () => {
     // 154px is free: the full 220px location does not fit, but its 100px cap does.
     expect(settle(INITIAL_HEADER_FIT_STATE, 600).state.status).toBe("worktree-hidden")
     expect(settle(INITIAL_HEADER_FIT_STATE, 600, { limit: 100 }).state).toBe(INITIAL_HEADER_FIT_STATE)
+  })
+
+  test("compacts actions on a separate track until their full size fits", () => {
+    const compact = settle(INITIAL_HEADER_FIT_STATE, 600, { actionsLimit: usage - 1 }).state
+    expect(headerFitCompact(compact)).toBe(true)
+    expect(settle(compact, 600, { actionsLimit: usage }).state).toBe(INITIAL_HEADER_FIT_STATE)
   })
 
   test("returns the same state while the header keeps fitting the same way", () => {
