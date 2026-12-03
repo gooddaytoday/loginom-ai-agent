@@ -38,7 +38,7 @@ async function openConversation(
     plugins?: WorkspaceInput["plugins"]
     timelineText?: string
     draft?: boolean
-    sidebar?: boolean
+    sidebar?: "conversation" | "project"
   } = {},
 ) {
   const records = options.batch
@@ -51,6 +51,7 @@ async function openConversation(
 
   const { sessions: mockedSessions, directory } = await mockWorkspace(page, {
     name: "Loginom",
+    directory: options.sidebar === "project" ? "C:/OpenCode/Loginom AI Agent/Проекты/Loginom" : undefined,
     sessions: records,
     checkedDeletion: options.checkedDeletion,
     pageMessages: () => ({ items: timelineText ? [userMessage([userText(timelineText)])] : [] }),
@@ -144,6 +145,8 @@ async function openConversation(
         await releaseSnapshot.promise
 
         let packageState = state
+
+        if (options.sidebar === "project" && record.id === other.id) packageState = "absent"
 
         if (options.dirtyDescendants && record.parentID) packageState = "dirty"
 
@@ -451,7 +454,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     page,
   }) => {
     await page.setViewportSize(viewport)
-    const fixture = await openConversation(page, "dirty", "saved", false, { sidebar: true })
+    const fixture = await openConversation(page, "dirty", "saved", false, { sidebar: "conversation" })
 
     const tabsButton = page.getByRole("button", { name: "Вкладки", exact: true })
 
@@ -488,6 +491,46 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     expect(fixture.decisions).toEqual(["discard"])
     await expect(actions).toHaveCount(0)
     await expectSessionTitle(page, other.title)
+  })
+
+  test(`cancelling project deletion keeps both conversations at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const fixture = await openConversation(page, "dirty", "saved", false, { sidebar: "project" })
+
+    const tabsButton = page.getByRole("button", { name: "Вкладки", exact: true })
+    const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
+    const project = sidebar.getByRole("button", { name: "Loginom", exact: true })
+    const first = sidebar.getByTitle(other.title, { exact: true })
+    const second = sidebar.getByTitle(conversation.title, { exact: true })
+    const openSidebarProject = async () => {
+      if (viewport.width === 390) await tabsButton.click()
+      await expect(project).toBeVisible()
+      if ((await project.getAttribute("aria-expanded")) !== "true") await project.click()
+    }
+
+    await openSidebarProject()
+    await expect(first).toBeVisible()
+    await expect(second).toBeVisible()
+    await sidebar.getByRole("button", { name: "Действия — Loginom", exact: true }).click()
+    await page.getByRole("menuitem", { name: "Удалить проект", exact: true }).click()
+    const confirmation = page.getByRole("dialog", { name: "Удалить проект", exact: true })
+    await confirmation.getByRole("button", { name: "Удалить проект", exact: true }).click()
+
+    await expect(dialog(page)).toContainText(conversation.title)
+    await cancel(page).click()
+    await expect(dialog(page)).toBeHidden()
+    expect(fixture.removeRequests).toEqual([])
+    expect(fixture.closedSessions).toEqual([])
+
+    if (viewport.width === 390) await expect(sidebar).toBeHidden()
+    await openSidebarProject()
+    await expect(first).toBeVisible()
+    await expect(second).toBeVisible()
+    await expectSessionTitle(page, conversation.title)
+    await page.screenshot({
+      path: test.info().outputPath(`project-delete-cancel-${viewport.width}.png`),
+      animations: "disabled",
+    })
   })
 }
 

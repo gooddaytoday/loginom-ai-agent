@@ -404,7 +404,8 @@ binds it to the producing session. Transcript metadata supplies the card's displ
 
 `ShellNavigation` replaces the local Desktop sidecar's conversation navigation. Register it with
 `ctx.add(ShellNavigation, navigation)` from `@opencode/plugin/gui/builtin`; the host rejects external registrations.
-Its render input supplies live inventories, on-demand project history, and navigation actions. A cancelled project
+Its render input supplies live inventories, on-demand project history, and navigation actions. Session removal runs
+the shell's close checks for all supplied roots before deleting any of them. A cancelled project
 creation can forget its metadata after removing the newly allocated empty folder. The draft policy chooses
 an empty private directory when the user is not in a project, honors the host's timeout signal, and discards that
 directory when a draft is closed or promoted. An explicit project directory is never removed by the policy.

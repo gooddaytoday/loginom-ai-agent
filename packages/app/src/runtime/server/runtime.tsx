@@ -422,14 +422,18 @@ function createServerController(
       })
   }
 
-  return {
-    async prepareSessionRemove(sessionID: string, options?: SessionCloseOptions) {
-      const api = sdk.api
-      const request = { signal: options?.signal ?? new AbortController().signal }
-      const beginCommit = () => !request.signal.aborted && sdk.api === api && options?.beginCommit?.() !== false
+  async function prepareSessionsRemove(sessionIDs: readonly string[], options?: SessionCloseOptions) {
+    const api = sdk.api
+    const request = { signal: options?.signal ?? new AbortController().signal }
+    const connected = () => !request.signal.aborted && sdk.api === api
+    const beginCommit = () => connected() && options?.beginCommit?.() !== false
+    const trees = new Map<string, readonly string[]>()
 
-      const remove = (confirmedSessionIDs?: readonly string[]) => () =>
-        data.session.remove(sessionID, async () => {
+    const remove = async (onRemoved?: (id: string) => void) => {
+      for (const sessionID of sessionIDs) {
+        const confirmedSessionIDs = trees.get(sessionID)
+
+        await data.session.remove(sessionID, async () => {
           if (sdk.api !== api) throw new Error(language.t("session.delete.failed.title"))
 
           if (!confirmedSessionIDs) return api.session.remove({ sessionID })
@@ -442,27 +446,36 @@ function createServerController(
           }
         })
 
-      try {
+        onRemoved?.(sessionID)
+      }
+    }
+
+    try {
+      for (const sessionID of sessionIDs) {
         const target = { server: connKey, sessionID }
 
-        if (!(await beforeSessionClose.requiresTree(target, request.signal))) return beginCommit() ? remove() : false
+        if (!(await beforeSessionClose.requiresTree(target, request.signal))) continue
+        if (!connected()) return false
+        const { sessionIDs: confirmed } = await api.experimental.session.tree.get({ sessionID }, request)
+        if (!connected()) return false
+        trees.set(sessionID, confirmed)
+      }
 
-        if (request.signal.aborted || sdk.api !== api) return false
-        const { sessionIDs } = await api.experimental.session.tree.get({ sessionID }, request)
+      if (!trees.size) return beginCommit() ? remove : false
 
-        if (request.signal.aborted || sdk.api !== api) return false
-
-        const prepared = await beforeSessionClose.prepare(
-          sessionIDs.map((id) => ({ server: connKey, sessionID: id })),
-          {
-            ...options,
-            async validateBeforeActions(signal) {
+      const guarded = new Set([...trees.values()].flat())
+      const prepared = await beforeSessionClose.prepare(
+        [...guarded].map((sessionID) => ({ server: connKey, sessionID })),
+        {
+          ...options,
+          async validateBeforeActions(signal) {
+            for (const [sessionID, confirmed] of trees) {
               const latest = await api.experimental.session.tree.get({ sessionID }, { signal })
               const current = new Set(latest.sessionIDs)
 
               if (signal.aborted || sdk.api !== api) return false
 
-              if (current.size === sessionIDs.length && sessionIDs.every((id) => current.has(id))) return true
+              if (current.size === confirmed.length && confirmed.every((id) => current.has(id))) continue
 
               showToast({
                 variant: "error",
@@ -471,22 +484,31 @@ function createServerController(
               })
 
               return false
-            },
-            beginCommit,
+            }
+
+            return true
           },
-        )
+          beginCommit,
+        },
+      )
 
-        return prepared ? remove(sessionIDs) : false
-      } catch (error) {
-        if (!options?.signal?.aborted && sdk.api === api)
-          showToast({
-            variant: "error",
-            title: language.t("session.delete.failed.title"),
-            description: formatServerError(error, language.t),
-          })
+      return prepared ? remove : false
+    } catch (error) {
+      if (connected())
+        showToast({
+          variant: "error",
+          title: language.t("session.delete.failed.title"),
+          description: formatServerError(error, language.t),
+        })
 
-        return false
-      }
+      return false
+    }
+  }
+
+  return {
+    prepareSessionsRemove,
+    prepareSessionRemove(sessionID: string, options?: SessionCloseOptions) {
+      return prepareSessionsRemove([sessionID], options)
     },
     data,
     freeModelLimits,

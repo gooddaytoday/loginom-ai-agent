@@ -595,12 +595,13 @@ export interface ShellNavigationInput {
    */
   openProjectSettings(directory: string): void
   /**
-   * Remove a session through the shell's close checks.
+   * Remove sessions after the shell's close checks for the entire list.
    *
-   * @param id - The session's ID.
+   * @param ids - The root session IDs to remove.
+   * @param onRemoved - Called after each root is removed.
    * @returns Whether removal went ahead after the checks.
    */
-  removeSession(id: string): Promise<boolean>
+  removeSessions(ids: readonly string[], onRemoved: (id: string) => void): Promise<boolean>
   /**
    * Withdraw a removed session from the shell's inventory and open tabs.
    *

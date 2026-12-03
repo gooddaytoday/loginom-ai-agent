@@ -340,12 +340,12 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
                 props.onNavigate?.()
                 settingsSurface.openProject({ server: key(), project: directory })
               },
-              async removeSession(id) {
-                const remove = await ctx()?.prepareSessionRemove(id)
+              async removeSessions(ids, onRemoved) {
+                const remove = await ctx()?.prepareSessionsRemove(ids)
 
                 if (!remove) return false
 
-                await remove()
+                await remove(onRemoved)
 
                 return true
               },
