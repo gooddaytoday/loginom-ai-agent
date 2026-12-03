@@ -163,10 +163,23 @@ def verify_approval(obligations, approval_url):
             return
 
 
+def verify_code_review(evidence_file, reviewed_sha):
+    if evidence_file is None:
+        raise RuntimeError("REVIEW_REQUIRED: provide --review-evidence-file")
+    lines = set(evidence_file.read_text(encoding="utf-8").split("\n"))
+    for reviewer in ("CURSOR_REVIEW", "CODEX_REVIEW"):
+        if f"{reviewer}=FAIL:{reviewed_sha}" in lines:
+            raise RuntimeError(f"REVIEW_FAILED: {reviewer}=FAIL:{reviewed_sha}")
+        if f"{reviewer}=PASS:{reviewed_sha}" not in lines:
+            raise RuntimeError(f"REVIEW_REQUIRED: missing {reviewer}=PASS:{reviewed_sha}")
+
+
 def check_pr(args):
     if args.pr < 1 or not SHA.fullmatch(args.reviewed_sha):
         raise RuntimeError("Provide a positive PR number and a 40-character lowercase reviewed SHA")
     base = pr_base(args.pr, args.reviewed_sha)
+    if args.require_code_review:
+        verify_code_review(args.review_evidence_file, args.reviewed_sha)
     verify_pr_checks(args.pr, args.reviewed_sha)
     run(
         "git", "fetch", "--no-tags", "origin",
@@ -252,6 +265,8 @@ def main(argv=None):
     pr.add_argument("--pr", required=True, type=int)
     pr.add_argument("--reviewed-sha", required=True)
     pr.add_argument("--approval-url")
+    pr.add_argument("--require-code-review", action="store_true", help="require both reviewers to pass the reviewed SHA")
+    pr.add_argument("--review-evidence-file", type=Path, help="UTF-8 file with exact review verdict lines")
     pr.add_argument("--merge", action="store_true")
     upstream = commands.add_parser("check-upstream")
     upstream.add_argument("--branch", required=True, choices=["loginom"])
