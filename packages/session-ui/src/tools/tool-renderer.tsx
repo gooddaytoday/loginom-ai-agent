@@ -295,7 +295,7 @@ export function currentSkillName(tool: SessionMessageAssistantTool) {
 }
 
 // Context group labels name each tool once; detailed subtitles belong to the tool rows.
-function toolTitle(tool: SessionMessageAssistantTool, i18n: UiI18n) {
+export function toolTitle(tool: SessionMessageAssistantTool, i18n: UiI18n) {
   switch (tool.name) {
     case "read":
       return i18n.t("ui.tool.read")

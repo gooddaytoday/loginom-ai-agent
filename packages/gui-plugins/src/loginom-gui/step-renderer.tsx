@@ -2,12 +2,14 @@ import { Menu } from "@opencode/ui/menu"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { Spinner } from "@opencode/ui/spinner"
-import { Option } from "effect"
+import { Option, Predicate } from "effect"
 import { createMemo, createResource, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js"
 import { createKeyed, Slot, usePlugin, type Plugin } from "@opencode/plugin/gui"
 import { builtinContext, BuiltinSlot, ToolRenderer, type ToolRendererProps } from "@opencode/plugin/gui/builtin"
 import { GraphNotices, readManualEdits } from "./graph-notices"
 import { copyText, readPackageCopy, reportUnavailableCopy, samePackage } from "./copy"
+import { ExportCard } from "./export-card"
+import { confirmedExport } from "./export-receipt"
 import { readStepNode, type StepNode } from "./package-schema/contract"
 import type definition from "./index"
 import { decodeNodeOutput } from "./node-output"
@@ -34,11 +36,17 @@ const modes = ["compact", "detailed"] as const
 
 type OpenNode = ReturnType<typeof setupPackageSchema>["openNode"]
 
-type StepConfirmation = (sessionKey: string, id: string) => boolean
+export type StepConfirmation = (sessionKey: string, id: string) => boolean
 
 type OutputSelection = {
   current(turn: string): string | undefined
   toggle(turn: string, port: string): void
+}
+
+function hostErrorCode(metadata: ToolRendererProps["metadata"]) {
+  const code = metadata.loginomHostError
+
+  if (Predicate.isString(code)) return code
 }
 
 export function registerSteps(
@@ -49,8 +57,9 @@ export function registerSteps(
 ) {
   const timeline = builtinContext(ctx).timeline
   const isProtectedMetadata = (metadata: ToolRendererProps["metadata"]) => protection.row()?.metadata === metadata
+
   const isHostFailure = (metadata: ToolRendererProps["metadata"]) =>
-    Boolean(hostFailureTitle(ctx, metadata.loginomHostError))
+    Boolean(hostFailureTitle(ctx, hostErrorCode(metadata)))
 
   function isProtected(call: ToolRendererProps["call"]) {
     const row = protection.row()
@@ -116,6 +125,7 @@ export function registerSteps(
         (busySnapshot(metadata.loginom) !== undefined || Option.isSome(decodeProgress(metadata.loginomStep)))),
     handlesFailure: (metadata) => {
       const facts = Option.getOrUndefined(decodeFacts(metadata.loginom))
+
       return (
         isProtectedMetadata(metadata) ||
         isHostFailure(metadata) ||
@@ -288,6 +298,8 @@ function Step(
 
   const running = () => !props.stopped && !failed() && (props.status === "streaming" || props.status === "running")
 
+  const receipt = createMemo(() => (failed() ? undefined : confirmedExport(props.tool, props.status, props.metadata)))
+
   const progress = createMemo(() =>
     running() ? Option.getOrUndefined(decodeProgress(props.metadata.loginomStep)) : undefined,
   )
@@ -328,8 +340,10 @@ function Step(
 
       if (failure) return ctx.t(`failure.${failure.kind}`, { message: failure.message })
 
-      return hostFailureTitle(ctx, props.metadata.loginomHostError) ?? failureTitle(ctx, facts())
+      return hostFailureTitle(ctx, hostErrorCode(props.metadata)) ?? failureTitle(ctx, facts())
     }
+
+    if (receipt()) return ctx.t("export.step")
 
     if (!running())
       return loginomStepPhrase(ctx, outcome(), {
@@ -467,6 +481,15 @@ function Step(
         <p role="status" class="ps-7">
           {ctx.t("failure.retried")}
         </p>
+      </Show>
+      <Show when={receipt()}>
+        {(file) => (
+          <ExportCard
+            receipt={file()}
+            nodeLabel={facts()?.node?.guid === file().node.nodeId ? facts()?.node?.label : undefined}
+            sessionKey={props.sessionKey}
+          />
+        )}
       </Show>
       <Show when={output()}>
         {(receipt) => (

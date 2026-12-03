@@ -162,6 +162,10 @@ const permission = {
 
 export const pluginID = "loginom.product"
 
+export function requiresSessionRpcLocation(rpcID: string, method: string) {
+  return rpcID === exportReceiptsRpc.id && method === "localFile"
+}
+
 export function usesSessionRpcLocation(rpcID: string, method: string) {
   return (
     (rpcID === packageStateRpc.id && method === "snapshot") ||
@@ -856,6 +860,8 @@ export default (
       summary: appVerifiedHandler(ctx.session, ownsSession),
     })
     await ctx.rpc.register(exportReceiptsRpc, {
+      localFile: async (input) =>
+        (await ownsSession(input.sessionID).catch(() => false)) ? receipts.localFile(input) : null,
       turn: async (input, call) => {
         if (!(await ownsSession(input.sessionID).catch(() => false)))
           return call.error("not_found", "Turn not found")
@@ -865,7 +871,10 @@ export default (
         }).catch(() => undefined)
         if (!messages?.length) return call.error("not_found", "Turn not found")
         const stored = receipts.turn(input)
-        if (stored) return exportSummary(messages, stored.files)
+        if (stored) return exportSummary(messages, stored.files, {
+          incomplete: stored.incomplete,
+          allowsMetadata: (artifactID) => receipts.allowsMetadata(input, artifactID),
+        })
         const session = await ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
         const parent = session?.fork?.sessionID
         if (parent) {
