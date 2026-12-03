@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readdir, rm } from "node:fs/promises"
+import { chmod, mkdtemp, readdir, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { evalsRoot, loadConfig } from "../src/config"
@@ -36,6 +36,39 @@ test("prepared slot configuration reads private credentials and binds each disti
     }
     expect(base.loginom.username).toBe("user")
   } finally { await Promise.all([environment.server.close(), ...environment.slots.map(lease => lease.close())]); await rm(root, { recursive: true }) }
+})
+
+test("prepare, verify and run admit only the registered builder profile of their leased slot", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "evals-registered-builder-")), fixture = await parallelFixture(root)
+  const file = { ...fixture.slots, runnerAuthBuilders: { a: "fixture-builder" } }
+  const slot = file.slots[0]!
+  const identity = { containerId: "a".repeat(64), startedAt: "fixture", serverEpoch: "b".repeat(64),
+    studioContainerId: "c".repeat(64), studioStartedAt: "fixture", configurationHash: "d".repeat(64) }
+  const lease = await acquireFixtureSlot(fixture.slots, slot, identity, fixture.lockRoot)
+  const priorRegistry = process.env.RUNNER_AUTH_REGISTRY
+  const registry = path.join(root, "registry.json")
+  try {
+    process.env.RUNNER_AUTH_REGISTRY = registry
+    await stageUserPreparation(fixture.slots, lease, "e".repeat(64))
+    const config = loadConfig(["--dry-run"], {})
+    const row = { id: "fixture", role: "builder", kind: "legacy", family: "fixture", account: "fixture",
+      binding: "fixture-builder", uid: process.getuid!(), principal: "fixture-account" }
+    await writeLeaseReceipt(registry, { state: root, profiles: [{ ...row, store: file.slots[1]!.profileDir }] })
+    await expect(scopedSlotConfig(config, file, lease)).rejects.toThrow("RUNNER_AUTH_BLOCKED")
+    await chmod(path.join(slot.profileDir, "data"), 0o700)
+    await writeLeaseReceipt(path.join(slot.profileDir, "data/auth.json"), {
+      openai: { type: "oauth", accountId: "fixture-account", access: "fixture", refresh: "fixture", expires: 0 },
+    })
+    await writeLeaseReceipt(registry, { state: root, profiles: [{ ...row, store: slot.profileDir }] })
+    expect(await scopedSlotConfig(config, file, lease)).toMatchObject({ profileDir: slot.profileDir,
+      loginom: { username: slot.username, url: file.server.url } })
+    await lease.assertHeld()
+  } finally {
+    if (priorRegistry === undefined) delete process.env.RUNNER_AUTH_REGISTRY
+    else process.env.RUNNER_AUTH_REGISTRY = priorRegistry
+    await lease.close()
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test("preparation rejects an invalid slot count before controller or runtime side effects", async () => {
