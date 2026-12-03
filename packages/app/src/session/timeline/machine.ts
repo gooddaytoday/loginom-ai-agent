@@ -217,9 +217,15 @@ function scrolled(state: Unanchored, event: Extract<FollowEvent, { type: "scroll
     (event.maxScroll <= MIN_OVERFLOW && event.previousMaxScroll > MIN_OVERFLOW) ||
     (arrived && event.maxScroll - event.scrollTop <= END_EPSILON)
 
-  // Upward input is the one intent geometry cannot recover: a held pointer or touch moving the view up is the
-  // reader's, while an upward shift without one is the virtualizer compensating a size change.
-  if (state.type !== "detached") return !atEnd && movedUp && state.gesture ? detached(state.gesture, false) : state
+  // A native jump to the start can arrive without a pointer or touch gesture.
+  // A size adjustment can also move the offset, so only infer the jump while the scroll range is unchanged.
+  const jumpedToStart =
+    event.scrollTop <= END_EPSILON &&
+    event.maxScroll === event.previousMaxScroll &&
+    event.previousTop >= event.maxScroll - ZOOM_SLACK
+
+  if (state.type !== "detached")
+    return !atEnd && movedUp && (state.gesture || jumpedToStart) ? detached(state.gesture, false) : state
 
   if (atEnd) return following(state.gesture)
 
