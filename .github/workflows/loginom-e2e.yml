@@ -22,11 +22,18 @@ jobs:
     name: Browser (${{ matrix.suite }})
     if: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.shard && 35 || 25 }}
     strategy:
       fail-fast: false
       matrix:
-        suite: [gate, gate-b, tabs-and-diagrams]
+        include:
+          - suite: gate
+          - suite: gate-b
+          - suite: chromium-1
+            shard: 1/2
+          - suite: chromium-2
+            shard: 2/2
+          - suite: chromium-touch-scroll
     defaults:
       run:
         working-directory: packages/app
@@ -66,11 +73,15 @@ jobs:
         env:
           PLAYWRIGHT_BUILD: '1'
 
-      - name: Run tabs and package diagram regressions against the production build
-        if: matrix.suite == 'tabs-and-diagrams'
+      - name: Run Chromium shard against the production build
+        if: matrix.shard
         run: >-
-          bun run test:e2e:built --project=chromium --workers=2 --retries=0 --trace=retain-on-failure
-          e2e/regression/tabs.spec.ts e2e/regression/loginom-schema.spec.ts e2e/regression/loginom-node-links.spec.ts
+          bun run test:e2e:built --project=chromium --shard=${{ matrix.shard }}
+          --workers=2 --retries=0 --trace=retain-on-failure
+
+      - name: Run Chromium touch scroll against the production build
+        if: matrix.suite == 'chromium-touch-scroll'
+        run: bun run test:e2e:built --project=chromium-touch-scroll --workers=2 --retries=0 --trace=retain-on-failure
 
       - name: Upload Playwright failure reports
         if: failure()

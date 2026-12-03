@@ -178,7 +178,7 @@ test("keeps the active nested session visible in a narrow desktop header", async
 })
 
 test("restores the project name after closing review in a nested session", async ({ page }) => {
-  await page.setViewportSize({ width: 1200, height: 900 })
+  await page.setViewportSize({ width: 1440, height: 900 })
   await mockWorkspace(page, {
     name: "Project with a moderately long display name",
     directory,

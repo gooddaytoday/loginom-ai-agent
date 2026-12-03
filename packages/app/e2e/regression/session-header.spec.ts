@@ -262,16 +262,17 @@ test.describe("location", () => {
     await expect(project).toHaveText("Location")
     await expect(worktreeName).toHaveText("quiet-falcon")
 
-    const worktreeHiddenWidth = 680
-    const projectHiddenWidth = 600
-    const titleTruncatedWidth = 490
+    // Allow room for the Loginom timeline detail switch while testing the collapse order.
+    const worktreeHiddenWidth = 900
+    const projectHiddenWidth = 850
+    const titleTruncatedWidth = 625
 
     // Keep the viewport fixed: a pane can narrow a session independently of the window.
     for (const state of [
       { width: 1000, project: true, worktree: true, usage: true, truncated: false },
       { width: worktreeHiddenWidth, project: true, worktree: false, usage: true, truncated: false },
       { width: projectHiddenWidth, project: false, worktree: false, usage: true, truncated: false },
-      { width: 550, project: false, worktree: false, usage: false, truncated: false },
+      { width: 700, project: false, worktree: false, usage: false, truncated: false },
       { width: titleTruncatedWidth, project: false, worktree: false, usage: false, truncated: true },
       { width: worktreeHiddenWidth, project: true, worktree: false, usage: true, truncated: false },
       { width: 1000, project: true, worktree: true, usage: true, truncated: false },
