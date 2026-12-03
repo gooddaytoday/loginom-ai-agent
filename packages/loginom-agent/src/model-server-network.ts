@@ -1,3 +1,4 @@
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { modelServerSecretMinLength } from "@loginom-ai-agent/loginom-host/model-server-key"
 import { Buffer } from "node:buffer"
 import { lookup } from "node:dns/promises"
@@ -34,6 +35,7 @@ function responseBody(incoming: IncomingMessage) {
 }
 
 function proxyFor(url: URL) {
+  if (NetworkMode.isLoopback(url)) return
   const env = (name: string) => process.env[name.toLowerCase()] || process.env[name]
   const unbracket = (host: string) => host.replace(/^\[|\]$/gu, "")
   const hostname = unbracket(url.hostname.toLowerCase())

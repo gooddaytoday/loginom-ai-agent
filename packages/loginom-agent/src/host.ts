@@ -157,13 +157,38 @@ export async function networkMode(config: string) {
   return (current?.closing ? undefined : current?.network) ?? NetworkMode.read(config)
 }
 
+export async function networkSnapshot() {
+  const current = state.current
+  if (current?.liveNetwork && !current.closing) return current.liveNetwork.snapshot()
+}
+
+export const protectModelFetch = <Init extends RequestInit>(
+  send: (input: Request | string | URL, init?: Init) => Promise<Response>,
+) => async (input: Request | string | URL, init?: Init) => {
+  const network = await networkSnapshot()
+  if (!network) return send(input, init)
+  const url = new URL(input instanceof Request ? input.url : input)
+  if (!NetworkMode.allows(network, url))
+    return Response.json({ error: { message: "Model destination is blocked by the network mode" } }, { status: 403 })
+  const caller = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+  const signal = caller ? AbortSignal.any([caller, network.outbound]) : network.outbound
+  signal.throwIfAborted()
+
+  return send(input, {
+    ...init,
+    signal,
+    ...(network.mode === "online" ? {} : { redirect: "error" as const }),
+    ...(network.mode !== "online" && NetworkMode.isLoopback(url) ? { proxy: "" } : {}),
+  })
+}
+
 // Embedded hosts without a live policy retain their configured behavior.
 export async function onlineSignal() {
-  const current = state.current
-  if (current?.liveNetwork && !current.closing) return (await current.liveNetwork.snapshot()).online
+  return (await networkSnapshot())?.online
 }
 
 export const networkClosed = NetworkMode.closed
+export const allowsDestination = NetworkMode.allows
 
 /** Read the conversation's existing runtime without taking a run lease. */
 export async function packageSchema(sessionID: string, target?: typeof PackageWorkflow.Type, signal?: AbortSignal) {

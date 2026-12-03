@@ -18,9 +18,11 @@ export async function fetchWslRelease(input: {
   config: string
 }) {
   const policy = await MachinePolicy.read(input.signal)
+  const network = await NetworkMode.read(input.config, policy)
+  if (network !== "online") throw Error("WSL_CLI_RELEASE_UNAVAILABLE")
   const { sources } = readUpdateSettings({
     policy,
-    network: await NetworkMode.read(input.config, policy),
+    network,
     s3Path: join(process.resourcesPath, "updates-s3.json"),
     feed: Product.updateFeed,
     github: Product.updateGithub,

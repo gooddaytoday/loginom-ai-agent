@@ -141,6 +141,8 @@
         "packages/cli/test/updater-install.test.ts"
       ],
       "notes": {
+        "packages/gui-plugins/src/updater/signed-feed.test.ts": "LAB-3163: check that only the administrator’s explicit feed is selected in the organization network.",
+        "packages/gui-plugins/src/update-feed.ts": "LAB-3163: allow a feed explicitly enabled by machine policy in the organization network.",
         "packages/gui-plugins/src/updater/main.ts": "LAB-3017: use the effective Desktop startup snapshot (machine policy and saved service profile) for the updater.",
         "packages/plugin/src/gui/updater.ts": "LAB-3017: propagate the updater's optional machine-management flag to the settings window."
       }
@@ -307,10 +309,21 @@
         "packages/core/src/session/message-updater.ts", "packages/schema/src/session-event.ts",
         "packages/schema/src/session-message.ts", "packages/client/src/effect/api/api.ts",
         "packages/app/src/runtime/server/data.test.ts", "packages/core/src/config.ts",
+        "packages/core/src/aisdk.ts", "packages/core/src/effect/app-node-platform.ts",
+        "packages/cli/test/fixture/product-run.ts", "packages/loginom-agent/src/model-server-network.ts",
+        "packages/loginom-agent/src/host.ts", "packages/product/src/network-mode.ts", "packages/product/src/policy.ts",
         "packages/core/src/model-resolver.ts", "packages/core/src/models-dev.ts", "packages/core/test/models.test.ts",
         "packages/server/test/loginom-model-server.test.ts", "packages/server/test/loginom-node-output.test.ts"
       ],
       "notes": {
+        "packages/product/src/policy.ts": "LAB-3163: parse an optional administrator list of exact HTTP(S) destination origins.",
+        "packages/product/src/network-mode.ts": "LAB-3163: apply exact destination origins and revoke active model requests when admission changes.",
+        "packages/loginom-agent/src/host.ts": "LAB-3163: share the active service network snapshot and enforce it on model fetches.",
+        "packages/loginom-agent/src/model-server-network.ts": "LAB-3163: take the direct route to loopback model servers.",
+        "packages/cli/test/fixture/product-run.ts": "LAB-3163: let the test model receive a request addressed outside loopback.",
+        "packages/core/src/model-resolver.ts": "LAB-3163: check model destinations before resolving credentials, gate custom transports, and stop model streams when admission changes.",
+        "packages/core/src/effect/app-node-platform.ts": "LAB-3163: guard outbound requests from native model routes, including client certificate fetches.",
+        "packages/core/src/aisdk.ts": "LAB-3163: enforce the live product network mode on SDK model fetches.",
         "packages/core/src/models-dev.ts": "LAB-3254: Gate catalog probes and interrupt a running fetch when the product closes network access.",
         "packages/app/src/runtime/server/data.test.ts": "LAB-2926: assert that a restart event populates the live transcript interruption alongside the refreshed session.",
         "packages/core/src/tool.ts": "LAB-3029 (#65899): use the shared action-denial check in the snapshot and Code Mode while preserving Loginom tool hooks.",
@@ -326,7 +339,7 @@
         "packages/core/test/session-runner.test.ts": "LAB-3124: inspect successive requests for the latest saved, edited, and cleared profile rules in the same conversation.",
         "packages/core/src/plugin/internal.ts": "LAB-2456: supply the global product policy to the built-in plugin.",
         "packages/core/src/plugin/supervisor.ts": "LAB-2456: use the same global product policy for package admission.",
-        "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart. LAB-3254: Exercise a policy deployment, cancellation, invalid permissions and recovery on the same service.",
+        "packages/cli/test/network-mode.test.ts": "LAB-2456: verify terminal denial across Locations after a config edit and approval after restart. LAB-3254: Exercise a policy deployment, cancellation, invalid permissions and recovery on the same service. LAB-3163: exercise configured models in closed modes through the CLI.",
         "packages/cli/src/network-mode.ts": "LAB-2456: keep the CLI entry for the network-mode reader shared with the product plugin.",
         "packages/server/test/loginom-dock-catalog.test.ts": "C3.12: verifies terminal native error attribution separately from Host failures. LAB-2594: verifies interruption after competing rejections and repeated receiptless timeouts. LAB-2708: checks read targets using defaults from earlier responses, parallel calls in both orders, and late receipts including Execute. LAB-2694 verifies receipt retention across forks and moves, preservation across current and legacy journals when HTTP DELETE is refused, and cleanup on retry before the destination plugin activates. LAB-2897 verifies first-turn attribution with a locked journal or an IMMEDIATE or EXCLUSIVE lock on the reserve, recovery when the saved step contains only a marker or history reads fail, and rejection of a replaced prompt ID.",
         "packages/server/test/fixture/loginom-dock-host.ts": "C3.12: the scripted Dock Host fixture accepts synchronous throws and rejected promises as Host failures."
@@ -600,12 +613,13 @@
       "note": "Plugin inventory is ready without waiting for the bundled CLI; setup still resolves the CLI before starting a main plugin (LAB-2276).",
       "paths": ["packages/desktop/**"],
       "notes": {
-        "packages/desktop/src/main/index.ts": "LAB-3017: resolve the network mode before Electron ready and disable Chromium proxy/PAC in closed modes.",
+        "packages/desktop/src/main/loginom/system-proxy.ts": "LAB-3163: keep system proxy in the organization network and resolve routes for approved destinations.",
+        "packages/desktop/src/main/index.ts": "LAB-3017: resolve the network mode before Electron ready and disable Chromium proxy/PAC in device mode. LAB-3163: retain Chromium system proxy in the organization network.",
         "packages/desktop/src/main/desktop.ts": "LAB-3017: pass the startup snapshot to Desktop initialization.",
         "packages/desktop/src/main/plugin/index.ts": "LAB-3017: configure the updater main entry with the same startup snapshot used to gate Chromium and proxy setup.",
         "packages/desktop/test/loginom/docker/installed-updater-network.mjs": "LAB-3017: verify updater traffic at cold start with a saved service profile and a machine feed, via manual proxy and PAC.",
         "packages/desktop/src/main/constants.ts": "LAB-2918: select the URI scheme for the desktop channel and platform.",
-        "packages/desktop/src/main/lifecycle/environment.ts": "LAB-2918: register the desktop channel URI scheme. LAB-3017: configure the Node proxy only in Internet mode.",
+        "packages/desktop/src/main/lifecycle/environment.ts": "LAB-2918: register the desktop channel URI scheme. LAB-3017 and LAB-3163: configure the Node proxy in Internet and organization modes.",
         "packages/desktop/src/main/lifecycle/deep-link.ts": "LAB-2918: accept the channel URI from the command line on Windows at both cold and warm starts.",
         "packages/desktop/src/main/lifecycle/index.ts": "LAB-2918: pass the desktop channel URI scheme through link handling.",
         "packages/desktop/test/loginom/windows-installed-smoke.ps1": "LAB-2918: check and mutate only the channel URI and updater cache, and match the registered executable.",
@@ -940,6 +954,8 @@
         "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
       ],
       "notes": {
+        "packages/gui-plugins/src/loginom-gui/wsl-transport.ts": "LAB-3163: keep manual WSL downloads gated to Internet mode.",
+        "packages/gui-plugins/src/loginom-gui/network-mode.tsx": "LAB-3163: describe what the active network mode allows under the mode selector.",
         "packages/gui-plugins/src/main.ts": "LAB-3017: attach the updater main entry when the host supplies the startup snapshot.",
         "packages/app/e2e/regression/tabs.spec.ts": "C4.1b package picker and C3.7b read-only variables at desktop and narrow widths, with cancellation, retry, and root and nested schema navigation including a braced uppercase GUID. LAB-3008: keep the connection outage active until the variables alert appears so background polling cannot consume it.",
         "packages/app/e2e/utils/loginom-schema.ts": "C3.7b: share saved node GUIDs between the schema and variables fixtures. LAB-2217: expand the completed turn summary before using step actions.",

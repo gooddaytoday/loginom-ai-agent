@@ -45,7 +45,7 @@ export function readUpdateSettings(input: {
   if (input.policy.kind === "invalid") throw Error("LOGINOM_UPDATE_POLICY_INVALID")
   const policy = input.policy.kind === "valid" ? input.policy.fields : {}
 
-  if (input.network !== "online")
+  if (input.network === "device" || (input.network === "intranet" && (policy.updates !== "on" || !policy.feedUrl)))
     return { channel: policy.channel ?? input.preference ?? "stable", enabled: false, sources: [] }
 
   // `updates: "off"` turns off automatic downloads (`enabled`). The configured sources stay for a download the user

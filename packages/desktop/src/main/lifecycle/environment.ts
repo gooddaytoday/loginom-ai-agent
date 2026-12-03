@@ -61,7 +61,7 @@ const loadProxyEnvironment = Effect.fnUntraced(function* (network: Mode) {
   yield* Effect.try(() => {
     ensureLoopbackNoProxy()
 
-    if (network !== "online") return
+    if (network === "device") return
 
     // SAFETY: Electron 41.2 ships a Node with http.setGlobalProxyFromEnv, which the current @types/node lacks.
     const proxyAwareHttp = http as typeof http & { setGlobalProxyFromEnv(): void }

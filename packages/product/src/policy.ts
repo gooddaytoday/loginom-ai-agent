@@ -7,8 +7,17 @@ import { Schema } from "effect"
 export * as MachinePolicy from "./policy"
 
 export const Network = Schema.Literals(["online", "intranet", "device"])
+const Destination = Schema.String.check(
+  Schema.makeFilter((value) => {
+    const url = URL.parse(value)
+    return !!url && (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash
+  }),
+)
+
 const fields = Schema.Struct({
   network: Schema.optionalKey(Network),
+  allowedDestinations: Schema.optionalKey(Schema.Array(Destination)),
   updates: Schema.optionalKey(Schema.Literals(["on", "off"])),
   channel: Schema.optionalKey(Schema.Literals(["stable", "unstable"])),
   feedUrl: Schema.optionalKey(
