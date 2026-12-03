@@ -1,6 +1,7 @@
 import { Rpc } from "@opencode/schema/rpc"
 import { Schema } from "effect"
 import { StoredPackage } from "./package-folder"
+import { CheckRun } from "./package-check-rpc"
 
 const standard = Schema.toStandardSchemaV1
 
@@ -45,6 +46,10 @@ export const Runner = Rpc.define({
     finishDocumentation: {
       input: standard(Schema.Struct({ runID: RunID, keep: Schema.Boolean })),
       output: standard(Schema.Struct({})),
+    },
+    startCheck: {
+      input: standard(CheckRun),
+      output: standard(Schema.Struct({ granted: Schema.Boolean })),
     },
     start: {
       input: standard(

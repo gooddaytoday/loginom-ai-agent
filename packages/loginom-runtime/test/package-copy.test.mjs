@@ -29,7 +29,7 @@ class FixtureFiles extends Map {
   bytes(path) { return fixtureBytes(super.get(path)); }
 }
 
-async function fixture(t, {originalBytes = 'original package', copyBytes = edited} = {}) {
+async function fixture(t, {originalBytes = 'original package', copyBytes = edited, start = true} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'package-copy-'));
   t.after(() => rm(directory, {recursive:true, force:true}));
   const files = new FixtureFiles([[original, originalBytes]]);
@@ -124,6 +124,7 @@ async function fixture(t, {originalBytes = 'original package', copyBytes = edite
     prepareSave: (...args) => save.prepareSave(...args),
   });
   const server = runtime();
+  if (!start) return {files, events, runtime, server, storage, journal};
   const {path:copy, revision} = await server.execute('begin', {originalPath:original});
   assert.equal(copy, '/user/Копии агента/Продажи — правка агента.lgp');
   assert.equal(files.get(copy), files.get(original));
@@ -136,6 +137,31 @@ async function fixture(t, {originalBytes = 'original package', copyBytes = edite
     return server.execute('review', {path:copy});
   }};
 }
+
+test('a checked source must still match before creating or reusing its draft', async t => {
+  const {files, events, runtime, server, storage} = await fixture(t, {start:false});
+  const checkedSHA256 = await storage.digest(original);
+  const input = {originalPath:original, checkedSHA256};
+  const changed = {code:'checked_source_changed', data:{packagePath:original}};
+  const originalBytes = files.raw(original);
+  files.set(original, 'replacement package');
+  await assert.rejects(server.execute('begin', input), changed);
+  assert.deepEqual([...files.keys()], [original]);
+  assert.deepEqual(events, []);
+
+  files.set(original, originalBytes);
+  const created = await server.execute('begin', input);
+  assert.equal(files.get(created.path), files.get(original));
+  assert.deepEqual(await runtime().execute('begin', input), created);
+
+  files.set(original, 'replacement package');
+  await assert.rejects(runtime().execute('begin', input), changed);
+  await assert.rejects(runtime().reusePrepared(created, undefined, checkedSHA256), changed);
+  const replacementHash = await storage.digest(original);
+  await assert.rejects(runtime().execute('begin', {...input, checkedSHA256:replacementHash}), changed);
+  assert.equal(files.get(created.path), originalBytes);
+  assert.equal(files.get(original), 'replacement package');
+});
 
 test('the confirmed revision refuses another client’s save or dirty edit without writing the original', async t => {
   const {files, copy, server, runtime, events, review} = await fixture(t);

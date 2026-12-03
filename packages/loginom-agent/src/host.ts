@@ -5,7 +5,7 @@
 // the executions of its sessions. Without `start` there is no Host and every lease is `undefined`.
 export * as ServiceHost from "./host"
 
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { LoginomHost } from "@loginom-ai-agent/loginom-host/adapter"
@@ -61,6 +61,8 @@ const decodeStatus = Schema.decodeUnknownOption(
 )
 const decodeView = Schema.decodeUnknownOption(Schema.Struct({
   url: Schema.String,
+  username: Schema.optionalKey(Schema.String),
+  folder: Schema.optionalKey(Schema.String),
   generation: Schema.Number,
   state: Schema.optional(Schema.String),
   failure: Schema.optional(Schema.String),
@@ -294,10 +296,20 @@ export const connectionSettings = {
   },
 }
 
-async function connectionView() {
-  const view = Option.getOrUndefined(decodeView(await request("connection.status", {})))
+async function connectionView(signal?: AbortSignal) {
+  const view = Option.getOrUndefined(decodeView(await request("connection.status", {}, undefined, signal)))
   if (!view) throw new Error("LOGINOM_REPLY_INVALID")
   return view
+}
+
+export async function packageCopyConnection(signal?: AbortSignal) {
+  const view = await connectionView(signal)
+  if (view.state !== "ready" || !view.username || !view.folder) throw Error("LOGINOM_CONNECTION_NOT_READY")
+  return {
+    generation: view.generation,
+    folder: view.folder,
+    identity: createHash("sha256").update(JSON.stringify([view.url, view.username, view.folder])).digest("hex"),
+  }
 }
 
 export const packageFolders = {

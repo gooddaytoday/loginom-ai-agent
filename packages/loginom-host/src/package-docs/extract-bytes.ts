@@ -205,7 +205,7 @@ function nodePorts(node: XmlElement, section: string) {
 export async function extractPackageBytes(
   fileName: string,
   bytes: Uint8Array,
-  { xmlBudget, includeTextImport = false }: { xmlBudget?: number; includeTextImport?: boolean } = {},
+  { xmlBudget, includeTextImport = false, signal }: { xmlBudget?: number; includeTextImport?: boolean; signal?: AbortSignal } = {},
 ) {
   return withSavedPackage(bytes, xmlBudget, async ({ xml, units }) => {
     const info = await xml("PackageInfo.xml")
@@ -245,7 +245,7 @@ export async function extractPackageBytes(
         programming_nodes: total("programming_nodes"), reference_nodes: total("reference_nodes"), derived_nodes: total("derived_nodes") },
       modules, unique_engine_types: [...new Set(modules.flatMap((module) => workflowBodies(module).flatMap((body) => body.workflow_nodes.map((node) => node.engine_type))).filter(Boolean))].toSorted(),
     }
-  })
+  }, undefined, signal)
 }
 
 function readTextImport(engine: XmlElement | undefined) {

@@ -63,4 +63,7 @@ test("compares only completed executions of the same output on the reviewed revi
     output: { node: "result", port: "out" },
   })
   assert.equal(proofs.compare({ ...review, copyHash: "unreviewed-bytes" }), undefined)
+
+  proofs.forget(copyPath)
+  assert.equal(proofs.compare(review), undefined)
 })

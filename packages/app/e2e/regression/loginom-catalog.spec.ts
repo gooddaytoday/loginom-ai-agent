@@ -24,18 +24,24 @@ test("the catalog filters bundled actions and skills and resets filters when swi
   const types = page.getByRole("group", { name: "Тип", exact: true })
 
   await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()
-  await expect(cards).toHaveCount(4)
-  await expect(cards.getByText("Доступно", { exact: true })).toHaveCount(4)
+  await expect(cards).toHaveCount(8)
+  await expect(cards.getByText("Доступно", { exact: true })).toHaveCount(5)
   await expect(page.getByRole("button", { name: "Создать своё" })).toBeEnabled()
 
   await tiers.getByRole("button", { name: "Сообщество" }).click()
   await expect(page.getByRole("status")).toHaveText("Ничего не нашлось")
   await tiers.getByRole("button", { name: "Loginom", exact: true }).click()
-  await expect(cards).toHaveCount(4)
+  await expect(cards).toHaveCount(8)
   await types.getByRole("button", { name: "Действия" }).click()
   await expect(page.getByText("Действие выполняет шаги с пакетом", { exact: false })).toBeVisible()
-  await expect(cards.getByRole("heading")).toHaveText(["Документировать", "Проверить"])
-  await expect(cards.getByRole("button", { name: "Запустить" })).toHaveCount(2)
+  await expect(cards.getByRole("heading")).toHaveText([
+    "Документировать",
+    "Проверить",
+    "Улучшить",
+    "Regression Studio",
+    "Scenario Tournament",
+    "Migration Bridge",
+  ])
   await search.fill("Word")
   await expect(cards.getByRole("heading")).toHaveText(["Документировать"])
   await search.clear()
@@ -103,6 +109,75 @@ test("a fresh profile can choose a folder and gets the catalog draft prompt", as
   await expect(picker).toBeHidden()
   await expect(page.locator('[data-component="composer-editor"]')).toHaveText("Помоги создать дашборд Loginom.")
 })
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`Loginom catalog reserves planned actions and opens Create your own at ${viewport.width}px`, async ({ page }, info) => {
+    await page.setViewportSize(viewport)
+    const rpc: string[] = []
+    const prompts: string[] = []
+    await mockWorkspace(page, {
+      name: "Catalog",
+      seed: { locale: "ru" },
+      provider: mockModel,
+      onRpc: ({ rpcID, method }) => {
+        rpc.push(`${rpcID}/${method}`)
+
+        if (rpcID === "loginom.own-skills" && method === "list") {
+          return { output: { skills: [], importAvailable: true, scratchAvailable: true } }
+        }
+      },
+      onPrompt: ({ sessionID }) => {
+        prompts.push(sessionID)
+      },
+    })
+    const inventory = page.waitForResponse(/\/api\/rpc\/loginom\.own-skills\/list(?:\?|$)/)
+    await page.goto("/page/loginom-gui/catalog")
+    await inventory
+    const cards = page.getByRole("article")
+    await expect(cards).toHaveCount(8)
+    rpc.length = 0
+
+    for (const name of ["Regression Studio", "Scenario Tournament", "Migration Bridge"]) {
+      const card = cards.filter({ has: page.getByRole("heading", { name, exact: true }) })
+      await expect(card.getByText("Скоро", { exact: true })).toBeVisible()
+      const run = card.getByRole("button", { name: "Запустить", exact: true })
+      await expect(run).toBeDisabled()
+      await run.evaluate((button: HTMLButtonElement) => button.click())
+    }
+
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
+    expect(rpc).toEqual([])
+    expect(prompts).toEqual([])
+    const actions = page.getByRole("group", { name: "Тип", exact: true }).getByRole("button", { name: "Действия" })
+    await actions.click()
+    await expect(cards).toHaveCount(6)
+
+    if (viewport.width === 1440) {
+      await page.getByRole("heading", { name: "Документировать", exact: true })
+        .evaluate((heading) => heading.closest("article")?.scrollIntoView({ block: "start" }))
+    }
+
+    await page.screenshot({ path: info.outputPath(`catalog-${viewport.width}.png`), animations: "disabled" })
+
+    if (viewport.width === 390) {
+      await page.setViewportSize({ width: 390, height: 980 })
+      await page.getByRole("heading", { name: "Migration Bridge", exact: true }).scrollIntoViewIfNeeded()
+      await page.screenshot({ path: info.outputPath("catalog-390-bottom.png"), animations: "disabled" })
+    }
+
+    const document = cards.filter({ has: page.getByRole("heading", { name: "Документировать", exact: true }) })
+    await document.getByRole("button", { name: "Запустить", exact: true }).click()
+    await expect(page.getByRole("dialog", { name: "Документировать", exact: true })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    await page.getByRole("button", { name: "Создать своё", exact: true }).click()
+    await expect(page.getByRole("heading", { name: "Новый навык", exact: true })).toBeVisible()
+  })
+}
 
 test("the catalog names the review submission for an own skill", async ({ page }) => {
   await mockWorkspace(page, {

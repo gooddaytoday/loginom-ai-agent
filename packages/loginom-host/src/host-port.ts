@@ -11,9 +11,11 @@ import { isReadCall } from "../../loginom-runtime/client/lib/write-outcome.mjs"
 import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { NodeOutputReceipt } from "./node-output"
+import { ReadExports } from "./node-read-exports"
 import { PackageRecheck } from "./package-access"
 import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
 import { packageCopySaveKey } from "../../loginom-runtime/src/package-copy-source.mjs"
+import { CheckedCopy } from "./package-check-rpc"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
@@ -893,6 +895,18 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
         })) throw Error("LOGINOM_INPUT_INVALID")
         if (input.name !== prepareTool.name && !service.hasRuntime(lease.generation, run.chat))
           throw new Error("LOGINOM_SCOPE_DENIED")
+        const exportRead = input.name === "dock_node_read" && args && typeof args === "object" &&
+          "execution" in args && args.execution === "execute"
+        if ("planReadExports" in input && input.planReadExports === true) {
+          if (!exportRead || input.userMessage !== run.scope?.taskMessageID) throw Error("LOGINOM_SCOPE_DENIED")
+          const runtime = await service.runtime(lease.generation, run.chat, run.sessionID)
+          const result = await runtime.request("call", { name: input.name, arguments: args, planReadExports: true }, 20_000)
+          reply({ id: data.id, result: Schema.decodeUnknownSync(ReadExports)(result) }, lease.generation)
+          return
+        }
+        const approvedReadExports = exportRead && "approvedReadExports" in input
+          ? Schema.decodeUnknownSync(ReadExports)(input.approvedReadExports)
+          : undefined
         const stepWrite = stepWriteTool(input.name, args)
         const lost = lostStepReplies.get(run.chat)
         if (stepWrite && lost) throw uncertainCall(lost.operationId)
@@ -951,6 +965,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           )
             throw new Error("LOGINOM_CONNECTION_NOT_READY")
           const invocation = "invocation" in input ? Schema.decodeUnknownSync(Invocation)(input.invocation) : undefined
+          const checkedCopy = "checkedCopy" in input ? Schema.decodeUnknownSync(CheckedCopy)(input.checkedCopy) : undefined
           const server = writes ? service.writeServer(lease.generation) : undefined
           if (writes && server) {
             const intent = Schema.decodeUnknownSync(WriteIntent)(await runtime.request("write-outcome.prepare", {
@@ -982,7 +997,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 const packagePath = editsCopy && "package_path" in callArgs ? callArgs.package_path : null
                 const copyTarget = editsCopy ? {
                   copyRetryKey: createHash("sha256").update(JSON.stringify(["prepareCopy", "intent" in callArgs ? callArgs.intent : null,
-                    packagePath, "operation_id" in callArgs ? callArgs.operation_id : null])).digest("hex"),
+                    packagePath, "operation_id" in callArgs ? callArgs.operation_id : null, ...(checkedCopy ? [checkedCopy.sha256] : [])])).digest("hex"),
                   ...await service.copyWriteTarget(lease.generation, run.chat, { action: "begin", originalPath: packagePath }),
                 } : undefined
                 write = await writes.begin({ ...intent, ...(invocation ?? { turn: input.userMessage, call: data.id }),
@@ -1053,6 +1068,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
                 ...(write.effect === "save" && { saveProof: { id: write.id, path: write.baseline.packagePath } }),
                 ...(write.operation === "dock_prepare" && write.copyRetryKey && { copyWriteID: write.id }),
               } } : {}),
+              ...(checkedCopy ? { checkedCopy } : {}),
+              ...(approvedReadExports ? { approvedReadExports } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,
@@ -1090,9 +1107,14 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             const step = Schema.is(StepReply)(result.result) ? result.result._meta.loginomFields : undefined
             const verdict = step && stepWriteVerdict(step.step, step.step.outcome === "not_applied" || step.step.retryAvailable)
             if (write && !result.recoveryPending) {
-              if (stepWrite && step && step.operationId === stepId && verdict && (verdict !== "released" || write.effect === "node"))
-                await writes.finish(write, verdict, step.step)
-              if (!stepWrite && "writeVerdict" in result && (result.writeVerdict === "applied"
+              if (stepWrite) {
+                if (step && step.operationId === stepId && verdict && (verdict !== "released" || write.effect === "node")) {
+                  await writes.finish(write, verdict, step.step)
+                } else if (!step && write.status !== "unknown" && "writeVerdict" in result && result.writeVerdict === "not_applied") {
+                  // A resumed record still needs proof of its earlier dispatch.
+                  await writes.finish(write, "not_applied")
+                }
+              } else if ("writeVerdict" in result && (result.writeVerdict === "applied"
                 || result.writeVerdict === "not_applied" && (!write.copyRetryKey || write.status !== "unknown")))
                 await writes.finish(write, result.writeVerdict)
             }
