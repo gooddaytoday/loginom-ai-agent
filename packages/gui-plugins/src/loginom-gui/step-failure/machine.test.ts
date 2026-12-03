@@ -53,3 +53,25 @@ test("a fresh file conflict offers reacceptance after Continue retired the origi
     failure: { id: "latest-save", messageID: "latest", reaccept: writeID },
   })
 })
+
+test("recovery restores the latest unresolved Save and ignores only the accepted call", () => {
+  const uncertain = (id: string, created: number, operationId = id) => saveError(id, created, "LOGINOM_CALL_UNCERTAIN", {
+    loginom: { v: 1, operationId, state: "settled", step: unknownWriteStep },
+  })
+  const first = uncertain("first", 1)
+  const accepted = uncertain("accepted", 3)
+  const continued: SessionMessageInfo = {
+    id: "continued",
+    type: "user",
+    time: { created: 5 },
+    text: "Продолжи прерванный ход.",
+    metadata: { loginomAcceptedCalls: [{ messageID: accepted.id, callID: "accepted-save" }] },
+  }
+  const second = uncertain("second", 6)
+  const latest = uncertain("latest", 8, "first")
+  const current = (messages: SessionMessageInfo[]) => currentRecovery(recoveryHistory(messages), () => ({ kind: "idle" }))
+
+  expect(current([first, accepted, continued])).toMatchObject({ failure: { id: "first-save" } })
+  expect(current([first, accepted, continued, second])).toMatchObject({ failure: { id: "second-save" } })
+  expect(current([first, accepted, continued, second, latest])).toMatchObject({ failure: { id: "latest-save" } })
+})

@@ -2989,26 +2989,30 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
   })
 }
 
-for (const { width, copy, saveAs = false } of [
+for (const { width, copy, saveAs = false, newTimeline = width === 390 } of [
   { width: 1440, copy: false },
   { width: 390, copy: false },
   { width: 1440, copy: true },
   { width: 390, copy: true },
   { width: 1440, copy: false, saveAs: true },
   { width: 390, copy: false, saveAs: true },
+  { width: 1440, copy: false, saveAs: true, newTimeline: true },
+  { width: 390, copy: false, saveAs: true, newTimeline: false },
 ]) {
   test(
     saveAs
-      ? `Loginom retires the accepted Save card after Save As and restart at ${width}px`
+      ? `Loginom recovers the next Save after reaccepting a conflict (${newTimeline ? "new" : "classic"}, ${width}px)`
       : "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
     async ({ page }, testInfo) => {
       const operationId = copy ? "interrupted-copy-prepare" : "interrupted-save"
+      const nextOperationId = "next-uncertain-save"
       const lookUpByCall = width === 390 && !copy
       const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
       let accepted = false
       let savedAs = false
       let checks = 0
       let acceptRequests = 0
+      let nextChecks = 0
       const messageID = "msg_interrupted_save"
       const acceptedCalls = [{ callID: "prt_interrupted_save", messageID }]
 
@@ -3074,7 +3078,7 @@ for (const { width, copy, saveAs = false } of [
         viewport: { width, height: 900 },
         reducedMotion: true,
         sessionMessages: history,
-        ...(saveAs && { settings: { newTimeline: width === 390 } }),
+        ...(saveAs && { settings: { newTimeline } }),
         onRpc({ rpcID, method, body }) {
           if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
 
@@ -3099,6 +3103,11 @@ for (const { width, copy, saveAs = false } of [
             acceptRequests++
             accepted = true
           } else if (method === "check") {
+            if (Schema.is(Schema.Struct({ input: Schema.Struct({ operationId: Schema.Literal(nextOperationId) }) }))(body)) {
+              expect(body).toMatchObject({ input: { sessionID, operationId: nextOperationId } })
+              nextChecks++
+              return { output: { operationId: nextOperationId, status: "applied" } }
+            }
             checks++
             expect(body).toMatchObject({
               input: lookUpByCall || copy ? { sessionID, callID: "prt_interrupted_save" } : { sessionID, operationId },
@@ -3260,6 +3269,23 @@ for (const { width, copy, saveAs = false } of [
         await expect(acceptedHeading).toBeVisible()
         expect(acceptRequests).toBe(2)
         expect(checks).toBe(1)
+
+        const nextSave = toolPart("prt_next_uncertain_save", "loginom_dock_action_run", "error", {
+          action_key: "package.save_checkpoint", operation_id: nextOperationId,
+        }, {
+          error: "LOGINOM_CALL_UNCERTAIN",
+          metadata: { loginom: { v: 1, operationId: nextOperationId, state: "settled", step: unknownWriteStep } },
+        })
+        history.push(assistantMessage([nextSave], { id: "msg_next_uncertain_save", parentID: id, created: 1700000015000 }))
+        await page.reload()
+        await expect(check).toBeEnabled()
+        await expect(acceptAgain).toHaveCount(0)
+        await check.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath("next-save-after-reload.png"), animations: "disabled" })
+        await check.click()
+        await expect(page.getByRole("heading", { name: "Шаг применён" })).toBeVisible()
+        await expect(acceptAgain).toHaveCount(0)
+        expect(nextChecks).toBe(1)
       }
     },
   )

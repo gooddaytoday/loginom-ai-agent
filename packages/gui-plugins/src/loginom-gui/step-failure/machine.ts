@@ -56,6 +56,10 @@ const retrySource = Schema.decodeUnknownOption(Schema.NonEmptyString)
 const acceptedCalls = Schema.decodeUnknownOption(Schema.Array(AcceptedWriteCall))
 const fileConflict = Schema.decodeUnknownOption(AcceptedFileConflict)
 
+export function matchesAcceptedCall(call: typeof AcceptedWriteCall.Type, failure: Failure) {
+  return call.callID === failure.id && call.messageID === failure.messageID
+}
+
 function conflictFailure({ result, messageID }: Attempt): WriteFailure | undefined {
   if (result.state.status !== "error" || result.state.metadata?.loginomHostError !== "LOGINOM_ACCEPTED_FILE_CHANGED")
     return
@@ -83,6 +87,7 @@ function recordWrite(writes: Map<string, WriteFailure>, attempt: Attempt, failur
       }
     }
 
+    writes.delete(failure.operationId)
     writes.set(failure.operationId, failure)
 
     return
@@ -226,7 +231,7 @@ export function recoveryHistory(
 
     if (accepted?.length) {
       for (const [operationId, failure] of writes) {
-        if (failure.contents && accepted.some((call) => call.callID === failure.id && call.messageID === failure.messageID))
+        if (failure.contents && accepted.some((call) => matchesAcceptedCall(call, failure)))
           writes.delete(operationId)
       }
     }
@@ -245,7 +250,7 @@ export function recoveryHistory(
 }
 
 export function currentRecovery(history: History, state: (failure: Failure) => State): Recovery | undefined {
-  const unresolved = history.writes.find((failure) => {
+  const unresolved = history.writes.findLast((failure) => {
     const check = checkedOperation(failure, state(failure))
 
     return (
@@ -270,7 +275,7 @@ export function currentRecovery(history: History, state: (failure: Failure) => S
 
       const check = checkedOperation(failure, state(failure))
 
-      if (check?.kind === "resolved_by_user") return !!check.acceptWriteID
+      if (check?.kind === "resolved_by_user") return !failure.reaccept && !!check.acceptWriteID
 
       return check?.kind !== "applied" && (check?.kind === "not_applied" || failure.step?.outcome === "not_applied")
     })

@@ -3,7 +3,7 @@ import { BuiltinSlot, onIdle } from "@opencode/plugin/gui/builtin"
 import { createMemo, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import type definition from "../index"
-import { checkedOperation, currentRecovery, recoveryHistory, pending, type Failure, type State } from "./machine"
+import { checkedOperation, currentRecovery, matchesAcceptedCall, recoveryHistory, pending, type Failure, type State } from "./machine"
 import { readRecoveryHistory, readRetryOrigins } from "./retry-origin"
 
 function failureKey(failure: Failure) {
@@ -13,13 +13,22 @@ function failureKey(failure: Failure) {
 export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definition>>[0]) {
   const Block = lazy(() => import("./block"))
   const [outcomes, setOutcome] = createStore<{ [session: string]: State | undefined }>({})
+  const acceptedFileConflicts = ctx.stores.acceptedFileConflicts
 
   const [histories, setHistory] = createStore<{
     [session: string]: (() => ReturnType<typeof recoveryHistory>) | undefined
   }>({})
 
-  const stateFor = (key: string, failure: Failure): State =>
-    outcomes[`${key}\n${failureKey(failure)}`] ?? { kind: "idle" }
+  const stateFor = (key: string, failure: Failure): State => {
+    const state = outcomes[`${key}\n${failureKey(failure)}`]
+
+    if (state) return state
+    if (failure.kind === "write" && failure.reaccept &&
+        acceptedFileConflicts.value[key]?.some((call) => matchesAcceptedCall(call, failure)))
+      return { kind: "idle", check: { kind: "resolved_by_user", operationId: failure.operationId } }
+
+    return { kind: "idle" }
+  }
 
   onCleanup(onIdle(() => void Block.preload()))
 
@@ -137,13 +146,26 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
                   active={input.active}
                   busy={input.busy}
                   state={stateFor(key, active().failure)}
-                  update={(state) =>
+                  update={(state) => {
+                    const { failure } = active()
+
+                    // Host accepts the original write ID. Keep the identity of this conflict for reload.
+                    if (failure.kind === "write" && failure.reaccept &&
+                        checkedOperation(failure, state)?.kind === "resolved_by_user") {
+                      acceptedFileConflicts.update((draft) => {
+                        const calls = draft[key] ??= []
+
+                        if (!calls.some((call) => matchesAcceptedCall(call, failure)))
+                          calls.push({ messageID: failure.messageID, callID: failure.id })
+                      })
+                    }
+
                     setOutcome(
                       produce((draft) => {
                         draft[`${key}\n${id}`] = state
                       }),
                     )
-                  }
+                  }}
                 />
               </Suspense>
             )
