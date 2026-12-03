@@ -5,6 +5,7 @@ import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Menu } from "@opencode/ui/menu"
 import type { ProviderSetup } from "@opencode/plugin/gui/builtin"
+import { Key } from "@solid-primitives/keyed"
 import { OpenCodeLogo } from "@/providers/opencode-logo"
 import { showToast } from "@/shell/notifications/toast"
 import { useProviders } from "@/providers/catalog/providers"
@@ -685,30 +686,30 @@ export const SettingsProviders: Component<{
         <div class="settings-section">
           <h3 class="settings-section-title">{language.t("settings.providers.section.popular")}</h3>
           <SettingsList variant="catalog">
-            <For each={popular()}>
+            <Key each={popular()} by="id">
               {(item) => (
                 <div class="settings-provider-row">
                   <div class="settings-provider-lead">
-                    <ProviderModelIcon provider={item} class="settings-provider-icon shrink-0" />
+                    <ProviderModelIcon provider={item()} class="settings-provider-icon shrink-0" />
 
                     <div class="settings-provider-copy">
                       <div class="settings-provider-main">
-                        <span class="settings-provider-name">{item.name}</span>
-                        <Show when={item.id === "opencode"}>
+                        <span class="settings-provider-name">{item().name}</span>
+                        <Show when={item().id === "opencode"}>
                           <Badge>{language.t("dialog.provider.tag.recommended")}</Badge>
                         </Show>
                       </div>
-                      <Show when={note(item.id)}>
+                      <Show when={note(item().id)}>
                         {(key) => <p class="settings-provider-description">{language.t(key())}</p>}
                       </Show>
                     </div>
                   </div>
-                  <Button size="normal" variant="neutral" icon="plus" onClick={() => connect(item.id)}>
+                  <Button size="normal" variant="neutral" icon="plus" onClick={() => connect(item().id)}>
                     {language.t("common.connect")}
                   </Button>
                 </div>
               )}
-            </For>
+            </Key>
           </SettingsList>
 
           <button type="button" class="settings-providers-view-all" onClick={() => connect()}>

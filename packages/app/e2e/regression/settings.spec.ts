@@ -3933,6 +3933,37 @@ const consoleIntegrations = [
   { id: "opencode-go", name: "OpenCode Go", methods: [{ type: "key" }], connections: [] },
 ] satisfies IntegrationInfo[]
 
+test("providers: Escape restores focus to the same Connect button after a catalog refresh", async ({ page }) => {
+  let consoleName = "OpenCode Console"
+
+  const { settings } = await open(page, {
+    integrations: () =>
+      consoleIntegrations.map((integration) =>
+        integration.id === "opencode" ? { ...integration, name: consoleName } : integration,
+      ),
+  })
+
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+
+  const connect = settings
+    .locator(".settings-provider-row", { hasText: consoleName })
+    .getByRole("button", { name: "Connect", exact: true })
+
+  const original = await connect.elementHandle()
+  await connect.click()
+  const methods = page.getByRole("dialog", { name: "Connect OpenCode Console", exact: true })
+  await expect(methods.getByRole("button", { name: "OpenCode Console account", exact: true })).toBeVisible()
+
+  consoleName = "OpenCode Console (refreshed)"
+  await page.keyboard.press("Escape")
+  await expect(methods).toBeHidden()
+  await expect(settings.getByText(consoleName, { exact: true })).toBeVisible()
+  await expect.poll(() => original?.evaluate((button) => button === document.activeElement)).toBe(true)
+
+  await page.keyboard.press("Escape")
+  await expect(settings).toBeHidden()
+})
+
 test("providers: OpenCode Console signs in from its method list", async ({ page, context }) => {
   const url = "https://auth.example.test/device?user_code=ABCD-EFGH"
   await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Sign in" }))
