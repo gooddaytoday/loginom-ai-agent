@@ -2,7 +2,7 @@
 // folder; on v2 the queue hands them to the service's product plugin (`loginom.dashboard`, B2.9h) once the service is
 // ready. The service here is a stand-in on 127.0.0.1 that logs what it is asked and answers by the case's script.
 import { afterEach, describe, expect, test } from "bun:test"
-import { startupUrls } from "../lifecycle/deep-link"
+import { protocolUrls, startupUrls } from "../lifecycle/deep-link"
 import type { SidecarCredentials } from "../service/sidecar-credentials"
 import { DashboardLinks } from "./dashboard-links"
 
@@ -177,12 +177,11 @@ describe("dashboard links (B4.15)", () => {
       const seen = reports()
       const queue = DashboardLinks.make(scheme, seen.report)
 
-      queue.receive(
-        startupUrls(["loginom-ai-agent", `${scheme}://dashboard?id=${cold}&action=create`], platform, scheme),
-      )
+      const dashboard = `${scheme}://dashboard${platform === "win32" ? "/" : ""}`
+      queue.receive(startupUrls(["loginom-ai-agent", `${dashboard}?id=${cold}&action=create`], platform, scheme))
       await turn()
       queue.connect(async () => target.data)
-      queue.receive([`${scheme}://dashboard?id=${warm}&action=edit`])
+      queue.receive(protocolUrls(["loginom-ai-agent", `${dashboard}?id=${warm}&action=edit`], scheme, platform))
       await seen.until(2)
 
       expect(target.requests.map((request) => request.body)).toEqual([asked(cold), asked(warm)])
