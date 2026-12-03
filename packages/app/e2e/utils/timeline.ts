@@ -742,10 +742,10 @@ export function userText(text: string, input: Partial<Omit<TextSeed, "type" | "t
   return { id: "prt_user_text", type: "text", text, ...input }
 }
 
-export function textPart(id: string, text: string): TextSeed {
-  partRef(id, assistantID, "text")
+export function textPart(id: string, text: string, messageID = assistantID): TextSeed {
+  partRef(id, messageID, "text")
 
-  return { id, type: "text", text }
+  return { id, type: "text", text, messageID }
 }
 
 export function reasoningPart(id: string, text: string): ReasoningSeed {
