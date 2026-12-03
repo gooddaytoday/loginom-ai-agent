@@ -2975,6 +2975,7 @@ for (const { width, copy } of [
       const lookUpByCall = width === 390 && !copy
       const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
       let accepted = false
+      let checks = 0
       const prompts: string[] = []
 
       const blocked = copy
@@ -3039,6 +3040,7 @@ for (const { width, copy } of [
             expect(body).toMatchObject({ input: { sessionID, writeID } })
             accepted = true
           } else if (method === "check") {
+            checks++
             expect(body).toMatchObject({
               input: lookUpByCall || copy ? { sessionID, callID: "prt_interrupted_save" } : { sessionID, operationId },
             })
@@ -3057,8 +3059,15 @@ for (const { width, copy } of [
       })
 
       const accept = page.getByRole("button", { name: "Принять текущее содержимое", exact: true })
+      const acceptAgain = page.getByRole("button", { name: "Принять текущее содержимое заново", exact: true })
+      const check = page.getByRole("button", { name: "Проверить состояние", exact: true })
       const proceed = page.getByRole("button", { name: "Продолжить", exact: true })
+      await expect(check).toBeEnabled()
+      await expect(accept).toHaveCount(0)
+      expect(checks).toBe(0)
+      await check.click()
       await expect(accept).toBeEnabled()
+      expect(checks).toBe(1)
       await expect(page.getByText(blocked, { exact: true })).toBeVisible()
       await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
       await proceed.click()
@@ -3071,8 +3080,13 @@ for (const { width, copy } of [
       await expect(page.getByText(resolved, { exact: true })).toBeVisible()
       await expect(page.getByRole("heading", { name: "Шаг применён" })).toHaveCount(0)
       await page.reload()
+      await expect(check).toBeEnabled()
+      await expect(acceptAgain).toHaveCount(0)
+      expect(checks).toBe(1)
+      await check.click()
       await expect(page.getByText(resolved, { exact: true })).toBeVisible()
-      await expect(page.getByRole("button", { name: "Принять текущее содержимое заново" })).toBeEnabled()
+      await expect(acceptAgain).toBeEnabled()
+      expect(checks).toBe(2)
       await proceed.click()
       await expect
         .poll(() => prompts)

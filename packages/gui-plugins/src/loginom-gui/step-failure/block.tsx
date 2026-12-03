@@ -175,16 +175,6 @@ export default function Block(props: {
     dispatch({ type: "checked", result })
   }
 
-  createKeyed(
-    () =>
-      props.failure.kind === "write" && props.failure.contents && props.active && connection() === "ready"
-        ? operation()
-        : undefined,
-    () => {
-      if (!checked()) void check()
-    },
-  )
-
   const retry = async () => {
     const failure = props.failure
 
