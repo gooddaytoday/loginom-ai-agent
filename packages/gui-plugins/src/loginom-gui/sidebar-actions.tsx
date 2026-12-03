@@ -25,7 +25,12 @@ export type SidebarActions = {
 const menuTrigger =
   "grid size-7 shrink-0 place-items-center rounded-md hover:bg-v2-overlay-simple-overlay-hover opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 data-[expanded]:opacity-100 [@media(hover:none)]:opacity-100"
 
-function ActionsMenu(props: { label: string; children: JSX.Element; reset?: () => void }) {
+function ActionsMenu(props: {
+  label: string
+  children: JSX.Element
+  reset?: () => void
+  onCloseAutoFocus?: () => void
+}) {
   return (
     <Menu
       placement="bottom-end"
@@ -37,7 +42,12 @@ function ActionsMenu(props: { label: string; children: JSX.Element; reset?: () =
         <Icon name="outline-dots" size="small" />
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Content class="min-w-44 max-h-[60dvh] max-w-60 overflow-y-auto">{props.children}</Menu.Content>
+        <Menu.Content
+          class="min-w-44 max-h-[60dvh] max-w-60 overflow-y-auto"
+          onCloseAutoFocus={props.onCloseAutoFocus}
+        >
+          {props.children}
+        </Menu.Content>
       </Menu.Portal>
     </Menu>
   )
@@ -62,6 +72,7 @@ export function ConversationMenu(props: {
   const [choosing, setChoosing] = createSignal(false)
   let back: HTMLElement | undefined
   let choose: HTMLElement | undefined
+  let pendingPrompt: SidebarActionPrompt | undefined
 
   function showTargets(open: boolean) {
     setChoosing(open)
@@ -71,7 +82,17 @@ export function ConversationMenu(props: {
   const disabled = () => props.item.activity !== "idle" || props.actions.state().type !== "closed"
 
   return (
-    <ActionsMenu label={`${props.text("actions")} — ${props.item.title}`} reset={() => setChoosing(false)}>
+    <ActionsMenu
+      label={`${props.text("actions")} — ${props.item.title}`}
+      reset={() => setChoosing(false)}
+      onCloseAutoFocus={() => {
+        const prompt = pendingPrompt
+        pendingPrompt = undefined
+
+        // Let the menu restore its trigger before the native dialog remembers where to return focus.
+        if (prompt) queueMicrotask(() => props.actions.dispatch({ type: "ask", prompt }))
+      }}
+    >
       <Show
         when={!choosing()}
         fallback={
@@ -114,12 +135,7 @@ export function ConversationMenu(props: {
         }
       >
         <Menu.Item
-          onSelect={() =>
-            props.actions.dispatch({
-              type: "ask",
-              prompt: { type: "rename", id: props.item.id, title: props.item.title },
-            })
-          }
+          onSelect={() => (pendingPrompt = { type: "rename", id: props.item.id, title: props.item.title })}
         >
           <Icon name="edit" size="small" />
           {props.text("rename")}
@@ -150,12 +166,7 @@ export function ConversationMenu(props: {
         </Show>
         <Menu.Item
           class="!text-v2-state-fg-danger"
-          onSelect={() =>
-            props.actions.dispatch({
-              type: "ask",
-              prompt: { type: "deleteConversation", id: props.item.id, title: props.item.title },
-            })
-          }
+          onSelect={() => (pendingPrompt = { type: "deleteConversation", id: props.item.id, title: props.item.title })}
         >
           <Icon name="trash" size="small" />
           {props.text("deleteConversation")}
