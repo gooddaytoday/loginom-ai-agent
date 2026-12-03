@@ -7,7 +7,7 @@ export const dict = {
   "session.modelStop.noRoute": "модель недоступна",
   "session.modelStop.invalid": "запрос отклонён",
   "session.modelStop.overflow":
-    "история разговора слишком длинная — начните новый разговор или выберите модель с большим объёмом контекста",
+    "Разговор не помещается в модель — начните новый разговор или выберите модель с большим окном",
   "session.modelStop.step": "Модель «{{model}}» не ответила · {{reason}} · ход остановлен",
   "session.modelStop.title": "Ход остановлен: {{reason}}",
   "session.modelStop.reset": "Лимит обновится в {{time}}",
@@ -165,7 +165,7 @@ export const dict = {
   "command.context.addSelection": "Добавить выделение в контекст",
   "command.context.addSelection.description": "Добавить выбранные строки из текущего файла",
   "command.input.focus": "Перейти к полю ввода",
-  "command.review.toggle": "Файлы и шаги",
+  "command.review.toggle": "Показать или скрыть изменения",
   "command.sidebar.toggle": "Показать или скрыть боковую панель",
   "command.sidebar.toggle.unread": "Боковая панель и непрочитанные разговоры",
   "command.bottom.toggle": "Показать или скрыть нижнюю панель",
@@ -450,7 +450,8 @@ export const dict = {
   "dialog.mcp.signIn.syncFailed": "Вход выполнен, но обновить подключение «{{name}}» не удалось: {{error}}",
   "dialog.mcp.error.details": "Подключение: {{name}}\nСтатус: сбой\nНастройка: mcp.servers.{{name}}\nОшибка: {{error}}",
   "dialog.fork.search.empty": "Сообщения не найдены",
-  "dialog.fork.description": "Выберите, до какого сообщения перенести историю в новый разговор",
+  "dialog.fork.description":
+    "История до выбранного сообщения перейдёт в новый разговор. Выбранное сообщение станет черновиком.",
   "dialog.fork.empty": "Нет сообщений для ответвления",
 
   "dialog.jump.title": "Перейти к сообщению",
@@ -595,7 +596,7 @@ export const dict = {
   "session.tab.session": "Разговор",
   "session.tab.more": "Ещё…",
   "session.tab.unknown": "Неизвестный разговор",
-  "session.panel.reviewAndFiles": "Файлы и шаги",
+  "session.panel.reviewAndFiles": "Обзор и файлы",
   "session.panel.bottom": "Нижняя панель",
   "session.panel.bottom.hide": "Скрыть нижнюю панель",
   "session.error.notFound": "Разговор не найден",

@@ -220,6 +220,7 @@ export const dict = {
   "ui.message.copyMessage": "Копировать сообщение",
   "ui.message.copyFullMessage": "Скопировать сообщение целиком",
   "ui.message.forkMessage": "Ответвить",
+  "ui.message.forkMessage.description": "Новый разговор с историей до этого места",
   "ui.message.revertMessage": "Сбросить до этого момента",
   "ui.message.undoMessage": "Отменить",
   "ui.message.moreActions": "Другие действия",

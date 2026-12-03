@@ -652,7 +652,7 @@ test("offers another model when the context overflows at 390px", async ({ page }
   })
 
   const stop = page.locator('[data-component="model-stop"]')
-  const warning = "история разговора слишком длинная — начните новый разговор или выберите модель с большим объёмом контекста"
+  const warning = "Разговор не помещается в модель — начните новый разговор или выберите модель с большим окном"
   await expect(stop.getByRole("status")).toContainText(warning)
   await expect(stop.getByRole("button", { name: "Продолжить с этой же" })).toHaveCount(0)
   await expect(stop.getByRole("button", { name: "Скопировать текст ошибки" })).toBeVisible()

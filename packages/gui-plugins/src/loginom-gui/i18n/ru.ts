@@ -967,7 +967,7 @@ export default {
   permissionFeedbackLabel: "Что сделать иначе",
   permissionReplyInProgress: "Ответ на этот запрос уже обрабатывается.",
   permissionSend: "Отправить",
-  permissionFeedbackTooLong: "Сократите указание до {{max}} символов.",
+  permissionFeedbackTooLong: "Сократите указание, чтобы квитанция уложилась в {{max}} символов.",
   permissionFailed: "Не удалось отправить ответ. Попробуйте ещё раз.",
   permissionNotGrantable:
     "Политика администратора не разрешает одобрить это действие на весь разговор. Вы можете ответить на этот запрос отдельно.",
