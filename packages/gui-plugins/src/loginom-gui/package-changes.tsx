@@ -1,4 +1,4 @@
-import { usePlugin, type MountedSession } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin, type MountedSession } from "@opencode/plugin/gui"
 import { nodeCounts } from "@loginom-ai-agent/loginom-host/package-review"
 import { Button } from "@opencode/ui/button"
 import { Collapsible } from "@opencode/ui/collapsible"
@@ -99,8 +99,15 @@ export function PackageChangesCard(props: {
 
     if (state().kind === "confirming") send({ kind: "cancel" })
   })
-  onMount(async () => {
-    if (send({ kind: "refresh" }).kind !== "loading") return
+  onMount(() => {
+    send({ kind: "refresh" })
+    createKeyed(
+      () => state().kind === "loading",
+      () => void readStatus(),
+    )
+  })
+
+  async function readStatus() {
     const owner = props.session
 
     try {
@@ -115,7 +122,8 @@ export function PackageChangesCard(props: {
     } catch {
       if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
     }
-  })
+  }
+
   const rows = createMemo(() => nodeRows(card(), ctx.t))
   const counts = createMemo(() => card().summary ?? nodeCounts(rows()))
   const comparison = createMemo(() => comparisonRows(card().comparison))

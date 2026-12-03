@@ -69,11 +69,33 @@ test("refreshing a settled version waits for status and accepts a draft after ex
   expect(transition(refreshing, { kind: "loaded", outcome: { kind: "draft" } })).toEqual(ready({ kind: "draft" }))
 })
 
-test("refreshing during a write leaves its completion in charge of the card", () => {
+test("refreshing during a save checks status after its reply before offering any write", () => {
   const writing = transition(ready({ kind: "draft" }), { kind: "start", action: "save" })
+  const waiting = transition(writing, { kind: "refresh" })
 
-  expect(transition(writing, { kind: "refresh" })).toEqual(writing)
-  expect(transition(writing, { kind: "loaded", outcome: { kind: "draft" } })).toEqual(writing)
+  expect(waiting.kind).toBe("working")
+  expect(transition(waiting, { kind: "loaded", outcome: { kind: "draft" } })).toBe(waiting)
+
+  const checking = transition(waiting, {
+    kind: "success",
+    outcome: { kind: "saved", path: version, name: "Продажи — v2.lgp", recordID: versionID },
+  })
+
+  expect(checking.kind).toBe("loading")
+  expect(transition(checking, { kind: "start", action: "save" })).toBe(checking)
+  expect(transition(checking, { kind: "start", action: "undo" })).toBe(checking)
+  expect(transition(checking, { kind: "loaded", outcome: { kind: "draft" } })).toEqual(ready({ kind: "draft" }))
+})
+
+test("a remounted card with a lost save reply still requires checking the save", () => {
+  const writing = transition(ready({ kind: "draft" }), { kind: "start", action: "save" })
+  const waiting = transition(writing, { kind: "refresh" })
+  const lost = transition(waiting, { kind: "failure", failure: "unconfirmed" })
+
+  expect(lost.outcome).toEqual({ kind: "pendingSave" })
+  expect(transition(lost, { kind: "refresh" })).toBe(lost)
+  expect(transition(lost, { kind: "start", action: "save" })).toBe(lost)
+  expect(transition(lost, { kind: "start", action: "checkSave" })).toMatchObject({ kind: "working", action: "checkSave" })
 })
 
 test("a known save denial leaves the draft available for a later authorized save", () => {

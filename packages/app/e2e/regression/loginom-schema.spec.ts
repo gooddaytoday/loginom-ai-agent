@@ -302,6 +302,38 @@ test("returning from the diagram reads a version undone in another tab", async (
   expect(first.calls).toEqual([{ method: "save-version", input: { sessionID: first.sessionID, revision: first.revision } }])
 })
 
+test("returning before the save reply checks for an undo in another tab once the reply arrives", async ({ page, context }) => {
+  const state = packageChangesState()
+  const saveReply = Promise.withResolvers<void>()
+  const first = await setupPackageChanges(page, { review: "changes", state, saveReply: saveReply.promise })
+  const save = first.card.getByRole("button", { name: "Сохранить новой версией" })
+
+  try {
+    await save.click()
+    await expect.poll(() => state.publications).toBe(1)
+    await first.card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+    await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
+
+    const second = await setupPackageChanges(await context.newPage(), { review: "changes", state })
+    await expect(second.card.getByRole("status")).toContainText(first.version)
+    await second.card.getByRole("button", { name: "Отменить сохранение" }).click()
+    await expect(second.card.getByRole("status")).toHaveText(first.copy)
+    await page.bringToFront()
+
+    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+    await expect(save).toBeDisabled()
+    expect(first.statusReads()).toBe(1)
+  } finally {
+    saveReply.resolve()
+  }
+
+  await expect(first.card.getByRole("status")).toHaveText(first.copy)
+  await expect(save).toBeEnabled()
+  await expect(first.card.getByRole("button", { name: "Открыть", exact: true })).toHaveCount(0)
+  expect(state.publications).toBe(1)
+  expect(first.statusReads()).toBe(2)
+})
+
 test("keeps the Save card when its diagram belongs to another revision", async ({ page }) => {
   const { card } = await setupPackageChanges(page, { review: "changes", wrongSchemaRevision: true })
 

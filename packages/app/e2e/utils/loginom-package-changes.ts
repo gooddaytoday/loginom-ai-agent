@@ -102,6 +102,7 @@ export async function setupPackageChanges(
     changed?: boolean
     legacySchemaUrl?: boolean
     saveDenied?: "policy" | "folder"
+    saveReply?: Promise<void>
     interrupted?: "saved" | "draft"
     interruptedDiscard?: boolean
     interruptedUndo?: boolean
@@ -218,7 +219,7 @@ export async function setupPackageChanges(
         outcome: "interrupted", interruption: { reason: "user" },
       },
     ] : undefined,
-    onRpc(request) {
+    async onRpc(request) {
       const { rpcID, method, body } = request
 
       if (rpcID === "loginom.appVerified" && method === "summary")
@@ -299,6 +300,8 @@ export async function setupPackageChanges(
         }
 
         state.outcome = { kind: "saved", ...output }
+
+        await options.saveReply
 
         return { output }
       }
