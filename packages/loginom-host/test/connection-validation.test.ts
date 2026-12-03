@@ -491,6 +491,15 @@ test.skipIf(process.platform !== "linux")("the Node Host enforces the saved conn
       expect(hits).toBe(1)
       expect(await host.request("connection.probe", {})).toEqual({ reachable: true })
       expect(hits).toBe(2)
+      const candidate = {
+        revision: 1, url: server.url.href, username: "analyst", password: { operation: "preserve" },
+      }
+      await expect(host.request("connection.settings.check", { ...candidate, allowedOrigins: [] }))
+        .rejects.toThrow("LOGINOM_LOGIN_UNAVAILABLE")
+      expect(await Bun.file(f.marker).exists()).toBe(false)
+      expect(await host.request("connection.settings.check", { ...candidate, allowedOrigins: [server.url.origin] }))
+        .toHaveProperty("validationId")
+      expect(await Bun.file(f.marker).exists()).toBe(true)
     } finally {
       await host.close()
     }

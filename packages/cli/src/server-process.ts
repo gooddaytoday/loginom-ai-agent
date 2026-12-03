@@ -2,7 +2,7 @@ export * as ServerProcess from "./server-process"
 
 import { NodeServices } from "@effect/platform-node"
 import { withBundledRipgrep } from "@loginom-ai-agent/loginom-host/bundled-ripgrep"
-import { serviceProxyStatus } from "@loginom-ai-agent/loginom-host/system-proxy"
+import { liveServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
 import { Service } from "@opencode/client/effect/service"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -125,6 +125,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
       const networkConfig = process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config
       const network = NetworkMode.live(networkConfig)
       const initialNetwork = yield* Effect.promise(network.snapshot)
+      const proxy = liveServiceProxy({ ...process.env }, config.env ?? {}, initialNetwork)
       // Requests read the current policy on entry. Refresh idle services too so existing operations can be stopped.
       yield* Effect.forkScoped(
         Effect.promise(network.snapshot).pipe(Effect.repeat(Schedule.spaced("1 second"))),
@@ -134,7 +135,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         editable: options.mode === "service" && options.port === undefined,
         hostname,
         maximum: ServiceConfig.maximumPort(platform),
-        proxy: serviceProxyStatus(process.env, config.env),
+        proxy,
       })
       // Loginom AI Agent (B2.3): the product's Loginom Host lives as long as this server. It recovers the leases a stopped
       // process left before any Location activates or a suspended session resumes.
@@ -148,6 +149,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
             browserRecovery,
             network: initialNetwork.mode,
             liveNetwork: network,
+            liveProxy: proxy,
             networkSettings: settings.handlers,
           }),
         ),

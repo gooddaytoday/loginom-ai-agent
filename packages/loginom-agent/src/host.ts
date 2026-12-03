@@ -21,6 +21,7 @@ import { decodeFolderListings, packageConnectionError, type ReadFolder, type Sto
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
 import { ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { requestProxy, type LiveServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
@@ -40,6 +41,7 @@ type Started = {
   readonly resources?: string
   readonly network?: NetworkMode.Mode
   readonly liveNetwork?: NetworkMode.Live
+  readonly liveProxy?: LiveServiceProxy
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
@@ -83,6 +85,7 @@ export async function start(input: {
   browserRecovery?: boolean
   network?: NetworkMode.Mode
   liveNetwork?: NetworkMode.Live
+  liveProxy?: LiveServiceProxy
   connect?: () => Promise<Connection>
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
@@ -110,6 +113,7 @@ export async function start(input: {
     resources: input.resources,
     network: input.network,
     liveNetwork: input.liveNetwork,
+    liveProxy: input.liveProxy,
     networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
@@ -162,6 +166,10 @@ export async function networkSnapshot() {
   if (current?.liveNetwork && !current.closing) return current.liveNetwork.snapshot()
 }
 
+export function intranetProxy(network: NonNullable<Awaited<ReturnType<typeof networkSnapshot>>>) {
+  if (network.mode === "intranet") return state.current?.liveProxy?.(network)
+}
+
 type ModelFetchInit = BunFetchRequestInit
 
 export const protectModelFetch =
@@ -180,6 +188,13 @@ export const protectModelFetch =
     if (network.mode !== "online") {
       options.redirect = "error"
       if (NetworkMode.isLoopback(url)) options.proxy = false
+      else {
+        const route = await intranetProxy(network)
+        signal.throwIfAborted()
+        if (route?.status.source === "unavailable")
+          return Response.json({ error: { message: "System proxy is unavailable" } }, { status: 503 })
+        options.proxy = (route && requestProxy(url, route.environment)) || false
+      }
     }
     return send(input, options)
   }

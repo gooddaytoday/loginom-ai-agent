@@ -4,6 +4,7 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
+import { ModelServerRpc } from "@loginom-ai-agent/loginom-host/model-server-rpc"
 import { Definition } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
 import { withRegistrationLock } from "@opencode/client/effect/service"
 import { Effect } from "effect"
@@ -147,6 +148,96 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
     await close(occupied)
   }
 }, 60_000)
+
+test.skipIf(process.env.LOGINOM_AI_AGENT_TEST_POLICY_TMPFS !== "1")(
+  "a live intranet policy replaces the inherited model proxy with the system PAC",
+  async () => {
+    const file = MachinePolicy.filePath(process.platform)
+    const directory = path.dirname(file)
+    const mounts = (await fs.readFile("/proc/self/mountinfo", "utf8")).split("\n")
+    expect(mounts.some((line) => line.split(" ")[4] === directory && line.split(" - ")[1]?.startsWith("tmpfs "))).toBe(true)
+    expect(await fs.readdir(directory)).toEqual([])
+    using model = Bun.serve({
+      hostname: "0.0.0.0",
+      port: 0,
+      fetch: () => Response.json({ data: [{ id: "fixture-model" }] }),
+    })
+    const { root, project } = await productRoot(model.url.href, { network: "online" })
+    roots.push(root)
+    const hits = { inherited: 0, system: 0, pac: 0 }
+    const proxy = async (name: "inherited" | "system") => {
+      const relay = net.createServer((socket) => {
+        socket.once("data", (chunk) => {
+          hits[name]++
+          const address = model.url
+          const upstream = net.connect(Number(address.port), "127.0.0.1")
+          upstream.on("error", () => socket.destroy())
+          socket.on("error", () => upstream.destroy())
+          socket.on("close", () => upstream.destroy())
+          const request = chunk.toString("latin1")
+          if (request.startsWith("CONNECT ")) socket.write("HTTP/1.1 200 Connection Established\r\n\r\n")
+          else upstream.write(request.replace(/^(\S+) http:\/\/[^/]+/, "$1 "), "latin1")
+          socket.pipe(upstream).pipe(socket)
+        })
+      })
+      await new Promise<void>((resolve) => relay.listen(0, "127.0.0.1", resolve))
+      return { host: `127.0.0.1:${boundPort(relay)}`, [Symbol.asyncDispose]: () => close(relay) }
+    }
+    await using inherited = await proxy("inherited")
+    await using system = await proxy("system")
+    const inheritedUrl = `http://${inherited.host}`
+    using pac = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        hits.pac++
+        return new Response(`function FindProxyForURL(url, host) { return "PROXY ${system.host}"; }`)
+      },
+    })
+    await Bun.write(path.join(root, "gsettings"), [
+      "#!/bin/sh",
+      `echo "org.gnome.system.proxy mode 'auto'"`,
+      `echo "org.gnome.system.proxy autoconfig-url '${pac.url.href}'"`,
+    ].join("\n"))
+    await fs.chmod(path.join(root, "gsettings"), 0o700)
+    try {
+      await serve(root, async (call, client, pid) => {
+        await active(call, project)
+        const location = { location: { directory: project } }
+        const status = () => client.rpc(Definition).status({}, location)
+        const discover = async () => {
+          expect(await client.rpc(ModelServerRpc).discover({ address: model.url.href }, location))
+            .toEqual({ ok: true, value: ["fixture-model"] })
+        }
+        expect((await status()).proxy.source).toBe("environment")
+        await discover()
+        expect(hits.inherited).toBeGreaterThan(0)
+        expect(hits.system).toBe(0)
+        const inheritedBefore = hits.inherited
+        await fs.writeFile(file, JSON.stringify({
+          network: "intranet", allowedDestinations: [model.url.origin],
+        }), { mode: 0o644 })
+        const current = await status()
+        expect(current.network?.mode).toBe("intranet")
+        expect(current.proxy).toEqual({ source: "gnome", hosts: [system.host] })
+        await discover()
+        expect(hits.pac).toBe(1)
+        expect(hits.system).toBeGreaterThan(0)
+        expect(hits.inherited).toBe(inheritedBefore)
+        expect(await Bun.file(`/proc/${pid}/stat`).exists()).toBe(true)
+      }, {
+        PATH: root + path.delimiter + process.env.PATH,
+        XDG_CURRENT_DESKTOP: "GNOME",
+        HTTP_PROXY: inheritedUrl, http_proxy: inheritedUrl,
+        HTTPS_PROXY: inheritedUrl, https_proxy: inheritedUrl,
+        ALL_PROXY: inheritedUrl, all_proxy: inheritedUrl,
+        LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true",
+      })
+    } finally {
+      await fs.rm(file, { force: true })
+    }
+  }, 60_000,
+)
 
 // Use a disposable Linux container with a dedicated tmpfs mounted at the real policy directory.
 test.skipIf(process.env.LOGINOM_AI_AGENT_TEST_POLICY_TMPFS !== "1")(

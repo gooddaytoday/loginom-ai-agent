@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { isAbsolute } from "node:path"
+import { networkRevoked } from "@loginom-ai-agent/product/loopback"
 import { Option, Schema } from "effect"
 import { Loginom } from "./loginom"
 import { createLoginomHost } from "./host"
@@ -42,6 +43,10 @@ const port: HostPort = {
   start() {},
 }
 const probeInput = Schema.decodeUnknownSync(Schema.Struct({ allowedOrigins: Schema.optionalKey(Schema.Array(Schema.String)) }))
+const settingsCandidate = Schema.decodeUnknownOption(Schema.Struct({
+  ...Loginom.Candidate.fields,
+  allowedOrigins: Schema.optionalKey(Schema.Array(Schema.String)),
+}))
 const candidate = Schema.decodeUnknownOption(Loginom.Candidate)
 const save = Schema.decodeUnknownOption(Loginom.Save)
 const turn = Schema.decodeUnknownOption(
@@ -52,7 +57,8 @@ const recover = Schema.decodeUnknownOption(Loginom.AcknowledgeRecovery)
 
 process.on("message", (message: unknown) => {
   if (message && typeof message === "object" && "cancel" in message && typeof message.cancel === "string") {
-    cancellable.get(message.cancel)?.abort()
+    const revoked = "networkRevoked" in message && message.networkRevoked === true
+    cancellable.get(message.cancel)?.abort(revoked ? Error(networkRevoked) : undefined)
     return
   }
   const operation = dispatch(message)
@@ -300,12 +306,12 @@ async function dispatch(message: unknown) {
       return
     }
     if (message.method === "connection.settings.check") {
-      const value = candidate(input)
+      const value = settingsCandidate(input)
       if (Option.isNone(value)) throw new Error("LOGINOM_CANDIDATE_INVALID")
       const controller = new AbortController()
       cancellable.set(message.id, controller)
       try {
-        const result = await state.host.api.check(value.value, true, controller.signal)
+        const result = await state.host.api.check(value.value, true, controller.signal, value.value.allowedOrigins)
         reply({ id: message.id, result })
       } finally {
         cancellable.delete(message.id)

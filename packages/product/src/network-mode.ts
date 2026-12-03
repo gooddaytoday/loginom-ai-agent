@@ -4,7 +4,7 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { Effect, Option, Schema, Semaphore } from "effect"
 import { parse, type ParseError } from "jsonc-parser"
-import { isLoopback } from "./loopback"
+import { allowsOrigin, networkRevoked } from "./loopback"
 import { MachinePolicy } from "./policy"
 import { Info, LegacyInfo } from "./service-config"
 
@@ -22,9 +22,7 @@ export function destinations(policy: MachinePolicy.Result) {
 }
 
 export function allows({ mode, policy }: Snapshot, url: URL) {
-  if (mode === "online") return true
-  const origin = url.origin.replace(/^ws(s?):/, "http$1:")
-  return isLoopback(url) || (mode === "intranet" && destinations(policy).includes(origin))
+  return allowsOrigin(url, mode === "online" ? undefined : mode === "intranet" ? destinations(policy) : [])
 }
 
 // The settings use a separate profile file so they cannot overwrite concurrent edits to permissions and providers.
@@ -57,7 +55,7 @@ export function live(config: string, readPolicy = MachinePolicy.read) {
     else if (online.signal.aborted) online = new AbortController()
     const key = JSON.stringify([mode, mode === "intranet" ? [...new Set(destinations(policy))].sort() : []])
     if (admission !== undefined && key !== admission) {
-      outbound.abort()
+      outbound.abort(Error(networkRevoked))
       outbound = new AbortController()
     }
     admission = key

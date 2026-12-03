@@ -1,5 +1,6 @@
 import { createServer } from "node:net"
-import type { Definition, Network, ProxyStatus, Status } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import type { Definition, Network, Status } from "@loginom-ai-agent/loginom-host/network-settings-rpc"
+import type { LiveServiceProxy } from "@loginom-ai-agent/loginom-host/system-proxy"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
@@ -10,17 +11,19 @@ export const networkSettings = Effect.fnUntraced(function* (input: {
   editable: boolean
   hostname: string
   maximum: number
-  proxy: ProxyStatus
+  proxy: LiveServiceProxy
   network: NetworkMode.Live
 }) {
   const readService = ServiceConfig.read()
   const run = Effect.runPromiseWith(yield* Effect.context<Effect.Services<typeof readService>>())
   const gate = yield* Semaphore.make(1)
-  const { maximum, proxy } = input
+  const { maximum } = input
   let listening: { current: number; fallback?: number } | undefined
 
   const status = Effect.gen(function* () {
-    const { mode, policy } = yield* Effect.promise(input.network.snapshot)
+    const snapshot = yield* Effect.promise(input.network.snapshot)
+    const { mode, policy } = snapshot
+    const { status: proxy } = yield* Effect.promise(() => input.proxy(snapshot))
     const locked = NetworkMode.managedMode(policy) !== undefined
     const admin = policy.kind === "valid" ? policy.fields : {}
     const network: Network = {
