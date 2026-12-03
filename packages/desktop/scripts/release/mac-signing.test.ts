@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { gunzipSync } from "node:zlib"
 import { getConfig } from "../../electron-builder.config"
 import { finalizeMacDmg, macBuilderEnv, macSigning } from "./mac-signing"
 import { verifyMacApplicationSignature } from "./verify-macos"
@@ -55,13 +57,21 @@ test.skipIf(process.platform === "win32")(
     const directory = await mkdtemp(join(tmpdir(), "loginom-mac-dmg-"))
     const old = { ...process.env }
     const dmg = join(directory, "fixture.dmg")
+    const zip = join(directory, "fixture.zip")
+    const version = "0.5.0"
+    const input = { dmg, zip, version }
+    const feed = join(directory, "latest-mac.yml")
+    const blockmap = dmg + ".blockmap"
     const record = join(directory, "calls")
     try {
+      await writeFile(dmg, "installer")
+      await writeFile(zip, "archive")
       await writeFile(
         join(directory, "xcrun"),
         `#!/bin/sh
 printf '%s %s\\n' "$1" "$2" >> "$RECORD"
 if [ "$1" = notarytool ]; then printf '{"status":"%s"}\\n' "$NOTARY_STATUS"; fi
+if [ "$1" = stapler ]; then printf '%s' '+ticket' >> "$3"; fi
 `,
         { mode: 0o755 },
       )
@@ -71,14 +81,34 @@ if [ "$1" = notarytool ]; then printf '{"status":"%s"}\\n' "$NOTARY_STATUS"; fi
         NOTARY_STATUS: "Accepted",
       })
       await writeFile(record, "")
-      await finalizeMacDmg(dmg, macSigning({}))
+      await finalizeMacDmg(input, macSigning({}))
       expect(await Bun.file(record).text()).toBe("")
-      await finalizeMacDmg(dmg, macSigning())
-      expect(await Bun.file(record).text()).toBe("notarytool submit\nstapler staple\n")
       process.env.NOTARY_STATUS = "Invalid"
-      await writeFile(record, "")
-      await expect(finalizeMacDmg(dmg, macSigning())).rejects.toThrow("RELEASE_MAC_DMG_NOTARIZATION_REJECTED")
+      await expect(finalizeMacDmg(input, macSigning())).rejects.toThrow("RELEASE_MAC_DMG_NOTARIZATION_REJECTED")
       expect(await Bun.file(record).text()).toBe("notarytool submit\n")
+      expect(await Bun.file(feed).exists()).toBe(false)
+      expect(await Bun.file(blockmap).exists()).toBe(false)
+
+      process.env.NOTARY_STATUS = "Accepted"
+      await writeFile(record, "")
+      await finalizeMacDmg(input, macSigning())
+      expect(await Bun.file(record).text()).toBe("notarytool submit\nstapler staple\n")
+      const finalDmg = "installer+ticket"
+      expect(await Bun.file(dmg).text()).toBe(finalDmg)
+      const sha512 = createHash("sha512").update("archive").digest("base64")
+      expect(Bun.YAML.parse(await readFile(feed, "utf8"))).toMatchObject({
+        version,
+        path: "fixture.zip",
+        sha512,
+        files: [
+          { url: "fixture.zip", size: "archive".length, sha512 },
+          { url: "fixture.dmg", size: finalDmg.length, sha512: createHash("sha512").update(finalDmg).digest("base64") },
+        ],
+      })
+      expect(JSON.parse(gunzipSync(await readFile(blockmap)).toString())).toMatchObject({
+        version: "2",
+        files: [{ offset: 0, sizes: [finalDmg.length] }],
+      })
     } finally {
       for (const name of [...Object.keys(secrets), "RECORD", "NOTARY_STATUS"]) delete process.env[name]
       Object.assign(process.env, old)

@@ -45,14 +45,17 @@ const output = (tool: string) => `Completed ${tool}.\n${"detail line\n".repeat(8
 function contextTurn(status: "running" | "completed") {
   return [
     userMessage(),
-    assistantMessage([
-      ...contextTools.map((tool) =>
-        status === "running"
-          ? toolPart(tool.id, tool.tool, "running", tool.input)
-          : toolPart(tool.id, tool.tool, "completed", tool.input, { output: output(tool.tool) }),
-      ),
-      textPart("prt_after_context", "This assistant text is immediately after the explored context group."),
-    ]),
+    assistantMessage(
+      [
+        ...contextTools.map((tool) =>
+          status === "running"
+            ? toolPart(tool.id, tool.tool, "running", tool.input)
+            : toolPart(tool.id, tool.tool, "completed", tool.input, { output: output(tool.tool) }),
+        ),
+        textPart("prt_after_context", "This assistant text is immediately after the explored context group."),
+      ],
+      { completed: status === "completed" },
+    ),
   ]
 }
 
@@ -132,9 +135,14 @@ test("keeps a grouped tool summary stable as its calls complete", async ({ page 
   const context = page.locator(contextSelector)
   const label = "Used 4 Read, Glob, Grep, List"
   const trigger = context.locator(':scope > [data-component="collapsible"] > [data-slot="collapsible-trigger"]')
+  const labelView = context.locator('[data-component="context-tool-group-trigger"]')
+  await expect(labelView).toBeVisible()
+  await expect(labelView).toHaveAttribute("aria-label", label)
+  await expect(trigger).toHaveAttribute("aria-expanded", "false")
   await expect(trigger).toHaveAccessibleName(label)
   // Open the group so each call shows whether it is still running.
   await trigger.click()
+  await expect(trigger).toHaveAccessibleName(label)
 
   const status = (tool: string) =>
     context.locator(
@@ -163,7 +171,7 @@ test("keeps a grouped tool summary stable as its calls complete", async ({ page 
   }
 
   for (const tool of contextTools) await expect(status(tool.tool)).toHaveAttribute("data-active", "false")
-  await expect(trigger).toHaveAccessibleName(label)
+  await expect(labelView).toHaveAttribute("aria-label", label)
   const trace = await stopVisualProbe<keyof typeof regions>(page)
 
   const labels = trace.samples
@@ -186,6 +194,82 @@ test("keeps a grouped tool summary stable as its calls complete", async ({ page 
   expect(labels).toEqual([label])
   expect(issues, JSON.stringify(trace.samples, null, 2)).toEqual([])
 })
+
+for (const newTimeline of [false, true]) {
+  const timeline = newTimeline ? "new timeline" : "original timeline"
+
+  for (const width of [1440, 390]) {
+    test(`opens live commentary links by mouse and keyboard (${timeline}, ${width}px)`, async ({ page }, testInfo) => {
+      const grouped = { label: "Grouped commentary link", url: "https://example.test/grouped" }
+      const separate = { label: "Streaming reply link", url: "https://example.test/separate" }
+      await page.context().route("https://example.test/**", (route) =>
+        route.fulfill({ contentType: "text/html", body: "<h1>Link destination</h1>" }),
+      )
+      await setupTimeline(page, {
+        viewport: { width, height: width === 390 ? 844 : 900 },
+        settings: { newTimeline, timelineDetail: { ...timelinePresets[2].value, commentary: { placement: "grouped" } } },
+        messages: [
+          userMessage(),
+          assistantMessage(
+            [
+              toolPart("prt_live_glob", "glob", "running", { pattern: "**/*.ts" }),
+              textPart("prt_live_grouped", `[${grouped.label}](${grouped.url})`),
+              toolPart("prt_live_grep", "grep", "running", { pattern: "test" }),
+              textPart("prt_live_separate", `[${separate.label}](${separate.url})`),
+            ],
+            { completed: false },
+          ),
+        ],
+      })
+
+      const label = newTimeline ? "Explored 2 searches" : "Used 2 Glob, Grep"
+      const trigger = page.getByRole("button", { name: label, exact: true })
+      const groupedLink = page.getByRole("link", { name: grouped.label, exact: true })
+      const separateLink = page.getByRole("link", { name: separate.label, exact: true })
+
+      await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible()
+      await expect(trigger).toHaveAttribute("aria-expanded", "false")
+      await expect(trigger).toHaveAccessibleName(label)
+      await expect(groupedLink).toHaveCount(0)
+      await trigger.click()
+      await expect(trigger).toHaveAttribute("aria-expanded", "true")
+      await expect(trigger).toHaveAccessibleName(label)
+
+      const opensDestination = async (url: string, activate: () => Promise<void>) => {
+        const [popup] = await Promise.all([page.waitForEvent("popup"), activate()])
+        await expect(popup).toHaveURL(url)
+        await expect(popup.getByRole("heading", { name: "Link destination" })).toBeVisible()
+        await popup.close()
+      }
+
+      for (const link of [grouped, separate]) {
+        await opensDestination(link.url, () => page.getByText(link.label, { exact: true }).click())
+      }
+
+      const devtools = await page.context().newCDPSession(page)
+      const { nodes } = await devtools.send("Accessibility.getFullAXTree")
+      const commentaryLinks = nodes
+        .filter((node) => !node.ignored && node.role?.value === "link")
+        .map((node) => node.name?.value)
+        .filter((name) => name === grouped.label || name === separate.label)
+      expect(commentaryLinks.sort()).toEqual([grouped.label, separate.label])
+
+      await trigger.focus()
+      const tabOrder: string[] = []
+      for (let step = 0; step < 12 && tabOrder.length < 2; step++) {
+        await page.keyboard.press("Tab")
+        const focusedLink = await page.evaluate(() =>
+          document.activeElement instanceof HTMLAnchorElement ? document.activeElement.href : undefined,
+        )
+        if (focusedLink === grouped.url || focusedLink === separate.url) tabOrder.push(focusedLink)
+      }
+      expect(tabOrder).toEqual([grouped.url, separate.url])
+      await expect(separateLink).toBeFocused()
+      await page.screenshot({ path: testInfo.outputPath("live-links.png"), animations: "disabled" })
+      await opensDestination(separate.url, () => page.keyboard.press("Enter"))
+    })
+  }
+}
 
 test("keeps a file diff anchored while it expands and collapses", async ({ page }) => {
   const id = "prt_file_projection_anchored_patch"

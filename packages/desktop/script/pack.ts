@@ -5,6 +5,7 @@ import path from "node:path"
 import { Product } from "@loginom-ai-agent/product"
 import { finalizeMacDmg, macBuilderEnv, macSigning } from "../scripts/release/mac-signing"
 import { getConfig } from "../electron-builder.config"
+import desktop from "../package.json"
 import { getCurrentCli, resolveChannel } from "./utils"
 
 // Packages out/ for LOGINOM_AI_AGENT_TARGET into dist/desktop. macOS signing and notarization finish before copying
@@ -54,13 +55,15 @@ if (!app && os === "mac") {
 
   if (bundles.length !== 1) throw new Error(`Expected one .app bundle in ${parent}, found ${bundles.join(", ")}`)
   const files = await readdir("dist")
-  const installers = [".dmg", ".zip"].map((extension) => {
+  const [dmg, zip] = [".dmg", ".zip"].map((extension) => {
     const matches = files.filter((file) => file.endsWith(extension))
     if (matches.length !== 1) throw Error(`Expected one ${extension} in dist, found ${matches.length}`)
     return path.join("dist", matches[0])
   })
-  await finalizeMacDmg(installers[0], signing)
-  await Promise.all(installers.map((file) => cp(file, path.join(out, path.basename(file)))))
+  const version = process.env.LOGINOM_AI_AGENT_VERSION || desktop.version
+  await finalizeMacDmg({ dmg, zip, version }, signing)
+  const assets = [dmg, zip, dmg + ".blockmap", zip + ".blockmap", "dist/latest-mac.yml"]
+  await Promise.all(assets.map((file) => cp(file, path.join(out, path.basename(file)))))
   await $`tar -cf ${path.join(out, `${Product.slug}-mac-${cli.cpu}.app.tar`)} -C ${parent} ${bundles[0]}`
 }
 

@@ -22,6 +22,57 @@ import { verifyResources } from "../src/resources.mjs"
 const verifier = new URL("../src/resources.mjs", import.meta.url).href
 const node = process.platform === "win32" ? "bin/node.exe" : "bin/node"
 
+test("resource verification reuses current inventory hashes and reads missing or changed files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "loginom-inventory-"))
+  try {
+    const files = []
+    for (const [path, content] of [
+      ["node", "Node fixture"],
+      ["browser", "browser fixture"],
+    ]) {
+      await writeFile(join(root, path), content)
+      files.push({ path, sha256: createHash("sha256").update(content).digest("hex") })
+    }
+    const [node, browser] = files
+    const manifestPath = join(root, "resource-manifest.json")
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        protocol: 1,
+        nodeVersion: process.versions.node,
+        node: node.path,
+        browser: browser.path,
+        files,
+      }),
+    )
+    await writeFile(manifestPath, manifestBytes)
+    const manifestHash = createHash("sha256").update(manifestBytes).digest("hex")
+    const inventory = new Map([
+      [
+        "resource-manifest.json",
+        { sha256: manifestHash, stats: await stat(manifestPath, { bigint: true }), direct: true, manifestBytes },
+      ],
+      [
+        browser.path,
+        { sha256: browser.sha256, stats: await stat(join(root, browser.path), { bigint: true }), direct: true },
+      ],
+    ])
+    const options = { nodePath: join(root, node.path), inventory, manifestHash }
+    assert.deepEqual((await verifyResources(root, options)).verification, {
+      mode: "partial",
+      hashedFiles: 1,
+      cachedFiles: 1,
+    })
+    await writeFile(manifestPath, `${manifestBytes} `)
+    await assert.rejects(verifyResources(root, options), /LOGINOM_RESOURCE_HASH_MISMATCH/)
+    await writeFile(manifestPath, manifestBytes)
+    await writeFile(join(root, "replacement"), "changed fixture")
+    await rename(join(root, "replacement"), join(root, browser.path))
+    await assert.rejects(verifyResources(root, options), /LOGINOM_RESOURCE_HASH_MISMATCH/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("profile resource cache rechecks changed metadata and invalidates across versions and installations", async () => {
   const directory = await mkdtemp(join(tmpdir(), "loginom-cache-"))
   const root = join(directory, "resources"),

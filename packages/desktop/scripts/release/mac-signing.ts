@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process"
+import { basename, dirname, join } from "node:path"
 import { promisify } from "node:util"
+import { buildBlockMap } from "app-builder-lib/out/targets/blockmap/blockmap"
 
 export const macSigningSkipped = "signing: none (как 0.4.5)"
 const developerIdPrefix = "Developer ID Application: "
@@ -45,7 +47,10 @@ export function builderIdentity(identity: string) {
   return identity.slice(developerIdPrefix.length)
 }
 
-export async function finalizeMacDmg(dmg: string, signing: ReturnType<typeof macSigning>) {
+export async function finalizeMacDmg(
+  { dmg, zip, version }: { dmg: string; zip: string; version: string },
+  signing: ReturnType<typeof macSigning>,
+) {
   if (signing.status === "none") return
   const { APPLE_ID: appleId, APPLE_APP_SPECIFIC_PASSWORD: password } = process.env
   if (!appleId || !password) throw Error("RELEASE_MAC_NOTARY_CREDENTIALS_MISSING")
@@ -70,4 +75,22 @@ export async function finalizeMacDmg(dmg: string, signing: ReturnType<typeof mac
   if (!result || typeof result !== "object" || !("status" in result) || result.status !== "Accepted")
     throw Error("RELEASE_MAC_DMG_NOTARIZATION_REJECTED")
   await run("xcrun", ["stapler", "staple", dmg])
+
+  // Stapling changes the DMG bytes, so generate its update metadata after the ticket is attached.
+  const [primary, diskImage] = await Promise.all(
+    [zip, dmg].map(async (file) => ({
+      url: basename(file),
+      ...(await buildBlockMap(file, "gzip", file + ".blockmap")),
+    })),
+  )
+  await Bun.write(
+    join(dirname(dmg), "latest-mac.yml"),
+    Bun.YAML.stringify({
+      version,
+      files: [primary, diskImage],
+      path: primary.url,
+      sha512: primary.sha512,
+      releaseDate: new Date().toISOString(),
+    }),
+  )
 }

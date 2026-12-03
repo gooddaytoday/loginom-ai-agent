@@ -20,10 +20,9 @@ import { CopyStatus, type CopyStatusRequest } from "@loginom-ai-agent/loginom-ho
 import { decodeFolderListings, packageConnectionError, type ReadFolder, type StoredPackage } from "@loginom-ai-agent/loginom-host/package-folder"
 import { ReferenceResult, type ReadReferences } from "@loginom-ai-agent/loginom-host/package-references-contract"
 import type { UploadInput } from "@loginom-ai-agent/loginom-host/package-upload"
-import { ResumeWriteCheck, ResumeWriteResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
+import { ResumeWriteCheck, ResumeWriteResult, WriteOutcomeAccept, WriteOutcomeInput, WriteOutcomeResult, StepCheckRequest, StepCheckResult } from "@loginom-ai-agent/loginom-host/step-state"
 import type { Port } from "@loginom-ai-agent/loginom-host/transport"
 import { WindowList } from "@loginom-ai-agent/loginom-host/windows"
-import { WriteOutcomeInput, WriteOutcomeResult } from "@loginom-ai-agent/loginom-host/write-outcomes"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc"
 import { Option, Schema } from "effect"
@@ -80,6 +79,7 @@ export async function start(input: {
   data: string
   networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
+  browserRecovery?: boolean
   network?: NetworkMode.Mode
   connect?: () => Promise<Connection>
 }) {
@@ -102,7 +102,7 @@ export async function start(input: {
         return record ? [record.session] : []
       }),
   ).then((sessions) => sessions.flat())
-  const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
+  const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources, input.browserRecovery) : undefined)
   const current: Started = {
     root,
     resources: input.resources,
@@ -372,6 +372,11 @@ export async function checkWriteOutcome(input: typeof WriteOutcomeInput.Type, si
   return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
 }
 
+export async function acceptWriteOutcome(input: typeof WriteOutcomeAccept.Type, signal: AbortSignal) {
+  const reply = await request("loginom.write-outcome.accept", input, 38_000, signal)
+  return Schema.decodeUnknownSync(WriteOutcomeResult)(reply)
+}
+
 export async function checkBeforeContinue(input: typeof ResumeWriteCheck.Type, signal: AbortSignal) {
   const reply = await request("loginom.write-outcome.checkBeforeContinue", input, 40_000, signal)
   return Schema.decodeUnknownSync(ResumeWriteResult)(reply)
@@ -448,13 +453,14 @@ function alive(pid: number) {
 }
 
 // The bundled Node and the Host entry that `build-cli.ts` stages into the resources (`host/node-host.mjs`).
-function nodeHost(root: string, resources: string) {
+function nodeHost(root: string, resources: string, browserRecovery?: boolean) {
   return () =>
     launchNodeHost({
       node: join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"),
       entry: join(resources, "host", "node-host.mjs"),
       root,
       resources,
+      browserRecovery,
       onConnectionApplication: (outcome, event) => applicationListeners.forEach((listener) => listener(outcome, event)),
       // As the Desktop Host of 0.4, the user sees the browser at work. The product CLI's `run --headless` reaches only the
       // private server of that run (B2.7a4b): the profile's service started its Host before, for every client. Strict
