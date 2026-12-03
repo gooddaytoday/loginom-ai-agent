@@ -98,9 +98,6 @@
       "note": "LAB-2354: Turbo passes the pinned Node path to the Desktop credential migration test. Keep the CON-08 production Host bundle check in packages/desktop/scripts/release/candidate.ts (CLI release candidate) and packages/desktop/scripts/release/manifest.ts (Desktop resources). Both reject a packaged node-host.mjs containing con08-fault with RELEASE_CON08_FIXTURE_PRESENT.",
       "notes": {
         ".github/workflows/loginom-e2e.yml": "LAB-3008: run both Loginom browser gates, tabs and package diagrams, and Desktop window tests on GitHub-hosted Linux for oc2-migration. The upstream browser matrix stays gated in check-test.yml.",
-        ".github/workflows/loginom-release.yml": "LAB-3296: rerun the release candidate after changes to CLI migration, installation or the G12 verifier.",
-        "packages/loginom-host/script/build-cli-installer.ts": "LAB-3296: document rollback with SQLite sidecars and recovery from stale 0.4.x writer latches.",
-        "packages/loginom-host/script/verify-cli-installed.ts": "LAB-3296: install and uninstall the 0.4.5 payload before upgrading its default profile, and verify that removal preserves the fresh default profile.",
         "patches/app-builder-lib@26.15.7.patch": "LAB-2918: allow Windows packaging to name the update cache independently of the app package name.",
         "packages/dashboard/script/build.ts": "LAB-2918: compress the injected Studio script within the existing 17000-byte limit.",
         "patches/vite@8.2.4.patch": "LAB-2586: keep preserved JSX parseable when the dev dependency scan expands import.meta.glob.",
@@ -109,7 +106,10 @@
         "packages/cli/script/build.ts": "LAB-2826: exclude the Windows ia32 ffi-rs optional binding from the x64 and arm64 Bun executables. LAB-3107: bake the standalone browser recovery build flag into the CLI.",
         ".github/workflows/loginom-linux.yml": "LAB-3086: verify the standalone CLI's product name and version.",
         ".github/workflows/loginom-macos.yml": "LAB-3086: verify the standalone CLI's product name and version.",
-        ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version."
+        ".github/workflows/loginom-windows.yml": "LAB-3086: verify the installed standalone CLI's product name and version.",
+        ".github/workflows/loginom-release.yml": "LAB-3296: rerun the release candidate after changes to CLI migration, installation or the G12 verifier.",
+        "packages/loginom-host/script/build-cli-installer.ts": "LAB-3296: document rollback with SQLite sidecars and recovery from stale 0.4.x writer latches.",
+        "packages/loginom-host/script/verify-cli-installed.ts": "LAB-3296: install and uninstall the 0.4.5 payload before upgrading its default profile, and verify that removal preserves the fresh default profile."
       }
     },
     {
