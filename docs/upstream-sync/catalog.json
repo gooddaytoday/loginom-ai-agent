@@ -32,6 +32,8 @@
         "packages/app/e2e/user-story/loginom-gate-b.gate.ts": "LAB-2925: reconcile interrupted Save and a graph conflict through the package-state button, then retry only the confirmed unapplied graph step. LAB-3012: verify the Save, post-reopen run, and table receipts below the reply at desktop and narrow widths. LAB-2926: verify the last completed step and require a confirmed write check before admitting a new prompt. LAB-3081: assert the localized catalog and skill editor copy in the Russian browser scenario. LAB-2986: expect the accepted Russian wording for a stopped agent.",
         "packages/core/src/plugin/product.ts": "LAB-3125: Evaluate custom model server setup availability over the full model server ID family using the integration connection policy.",
         "packages/app/e2e/utils/loginom-gate.ts": "LAB-2926: request fixture restart and reopen the same conversation.",
+        "packages/app/src/composer/model.ts": "LAB-3365: preserve the draft when a typed slash command reports that it is disabled.",
+        "packages/app/src/composer/composer.tsx": "LAB-3365: show the disabled command's reason below the editor.",
         "packages/session-ui/src/message/current-message.tsx": "LAB-2985: expose the timeline's localized tool title through the existing message entry point.",
         "packages/ui/src/i18n/en.ts": "LAB-2985: explain the fork action in the message menu. LAB-3010 uses the shared fork description from PR #1674.",
         "packages/ui/src/i18n/ru.ts": "LAB-2985: use the prototype's fork label and explanation from decision В-125. LAB-3010 counts skills separately from instructions.",
@@ -75,6 +77,8 @@
         "packages/session-ui/src/tools/tool-renderer.tsx"
       ],
       "notes": {
+        "packages/plugin/src/gui/builtin.ts": "LAB-3365: let a built-in supply a reason to block a typed slash command and expose the existing desktop breakpoint.",
+        "packages/gui-plugins/README.md": "LAB-3365: document the disabled slash command reason.",
         "packages/session-ui/src/timeline-next/projection.ts": "LAB-3029 (#64565): compute current reasoning visibility when rows are built, keeping the Loginom projection rules.",
         "packages/app/component-tests/plugin-host.spec.ts": "LAB-3010 aligns the exact Russian expectations for editing a dashboard from a conversation.",
         "packages/gui-plugins/src/loginom-gui/renderer.tsx": "LAB-3125: Register the custom model server form with the product setup ID. LAB-2985: register the Loginom Files and steps panel for active conversations.",
@@ -751,7 +755,7 @@
       "title": "Built-in plugin page navigation for dashboard links",
       "paths": ["packages/app/src/runtime/plugin/host-apis.tsx"],
       "notes": {
-        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits. LAB-2837: preserve a built-in skill trial when a draft opens through the project picker.",
+        "packages/app/src/runtime/plugin/host-apis.tsx": "C3.18 (CAT-14): attach the built-in timeline preset to the window host. LAB-2220: forward optional page search parameters so browser history can distinguish visits. LAB-2837: preserve a built-in skill trial when a draft opens through the project picker. LAB-3365: share the existing desktop breakpoint with built-ins.",
         "packages/plugin/src/gui/builtin.ts": "LAB-2220: optional search parameters on the existing built-in page navigation seam (file classified in CAT-28)."
       }
     },
@@ -821,6 +825,7 @@
         "packages/session-ui/src/timeline/session-timeline-row.tsx"
       ],
       "notes": {
+        "packages/app/src/composer/submit.ts": "LAB-3365: share the submission text extraction with the composer validation.",
         "packages/app/src/runtime/server/runtime.tsx": "LAB-2386: give each lookup its own deadline when checking whether a missing message belongs to a deleted conversation.",
         "packages/app/src/session/composer/region.tsx": "LAB-2985: use the same todo reader as the Files and steps panel.",
         "packages/session-ui/src/message/message-content.tsx": "LAB-2985: show the localized fork explanation in the menu so it is available on touch screens and to screen readers. LAB-3010 uses the visible and accessible fork explanation from PR #1674.",
@@ -1057,6 +1062,20 @@
         "packages/app/e2e/regression/command-palette.spec.ts": "Covers the sidebar Search entry and shortcut, with bounded title, project, and prompt searches and partial server failure (CAT-10).",
         "packages/app/e2e/regression/home.spec.ts": "Covers title and project matches during a prompt search failure and clears the status after recovery."
       }
+    },
+    {
+      "id": "CAT-38",
+      "title": "Block typed side questions in narrow windows (LAB-3365)",
+      "paths": [
+        "packages/app/src/runtime/plugin/commands.tsx",
+        "packages/app/src/shell/commands/command.tsx",
+        "packages/gui-plugins/src/btw/renderer.tsx",
+        "packages/gui-plugins/src/btw/index.ts",
+        "packages/gui-plugins/src/btw/i18n/en.ts",
+        "packages/gui-plugins/src/btw/i18n/ru.ts",
+        "packages/app/e2e/regression/btw-sidebar.spec.ts"
+      ],
+      "note": "The built-in slash command supplies a localized reason when the side panel is unavailable. The composer preserves the draft and can submit it as a side question after resizing."
     },
     { "id": "CAT-11", "title": "Terminal UI", "paths": ["packages/tui/**"] },
     {
