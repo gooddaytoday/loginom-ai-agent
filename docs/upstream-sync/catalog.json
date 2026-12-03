@@ -1039,6 +1039,7 @@
         "packages/core/test/database.test.ts": "LAB-3028: verify startup reads committed WAL data without backfilling the main file and keep the Loginom database names in the permission tests.",
         "packages/client/src/shared-events.ts": "LAB-3028, upstream #65441: check subscriber cancellation before buffered events or source completion.",
         "packages/client/test/shared-events.test.ts": "LAB-3028, upstream #65441: cover cancellation after EOF and source error, including delivery to an uncancelled subscriber.",
+        "packages/cli/src/commands/handlers/migrate.ts": "LAB-3266: take the standalone profile writer latch while explicitly migrating its database.",
         "packages/cli/src/commands/commands.ts": "LAB-3086: use Product.cliExecutable for the executable installed by Desktop and keep the build name for upstream.",
         "packages/cli/src/commands/handlers/migrate.ts": "LAB-3296: acquire the CLI writer latch before opening the legacy database and report contention on the migration lock.",
         "packages/cli/src/profile.ts": "LAB-3296: recover a 0.4.x writer latch after its local owner has exited.",

@@ -104,6 +104,22 @@ test("a command that opens the profile uses its paths, never Desktop's", async (
   expect(await fs.readdir(profile)).not.toContain(".writer")
 })
 
+test("migrate leaves a profile held by a running CLI alone", async () => {
+  const root = await temporary()
+  const profile = path.join(root, "profile")
+  expect((await product(root, ["debug", "paths"])).code).toBe(0)
+  const latch = await CliProfile.take(profile, false)
+  try {
+    const result = await product(root, ["migrate"])
+    expect(result.code).toBe(3)
+    expect(result.stderr).toContain("PROFILE_BUSY")
+    expect(result.stdout).toBe("")
+  } finally {
+    await latch.release()
+  }
+  expect((await product(root, ["migrate"])).code).toBe(0)
+}, 60_000)
+
 test("diagnostics export runs while a server holds the profile, with or without --headless", async () => {
   const root = await temporary()
   const profile = path.join(root, "profile")
