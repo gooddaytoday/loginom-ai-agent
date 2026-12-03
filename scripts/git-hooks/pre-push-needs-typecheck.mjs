@@ -60,5 +60,5 @@ function advertisedBaseline(destination) {
 
 function git(args, options) {
   const result = spawnSync('git', args, {encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...options});
-  return result.status === 0 ? result.stdout : undefined;
+  return !result.error && result.status === 0 ? result.stdout : undefined;
 }
