@@ -101,15 +101,23 @@ export async function copyBuiltCliToResources(root: string, dest = windowsify(`r
 // prints for --version. Writing it next to the executable spares the desktop a ~400 ms spawn of the
 // 200 MB binary on first launch.
 async function copyCliToResources(pkg: string, dest: string) {
-  const cli = getCurrentCli()
-  await copyFile(join(pkg, "bin", cli.os === "win32" ? "opencode.exe" : "opencode"), dest)
-  await prepareCli(dest)
-
   const manifest = Option.getOrUndefined(
     Schema.decodeUnknownOption(Manifest)(await Bun.file(join(pkg, "package.json")).text()),
   )
 
   if (!manifest) throw new Error(`Bundled CLI package has no version: ${pkg}`)
+  const expected = process.env.LOGINOM_AI_AGENT_VERSION
+  if (expected && manifest.version !== expected)
+    throw new Error(`Bundled CLI package version ${manifest.version} does not match candidate version ${expected}`)
+
+  const cli = getCurrentCli()
+  await copyFile(join(pkg, "bin", cli.os === "win32" ? "opencode.exe" : "opencode"), dest)
+  await prepareCli(dest)
+  // Cross-packaging verifies the executable on the target runner after extraction.
+  if (expected && cli.os === process.platform && cli.cpu === process.arch) {
+    const { assertCliVersion } = await import("../../loginom-host/script/assert-cli-version")
+    await assertCliVersion(dest, expected)
+  }
   await Bun.write(versionFile(dest), manifest.version)
 }
 

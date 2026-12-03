@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { $ } from "bun"
 import { decodeManifest, fileHash, verifyResourceTree, verifyWindowsApplication } from "./manifest"
 import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-agent/product"
+import { verifyDesktopVersion } from "./verify-desktop-version"
 
 const args = parseArgs({
   args: process.argv.slice(2),
@@ -15,14 +16,18 @@ const args = parseArgs({
     artifact: { type: "string" },
     unpacked: { type: "string" },
     report: { type: "string" },
+    "run-service-version": { type: "boolean" },
   },
   strict: true,
 }).values
 if (!args.manifest || !args.artifact || !args.report)
   throw Error(
-    "Required: --manifest <json> --artifact <deb|AppImage|exe|dmg|zip> [--unpacked <directory>] --report <json>",
+    "Required: --manifest <json> --artifact <deb|AppImage|exe|dmg|zip> [--unpacked <directory>] --report <json> [--run-service-version]",
   )
 const manifest = decodeManifest(await Bun.file(args.manifest).json())
+const runServiceVersion = args["run-service-version"]
+if (runServiceVersion && (manifest.target.platform !== process.platform || manifest.target.arch !== process.arch))
+  throw Error("RELEASE_SERVICE_PROBE_REQUIRES_NATIVE_TARGET")
 if (
   manifest.product.name !== productName(manifest.channel) ||
   manifest.product.appId !== Product.channels[manifest.channel] ||
@@ -43,10 +48,11 @@ if (manifest.target.platform === "win32") {
     manifest.product.executable,
     manifest.runtime.resourcesSha256,
   )
+  const versions = await verifyDesktopVersion(join(args.unpacked, "resources"), manifest.version, runServiceVersion)
   await Bun.write(
     args.report,
     JSON.stringify(
-      { status: "PASS", artifact: artifact.file, sha256: artifact.sha256, ...result, executableNotRun: true },
+      { status: "PASS", artifact: artifact.file, sha256: artifact.sha256, ...result, ...versions, executableNotRun: true },
       null,
       2,
     ) + "\n",
@@ -59,7 +65,7 @@ const directory = await mkdtemp(join(tmpdir(), "loginom-static-"))
 try {
   if (artifact.kind === "dmg" || artifact.kind === "zip") {
     if (manifest.target.platform !== "darwin") throw Error("RELEASE_TARGET_INVALID")
-    const result = await verifyMacArtifact({ manifest, artifact: args.artifact, kind: artifact.kind, directory })
+    const result = await verifyMacArtifact({ manifest, artifact: args.artifact, kind: artifact.kind, directory, runServiceVersion })
     await Bun.write(
       args.report,
       JSON.stringify(
@@ -113,6 +119,7 @@ try {
       manifest.runtime.resourcesSha256,
       "linux-x64",
     )
+    const versions = await verifyDesktopVersion(join(application, "resources"), manifest.version, runServiceVersion)
     const desktop = await readFile(
       artifact.kind === "deb"
         ? join(root, "usr/share/applications", `${manifest.product.appId}.desktop`)
@@ -132,7 +139,7 @@ try {
     await Bun.write(
       args.report,
       JSON.stringify(
-        { status: "PASS", artifact: artifact.file, sha256: artifact.sha256, ...result, executableNotRun: true },
+        { status: "PASS", artifact: artifact.file, sha256: artifact.sha256, ...result, ...versions, executableNotRun: true },
         null,
         2,
       ) + "\n",

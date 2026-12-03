@@ -8,11 +8,16 @@ name: Loginom release candidate
 # Release: a push of a v* tag (the tag must be v<version of packages/desktop/package.json>).
 # The release environment signs WSL metadata for tags only. Stage G handles Desktop feed signing and publication.
 #
-# The version of the candidate is the Desktop package version, so the Debian package, the macOS bundle and the
-# manifest agree; the channel is dev, as in the platform workflows.
+# The plan validates the release version once. Tag runs use prod; ordinary branch candidates default to dev.
 
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: Installation channel for this candidate
+        type: choice
+        options: [dev, beta, prod]
+        default: dev
   push:
     branches: [oc2-migration]
     tags: ["v*"]
@@ -22,6 +27,12 @@ on:
       - .github/workflows/loginom-windows.yml
       - .github/workflows/loginom-macos.yml
       - packages/desktop/scripts/release/**
+      - packages/desktop/package.json
+      - packages/loginom-host/script/build-cli.ts
+      - package.json
+      - bun.lock
+      - script/set-version.ts
+      - script/update-feed.ts
       - script/release-notes.ts
 
 permissions:
@@ -36,35 +47,76 @@ env:
 
 jobs:
   plan:
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
+      feed: ${{ steps.release-config.outputs.feed }}
+      channel: ${{ github.ref_type == 'tag' && 'prod' || inputs.channel || 'dev' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - name: Read the candidate version
+        with:
+          # release-config also accepts a version-only commit on top of the verified source.
+          fetch-depth: 2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: package.json
+      - name: Validate the release version
         id: version
         run: |
-          version="$(jq -er .version packages/desktop/package.json)"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match Desktop version $version"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          args=(--check)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then args+=(--tag "$GITHUB_REF_NAME"); fi
+          bun script/set-version.ts "${args[@]}"
+      - name: Require built-in feeds for a tagged release
+        id: release-config
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          LOGINOM_UPDATES_VERIFIED_SHA: ${{ vars.LOGINOM_UPDATES_VERIFIED_SHA }}
+          LOGINOM_UPDATES_FEEDS_OFF: ${{ vars.LOGINOM_UPDATES_FEEDS_OFF }}
+          # Keep these names in the release environment so tag builds cannot use the 0.4 repository settings.
+          LOGINOM_AI_AGENT_UPDATE_FEED: ${{ vars.LOGINOM_RELEASE_UPDATE_FEED }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ vars.LOGINOM_RELEASE_UPDATE_GITHUB_API }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ vars.LOGINOM_RELEASE_UPDATE_GITHUB_DOWNLOAD }}
+          LOGINOM_UPDATES_S3_ENDPOINT: ${{ vars.LOGINOM_RELEASE_UPDATES_S3_ENDPOINT }}
+          LOGINOM_UPDATES_S3_REGION: ${{ vars.LOGINOM_RELEASE_UPDATES_S3_REGION }}
+          LOGINOM_UPDATES_S3_BUCKET: ${{ vars.LOGINOM_RELEASE_UPDATES_S3_BUCKET }}
+          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY }}
+          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY }}
+        run: bun script/update-feed.ts release-config --require-built-in
 
   linux:
     needs: plan
     uses: ./.github/workflows/loginom-linux.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      channel: ${{ needs.plan.outputs.channel }}
+      feed: ${{ needs.plan.outputs.feed }}
+    secrets:
+      LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
+      LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
 
   windows:
     needs: plan
     uses: ./.github/workflows/loginom-windows.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      channel: ${{ needs.plan.outputs.channel }}
+      feed: ${{ needs.plan.outputs.feed }}
+    secrets:
+      LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
+      LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
 
   macos:
     needs: plan
     uses: ./.github/workflows/loginom-macos.yml
     with:
       version: ${{ needs.plan.outputs.version }}
+      channel: ${{ needs.plan.outputs.channel }}
+      feed: ${{ needs.plan.outputs.feed }}
+    secrets:
+      LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
+      LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY: ${{ needs.plan.outputs.feed != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
 
   verify-linux:
     name: verify linux
@@ -76,6 +128,7 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
@@ -102,7 +155,7 @@ jobs:
           path: ${{ runner.temp }}/in
       # The payload is taken out of the installer itself, so the manifest describes the bytes that are published.
       - name: Write the manifest and verify every installer against it
-        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform linux --version "$VERSION" --channel dev --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
+        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform linux --version "$VERSION" --channel "$CHANNEL" --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
       - name: G5, resources are complete and the check is red without a file
         run: bun packages/desktop/scripts/release/candidate.ts g5 --platform linux --work "$WORK" --output "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
@@ -134,6 +187,7 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
@@ -156,7 +210,7 @@ jobs:
           path: ${{ runner.temp }}/in
       # The payload is taken out of the installer itself, so the manifest describes the bytes that are published.
       - name: Write the manifest and verify every installer against it
-        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform windows --version "$VERSION" --channel dev --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
+        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform windows --version "$VERSION" --channel "$CHANNEL" --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
       - name: G5, resources are complete and the check is red without a file
         run: bun packages/desktop/scripts/release/candidate.ts g5 --platform windows --work "$WORK" --output "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
@@ -183,6 +237,7 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
@@ -205,7 +260,7 @@ jobs:
           path: ${{ runner.temp }}/in
       # The payload is taken out of the installer itself, so the manifest describes the bytes that are published.
       - name: Write the manifest and verify every installer against it
-        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform macos --version "$VERSION" --channel dev --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
+        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform macos --version "$VERSION" --channel "$CHANNEL" --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
       - name: G5, resources are complete and the check is red without a file
         run: bun packages/desktop/scripts/release/candidate.ts g5 --platform macos --work "$WORK" --output "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
