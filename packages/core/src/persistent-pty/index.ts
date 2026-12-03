@@ -1,6 +1,6 @@
 export * as PersistentPty from "./index.js"
 
-import * as HostNetwork from "../host-network.js"
+import { HostNetwork } from "../host-network.js"
 import { stat } from "node:fs/promises"
 import path from "node:path"
 import { Context, Effect, Layer, Schema, Stream } from "effect"

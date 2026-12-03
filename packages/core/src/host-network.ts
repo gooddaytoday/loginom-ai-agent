@@ -1,3 +1,5 @@
+export * as HostNetwork from "./host-network"
+
 import type { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Effect } from "effect"
 

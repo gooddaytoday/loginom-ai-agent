@@ -1,4 +1,4 @@
-import * as HostNetwork from "./host-network.js"
+import { HostNetwork } from "./host-network.js"
 export * as AISDK from "./aisdk.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"

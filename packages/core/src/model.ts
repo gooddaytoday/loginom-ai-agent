@@ -1,4 +1,4 @@
-import * as HostNetwork from "./host-network.js"
+import { HostNetwork } from "./host-network.js"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
