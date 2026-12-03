@@ -94,15 +94,21 @@ export function PackageChangesCard(props: {
   const editing = () => props.session.server.data.session.status(props.session.id) === "running"
   const controller = new AbortController()
   onCleanup(() => controller.abort())
-  const pendingReplacement = createMemo(() => props.replacements.pending(props.session, card()))
-  createKeyed(pendingReplacement, (pending) => {
-    void pending.then((result) => {
-      if (!controller.signal.aborted) setState({ ...result, openFailed: state().openFailed })
-    })
+  const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
+
+  const pendingReplacement = () => {
+    const request = replacementRequest()
+
+    return request !== undefined && request.result() === undefined
+  }
+
+  createKeyed(() => replacementRequest()?.result(), (result) => {
+    setState({ ...result, openFailed: state().openFailed })
   })
 
   onMount(async () => {
     const owner = props.session
+    const observedReplacement = replacementRequest()
 
     try {
       const { copyPath, revision } = card()
@@ -112,7 +118,10 @@ export function PackageChangesCard(props: {
       })
 
       if (controller.signal.aborted) return
-      send({ kind: "loaded", outcome: loadedOutcome(decodeStatus(reply)) })
+      const outcome = loadedOutcome(decodeStatus(reply))
+
+      props.replacements.reconcile(observedReplacement, outcome)
+      send({ kind: "loaded", outcome })
     } catch {
       if (!controller.signal.aborted) send({ kind: "loaded", outcome: { kind: "unavailable" } })
     }
@@ -294,12 +303,14 @@ export function PackageChangesCard(props: {
 
       if (action === "replace") {
         // A confirmed request can finish after the timeline recreates its card.
-        props.replacements.track(current, card(), work.then(
-          (outcome) => transition(actionState, { kind: "success", outcome }),
-          (error) => transition(actionState, {
+        const settle = props.replacements.track(current, card())
+
+        void work.then(
+          (outcome) => settle(transition(actionState, { kind: "success", outcome })),
+          (error) => settle(transition(actionState, {
             kind: "failure", failure: rpcFailure(Option.getOrUndefined(decodeRpcError(error))), replacement,
-          }),
-        ))
+          })),
+        )
 
         return
       }
