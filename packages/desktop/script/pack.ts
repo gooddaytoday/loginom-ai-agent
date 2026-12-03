@@ -6,9 +6,9 @@ import { Product } from "@loginom-ai-agent/product"
 import { getConfig } from "../electron-builder.config"
 import { getCurrentCli, resolveChannel } from "./utils"
 
-// Packages the built app (out/) for LOGINOM_AI_AGENT_TARGET into dist/desktop at the repository root, unsigned except macOS (ad-hoc):
+// Packages the built app (out/) for LOGINOM_AI_AGENT_TARGET into dist/desktop at the repository root:
 // macOS: ad-hoc signed DMG and ZIP, and the .app as a tarball. Windows: the unpacked app in app/, or with LOGINOM_AI_AGENT_DESKTOP_APP, the NSIS
-// installer around that (signed) app. Linux: AppImage, deb and rpm. The release workflow signs afterwards.
+// installer around that app. Windows signing is configured in electron-builder.config.ts. Linux: AppImage, deb and rpm.
 const dir = path.resolve(import.meta.dir, "..")
 
 const out = path.resolve(dir, "../../dist/desktop")
@@ -73,6 +73,7 @@ async function writeUpdateConfig(resources: string) {
   const config = getConfig()
   const publish = config.publish
   const cache: string = config.extraMetadata.updaterCacheDirName
+  const publisher = config.win?.signtoolOptions?.publisherName
   await Bun.write(
     path.join(resources, "app-update.yml"),
     [
@@ -80,6 +81,7 @@ async function writeUpdateConfig(resources: string) {
       `url: ${publish.url}`,
       `channel: ${publish.channel}`,
       `updaterCacheDirName: '${cache}'`,
+      ...(publisher ? [`publisherName: ${JSON.stringify([publisher])}`] : []),
     ].join("\n") + "\n",
   )
 }

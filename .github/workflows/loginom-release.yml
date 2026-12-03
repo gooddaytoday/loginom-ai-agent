@@ -6,7 +6,7 @@ name: Loginom release candidate
 #
 # Candidate: workflow_dispatch on any ref, or a push to oc2-migration that touches this workflow or the release scripts.
 # Release: a push of a v* tag (the tag must be v<version of packages/desktop/package.json>).
-# The release environment signs WSL metadata for tags only. Stage G handles Desktop feed signing and publication.
+# The release environment supplies native Windows signing and WSL metadata signing for tags only.
 #
 # The version of the candidate is the Desktop package version, so the Debian package, the macOS bundle and the
 # manifest agree; the channel is dev, as in the platform workflows.
@@ -59,6 +59,8 @@ jobs:
   windows:
     needs: plan
     uses: ./.github/workflows/loginom-windows.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
 
   macos:
     needs: plan
@@ -81,9 +83,7 @@ jobs:
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
       - name: Set the work paths
         run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          printf '%s\n' "WORK=$RUNNER_TEMP/work" "INPUT=$RUNNER_TEMP/in" "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
       - name: Install the tools that unpack and run Linux packages
         run: |
           sudo apt-get update
@@ -139,9 +139,7 @@ jobs:
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
       - name: Set the work paths
         run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          printf '%s\n' "WORK=$RUNNER_TEMP/work" "INPUT=$RUNNER_TEMP/in" "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-bun
       # The Loginom client keeps its dependencies (yaml, Playwright) in its own lock file; verifyProductSkills needs them.
       - name: Install locked client dependencies
@@ -152,7 +150,7 @@ jobs:
         run: node packages/desktop/node_modules/electron/install.js
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: loginom-windows-unsigned-${{ github.run_id }}
+          name: loginom-windows-${{ github.run_id }}
           path: ${{ runner.temp }}/in
       # The payload is taken out of the installer itself, so the manifest describes the bytes that are published.
       - name: Write the manifest and verify every installer against it
@@ -188,9 +186,7 @@ jobs:
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
       - name: Set the work paths
         run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          printf '%s\n' "WORK=$RUNNER_TEMP/work" "INPUT=$RUNNER_TEMP/in" "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-bun
       # The Loginom client keeps its dependencies (yaml, Playwright) in its own lock file; verifyProductSkills needs them.
       - name: Install locked client dependencies

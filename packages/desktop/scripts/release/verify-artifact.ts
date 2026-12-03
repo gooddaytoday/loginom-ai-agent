@@ -14,13 +14,14 @@ const args = parseArgs({
     manifest: { type: "string" },
     artifact: { type: "string" },
     unpacked: { type: "string" },
+    uninstaller: { type: "string" },
     report: { type: "string" },
   },
   strict: true,
 }).values
 if (!args.manifest || !args.artifact || !args.report)
   throw Error(
-    "Required: --manifest <json> --artifact <deb|AppImage|exe|dmg|zip> [--unpacked <directory>] --report <json>",
+    "Required: --manifest <json> --artifact <deb|AppImage|exe|dmg|zip> [--unpacked <directory> [--uninstaller <file>]] --report <json>",
   )
 const manifest = decodeManifest(await Bun.file(args.manifest).json())
 if (
@@ -43,10 +44,34 @@ if (manifest.target.platform === "win32") {
     manifest.product.executable,
     manifest.runtime.resourcesSha256,
   )
+  const checkSignature = manifest.signing.status === "none" || manifest.signing.status === "authenticode"
+  const publisher = manifest.signing.status === "authenticode" ? manifest.signing.identity : undefined
+  if (checkSignature && process.platform !== "win32") throw Error("RELEASE_AUTHENTICODE_REQUIRES_WINDOWS")
+  const signatures = checkSignature
+    ? JSON.parse(
+        await $`pwsh -NoProfile -NonInteractive -File ${join(import.meta.dir, "verify-windows-signatures.ps1")} ${[
+          "-Installer",
+          resolve(args.artifact),
+          "-Application",
+          resolve(args.unpacked, `${manifest.product.executable}.exe`),
+          "-Cli",
+          resolve(args.unpacked, "resources", `${Product.cliExecutable}.exe`),
+          ...(args.uninstaller ? ["-Uninstaller", resolve(args.uninstaller)] : []),
+          ...(publisher ? ["-Publisher", publisher] : []),
+        ]}`.text(),
+      )
+    : undefined
   await Bun.write(
     args.report,
     JSON.stringify(
-      { status: "PASS", artifact: artifact.file, sha256: artifact.sha256, ...result, executableNotRun: true },
+      {
+        status: "PASS",
+        artifact: artifact.file,
+        sha256: artifact.sha256,
+        ...result,
+        signatures,
+        executableNotRun: true,
+      },
       null,
       2,
     ) + "\n",

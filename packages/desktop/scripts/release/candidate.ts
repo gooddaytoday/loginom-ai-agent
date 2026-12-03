@@ -12,7 +12,7 @@ import { decodeManifest, verifyResourceTree } from "./manifest"
 // when a file is missing.
 const platforms = {
   linux: { target: "linux-x64", installers: [".deb", ".AppImage"], source: "source", cli: /-linux-x64\.tar\.gz$/ },
-  windows: { target: "win32-x64", installers: [".exe"], source: "windows-source", cli: /-win32-x64\.zip$/ },
+  windows: { target: "win32-x64", installers: ["-win-x64.exe"], source: "windows-source", cli: /-win32-x64\.zip$/ },
   macos: { target: "darwin-arm64", installers: [".dmg", ".zip"], source: "macos-source", cli: /-darwin-arm64\.tar\.gz$/ },
 } as const
 const manifestName = { linux: "release-manifest.json", windows: "windows-release-manifest.json", macos: "macos-release-manifest.json" }
@@ -74,6 +74,8 @@ async function prepare(
     .map((entry) => join(entry.parentPath, entry.name))
   const installers = files.filter((file) => config.installers.some((suffix) => file.endsWith(suffix)))
   if (installers.length !== config.installers.length) throw Error(`Expected one of ${config.installers.join(", ")}: ${installers.join(", ")}`)
+  const signing = files.filter((file) => basename(file) === "windows-signing.json")
+  if (platform === "windows" && signing.length !== 1) throw Error("Expected one Windows signing policy from packaging")
   const resources = await extractPayload(platform, installers, join(work, "payload"))
 
   const dist = join(work, "dist")
@@ -84,7 +86,7 @@ async function prepare(
 
   await mkdir(output, { recursive: true })
   const manifest = join(output, manifestName[platform])
-  await $`bun ${join(import.meta.dir, "write-manifest.ts")} --target ${config.target} --version ${version} --channel ${channel} --dist ${dist} --resources ${resources} --output ${manifest}`.cwd(root)
+  await $`bun ${join(import.meta.dir, "write-manifest.ts")} --target ${config.target} --version ${version} --channel ${channel} --dist ${dist} --resources ${resources} --output ${manifest} ${platform === "windows" ? ["--windows-signing", signing[0]] : []}`.cwd(root)
   const decoded = decodeManifest(await Bun.file(manifest).json())
   if (decoded.source.commit !== (await $`git rev-parse HEAD`.cwd(root).text()).trim()) throw Error("RELEASE_COMMIT_MISMATCH")
 

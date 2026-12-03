@@ -32,13 +32,38 @@ gh run list --workflow loginom-windows.yml --branch local-help --status success
 gh workflow run loginom-windows.yml --ref v040
 gh run list --workflow loginom-windows.yml --branch v040
 gh run watch <run-id> --exit-status
-gh run download <run-id> --name loginom-windows-unsigned-<run-id> --dir ./windows-candidate
+gh run download <run-id> --name loginom-windows-<run-id> --dir ./windows-candidate
 ```
 
 Выберите EXE, версию и канал того же artifact, проверьте `commit` и
 `desktop.sha256` в `ci-summary.json`. `release.yml` собирает релизные кандидаты
 и draft releases; `loginom-windows.yml` — отдельный Windows development
 кандидат. Эти сборки не запускают установленный Desktop на Windows 11.
+
+## Комплект 0.5.0 (G06)
+
+Для отдельного prod-кандидата запустите `loginom-windows.yml` с `version=0.5.0`
+и `channel=prod`. В комплект входят NSIS, архив CLI, исходники, манифест с
+SHA-256 и `static-nsis.json` с результатом Authenticode. У версии 0.5.0 без
+релизных секретов в манифесте `signing.status = none`, в отчёте CI
+`signing: none (как 0.4.5)`.
+
+Для подписанного комплекта защищённое окружение `release` на тегах `v*`
+использует Azure Artifact Signing. Секреты окружения
+`AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`,
+`AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE`, `AZURE_CLIENT_ID`,
+`AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET`. Переменная окружения GitHub
+`LOGINOM_WINDOWS_PUBLISHER` задаёт ожидаемое имя издателя сертификата.
+При неполной настройке сборка завершается ошибкой. Проверка требует действительную
+Authenticode-подпись и timestamp установщика, Desktop и встроенной CLI.
+После установки проверяется также подпись деинсталлятора.
+
+На Windows 11 под обычной учётной записью из исходников того же SHA с
+установленными зависимостями передайте `-ReleaseManifest` и `-ExpectedSha256`
+в `packages/desktop/test/loginom/windows-installed-smoke.ps1`. Для проверки
+комплекта нужны PowerShell 7 (`pwsh`) и Bun (`-BunPath` либо `PATH`). В новом
+`-RunRoot` появится `installed-kit.json` с результатом Authenticode и
+проверки дерева ресурсов по манифесту.
 
 Скрипт печатает таблицу PASS/FAIL/WARN и возвращает 0 при отсутствии FAIL
 (1 — отказ проверки, 2 — ошибка транспорта/получения отчёта). `report.json`

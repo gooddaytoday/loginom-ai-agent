@@ -3,8 +3,24 @@ name: Loginom Windows candidate
 on:
   # Run with `gh workflow run loginom-windows.yml --ref oc2-migration`; release workflows call it through workflow_call.
   workflow_call:
+    inputs:
+      version:
+        description: "Windows kit version (empty uses the Desktop package version)"
+        type: string
+      channel:
+        description: "Windows kit channel (dev, beta or prod)"
+        type: string
+        default: dev
   workflow_dispatch:
     inputs:
+      version:
+        description: "Windows kit version (empty uses the Desktop package version)"
+        type: string
+      channel:
+        description: "Windows kit channel"
+        type: choice
+        options: [dev, beta, prod]
+        default: dev
       con08-fixture:
         description: "Build an isolated CON-08 Desktop installer (never publish)"
         type: boolean
@@ -59,7 +75,7 @@ jobs:
         run: |
           LOGINOM_AI_AGENT_TEST_NODE="$(command -v node)"
           export LOGINOM_AI_AGENT_TEST_NODE
-          bun test electron.vite.config.test.ts src/main/update-policy.test.ts src/main/update-sources.test.ts src/main/updater-controller.test.ts
+          bun test electron.vite.config.test.ts scripts/release/windows-signing.test.ts src/main/update-policy.test.ts src/main/update-sources.test.ts src/main/updater-controller.test.ts
           bun typecheck
 
   # loginom-ai-agent-pty.exe for the CLIs. The reusable workflow builds only the target asked for here.
@@ -76,10 +92,14 @@ jobs:
     if: ${{ !inputs.updater-fixtures && !inputs.con08-fixture && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'v040-batch-') || contains(fromJSON('["dev","loginom"]'), github.base_ref)) }}
     runs-on: windows-2022
     timeout-minutes: 120
+    # The existing release environment allows v* tags and requires owner review.
+    environment: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && startsWith(github.ref, 'refs/tags/v') && 'release' || 'windows-candidate' }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-      LOGINOM_AI_AGENT_CHANNEL: dev
+      LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
+      LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
+      LOGINOM_WINDOWS_RELEASE: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
@@ -138,7 +158,20 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }} # read-only; raises the rate limit for the Bun runtime download
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets.AZURE_TRUSTED_SIGNING_ENDPOINT || '' }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME || '' }}
+          AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE || '' }}
+          AZURE_CLIENT_ID: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_TENANT_ID: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ env.LOGINOM_WINDOWS_RELEASE == 'true' && secrets.AZURE_CLIENT_SECRET || '' }}
+          LOGINOM_WINDOWS_PUBLISHER: ${{ vars.LOGINOM_WINDOWS_PUBLISHER }}
         run: |
+          $output = $env:LOGINOM_WINDOWS_OUTPUT
+          $null = New-Item -ItemType Directory -Force -Path $output
+          $signing = & $env:LOGINOM_CI_BUN_PATH packages/desktop/scripts/release/windows-signing.ts (Join-Path $output "windows-signing.json")
+          if ($LASTEXITCODE -ne 0) { throw "Windows signing configuration is invalid" }
+          Write-Host $signing
+          $signing | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           $env:LOGINOM_AI_AGENT_PTY_BIN = Join-Path $env:RUNNER_TEMP "pty\loginom-ai-agent-pty.exe"
           & .\script\build-windows.ps1 `
             -Product Both `
@@ -146,11 +179,9 @@ jobs:
             -NodeSource $env:LOGINOM_CI_NODE_SOURCE `
             -BrowserSource $env:LOGINOM_AI_AGENT_BROWSER_SOURCE `
             -BunPath $env:LOGINOM_CI_BUN_PATH `
-            -Channel dev
+            -Channel $env:LOGINOM_AI_AGENT_CHANNEL
 
-      # Candidates are verified and uploaded before the installed-product checks below (B5.1j), so a red check there
-      # still leaves the build artifacts.
-      - name: Verify unsigned candidate outputs
+      - name: Verify packaged Windows kit
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP "loginom-windows"
@@ -158,8 +189,14 @@ jobs:
           $archive = @(Get-ChildItem -LiteralPath $output -Filter "loginom-ai-agent-cli-*-win32-x64.zip" -File)
           if ($installer.Count -ne 1) { throw "Expected exactly one Desktop installer, found $($installer.Count)" }
           if ($archive.Count -ne 1) { throw "Expected exactly one CLI archive, found $($archive.Count)" }
-          $signature = Get-AuthenticodeSignature -LiteralPath $installer[0].FullName
-          if ($signature.Status -ne "NotSigned") { throw "Expected an unsigned development installer, got $($signature.Status)" }
+          $version = $env:LOGINOM_AI_AGENT_VERSION
+          if (-not $version) { $version = (Get-Content -LiteralPath packages/desktop/package.json -Raw | ConvertFrom-Json).version }
+          $env:PATH = "$(Join-Path $env:ProgramFiles '7-Zip');$env:PATH"
+          & $env:LOGINOM_CI_BUN_PATH packages/desktop/scripts/release/candidate.ts prepare --platform windows --version $version --channel $env:LOGINOM_AI_AGENT_CHANNEL --downloads $output --work (Join-Path $env:RUNNER_TEMP "windows-kit-work") --output (Join-Path $env:RUNNER_TEMP "windows-kit")
+          if ($LASTEXITCODE -ne 0) { throw "Packaged Windows kit verification failed" }
+          $kit = Join-Path $env:RUNNER_TEMP "windows-kit"
+          Get-ChildItem -LiteralPath $kit -File | Where-Object Name -Match '\.(json|json\.sha256|tar\.gz)$' |
+            Copy-Item -Destination $output
           $checksumPath = $archive[0].FullName + ".sha256"
           if (-not (Test-Path -LiteralPath $checksumPath -PathType Leaf)) { throw "CLI checksum is missing" }
           $expected = ((Get-Content -LiteralPath $checksumPath -Raw).Trim() -split "\s+")[0]
@@ -168,8 +205,8 @@ jobs:
           $summary = [ordered]@{
             commit = $env:GITHUB_SHA
             runner = "windows-2022"
-            channel = "dev"
-            signed = $false
+            channel = $env:LOGINOM_AI_AGENT_CHANNEL
+            signing = (Get-Content -LiteralPath (Join-Path $output "windows-signing.json") -Raw | ConvertFrom-Json)
             node = (& $env:LOGINOM_CI_NODE_SOURCE --version)
             bun = (& $env:LOGINOM_CI_BUN_PATH --version)
             chromium_revision = (Get-Content -LiteralPath packages/product/loginom-release.json -Raw | ConvertFrom-Json).chromiumRevision
@@ -178,17 +215,20 @@ jobs:
           }
           $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $output "ci-summary.json") -Encoding utf8
 
-      - name: Upload short-lived unsigned candidates
+      # Retain the verified package for diagnostics if the later installed smoke fails.
+      - name: Upload short-lived Windows candidates
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: loginom-windows-unsigned-${{ github.run_id }}
+          name: loginom-windows-${{ github.run_id }}
           path: |
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/desktop/*-win-x64.exe
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/loginom-ai-agent-cli-*-win32-x64.zip
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/loginom-ai-agent-cli-*-win32-x64.zip.sha256
+            ${{ env.LOGINOM_WINDOWS_OUTPUT }}/*-windows-source.tar.gz
+            ${{ env.LOGINOM_WINDOWS_OUTPUT }}/windows-release-manifest.json*
+            ${{ env.LOGINOM_WINDOWS_OUTPUT }}/static-nsis.json
+            ${{ env.LOGINOM_WINDOWS_OUTPUT }}/windows-signing.json
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/ci-summary.json
-            ${{ env.LOGINOM_WINDOWS_OUTPUT }}/cli-installed-smoke.json
-            ${{ env.LOGINOM_WINDOWS_OUTPUT }}/safe-storage-*.json
           if-no-files-found: error
           retention-days: 7
 
@@ -329,7 +369,7 @@ jobs:
           # one; this only removes what an earlier run of this job left behind, and says so.
           function Remove-Leftover([string]$Stage) {
             $entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-              Where-Object { $_.DisplayName -match '^Loginom AI Agent Dev( \d|$)' })
+              Where-Object { $_.DisplayName -match ('^' + [regex]::Escape($manifest.product.name) + '( \d|$)') })
             Log "leftover check ${Stage}: $($entries.Count) installed entries"
             foreach ($entry in $entries) {
               $location = [string]$entry.InstallLocation
@@ -347,10 +387,10 @@ jobs:
               if ($location -and (Test-Path -LiteralPath $location)) { Log "removing $location by hand"; Remove-Item -LiteralPath $location -Recurse -Force -ErrorAction SilentlyContinue }
             }
           }
-          # The dev channel's profile and service data come from earlier steps of this job (safeStorage, the CLI ZIP, the
+          # The channel's profile and service data can come from earlier steps of this job (safeStorage, the CLI ZIP, the
           # previous smoke run). The smoke's `clean-profile` check stays strict, so the disposable runner starts it clean.
           function Clear-Profile([string]$Stage) {
-            foreach ($path in @((Join-Path $env:APPDATA 'com.loginom.aiagent.dev'), (Join-Path $env:USERPROFILE '.local\share\loginom-ai-agent-dev'))) {
+            foreach ($path in @((Join-Path $env:APPDATA $manifest.product.appId), (Join-Path $env:USERPROFILE ".local\share\$($manifest.product.executable)"))) {
               if (Test-Path -LiteralPath $path) { Log "profile ${Stage}: removing $path"; Remove-Item -LiteralPath $path -Recurse -Force }
               else { Log "profile ${Stage}: $path is absent" }
             }
@@ -361,7 +401,7 @@ jobs:
             Clear-Profile "before $Name"
             Log "smoke ${Name}: starting installer, launch and uninstall (deadline 12 min), run root $root"
             $arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', ".\packages\desktop\test\loginom\windows-installed-smoke.ps1",
-              '-Installer', $installer[0].FullName, '-RunRoot', $root, '-ExpectedVersion', $version, '-Channel', 'dev', '-AllowServer', '-AllowAdministrator') + $Extra
+              '-Installer', $installer[0].FullName, '-RunRoot', $root, '-ExpectedVersion', $manifest.version, '-Channel', $manifest.channel, '-AllowServer', '-AllowAdministrator') + $Extra
             $child = Start-Process -FilePath (Get-Command pwsh.exe).Source -ArgumentList $arguments -NoNewWindow -PassThru
             $null = $child.Handle  # keeps ExitCode readable
             if (-not $child.WaitForExit(720000)) {
@@ -378,15 +418,16 @@ jobs:
           Log "locating the installer"
           $installer = @(Get-ChildItem -LiteralPath (Join-Path $env:LOGINOM_WINDOWS_OUTPUT "desktop") -Filter "*-win-x64.exe" -File)
           if ($installer.Count -ne 1) { throw "Expected exactly one Desktop installer" }
-          $version = (Get-Content -LiteralPath packages/desktop/package.json -Raw | ConvertFrom-Json).version
-          Log "installer $($installer[0].Name), version $version, user $([Environment]::UserName), session $((Get-Process -Id $PID).SessionId)"
+          $manifestPath = Join-Path $env:LOGINOM_WINDOWS_OUTPUT "windows-release-manifest.json"
+          $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+          Log "installer $($installer[0].Name), version $($manifest.version), user $([Environment]::UserName), session $((Get-Process -Id $PID).SessionId)"
           # Negative control (B4.14c M4): same installer and smoke, one bit of the installed loginom-automation skill
           # flipped in the disposable installation. As in 0.4.2 the smoke runs as the runner account; the ordinary-user
           # case is checked on the stand (B6.2 Windows checklist).
           $redExit = Invoke-Smoke "installed-smoke-skill-byte" @('-Mutation', 'SkillByte', '-Runs', '1', '-TimeoutSeconds', '120')
           # Always observe the pristine candidate too, including after an unexpected negative-control result,
           # without accepting either failure.
-          $greenExit = Invoke-Smoke "installed-smoke" @()
+          $greenExit = Invoke-Smoke "installed-smoke" @('-ReleaseManifest', ('"' + $manifestPath + '"'), '-BunPath', ('"' + $env:LOGINOM_CI_BUN_PATH + '"'))
           $redReport = Join-Path $env:LOGINOM_WINDOWS_OUTPUT "installed-smoke-skill-byte\report.json"
           if ($redExit -ne 1 -or -not (Test-Path -LiteralPath $redReport -PathType Leaf)) { throw "Negative control must exit 1 with a report, got $redExit" }
           $red = Get-Content -LiteralPath $redReport -Raw | ConvertFrom-Json
@@ -406,6 +447,7 @@ jobs:
           name: loginom-windows-installed-smoke-${{ github.run_id }}
           path: |
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/installed-smoke/report.json
+            ${{ env.LOGINOM_WINDOWS_OUTPUT }}/installed-smoke/installed-kit.json
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/installed-smoke/logs.zip
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/installed-smoke-skill-byte/report.json
             ${{ env.LOGINOM_WINDOWS_OUTPUT }}/installed-smoke-skill-byte/logs.zip
