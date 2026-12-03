@@ -575,13 +575,53 @@ export interface ShellNavigationInput {
     name: string
     /** Cancels the action before opening the project. */
     signal: AbortSignal
+    /** Whether to open the project on success. Defaults to true. */
+    open?: boolean
   }): Promise<void>
   /**
-   * Roll back a newly created project and its empty directory together.
+   * Forget an unused project when its directory is empty or already gone.
    *
-   * @param directory - The directory pending removal.
+   * @param directory - The canonical project directory.
+   * @param options - Restricts which project records can be forgotten.
    */
-  forgetProject(directory: string): Promise<boolean>
+  forgetProject(directory: string, options?: {
+    /** Restrict forgetting to hidden projects, such as private conversation workspaces. */
+    hiddenOnly?: boolean
+    /** Also withdraw the project from the visible project inventory. */
+    withdraw?: boolean
+  }): Promise<boolean>
+  /**
+   * Open the shell's settings for this project.
+   *
+   * @param directory - The project's canonical directory.
+   */
+  openProjectSettings?(directory: string): void
+  /**
+   * Remove sessions after the shell's close checks for the entire list.
+   *
+   * @param ids - The root session IDs to remove.
+   * @param callbacks - Validate each root before committing and report successful removals.
+   * @returns Whether removal went ahead after the checks.
+   */
+  removeSessions?(ids: readonly string[], callbacks: {
+    /**
+     * Recheck a root and its descendants after the user has made their decisions.
+     * @param id - The root about to be removed.
+     */
+    beforeRemove?(id: string): Promise<void>
+    /**
+     * Receives the root ID of a tree whose deletion succeeded.
+     * @param id - The root that was removed.
+     */
+    onRemoved(id: string): void
+  }): Promise<boolean>
+  /**
+   * Withdraw a removed session from the shell's inventory and open tabs.
+   *
+   * @param id - The removed session's ID.
+   * @param directory - The location of the removed session.
+   */
+  sessionRemoved?(id: string, directory: string): void
   /**
    * Open an existing project's page.
    *
@@ -880,6 +920,20 @@ export interface SessionCloseTarget {
   readonly sessionID: string
 }
 
+/** Decisions that apply before and after each checked conversation tree is removed. */
+export interface SessionRemovalDecisions {
+  /**
+   * Applies decisions that must succeed before deleting this tree.
+   * @param targets - The conversations in the tree about to be deleted.
+   */
+  beforeRemove?(targets: readonly SessionCloseTarget[]): Promise<boolean>
+  /**
+   * Applies decisions after confirmed deletion, independently of the confirmation dialog's lifetime.
+   * @param targets - The conversations in the deleted tree.
+   */
+  afterRemove?(targets: readonly SessionCloseTarget[]): Promise<boolean>
+}
+
 /** Lets a built-in plugin ask for a decision before the shell closes or deletes a conversation. */
 export interface BeforeSessionClose {
   /**
@@ -901,6 +955,12 @@ export interface BeforeSessionClose {
     /** Aborts when the user cancels or after the attempt settles. */
     readonly signal: AbortSignal
   }): Promise<false | void | (() => Promise<boolean>)>
+
+  /**
+   * Collects all decisions for a deletion, then applies them to each tree in the indicated phase.
+   * @param input - The conversations and the lifetime of the confirmation and pre-removal checks.
+   */
+  prepareRemoval?(input: Parameters<BeforeSessionClose["prepare"]>[0]): Promise<false | void | SessionRemovalDecisions>
 }
 
 /**
