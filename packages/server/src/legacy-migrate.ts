@@ -5,9 +5,10 @@ export * as LegacyMigrate from "./legacy-migrate"
 // migrations down the "replay the V1 squash" branch, which drops the v1 tables before `V1Migration` looks for them
 // (spike S4). So the legacy file is only ever read here, with bun:sqlite, and never handed to `Database.layer`. The
 // profile's configuration and own skills stay where they are: OpenCode 2 reads the same channel directory.
-import { Cause, Effect, Fiber, Layer, Option } from "effect"
+import { Cause, Effect, Fiber, Layer, Option, Schema } from "effect"
 import { eq, sql } from "drizzle-orm"
-import { existsSync, renameSync, rmSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import type { Database as SQLiteDatabase } from "bun:sqlite"
 import { Database } from "@opencode/core/database/database"
@@ -23,6 +24,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { LegacyMigrationFailure, LegacyMigrationFailureCode } from "@opencode/schema/legacy-migration-failure"
 import { ProjectID } from "@opencode/schema/project-id"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Flock } from "@opencode/util/flock"
@@ -59,7 +61,40 @@ export type Result =
 
 export class MigrateError extends Error {}
 
-const SIDECARS = ["-wal", "-shm"]
+class StartupError extends MigrateError {
+  readonly code = LegacyMigrationFailureCode
+
+  constructor(
+    readonly source: string,
+    readonly state: (typeof LegacyMigrationFailure.Type)["state"],
+    readonly files: readonly string[],
+    cause: MigrateError,
+  ) {
+    super(
+      state === "unreadable"
+        ? cause.message
+        : `The Loginom AI Agent 0.3.9/0.4 database ${source} could not be migrated, so the server does not start: ${cause.message}`,
+      { cause },
+    )
+  }
+}
+
+const SIDECARS = ["-wal", "-shm"] as const
+const SUFFIXES = ["", ...SIDECARS] as const
+
+const Attempt = Schema.Struct({
+  original: Schema.Array(
+    Schema.Struct({
+      suffix: Schema.Literals(["", "-wal", "-shm"]),
+      inode: Schema.Number,
+      device: Schema.Number,
+      bytes: Schema.Number,
+      modified: Schema.Number,
+    }),
+  ),
+})
+type Attempt = typeof Attempt.Type
+const decodeAttempt = Schema.decodeUnknownOption(Schema.fromJsonString(Attempt))
 
 /** Where the original goes when the new database takes its path. */
 export function backupPath(source: string) {
@@ -71,25 +106,22 @@ export function backupPath(source: string) {
  * schema migrations would drop its sessions and report success (spike S4), and a failed migration stops the start.
  * A missing database passes through only when there is no evidence of an interrupted migration.
  */
-export function guard(file: string) {
+export function guard(file: string, recoverUnrecorded = false) {
   if (file === ":memory:") return Effect.void
   return Effect.gen(function* () {
     const backup = backupPath(file)
-    if (!existsSync(file) && !interrupted(file, backup)) return
+    const recorded = attemptPath(file)
+    if (!existsSync(file) && !interrupted(file, backup) && !existsSync(recorded)) return
     if (typeof Bun === "undefined") {
-      if (existsSync(file)) return
-      return yield* Effect.fail(incomplete(file, backup))
+      if (existsSync(recorded)) return yield* Effect.fail(recordedFailure(file, backup, recorded))
+      if (existsSync(file) && (existsSync(backup) || !hasSidecars(backup))) return
+      return yield* Effect.fail(startupFailure(file, backup, incomplete(file, backup)))
     }
-    const result = yield* migrate({ source: file, target: file, backup }, { startup: true })
+    const result = yield* migrate({ source: file, target: file, backup }, { startup: { recoverUnrecorded } })
     if (result.status === "migrated")
       yield* Effect.logWarning("migrated a Loginom AI Agent 0.3.9/0.4 database before opening it", result.summary)
   }).pipe(
-    Effect.mapError(
-      (error) =>
-        new MigrateError(
-          `The Loginom AI Agent 0.3.9/0.4 database ${file} could not be migrated, so the server does not start: ${error.message}`,
-        ),
-    ),
+    Effect.mapError((error) => (error instanceof StartupError ? error : startupFailure(file, backupPath(file), error))),
   )
 }
 
@@ -97,7 +129,7 @@ export function run(input: Input, onWait?: Flock.Wait): Effect.Effect<Result, Mi
   return migrate(input, { onWait })
 }
 
-function migrate(input: Input, options: { startup?: true; onWait?: Flock.Wait }) {
+function migrate(input: Input, options: { startup?: { recoverUnrecorded: boolean }; onWait?: Flock.Wait }) {
   return Effect.gen(function* () {
     if (typeof Bun === "undefined") return yield* Effect.fail(new MigrateError("migrate runs only in the Bun build"))
     // Imported here, not statically: the Node build of the CLI bundles this module too.
@@ -118,6 +150,45 @@ function migrate(input: Input, options: { startup?: true; onWait?: Flock.Wait })
       }),
       (lease) => Effect.promise(() => lease.release()),
     )
+    const staged = `${target}.migrating`
+    const recorded = attemptPath(target)
+    let original: Attempt["original"] | undefined
+    let legacyConfirmed = false
+    if (options.startup) {
+      if (existsSync(recorded)) return yield* Effect.fail(recordedFailure(target, backup, recorded))
+      const unfinished =
+        (!existsSync(target) && interrupted(target, backup)) ||
+        (!existsSync(backup) && (hasSidecars(backup) || existsSync(staged) || hasSidecars(staged)))
+      if (unfinished) {
+        if (!options.startup.recoverUnrecorded)
+          return yield* Effect.fail(startupFailure(target, backup, incomplete(target, backup)))
+      } else {
+        if (!existsSync(target)) return { status: "missing" as const }
+
+        legacyConfirmed = yield* readOnly(sqlite.Database, target, isLegacy).pipe(
+          Effect.mapError((error) => new StartupError(target, "unreadable", migrationFiles(target, backup), error)),
+        )
+        if (!legacyConfirmed) return { status: "current" as const }
+      }
+
+      original = unfinished ? [] : (originalFiles(source) ?? [])
+      writeAttempt(recorded, { original })
+    }
+
+    const result = yield* migrateLocked(sqlite.Database, { source, target, backup }, legacyConfirmed).pipe(
+      Effect.catchCause((cause) => {
+        const error = describe("migrate failed", Cause.squash(cause))
+
+        return Effect.fail(original ? startupFailure(target, backup, error, original) : error)
+      }),
+    )
+    if (result.status !== "missing") rmSync(recorded, { force: true })
+    return result
+  }).pipe(Effect.scoped, Effect.catchCause(failWith("migrate failed")))
+}
+
+function migrateLocked(Sqlite: typeof SQLiteDatabase, { source, target, backup }: Input, legacyConfirmed: boolean) {
+  return Effect.gen(function* () {
     const inPlace = source === target
     const staged = `${target}.migrating`
     const hasTarget = existsSync(target)
@@ -131,19 +202,15 @@ function migrate(input: Input, options: { startup?: true; onWait?: Flock.Wait })
       if (existsSync(staged)) moveSidecars(target, staged)
       if (hasSidecars(target)) return yield* Effect.fail(incomplete(target, backup))
     }
-    if (options.startup && hasTarget) {
-      const legacy = yield* readOnly(sqlite.Database, target, isLegacy).pipe(Effect.orElseSucceed(() => false))
-      if (!legacy) return { status: "current" as const }
-    }
     const existing =
-      hasTarget && !options.startup
-        ? yield* readOnly(sqlite.Database, target, (db) => ({ next: isNext(db), done: marker(db, source) }))
+      hasTarget && !legacyConfirmed
+        ? yield* readOnly(Sqlite, target, (db) => ({ next: isNext(db), done: marker(db, source) }))
         : undefined
     if (existing?.done) return { status: "already-migrated" as const, summary: existing.done }
     // A profile that never had 0.4 data, once the server has created its database there.
     if (inPlace && existing?.next) return { status: "current" as const }
     if (!hasTarget && hasBackup && existsSync(staged)) {
-      const done = yield* readOnly(sqlite.Database, staged, (db) => marker(db, source)).pipe(
+      const done = yield* readOnly(Sqlite, staged, (db) => marker(db, source)).pipe(
         Effect.orElseSucceed(() => undefined),
       )
       if (done) {
@@ -164,18 +231,15 @@ function migrate(input: Input, options: { startup?: true; onWait?: Flock.Wait })
     const fresh = !existing || inPlace
     const destination = fresh ? staged : target
     if (fresh) removeDatabase(destination)
-    const summary = yield* copy(
-      sqlite.Database,
-      destination,
-      { source, target, ...(inPlace ? { backup } : {}) },
-      legacy,
-    ).pipe(Effect.tapCause(() => Effect.sync(() => fresh && removeDatabase(destination))))
+    const summary = yield* copy(Sqlite, destination, { source, target, ...(inPlace ? { backup } : {}) }, legacy).pipe(
+      Effect.tapCause(() => Effect.sync(() => fresh && removeDatabase(destination))),
+    )
     if (fresh) {
       if (inPlace && !hasBackup) moveDatabase(source, backup)
       moveDatabase(destination, target)
     }
     return { status: "migrated" as const, summary }
-  }).pipe(Effect.scoped, Effect.catchCause(failWith("migrate failed")))
+  })
 }
 
 function copy(
@@ -567,6 +631,82 @@ function hasSidecars(file: string) {
 function interrupted(target: string, backup: string) {
   const staged = `${target}.migrating`
   return [staged, backup].some((file) => existsSync(file) || hasSidecars(file)) || hasSidecars(target)
+}
+
+function attemptPath(target: string) {
+  return `${target}.migration-attempt.json`
+}
+
+function originalFiles(file: string): Attempt["original"] | undefined {
+  try {
+    return SUFFIXES.flatMap((suffix) => {
+      const stat = statSync(file + suffix, { throwIfNoEntry: false })
+      if (!stat) return []
+      if (!stat.isFile()) throw new Error(`Not a file: ${file + suffix}`)
+
+      return [{ suffix, inode: stat.ino, device: stat.dev, bytes: stat.size, modified: stat.mtimeMs }]
+    })
+  } catch {
+    return undefined
+  }
+}
+
+function migrationFiles(target: string, backup: string) {
+  return [target, backup, `${target}.migrating`]
+    .flatMap((file) => SUFFIXES.map((suffix) => file + suffix))
+    .filter(existsSync)
+    .map((file) => path.basename(file))
+}
+
+function complete(file: string, expected: Attempt["original"]) {
+  if (!expected.some(({ suffix }) => suffix === "")) return false
+  const actual = originalFiles(file)
+
+  return (
+    actual?.length === expected.length &&
+    expected.every((item, index) => {
+      const found = actual[index]
+      return (
+        found?.suffix === item.suffix &&
+        found.inode === item.inode &&
+        found.device === item.device &&
+        found.bytes === item.bytes &&
+        (item.suffix === "-shm" || found.modified === item.modified)
+      )
+    })
+  )
+}
+
+function writeAttempt(file: string, data: Attempt) {
+  const temp = `${file}.${randomUUID()}.tmp`
+  writeFileSync(temp, JSON.stringify(data), { flag: "wx", mode: 0o600, flush: true })
+  try {
+    renameSync(temp, file)
+  } finally {
+    rmSync(temp, { force: true })
+  }
+}
+
+function recordedFailure(target: string, backup: string, file: string) {
+  let saved: Attempt | undefined
+  try {
+    saved = Option.getOrUndefined(decodeAttempt(readFileSync(file, "utf8")))
+  } catch {}
+
+  return startupFailure(
+    target,
+    backup,
+    new MigrateError(`The previous migration did not finish. ${incomplete(target, backup).message}`),
+    saved?.original,
+  )
+}
+
+function startupFailure(target: string, backup: string, error: MigrateError, original?: Attempt["original"]) {
+  const files = migrationFiles(target, backup)
+  if (original && complete(target, original)) return new StartupError(target, "preserved", files, error)
+  if (original && complete(backup, original)) return new StartupError(backup, "preserved", files, error)
+
+  return new StartupError(!existsSync(target) && existsSync(backup) ? backup : target, "uncertain", files, error)
 }
 
 function incomplete(target: string, backup: string) {

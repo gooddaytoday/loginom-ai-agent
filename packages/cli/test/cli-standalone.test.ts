@@ -146,9 +146,68 @@ test("migrate leaves a populated 0.4 database untouched while its writer is aliv
   expect(await Bun.file(staged).exists()).toBe(false)
 }, 60_000)
 
-test("migrate reclaims the profile latch of a crashed 0.4 CLI", async () => {
+test.skipIf(process.platform !== "linux")(
+  "migrate reclaims the profile only after the 0.4 runtime exits",
+  async () => {
+    const fixture = await migrationProfile()
+    const owner = await fixture.oldWriter(fixture.deadPid)
+    const entry = path.join(fixture.root, "managed-entry.mjs")
+    await Bun.write(entry, "console.log('ready'); await Bun.sleep(60_000)")
+    const runtime = Bun.spawn([process.execPath, entry], {
+      env: environment(fixture.root, { TMPDIR: fixture.profile.tmp }),
+      stdout: "pipe",
+      stderr: "inherit",
+    })
+    const reader = runtime.stdout.getReader()
+    try {
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain("ready")
+      const before = await Promise.all(["", "-wal"].map((suffix) => fs.readFile(fixture.database + suffix)))
+      const result = await product(fixture.root, ["migrate"])
+      expect(result).toMatchObject({ code: 3, stdout: "" })
+      expect(result.stderr).toContain("PROFILE_BUSY")
+      expect(result.stderr).toContain(String(runtime.pid))
+      expect(await fs.readFile(owner.file, "utf8")).toBe(owner.text)
+      expect(await Promise.all(["", "-wal"].map((suffix) => fs.readFile(fixture.database + suffix)))).toEqual(before)
+      expect(await Bun.file(fixture.backup).exists()).toBe(false)
+      expect(await Bun.file(fixture.staged).exists()).toBe(false)
+    } finally {
+      reader.releaseLock()
+      runtime.kill("SIGKILL")
+      await runtime.exited
+    }
+    await expectRecovered(fixture)
+  },
+  60_000,
+)
+
+test.skipIf(process.platform !== "linux")(
+  "migrate leaves a dead PID's latch when machine identity is unverified",
+  async () => {
+    const fixture = await migrationProfile()
+    const { file, text } = await fixture.oldWriter(fixture.deadPid, { machine: "different-installation" })
+    const result = await product(fixture.root, ["migrate"])
+    expect(result).toMatchObject({ code: 3, stdout: "" })
+    expect(result.stderr).toContain("PROFILE_BUSY")
+    expect(await fs.readFile(file, "utf8")).toBe(text)
+    expect(await Bun.file(fixture.backup).exists()).toBe(false)
+  },
+  60_000,
+)
+
+test("migrate and standalone startup explain a latch with no owner file", async () => {
   const fixture = await migrationProfile()
-  await fixture.oldWriter(fixture.deadPid)
+  const writer = path.join(fixture.profile.root, ".writer")
+  await fs.mkdir(writer, { mode: 0o700 })
+  for (const command of [["migrate"], ["models", "--standalone"]]) {
+    const result = await product(fixture.root, command)
+    expect(result).toMatchObject({ code: 3, stdout: "" })
+    expect(result.stderr).toContain("PROFILE_BUSY")
+    expect(result.stderr).toContain("has no owner file")
+    expect(result.stderr).toContain(`confirm that no process is using this profile before removing ${writer}`)
+    expect(await fs.readdir(writer)).toEqual([])
+    expect(await Bun.file(fixture.backup).exists()).toBe(false)
+  }
+  await fs.rmdir(writer)
   await expectRecovered(fixture)
 }, 60_000)
 
@@ -179,14 +238,25 @@ test("standalone startup recovers a missing database from its backup before open
 }, 60_000)
 
 test("standalone startup leaves the database path free for recovery when only a partial copy exists", async () => {
-  const { root, database, staged } = await migrationProfile()
-  for (const suffix of ["-wal", "-shm", ""]) await fs.rename(database + suffix, path.join(root, "original.db" + suffix))
+  const { root, database, staged, ids } = await migrationProfile()
+  const original = path.join(root, "original.db")
+  for (const suffix of ["-wal", "-shm", ""]) await fs.rename(database + suffix, original + suffix)
   await Bun.write(staged, "interrupted migration")
   const models = await product(root, ["models", "--standalone"])
-  expect(models.code).not.toBe(0)
+  expect(models.code).toBe(1)
   expect(models.stderr).toContain("Incomplete database migration")
+  expect(JSON.parse(models.stderr.trimEnd().split("\n").at(-1) ?? "")).toEqual({
+    code: "LEGACY_MIGRATION_FAILED",
+    source: database,
+    state: "uncertain",
+    files: [path.basename(staged)],
+  })
   expect(await Bun.file(database).exists()).toBe(false)
   expect(await Bun.file(staged).text()).toBe("interrupted migration")
+  const recovered = await product(root, ["migrate", original])
+  expect(recovered).toMatchObject({ code: 0, stderr: "" })
+  expect(sessionIds(database, "session_v2")).toEqual(ids)
+  expect(sessionIds(original, "session")).toEqual(ids)
 }, 60_000)
 
 test.skipIf(process.platform === "win32")(
@@ -474,8 +544,10 @@ async function migrationProfile() {
     { env: environment(root), stdout: "pipe", stderr: "inherit" },
   )
   const reader = child.stdout.getReader()
+  let deadIdentity: Awaited<ReturnType<typeof legacyLinuxIdentity>>
   try {
     expect(new TextDecoder().decode((await reader.read()).value)).toContain("committed")
+    deadIdentity = await legacyLinuxIdentity(child.pid)
   } finally {
     reader.releaseLock()
     child.kill("SIGKILL")
@@ -493,21 +565,38 @@ async function migrationProfile() {
     deadPid: child.pid,
     backup: path.join(profile.data, "loginom-ai-agent.v1-backup.db"),
     staged: database + ".migrating",
-    async oldWriter(pid: number) {
+    async oldWriter(pid: number, overrides?: { machine: string }) {
       const writer = path.join(profile.root, ".writer")
       await fs.mkdir(writer, { mode: 0o700 })
-      await fs.writeFile(
-        path.join(writer, "owner"),
-        JSON.stringify({
-          format: "loginom-cli-writer",
-          version: 1,
-          pid,
-          nonce: "legacy",
-          host: os.hostname(),
-          platform: process.platform,
-        }),
-      )
+      const file = path.join(writer, "owner")
+      const text = JSON.stringify({
+        format: "loginom-cli-writer",
+        version: 1,
+        pid,
+        nonce: "legacy",
+        start: Date.now(),
+        host: os.hostname(),
+        platform: process.platform,
+        ...(pid === child.pid ? deadIdentity : await legacyLinuxIdentity(pid)),
+        ...overrides,
+      })
+      await fs.writeFile(file, text)
+      return { file, text }
     },
+  }
+}
+
+async function legacyLinuxIdentity(pid: number) {
+  if (process.platform !== "linux") return
+  const [machine, boot, namespace, stat] = await Promise.all([
+    fs.readFile("/etc/machine-id", "utf8").catch(() => fs.readFile("/var/lib/dbus/machine-id", "utf8")),
+    fs.readFile("/proc/sys/kernel/random/boot_id", "utf8"),
+    fs.readlink("/proc/self/ns/pid"),
+    fs.readFile(`/proc/${pid}/stat`, "utf8"),
+  ])
+  return {
+    machine: machine.trim(),
+    linux: { boot: boot.trim(), namespace, ticks: stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] },
   }
 }
 
