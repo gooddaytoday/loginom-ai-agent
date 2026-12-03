@@ -74,14 +74,16 @@ export function canRecover(outcome: Outcome, action?: Action) {
 
 export function transition(state: State, event: Event): State {
   if (event.kind === "refresh") {
+    // A status read can precede admission of a write whose response was lost.
+    if (
+      (state.kind === "ready" || state.kind === "opening") &&
+      (state.failure === "unconfirmed" || state.outcome.kind.startsWith("pending"))
+    ) return state
+
     if (state.kind === "opening" || state.kind === "working")
       return state.refreshOnCompletion ? state : { ...state, refreshOnCompletion: true }
 
-    // A status read can precede admission of a write whose response was lost.
-    if (state.kind !== "ready" || state.failure === "unconfirmed" || state.outcome.kind.startsWith("pending"))
-      return state
-
-    return initial
+    return state.kind === "ready" ? initial : state
   }
 
   if (state.kind === "loading") return event.kind === "loaded" ? { ...state, kind: "ready", outcome: event.outcome } : state

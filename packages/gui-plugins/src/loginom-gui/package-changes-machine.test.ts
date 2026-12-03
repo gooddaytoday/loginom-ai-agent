@@ -98,6 +98,18 @@ test("a remounted card with a lost save reply still requires checking the save",
   expect(transition(lost, { kind: "start", action: "checkSave" })).toMatchObject({ kind: "working", action: "checkSave" })
 })
 
+test("returning during Open keeps an unconfirmed write locked", () => {
+  const confirming = transition(ready({ kind: "draft" }), { kind: "start", action: "replace" })
+  const replacing = transition(confirming, { kind: "confirmed" })
+  const uncertain = transition(replacing, { kind: "failure", failure: "unconfirmed" })
+  const opening = transition(uncertain, { kind: "open" })
+  const remounted = transition(opening, { kind: "refresh" })
+  const opened = transition(remounted, { kind: "opened", ok: true })
+
+  expect(opened).toMatchObject({ kind: "ready", outcome: { kind: "draft" }, failure: "unconfirmed" })
+  expect(transition(opened, { kind: "start", action: "save" })).toBe(opened)
+})
+
 test("a known save denial leaves the draft available for a later authorized save", () => {
   const saving = transition(ready({ kind: "draft" }), { kind: "start", action: "save" })
   const denied = transition(saving, { kind: "failure", failure: "saveForbidden" })
