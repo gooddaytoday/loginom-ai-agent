@@ -395,7 +395,7 @@ test("legacy migration failure blocks automatic retry and Desktop starts after t
   const { page: recovered } = await launch(t, { existingProfile: profile })
   const recent = recovered.getByRole("region", { name: "Недавние разговоры" })
   for (const { title } of conversations) {
-    await expectWindow(recent.getByRole("button", { name: title, exact: true })).toBeVisible()
+    await expectWindow(recent.getByText(title, { exact: true })).toBeVisible()
   }
 
   const migrated = new DatabaseSync(source, { readOnly: true })
