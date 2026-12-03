@@ -135,6 +135,7 @@ const config = JSON.stringify({
 })
 
 const desktopConfig = join(home, "desktop-config")
+const desktopConfigFile = join(desktopConfig, "loginom-ai-agent.json")
 const desktopDb = join(home, "desktop", Product.database)
 const desktopEnv = {
   ...env,
@@ -157,7 +158,7 @@ const migrations = []
 try {
   await mkdir(desktopConfig)
   await mkdir(dirname(desktopDb))
-  await Bun.write(join(desktopConfig, "loginom-ai-agent.json"), config)
+  await Bun.write(desktopConfigFile, config)
   const service = Bun.spawn([desktopService, "serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"], {
     cwd: project,
     env: desktopEnv,
@@ -180,6 +181,7 @@ try {
   assert.equal(info.capabilities.persistentPty, true, "Desktop service has the bundled PTY")
   const desktopSession = createdSession(await desktopApi(url, "POST"))
   const desktopState = await desktopApi(url, "GET")
+  const desktopSettings = await Bun.file(desktopConfigFile).text()
   assert.ok(JSON.stringify(desktopState).includes(desktopSession.data.id))
 
   const { destination, launcher } = JSON.parse(await run("install", installer("install")))
@@ -261,6 +263,7 @@ try {
         await Bun.write(configFile, config)
         const marker = `G12 original session ${oldVersion}`
         await turn(`legacy-${oldVersion}`, marker, legacy, profile.root)
+        const settings = await Bun.file(configFile).text()
         const dbPath = join(profile.data, Product.database)
         const db = new Database(dbPath, { readonly: true })
         let session
@@ -286,13 +289,14 @@ try {
             "migrated history reached the local model",
           )
         }
-        assert.equal(await Bun.file(configFile).text(), config)
+        assert.equal(await Bun.file(configFile).text(), settings)
         await assert.rejects(lstat(join(profile.root, ".writer")), { code: "ENOENT" })
         migrations.push({
           oldVersion,
           oldHash,
           session,
-          profile: profile.root,
+          configFile,
+          settings,
           database: dbPath,
           backup,
           before,
@@ -311,12 +315,12 @@ try {
     await assert.rejects(lstat(file), { code: "ENOENT" }, file)
   for (const migration of migrations) {
     assert.equal(await hash(migration.backup), migration.before)
-    assert.equal(await Bun.file(join(migration.profile, "config/loginom-ai-agent.json")).text(), config)
+    assert.equal(await Bun.file(migration.configFile).text(), migration.settings)
     assert.equal(await hash(migration.database), migration.after)
   }
   assert.deepEqual(await desktopApi(url, "GET"), desktopState)
   assert.deepEqual(desktopInfo(await desktopApi(url, "GET", "/api/info")), info)
-  assert.equal(await Bun.file(join(desktopConfig, "loginom-ai-agent.json")).text(), config)
+  assert.equal(await Bun.file(desktopConfigFile).text(), desktopSettings)
   console.log(
     JSON.stringify({
       version,
