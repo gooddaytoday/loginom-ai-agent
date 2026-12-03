@@ -91,9 +91,13 @@ test("migrate preserves ordered cards and evidence from the source map", (t) => 
 function mapFixture(t, rows, areaText = rows.map((row) => `## ${row.split("\t")[0]}`).join("\n")) {
   const dir = temporaryDirectory(t)
   mkdirSync(join(dir, "areas"))
-  writeFileSync(join(dir, "index.tsv"), [header, ...rows, ""].join("\n"))
+  writeIndex(dir, rows)
   writeFileSync(join(dir, "areas/storage.md"), `# Хранилище\n\n${areaText}\n`)
   return dir
+}
+
+function writeIndex(dir, rows) {
+  writeFileSync(join(dir, "index.tsv"), [header, ...rows, ""].join("\n"))
 }
 
 const row = (id, status, { priority = "2", failCount = "0", pr = "-", sha = "-", regressionSha = "-",
@@ -109,6 +113,8 @@ test("lint validates the TSV and the exact card in its area", (t) => {
     [[row("FILES-01", "Ожидает")], undefined, /invalid status/],
     [[valid.replace(/^FILES-01\tstorage/, "FILES-01\toutside")], undefined, /invalid area/],
     [[row("FILES-01", "Принято", { failCount: "-1" })], undefined, /invalid fail_count/],
+    [[row("FILES-01", "Принято", { sha: "abc" })], undefined, /invalid sha/],
+    [[row("FILES-01", "Принято", { regressionSha: "abcdef" })], undefined, /invalid regression_sha/],
     [[row("FILES-01", "Отложено", { defect: "OTHER_DEFECT" })], undefined, /invalid defect_class/],
     [[valid], "## FILES-010", /missing FILES-01 in areas\/storage.md/],
     [[valid + "\t-"], undefined, /expected 11 columns/],
@@ -123,11 +129,22 @@ test("lint validates the TSV and the exact card in its area", (t) => {
 test("lint rejects private tracker URLs anywhere in the map without printing the address", (t) => {
   const dir = mapFixture(t, [row("FILES-01", "Поддержано")])
   mkdirSync(join(dir, "evidence"))
-  writeFileSync(join(dir, "evidence", "notes.txt"), `See ${tracker}LAB-1`)
-  const result = run(dir, "lint", dir)
-  assert.equal(result.status, 1, result.stderr)
-  assert.match(result.stderr, /evidence\/notes.txt: private tracker URL/)
-  assert.ok(!result.stderr.includes(tracker))
+  const notes = join(dir, "evidence", "notes.txt")
+  for (const address of [
+    `${tracker}LAB-1`,
+    "https://tracker.example.invalid/lab/issues",
+    "https://tracker.example.invalid/lab/squads/sample",
+    "https://tracker.example.invalid/lab%2Fissues/LAB-1",
+  ]) {
+    writeFileSync(notes, `See [tracker](${address})`)
+    const result = run(dir, "lint", dir)
+    assert.equal(result.status, 1, address)
+    assert.match(result.stderr, /evidence\/notes.txt: private tracker URL/)
+    assert.ok(!result.stderr.includes(address))
+  }
+  writeFileSync(notes, "See https://docs.example.invalid/lab/issues-guide")
+  const clean = run(dir, "lint", dir)
+  assert.equal(clean.status, 0, clean.stderr)
 })
 
 function git(dir, ...args) {
@@ -222,8 +239,9 @@ test("next opens regression at five pending acceptances or when other work is ex
   }
 })
 
-test("next uses the merge into loginom as the exact regression cutoff", (t) => {
-  const dir = temporaryDirectory(t)
+test("next uses the map repository merge as the exact regression cutoff from another directory", (t) => {
+  const dir = mapFixture(t, [])
+  const outside = temporaryDirectory(t)
   git(dir, "init", "-q")
   git(dir, "config", "user.name", "Map Fixture")
   git(dir, "config", "user.email", "map@example.invalid")
@@ -237,7 +255,7 @@ test("next uses the merge into loginom as the exact regression cutoff", (t) => {
   const inbound = commit("merge from loginom into the team branch", team, cutoff)
   git(dir, "update-ref", "refs/remotes/origin/loginom", cutoff)
   git(dir, "update-ref", "HEAD", inbound)
-  const map = mapFixture(t, [
+  writeIndex(dir, [
     row("FILES-01", "Принято", { sha: delivered }),
     row("FILES-04", "Принято", { sha: teamPassed, regressionSha: teamPassed }),
     row("FILES-02", "Принято", { sha: team }),
@@ -248,19 +266,45 @@ test("next uses the merge into loginom as the exact regression cutoff", (t) => {
     [[], ["FILES-04", "FILES-02"]],
     [["--last-loginom-merge-sha", base], ["FILES-01", "FILES-04", "FILES-02", "FILES-03"]],
   ]) {
-    const result = run(dir, "next", map, ...args)
+    const result = run(outside, "next", dir, ...args)
     assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(JSON.parse(result.stdout), { action: "OPEN_LINEAR_REGRESSION", rows: expected })
   }
-  const unknown = run(dir, "next", map, "--last-loginom-merge-sha", "1234567890")
+  const unknown = run(outside, "next", dir, "--last-loginom-merge-sha", "1234567890")
   assert.equal(unknown.status, 1, unknown.stderr)
   assert.match(unknown.stderr, /unknown loginom merge SHA/)
 
-  const noPending = mapFixture(t, [
+  writeIndex(dir, [
     row("FILES-01", "Принято", { sha: delivered }),
     row("FILES-04", "Принято", { sha: teamPassed, regressionSha: teamPassed }),
   ])
-  const idle = run(dir, "next", noPending)
+  const idle = run(outside, "next", dir)
   assert.equal(idle.status, 0, idle.stderr)
   assert.deepEqual(JSON.parse(idle.stdout), { action: "IDLE" })
+
+  writeIndex(dir, [row("FILES-01", "Принято", { sha: "1234567890" })])
+  for (const loginom of [cutoff, base]) {
+    git(dir, "update-ref", "refs/remotes/origin/loginom", loginom)
+    const unknownCard = run(outside, "next", dir)
+    assert.equal(unknownCard.status, 1, unknownCard.stderr)
+    assert.equal(unknownCard.stdout, "")
+    assert.match(unknownCard.stderr, /cannot verify accepted commit for FILES-01/)
+  }
+  writeIndex(dir, [row("FILES-01", "Принято", { sha: delivered })])
+  const noMerge = run(outside, "next", dir)
+  assert.equal(noMerge.status, 0, noMerge.stderr)
+  assert.deepEqual(JSON.parse(noMerge.stdout), { action: "OPEN_LINEAR_REGRESSION", rows: ["FILES-01"] })
+})
+
+test("next refuses to select a regression when origin/loginom is missing", (t) => {
+  const dir = mapFixture(t, [])
+  git(dir, "init", "-q")
+  const accepted = git(dir, "-c", "user.name=Map Fixture", "-c", "user.email=map@example.invalid",
+    "commit-tree", git(dir, "write-tree"), "-m", "accepted")
+  writeIndex(dir, [row("FILES-01", "Принято", { sha: accepted })])
+
+  const result = run(dir, "next", dir)
+  assert.equal(result.status, 1, result.stderr)
+  assert.equal(result.stdout, "")
+  assert.match(result.stderr, /cannot resolve origin\/loginom/)
 })

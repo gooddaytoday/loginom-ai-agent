@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+from urllib.parse import unquote
 
 
 FIELDS = "id area status priority fail_count pr sha regression_sha prev_status issue_id defect_class".split()
@@ -30,6 +31,8 @@ STATUSES = {"Поддержано", "Частично", "Подтверждён�
 DEFECT_CLASSES = {"-", "DEFECT_DATA_LOSS", "DEFECT_SYSTEM"}
 ISSUE_ID = re.compile(r"\bLAB-[0-9]+\b")
 PRIVATE_TRACKER = re.compile(r"https?://[^/\s<>()]+/lab/issues/[^\s<>()\]`|]+", re.IGNORECASE)
+HTTP_PATH = re.compile(r"https?://[^/\s<>()`|?#]+(/[^\s<>()\[\]`|?#]*)", re.IGNORECASE)
+TRACKER_PATH = re.compile(r"/lab/(?:issues|squads|agents|runtimes|projects|tasks|workspaces)(?:/|$)", re.IGNORECASE)
 REFERENCE = re.compile(r"\[([^\]\n]+)\]\[([^\]\n]+)\]")
 REFERENCE_DEFINITION = re.compile(r"^\[([^\]\n]+)\]: (\S+).*", re.MULTILINE)
 
@@ -140,8 +143,8 @@ def index_rows(index):
             "priority": row["priority"] in {"-", "1", "2"},
             "fail_count": re.fullmatch(r"[0-9]+", row["fail_count"]),
             "pr": re.fullmatch(r"-|[1-9][0-9]*", row["pr"]),
-            "sha": re.fullmatch(r"-|[0-9a-f]{3,64}", row["sha"]),
-            "regression_sha": re.fullmatch(r"-|[0-9a-f]{3,64}", row["regression_sha"]),
+            "sha": re.fullmatch(r"-|[0-9a-f]{7,64}", row["sha"]),
+            "regression_sha": re.fullmatch(r"-|[0-9a-f]{7,64}", row["regression_sha"]),
             "prev_status": row["prev_status"] in STATUSES | {"-", "REGRESSION_DEFECT"},
             "issue_id": row["issue_id"] == "-" or ISSUE_ID.fullmatch(row["issue_id"]),
             "defect_class": row["defect_class"] in DEFECT_CLASSES,
@@ -160,7 +163,7 @@ def lint(files):
         raise ValueError("missing index.tsv")
     areas = {}
     for name, content in files.items():
-        if PRIVATE_TRACKER.search(content):
+        if any(TRACKER_PATH.match(unquote(path)) for path in HTTP_PATH.findall(content)):
             raise ValueError(f"{name}: private tracker URL")
         if name.startswith("areas/") and name.endswith(".md"):
             card_ids = set(CARD_HEADING.findall(content))
@@ -192,22 +195,40 @@ def staged_files(directory):
     return files
 
 
-def regression_candidates(rows, last_merge):
+def regression_candidates(directory, rows, last_merge):
     accepted = [row for row in rows if row["status"] == "Принято"]
     if last_merge is not None:
-        cutoff = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{last_merge}^{{commit}}", check=False)
+        cutoff = git("-C", directory, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                     f"{last_merge}^{{commit}}", check=False)
         if cutoff.returncode != 0:
             raise ValueError("unknown loginom merge SHA")
     elif any(row["sha"] != "-" for row in accepted):
-        cutoff = git("log", "--first-parent", "--merges", "-1", "--format=%H", "origin/loginom", "--", check=False)
+        cutoff = git("-C", directory, "log", "--first-parent", "--merges", "-1", "--format=%H",
+                     "refs/remotes/origin/loginom", "--", check=False)
+        if cutoff.returncode != 0:
+            raise ValueError("cannot resolve origin/loginom")
     else:
         return accepted
     sha = cutoff.stdout.decode("ascii").strip()
-    return [row for row in accepted if not sha or row["sha"] == "-"
-            or git("merge-base", "--is-ancestor", row["sha"], sha, check=False).returncode != 0]
+    candidates = []
+    for row in accepted:
+        if row["sha"] != "-":
+            if sha:
+                ancestry = git("-C", directory, "merge-base", "--is-ancestor", row["sha"], sha, check=False)
+                if ancestry.returncode == 0:
+                    continue
+                if ancestry.returncode != 1:
+                    raise ValueError(f"cannot verify accepted commit for {row['id']}")
+            else:
+                commit = git("-C", directory, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                             f"{row['sha']}^{{commit}}", check=False)
+                if commit.returncode != 0:
+                    raise ValueError(f"cannot verify accepted commit for {row['id']}")
+        candidates.append(row)
+    return candidates
 
 
-def next_action(rows, last_merge):
+def next_action(directory, rows, last_merge):
     for action, matches in (
         ("OWNER_STOP_DEFECT", lambda row: row["defect_class"] == "DEFECT_DATA_LOSS" and row["status"] != "Принято"),
         ("CANDIDATE_PIPELINE", lambda row: row["status"] == "Кандидат"),
@@ -216,7 +237,7 @@ def next_action(rows, last_merge):
     ):
         if row := next((row for row in rows if matches(row)), None):
             return {"action": action, "row_id": row["id"]}
-    candidates = regression_candidates(rows, last_merge)
+    candidates = regression_candidates(directory, rows, last_merge)
     pending_count = sum(row["regression_sha"] == "-" for row in candidates)
     if pending_count < 5:
         for priority in ("1", "2"):
@@ -256,7 +277,7 @@ def main():
         else:
             rows = index_rows((args.directory / "index.tsv").read_text(encoding="utf-8"))
             result = ({field: Counter(row[field] for row in rows) for field in ("status", "priority")}
-                      if args.command == "summary" else next_action(rows, args.last_loginom_merge_sha))
+                      if args.command == "summary" else next_action(args.directory, rows, args.last_loginom_merge_sha))
             print(json.dumps(result, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
