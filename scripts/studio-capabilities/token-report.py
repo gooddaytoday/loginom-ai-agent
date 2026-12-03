@@ -63,6 +63,8 @@ def main():
     options = parser.parse_args()
     if options.since_hours < 0:
         parser.error("--since-hours must be nonnegative")
+    if options.workspaces_root.is_symlink():
+        parser.error("workspaces root must not be a symlink")
     if not options.workspaces_root.is_dir():
         parser.error("workspaces root must be a directory")
     cutoff = time.time() - options.since_hours * 3600 if options.since_hours else None

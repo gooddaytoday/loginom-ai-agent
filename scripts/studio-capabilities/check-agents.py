@@ -10,7 +10,7 @@ import sys
 
 UPDATE_FLAGS = {
     "model": "--model",
-    "thinking_level": "--thinking",
+    "thinking_level": "--thinking-level",
     "service_tier": "--service-tier",
     "runtime_id": "--runtime-id",
 }
@@ -59,9 +59,12 @@ def desired_profiles(roles, runtimes, skills, apply):
         desired = {field: role[field] for field in UPDATE_FLAGS if field != "runtime_id" and field in role}
         if not all(isinstance(value, str) for value in desired.values()):
             raise ValueError(f"{name}: model, thinking level and service tier must be strings")
+        provider = role.get("provider")
+        if desired.get("service_tier") and provider != "codex" and (apply or "provider" in role):
+            raise ValueError(f"{name}: nonempty service_tier requires provider codex")
         if "runtime_name" in role:
             runtime = require_row(runtimes, "runtime", role["runtime_name"])
-            if runtime.get("provider") != role.get("provider"):
+            if runtime.get("provider") != provider:
                 raise ValueError(f"{name}: unexpected runtime provider")
             if apply and runtime.get("status") != "online":
                 raise ValueError(f"{name}: intended runtime is not online")

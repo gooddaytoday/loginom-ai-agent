@@ -77,10 +77,15 @@ if args[1:] == ["list", "--output", "json"]:
     print(json.dumps(state[table]))
 elif args[:2] == ["agent", "update"]:
     agent = next(agent for agent in state["agents"] if agent["id"] == args[2])
-    flags = {"--model": "model", "--thinking": "thinking_level",
+    flags = {"--model": "model", "--thinking-level": "thinking_level",
              "--service-tier": "service_tier", "--runtime-id": "runtime_id"}
-    for index in range(3, len(args), 2):
-        agent[flags[args[index]]] = args[index + 1]
+    updates = args[3:]
+    if len(updates) % 2 or any(flag not in flags for flag in updates[::2]):
+        raise SystemExit(2)
+    for flag, value in zip(updates[::2], updates[1::2]):
+        agent[flags[flag]] = value
+    if "--service-tier" in updates[::2] and agent["service_tier"] and agent["runtime_id"] == "runtime-cursor":
+        raise SystemExit(2)
     if state.get("replace_after_update"):
         agent["id"] = "replacement-agent"
     state["writes"].append(args)
@@ -126,7 +131,10 @@ test("apply reconciles profile and skills drift, then verifies the resulting con
   assert.equal(result.status, 0, result.stderr + result.stdout)
   const state = fixture.state()
   assert.equal(state.writes.length, 3)
-  assert.deepEqual(state.writes[0].slice(0, 3), ["agent", "update", "agent-2"])
+  assert.deepEqual(state.writes[0], [
+    "agent", "update", "agent-2",
+    "--model", "gpt-6.2-sol", "--thinking-level", "high", "--service-tier", "default", "--runtime-id", "runtime-codex",
+  ])
   assert.deepEqual(state.writes[1].slice(0, 5), ["agent", "skills", "set", "agent-2", "--skill-ids"])
   assert.deepEqual(state.writes[2], ["agent", "update", "agent-4", "--service-tier", ""])
   assert.ok(state.reads >= 6, "must recheck agent status before each write and verify afterward")
@@ -165,6 +173,20 @@ test("apply refuses to write when a target, skill, runtime or idle status cannot
       assert.deepEqual(fixture.state().writes, [])
     })
   }
+})
+
+test("apply rejects a nonempty Cursor tier before writing any profile", (t) => {
+  const fixture = multicaFixture(t, (state) => {
+    state.agents[0].service_tier = "priority"
+  })
+  const spec = json(join(temp(t), "agents.json"), [
+    { name: "Координатор Studio", provider: "codex", service_tier: "default" },
+    { name: "Ревьюер кода Cursor", provider: "cursor", service_tier: "default" },
+  ])
+  const check = run(checkAgents, "--spec", spec, "--multica-cmd", fixture.command, "--apply")
+  assert.equal(check.status, 2, check.stderr + check.stdout)
+  assert.deepEqual(fixture.state().writes, [])
+  assert.match(check.stderr, /Ревьюер кода Cursor.*service_tier requires provider codex/)
 })
 
 test("apply checks idle status again before the separate skills write", (t) => {
@@ -246,4 +268,18 @@ test("token report filters by rollout mtime and stays inside the two supported w
   const all = run(tokenReport, dir, "--since-hours", "0")
   assert.equal(all.status, 0, all.stderr)
   assert.equal(all.stdout.trim(), "input=60 cached=0 uncached=60 output=0 reasoning=0 sessions=3")
+})
+
+test("token report rejects a symlink passed as its workspaces root", (t) => {
+  const dir = temp(t)
+  const target = temp(t)
+  const sessions = join(target, "lab-3108-fixture/codex-home/sessions/2026/12/03")
+  mkdirSync(sessions, { recursive: true })
+  writeFileSync(join(sessions, "rollout-fixture.jsonl"), tokenEvent(10, 0, 0, 0))
+  const root = join(dir, "linked-workspaces")
+  symlinkSync(target, root)
+  const check = run(tokenReport, root)
+  assert.equal(check.status, 2, check.stderr + check.stdout)
+  assert.match(check.stderr, /workspaces root.*symlink/)
+  assert.equal(check.stdout, "")
 })
