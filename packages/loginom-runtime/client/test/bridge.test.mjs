@@ -146,53 +146,46 @@ test('observation usage is a separate bounded hint and never changes the authori
 });
 
 const testBudgetMs = 60_000;
-// Full protocol runs compile schemas and verify the journal. Leave 5 s for
-// the parent to report child failures before the test times out.
+// Independent budgets for fixture startup/prepare, journal redaction and MCP schema compilation.
+const startupBudgetMs = 20_000;
+// Three journal children sharing one CPU took up to 46 seconds end to end.
+const journalBudgetMs = 55_000;
 const protocolBudgetMs = testBudgetMs - 5_000;
-const startupRejectionBudgetMs = 20_000;
-const catalogFaults = [
-  { fault: 'initialize-one', budgetMs: protocolBudgetMs },
-  { fault: 'list-one', budgetMs: protocolBudgetMs },
-  { fault: 'read-one', budgetMs: protocolBudgetMs },
-  // These children finish when startup rejects, before exercising the protocol.
-  { fault: 'list-two', budgetMs: startupRejectionBudgetMs },
-  { fault: 'read-two', budgetMs: startupRejectionBudgetMs },
-  { fault: 'list-semantic', budgetMs: startupRejectionBudgetMs },
-];
+const catalogFaults = ['initialize-one', 'list-one', 'read-one', 'list-two', 'read-two', 'list-semantic'];
 
 test('bridge child budgets fit the parent test timeout', () => {
-  const childBudgets = [protocolBudgetMs, ...catalogFaults.map(({ budgetMs }) => budgetMs)];
-  assert.ok(childBudgets.every(budgetMs => budgetMs < testBudgetMs));
+  assert.ok([startupBudgetMs, journalBudgetMs, protocolBudgetMs].every(budgetMs => budgetMs < testBudgetMs));
 });
 
-// Module mocks are isolated to this child process, so actual SDK and bridge
-// imports used by the other suites retain their original implementations.
-for (const { fault, budgetMs } of catalogFaults) {
-  test(`bridge startup ${fault}: retry only catalog reads before a single prepare`, { timeout: testBudgetMs }, async () => {
-    const environment = { ...process.env, LOGINOM_TEST_CATALOG_FAULT: fault };
-    delete environment.NODE_TEST_CONTEXT;
-    const result = await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--test',
-      fileURLToPath(new URL('./support/bridge-contract.mjs', import.meta.url))],
-    { timeout: budgetMs, env: environment });
-    assert.match(result.stdout, /pass 1/); assert.match(result.stdout, /fail 0/);
-  });
-}
-
-test('bridge keeps application feedback recoverable over the MCP protocol', { timeout: testBudgetMs }, async () => {
-  const environment = { ...process.env, ...desktopEnvironment, DOCK_TEST_SECRET: 'must-not-reach-browser' };
+// One process per scenario keeps module mocks away from the rest of the suite.
+async function runBridgeContract(scenario, timeout) {
+  const environment = { ...process.env, ...desktopEnvironment, DOCK_TEST_SECRET: 'must-not-reach-browser',
+    LOGINOM_TEST_BRIDGE_SCENARIO: scenario };
   delete environment.NODE_TEST_CONTEXT;
   let result;
   try {
     result = await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--test',
-      fileURLToPath(new URL('./support/bridge-contract.mjs', import.meta.url))], { timeout: protocolBudgetMs, env: environment });
+      '--test-isolation=none', fileURLToPath(new URL('./support/bridge-contract.mjs', import.meta.url))],
+    { timeout, env: environment });
   } catch (error) {
     const redactor = createRedactor();
     const diagnostic = redactor.text(`stdout:\n${String(error.stdout ?? '')}\nstderr:\n${String(error.stderr ?? '')}`).slice(0, 16000);
-    assert.fail(`Bridge protocol test subprocess failed (${error.code ?? error.signal ?? 'unknown'}).\n${diagnostic}`);
+    assert.fail(`Bridge ${scenario} subprocess failed (${error.code ?? error.signal ?? 'unknown'}).\n${diagnostic}`);
   }
   assert.match(result.stdout, /pass 1/);
   assert.match(result.stdout, /fail 0/);
-});
+}
+
+for (const fault of catalogFaults) {
+  test(`bridge startup ${fault}: retry only catalog reads before a single prepare`, { timeout: testBudgetMs },
+    () => runBridgeContract(fault, startupBudgetMs));
+}
+
+test('bridge keeps application feedback recoverable over the MCP protocol', { timeout: testBudgetMs },
+  () => runBridgeContract('protocol', protocolBudgetMs));
+
+test('bridge journal preserves safe native errors and redacts private details', { timeout: testBudgetMs },
+  () => runBridgeContract('journal', journalBudgetMs));
 
 test('bridge replays dock_prepare with reordered graph_navigation keys', async t => {
   const { resources } = await createBundledSkillFixture(t);

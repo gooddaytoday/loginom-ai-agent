@@ -94,8 +94,14 @@ export async function verifyBundledSkills(resources, { mode = 'installed' } = {}
       }
     }
   }
-  return skills.map(skill => ({ ...skill, directory: join(root, 'skills', skill.name),
-    location: join(root, 'skills', skill.name, 'SKILL.md'), content: contents.get('skills/' + skill.name + '/SKILL.md') }));
+  return skills.map(skill => {
+    const prefix = 'skills/' + skill.name + '/';
+    const references = Object.fromEntries(skill.files
+      .filter(file => file.path.startsWith(prefix + 'references/') && file.path.endsWith('.md'))
+      .map(file => [file.path.slice(prefix.length), contents.get(file.path)]));
+    return { ...skill, directory: join(root, 'skills', skill.name),
+      location: join(root, 'skills', skill.name, 'SKILL.md'), content: contents.get(prefix + 'SKILL.md'), references };
+  });
 }
 
 function requireResource(root, skill, parent, target, listed, allowedMissing) {

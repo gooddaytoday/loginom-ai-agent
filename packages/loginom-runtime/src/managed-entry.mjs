@@ -244,6 +244,8 @@ async function handle(message) {
         throw Error("LOGINOM_START_INVALID")
       if (input.packageUpload !== undefined && (!packageReader || packageScan || input.packageFolder !== "/user" || input.packageQuery !== undefined))
         throw Error("LOGINOM_START_INVALID")
+      if (input.packageDownload !== undefined && (input.packageDownload !== true || input.packagePath === undefined))
+        throw Error("LOGINOM_START_INVALID")
       if (input.packagePath !== undefined && (!packageReader || packageScan || input.packageQuery !== undefined
           || input.packageUpload !== undefined || !packageReader.isPackageFolder(input.packagePath)
           || !input.packagePath.startsWith(input.packageFolder + "/") || !/\.lgp$/i.test(input.packagePath)))
@@ -316,6 +318,7 @@ async function handle(message) {
           const packageBytes = await loginBrowser({ ...login, validationLogout: true, reportSessionLimit: true,
             readAuthenticated: (page, readDeadline) => packageReader.readStoredPackage(page, {
               ...owner, path: input.packagePath, signal: state.startupController.signal, deadline: readDeadline,
+              unsizedStream: input.packageDownload === true,
             }),
           })
           send({ id: message.id, result: { packageBytes, protocol: 1, generation: input.generation } })
@@ -590,6 +593,23 @@ async function handle(message) {
       await state.placingWindow
       if (state.closing) throw Error("LOGINOM_RUNTIME_CLOSING")
     }
+    if (message.operation === "packageCopy.rollback") {
+      if (state.controller || state.nodeOutput || state.packageAction || state.packageReleased) throw Error("LOGINOM_CALL_BUSY")
+      const { controller } = reserveBrowserCall()
+      try {
+        if (state.placingWindow) await state.placingWindow
+        controller.signal.throwIfAborted()
+        if (state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup())
+          throw Error("LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED")
+        send({ id:message.id, result:await state.bridge.rollbackPackageCopy(message.input, controller.signal) })
+      } catch (error) {
+        if (!(error instanceof PackageCopyError) || error.code !== "rollback_path_occupied") throw error
+        send({ id:message.id, result:{ failure:{code:error.code, data:error.data} } })
+      } finally {
+        state.controller = undefined
+      }
+      return
+    }
     if (message.operation === "packageCopy") {
       const { action, ...input } = message.input ?? {}
       if (!["save-version", "check-save", "undo-save", "replace-original", "restore-previous", "discard", "open"].includes(action))
@@ -637,7 +657,8 @@ async function handle(message) {
         })
         if (intent.effect === "save") {
           const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
-          intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath)
+          intent.baseline.savedDigest = await savedCopyDigest(state.browser, intent.baseline.packagePath,
+            { origin: state.owner.origin, username: state.owner.account })
         }
         controller.signal.throwIfAborted()
         send({ id: message.id, result: intent })
@@ -648,10 +669,21 @@ async function handle(message) {
     }
     if (message.operation === "write-outcome.readback") {
       const { savedCopyDigest } = await import("./saved-copy-readback.mjs")
-      const { packagePath, savedDigest } = message.input
-      const digest = await savedCopyDigest(state.browser, packagePath)
-      const result = !digest ? "unavailable" : !savedDigest ? "observed" : digest === savedDigest ? "unchanged" : "changed"
-      send({ id: message.id, result })
+      const { maxPackageBytes } = await import("./package-folder-path.mjs")
+      const { controller, schemaRead } = reserveBrowserCall()
+      const cancel = () => { void state.browser.close().catch(() => undefined) }
+      controller.signal.addEventListener("abort", cancel, { once: true })
+      try {
+        await schemaRead
+        controller.signal.throwIfAborted()
+        const digest = await savedCopyDigest(state.browser, message.input.packagePath,
+          { origin: state.owner.origin, username: state.owner.account, limit: maxPackageBytes })
+        controller.signal.throwIfAborted()
+        send({ id: message.id, result: digest })
+      } finally {
+        controller.signal.removeEventListener("abort", cancel)
+        state.controller = undefined
+      }
       return
     }
     if (["dashboardRead", "dashboardPublish", "dashboardVersions", "dashboardDelete"].includes(message.operation)) {
@@ -965,6 +997,11 @@ async function handle(message) {
         return state.client.callTool({ name, arguments: args }, undefined, options)
       }, controller.signal)))
       const result = withUploadFeedFields(name, reply, state.uploadReceiptScope)
+      if (writeReceipt?.saveProof && writeReceipt.owner === state.owner.attempt) {
+        const { recordSavedWriteProof } = await import("./saved-copy-readback.mjs")
+        await recordSavedWriteProof(state.session.directory, writeReceipt, result,
+          state.bridge.verifiedSavedCopyDigest(writeReceipt.operationID)).catch(() => undefined)
+      }
       const preparation = state.session.metadata.workspacePreparation
       const prepared = preparation?.state
       const schemaRef = name === "dock_prepare" && !result.isError && preparation !== before

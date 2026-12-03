@@ -15,6 +15,7 @@ import { DesktopStorage } from "../storage"
 import { safeWebContentsURL } from "../windows/state"
 import { getLastFocusedWindow, getMainWindows, mainWindows } from "../windows"
 import type { Scope } from "@opencode/plugin/gui/host"
+import { APP_SCHEME } from "../constants"
 import { protocolUrls, startupUrls } from "./deep-link"
 import { marks } from "./marks"
 import {
@@ -176,7 +177,7 @@ const runtime = Layer.effect(
 
     const deepLinks = yield* DeepLinks.make(focusWindow)
 
-    const dashboards = DashboardLinks.make((link, result) => {
+    const dashboards = DashboardLinks.make(APP_SCHEME, (link, result) => {
       runFork(
         result.status === "fulfilled"
           ? Effect.logInfo("dashboard link prepared", { ...link, reply: result.value })
@@ -191,10 +192,10 @@ const runtime = Layer.effect(
       dashboards.receive(urls)
     }
 
-    receive(startupUrls(process.argv, process.platform))
+    receive(startupUrls(process.argv, process.platform, APP_SCHEME))
 
     const secondInstance = (_event: Event, argv: string[]) => {
-      const urls = protocolUrls(argv)
+      const urls = protocolUrls(argv, APP_SCHEME)
 
       if (urls.length) {
         runFork(Effect.logInfo("deep link received via second-instance", { urls }))

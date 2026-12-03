@@ -83,8 +83,9 @@ jobs:
           extracted="$RUNNER_TEMP/cli-smoke/extracted"
           mkdir -p "$extracted" "$RUNNER_TEMP/cli-smoke/home"
           tar --same-permissions -xzf "${archives[0]}" -C "$extracted"
-          expected="$(jq -er .metadata.version "$extracted/cli-manifest.json")"
-          actual="$(HOME="$RUNNER_TEMP/cli-smoke/home" XDG_CONFIG_HOME="$RUNNER_TEMP/cli-smoke/home/config" XDG_DATA_HOME="$RUNNER_TEMP/cli-smoke/home/data" XDG_STATE_HOME="$RUNNER_TEMP/cli-smoke/home/state" XDG_CACHE_HOME="$RUNNER_TEMP/cli-smoke/home/cache" "$extracted/bin/loginom-ai-agent-cli" --version)"
+          cli="$extracted/bin/loginom-ai-agent-cli"
+          expected="${cli##*/} v$(jq -er .metadata.version "$extracted/cli-manifest.json")"
+          actual="$(HOME="$RUNNER_TEMP/cli-smoke/home" XDG_CONFIG_HOME="$RUNNER_TEMP/cli-smoke/home/config" XDG_DATA_HOME="$RUNNER_TEMP/cli-smoke/home/data" XDG_STATE_HOME="$RUNNER_TEMP/cli-smoke/home/state" XDG_CACHE_HOME="$RUNNER_TEMP/cli-smoke/home/cache" "$cli" --version)"
           echo "loginom-ai-agent-cli --version: $actual (manifest $expected)"
           test "$actual" = "$expected"
 
@@ -153,7 +154,16 @@ jobs:
           cp "$RUNNER_TEMP/cli/loginom-ai-agent-cli-linux-x64/cli-manifest.json" "$out/cli/"
           cp dist/desktop/*.AppImage dist/desktop/*.deb dist/desktop/*.rpm "$out/desktop/"
           for dir in cli desktop; do
-            (cd "$out/$dir" && sha256sum $(ls | grep -v -e '^SHA256SUMS$' -e '\.sha256$') > SHA256SUMS && cat SHA256SUMS)
+            (
+              cd "$out/$dir"
+              files=()
+              for file in *; do
+                case "$file" in SHA256SUMS|*.sha256) continue ;; esac
+                files+=("$file")
+              done
+              sha256sum -- "${files[@]}" > SHA256SUMS
+              cat SHA256SUMS
+            )
           done
           cp "$RUNNER_TEMP/desktop-safe-storage-smoke/evidence/"*.json "$out/desktop/"
 

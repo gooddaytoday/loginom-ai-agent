@@ -141,6 +141,14 @@ if (process.argv[2] === '--snapshot') {
 
   const ranges = ({nativeIntervals}, message) => nativeIntervals(message).map(({start,end})=>[start,end]);
 
+  test('known secret case coverage is the union with existing native masks',()=>{
+    const message = 'PASSWORD=qz7driver-value;UID=reader\nABcdeFG ordinary qz7driver';
+    const redact = createRedactor(['password','ABCDE','cdeFG']);
+    const credential = [message.indexOf('=')+1,message.indexOf(';')];
+    const first = message.indexOf('ABc');
+    assert.deepEqual(ranges(redact,message),[[0,8],credential,[first,first+7]]);
+  });
+
   test('file paths consume the source separator and keep the last component when established',()=>{
     const redact = createRedactor();
     for (const [prefix, directory, leaf, after] of [
@@ -254,7 +262,7 @@ if (process.argv[2] === '--snapshot') {
       assert.deepEqual(ranges(redact,message),[[5,prefix.length+1],[prefix.length+1,message.length]]);
       assert.equal(redact.nativeText(message),'Open [путь скрыт]/[redacted]');
     }
-    assert.equal(redact.nativeText(prefix + '/Fixture%2b%c3%a9'),'Open [путь скрыт]/Fixture%2b%c3%a9');
+    assert.equal(redact.nativeText(prefix + '/Fixture%2b%c3%a9'),'Open [путь скрыт]/[redacted]');
     assert.equal(createRedactor(['a+']).nativeText(prefix + '/a%2b'),'[сообщение скрыто]');
   });
 
@@ -267,7 +275,7 @@ if (process.argv[2] === '--snapshot') {
       assert.deepEqual(ranges(redact,message),[[5,prefix.length+1],[prefix.length+1,message.length]]);
       assert.equal(redact.nativeText(message),'Open [путь скрыт]/[redacted]');
     }
-    assert.equal(redact.nativeText(prefix+'/%46ixture%2Bkey'),'Open [путь скрыт]/%46ixture%2Bkey');
+    assert.equal(redact.nativeText(prefix+'/%46ixture%2Bkey'),'Open [путь скрыт]/[redacted]');
     assert.equal(createRedactor(['a+']).nativeText(prefix+'/%61%2b'),'[сообщение скрыто]');
   });
 

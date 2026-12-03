@@ -119,10 +119,10 @@ LangString VerifyResourcesError 1049 "Не удалось проверить р�
   ${EndIf}
 !macroend
 
-; The app registers the product scheme for the current user. Every channel registers the same scheme, so
-; the key goes only while its command still starts this installation's executable.
+; The app registers the channel's scheme (its executable basename) for the current user.
+; Remove it only while its command still belongs to this installation.
 !macro removeProtocolKey
-  ReadRegStr $0 HKCU "Software\Classes\loginom-ai-agent\shell\open\command" ""
+  ReadRegStr $0 HKCU "Software\Classes\${PRODUCT_FILENAME}\shell\open\command" ""
 
   ; Read the executable, not its arguments. Electron quotes paths with spaces.
   StrCpy $1 $0 1
@@ -154,11 +154,8 @@ LangString VerifyResourcesError 1049 "Не удалось проверить р�
   ${OrIf} $2 == ":\"
   ${OrIf} $2 == ":/"
     GetFullPathName $0 $0
-    StrCpy $1 "$INSTDIR\"
-    StrLen $2 $1
-    StrCpy $0 $0 $2
-    ${If} $0 == $1
-      DeleteRegKey HKCU "Software\Classes\loginom-ai-agent"
+    ${If} $0 == "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      DeleteRegKey HKCU "Software\Classes\${PRODUCT_FILENAME}"
     ${EndIf}
   ${EndIf}
 !macroend

@@ -1,7 +1,7 @@
 export * as Standalone from "./standalone"
 
 import path from "node:path"
-import { productChannel } from "@loginom-ai-agent/product"
+import { Product, productChannel } from "@loginom-ai-agent/product"
 import { cliProfile } from "@loginom-ai-agent/product/cli-profile"
 import { LOGINOM_AI_AGENT_CHANNEL, LOGINOM_AI_AGENT_VERSION } from "./version"
 
@@ -30,14 +30,13 @@ const dashboardConflicts = [
 
 /**
  * Runs help, version, `diagnostics export` and the `loginom` commands and exits the process; returns only for a command
- * of the CLI. Help answers from the command tree, for any command; version prints the bare number, for any command (0.4).
+ * of the CLI. Help and version work from any command.
  */
 export async function early(args: string[]) {
   const options = args.slice(0, args.indexOf("--") < 0 ? args.length : args.indexOf("--"))
   if (options.some((value) => ["--help", "-h"].includes(value))) return exit(await help())
-  // A bare number, as in 0.4: the CLI framework prints `name vX`, which the build checks and users' scripts do not expect.
   if (options.some((value) => ["--version", "-v"].includes(value))) {
-    process.stdout.write(`${LOGINOM_AI_AGENT_VERSION}\n`)
+    process.stdout.write(`${Product.cliExecutable} v${LOGINOM_AI_AGENT_VERSION}\n`)
     return exit(0)
   }
   const command = options.filter((value) => !headless.includes(value))[0]
