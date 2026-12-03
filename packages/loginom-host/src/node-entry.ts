@@ -283,12 +283,12 @@ async function dispatch(message: unknown) {
         }
         controller.signal.throwIfAborted()
         const ready = journal.unsettled(chat).length === 0
-        const accepted = ready ? journal.resumeAcceptances(chat) : []
+        const accepted = ready ? journal.resumeAcceptances(chat) : undefined
         reply({ id: message.id, result: {
           ready,
-          ...(accepted.some((entry) => entry.effect === "save") && { resolvedByUser: true }),
-          ...(accepted.some((entry) => entry.effect === "package") && { resolvedCopyByUser: true }),
-          ...(accepted.length && { acceptedCalls: accepted.map((entry) => ({ messageID: entry.turn, callID: entry.call })) }),
+          ...(accepted?.savedFile && { resolvedByUser: true }),
+          ...(accepted?.packageCopy && { resolvedCopyByUser: true }),
+          ...(accepted?.calls.length && { acceptedCalls: accepted.calls }),
         } })
       } finally {
         cancellable.delete(message.id)

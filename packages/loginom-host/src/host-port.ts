@@ -12,7 +12,7 @@ import { HostTaskScope } from "./task-scope"
 import { DashboardDelete, DashboardRead, DashboardPublish } from "./dashboard"
 import { NodeOutputReceipt } from "./node-output"
 import { PackageRecheck } from "./package-access"
-import { CopyReply, CopyRequest, CopySaveCheck, CopyStatusRequest } from "./package-copy"
+import { CopyReply, CopyRequest, CopyRestore, CopySaveCheck, CopyStatusRequest } from "./package-copy"
 import { Schema } from "effect"
 import { prepareTool } from "../../loginom-runtime/client/lib/skill.mjs"
 import { browserRecoveryToolName, isBrowserRecoveryTool } from "../../loginom-runtime/client/lib/browser-recovery.mjs"
@@ -577,9 +577,18 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           if (write) {
             if ("output" in result) {
-              if (request.action !== "check-save") await writes?.finish(write, "applied")
-              else if (Schema.is(CopySaveCheck)(result.output))
-                await writes?.finish(write, result.output.kind === "saved" ? "applied" : "not_applied")
+              if (request.action === "check-save") {
+                if (Schema.is(CopySaveCheck)(result.output)) {
+                  const persistedPath = write.status === "unknown" && result.output.kind === "saved"
+                    ? result.output.path : undefined
+                  await writes?.finish({ ...write, persistedPath }, result.output.kind === "saved" ? "applied" : "not_applied")
+                }
+              } else {
+                const removedPath = request.action === "undo-save" ? request.path
+                  : request.action === "discard" && write.paths.length === 1 ? write.paths[0] : undefined
+                const persistedPath = Schema.is(CopyRestore)(result.output) ? result.output.path : removedPath
+                await writes?.finish({ ...write, persistedPath }, "applied")
+              }
             } else if (write.status !== "unknown" && result.failure.code !== "state_check_required" &&
                        result.failure.code !== "rollback_path_occupied") {
               await writes?.finish(write, "not_applied")

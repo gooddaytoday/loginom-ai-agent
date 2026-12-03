@@ -380,6 +380,10 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         return reply({result:{saved:true,_meta:{loginomFields:{operationId:operationID,state:'settled',step:step(operationID,'completed')}}},
           recoveryPending:true,activeWork:false});
       }
+      if (input.name === 'dock_node_apply' && operationID === 'edit-accepted-copy') {
+        return answer({state:'settled',_meta:{loginomFields:{operationId:operationID,state:'settled',
+          step:{outcome:'completed',retryAvailable:false,persistence:'step_unsaved',save:null}}}});
+      }
       if (input.name === 'dock_action_run' && operationID === 'uncertain-after-accept') {
         receipts.set(operationID, step(operationID, 'not_applied'));
         return process.send({id,error:'LOGINOM_RUNTIME_FAILED'});
@@ -825,7 +829,15 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     host = await launch()
     await host.request("connection.ready", {})
     expect(await check(q3Session, "second-copy")).toMatchObject({ status: "resolved_by_user" })
-    await prepare("q3", q3Session, q3.original)
+    await prepare("q3", q3Session, q3.copy)
+    expect(await call("q3", "dock_node_apply", { operation_id: "edit-accepted-copy" })).toMatchObject({
+      state: "settled", _meta: { loginomFields: { step: { persistence: "step_unsaved" } } },
+    })
+    expect(await check(q3Session, "edit-accepted-copy")).toMatchObject({ status: "applied" })
+    await writeFile(q3.copyFile, "external edit after node change")
+    await expect(write("accepted-next-copy-after-edit", "q3")).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
+    expect(await readFile(q3.copyFile, "utf8")).toBe("external edit after node change")
+    await call("q3", "dock_prepare", { intent: "open_package", package_path: q3.original })
     await writeFile(q3.copyFile, "manually changed copy")
     await expect(copyCall("q3-copy-changed")).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
     await writeFile(q3.copyFile, expectedCopy)
@@ -836,8 +848,8 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
     await expect(copyCall("q3-original-returned")).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
     await rm(q3.sourceFile)
     expect(await copyCall("q3-next")).toMatchObject({ path: q3.copy })
-    expect(await checkBeforeContinue(q3Session)).toEqual({ ready: true })
-    expect(await check(q3Session, "second-copy")).toMatchObject({ status: "resolved_by_user", acceptAvailable: false })
+    expect(await checkBeforeContinue(q3Session)).toEqual({ ready: true, acceptedCalls })
+    expect(await check(q3Session, "second-copy")).toMatchObject({ status: "resolved_by_user", acceptAvailable: true })
     await writeFile(q3.sourceFile, expectedCopy)
     await host.request("release", { run: "q3" })
     expect(await checkBeforeContinue("unsized-copy")).toEqual({ ready: true })
@@ -899,9 +911,16 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       } else {
         await writeFile(item.copyFile, before)
         expect(await write("accepted-next-publication", run)).toMatchObject({ saved: true })
+        await call(run, "dock_prepare", { intent: "open_package", package_path: item.copy })
+        await writeFile(item.copyFile, "external copy change after saving original")
+        await expect(write("accepted-next-publication-external", run)).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
+        expect(await readFile(item.copyFile, "utf8")).toBe("external copy change after saving original")
+        await writeFile(item.copyFile, before)
+        expect(await write("accepted-next-publication-copy", run)).toMatchObject({ saved: true })
+        await writeFile(item.copyFile, before)
         await writeFile(item.sourceFile, expectedCopy)
       }
-      expect(await check(session, session)).toMatchObject({ status: "resolved_by_user", acceptAvailable: false })
+      expect(await check(session, session)).toMatchObject({ status: "resolved_by_user", acceptAvailable: pending })
       await host.request("release", { run })
     }
     expect(await readFile(copyPreparations[0].copyFile)).toEqual(expectedCopy)
@@ -947,7 +966,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         "unrelated-to-copy", "different-write-after-rollback", "committed", "save-after-node-removal", "save-after-removal-inspect",
         "save-after-cancel-check", "save-after-cancel-direct",
         "partial", "unrelated", "undelivered", "dead", "restart-save", "restart-replaced",
-        "restart-foreign", "restart-edited", "restart-extra-module", "restart-changed-module", "restart-missing-module", "accepted-next-publication"])
+        "restart-foreign", "restart-edited", "restart-extra-module", "restart-changed-module", "restart-missing-module", "accepted-next-publication", "accepted-next-publication-copy"])
     await writeFile(holdReadback, "")
     async function waitForReadbackMarker(file: string) {
       const deadline = AbortSignal.timeout(5_000)
@@ -1035,8 +1054,12 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
           action_key: "package.save_as", operation_id: "accepted-next-save-as", parameters: { path: alternatePath },
         })).toMatchObject({ saved: true })
         expect(await readFile(alternateFile, "utf8")).toBe("new saved contents")
-        expect(await checkBeforeContinue(id)).toEqual({ ready: true })
-        await call(run, "dock_prepare", { intent: "open_package", package_path: path })
+        await host.request("release", { run })
+        await host.close()
+        host = await launch()
+        await host.request("connection.ready", {})
+        expect(await checkBeforeContinue(id)).toEqual({ ready: true, acceptedCalls })
+        await prepare(run, id, path)
         await writeFile(file, "external changes after saving to the alternate path")
         await expect(write("accepted-next-reject-source", run)).rejects.toThrow("LOGINOM_ACCEPTED_FILE_CHANGED")
         expect(await readFile(file, "utf8")).toBe("external changes after saving to the alternate path")
@@ -1046,7 +1069,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
         await expect(call(run, "dock_action_run", {
           action_key: "package.save_as", operation_id: "uncertain-after-accept", parameters: { path: alternatePath },
         })).rejects.toThrow("LOGINOM_CALL_UNCERTAIN")
-        expect(await checkBeforeContinue(id)).toEqual({ ready: true })
+        expect(await checkBeforeContinue(id)).toEqual({ ready: true, acceptedCalls })
         expect(await check(id, "uncertain-after-accept")).toMatchObject({ status: "not_applied" })
       }
       if (id.startsWith("restart-")) {
@@ -1064,7 +1087,7 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
       }
       expect(await write("accepted-next-" + id, run)).toMatchObject({ saved: true })
       expect(await readFile(file, "utf8")).toBe("new saved contents")
-      expect(await checkBeforeContinue(id)).toEqual({ ready: true })
+      expect(await checkBeforeContinue(id)).toEqual({ ready: true, acceptedCalls })
       expect(await check(id, id)).toMatchObject({ status: "resolved_by_user", acceptAvailable: false })
       expect(await write("accepted-next-again-" + id, run)).toMatchObject({ saved: true })
       await host.request("release", { run })

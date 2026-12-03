@@ -2989,19 +2989,24 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
   })
 }
 
-for (const { width, copy } of [
+for (const { width, copy, saveAs = false } of [
   { width: 1440, copy: false },
   { width: 390, copy: false },
   { width: 1440, copy: true },
   { width: 390, copy: true },
+  { width: 1440, copy: false, saveAs: true },
+  { width: 390, copy: false, saveAs: true },
 ]) {
   test(
-    "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
+    saveAs
+      ? `Loginom retires the accepted Save card after Save As and restart at ${width}px`
+      : "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
     async ({ page }, testInfo) => {
       const operationId = copy ? "interrupted-copy-prepare" : "interrupted-save"
       const lookUpByCall = width === 390 && !copy
       const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
       let accepted = false
+      let savedAs = false
       let checks = 0
       const messageID = "msg_interrupted_save"
       const acceptedCalls = [{ callID: "prt_interrupted_save", messageID }]
@@ -3022,7 +3027,7 @@ for (const { width, copy } of [
             displayText: Schema.String,
             comments: Schema.Array(Schema.Never),
             attachments: Schema.Array(Schema.Never),
-            loginomAcceptedCalls: Schema.Array(Schema.Struct({ callID: Schema.String, messageID: Schema.String })),
+            loginomAcceptedCalls: Schema.optional(Schema.Array(Schema.Struct({ callID: Schema.String, messageID: Schema.String }))),
           }),
         }),
       )
@@ -3068,6 +3073,7 @@ for (const { width, copy } of [
         viewport: { width, height: 900 },
         reducedMotion: true,
         sessionMessages: history,
+        ...(saveAs && { settings: { newTimeline: width === 390 } }),
         onRpc({ rpcID, method, body }) {
           if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
 
@@ -3081,16 +3087,11 @@ for (const { width, copy } of [
 
           if (rpcID !== "loginom.write-outcome") return
 
-          if (method === "checkBeforeContinue")
-            return {
-              output: accepted
-                ? {
-                    ready: true,
-                    ...(copy ? { resolvedCopyByUser: true } : { resolvedByUser: true }),
-                    acceptedCalls,
-                  }
-                : { ready: false },
-            }
+          if (method === "checkBeforeContinue") {
+            if (!accepted) return { output: { ready: false } }
+            const flags = copy ? { resolvedCopyByUser: true } : { resolvedByUser: true }
+            return { output: { ready: true, acceptedCalls, ...(!savedAs && flags) } }
+          }
 
           if (method === "accept") {
             expect(body).toMatchObject({ input: { sessionID, writeID } })
@@ -3119,7 +3120,7 @@ for (const { width, copy } of [
             displayText: sent.metadata.displayText,
             comments: [...sent.metadata.comments],
             attachments: [...sent.metadata.attachments],
-            loginomAcceptedCalls: sent.metadata.loginomAcceptedCalls.map((call) => ({ ...call })),
+            loginomAcceptedCalls: (sent.metadata.loginomAcceptedCalls ?? []).map((call) => ({ ...call })),
           }
           history.push(message)
         },
@@ -3165,26 +3166,42 @@ for (const { width, copy } of [
         path: testInfo.outputPath((copy ? "copy" : "save") + "-accepted-" + width + ".png"),
         animations: "disabled",
       })
+      if (saveAs) {
+        const path = "/fixture/another-package.lgp"
+        const operationId = "confirmed-save-as"
+        const save = toolPart(
+          "prt_confirmed_save_as",
+          "loginom_dock_action_run",
+          "completed",
+          { action_key: "package.save_as", operation_id: operationId, parameters: { path } },
+          { metadata: { loginom: {
+            v: 1, operationId, state: "settled", status: "SUCCEEDED", kind: "save", evidence: [{ kind: "saved", path }],
+          } } },
+        )
+        history.splice(-1, 0, assistantMessage([save], { id: "msg_confirmed_save_as", created: 1700000009000 }))
+        savedAs = true
+      }
       await page.reload()
       await expect(check).toBeEnabled()
       await expect(acceptAgain).toHaveCount(0)
       expect(checks).toBe(1)
-      await check.click()
-      await expect(page.getByText(resolved, { exact: true })).toBeVisible()
-      await expect(acceptAgain).toBeEnabled()
-      expect(checks).toBe(2)
+      if (!saveAs) {
+        await check.click()
+        await expect(page.getByText(resolved, { exact: true })).toBeVisible()
+        await expect(acceptAgain).toBeEnabled()
+        expect(checks).toBe(2)
+      }
       await proceed.click()
-      await expect
-        .poll(() => prompts.map(({ text }) => text))
-        .toEqual([
-          "Продолжи прерванный ход. Сначала проверь текущее состояние в Loginom и не повторяй подтверждённые изменения. " +
-            (copy
-              ? "Исход прежней подготовки копии неизвестен. Пользователь принял текущее содержимое копии и исходника, если он доступен. Сначала прочитай пакет заново."
-              : "Исход прежнего сохранения неизвестен. Пользователь принял текущее содержимое файла. Сначала прочитай пакет заново."),
-        ])
+      const continuePrompt =
+        "Продолжи прерванный ход. Сначала проверь текущее состояние в Loginom и не повторяй подтверждённые изменения."
+      const acceptedPrompt = copy
+        ? "Исход прежней подготовки копии неизвестен. Пользователь принял текущее содержимое копии и исходника, если он доступен. Сначала прочитай пакет заново."
+        : "Исход прежнего сохранения неизвестен. Пользователь принял текущее содержимое файла. Сначала прочитай пакет заново."
+      await expect.poll(() => prompts.map(({ text }) => text)).toEqual([
+        saveAs ? continuePrompt : `${continuePrompt} ${acceptedPrompt}`,
+      ])
       const [continuation] = prompts
       if (!continuation) throw new Error("Continue was not sent")
-      expect(continuation.metadata.loginomAcceptedCalls).toEqual(acceptedCalls)
       const { id, text, metadata } = continuation
       await timeline.send([
         inboxEnqueued({
@@ -3199,7 +3216,7 @@ for (const { width, copy } of [
                 displayText: metadata.displayText,
                 comments: [...metadata.comments],
                 attachments: [...metadata.attachments],
-                loginomAcceptedCalls: metadata.loginomAcceptedCalls.map((call) => ({ ...call })),
+                loginomAcceptedCalls: (metadata.loginomAcceptedCalls ?? []).map((call) => ({ ...call })),
               },
             },
           },
@@ -3208,6 +3225,8 @@ for (const { width, copy } of [
       ])
       const continued = page.getByText("Продолжить прерванный ход", { exact: true })
       await expect(continued).toBeVisible()
+      await expect(check).toHaveCount(0)
+      expect(continuation.metadata.loginomAcceptedCalls).toEqual(acceptedCalls)
       await expect(acceptAgain).toHaveCount(0)
       await expect(acceptedHeading).toHaveCount(0)
       await page.reload()

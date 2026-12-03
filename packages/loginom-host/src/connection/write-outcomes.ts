@@ -54,6 +54,7 @@ const Record = Schema.Struct({
   createdAt: Schema.Number,
   settledAt: Schema.optional(Schema.Number),
   dispatchedAt: Schema.optional(Schema.Number),
+  persistedPath: Schema.optional(path),
 })
 export type WriteRecord = typeof Record.Type
 const retentionMs = 24 * 60 * 60 * 1000
@@ -124,8 +125,8 @@ export async function writeOutcomes(
   }
   function retained(entry: WriteRecord, now = Date.now()) {
     return active.has(entry.id) || entry.status === "unknown" || entry.status === "resolved_by_user" ||
-      // Keep the durable proof that a later Save consumed an accepted baseline.
-      (entry.status === "applied" && (entry.priorAcceptance !== undefined || !!entry.checkedTargets?.length)) ||
+      // Keep evidence that a specific file was written after acceptance.
+      (!!confirmedFile(entry) && (entry.priorAcceptance !== undefined || !!entry.checkedTargets?.length)) ||
       now - (entry.settledAt ?? entry.createdAt) < retentionMs
   }
   function resetTime(entry: WriteRecord) {
@@ -159,6 +160,12 @@ export async function writeOutcomes(
     return entry.acceptedTargets ?? (entry.acceptedFile && entry.baseline.packagePath
       ? [{ path: entry.baseline.packagePath, file: entry.acceptedFile }] : [])
   }
+  function confirmedFile(entry: WriteRecord) {
+    if (entry.status !== "applied") return
+    if (entry.effect !== "save") return entry.persistedPath
+    if (entry.receipt.fresh && entry.step?.persistence === "saved_through") return entry.step.save?.path
+    if (!entry.step && entry.priorAcceptance) return entry.baseline.packagePath
+  }
   function acceptanceFor(server: string, packagePath: string) {
     const key = pathKey(packagePath)
     const accepted = [...entries.values()].filter((entry) => entry.server === server && entry.status === "resolved_by_user" &&
@@ -167,11 +174,13 @@ export async function writeOutcomes(
         right.createdAt - left.createdAt)[0]
     if (!accepted) return
     const acceptedAt = accepted.settledAt ?? accepted.createdAt
-    const consumed = [...entries.values()].some((entry) => entry.status === "applied" &&
-      (entry.priorAcceptance === accepted.id && (entry.settledAt ?? entry.createdAt) >= acceptedAt ||
+    const consumed = [...entries.values()].some((entry) => {
+      const file = confirmedFile(entry)
+      if (!file || pathKey(file) !== key) return false
+      return entry.priorAcceptance === accepted.id && (entry.settledAt ?? entry.createdAt) >= acceptedAt ||
         entry.checkedTargets?.some((target) =>
-          target.acceptance === accepted.id && target.acceptedAt === acceptedAt && pathKey(target.path) === key &&
-          (accepted.effect !== "save" || entry.baseline.packagePath && pathKey(entry.baseline.packagePath) === key))))
+          target.acceptance === accepted.id && target.acceptedAt === acceptedAt && pathKey(target.path) === key)
+    })
     if (!consumed) return { acceptance: accepted.id, acceptedAt }
   }
   function overlaps(entry: WriteRecord, targets: readonly string[]) {
@@ -181,7 +190,7 @@ export async function writeOutcomes(
   }
   await prune(Date.now())
   return {
-    async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance" | "acceptedTargets" | "acceptedPublication" | "checkedTargets" | "dispatchedAt">) {
+    async begin(input: Omit<WriteRecord, "id" | "status" | "step" | "createdAt" | "settledAt" | "acceptedFile" | "priorAcceptance" | "acceptedTargets" | "acceptedPublication" | "checkedTargets" | "dispatchedAt" | "persistedPath">) {
       await prune(Date.now())
       // Package Copy can explicitly resume its own durable runtime journal.
       // Every other active or unknown write still participates in admission.
@@ -196,8 +205,11 @@ export async function writeOutcomes(
         if (!acceptance) continue
         const accepted = entries.get(acceptance.acceptance)
         if (accepted?.effect === "save" && input.effect !== "save") continue
-        // A copy acceptance protects both files even when the next call targets only one of them.
-        const paired = accepted?.effect === "package" ? acceptedTargets(accepted).map((target) => target.path) : [path]
+        // Check the other accepted file while its snapshot still applies.
+        const paired = accepted?.effect === "package"
+          ? acceptedTargets(accepted).map((target) => target.path).filter((target) =>
+              acceptanceFor(input.server, target)?.acceptance === accepted.id)
+          : [path]
         for (const target of paired) {
           const key = pathKey(target)
           checks.set(acceptance.acceptance + ":" + key, { path: requestedPaths.get(key) ?? target, ...acceptance })
@@ -251,12 +263,18 @@ export async function writeOutcomes(
       return { path, file: target.file }
     }),
     resumeAcceptances(chat: string) {
+      const accepted = [...entries.values()].filter((entry) => entry.chat === chat && entry.status === "resolved_by_user")
       const resets = latestResets()
-      return [...entries.values()].filter((entry) => {
-        if (entry.chat !== chat || entry.status !== "resolved_by_user") return false
-        return (resets.get(chatScope(entry))?.time ?? 0) < (entry.settledAt ?? entry.createdAt) &&
-          acceptedTargets(entry).some(({ path }) => acceptanceFor(entry.server, path)?.acceptance === entry.id)
-      })
+      const current = accepted.filter((entry) =>
+        (resets.get(chatScope(entry))?.time ?? 0) < (entry.settledAt ?? entry.createdAt) &&
+        acceptedTargets(entry).some(({ path }) => acceptanceFor(entry.server, path)?.acceptance === entry.id),
+      )
+
+      return {
+        savedFile: current.some((entry) => entry.effect === "save"),
+        packageCopy: current.some((entry) => entry.effect === "package"),
+        calls: accepted.map((entry) => ({ messageID: entry.turn, callID: entry.call })),
+      }
     },
     canReaccept(entry: WriteRecord) {
       const targets = acceptedTargets(entry)
