@@ -3,6 +3,22 @@ name: Loginom Windows candidate
 on:
   # Run with `gh workflow run loginom-windows.yml --ref oc2-migration`; release workflows call it through workflow_call.
   workflow_call:
+    inputs:
+      version:
+        description: Version selected by the release plan
+        type: string
+      channel:
+        description: Installation channel (dev, beta or prod)
+        type: string
+        default: dev
+      feed:
+        description: Validated built-in feed URL for a tagged release
+        type: string
+    secrets:
+      LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY:
+        required: false
+      LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY:
+        required: false
   workflow_dispatch:
     inputs:
       con08-fixture:
@@ -76,10 +92,13 @@ jobs:
     if: ${{ !inputs.updater-fixtures && !inputs.con08-fixture && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'v040-batch-') || contains(fromJSON('["dev","loginom"]'), github.base_ref)) }}
     runs-on: windows-2022
     timeout-minutes: 120
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed && 'release' || '' }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-      LOGINOM_AI_AGENT_CHANNEL: dev
+      LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || 'dev' }}
+      LOGINOM_AI_AGENT_VERSION: ${{ inputs.version }}
+      LOGINOM_AI_AGENT_UPDATE_FEED: ${{ github.event_name == 'push' && github.ref_type == 'tag' && inputs.feed || '' }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
 
@@ -99,6 +118,11 @@ jobs:
           if ((& $node --version) -ne "v24.19.0") { throw "Unexpected Node version" }
           $expectedBunVersion = (Get-Content -Raw -LiteralPath "package.json" | ConvertFrom-Json).packageManager -replace '^bun@', ''
           if ((& $bun --version) -ne $expectedBunVersion) { throw "Expected Bun $expectedBunVersion" }
+          if (-not $env:LOGINOM_AI_AGENT_VERSION) {
+            $version = & $bun script/set-version.ts --check
+            if ($LASTEXITCODE -ne 0) { throw "Cannot resolve the candidate version" }
+            "LOGINOM_AI_AGENT_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
           $browsers = Join-Path $env:RUNNER_TEMP "loginom-browsers"
           New-Item -ItemType Directory -Force -Path $browsers | Out-Null
           "PLAYWRIGHT_BROWSERS_PATH=$browsers" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -138,6 +162,13 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }} # read-only; raises the rate limit for the Bun runtime download
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_API || '' }}
+          LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATE_GITHUB_DOWNLOAD || '' }}
+          LOGINOM_UPDATES_S3_ENDPOINT: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_ENDPOINT || '' }}
+          LOGINOM_UPDATES_S3_REGION: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_REGION || '' }}
+          LOGINOM_UPDATES_S3_BUCKET: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && vars.LOGINOM_RELEASE_UPDATES_S3_BUCKET || '' }}
+          LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY || '' }}
+          LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ env.LOGINOM_AI_AGENT_UPDATE_FEED != '' && secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY || '' }}
         run: |
           $env:LOGINOM_AI_AGENT_PTY_BIN = Join-Path $env:RUNNER_TEMP "pty\loginom-ai-agent-pty.exe"
           & .\script\build-windows.ps1 `
@@ -146,7 +177,7 @@ jobs:
             -NodeSource $env:LOGINOM_CI_NODE_SOURCE `
             -BrowserSource $env:LOGINOM_AI_AGENT_BROWSER_SOURCE `
             -BunPath $env:LOGINOM_CI_BUN_PATH `
-            -Channel dev
+            -Channel $env:LOGINOM_AI_AGENT_CHANNEL
 
       # Candidates are verified and uploaded before the installed-product checks below (B5.1j), so a red check there
       # still leaves the build artifacts.
@@ -159,7 +190,7 @@ jobs:
           if ($installer.Count -ne 1) { throw "Expected exactly one Desktop installer, found $($installer.Count)" }
           if ($archive.Count -ne 1) { throw "Expected exactly one CLI archive, found $($archive.Count)" }
           $signature = Get-AuthenticodeSignature -LiteralPath $installer[0].FullName
-          if ($signature.Status -ne "NotSigned") { throw "Expected an unsigned development installer, got $($signature.Status)" }
+          if ($signature.Status -ne "NotSigned") { throw "Expected an unsigned candidate installer, got $($signature.Status)" }
           $checksumPath = $archive[0].FullName + ".sha256"
           if (-not (Test-Path -LiteralPath $checksumPath -PathType Leaf)) { throw "CLI checksum is missing" }
           $expected = ((Get-Content -LiteralPath $checksumPath -Raw).Trim() -split "\s+")[0]
@@ -168,7 +199,8 @@ jobs:
           $summary = [ordered]@{
             commit = $env:GITHUB_SHA
             runner = "windows-2022"
-            channel = "dev"
+            channel = $env:LOGINOM_AI_AGENT_CHANNEL
+            version = $env:LOGINOM_AI_AGENT_VERSION
             signed = $false
             node = (& $env:LOGINOM_CI_NODE_SOURCE --version)
             bun = (& $env:LOGINOM_CI_BUN_PATH --version)
@@ -226,7 +258,10 @@ jobs:
             $version = & $launcher --version
             if ($LASTEXITCODE -ne 0) { throw "Installed CLI --version failed" }
             $executableName = [IO.Path]::GetFileNameWithoutExtension($launcher)
-            if (($version -join "`n").Trim() -ne "$executableName v$($manifest.metadata.version)") { throw "Installed CLI version does not match manifest" }
+            if ($manifest.metadata.version -cne $env:LOGINOM_AI_AGENT_VERSION -or
+                ($version -join "`n").Trim() -cne "$executableName v$env:LOGINOM_AI_AGENT_VERSION") {
+              throw "Installed CLI or its manifest does not match the candidate version"
+            }
             & $env:LOGINOM_CI_BUN_PATH packages/loginom-host/script/verify-cli-candidate.ts $destination $env:GITHUB_WORKSPACE
             if ($LASTEXITCODE -ne 0) { throw "Installed candidate manifest/source/input verification failed" }
           } finally {
@@ -327,9 +362,13 @@ jobs:
           # instead of the step timing out in silence. The smoke prints its table when it ends, not while it runs.
           # Between runs the machine must hold no installation of this product. The smoke itself still refuses a foreign
           # one; this only removes what an earlier run of this job left behind, and says so.
+          $channel = $env:LOGINOM_AI_AGENT_CHANNEL
+          $slug = 'loginom-ai-agent' + $(if ($channel -ne 'prod') { '-' + $channel })
+          $appId = 'com.loginom.aiagent' + $(if ($channel -ne 'prod') { '.' + $channel })
+          $displayName = @{ dev='Loginom AI Agent Dev'; beta='Loginom AI Agent Beta'; prod='Loginom AI Agent' }[$channel]
           function Remove-Leftover([string]$Stage) {
             $entries = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-              Where-Object { $_.DisplayName -match '^Loginom AI Agent Dev( \d|$)' })
+              Where-Object { $_.DisplayName -match ('^' + [regex]::Escape($displayName) + '( \d|$)') })
             Log "leftover check ${Stage}: $($entries.Count) installed entries"
             foreach ($entry in $entries) {
               $location = [string]$entry.InstallLocation
@@ -347,10 +386,10 @@ jobs:
               if ($location -and (Test-Path -LiteralPath $location)) { Log "removing $location by hand"; Remove-Item -LiteralPath $location -Recurse -Force -ErrorAction SilentlyContinue }
             }
           }
-          # The dev channel's profile and service data come from earlier steps of this job (safeStorage, the CLI ZIP, the
+          # The candidate channel's profile and service data come from earlier steps of this job (safeStorage, the CLI ZIP, the
           # previous smoke run). The smoke's `clean-profile` check stays strict, so the disposable runner starts it clean.
           function Clear-Profile([string]$Stage) {
-            foreach ($path in @((Join-Path $env:APPDATA 'com.loginom.aiagent.dev'), (Join-Path $env:USERPROFILE '.local\share\loginom-ai-agent-dev'))) {
+            foreach ($path in @((Join-Path $env:APPDATA $appId), (Join-Path $env:USERPROFILE ".local\share\$slug"))) {
               if (Test-Path -LiteralPath $path) { Log "profile ${Stage}: removing $path"; Remove-Item -LiteralPath $path -Recurse -Force }
               else { Log "profile ${Stage}: $path is absent" }
             }
@@ -361,7 +400,7 @@ jobs:
             Clear-Profile "before $Name"
             Log "smoke ${Name}: starting installer, launch and uninstall (deadline 12 min), run root $root"
             $arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', ".\packages\desktop\test\loginom\windows-installed-smoke.ps1",
-              '-Installer', $installer[0].FullName, '-RunRoot', $root, '-ExpectedVersion', $version, '-Channel', 'dev', '-AllowServer', '-AllowAdministrator') + $Extra
+              '-Installer', $installer[0].FullName, '-RunRoot', $root, '-ExpectedVersion', $version, '-Channel', $channel, '-AllowServer', '-AllowAdministrator') + $Extra
             $child = Start-Process -FilePath (Get-Command pwsh.exe).Source -ArgumentList $arguments -NoNewWindow -PassThru
             $null = $child.Handle  # keeps ExitCode readable
             if (-not $child.WaitForExit(720000)) {
@@ -378,7 +417,7 @@ jobs:
           Log "locating the installer"
           $installer = @(Get-ChildItem -LiteralPath (Join-Path $env:LOGINOM_WINDOWS_OUTPUT "desktop") -Filter "*-win-x64.exe" -File)
           if ($installer.Count -ne 1) { throw "Expected exactly one Desktop installer" }
-          $version = (Get-Content -LiteralPath packages/desktop/package.json -Raw | ConvertFrom-Json).version
+          $version = $env:LOGINOM_AI_AGENT_VERSION
           Log "installer $($installer[0].Name), version $version, user $([Environment]::UserName), session $((Get-Process -Id $PID).SessionId)"
           # Negative control (B4.14c M4): same installer and smoke, one bit of the installed loginom-automation skill
           # flipped in the disposable installation. As in 0.4.2 the smoke runs as the runner account; the ordinary-user
@@ -474,11 +513,6 @@ jobs:
       LOGINOM_AI_AGENT_UPDATE_FEED: "https://updates-loginom.s3.cloud.ru/dryrun-040/"
       LOGINOM_AI_AGENT_UPDATE_GITHUB_API: ""
       LOGINOM_AI_AGENT_UPDATE_GITHUB_DOWNLOAD: ""
-      LOGINOM_UPDATES_S3_ENDPOINT: ${{ vars.LOGINOM_UPDATES_S3_ENDPOINT }}
-      LOGINOM_UPDATES_S3_REGION: ${{ vars.LOGINOM_UPDATES_S3_REGION }}
-      LOGINOM_UPDATES_S3_BUCKET: ${{ vars.LOGINOM_UPDATES_S3_BUCKET }}
-      LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_ACCESS_KEY }}
-      LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_UPDATES_S3_READ_SECRET_KEY }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
