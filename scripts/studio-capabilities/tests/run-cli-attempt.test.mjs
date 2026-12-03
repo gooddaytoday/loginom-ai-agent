@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { once } from "node:events"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -78,6 +78,59 @@ test("leader exit cleans up detached descendants and preserves the command exit 
   assert.equal(existsSync(attempt), false)
   assert.equal(alive(pid), false)
   assert.equal(alive(other.pid), true)
+})
+
+for (const fault of ["adopted child cannot exit", "leader cannot exit", "signal denied", "children file missing"]) test(`cleanup returns the timeout and releases its slot when ${fault}`, (t) => {
+  const root = fixture(t)
+  const marker = join(root, "stuck.txt")
+  writeFileSync(join(root, "sitecustomize.py"), `
+import os, signal, time
+from pathlib import Path
+
+def killpg(pgid, sig, send=os.killpg, clock=time.monotonic):
+    if "${fault}" != "leader cannot exit":
+        send(pgid, sig)
+    if sig == signal.SIGKILL:
+        start = clock()
+        time.monotonic = lambda: start + 100 * (clock() - start)
+
+os.killpg = killpg
+def kill(pid, sig):
+    if "${fault}" == "signal denied":
+        raise PermissionError("fixture denied signal")
+    # The fixture child models a pending SIGKILL.
+
+os.kill = kill
+
+if "${fault}" == "children file missing":
+    def read_text(path, *args, read=Path.read_text, **kwargs):
+        if path.name == "children":
+            raise FileNotFoundError("fixture children unavailable")
+        return read(path, *args, **kwargs)
+
+    Path.read_text = read_text
+`)
+  const writeMarkerAndWait = 'printf "%s\\n" "$$" "$ATTEMPT_DIR" > "$1"; exec sleep 30'
+  const command = fault === "leader cannot exit"
+    ? `exec >/dev/null 2>&1; ${writeMarkerAndWait}`
+    : `setsid bash -c '${writeMarkerAndWait}' fixture "$1" >/dev/null 2>&1 & wait`
+  const result = spawnSync(wrapper, [root, "1", "--", "bash", "-c", command, "fixture", marker], {
+    encoding: "utf8", timeout: 5000, killSignal: "SIGKILL", env: { ...process.env, PYTHONPATH: root },
+  })
+  const [pid, attempt] = readFileSync(marker, "utf8").trim().split("\n")
+  t.after(() => { if (alive(pid)) process.kill(Number(pid)) })
+  assert.ifError(result.error)
+  assert.equal(result.status, 124, result.stderr)
+  if (fault === "children file missing") {
+    assert.match(result.stderr, /fixture children unavailable/)
+    assert.match(result.stderr, /cleanup deadline.*unknown/)
+  } else {
+    assert.match(result.stderr, new RegExp(`cleanup deadline.*${pid}`))
+  }
+  if (fault === "signal denied") assert.match(result.stderr, /fixture denied signal/)
+  assert.ok(alive(pid))
+  assert.equal(existsSync(attempt), false)
+  assert.equal(spawnSync("flock", ["-n", join(root, "locks", "slot-1.lock"), "true"]).status, 0)
 })
 
 test("two slots admit at most two attempts and release a slot after SIGTERM", async (t) => {

@@ -92,25 +92,50 @@ def run_attempt(attempt, timeout, interrupted):
         if interrupted() or expired:
             time.sleep(0.25)
         signal_pid(os.killpg, child.pid, signal.SIGKILL)
-        status = child.wait()
-        reap_descendants()
+        reap_descendants(child)
+    if interrupted():
+        return 128 + interrupted()
     if expired:
         return 124
+    # The command was waitable before cleanup began.
+    status = child.poll()
     return status if status >= 0 else 128 - status
 
 
-def reap_descendants():
+def reap_descendants(child):
+    deadline = time.monotonic() + 10
     children = Path(f"/proc/self/task/{os.getpid()}/children")
+    signaled = set()
     while True:
-        try:
-            reaped, _ = os.waitpid(-1, os.WNOHANG)
-        except ChildProcessError:
+        expired = time.monotonic() >= deadline
+        if not expired:
+            try:
+                exited = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            except ChildProcessError:
+                return
+            if exited:
+                if exited.si_pid == child.pid and child.returncode is None:
+                    child.poll()
+                else:
+                    os.waitpid(exited.si_pid, 0)
+                signaled.discard(exited.si_pid)
+                continue
+        pending = set()
+        if children is not None:
+            try:
+                # Adopted child PIDs cannot be reused until we reap them.
+                pending = {int(pid) for pid in children.read_text().split()}
+            except OSError as error:
+                print(f"cleanup could not read child PIDs: {error}", file=sys.stderr)
+                children = None
+        if expired:
+            remaining = "unknown" if children is None else " ".join(map(str, sorted(pending))) or "none observed"
+            print(f"cleanup deadline reached; remaining PIDs: {remaining}", file=sys.stderr)
             return
-        if not reaped:
-            # Only our adopted children are listed, and their PIDs cannot be reused until we reap them.
-            for pid in children.read_text().split():
-                signal_pid(os.kill, int(pid), signal.SIGKILL)
-            time.sleep(0.02)
+        for pid in pending - signaled:
+            signal_pid(os.kill, pid, signal.SIGKILL)
+        signaled.update(pending)
+        time.sleep(0.02)
 
 
 def signal_pid(send, pid, signum):
@@ -118,6 +143,8 @@ def signal_pid(send, pid, signum):
         send(pid, signum)
     except ProcessLookupError:
         pass
+    except PermissionError as error:
+        print(f"cleanup could not send signal {signum} to {pid}: {error}", file=sys.stderr)
 
 
 sys.exit(main())

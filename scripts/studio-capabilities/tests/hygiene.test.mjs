@@ -169,6 +169,64 @@ test("cache eviction keeps the newest builds, live runs, locks and dirty worktre
   assert.equal(existsSync(foreign), true)
 })
 
+test("cache eviction reclaims abandoned incomplete and source-dirty artifacts", async (t) => {
+  const root = fixture(t)
+  const repo = join(root, "repo")
+  mkdirSync(repo)
+  git(repo, "init", "-q")
+  writeFileSync(join(repo, ".gitignore"), "node_modules/\n")
+  git(repo, "add", ".gitignore")
+  const cache = join(root, "home", ".cache", "loginom-run-check", hostname())
+  const build = (age, { manifest, dirty = false, marker = true } = {}) => {
+    git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture")
+    const sha = git(repo, "rev-parse", "HEAD")
+    const path = join(cache, sha)
+    const cli = join(path, "cli")
+    const source = join(path, "source")
+    mkdirSync(cli, { recursive: true })
+    git(repo, "worktree", "add", "--quiet", "--detach", source, sha)
+    mkdirSync(join(source, "node_modules"))
+    writeFileSync(join(source, "node_modules", "dependency"), "interrupted install")
+    if (dirty) writeFileSync(join(source, "manual.txt"), "do not remove")
+    writeFileSync(join(cli, "artifact"), "incomplete")
+    if (typeof manifest === "boolean") writeJson(join(cli, "cli-manifest.json"), { metadata: { sourceCommit: sha, sourceDirty: manifest } })
+    if (marker) writeFileSync(join(path, "prepare.lock"), "")
+    const old = new Date(daysAgo(age))
+    for (const dir of [path, cli, source, join(path, "prepare.lock"), join(cli, "cli-manifest.json")]) {
+      if (existsSync(dir)) utimesSync(dir, old, old)
+    }
+    return path
+  }
+  const incomplete = build(10)
+  const badManifest = build(9, { manifest: true })
+  const dirty = build(8, { dirty: true })
+  const locked = build(8)
+  await lock(t, join(locked, "prepare.lock"))
+  const fresh = build(1)
+  const unmarked = build(10, { marker: false })
+  const valid = build(15, { manifest: false })
+  const foreign = join(cache, "maintenance", "cli")
+  mkdirSync(foreign, { recursive: true })
+  writeFileSync(join(cache, "maintenance", "prepare.lock"), "")
+  const inode = statSync(join(incomplete, "prepare.lock")).ino
+
+  const preview = run(root, "--dry-run")
+  for (const path of [incomplete, badManifest]) {
+    assert.ok(preview.includes(`worktree remove ${join(path, "source")}`), preview)
+    assert.ok(existsSync(join(path, "source")))
+  }
+  run(root)
+  for (const path of [incomplete, badManifest]) {
+    assert.equal(existsSync(join(path, "cli")), false)
+    assert.equal(existsSync(join(path, "source")), false)
+    assert.ok(existsSync(join(path, "prepare.lock")))
+  }
+  assert.equal(statSync(join(incomplete, "prepare.lock")).ino, inode)
+  assert.equal(readFileSync(join(dirty, "source", "manual.txt"), "utf8"), "do not remove")
+  for (const path of [dirty, locked, fresh, unmarked, valid]) assert.ok(existsSync(join(path, "cli")), path)
+  assert.ok(existsSync(foreign))
+})
+
 test("log rotation preserves the open append inode and dry-run preserves both files", (t) => {
   const root = fixture(t)
   const log = join(root, "runs", "multica.log")

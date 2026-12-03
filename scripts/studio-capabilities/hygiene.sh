@@ -256,26 +256,56 @@ def rotate_log(log, dry_run):
 def prune_builds(root, dry_run):
     home = root / "home"
     cache = home / ".cache/loginom-run-check" / socket.gethostname()
-    entries = sorted(
-        ((stamp, directory) for directory in directories(cache) if (stamp := build_stamp(directory)) is not None),
-        reverse=True,
-    )
-    if len(entries) <= 3 or run_checks_active(home):
+    completed, abandoned = [], []
+    cutoff = time.time() - 7 * DAY
+    for directory in directories(cache):
+        if not re.fullmatch(r"[0-9a-f]{40}", directory.name):
+            continue
+        stamp = build_stamp(directory)
+        if stamp is not None:
+            completed.append((stamp, directory))
+        elif abandoned_build(directory, cutoff):
+            abandoned.append((None, directory))
+
+    candidates = sorted(completed, reverse=True)[3:] + abandoned
+    if not candidates or run_checks_active(home):
         return
-    for stamp, directory in entries[3:]:
+    for stamp, directory in candidates:
         # Keep prepare.lock linked so waiters opening it always coordinate on the same inode.
         with idle_lock(directory / "prepare.lock") as locked:
             if not locked or build_stamp(directory) != stamp:
                 continue
+            if stamp is None and not abandoned_build(directory, cutoff):
+                continue
             if run_checks_active(home):
                 return
-            if remove_source(root / "repo", directory / "source", directory.name, dry_run):
-                remove(directory / "cli", dry_run)
+            cli = directory / "cli"
+            if remove_source(root / "repo", directory / "source", directory.name, dry_run) and owned(cli, stat.S_ISDIR):
+                remove(cli, dry_run)
+
+
+def abandoned_build(directory, cutoff):
+    parent = owned(directory, stat.S_ISDIR)
+    marker = owned(directory / "prepare.lock", stat.S_ISREG)
+    if not parent or not marker or max(parent.st_mtime, marker.st_mtime) >= cutoff:
+        return False
+    source, cli = directory / "source", directory / "cli"
+    manifest = cli / "cli-manifest.json"
+    has_payload = False
+    for path, kind in ((source, stat.S_ISDIR), (cli, stat.S_ISDIR), (manifest, stat.S_ISREG)):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        if info.st_uid != os.geteuid() or not kind(info.st_mode) or info.st_mtime >= cutoff:
+            return False
+        has_payload |= path != manifest
+    return has_payload
 
 
 def build_stamp(directory):
-    if not re.fullmatch(r"[0-9a-f]{40}", directory.name):
-        return None
     cli = directory / "cli"
     if not owned(cli, stat.S_ISDIR):
         return None
