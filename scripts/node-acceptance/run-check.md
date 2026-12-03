@@ -501,8 +501,10 @@ The result directory is private (0700); `summary.md` and atomic `results.json`
 contain the report. Configs, profiles and raw logs stay private there.
 Results default to `~/.cache/loginom-runs/<timestamp>/`. The worker and its
 children use the result directory's `tmp/` for `TMPDIR`, `TMP` and `TEMP`;
-task-owned `CODEX_*` settings are not inherited. On Linux, keep an explicit
-`--out` path short: Chromium creates a Unix singleton socket under `tmp/`.
+task-owned `CODEX_*` settings are not inherited. Use a new result directory
+with a dot-free resolved basename so the download oracle can match filenames.
+`start` refuses an existing directory and reports a live worker PID when found.
+On Linux, keep `--out` short for the Chromium singleton socket under `tmp/`.
 
 The pair must contain `worker.json` and `reviewer.json` with the established
 `loginom` and either `package_directory` or `personal_folder` fields (when both
@@ -513,16 +515,23 @@ linked from `~/.local/state/loginom-cli-oauth/shared-oauth-v1/auth.json`, never
 copied. Requires git, Python 3.9+, the pinned Bun/Node/browser bootstrap cache,
 and network access for the locked dependencies. Build inputs can be overridden
 with `LOGINOM_AI_AGENT_NODE_SOURCE` / `LOGINOM_AI_AGENT_BROWSER_SOURCE`.
+Phase children inherit `HTTP_PROXY` and `HTTPS_PROXY`, with lowercase fallbacks.
+HTTP defaults to `http://127.0.0.1:2080`, and HTTPS defaults to the HTTP proxy.
+The worker merges both `NO_PROXY` spellings with loopback and Loginom hosts.
+A standalone `*` in either spelling keeps all hosts direct. Configure any
+installation-specific direct hosts in `NO_PROXY`.
 
-Defaults: medium/1800 seconds per model phase, load1 and load5 ≤ 8, ≥60 seconds
-between phase starts, 85 minutes total per batch including builds. `--spacing`,
+By default, each phase requires load1 and load5 ≤ 10. Model starts are spaced
+at least 60 seconds apart, with medium effort and 1800 seconds per model phase.
+Each batch has 85 minutes including builds. `--spacing`,
 `--host-load-max`, `--out` and `--build` override these where exposed by help.
 The scenario catalog sets `model_timeout=2700` only for private C1 and 5-REST
 fixtures supplied through `--cases` or `--case-root`; other scenarios, including
 node acceptance, keep 1800 seconds. The batch deadline still caps each phase.
 At a phase deadline, SIGINT goes to the CLI owner first, with 100 seconds for
 normal close/ACK. If it stays alive, the process group receives SIGINT and
-another 40-second wait, then SIGKILL as the final fallback.
+another 40-second wait. SIGKILL clears any remaining processes in the phase
+group before the runner reaps the owner.
 Builds use a detached clean source tree and `nice -n 19`; mas2 uses `--baseline`.
 Builds ship Loginom Help in `resources/loginom/help`; no knowledge service key is
 needed. The pair `api_key` is no longer sent to setup. A supplied build must have
@@ -712,7 +721,7 @@ existing external E1/X1 fixtures and their own input/cleanup ownership.
 result directory, outside Git. Grouping sums and counts come only from that
 manifest. The model receives the business request, source path (or `--file`),
 format and field types; it never receives the manifest or expected values.
-Generation, model and cleanup respect the same load/spacing limits. After main
+Generation, model and cleanup respect the same host-load limit. After main
 and optional cold, also on failure, native Files UI deletes only this run's
 uniquely named source from the worker's authorized directory. Actual server
 names (including product-added hash prefixes) come from completed admission/
