@@ -245,10 +245,12 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const scanStarted = Date.now(), maxElements = 6000, maxWork = 250000;
     let maxMs = 500;
     let work = 0,scanStage='collect';
+    const scanLimitError = (kind, message) => Object.assign(new Error(message), {
+      code: 'UI_SCAN_LIMIT', limit_kind: kind, scan_stage: scanStage
+    });
     const charge = () => {
       if (++work > maxWork || Date.now() - scanStarted > maxMs) {
-        const error = new Error('Workspace scan budget exceeded; no complete observation or action references were issued');
-        error.code = 'UI_SCAN_LIMIT'; error.limit_kind=work>maxWork?'work':'time'; error.scan_stage=scanStage; throw error;
+        throw scanLimitError(work>maxWork?'work':'time','Workspace scan budget exceeded; no complete observation or action references were issued');
       }
     };
     const stateKey = Symbol.for('loginom-dock.workspace-ui.identity.v1');
@@ -316,7 +318,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const dom = [], seenElements = new Set();
     const include = element => {
       charge(); if (seenElements.has(element)) return;
-      if (dom.length >= maxElements) { const error=new Error('Selected region or global guards exceed the scan budget');error.code='UI_SCAN_LIMIT';error.limit_kind='elements';throw error; }
+      if (dom.length >= maxElements) throw scanLimitError('elements','Selected region or global guards exceed the scan budget');
       seenElements.add(element);dom.push(element);
     };
     const regionSelector='[data-tid$=";FileStorageForm;btnRefresh"],[data-tid$=";btnProduceType;mn"],[data-tid$=";ReplaceColumnsWizard;btnTypeChange;mn"],[data-tid$=";CalcDataWizard;btnCalcMode;mn"],[data-tid="mn"],[data-tid="mnUnionGrid"],[data-tid="mnContextData"],[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"],[data-tid$=";FileStorageForm;pnlFileStorage;tbl"],[data-tid$=";PreviewForm;DataSetForm"],[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid="MF;cntMain;tlbMainToolbar"],[data-tid="MF;MainMenuForm"],[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br"],[role="dialog"],.x-window,.bg-dialog,[role="grid"],table,[role="form"],[data-tid$=";WizrdMCF"],[data-tid$=";boundlist"],[data-tid*=";WizrdMCF;ReformColumnsWizard;pedDataSourceCachingMethod;ValueControl;boundlist-"],[data-tid$=";MapTreeForm;tree"],[data-tid$=";cmpDiagram"],[data-tid$=";pnlWorkarea"],[data-tid$="NavigationBar;NavigationPanel"]';
@@ -392,7 +394,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const walker=discoverRoots ? null : document.createTreeWalker(requestedRoot ?? document.documentElement,1,definitionFilter);
     if (requestedRoot) include(requestedRoot);
     let next, traversed=0;while (walker && (next=walker.nextNode())) {
-      if (++traversed>maxElements) { const error=new Error('DOM traversal exceeds the scan budget');error.code='UI_SCAN_LIMIT';error.limit_kind='traversal';throw error; }
+      if (++traversed>maxElements) throw scanLimitError('traversal','DOM traversal exceeds the scan budget');
       include(next);
     }
     const detailElements=dom.length;
@@ -2519,7 +2521,7 @@ function readRenderedInputMapping(observation) {
         ? [...document.querySelectorAll('[data-tid^='+JSON.stringify(columnBase)+']')].filter(e=>{
           charge();return /^\d{1,4}(?:_[0-4])?$/.test(getTid(e).slice(columnBase.length));}) : all;
       if(importFieldBase===columnBase&&definitionElements.length>6000) {
-        const error=new Error('Import definition inventory exceeds 1000 fields');error.code='UI_SCAN_LIMIT';error.limit_kind='elements';throw error;
+        throw scanLimitError('elements','Import definition inventory exceeds 1000 fields');
       }
       // Native hit-testing also scales with the rendered preview. Allow up
       // to 4 ms per field; generic time and the element/work limits stay fixed.

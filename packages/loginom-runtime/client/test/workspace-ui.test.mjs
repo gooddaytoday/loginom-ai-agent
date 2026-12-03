@@ -1042,6 +1042,17 @@ test('oversized DOM stops observation and rejects a gesture before input without
   assert.equal(acted.error.code,'UI_SCAN_LIMIT');assert.deepEqual(page.events,[]);
 });
 
+for (const [scope, kind] of [['full DOM', 'traversal'], ['selected root', 'elements']]) {
+  test('scan limit receipt reports collect for an oversized '+scope, async () => {
+    const page=new Page(),root=page.add('button','Form;btnSection','Section');
+    const initial=await page.observe(),ref=initial.ui.elements.find(e=>e.tid==='Form;btnSection').ref;
+    for(let i=0;i<6001;i++)page.add('span',null,'',undefined,root);
+    const result=await page.execute({mode:'observe',root_ref:scope==='selected root'?ref:undefined});
+    assert.equal(result.error.code,'UI_SCAN_LIMIT');
+    assert.ok(result.error.message.includes('limit: '+kind+', stage: collect'),result.error.message);
+  });
+}
+
 test('scroll clamps to its observed owner, rejects old state and does not scroll its parent', async () => {
   const page=new Page();page.waitForTimeout=async ms=>{page.clock.advance(ms);};
   page.context.innerWidth=1000;page.context.innerHeight=800;
@@ -8993,7 +9004,8 @@ test('prepared 1000-column import keeps page refs and rejects hidden or sensitiv
  const overflow=await read(0);
  assert.equal(overflow.status,'NOT_APPLIED');assert.equal(overflow.effect_possible,false);
  assert.equal(overflow.error.code,'UI_SCAN_LIMIT');
- assert.ok(overflow.trace.some(entry=>entry.event==='ui_scan_limit'&&entry.limit_kind==='elements'));
+ assert.match(overflow.error.message,/limit: elements, stage: import_definitions/);
+ assert.ok(overflow.trace.some(entry=>entry.event==='ui_scan_limit'&&entry.limit_kind==='elements'&&entry.scan_stage==='import_definitions'));
 });
 
 test('wide import configuration and recovery avoid checking the full guards on preview cells',async()=>{
