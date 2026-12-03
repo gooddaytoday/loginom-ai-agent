@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url"
 import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
 import type { Page } from "@playwright/test"
 import { Option, Schema } from "effect"
+import { idleLoginomHeaderRpc } from "./loginom-windows"
 import { MockRpcError } from "./mock-api"
 import {
   assistantID,
@@ -217,8 +218,13 @@ export async function setupPackageChanges(
         outcome: "interrupted", interruption: { reason: "user" },
       },
     ] : undefined,
-    onRpc({ rpcID, method, body }) {
-      if (rpcID !== "loginom.package-copy") return
+    onRpc(request) {
+      const { rpcID, method, body } = request
+
+      if (rpcID === "loginom.appVerified" && method === "summary")
+        return { output: { facts: [], notVerified: [] } }
+
+      if (rpcID !== "loginom.package-copy") return idleLoginomHeaderRpc(request)
       const input = Option.getOrUndefined(decodeRequest(body))?.input
 
       if (method === "status") {
