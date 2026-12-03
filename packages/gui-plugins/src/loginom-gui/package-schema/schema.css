@@ -127,6 +127,11 @@
   border: 1px solid var(--v2-border-border-muted);
 }
 
+.loginom-schema-link-count-tooltip {
+  max-width: min(320px, calc(100vw - 16px));
+  overflow-wrap: anywhere;
+}
+
 .loginom-schema-link-count-fallback {
   position: sticky;
   left: 0;

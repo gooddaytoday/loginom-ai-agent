@@ -148,11 +148,7 @@ function LinkCount(props: {
   const [tapped, setTapped] = createSignal(false)
   const compact = () => props.anchor?.compact ?? true
 
-  const tooltip = () => {
-    if (!props.time) return props.description
-
-    return compact() ? `${props.number} · ${props.time}` : props.time
-  }
+  const tooltip = () => (props.time ? `${props.description} · ${props.time}` : props.description)
 
   return (
     <div
@@ -162,6 +158,7 @@ function LinkCount(props: {
     >
       <Tooltip
         value={tooltip()}
+        contentClass="loginom-schema-link-count-tooltip"
         placement={props.anchor?.compact ? "top" : "bottom"}
         gutter={props.anchor?.compact ? cardHeight / 2 - 12 : 4}
         forceOpen={tapped() || undefined}
@@ -329,7 +326,8 @@ function WorkflowView(props: {
       if (showingChanges() && !currentEdges().has(linkKey(link.link))) return []
 
       const number = numberFormat().format(count)
-      const anchor = linkLabelAnchor(current, link, narrow() ? 24 : number.length * 8 + 12, occupied)
+      const width = narrow() && number.length > 1 ? undefined : Math.max(24, number.length * 8 + 12)
+      const anchor = linkLabelAnchor(current, link, width, occupied)
 
       if (anchor) occupied.push(anchor)
 
@@ -469,7 +467,7 @@ function WorkflowView(props: {
                     {(link) => {
                       const from = link.source.port
                       const to = link.target.port
-                      const { bend } = link
+                      const { bend } = link.curve
 
                       return (
                         <path

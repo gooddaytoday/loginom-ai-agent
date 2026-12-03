@@ -129,7 +129,7 @@ export async function readGraph(page, task) {
           try {
             receipt.inspect({documentId:request.document_id,execution:receipt.execution,nodeData:source.data},
               ok=>{if(!ok)fail('Execution receipt changed');},receipt.process);
-            current=true;
+            current=receipt.schemaInputsCurrent();
           }catch{}
           verifiedExecutions.set(receipt,current);
         }

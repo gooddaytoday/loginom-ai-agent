@@ -92,11 +92,11 @@ test.describe("dense Loginom links", () => {
     await expect(count).toHaveText("Источник А → Приёмник А · …")
     const tooltip = page.getByRole("tooltip")
     await count.hover()
-    await expect(tooltip).toHaveText("12 345 · по запуску в 14:05")
+    await expect(tooltip).toHaveText("Строк на связи Источник А → Приёмник А: 12 345 · по запуску в 14:05")
     await diagram.getByRole("button", { name: "Источник А", exact: true }).hover()
     await expect(tooltip).toBeHidden()
     await count.tap()
-    await expect(tooltip).toHaveText("12 345 · по запуску в 14:05")
+    await expect(tooltip).toHaveText("Строк на связи Источник А → Приёмник А: 12 345 · по запуску в 14:05")
     await page.screenshot({ path: testInfo.outputPath("loginom-tight-link-390.png"), animations: "disabled" })
     await diagram.getByRole("button", { name: "Источник А", exact: true }).tap()
     await expect(diagram.getByRole("button", { name: "Источник А", exact: true })).toHaveAttribute(
@@ -105,39 +105,77 @@ test.describe("dense Loginom links", () => {
     )
   })
 
-  test("shows and opens each of two crossing row counts independently", async ({ page }, testInfo) => {
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await openLoginomSchemaConversation(page, "crossing")
-    await openConversationDiagram(page)
-    const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
-    const first = diagram.getByRole("button", { name: "Строк на связи Источник А → Приёмник А: 12 345" })
-    const second = diagram.getByRole("button", { name: "Строк на связи Источник Б → Приёмник Б: 98 765" })
-    await expect(first).toHaveText("12 345")
-    await expect(second).toHaveText("98 765")
-    const firstBox = await first.boundingBox()
-    const secondBox = await second.boundingBox()
+  for (const width of [1440, 390]) {
+    test(`keeps row counts off the crossing and names each link at ${width}px`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: 900 })
+      await openLoginomSchemaConversation(page, "crossing")
+      await openConversationDiagram(page)
+      const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
+      const firstLabel = "Строк на связи Источник А → Приёмник А: 12 345"
+      const secondLabel = "Строк на связи Источник Б → Приёмник Б: 98 765"
+      const first = diagram.getByRole("button", { name: firstLabel })
+      const second = diagram.getByRole("button", { name: secondLabel })
+      await expect(first).toHaveText(width === 390 ? "…" : "12 345")
+      await expect(second).toHaveText(width === 390 ? "…" : "98 765")
+      const firstBox = await first.boundingBox()
+      const secondBox = await second.boundingBox()
 
-    if (!firstBox || !secondBox) throw new Error("Expected two visible counts")
-    expect(
-      firstBox.x + firstBox.width <= secondBox.x ||
-        secondBox.x + secondBox.width <= firstBox.x ||
-        firstBox.y + firstBox.height <= secondBox.y ||
-        secondBox.y + secondBox.height <= firstBox.y,
-    ).toBe(true)
-    const firstTip = page.getByRole("tooltip", { name: "по запуску в 14:05" })
-    const secondTip = page.getByRole("tooltip", { name: "по запуску в 14:06" })
-    await first.hover()
-    await expect(firstTip).toBeVisible()
-    await second.hover()
-    await expect(firstTip).toBeHidden()
-    await expect(secondTip).toBeVisible()
-    await page.screenshot({ path: testInfo.outputPath("loginom-crossing-links-1440.png"), animations: "disabled" })
-  })
+      if (!firstBox || !secondBox) throw new Error("Expected two visible counts")
+      expect(
+        firstBox.x + firstBox.width <= secondBox.x ||
+          secondBox.x + secondBox.width <= firstBox.x ||
+          firstBox.y + firstBox.height <= secondBox.y ||
+          secondBox.y + secondBox.height <= firstBox.y,
+      ).toBe(true)
+      const paths = diagram.locator('[data-slot="diagram-links"] path')
+      await expect(paths).toHaveCount(2)
+      const [crossing] = await paths.evaluateAll((elements) =>
+        elements.flatMap((element) => {
+          if (!(element instanceof SVGPathElement)) return []
+          const matrix = element.getScreenCTM()
+          if (!matrix) return []
+          const point = element.getPointAtLength(element.getTotalLength() / 2).matrixTransform(matrix)
+          return [{ x: point.x, y: point.y }]
+        }),
+      )
+      if (!crossing) throw new Error("Expected the visible crossing point")
+      for (const box of [firstBox, secondBox]) {
+        expect(
+          crossing.x < box.x ||
+            crossing.x > box.x + box.width ||
+            crossing.y < box.y ||
+            crossing.y > box.y + box.height,
+        ).toBe(true)
+      }
+
+      const firstTip = page.getByRole("tooltip", { name: `${firstLabel} · по запуску в 14:05` })
+      const secondTip = page.getByRole("tooltip", { name: `${secondLabel} · по запуску в 14:06` })
+      await first.hover()
+      await expect(firstTip).toBeVisible()
+      await second.hover()
+      await expect(firstTip).toBeHidden()
+      await expect(secondTip).toBeInViewport({ ratio: 1 })
+      await page.screenshot({ path: testInfo.outputPath(`loginom-crossing-links-${width}.png`), animations: "disabled" })
+    })
+  }
 })
 
 for (const width of [1280, 390]) {
   test.describe(`Loginom link counts at ${width}px`, () => {
     test.use({ viewport: { width, height: 844 }, hasTouch: width === 390, timezoneId: "UTC" })
+
+    test("shows confirmed single digits on spacious links", async ({ page }, testInfo) => {
+      await openLoginomSchemaConversation(page, "single-digits")
+      await openConversationDiagram(page)
+      const diagram = page.getByRole("region", { name: "Схема пакета", exact: true })
+      const zero = diagram.getByRole("button", { name: "Строк на связи Источник А → Приёмник А: 0" })
+      const nine = diagram.getByRole("button", { name: "Строк на связи Источник Б → Приёмник Б: 9" })
+      await expect(zero).toHaveText("0")
+      await expect(nine).toHaveText("9")
+      await expect(zero).toBeInViewport()
+      await expect(nine).toBeInViewport()
+      await page.screenshot({ path: testInfo.outputPath(`loginom-single-digits-${width}.png`), animations: "disabled" })
+    })
 
     test("shows confirmed table rows without labelling other connections", async ({ page }, testInfo) => {
       await openLoginomSchemaConversation(page, "row-counts")
@@ -166,7 +204,7 @@ for (const width of [1280, 390]) {
       }
 
       const tooltip = page.getByRole("tooltip", { name: /по запуску в 14:05/ })
-      await expect(tooltip).toHaveText(width === 390 ? "12 345 · по запуску в 14:05" : "по запуску в 14:05")
+      await expect(tooltip).toHaveText("Строк на связи CSV продаж → Фильтр продаж: 12 345 · по запуску в 14:05")
       await page.screenshot({ path: testInfo.outputPath(`loginom-link-counts-${width}.png`), animations: "disabled" })
       await diagram.getByRole("button", { name: "Итоги по регионам", exact: true }).click()
       await expect(page.getByText("← «Фильтр продаж»", { exact: true })).toBeVisible()
@@ -319,6 +357,19 @@ for (const width of [1280, 390]) {
     }
   })
 }
+
+test("a confirmed empty Save result appears in the summary while the archived links show no counts", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "empty-copy" })
+  await expect(card.getByText("По результатам запуска в Loginom: в копии 0 строк, в исходном пакете — 120.")).toBeVisible()
+  await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+  const changed = page.getByRole("region", { name: "Схема пакета с изменениями" })
+  await expect(changed.getByRole("button", { name: "Импорт продаж", exact: true })).toBeVisible()
+  await expect(changed.getByRole("button", { name: /^Строк на связи/ })).toHaveCount(0)
+  await page.getByRole("button", { name: "Как было" }).click()
+  const prior = page.getByRole("region", { name: "Схема пакета до изменений" })
+  await expect(prior.getByRole("button", { name: "Импорт продаж", exact: true })).toBeVisible()
+  await expect(prior.getByRole("button", { name: /^Строк на связи/ })).toHaveCount(0)
+})
 
 for (const width of [1280, 390]) {
   test(`marks a confirmed CSV encoding change on the diagram at ${width}px`, async ({ page }, testInfo) => {

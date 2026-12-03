@@ -170,6 +170,36 @@ test('private input proof identifies the actual single linked port and disappear
 
 const schemaPortRequest={port:0,execution,sampleRows:0,requireExactNumbers:true};
 
+test('a disconnected input hides the previous output count until the node runs again',async()=>{
+ const f=fixture(),outgoing=f.addLink('filter');
+ const input={FGuid:'source-input',FCell:{parent:f.node.FCell},FType:0,FSubType:1,parent:f.node,data:{}};
+ f.node.FPorts[0].FCollection.push(input);
+ const donor=f.addLink('donor');
+ const upstream=donor.FTargetPort.parent;
+ const output={...f.port,FGuid:'donor-output',parent:upstream,FCell:{parent:upstream.FCell}};
+ upstream.FPorts[0].FCollection.push(output);
+ donor.FSourcePort=output;
+ donor.FTargetPort=input;
+
+ const edge={source:'node',output:portGuid,target:'filter',input:'filter-input'};
+ assert.equal((await f.run(schemaPortRequest)).output.row_count,1);
+ assert.equal((await f.schema()).links[0].row_count_receipt.row_count,1);
+ f.diagram.FLinks.FCollection=[outgoing];
+ assert.deepEqual((await f.schema()).links,[edge]);
+
+ // Rereading the same completed output cannot renew an invalidated receipt.
+ assert.equal((await f.run(schemaPortRequest)).verified,true);
+ f.diagram.FLinks.FCollection.push(donor);
+ assert.deepEqual((await f.schema()).links[0],edge);
+
+ const next={...execution,execution_id:'doc:root:2',group_id:'2',process_id:'2.1',process_record_id:'next-child'};
+ const child={...f.child,internalId:'next-child',data:{...f.child.data,id:'2.1'}};
+ f.root.childNodes.push({...f.group,internalId:'next-group',data:{...f.group.data,id:'2'},childNodes:[child]});
+ f.dataSource.get_RowCount=async()=>0;
+ assert.equal((await f.run({...schemaPortRequest,execution:next})).output.row_count,0);
+ assert.equal((await f.schema()).links[0].row_count_receipt.row_count,0);
+});
+
 test('a completed table port receipt labels each confirmed outgoing edge, including zero rows',async()=>{
  const f=fixture({rows:[]}),otherPort={...f.port,FGuid:'another-output',FCell:{parent:f.node.FCell}};
  const variablePort={...otherPort,FGuid:'variable-output',FSubType:3,FCell:{parent:f.node.FCell}};

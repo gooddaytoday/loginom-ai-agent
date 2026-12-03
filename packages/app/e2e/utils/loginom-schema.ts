@@ -135,7 +135,10 @@ const windowSnapshot = {
 
 export const packageFinding = "Проверьте, куда попадают строки без выручки."
 
-export function openLoginomSchemaConversation(page: Page, source: "saved" | "window" | "row-counts" | "tight" | "crossing") {
+export function openLoginomSchemaConversation(
+  page: Page,
+  source: "saved" | "window" | "row-counts" | "tight" | "crossing" | "single-digits",
+) {
   const sessionID = "ses_schema"
   const finding = { text: packageFinding, package_guid: id(1), node_guids: [id(4), id(5)] }
 
@@ -170,7 +173,7 @@ export function openLoginomSchemaConversation(page: Page, source: "saved" | "win
         return { output: { snapshot: savedPackageFixture } }
 
       if (requested === JSON.stringify({ input: { sessionID } })) {
-        if (source === "tight" || source === "crossing") {
+        if (source === "tight" || source === "crossing" || source === "single-digits") {
           const node = (number: number, label: string, x: number, y: number, direction: "input" | "output") => ({
             guid: id(number),
             label,
@@ -191,6 +194,13 @@ export function openLoginomSchemaConversation(page: Page, source: "saved" | "win
               last_execution_row_count: 98_765,
               last_execution_started_at: startedAt + 60_000,
             })
+          }
+
+          if (source === "single-digits") {
+            nodes[1] = node(12, "Приёмник А", 380, 0, "input")
+            nodes.push(node(13, "Источник Б", 0, 156, "output"), node(14, "Приёмник Б", 380, 156, "input"))
+            links[0] = { ...links[0], last_execution_row_count: 0 }
+            links.push({ ...link(13, 113, 14, 114), ...counted, last_execution_row_count: 9 })
           }
 
           return { output: { snapshot: { ...windowSnapshot, workflow: { ...windowSnapshot.workflow, nodes, links } } } }

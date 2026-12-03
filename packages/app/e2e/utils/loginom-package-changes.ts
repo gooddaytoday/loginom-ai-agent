@@ -55,7 +55,7 @@ const reviewFixture = fileURLToPath(new URL("../../../loginom-agent/test/fixture
 
 type Case = "changes" | "setting" | "large-setting" | "oversize-setting" | "replaced-import" | "large-replaced-import"
   | "oversize-replaced-import" | "hidden" | "ports" | "large-ports" | "range" | "union" | "credentials" | "fanout" | "snapshot-only"
-  | "encoding"
+  | "encoding" | "empty-copy"
 
 function publishedReview(scenario: Case) {
   type Publication = {
