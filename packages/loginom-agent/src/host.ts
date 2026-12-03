@@ -82,6 +82,7 @@ export async function start(input: {
   data: string
   networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
+  browserRecovery?: boolean
   network?: NetworkMode.Mode
   connect?: () => Promise<Connection>
 }) {
@@ -104,7 +105,7 @@ export async function start(input: {
         return record ? [record.session] : []
       }),
   ).then((sessions) => sessions.flat())
-  const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources) : undefined)
+  const connect = input.connect ?? (input.resources ? nodeHost(root, input.resources, input.browserRecovery) : undefined)
   const current: Started = {
     root,
     resources: input.resources,
@@ -460,13 +461,14 @@ function alive(pid: number) {
 }
 
 // The bundled Node and the Host entry that `build-cli.ts` stages into the resources (`host/node-host.mjs`).
-function nodeHost(root: string, resources: string) {
+function nodeHost(root: string, resources: string, browserRecovery?: boolean) {
   return () =>
     launchNodeHost({
       node: join(resources, "bin", process.platform === "win32" ? "node.exe" : "node"),
       entry: join(resources, "host", "node-host.mjs"),
       root,
       resources,
+      browserRecovery,
       onConnectionApplication: (outcome, event) => applicationListeners.forEach((listener) => listener(outcome, event)),
       // As the Desktop Host of 0.4, the user sees the browser at work. The product CLI's `run --headless` reaches only the
       // private server of that run (B2.7a4b): the profile's service started its Host before, for every client. Strict
