@@ -1,4 +1,4 @@
-import { request as AppVerifiedRequest } from "@loginom-ai-agent/loginom-agent/app-verified-contract"
+import { request } from "@loginom-ai-agent/loginom-agent/app-verified-contract"
 import type { OwnSkillsRpc } from "@loginom-ai-agent/loginom-agent/own-skills"
 import type { LoginomWorkRpc } from "@loginom-ai-agent/loginom-agent/work-contract"
 import { Product } from "@loginom-ai-agent/product"
@@ -11,6 +11,7 @@ import type {
   SessionMessageInfo,
   V2EventServerConnected,
 } from "@opencode/client/promise"
+import { RpcInternalError } from "@opencode/protocol/errors"
 import { Location } from "@opencode/schema/location"
 import { Session } from "@opencode/schema/session"
 import { SessionInbox } from "@opencode/schema/session-inbox"
@@ -21,6 +22,8 @@ import { Worktree } from "@opencode/schema/worktree"
 import { appVerifiedSummary } from "../../../loginom-agent/src/app-verified"
 import type { ModelServerRpc } from "../../../loginom-host/src/model-server-rpc"
 import { PackageRecheck, type PackageAccess } from "../../../loginom-host/src/package-access"
+import { StoredPackage } from "../../../loginom-host/src/package-folder"
+import { PackageWorkflow } from "../../../loginom-host/src/package-schema"
 import {
   settingsAddress,
   type ConnectionSettingsRpc,
@@ -199,6 +202,8 @@ export interface MockServerConfig {
     sessionID?: string
     body: unknown
   }) => MockRpcAnswer | Promise<MockRpcAnswer>
+  // Connection state for the default saved diagram read. An absent Host cannot read it.
+  storedSchemaConnection?: Resolvable<{ generation: number; connected: boolean } | undefined>
   events?: () => OpenCodeEvent[]
   eventRetry?: number
   // Idle event streams send a comment every 15 s like the real server. Set false only to test the client's stall watchdog.
@@ -796,7 +801,7 @@ function mockHandlers(
 
   const rpcCall = (ctx: {
     params: { rpcID: string; method: string; sessionID?: string }
-    request: { url: string }
+    request: { url: string; headers: Readonly<Record<string, string | undefined>> }
     payload: unknown
   }) =>
     Effect.gen(function* () {
@@ -831,6 +836,28 @@ function mockHandlers(
         return yield* Effect.fail(new MockRpcError({ type: "rpc.unavailable", message: "RPC unavailable" }))
 
       const { rpcID, method } = ctx.params
+      const input = Predicate.hasProperty(ctx.payload, "input") ? ctx.payload.input : undefined
+      const directory = requestDirectory(config, ctx.request)
+      const sessionAt = (sessionID: string) =>
+        config.sessions.find(
+          (session) => session.id === sessionID && currentSession(session, config.directory).location.directory === directory,
+        )
+      const routedSessionID = ctx.request.headers["x-opencode-session"] ?? ctx.params.sessionID
+      const sessionUnavailable = "The conversation is unavailable in this location"
+      const sessionInput = <S extends Schema.ConstraintDecoder<{ readonly sessionID: string }>>(schema: S) =>
+        Effect.gen(function* () {
+          if (
+            routedSessionID !== undefined &&
+            (!Predicate.hasProperty(input, "sessionID") || input.sessionID !== routedSessionID || !sessionAt(routedSessionID))
+          )
+            return yield* Effect.fail(new MockRpcError({ type: "rpc.invalid_input", message: sessionUnavailable }))
+
+          const parsed = yield* decodeRpcInput(schema, input)
+          if (!sessionAt(parsed.sessionID))
+            return yield* Effect.fail(new RpcInternalError({ type: "rpc.internal", message: "RPC call failed" }))
+
+          return parsed
+        })
 
       if (rpcID === "loginom.windows" && method === "list") {
         // An empty list still shows the menu. A server without the product plugin has no windows RPC.
@@ -844,25 +871,20 @@ function mockHandlers(
         return { output: [] satisfies typeof WindowList.Type }
       }
 
-      if (rpcID === "loginom.work" && method === "busy")
+      if (rpcID === "loginom.work" && method === "busy") {
+        yield* sessionInput(BusyInput)
         return { output: { busy: null } satisfies typeof LoginomWorkRpc.methods.busy.output.Type }
+      }
 
       if (rpcID === "loginom.package-access" && method === "recheck") {
-        const request = decodePackageRecheck(ctx.payload)
-
-        if (Option.isSome(request))
-          return { output: { packagePath: request.value.input.packagePath, kind: "unavailable" } satisfies PackageAccess }
+        const { packagePath } = yield* sessionInput(PackageRecheck)
+        return { output: { packagePath, kind: "unavailable" } satisfies PackageAccess }
       }
 
       if (rpcID === "loginom.appVerified" && method === "summary") {
-        const request = decodeAppVerifiedRequest(ctx.payload)
-
-        if (Option.isSome(request)) {
-          const { sessionID, promptID } = request.value.input
-          const { items } = config.pageMessages(sessionID, Number.MAX_SAFE_INTEGER)
-
-          return { output: appVerifiedSummary(items, promptID) }
-        }
+        const { sessionID, promptID } = yield* decodeRpcInput(request, input)
+        const items = sessionAt(sessionID) ? config.pageMessages(sessionID, Number.MAX_SAFE_INTEGER).items : []
+        return { output: appVerifiedSummary(items, promptID) }
       }
 
       if (rpcID === "loginom.connection" && method === "status")
@@ -904,8 +926,32 @@ function mockHandlers(
       if (rpcID === "loginom.instructions" && method === "read")
         return { output: { text: "" } satisfies typeof InstructionsDefinition.methods.read.output.Type }
 
-      if (rpcID === "loginom.package" && (method === "schema" || method === "storedSchema"))
+      if (rpcID === "loginom.package" && method === "schema") {
+        const { sessionID } = yield* decodeRpcInput(PackageSchemaInput, input)
+        const session = sessionAt(sessionID)
+
+        if (!session || (session.projectID ?? config.project.id) !== location(config, directory).project.id)
+          return yield* Effect.fail(
+            new MockRpcError({ type: "invalid_session", message: sessionUnavailable, data: {} }),
+          )
+
         return { output: { snapshot: null } }
+      }
+
+      if (rpcID === "loginom.package" && method === "storedSchema") {
+        const stored = yield* decodeRpcInput(StoredSchemaInput, input)
+        if (!Schema.is(StoredPackage)(stored)) return { output: { snapshot: null } }
+
+        const connection = resolve(config.storedSchemaConnection)
+        if (connection && connection.generation !== stored.generation) return { output: { snapshot: null } }
+
+        if (!connection?.connected)
+          return yield* Effect.fail(
+            new MockRpcError({ type: "unavailable", message: "Could not read the saved package diagram" }),
+          )
+
+        return { output: { snapshot: null } }
+      }
 
       return yield* Effect.fail(
         new MockUnsupported({ message: `The mock server has no ${ctx.params.rpcID}.${ctx.params.method} RPC` }),
@@ -1901,9 +1947,24 @@ const decodeRevertStage = Schema.decodeUnknownOption(Schema.Struct({ messageID: 
 
 const decodePermissionReply = Schema.decodeUnknownOption(Schema.Struct({ decision: Permission.Reply }))
 
-const decodePackageRecheck = Schema.decodeUnknownOption(Schema.Struct({ input: PackageRecheck }))
+const BusyInput = Schema.Struct({ sessionID: Session.ID })
 
-const decodeAppVerifiedRequest = Schema.decodeUnknownOption(Schema.Struct({ input: AppVerifiedRequest }))
+const PackageSchemaInput = Schema.Struct({
+  sessionID: Schema.NonEmptyString,
+  source: Schema.optionalKey(Schema.Literals(["window", "saved"])),
+  target: Schema.optionalKey(PackageWorkflow),
+})
+
+const StoredSchemaInput = Schema.Struct({
+  path: Schema.String.check(Schema.isMaxLength(1024)),
+  generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+})
+
+function decodeRpcInput<S extends Schema.ConstraintDecoder<unknown>>(schema: S, input: unknown) {
+  return Schema.decodeUnknownEffect(schema)(input).pipe(
+    Effect.mapError((error) => new MockRpcError({ type: "rpc.invalid_input", message: error.message })),
+  )
+}
 
 const decodePromptRequest = Schema.decodeUnknownOption(
   Schema.Struct({ id: lenient(Schema.String), delivery: lenient(Schema.Literal("queue")) }),

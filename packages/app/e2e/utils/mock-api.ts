@@ -7,6 +7,7 @@ import type {
   SessionMessageGetOutput,
 } from "@opencode/client/promise"
 import type { ClientApi } from "@opencode/protocol/client"
+import { RpcInternalError } from "@opencode/protocol/errors"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api"
 import { Patch as ConfigPatch } from "@opencode/schema/config"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
@@ -407,7 +408,7 @@ const Group = HttpApiGroup.make("mock")
       params: { rpcID: Schema.String, method: Schema.String },
       payload: JsonPayload,
       success: Json,
-      error: [Unsupported, MockRpcError, MockServiceUnavailable.pipe(HttpApiSchema.status(503))],
+      error: [Unsupported, MockRpcError, RpcInternalError, MockServiceUnavailable.pipe(HttpApiSchema.status(503))],
     }),
   )
   .add(
@@ -419,6 +420,7 @@ const Group = HttpApiGroup.make("mock")
         Unsupported,
         MockServiceUnavailable.pipe(HttpApiSchema.status(503)),
         MockRpcError,
+        RpcInternalError,
       ],
     }),
   )
