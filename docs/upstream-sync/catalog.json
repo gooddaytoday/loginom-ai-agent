@@ -381,6 +381,34 @@
       }
     },
     {
+      "id": "CAT-91",
+      "title": "Turn footer and Desktop file availability (LAB-2233)",
+      "paths": [
+        "packages/app/component-tests/plugin-host.fixture.tsx",
+        "packages/app/component-tests/plugin-host.spec.ts",
+        "packages/app/e2e/regression/fixtures/loginom-export-receipts.json",
+        "packages/app/e2e/regression/loginom-export-cards.spec.ts",
+        "packages/app/e2e/utils/app-direction.fixture.tsx",
+        "packages/app/e2e/utils/app-direction.html",
+        "packages/app/e2e/utils/timeline.ts",
+        "packages/app/src/runtime/platform/platform.tsx",
+        "packages/app/src/session/timeline/message-timeline.tsx",
+        "packages/app/src/session/timeline/turn-presentation.tsx",
+        "packages/desktop/src/main/files/index.ts",
+        "packages/desktop/src/main/ipc-handlers/files.ts",
+        "packages/desktop/src/renderer/api-types.ts",
+        "packages/desktop/src/renderer/api.ts",
+        "packages/desktop/src/renderer/platform/files.ts",
+        "packages/desktop/src/shared/ipc-rpc/files.ts",
+        "packages/plugin/src/gui/builtin.ts",
+        "packages/plugin/src/gui/host-apis.ts",
+        "packages/server/src/handlers/rpc.ts",
+        "packages/server/test/rpc-session.test.ts",
+        "packages/session-ui/src/timeline/timeline-row.ts",
+        "packages/session-ui/src/timeline/turn-presentation.ts"
+      ]
+    },
+    {
       "id": "CAT-14",
       "title": "Built-in GUI renderers and timeline controls (C3.0, C3.18, C3.18b, S10-9), provider setup (C2.6), and session header slots (S10-6/S10-10)",
       "paths": [

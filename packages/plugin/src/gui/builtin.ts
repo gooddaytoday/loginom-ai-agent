@@ -33,7 +33,7 @@ import type {
 } from "./host-apis.js"
 import type { MainContext } from "./main.js"
 import type { Command, IconName, Panel, PanelTab, SlotMap } from "./registries.js"
-import { type JSX } from "solid-js"
+import { type Component, type JSX } from "solid-js"
 
 /** Contracts shared only by the app's built-in plugins. */
 export const BuiltinContract = {
@@ -279,7 +279,7 @@ export interface TurnTodo {
 
 /** A completed or active turn as seen by a timeline contribution. */
 export type TurnPresentationInput = {
-  /** Identifies this conversation on its server. */
+  /** The owning session key, matching `SessionRef.key`. */
   readonly sessionKey: string
   /** Assistant messages in transcript order. */
   readonly messages: readonly SessionMessageAssistant[]
@@ -291,14 +291,28 @@ export type TurnPresentationInput = {
       readonly todos: readonly TurnTodo[]
     }
   | {
-      /** The turn completed successfully. */
+      /** The turn is settled, including failure or interruption. */
       readonly phase: "completed"
       /** Elapsed milliseconds from the opening prompt to the last assistant message. */
       readonly durationMs: number
     }
 )
 
-/** A localized row to show before the turn's activity. */
+/** The completed turn and its owning connection, available to a built-in footer. */
+export type TurnPresentationFooterProps = {
+  /** The owning server's host key, as accepted by `ctx.servers.get`. */
+  readonly serverID: string
+  /** The owning session's identifier on its server. */
+  readonly sessionID: string
+  /** The user message anchoring the footer at the end of the turn. */
+  readonly messageID: string
+  /** Delivered user inputs in order, from the opener through any corrections. */
+  readonly promptIDs: readonly string[]
+  /** The assistant messages currently loaded for the turn, in transcript order. */
+  readonly messages: readonly SessionMessageAssistant[]
+}
+
+/** Localized content before the turn's activity or after its answer. */
 export type TurnPresentationValue =
   | {
       /** Display an ordered plan without changing the live activity rows. */
@@ -318,8 +332,12 @@ export type TurnPresentationValue =
   | {
       /** A disclosure button for the completed turn's activity rows. */
       readonly kind: "summary"
-      /** The localized summary shown on the button. */
-      readonly label: string
+      /** The localized summary shown on the disclosure button, when there is activity to disclose. */
+      readonly label?: string
+      /** Optional component after the answer, mounted when the footer is in the visible timeline. */
+      readonly footer?: Component<TurnPresentationFooterProps>
+      /** Tool call IDs whose rows carry results and stay visible while activity is collapsed. */
+      readonly visibleToolIDs?: readonly string[]
       /** Tool parts eligible to fold into the summary, including actions omitted from its label. */
       readonly summarizedParts: readonly {
         /** Assistant message that contains the tool part. */

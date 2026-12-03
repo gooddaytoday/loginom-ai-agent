@@ -2,6 +2,15 @@ import graph from "./graph-ru"
 import type { dict as en } from "./en"
 
 export const dict = {
+  "export.step": "Выполнил экспорт",
+  "export.node": "Узел «{{name}}»",
+  "export.path": "Путь в Loginom: {{path}}",
+  "export.reveal": "Открыть папку",
+  "export.unavailable": "Локальная копия недоступна",
+  "export.turnFiles": "Файлы этого хода: {{names}}",
+  "export.partialTurnFiles": "Подтверждённые файлы этого хода: {{names}}. Список неполный.",
+  "export.incompleteTurnFiles": "Список файлов этого хода неполный",
+  "export.noFiles": "Файлы не создавались",
   "turn.plan": "План",
   "turn.plan.completed": "Сделано",
   "turn.plan.in_progress": "Сейчас",
