@@ -39,6 +39,7 @@ const readStatus = Schema.decodeUnknownSync(
     check: Schema.optionalKey(Schema.Struct({
       local: Schema.String, remote: Schema.String, clean: Schema.String,
       storageCalls: Schema.Array(Schema.String), modelRequests: Schema.Int, hostAcquisitions: Schema.Int,
+      copyExists: Schema.Boolean,
     })),
     improve: Schema.optional(Schema.Struct({
     calls: Schema.Array(Schema.String), original: Schema.String, copy: Schema.String,
@@ -50,7 +51,7 @@ const readStatus = Schema.decodeUnknownSync(
 const promptAdmission = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))
 
 export async function withLoginomGate(
-  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo; denyOwnSkills?: boolean; dashboard?: boolean },
+  input: { page: Page; baseURL: string; scenario: GateScenario; info: TestInfo; denyOwnSkills?: boolean; denyCopy?: boolean; dashboard?: boolean },
   run: (gate: Awaited<ReturnType<typeof openGate>>) => Promise<void>,
 ) {
   const { page, baseURL, scenario, info } = input
@@ -77,6 +78,8 @@ export async function withLoginomGate(
     const args = [server, scenario, root, appOrigin, "test/gate"]
 
     if (input.denyOwnSkills) args.push("deny-own-skills")
+
+    if (input.denyCopy) args.push("deny-copy")
 
     if (input.dashboard) args.push("dashboard")
 
@@ -183,6 +186,9 @@ async function openGate(page: Page, ready: ReturnType<typeof readReady>, appOrig
     },
     async controlCheck(action: "hold" | "change-package" | "change-connection" | "reuse-copy") {
       await expect(await page.request.post(ready.origin + "/__gate/check/" + action)).toBeOK()
+    },
+    async waitForConversation(sessionID: string) {
+      await expect(await page.request.post(ready.origin + "/api/experimental/session/" + sessionID + "/wait")).toBeOK()
     },
     async waitForHostStep() {
       await expect(await page.request.get(ready.origin + "/__gate/step", { timeout: 0 })).toBeOK()

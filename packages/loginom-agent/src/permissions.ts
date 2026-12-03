@@ -19,7 +19,7 @@
 import { posix } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import {
-  permissionEffect, permissionTable,
+  permissionEffect, permissionTable, serverPackageCopyPermission,
   settingRules, withPackageCopyRules, type Kind,
 } from "@loginom-ai-agent/product/permissions"
 import type { Plugin } from "@opencode/plugin"
@@ -157,8 +157,8 @@ export function questionText(metadata: Readonly<Record<string, unknown>> | undef
  * that denies a kind (B2.6c) is told as such. Any other deny with its own reason (a hook's: a subagent's terminal, a
  * schedule check, nobody present) and a rejection with the user's words (`Permission.CorrectedError`) keep their text.
  */
-export function refusal(cause: unknown) {
-  if (isDecline(cause)) return declinedText
+export function refusal(cause: unknown, copyForEdit = false) {
+  if (isDecline(cause)) return copyForEdit ? declinedCopyText : declinedText
   const blocked = blockedError(cause)
   if (!blocked) return
   const entry = classify(blocked.permission, blocked.resources)
@@ -188,17 +188,28 @@ export const declinedText =
   "другим инструментом. Скажите пользователю, что не сделали, и продолжайте задачу без этого действия или спросите, " +
   "как поступить."
 
+const declinedCopyText =
+  "LOGINOM_PERMISSION_DECLINED: пользователь отклонил создание копии, копия не создана. Не повторяйте создание копии " +
+  "и не обходите отказ другим инструментом. Скажите пользователю, почему копия не создана." +
+  copyCheckSuggestion(serverPackageCopyPermission)
+
+function copyCheckSuggestion(entry: Pick<Entry, "action">) {
+  return entry.action === serverPackageCopyPermission.action
+    ? " Предложите только проверку исходного пакета без правок."
+    : ""
+}
+
 export const terminalClosedText = "Терминал недоступен в закрытом контуре."
 
 export const deniedText = (entry: Pick<Entry, "action" | "kind">) =>
   `LOGINOM_PERMISSION_DENIED: «${kinds[entry.kind]}» (${entry.action}) запрещено правилами разрешений, действие не ` +
   "выполнено. Не повторяйте его и не обходите другим инструментом. Скажите пользователю, что не сделали и почему; " +
-  "разрешить это пользователь может в «Настройки → Разрешения»."
+  "разрешить это пользователь может в «Настройки → Разрешения»." + copyCheckSuggestion(entry)
 
 export const policyDeniedText = (entry: Pick<Entry, "action" | "kind">) =>
   `LOGINOM_POLICY_DENIED: «${kinds[entry.kind]}» (${entry.action}) запрещено политикой администратора, действие не ` +
   "выполнено. Не повторяйте его и не обходите другим инструментом. Скажите пользователю, что не сделали и почему; " +
-  "изменить это может только администратор."
+  "изменить это может только администратор." + copyCheckSuggestion(entry)
 
 /**
  * The kinds whose every table entry the rules deny, as the settings' «Запрещено» writes them (B2.6b2). OpenCode then
@@ -239,7 +250,7 @@ export const deniedKindsText = (denied: readonly Kind[]) =>
 export const refusalMetadata = (text: string) => ({
   permissionDenied: true,
   permissionRefusal:
-    text === declinedText
+    text.startsWith("LOGINOM_PERMISSION_DECLINED:")
       ? ("declined" as const)
       : text.startsWith("LOGINOM_POLICY_DENIED:")
         ? ("policy" as const)

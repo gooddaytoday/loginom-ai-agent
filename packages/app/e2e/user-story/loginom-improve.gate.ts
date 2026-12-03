@@ -321,6 +321,70 @@ test("An open copy cannot be saved from an improvement after the checked source 
   })
 })
 
+const refusedCopy = {
+  declined: "Вы отклонили создание копии.",
+  settings: "Запрещено в «Разрешениях». Чтобы изменить настройку, откройте «Разрешения».",
+  policy: "Политика администратора запрещает создание копии.",
+}
+
+for (const mode of ["declined", "settings", "policy"] as const) {
+  test(`Improve offers a read-only check after the ${mode} copy refusal`, async ({ page, baseURL }, info) => {
+    if (!baseURL) throw Error("Missing Playwright app URL")
+    test.setTimeout(120_000)
+
+    if (info.project.name !== "390") await page.setViewportSize({ width: 1440, height: 900 })
+
+    await withLoginomGate({ page, baseURL, scenario: "check", info, denyCopy: mode === "policy" }, async (gate) => {
+      if (mode === "settings") {
+        await page.goto(new URL("/settings?tab=permissions", page.url()).href)
+        const setting = page.getByRole("combobox", { name: "Сохранять пакеты в Loginom", exact: true })
+        await expect(setting).toHaveValue("ask")
+        await setting.selectOption({ label: "Запрещено" })
+        await expect(setting).toBeEnabled()
+        await expect(setting).toHaveValue("deny")
+      }
+
+      await fromPackage(page)
+      const before = (await gate.status()).check
+      expect(before).toMatchObject({ copyExists: false })
+      const prompt = await startTurn(page)
+      if (mode === "declined") {
+        const decline = copyDock(page).getByRole("button", { name: "Отклонить", exact: true })
+        await decline.click({ trial: true })
+        await screenshot(page, info, "copy-question")
+        await decline.click()
+      }
+
+      const session = new URL(page.url()).pathname.split("/").at(-1)
+      if (!session) throw Error("Missing conversation ID")
+      await gate.waitForConversation(session)
+
+      const turn = await turnWithReply(page, prompt, refusedCopy[mode] + " Могу проверить исходный пакет без правок.")
+      await expect(turn.getByRole("region", { name: "Изменения пакета" })).toHaveCount(0)
+      await expect(copyDock(page)).toHaveCount(0)
+      await screenshot(page, info, "copy-" + mode)
+
+      const after = await gate.status()
+      expect(after.calls).toEqual([])
+      expect(after.check).toMatchObject({
+        remote: before?.remote,
+        copyExists: false,
+        storageCalls: before?.storageCalls,
+      })
+      await info.attach("copy-refusal.json", {
+        body: JSON.stringify({
+          session,
+          prompt,
+          originalBefore: before?.remote,
+          originalAfter: after.check?.remote,
+          copyExists: after.check?.copyExists,
+        }),
+        contentType: "application/json",
+      })
+    })
+  })
+}
+
 for (const mode of ["conversation", "allowed"] as const) {
   test(`Improve honors the ${mode} copy permission`, async ({ page, baseURL }, info) => {
     if (!baseURL) throw Error("Missing Playwright app URL")

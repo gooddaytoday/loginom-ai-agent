@@ -64,7 +64,6 @@ import {
   classify,
   copyQuestion,
   conversationGrantable,
-  declinedText,
   deniedKinds,
   deniedKindsText,
   isDecline,
@@ -829,8 +828,12 @@ export default (
       if (event.status === "error") {
         // The user's «Отклонить» and a rule's deny reach the model as text, so it explains and the turn goes on (B2.6b,
         // В-75). A Location that shuts down (a reload) cancels its open questions with the same decline; that one stays.
-        const text = refusal(event.error.error)
-        if (!text || (text === declinedText && isDecline(await rules(event, marker)))) return
+        const { input } = event
+        const copyForEdit = event.tool === "loginom_dock_prepare" && input != null && typeof input === "object" &&
+          "copy_for_edit" in input && input.copy_for_edit === true
+        const cause = event.error.error
+        const text = refusal(cause, copyForEdit)
+        if (!text || (isDecline(cause) && isDecline(await rules(event, marker)))) return
         event.error = new Tool.Error({ message: text, metadata: { ...event.error.metadata, ...refusalMetadata(text) } })
         return
       }

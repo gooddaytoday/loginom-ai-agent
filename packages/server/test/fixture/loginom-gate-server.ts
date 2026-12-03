@@ -20,6 +20,7 @@ import { CheckedCopy } from "../../../loginom-host/src/package-check-rpc"
 import { productSkills } from "../../../loginom-host/src/bundled-skills"
 import { resourceInventory } from "../../../loginom-runtime/src/resource-inventory.mjs"
 import { reservedSkillNames } from "../../../product/src/skills"
+import { serverPackageCopyPermission } from "../../../product/src/permissions"
 import { scriptedHost } from "./loginom-dock-host"
 import { projectPackageReview } from "../../../loginom-host/src/package-review-project"
 import { savedPackageSchema } from "../../../loginom-host/src/package-schema"
@@ -207,6 +208,13 @@ if (gatePolicy === "deny-own-skills")
     path.join(system, "loginom-ai-agent.json"),
     JSON.stringify({ policies: [{ action: "skill.use", resource: "*", effect: "deny" }] }),
   )
+if (gatePolicy === "deny-copy")
+  await Bun.write(
+    path.join(system, "loginom-ai-agent.json"),
+    JSON.stringify({
+      policies: [{ action: "tool.use", resource: `${serverPackageCopyPermission.action}:*`, effect: "deny" }],
+    }),
+  )
 const automationSkill = "loginom-automation"
 await fs.cp(
   new URL(`../../../product/skills/${automationSkill}/`, import.meta.url),
@@ -340,11 +348,18 @@ await Effect.runPromise(
           }
           assert.equal(copy.name, reuseOpenCopy ? "loginom_dock_action_run" : "loginom_dock_prepare")
           if (copy.result.type === "error") {
-            const error = copy.result.value
-            const text = JSON.stringify(error).includes("Проверьте пакет заново")
-              ? "Проверьте пакет заново."
-              : "Копия не создана."
-            return TestLLM.text(text, crypto.randomUUID())
+            const error = JSON.stringify(copy.result.value)
+            if (error.includes("Проверьте пакет заново"))
+              return TestLLM.text("Проверьте пакет заново.", crypto.randomUUID())
+            if (!error.includes("LOGINOM_PERMISSION_") && !error.includes("LOGINOM_POLICY_DENIED:"))
+              return TestLLM.text("Копия не создана.", crypto.randomUUID())
+            assert(error.includes("Предложите только проверку исходного пакета без правок."))
+            const reason = error.includes("LOGINOM_PERMISSION_DECLINED:")
+              ? "Вы отклонили создание копии."
+              : error.includes("LOGINOM_POLICY_DENIED:")
+                ? "Политика администратора запрещает создание копии."
+                : "Запрещено в «Разрешениях». Чтобы изменить настройку, откройте «Разрешения»."
+            return TestLLM.text(`${reason} Могу проверить исходный пакет без правок.`, crypto.randomUUID())
           }
           assert.equal(copy.result.type, "text")
           assert(typeof copy.result.value === "string" && copy.result.value.includes(improvedPath))
@@ -568,6 +583,7 @@ await Effect.runPromise(
                 check: {
                   local: await digest(localCheck), remote: await digest(serverCheck), clean: await digest(cleanCheck),
                   storageCalls, modelRequests: checkRequests, hostAcquisitions: host.requests("acquire").length,
+                  copyExists: await Bun.file(serverCopy).exists(),
                 },
               }),
             })
