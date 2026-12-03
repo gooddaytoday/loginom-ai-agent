@@ -27,6 +27,10 @@ export function readStepNode(metadata: { loginom?: unknown; loginomNode?: unknow
   )
 }
 
+const captured = Schema.Struct({ ...SavedPackageSnapshot.fields, packagePath: Schema.NonEmptyString })
+export const SchemaPair = Schema.Struct({ before: captured, after: captured })
+export type SchemaPair = typeof SchemaPair.Type
+
 const snapshot = Schema.Union([
   SavedPackageSnapshot,
   Schema.Struct({

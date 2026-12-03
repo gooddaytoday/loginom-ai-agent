@@ -1,3 +1,5 @@
+import { overlayWorkflows, pathIn } from "../compare-schemas"
+import type { ChangesWithSchema } from "../package-changes-data"
 import { guid, type CheckedFinding, type Finding, type Node, type SessionSnapshot, type Snapshot, type StepNode, type Workflow } from "./contract"
 
 export type SessionTarget =
@@ -12,16 +14,31 @@ export type StoredRequest = { serverID: string; path: string; generation: number
 
 export type Request = SessionRequest | StoredRequest | { file: File }
 
+type Comparison = {
+  changes: ChangesWithSchema
+  overlay: ChangesWithSchema["schemaDiff"]["after"]
+  mode: "after" | "before"
+}
+
 export type State =
   | { status: "closed" }
   | { status: "loading" | "empty" | "failed"; request: Request }
   | { status: "missing"; request: Request; reason: "unavailable" | "otherSnapshot" | "saveRequired" | "removed" | "workspaceUnavailable" }
-  | { status: "ready"; request: Request; snapshot: Snapshot; path: readonly Workflow[]; selected?: number }
+  | {
+      status: "ready"
+      request: Request
+      snapshot: Snapshot
+      path: readonly Workflow[]
+      selected?: number
+      comparison?: Comparison
+    }
 
 export type LoadResult = Omit<SessionSnapshot, "reason"> & { reason?: SessionSnapshot["reason"] | "workspaceUnavailable" }
 
 export type Event =
   | { type: "open"; request: Request }
+  | { type: "open-changes"; request: SessionRequest; changes: ChangesWithSchema }
+  | { type: "mode"; mode: Comparison["mode"] }
   | ({ type: "loaded"; request: Request } & LoadResult)
   | { type: "failed"; request: Request }
   | { type: "close" }
@@ -72,6 +89,33 @@ export function locateSavedNode(snapshot: Snapshot, value: string) {
 
 export function transition(state: State, event: Event): State {
   switch (event.type) {
+    case "open-changes": {
+      const { before, after } = event.changes.schemaDiff
+      const overlay = { ...after, workflows: overlayWorkflows(before.workflows, after.workflows) }
+
+      return {
+        status: "ready",
+        request: event.request,
+        snapshot: overlay,
+        path: overlay.workflows.slice(0, 1),
+        comparison: { changes: event.changes, overlay, mode: "after" },
+      }
+    }
+    case "mode": {
+      if (state.status !== "ready" || !state.comparison || state.comparison.mode === event.mode) return state
+      const snapshot = event.mode === "before" ? state.comparison.changes.schemaDiff.before : state.comparison.overlay
+      const path = pathIn(snapshot.workflows, state.path)
+      const guid = state.path.at(-1)?.nodes[state.selected ?? -1]?.guid
+      const index = guid ? path.at(-1)?.nodes.findIndex((node) => node.guid === guid && !node.boundary_role) : undefined
+
+      return {
+        ...state,
+        snapshot,
+        path,
+        selected: index === -1 ? undefined : index,
+        comparison: { ...state.comparison, mode: event.mode },
+      }
+    }
     case "open":
       return { status: "loading", request: event.request }
     case "close":
