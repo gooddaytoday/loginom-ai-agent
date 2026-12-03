@@ -1,15 +1,15 @@
 import { Predicate } from "effect"
 import { expect, test } from "bun:test"
 import { createHash, generateKeyPairSync, sign } from "node:crypto"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer, request } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NsisUpdater } from "electron-updater/out/NsisUpdater.js"
 import { checkAutomaticUpdate, loadSignedUpdate } from "./signed-feed"
-import { readUpdateBytes, readUpdateSettings } from "../update-feed"
+import { desktopUpdateNetwork, readUpdateBytes, readUpdateSettings } from "../update-feed"
 
-const installedVersion = "0.4.3"
+const installedVersion = "0.4.4"
 
 const nextVersion = "0.5.0"
 
@@ -33,6 +33,7 @@ function manifest(target = `releases/${nextVersion}/loginom-ai-agent-win-x64.exe
 
 test.each([
   { name: "trusted signature offers N+1", path: "/updates/stable", offered: nextVersion },
+  { name: "0.4.5 accepts the signed 0.5.0 feed", installed: "0.4.5", path: "/updates/stable", offered: nextVersion },
   { name: "foreign signature refuses N+1", path: "/updates/stable", signer: foreign, error: "SIGNATURE_INVALID" },
   { name: "changed bytes refuse N+1", path: "/updates/stable", tamper: true, error: "SIGNATURE_INVALID" },
   {
@@ -66,6 +67,10 @@ test.each([
     target: "releases/0.4.2/loginom-ai-agent-win-x64.exe",
   },
   { name: "updates off makes no requests", policy: { updates: "off" } },
+  { name: "device mode blocks even an explicit feed", policy: { network: "device", feedUrl: override } },
+  { name: "intranet without a managed feed makes no requests", policy: { network: "intranet" } },
+  { name: "intranet checks the managed feed", policy: { network: "intranet", feedUrl: override }, path: "/alternate/stable", offered: nextVersion },
+  { name: "invalid network policy fails closed", policy: { network: "typo", feedUrl: override }, error: "POLICY_INVALID" },
   { name: "invalid policy fails closed", policy: { updates: "false" }, error: "POLICY_INVALID" },
   { name: "the imported preference is used", preference: "unstable", path: "/updates/unstable", offered: nextVersion },
   {
@@ -92,7 +97,7 @@ test.each([
   { name: "an absent GitHub release does not fall back", githubStatus: 404 },
 ])(
   "UPDATE-01: $name",
-  async ({ path, offered, signer, tamper, policy, preference, error, target, version, githubStatus }) => {
+  async ({ path, offered, signer, tamper, policy, preference, error, target, version, githubStatus, installed = installedVersion }) => {
     const root = mkdtempSync(join(tmpdir(), "loginom-updates-"))
     const policyPath = join(root, "policy.json")
     const s3Path = join(root, "updates-s3.json")
@@ -140,7 +145,7 @@ test.each([
     if (!address || Predicate.isString(address)) throw Error("Expected a TCP fixture")
 
     const updater = new NsisUpdater(null, {
-      version: installedVersion,
+      version: installed,
       name: "fixture desktop",
       isPackaged: true,
       appUpdateConfigPath: join(root, "app-update.yml"),
@@ -170,7 +175,7 @@ test.each([
 
       const selected = await loadSignedUpdate({
         sources: settings.sources,
-        currentVersion: installedVersion,
+        currentVersion: installed,
         file: "latest.yml",
         keys,
         read: (url, timeout) =>
@@ -202,3 +207,20 @@ test.each([
     }
   },
 )
+
+test("the updater uses the saved Desktop service's network config", async () => {
+  const root = mkdtempSync(join(tmpdir(), "loginom-update-profile-"))
+
+  try {
+    const config = join(root, "profile")
+    mkdirSync(config)
+    writeFileSync(join(root, "loginom-ai-agent.json"), '{"network":"online"}')
+    writeFileSync(join(root, "service-desktop.json"), JSON.stringify({ env: { LOGINOM_AI_AGENT_CONFIG_DIR: config } }))
+    writeFileSync(join(config, "loginom-ai-agent.jsonc"), '{ "network": "intranet" }')
+    expect(await desktopUpdateNetwork(root)).toBe("intranet")
+    writeFileSync(join(config, "loginom-ai-agent.jsonc"), "{invalid}")
+    expect(await desktopUpdateNetwork(root)).toBe("device")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

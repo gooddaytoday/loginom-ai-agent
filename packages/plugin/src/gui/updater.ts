@@ -1,28 +1,40 @@
 import { Schema } from "effect"
 import { Ipc } from "./core.js"
 
+const settings = {
+  network: Schema.optionalKey(Schema.Literals(["online", "intranet", "device"])),
+  delivery: Schema.optionalKey(Schema.Literals(["automatic", "manual"])),
+  publicNotes: Schema.optionalKey(Schema.Boolean),
+}
+
 /**
  * The updater's state, the same in every window.
- * - `disabled`: this build does not update itself.
+ * Desktop also reports the effective updater network, installer delivery method, and whether it can fetch public notes.
+ * - `disabled`: checks and installs are blocked. The reason is the device-only mode, missing intranet source,
+ *   administrator setting, invalid policy, or an unavailable updater.
  * - `idle`: no check has run yet.
  * - `checking`: a check is running.
  * - `downloading`: `version` is downloading.
  * - `ready`: `version` is staged; `install` restarts into it.
- * - `download-required`: `version` needs a manual download; `install` opens it.
+ * - `download-required`: `version` needs a manual installation; `install` downloads its installer.
  * - `up-to-date`: the last check found nothing newer.
  * - `installing`: `version` is installing.
  * - `error`: the last check or download failed with `message`.
  */
 export const UpdaterState = Schema.Union([
-  Schema.Struct({ status: Schema.Literal("disabled") }),
-  Schema.Struct({ status: Schema.Literal("idle") }),
-  Schema.Struct({ status: Schema.Literal("checking") }),
-  Schema.Struct({ status: Schema.Literal("downloading"), version: Schema.String }),
-  Schema.Struct({ status: Schema.Literal("ready"), version: Schema.String }),
-  Schema.Struct({ status: Schema.Literal("download-required"), version: Schema.String }),
-  Schema.Struct({ status: Schema.Literal("up-to-date") }),
-  Schema.Struct({ status: Schema.Literal("installing"), version: Schema.String }),
-  Schema.Struct({ status: Schema.Literal("error"), message: Schema.String }),
+  Schema.Struct({
+    ...settings,
+    status: Schema.Literal("disabled"),
+    reason: Schema.optionalKey(Schema.Literals(["device", "intranet", "policy", "invalid", "unavailable"])),
+  }),
+  Schema.Struct({ ...settings, status: Schema.Literal("idle") }),
+  Schema.Struct({ ...settings, status: Schema.Literal("checking") }),
+  Schema.Struct({ ...settings, status: Schema.Literal("downloading"), version: Schema.String }),
+  Schema.Struct({ ...settings, status: Schema.Literal("ready"), version: Schema.String }),
+  Schema.Struct({ ...settings, status: Schema.Literal("download-required"), version: Schema.String }),
+  Schema.Struct({ ...settings, status: Schema.Literal("up-to-date") }),
+  Schema.Struct({ ...settings, status: Schema.Literal("installing"), version: Schema.String }),
+  Schema.Struct({ ...settings, status: Schema.Literal("error"), message: Schema.String }),
 ])
 
 /** The updater's state; see `UpdaterState`. */
@@ -34,11 +46,11 @@ export const Updater = Ipc.define({
   state: UpdaterState,
   methods: {
     check: { output: UpdaterState },
-    /** Restarts into a staged update, or opens the installer download. */
+    /** Restarts into a staged update, or saves the verified installer for manual installation. */
     install: {},
   },
   events: {
-    /** The app menu asks the focused window to check with in-app feedback (beta builds). */
+    /** The app menu asks the focused window to check with in-app feedback. */
     check: Schema.Null,
   },
 })

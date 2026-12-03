@@ -11,8 +11,7 @@ type Client = IpcClient<typeof Updater.spec>
 type Context = SetupContext<typeof definition>
 
 /**
- * Restarts into the staged update; resolves once main took the install or refused it. A beta build moving to stable
- * confirms the installer download first, and resolves once the dialog shows.
+ * Restarts into the staged update, or confirms a manual installer download.
  */
 export function install(ctx: Context, client: Client) {
   const download = () => client.install().catch((cause: unknown) => requestFailed(ctx, cause))
@@ -22,7 +21,7 @@ export function install(ctx: Context, client: Client) {
   if (state?.status !== "download-required") return download()
 
   ctx.dialogs.open(
-    (dialog) => <DialogStableDownload ctx={ctx} dialog={dialog} version={state.version} download={download} />,
+    (dialog) => <DialogManualDownload ctx={ctx} dialog={dialog} version={state.version} download={download} />,
     { replace: true },
   )
 
@@ -61,7 +60,10 @@ export async function check(ctx: Context, client: Client) {
         ],
       })
     case "error":
-      return void showToast({ title: ctx.t("common.requestFailed"), description: state.message })
+      return void showToast({
+        title: ctx.t("common.requestFailed"),
+        description: state.message === "LOGINOM_UPDATE_SIGNATURE_INVALID" ? ctx.t("check.signature") : state.message,
+      })
   }
 }
 
@@ -70,11 +72,16 @@ function requestFailed(ctx: Context, cause: unknown) {
 
   showToast({
     title: ctx.t("common.requestFailed"),
-    description: cause instanceof Error && cause.message ? cause.message : undefined,
+    description:
+      cause instanceof Error && cause.message === "LOGINOM_UPDATE_INSTALLER_HASH_INVALID"
+        ? ctx.t("check.hash")
+        : cause instanceof Error && cause.message
+          ? cause.message
+          : undefined,
   })
 }
 
-function DialogStableDownload(props: {
+function DialogManualDownload(props: {
   ctx: Context
   dialog: DialogHandle
   version: string
@@ -91,8 +98,8 @@ function DialogStableDownload(props: {
     <Dialog fit>
       <DialogHeader>
         <DialogTitleGroup
-          title={ctx.t("migration.title")}
-          description={ctx.t("migration.description", { version: props.version })}
+          title={ctx.t("manual.title")}
+          description={ctx.t("manual.description", { version: props.version })}
         />
       </DialogHeader>
       <DialogFooter>

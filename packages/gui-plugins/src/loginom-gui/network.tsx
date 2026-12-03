@@ -5,11 +5,23 @@ import { createMemo, createSignal, onCleanup, Show, untrack } from "solid-js"
 import type definition from "./index"
 import { initial, transition, type Command, type State } from "./network/machine"
 import { profileDirectory, profileService } from "./profile-service"
+import { DesktopUpdateStatus } from "../updater/contract"
 
 export default function NetworkPage() {
   const ctx = usePlugin<typeof definition>()
   const ui = ctx.ui
   const [state, setState] = createSignal<State>(initial)
+  const updater = ctx.use(DesktopUpdateStatus)
+
+  const updateDescription = () => {
+    const status = updater()
+    const update = status.status === "active" ? status.value() : undefined
+
+    if (!update || update.status === "disabled")
+      return ctx.t(`network.updates.blocked.${update?.reason ?? "unavailable"}`)
+
+    return ctx.t(`network.updates.${update.network === "intranet" ? "intranet" : "online"}.${update.delivery ?? "manual"}`)
+  }
 
   const target = createMemo(() => {
     const server = profileService(ctx)
@@ -162,6 +174,15 @@ export default function NetworkPage() {
             </div>
           )}
         </Show>
+      </Show>
+      <Show when={ctx.desktop}>
+        <ui.SettingsSection>
+          <ui.SettingsRow
+            id="network-updates"
+            title={ctx.t("network.updates")}
+            description={updateDescription()}
+          />
+        </ui.SettingsSection>
       </Show>
     </ui.SettingsLayout>
   )

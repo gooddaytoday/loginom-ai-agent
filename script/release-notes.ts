@@ -125,6 +125,9 @@ const notes = [
   "- CI builds use no Loginom account or LLM credentials and do not replace installed GUI, Keychain/DPAPI or live Loginom/provider acceptance for this exact build.",
   "- Settings: saved-key indicator, Save closes after success, Check tests the current draft, Close/Escape confirm unsaved changes.",
   "- Desktop updates use signed GitHub Release metadata with a private cloud.ru S3 fallback using read-only SigV4 GET. Build-time endpoints remain disabled until signature acceptance on the exact source SHA; publication and mirror checks are required.",
+  ...(version === "0.5.0"
+    ? ["- Desktop 0.4.4 and 0.4.5 use their corresponding update feeds. For earlier 0.4.x versions, install 0.5.0 manually over the existing installation."]
+    : []),
   ...(version === "0.4.0"
     ? [
         "- Users of 0.3.9 or 0.3.10 on any platform must install 0.4.0 manually over the existing installation; these versions have their update feed disabled. Keep the existing profile; do not uninstall or delete application data first.",

@@ -30,8 +30,25 @@ function mainAction(state: UpdaterState | undefined) {
     case "installing":
       return { label: "action.installing" as const }
     case "disabled":
-      return { label: "action.checkNow" as const }
+      return { label: "action.unavailable" as const }
     default:
       return { label: "action.checkNow" as const, run: "check" as const }
+  }
+}
+
+export function updateStatus(state: UpdaterState | undefined) {
+  switch (state?.status) {
+    case "disabled":
+      return { key: `check.blocked.${state.reason ?? "unavailable"}` as const }
+    case "error":
+      return { key: state.message === "LOGINOM_UPDATE_SIGNATURE_INVALID" ? "check.signature" as const : "check.failed" as const }
+    case "ready":
+      return { key: "check.ready" as const, version: state.version }
+    case "download-required":
+      return { key: "check.manual" as const, version: state.version }
+    case "up-to-date":
+      return { key: "check.latest" as const }
+    default:
+      return { key: "check.description" as const }
   }
 }

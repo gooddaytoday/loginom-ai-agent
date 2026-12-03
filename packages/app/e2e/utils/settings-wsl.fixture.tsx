@@ -3,6 +3,8 @@ import { createMemo, Show } from "solid-js"
 import { createStore, unwrap } from "solid-js/store"
 import { render } from "solid-js/web"
 import type { Bridge, BridgeMessage } from "@opencode/plugin/gui/host"
+import { UpdaterState } from "@opencode/plugin/gui/updater"
+import { Schema } from "effect"
 import type { SshItem, SshState } from "../../../gui-plugins/src/ssh/contract"
 import type { WslServerRuntime, WslServersState } from "../../../gui-plugins/src/wsl/contract"
 import { AppBaseProviders, AppInterface } from "../../src/app"
@@ -37,6 +39,7 @@ export function mount(input: {
   busy?: string | null
   /** Enables the updater Ipc; check and install reject with this message, which may be empty. */
   updater?: string | null
+  updaterState?: string | null
   groupedSettings?: boolean
   loginomWindow?: string | null
 }) {
@@ -50,6 +53,10 @@ export function mount(input: {
   const held = Promise.withResolvers<void>()
   const distros = input.distros?.split(",").filter(Boolean) ?? []
   const cliVersion = input.cli === "current" ? "current" : "old"
+
+  const updaterState = input.updaterState
+    ? Schema.decodeUnknownSync(Schema.fromJsonString(UpdaterState))(input.updaterState)
+    : undefined
 
   const storage = (name?: string) => {
     const item = (key: string) => (name ? `${name}:${key}` : key)
@@ -260,6 +267,13 @@ export function mount(input: {
         }
 
         if (request.ipc === "updater" && input.updater != null) throw new Error(input.updater)
+
+        if (request.ipc === "updater" && updaterState) {
+          setStore("calls", (calls) => [...calls, `updater:${request.method}`])
+
+          return request.method === "check" ? updaterState : null
+        }
+
         const method = methods.get(request.ipc)?.[request.method]
 
         if (!method) throw new Error("Unexpected fixture action")
@@ -273,6 +287,8 @@ export function mount(input: {
         if (ipc === "loginom-gui.window" && input.loginomWindow) return { available: true }
 
         if (ipc === "updater" && input.updater != null) return { available: true, state: { status: "idle" } }
+
+        if (ipc === "updater" && updaterState) return { available: true, state: updaterState }
 
         if (ipc === "wsl" || ipc === "ssh") return { available: true, state: snapshot(ipc) }
 
@@ -302,6 +318,7 @@ export function mount(input: {
 
     const platform: Platform = {
       platform: "desktop",
+      version: updaterState && "0.5.0",
       os: "windows",
       windowID: "settings-wsl-test",
       openExternal: (url) => {
@@ -333,8 +350,10 @@ export function mount(input: {
     return (
       <PlatformProvider value={platform}>
         <AppBaseProviders locale={input.groupedSettings || input.loginomWindow ? "ru" : input.locale}>
-          <div hidden={input.groupedSettings || !!input.loginomWindow}>
-            <output aria-label={input.loginomWindow ? "Loginom actions" : "WSL actions"}>{store.calls.join(",")}</output>
+          <div hidden={input.groupedSettings || !!input.loginomWindow || !!updaterState}>
+            <output aria-label={updaterState ? "Updater actions" : input.loginomWindow ? "Loginom actions" : "WSL actions"}>
+              {store.calls.join(",")}
+            </output>
             {/* The WSL plugin's main side going away, as on a reload or failure, and coming back. */}
             <label>
               <input

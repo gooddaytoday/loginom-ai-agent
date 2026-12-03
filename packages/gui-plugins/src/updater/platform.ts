@@ -19,6 +19,7 @@ import { readUpdateBytes, type UpdateSource } from "../update-feed"
 import type { Platform } from "./machine"
 import { updateProxy } from "../update-proxy"
 import { updateRequest } from "../update-request"
+import { downloadInstaller } from "./manual-download"
 
 const updateClient = pkg.autoUpdater
 
@@ -31,6 +32,7 @@ const unpackTimeout = 120_000
 export const make = Effect.fn("Updater.platform")(function* (
   sources: readonly UpdateSource[],
   systemProxyEnabled: () => boolean,
+  origin?: string,
 ) {
   const currentVersion = app.getVersion()
   const mode = updateMode(process.platform, process.env.APPIMAGE)
@@ -77,12 +79,22 @@ export const make = Effect.fn("Updater.platform")(function* (
   updateClient.disableWebInstaller = true
   updateClient.disableDifferentialDownload = true
 
+  if (origin)
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        updateClient.netSession.webRequest.onBeforeRequest((request, respond) =>
+          respond({ cancel: URL.parse(request.url)?.origin !== origin }),
+        ),
+      ),
+      () => Effect.sync(() => updateClient.netSession.webRequest.onBeforeRequest(null)),
+    )
+
   const read = (url: string, timeout?: number) =>
     readUpdateBytes(url, (url) => updateRequest(url, updateClient.netSession, login), timeout)
 
   const failure = (message: string) => Error(redactUpdateMessage(message))
   let approved: Awaited<ReturnType<typeof checkAutomaticUpdate>>
-  let notification: ReturnType<typeof updateNotificationLink> | undefined
+  let notification: (ReturnType<typeof updateNotificationLink> & { sha512: string }) | undefined
 
   return {
     checkForUpdate: Effect.tryPromise({
@@ -106,14 +118,14 @@ export const make = Effect.fn("Updater.platform")(function* (
           return undefined
 
         if (mode === "notify") {
-          const extension = process.platform === "darwin" ? /\.(dmg|zip)$/i : /\.deb$/i
+          const extension = process.platform === "darwin" ? /\.dmg$/i : /\.deb$/i
           const installer = selected.signed.files.find((candidate) => extension.test(candidate.url))
 
           if (!installer) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
 
           if (!(await updateClient.isUserWithinRollout(selected.signed))) return undefined
           signal.throwIfAborted()
-          notification = updateNotificationLink(selected, installer.url)
+          notification = { ...updateNotificationLink(selected, installer.url), sha512: installer.sha512 }
 
           return { mode: "external", version: selected.signed.version, url: notification.url } as const
         }
@@ -153,10 +165,19 @@ export const make = Effect.fn("Updater.platform")(function* (
       mode === "notify"
         ? (url: string) =>
             Effect.tryPromise({
-              try: () => {
+              try: async (signal) => {
                 if (!notification) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
+                const target = notification.resolve(url)
 
-                return shell.openExternal(notification.resolve(url))
+                const installer = await downloadInstaller({
+                  directory: app.getPath("downloads"),
+                  url: target,
+                  sha512: notification.sha512,
+                  signal,
+                  request: () => updateRequest(target, updateClient.netSession, login),
+                })
+
+                shell.showItemInFolder(installer)
               },
               catch: (error) => failure(error instanceof Error ? error.message : String(error)),
             })

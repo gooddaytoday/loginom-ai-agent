@@ -1,6 +1,14 @@
 import { Product } from "@loginom-ai-agent/product"
 import { readFileSync } from "node:fs"
-import { parseUpdateAdminPolicy, type UpdateAdminPolicy, type UpdateChannel } from "@loginom-ai-agent/product/update-policy"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import {
+  parseUpdateAdminPolicy,
+  parseUpdateFeed,
+  type UpdateAdminPolicy,
+  type UpdateChannel,
+} from "@loginom-ai-agent/product/update-policy"
 import {
   UPDATE_PUBLIC_KEYS,
   parseUpdateS3Config,
@@ -8,7 +16,7 @@ import {
   type UpdateS3Config,
 } from "@loginom-ai-agent/product/update-signature"
 import type { EventEmitter } from "node:events"
-import { Predicate } from "effect"
+import { Predicate, Schema } from "effect"
 
 declare const LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: string | null
 
@@ -16,6 +24,23 @@ export const updateKeys =
   typeof LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY !== "undefined" && LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY
     ? [LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY]
     : UPDATE_PUBLIC_KEYS
+
+const serviceConfig = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)) })),
+)
+
+/** Match the config used by the bundled CLI, including an override saved for Desktop's service. */
+export async function desktopUpdateNetwork(config: string) {
+  try {
+    const saved = serviceConfig(await readFile(join(config, "service-desktop.json"), "utf8"))
+
+    return NetworkMode.readPreference(saved.env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? config)
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return NetworkMode.readPreference(config)
+
+    return "device"
+  }
+}
 
 function updateSettings(feed: string | null, preference: UpdateChannel | null | undefined, policy: UpdateAdminPolicy = {}) {
   const channel = policy.channel ?? (preference === "unstable" ? "unstable" : "stable")
@@ -37,6 +62,7 @@ export function readUpdateSettings(input: {
   feed: string | null
   github: typeof Product.updateGithub
   preference: UpdateChannel | null | undefined
+  network?: UpdateAdminPolicy["network"]
 }) {
   let policy: UpdateAdminPolicy = {}
 
@@ -47,8 +73,22 @@ export function readUpdateSettings(input: {
       throw Error("LOGINOM_UPDATE_POLICY_INVALID")
   }
 
-  // `updates: "off"` turns off automatic downloads (`enabled`). The configured sources stay for a download the user
-  // asks for, such as installing the CLI into WSL (owner decision, LAB-2374).
+  const network: NonNullable<UpdateAdminPolicy["network"]> =
+    input.network === "device" || policy.network === "device"
+      ? "device"
+      : input.network === "intranet" || policy.network === "intranet"
+        ? "intranet"
+        : "online"
+
+  const channel = policy.channel ?? input.preference ?? "stable"
+
+  if (network === "device")
+    return { channel, network, origin: undefined, blocked: "device" as const, enabled: false, sources: [] }
+
+  if (network === "intranet" && !policy.feedUrl)
+    return { channel, network, origin: undefined, blocked: "intranet" as const, enabled: false, sources: [] }
+
+  // LAB-2374: updates=off disables the app updater. User-initiated WSL repair keeps its configured sources.
   let s3: UpdateS3Config | null = null
 
   if (!policy.feedUrl) {
@@ -59,7 +99,15 @@ export function readUpdateSettings(input: {
     }
   }
 
-  return updateSources(input.feed, input.github, input.preference, policy, s3)
+  const settings = updateSources(input.feed, input.github, input.preference, policy, s3)
+  const origin = policy.feedUrl ? parseUpdateFeed(policy.feedUrl).origin : undefined
+
+  return {
+    ...settings,
+    network,
+    origin,
+    blocked: policy.updates === "off" ? "policy" as const : settings.enabled ? undefined : "unavailable" as const,
+  }
 }
 
 export function updatePolicyPath(platform: NodeJS.Platform, programData = "C:\\ProgramData") {

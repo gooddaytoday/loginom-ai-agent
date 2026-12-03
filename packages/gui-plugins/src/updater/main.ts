@@ -1,10 +1,11 @@
 import { dialog } from "electron"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { Effect, Exit, Schema, Scope } from "effect"
-import { Product } from "@loginom-ai-agent/product"
+import { Product, productChannel, productSlug } from "@loginom-ai-agent/product"
 import { builtinMainContext } from "@opencode/plugin/gui/builtin"
 import { MenubarItem, type Plugin } from "@opencode/plugin/gui/main"
-import { Updater } from "@opencode/plugin/gui/updater"
+import { Updater, type UpdaterState } from "@opencode/plugin/gui/updater"
 import { logContext } from "./log"
 import { make } from "./machine"
 import { systemProxyPreference } from "./proxy-preference"
@@ -26,6 +27,8 @@ const setup: Plugin.MainSetup = async (ctx) => {
     from: { settings: "ready", file: Product.stores.updater },
   })
 
+  const mac = process.platform === "darwin"
+
   const settings =
     build.packaged && build.channel !== "dev"
       ? await (async () => {
@@ -35,7 +38,8 @@ const setup: Plugin.MainSetup = async (ctx) => {
             from: { settings: "channel", file: Product.stores.updater },
           })
 
-          const { readUpdateSettings, updatePolicyPath } = await import("../update-feed")
+          const { desktopUpdateNetwork, readUpdateSettings, updatePolicyPath } = await import("../update-feed")
+          const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), productSlug(productChannel(build.channel)))
 
           try {
             return readUpdateSettings({
@@ -44,9 +48,12 @@ const setup: Plugin.MainSetup = async (ctx) => {
               preference: preference.value,
               feed: Product.updateFeed,
               github: Product.updateGithub,
+              network: await desktopUpdateNetwork(config),
             })
           } catch {
             ctx.log.write("error", "updater administrator policy or product feed rejected")
+
+            return { enabled: false as const, network: "device" as const, blocked: "invalid" as const }
           }
         })()
       : undefined
@@ -57,7 +64,7 @@ const setup: Plugin.MainSetup = async (ctx) => {
 
   const platform = settings?.enabled
     ? await import("./platform").then((module) =>
-        runPromise(module.make(settings.sources, () => proxy.value).pipe(Scope.provide(scope))),
+        runPromise(module.make(settings.sources, () => proxy.value, settings.origin).pipe(Scope.provide(scope))),
       )
     : undefined
 
@@ -83,9 +90,25 @@ const setup: Plugin.MainSetup = async (ctx) => {
     }).pipe(Scope.provide(scope)),
   )
 
+  const view = (state: UpdaterState): UpdaterState => {
+    if (state.status === "disabled")
+      return {
+        status: "disabled",
+        reason: settings?.blocked ?? "unavailable",
+        ...(settings && { network: settings.network }),
+      }
+
+    return {
+      ...state,
+      network: settings?.network ?? "online",
+      delivery: platform?.externalInstall ? "manual" : "automatic",
+      publicNotes: settings?.enabled === true && !settings.origin,
+    }
+  }
+
   const provider = ctx.provide(Updater, {
-    state: () => updater.state(),
-    check: () => runPromise(updater.check),
+    state: () => view(updater.state()),
+    check: () => runPromise(updater.check).then(view),
     install: () => runPromise(updater.install),
   })
 
@@ -98,7 +121,9 @@ const setup: Plugin.MainSetup = async (ctx) => {
       yield* promise(() =>
         dialog.showMessageBox({
           type: "error",
-          message: ctx.t("dialog.checkFailed.message"),
+          message: ctx.t(
+            state.message === "LOGINOM_UPDATE_SIGNATURE_INVALID" ? "check.signature" : "dialog.checkFailed.message",
+          ),
           title: ctx.t("dialog.checkFailed.title"),
         }),
       )
@@ -141,16 +166,14 @@ const setup: Plugin.MainSetup = async (ctx) => {
   ctx.add(
     MenubarItem,
     (): MenubarItem => ({
-      menu: "app",
+      menu: mac ? "app" : "help",
       id: "check",
       label: ctx.t("menu.check"),
-      after: "about",
+      after: mac ? "about" : "logs.export",
       enabled: () => !!platform,
       run(window) {
-        // Beta builds and external downloads report the result in the focused window.
-        if (build.channel !== "beta" && !platform?.externalInstall) return void runFork(show)
-
         if (window) provider.emit("check", null, window.id)
+        else if (build.channel !== "beta" && !platform?.externalInstall) void runFork(show)
       },
     }),
   )

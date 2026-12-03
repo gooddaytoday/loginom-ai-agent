@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises"
 import { expect, test, type Page } from "@playwright/test"
+import type { UpdaterState } from "@opencode/plugin/gui/updater"
 import { Schema } from "effect"
 import type {
   ConfigEntry,
@@ -1265,6 +1266,7 @@ test("Loginom settings recover from a cold Location, a slow Host and one dropped
     plugins: () => (registered ? [loginomProductPlugin] : []),
     onRpc(request) {
       if (request.rpcID === "loginom.connection" && request.method === "probe") return fixture.onRpc?.(request)
+
       if (request.rpcID !== "loginom.connection" || request.method !== "status") return
 
       if (!registered) {
@@ -5255,6 +5257,100 @@ for (const viewport of [
       await expect
         .poll(() => main.evaluate((element) => element.scrollWidth - element.clientWidth))
         .toBeLessThanOrEqual(1)
+    }
+  })
+}
+
+const desktopUpdateStates = [
+  ["idle", { status: "idle" }, "Проверить сейчас"],
+  ["checking", { status: "checking" }, "Проверка…"],
+  ["downloading", { status: "downloading", version: "0.5.1" }, "Загрузка…"],
+  ["ready", { status: "ready", version: "0.5.1" }, "Установить и перезапустить", /0\.5\.1 готово к установке/],
+  ["manual", { status: "download-required", version: "0.5.1" }, "Скачать установщик", /0\.5\.1 доступна/],
+  ["installing", { status: "installing", version: "0.5.1" }, "Установка…"],
+  ["latest", { status: "up-to-date" }, "Проверить сейчас", /последняя версия/],
+  ["signature", { status: "error", message: "LOGINOM_UPDATE_SIGNATURE_INVALID" }, "Проверить сейчас", /Подпись обновления отклонена/],
+  ["blocked", { status: "disabled", reason: "invalid" }, "Недоступно", /заблокированы из-за ошибки файла политики/],
+] satisfies readonly [string, UpdaterState, string, RegExp?][]
+
+for (const width of [1440, 390]) {
+  test.describe(`Desktop updater at ${width}px`, () => {
+    test.use({ storageState: { cookies: [], origins: [] }, viewport: { width, height: 900 } })
+
+    test.beforeEach(async ({ page }) => {
+      await mockOpenCodeServer(page, {
+        directory: "/repo",
+        project: project({ id: "proj_update", directory: "/repo", name: "Local project" }),
+        provider: NO_PROVIDER,
+        sessions: [],
+        pageMessages: () => ({ items: [] }),
+        onRpc: ({ rpcID, method }) => {
+          if (rpcID === "loginom.network" && method === "status")
+            return { output: { proxy: { source: "none", hosts: [] }, port: { current: 28288, saved: 28288, editable: false, maximum: 65535 } } }
+        },
+      })
+    })
+
+    const url = (tab: string, state: UpdaterState) =>
+      `/e2e/utils/settings-wsl.html?${new URLSearchParams({
+        server: SERVER,
+        mode: "stopped",
+        locale: "ru",
+        path: `/settings?tab=${tab}`,
+        "updater-state": JSON.stringify(state),
+      })}`
+
+    test("shows the product version in Help", async ({ page }, info) => {
+      await page.goto(url("about", { status: "idle" }))
+      const settings = page.getByTestId("settings-screen")
+      await expect(settings.getByText("Версия 0.5.0", { exact: true })).toBeVisible()
+      await expect(settings.getByText(/2\.3\.0/)).toHaveCount(0)
+      await page.screenshot({ path: info.outputPath(`about-${width}.png`) })
+    })
+
+    for (const [name, state, description] of [
+      ["online", { status: "idle", network: "online", delivery: "automatic" }, "Интернет · Новые версии скачиваются автоматически."],
+      ["intranet", { status: "idle", network: "intranet", delivery: "manual" }, "Сеть организации · Установщик можно скачать из источника, заданного администратором."],
+      ["device", { status: "disabled", network: "device", reason: "device" }, "Только этот компьютер · Новые версии устанавливаются вручную."],
+    ] satisfies [string, UpdaterState, string][]) {
+      test(`explains ${name} updates in Network`, async ({ page }, info) => {
+        await page.goto(url("network", state))
+        const row = page.getByText(description, { exact: true })
+        await expect(page.getByText("Прокси", { exact: true })).toBeVisible()
+        await expect(row).toBeVisible()
+        await row.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: info.outputPath(`network-${name}-${width}.png`) })
+      })
+    }
+
+    for (const [name, state, label, description] of desktopUpdateStates) {
+      test(`shows ${name} in settings`, async ({ page }, info) => {
+        await page.goto(url("general", state))
+        const row = page.locator('[data-action="settings-check-updates"]')
+        const action = row.getByRole("button", { name: label })
+        await expect(action).toBeVisible()
+
+        if (description) await expect(row).toContainText(description)
+
+        if (["checking", "downloading", "installing", "disabled"].includes(state.status)) await expect(action).toBeDisabled()
+        else await expect(action).toBeEnabled()
+        await action.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: info.outputPath(`update-${name}-${width}.png`) })
+
+        if (state.status === "ready") {
+          await action.click()
+          await expect(page.getByLabel("Updater actions")).toHaveText("updater:install")
+        }
+
+        if (state.status === "download-required") {
+          await action.click()
+          const dialog = page.getByRole("dialog")
+          await expect(dialog.getByText(/Установщик версии 0\.5\.1/)).toBeVisible()
+          await page.screenshot({ path: info.outputPath(`update-manual-confirm-${width}.png`) })
+          await dialog.getByRole("button", { name: label }).click()
+          await expect(page.getByLabel("Updater actions")).toHaveText("updater:install")
+        }
+      })
     }
   })
 }

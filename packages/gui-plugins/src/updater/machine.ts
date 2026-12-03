@@ -33,8 +33,6 @@ const CHECK_TIMEOUT_MS = 60_000
 
 const STAGE_TIMEOUT_MS = 60 * 60_000
 
-const EXTERNAL_TIMEOUT_MS = 30_000
-
 /** Runs the update machine. Fibers it forks belong to the caller's scope; closing it settles every caller. */
 export const make = Effect.fn("Updater.make")(function* (dependencies: Dependencies) {
   const runFork = Effect.runForkWith(yield* Effect.context())
@@ -148,8 +146,8 @@ export const make = Effect.fn("Updater.make")(function* (dependencies: Dependenc
       attempt,
       bounded(
         platform.externalInstall?.(effect.url) ?? Effect.fail(failureToError({ kind: "external-unavailable" })),
-        EXTERNAL_TIMEOUT_MS,
-        "External installer did not open",
+        STAGE_TIMEOUT_MS,
+        "Installer download timed out",
       ),
       () => ({ type: "external.succeeded", attempt }),
       (error) => ({ type: "external.failed", attempt, error }),
