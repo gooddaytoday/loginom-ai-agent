@@ -1,6 +1,14 @@
-import { Product } from "@loginom-ai-agent/product"
+import { Product, productSlug } from "@loginom-ai-agent/product"
+import { NetworkMode, type UpdateMode } from "@loginom-ai-agent/product/network-mode"
 import { readFileSync } from "node:fs"
-import { parseUpdateAdminPolicy, type UpdateAdminPolicy, type UpdateChannel } from "@loginom-ai-agent/product/update-policy"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import {
+  parseUpdateAdminPolicy,
+  parseUpdateFeed,
+  type UpdateAdminPolicy,
+  type UpdateChannel,
+} from "@loginom-ai-agent/product/update-policy"
 import {
   UPDATE_PUBLIC_KEYS,
   parseUpdateS3Config,
@@ -31,8 +39,15 @@ function updateSettings(feed: string | null, preference: UpdateChannel | null | 
   }
 }
 
+export function desktopUpdateMode(channel: keyof typeof Product.channels) {
+  const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), productSlug(channel))
+
+  return NetworkMode.readUpdateMode(config)
+}
+
 export function readUpdateSettings(input: {
   policyPath: string
+  network?: UpdateMode
   s3Path: string
   feed: string | null
   github: typeof Product.updateGithub
@@ -45,6 +60,12 @@ export function readUpdateSettings(input: {
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
       throw Error("LOGINOM_UPDATE_POLICY_INVALID")
+  }
+
+  if (input.network === "device" || input.network === "organization") {
+    if (input.network === "organization" && policy.feedUrl) return updateSources(null, null, input.preference, policy)
+
+    return updateSources(null, null, input.preference, { updates: "off" })
   }
 
   // `updates: "off"` turns off automatic downloads (`enabled`). The configured sources stay for a download the user
@@ -73,7 +94,28 @@ export function updatePolicyPath(platform: NodeJS.Platform, programData = "C:\\P
 export type UpdateSource =
   | { kind: "github"; api: string; download: string; channel: UpdateChannel }
   | { kind: "generic"; feed: string }
+  | { kind: "policy"; feed: string; base: string }
   | { kind: "s3"; feed: string; config: UpdateS3Config | null }
+
+/**
+ * Owner decision policy-feed-redirects: a `feedUrl` from the machine policy keeps every update request (metadata,
+ * signature, Desktop installer, WSL archive) inside its origin and directory, in any network mode. Without a machine
+ * policy any HTTPS target is allowed, so GitHub can still redirect to its CDN.
+ */
+export function updateTargetAllowed(url: string, source: UpdateSource) {
+  if (source.kind !== "policy") return true
+
+  const target = URL.parse(url)
+  const base = new URL(source.base)
+
+  return (
+    target?.protocol === "https:" &&
+    target.origin === base.origin &&
+    target.pathname.startsWith(base.pathname) &&
+    !target.username &&
+    !target.password
+  )
+}
 
 function updateSources(
   feed: string | null,
@@ -107,9 +149,11 @@ function updateSources(
       : []),
     ...(settings.feed
       ? [
-          policy.feedUrl !== undefined || s3 === undefined
-            ? { kind: "generic" as const, feed: settings.feed }
-            : { kind: "s3" as const, feed: settings.feed, config: s3 },
+          policy.feedUrl !== undefined
+            ? { kind: "policy" as const, feed: settings.feed, base: parseUpdateFeed(policy.feedUrl).href }
+            : s3 === undefined
+              ? { kind: "generic" as const, feed: settings.feed }
+              : { kind: "s3" as const, feed: settings.feed, config: s3 },
         ]
       : []),
   ]
