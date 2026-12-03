@@ -3,7 +3,7 @@ import { resolve } from "node:path"
 import { trackedSnapshot } from "./tracked"
 
 // B5.1h: the Linux candidate workflow. Nothing runs it before CI, so the order that matters is guarded here: the pty
-// first, the product CLI verified, the Desktop build refused without the CLI, and no secrets.
+// first, the product CLI verified, the Desktop build refused without the CLI, and read-only feed access.
 const { read } = trackedSnapshot(resolve(import.meta.dir, "../../.."))
 const workflow = read(".github/workflows/loginom-linux.yml")
 const doc: any = (Bun as any).YAML.parse(workflow)
@@ -34,5 +34,8 @@ describe("loginom-linux workflow", () => {
     const smoke = doc.jobs.linux.steps.find((step: { name?: string }) => step.name === "Desktop safeStorage smoke")
     expect(smoke.run).toContain("packages/loginom-host/src/connection/credentials.ts")
     expect(JSON.stringify(smoke)).not.toContain("secrets.")
+    expect(Object.keys(doc.on.workflow_call.secrets).sort()).toEqual([
+      "LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY", "LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY",
+    ])
   })
 })

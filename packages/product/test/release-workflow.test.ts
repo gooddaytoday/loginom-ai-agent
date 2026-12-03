@@ -303,19 +303,18 @@ describe("loginom-release workflow", () => {
     }
   })
 
-  test("signs only verified tag builds in the release environment", () => {
-    const { ["sign-wsl"]: signing, ...candidate } = doc.jobs
+  test("signs verified tagged kits in the release environment after all platforms", () => {
+    const { ["sign-feed"]: signing, ...candidate } = doc.jobs
     expect(JSON.stringify(candidate)).not.toContain("secrets.LOGINOM_UPDATES_SIGNING_KEY")
     expect(signing.needs).toEqual(["plan", "collect"])
-    expect(signing.if).toBe(
-      "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'",
-    )
+    expect(signing.if).toBe("github.repository == 'gooddaytoday/loginom-ai-agent' && " + tagPush)
     expect(signing.environment).toBe("release")
     const [download, sign, sums, upload] = signing.steps.slice(-4)
     expect(download.with.name).toBe("loginom-candidate-${{ github.sha }}")
     expect(sign.env.LOGINOM_UPDATES_SIGNING_KEY).toBe("${{ secrets.LOGINOM_UPDATES_SIGNING_KEY }}")
-    expect(sign.run).toContain("script/update-feed.ts sign-wsl")
-    expect(sums.run).toContain("scripts/release/sums.ts")
+    expect(sign.run).toContain("script/update-feed.ts sign-release")
+    expect(sign.run).toContain("--min-supported 0.4.4")
+    expect(sums.run).toContain("--signed")
     expect(upload.with.name).toBe("loginom-signed-${{ github.sha }}")
   })
 

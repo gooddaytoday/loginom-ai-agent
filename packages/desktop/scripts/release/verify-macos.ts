@@ -2,6 +2,7 @@ import { $ } from "bun"
 import { Product } from "@loginom-ai-agent/product"
 import { dirname, join, resolve } from "node:path"
 import { mkdir, readdir, readFile, stat } from "node:fs/promises"
+import { verifyDesktopMetadata } from "./verify-identity"
 import { decodeManifest, verifyContainedLinks, verifyResourceTree, relativePath } from "./manifest"
 import { macSigning } from "./mac-signing"
 import { verifyDesktopVersion } from "./verify-desktop-version"
@@ -59,6 +60,9 @@ export async function verifyMacArtifact(input: {
       throw Error("RELEASE_MAC_IDENTITY_INVALID")
     relativePath(plist.CFBundleExecutable)
     const executable = join(application, "Contents/MacOS", plist.CFBundleExecutable)
+    await verifyDesktopMetadata(join(application, "Contents/Resources/app.asar"), {
+      ...input.manifest, platform: "darwin",
+    })
     const resource = await verifyResourceTree(
       join(application, "Contents/Resources/loginom"),
       input.manifest.runtime.resourcesSha256,
