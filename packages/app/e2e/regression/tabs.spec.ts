@@ -1,6 +1,7 @@
+import { SESSION_DESKTOP_MIN_WIDTH } from "@opencode/plugin/gui/builtin"
 import { permissionAutoApproveEnabled } from "../../src/settings/pages"
 import { readFile } from "node:fs/promises"
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Page, type ViewportSize } from "@playwright/test"
 import { fileURLToPath } from "node:url"
 import type { OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { Schema } from "effect"
@@ -36,6 +37,8 @@ const b = { id: "ses_tab_b", title: "Tab B session" }
 const c = { id: "ses_tab_c", title: "Tab C session" }
 
 test.use({ serviceWorkers: "block" })
+
+const isNarrowViewport = (viewport: ViewportSize | null) => (viewport?.width ?? 1280) < SESSION_DESKTOP_MIN_WIDTH
 
 const RpcError = Schema.TaggedStruct("RpcError", { type: Schema.String, message: Schema.String })
 
@@ -104,7 +107,17 @@ test("a late read of an attached package never replaces the diagram opened after
   await expect(page.getByRole("region", { name: "Схема пакета" }).getByRole("button", { name: "Калькулятор" })).toBeVisible()
 })
 
-test("leaving a conversation cancels an attached package read even when the conversation is reopened", async ({ page }) => {
+test("leaving a conversation cancels an attached package read even when the conversation is reopened", async ({
+  page,
+  viewport,
+}) => {
+  const narrow = isNarrowViewport(viewport)
+  const visit = async (sessionID: string) => {
+    if (narrow) await page.getByRole("button", { name: "Вкладки", exact: true }).click()
+    const navigation = narrow ? page.locator('[data-slot="mobile-tabs-drawer"]') : page
+    await navigation.locator(`a[data-titlebar-tab-link][href="${sessionHref(sessionID)}"]`).click()
+  }
+
   await openSession(page, {
     name: "Packages",
     sessions: [a, b],
@@ -117,11 +130,11 @@ test("leaving a conversation cancels an attached package read even when the conv
 
   await packageDiagram(page, "reference.lgp").click()
   const request = await held.arrived
-  await page.locator(`a[data-titlebar-tab-link][href="${sessionHref(b.id)}"]`).click()
+  await visit(b.id)
   await expectPath(page, sessionHref(b.id))
   await expect.poll(() => request.failure()?.errorText).toBe("net::ERR_ABORTED")
 
-  await page.locator(`a[data-titlebar-tab-link][href="${sessionHref(a.id)}"]`).click()
+  await visit(a.id)
   await expectPath(page, sessionHref(a.id))
   held.release()
   await expect(packageDiagram(page, "reference.lgp")).toBeVisible()
@@ -814,7 +827,9 @@ for (const layout of ["horizontal", "vertical", "narrow"] as const) {
   })
 }
 
-test("recently closed shows ten sessions and searches older closures in close order", async ({ page }) => {
+test("recently closed shows ten sessions and searches older closures in close order", async ({ page, viewport }) => {
+  test.skip(isNarrowViewport(viewport), "The Recently closed context menu belongs to the desktop New session button")
+
   const sessions = Array.from({ length: 100 }, (_, index) => ({
     id: `ses_closed_${index}`,
     title: `Closed session ${index}`,
@@ -904,7 +919,12 @@ test("recently closed keeps the keyboard-focused session in view when the menu o
   await expect(last).toBeInViewport({ ratio: 1 })
 })
 
-test("recently closed fills remaining slots in Home order without open or duplicate sessions", async ({ page }) => {
+test("recently closed fills remaining slots in Home order without open or duplicate sessions", async ({
+  page,
+  viewport,
+}) => {
+  test.skip(isNarrowViewport(viewport), "The Recently closed context menu belongs to the desktop New session button")
+
   const sessions = Array.from({ length: 12 }, (_, index) => ({
     id: `ses_other_${index}`,
     title: `Other session ${index}`,
@@ -977,7 +997,9 @@ test("Ctrl+N opens a draft while the restored session is still loading", async (
   await expect(workspace.editor).toBeEditable()
 })
 
-test("tab strip keeps draft tabs as wide as session tabs and navigates on mouse down", async ({ page }) => {
+test("tab strip keeps draft tabs as wide as session tabs and navigates on mouse down", async ({ page, viewport }) => {
+  test.skip(isNarrowViewport(viewport), "Checks equal widths and mouse-down navigation in the desktop tab strip")
+
   const workspace = await mockWorkspace(page, {
     name: "Tabs",
     sessions: [a, b],
@@ -1011,7 +1033,10 @@ test("tab strip keeps draft tabs as wide as session tabs and navigates on mouse 
 
 test("inactive session attention dots share the close control without marking the avatar or active tab", async ({
   page,
+  viewport,
 }) => {
+  test.skip(isNarrowViewport(viewport), "Checks the hover overlay and attention dot geometry in desktop tabs")
+
   await mockWorkspace(page, {
     name: "Tabs",
     sessions: [a, b],
@@ -1075,17 +1100,26 @@ test("inactive session attention dots share the close control without marking th
   await expectPath(page, sessionHref(a.id))
 })
 
-test("the browser title names the open session and resets after leaving it", async ({ page }) => {
+test("the browser title names the open session and resets after leaving it", async ({ page, viewport }) => {
+  const narrow = isNarrowViewport(viewport)
+  const navigation = narrow ? page.locator('[data-slot="mobile-tabs-drawer"]') : page
+
   await mockWorkspace(page, { name: "Tabs", sessions: [a, b] })
   await page.goto(sessionHref(a.id))
   await expect(page).toHaveTitle(`${a.title} · Loginom AI Agent`)
 
-  const tabB = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(b.id)}"])`)
+  const showTabs = async () => {
+    if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
+  }
+
+  await showTabs()
+  const tabB = navigation.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(b.id)}"])`)
   await tabB.locator("[data-titlebar-tab-link]").click()
   await expectPath(page, sessionHref(b.id))
   await expect(page).toHaveTitle(`${b.title} · Loginom AI Agent`)
 
-  await page.getByRole("button", { name: "Home", exact: true }).click()
+  await showTabs()
+  await navigation.getByRole("button", { name: "Home", exact: true }).click()
   await expectPath(page, "/")
   await expect(page).toHaveTitle("Loginom AI Agent")
 })
@@ -1095,7 +1129,15 @@ for (const [tabLayout, direction, label] of [
   ["horizontal", "rtl", "Close tabs to the left"],
   ["vertical", "ltr", "Close tabs below"],
 ] as const) {
-  test(`${tabLayout} ${direction} tab menus bulk close in visible order and reopen sessions`, async ({ page }) => {
+  test(`${tabLayout} ${direction} tab menus bulk close in visible order and reopen sessions`, async ({
+    page,
+    viewport,
+  }) => {
+    test.skip(
+      isNarrowViewport(viewport),
+      "Checks contextual actions in the desktop strip's horizontal and vertical order",
+    )
+
     await mockWorkspace(page, {
       name: "Tabs",
       sessions: [a, b, c],
@@ -1172,7 +1214,12 @@ for (const [tabLayout, direction, label] of [
 }
 
 for (const tabLayout of ["horizontal", "vertical"] as const) {
-  test(`a ${tabLayout} tab can be renamed again while its previous rename is still saving`, async ({ page }) => {
+  test(`a ${tabLayout} tab can be renamed again while its previous rename is still saving`, async ({
+    page,
+    viewport,
+  }) => {
+    test.skip(isNarrowViewport(viewport), "Checks inline editing on the horizontal and vertical desktop tab strips")
+
     await mockWorkspace(page, { name: "Tabs", sessions: [a, b], seed: { settings: { appearance: { tabLayout } } } })
     await page.goto(sessionHref(a.id))
     const title = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(a.id)}"]) [data-slot="tab-title"]`)
@@ -1208,7 +1255,9 @@ for (const tabLayout of ["horizontal", "vertical"] as const) {
   })
 }
 
-test("a tab whose overlapping renames both fail shows its saved title again", async ({ page }) => {
+test("a tab whose overlapping renames both fail shows its saved title again", async ({ page, viewport }) => {
+  test.skip(isNarrowViewport(viewport), "Checks overlapping saves from the inline editor on the desktop tab strip")
+
   await mockWorkspace(page, { name: "Tabs", sessions: [a, b] })
   await page.goto(sessionHref(a.id))
   const title = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(a.id)}"]) [data-slot="tab-title"]`)
@@ -1239,7 +1288,9 @@ test("a tab whose overlapping renames both fail shows its saved title again", as
 })
 
 for (const tabLayout of ["horizontal", "vertical"] as const) {
-  test(`a ${tabLayout} tab deletes its session after confirmation`, async ({ page }) => {
+  test(`a ${tabLayout} tab deletes its session after confirmation`, async ({ page, viewport }) => {
+    test.skip(isNarrowViewport(viewport), "Checks deletion from the desktop horizontal and vertical tab menus")
+
     await mockWorkspace(page, { name: "Tabs", sessions: [a, b], seed: { settings: { appearance: { tabLayout } } } })
     await page.goto(sessionHref(a.id))
     const title = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(a.id)}"]) [data-slot="tab-title"]`)
@@ -1269,16 +1320,25 @@ for (const tabLayout of ["horizontal", "vertical"] as const) {
 
 test("keyboard navigation and numbered shortcuts follow the visible tab order and skip unresolved tabs", async ({
   page,
+  viewport,
 }) => {
+  const narrow = isNarrowViewport(viewport)
+  const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
+  const navigation = narrow ? drawer : page
   await mockWorkspace(page, { name: "Tabs", sessions: [a, c], seed: { tabs: [a.id, "ses_tab_unresolved", c.id] } })
   await page.route(
     (url) => url.pathname === "/api/session/ses_tab_unresolved",
     () => new Promise(() => {}),
   )
   await page.goto(sessionHref(a.id))
-  await expect(page.locator("[data-titlebar-tab-slot]:visible")).toHaveCount(2)
-  await expect(page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(c.id)}"])`)).toBeVisible()
+  if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
+  await expect(navigation.locator("[data-titlebar-tab-slot]:visible")).toHaveCount(2)
+  await expect(navigation.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(c.id)}"])`)).toBeVisible()
 
+  if (narrow) {
+    await page.keyboard.press("Escape")
+    await expect(drawer).toBeHidden()
+  }
   await page.keyboard.press("Control+Alt+ArrowRight")
 
   await expectPath(page, sessionHref(c.id))
@@ -1289,7 +1349,13 @@ test("keyboard navigation and numbered shortcuts follow the visible tab order an
   await expectPath(page, sessionHref(c.id))
 })
 
-test("option arrows move to the previous or next tab, and with shift to the next unread one", async ({ page }) => {
+test("option arrows move to the previous or next tab, and with shift to the next unread one", async ({
+  page,
+  viewport,
+}) => {
+  const narrow = isNarrowViewport(viewport)
+  const drawer = page.getByRole("dialog", { name: "Tabs", exact: true })
+  const navigation = narrow ? drawer : page
   await mockWorkspace(page, {
     name: "Tabs",
     sessions: [a, b, c],
@@ -1301,10 +1367,15 @@ test("option arrows move to the previous or next tab, and with shift to the next
   })
   await page.goto(sessionHref(a.id))
   await page.mouse.move(0, 0)
+  if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
   await expect(
-    page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(c.id)}"]) [data-mark="attention"]`),
+    navigation.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(c.id)}"]) [data-mark="attention"]`),
   ).toBeVisible()
 
+  if (narrow) {
+    await page.keyboard.press("Escape")
+    await expect(drawer).toBeHidden()
+  }
   await page.keyboard.press("Alt+ArrowDown")
   await expectPath(page, sessionHref(b.id))
 
@@ -1319,7 +1390,11 @@ for (const navigation of ["horizontal", "vertical", "keyboard"] as const) {
   test(`switching session tabs restores the caret and pastes into the destination draft (${navigation})`, async ({
     page,
     context,
+    viewport,
   }) => {
+    const narrow = isNarrowViewport(viewport)
+    test.skip(narrow && navigation !== "keyboard", "The narrow viewport replaces the desktop tab strips with a drawer")
+
     const tabLayout = navigation === "vertical" ? "vertical" : "horizontal"
 
     const strip = page.locator(
@@ -1351,7 +1426,8 @@ for (const navigation of ["horizontal", "vertical", "keyboard"] as const) {
     await page.keyboard.press("ControlOrMeta+V")
     await expect(editor).toHaveText("Draft A appended")
 
-    await tabB.click()
+    if (narrow) await page.keyboard.press("Control+Alt+ArrowRight")
+    else await tabB.click()
     await expectPath(page, sessionHref(b.id))
     await expect(editor).toBeFocused()
     await expect(editor).toHaveText("Draft B")
@@ -1430,7 +1506,10 @@ for (const row of [
 
 test("icon-only inactive tabs retain their avatar and attention badge instead of showing a close overlay", async ({
   page,
+  viewport,
 }) => {
+  test.skip(isNarrowViewport(viewport), "Checks the icon-only desktop strip and its hover overlay")
+
   await mockWorkspace(page, {
     name: "CompactTabs",
     sessions: [
@@ -1466,7 +1545,9 @@ test("icon-only inactive tabs retain their avatar and attention badge instead of
   await expect(tabB.locator('[data-slot="tab-avatar-unread-dot"]')).toHaveCount(0)
 })
 
-test("an unread tab whose run failed shows the failed dot, as the inbox does", async ({ page }) => {
+test("an unread tab whose run failed shows the failed dot, as the inbox does", async ({ page, viewport }) => {
+  test.skip(isNarrowViewport(viewport), "Compares the failed dot across the desktop tab strip and inbox sidebar")
+
   const time = { created: T0, updated: T0, idle: T0 + 1 }
 
   await mockWorkspace(page, {
@@ -1516,7 +1597,10 @@ test("an unread tab whose run failed shows the failed dot, as the inbox does", a
 
 test("Recent and Pinned rows show the side tabs' status dots and shortcuts for sessions that aren't open as tabs", async ({
   page,
+  viewport,
 }) => {
+  test.skip(isNarrowViewport(viewport), "Checks status and shortcuts in the desktop Recent and Pinned sidebar")
+
   const d = { id: "ses_tab_d", title: "Tab D session" }
   // Recent lists only the last 7 days.
   const t = Date.now() - 60_000
@@ -1593,7 +1677,12 @@ test("Recent and Pinned rows show the side tabs' status dots and shortcuts for s
   }
 })
 
-test("Recent shows the last 7 days, and Show more reveals 30 more rows, fetching pages on demand", async ({ page }) => {
+test("Recent shows the last 7 days, and Show more reveals 30 more rows, fetching pages on demand", async ({
+  page,
+  viewport,
+}) => {
+  test.skip(isNarrowViewport(viewport), "Checks pagination in the desktop Recent sidebar")
+
   const day = 24 * 60 * 60 * 1000
   const now = Date.now()
 
@@ -1634,7 +1723,10 @@ test("Recent shows the last 7 days, and Show more reveals 30 more rows, fetching
 
 test("Recent keeps the server's order from its last reload, which a run end or window focus triggers", async ({
   page,
+  viewport,
 }) => {
+  test.skip(isNarrowViewport(viewport), "Checks sort order in the desktop Recent sidebar")
+
   const t = Date.now() - 60_000
 
   const workspace = await mockWorkspace(page, {
@@ -1700,8 +1792,10 @@ test("Recent keeps the server's order from its last reload, which a run end or w
   await expect(rows).toHaveText([/Tab B session/, /Renamed A session/])
 })
 
-test("an unfocused window preserves a restored manual unread reminder", async ({ page }) => {
+test("an unfocused window preserves a restored manual unread reminder", async ({ page, viewport }) => {
   // Playwright emulates focus for each page, so model a background window explicitly.
+  test.skip(isNarrowViewport(viewport), "Reads the unread reminder from the permanent desktop tab strip")
+
   await page.addInitScript(() => {
     document.hasFocus = () => false
   })
@@ -1839,7 +1933,9 @@ test("vertical tabs resize, scroll, show shortcut hints, and navigate", async ({
 test.describe("vertical tabs on a touch desktop", () => {
   test.use({ hasTouch: true })
 
-  test("long titles fade out before the always-visible close button", async ({ page }) => {
+  test("long titles fade out before the always-visible close button", async ({ page, viewport }) => {
+    test.skip(isNarrowViewport(viewport), "Checks title fading in the vertical desktop tab strip")
+
     const long = {
       id: "ses_tab_long",
       title: "A long session title that would otherwise run underneath the close button",
@@ -1881,7 +1977,9 @@ for (const [screen, href] of [
   ["settings", "/settings"],
   ["session", sessionHref(a.id)],
 ] as const) {
-  test(`collapsed vertical tabs sidebar reopens from the ${screen} screen`, async ({ page }) => {
+  test(`collapsed vertical tabs sidebar reopens from the ${screen} screen`, async ({ page, viewport }) => {
+    test.skip(isNarrowViewport(viewport), "Checks the desktop sidebar toggle on each screen")
+
     await mockWorkspace(page, {
       name: "Tabs",
       sessions: [a],
@@ -1908,7 +2006,10 @@ for (const [screen, href] of [
 
 test("the collapsed sidebar peeks from a resting toggle, Escape cancels a pending peek, and a click docks it", async ({
   page,
+  viewport,
 }) => {
+  test.skip(isNarrowViewport(viewport), "Checks peeking and docking in the vertical desktop sidebar")
+
   await mockWorkspace(page, {
     name: "Tabs",
     sessions: [a],
@@ -1947,7 +2048,9 @@ test("the collapsed sidebar peeks from a resting toggle, Escape cancels a pendin
   await expect(sidebar).not.toHaveAttribute("data-peek")
 })
 
-test("vertical tab gaps hover and select the nearest row", async ({ page }) => {
+test("vertical tab gaps hover and select the nearest row", async ({ page, viewport }) => {
+  test.skip(isNarrowViewport(viewport), "Checks pointer movement in gaps between desktop sidebar rows")
+
   await mockWorkspace(page, {
     name: "Tabs",
     sessions: [a, b, c],
@@ -2008,7 +2111,12 @@ test("vertical tab gaps hover and select the nearest row", async ({ page }) => {
   }
 })
 
-test("tab preview opens cold, switches immediately between tabs, and closes outside the strip", async ({ page }) => {
+test("tab preview opens cold, switches immediately between tabs, and closes outside the strip", async ({
+  page,
+  viewport,
+}) => {
+  test.skip(isNarrowViewport(viewport), "Checks hover previews in the vertical desktop sidebar")
+
   const d = { id: "ses_tab_d", title: "Library" }
   await mockWorkspace(page, {
     name: "Tabs",
@@ -2087,7 +2195,7 @@ test("tab preview opens cold, switches immediately between tabs, and closes outs
   await expect(preview).toContainText(c.title)
 })
 
-test("closing the active server's last tab opens the remaining server tab", async ({ page }) => {
+test("closing the active server's last tab opens the remaining server tab", async ({ page, viewport }) => {
   const sessionA = session({ id: "ses_server_a", directory: "C:/server-a", title: "Server A session" })
   const sessionB = session({ id: "ses_server_b", directory: "/home/server-b", title: "Server B session" })
   const requests: string[] = []
@@ -2098,7 +2206,10 @@ test("closing the active server's last tab opens the remaining server tab", asyn
   await page.goto(sessionHref(sessionA.id))
   await expectSessionTitle(page, sessionA.title)
 
-  await page
+  const narrow = isNarrowViewport(viewport)
+  if (narrow) await page.locator('[data-slot="mobile-tabs-trigger"]').click()
+  const navigation = narrow ? page.locator('[data-slot="mobile-tabs-drawer"]') : page
+  await navigation
     .locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(sessionA.id)}"])`)
     .getByRole("button", { name: "Close tab", exact: true })
     .click()
@@ -2110,7 +2221,9 @@ test("closing the active server's last tab opens the remaining server tab", asyn
   expect(reads.filter((url) => !url.startsWith(REMOTE_SERVER))).toEqual([])
 })
 
-test("a remote tab stays busy while a child session runs", async ({ page }) => {
+test("a remote tab stays busy while a child session runs", async ({ page, viewport }) => {
+  test.skip(isNarrowViewport(viewport), "Compares rings across permanently visible tabs in the desktop strip")
+
   const sessionA = session({ id: "ses_server_a", directory: "C:/server-a", title: "Server A session" })
   const sessionB = session({ id: "ses_server_b", directory: "/home/server-b", title: "Server B session" })
   const child = session({ id: "ses_server_b_child", directory: sessionB.directory, parentID: sessionB.id })
@@ -2127,9 +2240,12 @@ test("a remote tab stays busy while a child session runs", async ({ page }) => {
 
 test("inactive tabs stay busy while work waits in their inbox, and pulse on a new prompt, as in the TUI", async ({
   page,
+  viewport,
 }) => {
   // An inactive tab reads its inbox after a delay. The mock's inbox never gains pushed items, so a prompt pushed
   // before that read starts would be replaced by the older snapshot.
+  test.skip(isNarrowViewport(viewport), "Checks busy rings and animations in the permanent desktop tab strip")
+
   const inboxC = page.waitForResponse(new RegExp(`/api/session/${c.id}/inbox(\\?|$)`))
 
   const workspace = await openSession(page, {
@@ -2195,7 +2311,12 @@ test("inactive tabs stay busy while work waits in their inbox, and pulse on a ne
   await expect(tab(a.id).locator('[data-slot="tab-prompt-pulse"]')).toHaveCount(0)
 })
 
-test("switching between busy sessions keeps the busy indicators and the activity capsule at rest", async ({ page }) => {
+test("switching between busy sessions keeps the busy indicators and the activity capsule at rest", async ({
+  page,
+  viewport,
+}) => {
+  test.skip(isNarrowViewport(viewport), "Measures the desktop sidebar's busy rings alongside the activity capsule")
+
   const children = [
     { id: "ses_tab_a_child", title: "Map the orchard", parentID: a.id },
     { id: "ses_tab_b_child", title: "Chart the harbor", parentID: b.id },
@@ -2248,7 +2369,10 @@ test("switching between busy sessions keeps the busy indicators and the activity
 
 test("selecting a tab with waiting work waits for its transcript instead of showing only the inbox", async ({
   page,
+  viewport,
 }) => {
+  test.skip(isNarrowViewport(viewport), "Starts from the busy marker on an inactive tab in the desktop strip")
+
   await openSession(page, {
     name: "TabInboxTranscript",
     sessions: [a, b],
@@ -2285,7 +2409,12 @@ test("selecting a tab with waiting work waits for its transcript instead of show
   )
 })
 
-test("inactive tabs load attention and inbox, but read the transcript only on selection", async ({ page }) => {
+test("inactive tabs load attention and inbox, but read the transcript only on selection", async ({
+  page,
+  viewport,
+}) => {
+  test.skip(isNarrowViewport(viewport), "Checks hover and selection of tabs in the permanent desktop strip")
+
   const reads: string[] = []
   const mutations: string[] = []
   const errors: string[] = []
@@ -2705,7 +2834,9 @@ test("the Windows titlebar menu pastes through the desktop edit action", async (
   await expect(page.getByRole("status", { name: "Desktop menu actions" })).toHaveText("edit.paste")
 })
 
-test("the Windows menu shares the vertical sidebar's icon lane", async ({ page }) => {
+test("the Windows menu shares the vertical sidebar's icon lane", async ({ page, viewport }) => {
+  test.skip(isNarrowViewport(viewport), "Checks icon alignment in the vertical desktop sidebar")
+
   await mockWorkspace(page, {
     name: "WindowsMenu",
     sessions: [],
@@ -2773,7 +2904,12 @@ async function twoServers(
   })
 }
 
-test("loads a tab's transcript while the pointer rests on it, and not when it passes over", async ({ page }) => {
+test("loads a tab's transcript while the pointer rests on it, and not when it passes over", async ({
+  page,
+  viewport,
+}) => {
+  test.skip(isNarrowViewport(viewport), "Checks hover dwell on the permanent desktop tab strip")
+
   const requested: string[] = []
   page.on("request", (request) => {
     const id = new URL(request.url()).pathname.match(/^\/api\/session\/([^/]+)\/message$/)?.[1]
@@ -2974,7 +3110,9 @@ test("opening a session from the inbox keeps the list's scroll position and rows
   expect(await list.evaluate((element) => element.scrollTop)).toBe(offset)
 })
 
-test("renaming an inbox card updates the same session on Home", async ({ page }) => {
+test("renaming an inbox card updates the same session on Home", async ({ page, viewport }) => {
+  test.skip(isNarrowViewport(viewport), "Edits a card in the desktop inbox sidebar")
+
   await mockWorkspace(page, {
     name: "RenameInbox",
     sessions: [
@@ -3009,7 +3147,10 @@ test("renaming an inbox card updates the same session on Home", async ({ page })
 
 test("the inbox Archived dialog searches only archived sessions and restores the selected session", async ({
   page,
+  viewport,
 }) => {
+  test.skip(isNarrowViewport(viewport), "Opens the Archived section of the desktop inbox sidebar")
+
   await page.clock.install({ time: T0 + 41 * 60_000 })
   await mockWorkspace(page, {
     name: "ArchivedInbox",
@@ -3076,7 +3217,10 @@ test("the inbox Archived dialog searches only archived sessions and restores the
 
 test("deleting from the inbox closes its dialog at once and a slow delete leaves the next dialog open", async ({
   page,
+  viewport,
 }) => {
+  test.skip(isNarrowViewport(viewport), "Checks two actions in the desktop inbox sidebar")
+
   await mockWorkspace(page, {
     name: "DeleteInbox",
     sessions: [
@@ -3118,7 +3262,9 @@ test("deleting from the inbox closes its dialog at once and a slow delete leaves
   expect(remove.requests).toHaveLength(1)
 })
 
-test("opening a working session expands its shelf and still allows manual collapse", async ({ page }) => {
+test("opening a working session expands its shelf and still allows manual collapse", async ({ page, viewport }) => {
+  test.skip(isNarrowViewport(viewport), "Checks the collapsible working section of the desktop inbox sidebar")
+
   await openSession(page, {
     name: "WorkingInbox",
     sessions: [{ id: "ses_working_selected", title: "Selected working session" }],
@@ -3154,7 +3300,10 @@ test("opening a working session expands its shelf and still allows manual collap
 
 test("sessions opened from Home and Search get a temporary Current session row without duplicating Recent", async ({
   page,
+  viewport,
 }) => {
+  test.skip(isNarrowViewport(viewport), "Checks the Current row in the desktop inbox sidebar")
+
   await mockWorkspace(page, {
     name: "CurrentInbox",
     sessions: [
@@ -3218,7 +3367,10 @@ test("sessions opened from Home and Search get a temporary Current session row w
 
 test("the inbox keeps every unread result separate from expandable Recent, including never-run sessions", async ({
   page,
+  viewport,
 }) => {
+  test.skip(isNarrowViewport(viewport), "Checks the desktop inbox sidebar's sections and pagination")
+
   await mockWorkspace(page, {
     name: "InboxSections",
     sessions: [
@@ -3288,7 +3440,10 @@ test("the inbox keeps every unread result separate from expandable Recent, inclu
 
 test("the inbox waits for initial requests and orders attention by waiting age rather than last update", async ({
   page,
+  viewport,
 }) => {
+  test.skip(isNarrowViewport(viewport), "Checks requests and ordering for the desktop inbox sidebar")
+
   await page.clock.install({ time: T0 + 10 * 60_000 })
 
   const workspace = await mockWorkspace(page, {
