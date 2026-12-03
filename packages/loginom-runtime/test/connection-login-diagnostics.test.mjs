@@ -380,6 +380,14 @@ test("login redacts short credentials and bounds arbitrary error fields", async 
   }
 })
 
+test("login diagnostics mask known secret case variants including short credentials", async () => {
+  const f = fixture("submit:click", Error("aB qz7casevalue qz7case"));
+  await assert.rejects(loginPage(f.page, {...candidate,password:"Ab",apiKey:"QZ7CASEVALUE"}), error => {
+    assert.equal(error.cause.login.original_message, "[redacted] [redacted] qz7case");
+    return true
+  })
+})
+
 test("successful and already authenticated logins keep the original gestures and result", async () => {
   for (const authenticated of [false,true]) {
     const f = fixture(null, null, authenticated)

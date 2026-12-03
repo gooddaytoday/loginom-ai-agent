@@ -7,6 +7,7 @@ import createLoginomAgent, {
   Dashboard,
   instructionsKey,
   isModelServerID,
+  modelServerIDFamily,
   modelServerFetch,
   modelServerHandlers,
   pluginID,
@@ -16,10 +17,12 @@ import createLoginomAgent, {
   registerPackageReferencesRpc,
   registerWindowRpc,
   removeExportReceipts,
+  requiresSessionRpcLocation,
   usesSessionRpcLocation as productUsesSessionRpcLocation,
 } from "@loginom-ai-agent/loginom-agent"
 import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Integration } from "@opencode/schema/integration"
+import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
@@ -29,6 +32,7 @@ import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
 import { ConfigManaged } from "../config/managed.js"
 import { Credential } from "../credential.js"
 import { Formatter } from "../formatter.js"
+import { Instructions } from "../instructions/index.js"
 import type { KV } from "../kv.js"
 import { ManagedPolicy } from "../managed-policy.js"
 import { ModelResolver } from "../model-resolver.js"
@@ -42,6 +46,8 @@ import { PluginPromise } from "./promise.js"
 import type { Rpc } from "../rpc.js"
 import { storageNamespace } from "./storage.js"
 
+export { requiresSessionRpcLocation }
+
 export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
   return productUsesSessionRpcLocation(rpcID, method)
 }
@@ -49,6 +55,14 @@ export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
 export const removeSessionExportReceipts = (sessionID: Session.ID) => Effect.sync(() => removeExportReceipts(sessionID))
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
+
+const connectAction = "integration.connect"
+
+function modelServerConnectAllowed(policies: readonly ConfigPolicy.Info[], id?: string) {
+  return id === undefined
+    ? ManagedPolicy.allowsSome(policies, connectAction, modelServerIDFamily)
+    : ManagedPolicy.decision(policies, connectAction, id) === "allow"
+}
 
 ModelResolver.registerTransportFetch((model) => {
   if (
@@ -67,17 +81,17 @@ export const checkPromptDelivery = (rpc: Rpc.Interface, sessionID: string, metad
     ),
   )
 const profileEntry = InstructionEntry.Key.make("loginom-profile")
+const profileSource = Instructions.Key.make(`api/${profileEntry}`)
 
-export const initialInstructions = Effect.fn("PluginProduct.initialInstructions")(function* (
+export const currentInstructions = Effect.fn("PluginProduct.currentInstructions")(function* (
   kv: KV.Interface,
-  parent?: InstructionEntry.Snapshot,
-): Effect.fn.Return<InstructionEntry.Snapshot | undefined> {
-  if (parent) {
-    const entry = parent.find((item) => item.key === profileEntry && !item.removed)
-    return entry ? [entry] : undefined
-  }
+  entries: Instructions.List,
+): Effect.fn.Return<Instructions.List> {
   const text = profileInstructions(yield* kv.get(storageNamespace(pluginID) + instructionsKey))
-  if (text) return [{ key: profileEntry, value: text, removed: false }]
+  // Earlier versions stored this key on each conversation, including in its instruction baseline.
+  const sources = entries.filter((entry) => entry.key !== profileSource)
+  if (text) sources.push({ live: true, key: profileSource, text: InstructionEntry.renderBlock(profileEntry, text) })
+  return sources
 })
 
 // No formatter runs in a dashboard's work folder, whatever the config says (B2.9d, guarantee G1): a formatter loads
@@ -141,15 +155,10 @@ export const plugins: readonly InternalPlugin[] = [
         yield* PluginPromise.fromPromise(product).effect(ctx)
         const credential = yield* Credential.Service
         const models = yield* ModelsDev.Service
-        const allowed = (id: string) =>
+        const allowed = (id?: string) =>
           config
             .entries()
-            .pipe(
-              Effect.map(
-                (entries) =>
-                  ManagedPolicy.decision(ManagedPolicy.statements(entries), "integration.connect", id) !== "deny",
-              ),
-            )
+            .pipe(Effect.map((entries) => modelServerConnectAllowed(ManagedPolicy.statements(entries), id)))
         const mutate = <A, E>(edit: (profile: Config.ProfileEditor) => Effect.Effect<A, E>) =>
           config.withProfileUpdate
             ? config.withProfileUpdate((profile) => Effect.uninterruptible(edit(profile)))

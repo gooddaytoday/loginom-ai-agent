@@ -39,8 +39,14 @@ $userData = Join-Path $env:APPDATA $appId
 $logs = Join-Path $userData 'logs'
 $serviceData = Join-Path $env:USERPROFILE ".local\share\$slug"
 $registration = Join-Path $env:USERPROFILE ".local\state\$slug\service-desktop.json"
-$updaterCache = Join-Path $env:LOCALAPPDATA '@loginom-ai-agentdesktop-updater'
-$uriKey = 'HKCU:\Software\Classes\loginom-ai-agent\shell\open\command'
+function Get-ChannelResources([string]$Slug, [string]$LocalAppData) {
+    $cacheName = if ($Slug -eq 'loginom-ai-agent') { '@loginom-ai-agentdesktop-updater' } else { "$Slug-updater" }
+    $uriRoot = "HKCU:\Software\Classes\$Slug"
+    return @{ updaterCache=(Join-Path $LocalAppData $cacheName); uriRoot=$uriRoot; uriKey="$uriRoot\shell\open\command" }
+}
+$channelResources = Get-ChannelResources $slug $env:LOCALAPPDATA
+$updaterCache = $channelResources.updaterCache
+$uriKey = $channelResources.uriKey
 $marker = Join-Path $userData ('installed-smoke-' + [guid]::NewGuid().ToString('N') + '.txt')
 $token = [guid]::NewGuid().ToString()
 $installAttempted = $false
@@ -111,14 +117,14 @@ function Test-RetiredEndpoint([string]$Directory, [string]$Ripgrep) {
     if ($code -gt 1) { throw "Installed-file scan failed: ripgrep exit $code" }
     return ($code -eq 0)
 }
-function Test-InstalledUriScheme([string]$Command, [string]$Directory) {
+function Test-InstalledUriScheme([string]$Command, [string]$Executable) {
     $target = [regex]::Match($Command.TrimStart(), '^(?:"([^"]+)"|(\S+))(?:\s|$)')
     if (-not $target.Success) { return $false }
     $path = if ($target.Groups[1].Success) { $target.Groups[1].Value } else { $target.Groups[2].Value }
     if (-not [IO.Path]::IsPathRooted($path)) { return $false }
     try {
-        return [IO.Path]::GetFullPath($path).StartsWith(
-            [IO.Path]::GetFullPath($Directory).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
+        return [string]::Equals([IO.Path]::GetFullPath($path),
+            [IO.Path]::GetFullPath($Executable), [StringComparison]::OrdinalIgnoreCase)
     } catch { return $false }
 }
 # `netsh int ipv4 show excludedportrange protocol=tcp`: Hyper-V, WinNAT, WSL and Docker reserve ranges a service
@@ -154,14 +160,16 @@ public static class SmokeProcesses {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct Entry32 { public uint dwSize, cntUsage, th32ProcessID; public IntPtr th32DefaultHeapID; public uint th32ModuleID, cntThreads, th32ParentProcessID; public int pcPriClassBase; public uint dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile; }
     [StructLayout(LayoutKind.Sequential)] struct UnicodeString { public ushort Length, MaximumLength; public IntPtr Buffer; }
+    [StructLayout(LayoutKind.Sequential)] struct FileTime { public uint Low, High; }
     [DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr snapshot, ref Entry32 entry);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr snapshot, ref Entry32 entry);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr process, out FileTime creation, out FileTime exit, out FileTime kernel, out FileTime user);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref uint size);
     [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int type, IntPtr buffer, int length, out int needed);
-    public class Item { public int ProcessId, ParentProcessId; public string Name, ExecutablePath, CommandLine; }
+    public class Item { public int ProcessId, ParentProcessId; public ulong? CreationTime; public string Name, ExecutablePath, CommandLine; }
     public static List<Item> List() {
         var list = new List<Item>();
         var snapshot = CreateToolhelp32Snapshot(2, 0);
@@ -170,6 +178,9 @@ public static class SmokeProcesses {
             var item = new Item { ProcessId = (int)entry.th32ProcessID, ParentProcessId = (int)entry.th32ParentProcessID, Name = entry.szExeFile };
             var process = OpenProcess(0x1000, false, entry.th32ProcessID);
             if (process != IntPtr.Zero) {
+                FileTime creation, exit, kernel, user;
+                if (GetProcessTimes(process, out creation, out exit, out kernel, out user))
+                    item.CreationTime = ((ulong)creation.High << 32) | creation.Low;
                 var name = new StringBuilder(1024); uint size = 1024;
                 if (QueryFullProcessImageNameW(process, 0, name, ref size)) item.ExecutablePath = name.ToString();
                 int needed; NtQueryInformationProcess(process, 60, IntPtr.Zero, 0, out needed);
@@ -198,8 +209,10 @@ public static class SmokeProcesses {
 function Owned([int]$Main, [int]$Service) {
     $table = @(Process-Table)
     $mine = [Collections.Generic.HashSet[int]]::new()
+    $created = @{}
     foreach ($id in @($Main, $Service)) { if ($id) { [void]$mine.Add($id) } }
     foreach ($entry in $table) {
+        $created[[int]$entry.ProcessId] = $entry.CreationTime
         foreach ($root in @($install, $userData)) {
             if ($entry.ExecutablePath -and $entry.ExecutablePath.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) { [void]$mine.Add([int]$entry.ProcessId) }
         }
@@ -207,7 +220,10 @@ function Owned([int]$Main, [int]$Service) {
     do {
         $changed = $false
         foreach ($entry in $table) {
-            if ($mine.Contains([int]$entry.ParentProcessId) -and $mine.Add([int]$entry.ProcessId)) { $changed = $true }
+            $parent = [int]$entry.ParentProcessId
+            # A reused PID can belong to a process created after its apparent child.
+            if ($mine.Contains($parent) -and $null -ne $created[$parent] -and $null -ne $entry.CreationTime -and
+                $created[$parent] -lt $entry.CreationTime -and $mine.Add([int]$entry.ProcessId)) { $changed = $true }
         }
     } while ($changed)
     @($table | Where-Object { $mine.Contains([int]$_.ProcessId) -and $_.ProcessId -ne $PID } | ForEach-Object {
@@ -549,7 +565,7 @@ try {
                 Set-ItemProperty -LiteralPath $uriKey -Name '(default)' -Value ('"' + $env:SystemRoot + '\System32\notepad.exe" "%1"')
             }
             $report.uriAfterLaunch = (Get-ItemProperty -LiteralPath $uriKey -ErrorAction SilentlyContinue).'(default)'
-            $uriRegistered = Test-InstalledUriScheme ([string]$report.uriAfterLaunch) $install
+            $uriRegistered = Test-InstalledUriScheme ([string]$report.uriAfterLaunch) $exe
             Check 'uri-scheme-registered' $uriRegistered ([string]$report.uriAfterLaunch)
             $images = @($firstLaunch.before | ForEach-Object {
                 $description = if ($_.path) { (Get-Item -LiteralPath $_.path).VersionInfo.FileDescription }
@@ -595,7 +611,7 @@ try {
             Check 'silent-uninstall' ([bool]$removed) "/S /currentuser in $seconds s; installation directory and installed-app entry removed"
             if ($cacheLock) { $cacheLock.Dispose() }
             $report.uriAfterUninstall = (Get-ItemProperty -LiteralPath $uriKey -ErrorAction SilentlyContinue).'(default)'
-            Check 'uri-scheme-removed' ($uriRegistered -and -not (Test-Path -LiteralPath 'HKCU:\Software\Classes\loginom-ai-agent')) ([string]$report.uriAfterUninstall)
+            Check 'uri-scheme-removed' ($uriRegistered -and -not (Test-Path -LiteralPath $channelResources.uriRoot)) ([string]$report.uriAfterUninstall)
             # Decision B-97 p. 2: the installer's own copy in the updater cache (hundreds of MB) goes with the app.
             Check 'updater-cache-removed' (-not (Test-Path -LiteralPath $updaterCache)) $updaterCache
             if ($Mutation -eq 'LockedUpdaterCache') { Remove-Item -LiteralPath $updaterCache -Recurse -Force -ErrorAction SilentlyContinue }

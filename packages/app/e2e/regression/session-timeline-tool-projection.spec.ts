@@ -1,13 +1,16 @@
 import { decodeLoginomMetadata, type LoginomMetadata } from "@loginom-ai-agent/loginom-agent/loginom-metadata"
 import { expect, test } from "@playwright/test"
-import type { JsonValue, SessionMessageInfo } from "@opencode/client/promise"
-import { Schema } from "effect"
+import type { JsonValue, OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
+import { Schema } from "effect"
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import { graphSteps } from "../../../loginom-host/src/manual-edits"
 import { windowPackageSchema } from "../../../loginom-host/src/package-schema"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
+import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json" }
+// Captured from the projection functions in #1471 (c67339391b) and #1504 (e887158b27).
+import loginomReceipts from "../utils/loginom-feed-receipts.json" with { type: "json" }
 import { sessionHref } from "../utils/app"
 import { finalMessageID, finalPartID, packageChangesState, setupPackageChanges } from "../utils/loginom-package-changes"
 import {
@@ -16,10 +19,13 @@ import {
   inboxEnqueued,
   messageUpdated,
   partUpdated,
+  reasoningPart,
   renderedPartID,
+  session,
   sessionID,
   setupTimeline,
   status,
+  stepStarted,
   textPart,
   toolPart,
   userMessage,
@@ -119,19 +125,35 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(card.getByText("копия агента")).toBeVisible()
   const finalReply = page.getByText("Внёс изменения в копию пакета.", { exact: true })
   await expect(finalReply).toBeVisible()
-  await expect.poll(async () => finalReply.evaluate((reply) => {
-    const result = document.querySelector('section[aria-label="Изменения пакета"]')
-    return !!result && Boolean(reply.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING)
-  })).toBe(true)
+  await page.getByText("Внеси улучшения в сценарий продаж.", { exact: true }).hover()
+  await page.getByRole("button", { name: "Другие действия", exact: true }).click()
+  const fork = page.getByRole("menuitem", { name: "Ответвить", exact: true })
+  await expect(fork).toHaveAccessibleDescription("Новый разговор с историей до этого места")
+  await expect(fork.getByText("Новый разговор с историей до этого места", { exact: true })).toBeVisible()
+  await expect(fork).not.toHaveAttribute("title", /.+/)
+  await page.keyboard.press("Escape")
+  await expect(fork).toHaveCount(0)
+
+  await expect
+    .poll(async () =>
+      finalReply.evaluate((reply) => {
+        const result = document.querySelector('section[aria-label="Изменения пакета"]')
+
+        return !!result && Boolean(reply.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING)
+      }),
+    )
+    .toBe(true)
   await expect(card.getByRole("list", { name: "Счётчики изменений" }).getByRole("listitem")).toHaveText([
     "+1 добавлено",
     "~3 изменено",
     "−1 удалено",
   ])
-  await expect(card.getByText("Сверка запуском: в копии 120 строк, как в исходном пакете.")).toBeVisible()
-  // В-72: viewing needs its own Loginom window; the card never switches the agent's working window.
+  await expect(
+    card.getByText("По результатам запуска в Loginom: в копии 120 строк, как в исходном пакете."),
+  ).toBeVisible()
   await expect(card.getByRole("status")).toHaveText(copy)
-  await expect(card.getByRole("button", { name: "Посмотреть в Loginom" })).toHaveCount(0)
+  const loginom = card.getByRole("button", { name: "Посмотреть в Loginom" })
+  await expect(loginom).toBeEnabled()
   await expect(card.getByRole("button", { name: "Посмотреть на схеме" })).toHaveCount(0)
   const disclosure = card.getByRole("button", { name: "Изменённые узлы (5)", exact: true })
   await expect(disclosure).toHaveAttribute("aria-expanded", "false")
@@ -144,16 +166,25 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(nodes.getByText(/Фильтр по дате — .*изменены связи/)).toBeVisible()
   await expect(nodes.getByText(/Итоги продаж — переименован из «Группировка»/)).toBeVisible()
   await expect(nodes.locator("del")).toHaveText("Промежуточная выгрузка")
+  const filter = nodes.getByRole("listitem").filter({ has: page.getByText("Фильтр по дате", { exact: true }) })
+  await filter.getByText("Настройки и связи", { exact: true }).click()
+  await expect(filter.getByRole("list", { name: "Изменения связей" }).getByRole("listitem")).toHaveText([
+    "Вход · удалена связь ← «Импорт продаж»",
+    "Вход · добавлена связь ← «Импорт продаж»",
+  ])
+  await loginom.click()
+  await expect.poll(() => calls.slice()).toEqual([{ method: "open", input: { sessionID, path: copy } }])
 
   const save = card.getByRole("button", { name: "Сохранить новой версией" })
   await save.click()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
   await page.reload()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
-  await expect(card.getByRole("button", { name: "Открыть", exact: true })).toHaveCount(0)
+  await expect(card.getByRole("button", { name: "Открыть", exact: true })).toBeEnabled()
   await card.getByRole("button", { name: "Отменить сохранение" }).click()
   await expect(save).toBeEnabled()
   expect(calls).toEqual([
+    { method: "open", input: { sessionID, path: copy } },
     { method: "save-version", input: { sessionID, revision } },
     { method: "undo-save", input: { sessionID, path: version, recordID: savedRecordID } },
   ])
@@ -196,6 +227,7 @@ test("confirms replacement on a narrow screen and restores the previous version"
     width: 390,
     schema: true,
   })
+
   const replace = card.getByRole("button", { name: "Заменить исходный…" })
   await expect(replace).toBeEnabled()
   await page.getByText("Внёс изменения в копию пакета.", { exact: true })
@@ -212,6 +244,7 @@ test("confirms replacement on a narrow screen and restores the previous version"
   await expect(dialog).toBeVisible()
   await page.keyboard.press("Escape")
   await expect(dialog).toHaveCount(0)
+  await expect(replace).toBeFocused()
   expect(calls).toEqual([])
 
   await replace.click()
@@ -219,7 +252,22 @@ test("confirms replacement on a narrow screen and restores the previous version"
   await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
   await page.reload()
   await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
-  await card.getByRole("button", { name: "Вернуть прежнюю версию" }).click()
+  const restore = card.getByRole("button", { name: "Вернуть прежнюю версию" })
+  const restoreDialog = page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
+  await restore.click()
+  await expect(
+    restoreDialog.getByText("Текущая версия исходного пакета «Продажи.lgp» будет перезаписана резервной копией."),
+  ).toBeVisible()
+  await expect(page.getByRole("region", { name: "Изменения пакета", includeHidden: true })).toHaveAttribute("aria-busy", "true")
+  await page.screenshot({ path: testInfo.outputPath("restore-390.png"), animations: "disabled" })
+  await page.keyboard.press("Escape")
+  await expect(restoreDialog).toHaveCount(0)
+  await expect(restore).toBeFocused()
+  await expect(card).toHaveAttribute("aria-busy", "false")
+  expect(calls.map(({ method }) => method)).toEqual(["replace-original"])
+
+  await restore.click()
+  await restoreDialog.getByRole("button", { name: "Вернуть прежнюю версию", exact: true }).click()
   await expect(card.getByRole("status")).toHaveText("Прежняя версия восстановлена.")
   expect(calls).toEqual([
     { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
@@ -227,12 +275,288 @@ test("confirms replacement on a narrow screen and restores the previous version"
   ])
 })
 
+test("shows settings and connections published by a confirmed package save", async ({ page }, testInfo) => {
+  const { card } = await setupPackageChanges(page, { review: "changes" })
+  await page.setViewportSize({ width: 1280, height: 1080 })
+  const disclosure = card.getByRole("button", { name: /^Изменённые узлы/ })
+  await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeVisible()
+  await expect(card.getByRole("list", { name: "Изменённые узлы" })).toBeHidden()
+  await disclosure.click()
+  const nodes = card.getByRole("list", { name: "Изменённые узлы" })
+  await expect(nodes.getByRole("listitem")).toHaveCount(5)
+
+  const importer = nodes.getByRole("listitem").filter({ has: page.getByText("Импорт продаж", { exact: true }) })
+  await expect(importer.getByText("изменены настройки")).toBeVisible()
+  await importer.getByText("Настройки и связи", { exact: true }).click()
+  const settings = importer.getByRole("table", { name: "Настройки и связи" })
+  await expect(settings.getByRole("columnheader")).toHaveText(["Настройка или порт", "Было", "Стало"])
+  await expect(settings.getByRole("row", { name: /^Разделитель столбцов / }).getByRole("cell")).toHaveText(
+    ["точка с запятой (;)", "запятая (,)"],
+    { useInnerText: true },
+  )
+  const file = settings.getByRole("row", { name: /^Имя файла\/URL / }).getByRole("cell")
+  await expect(file).toHaveText("продажи.csv|https://example.test/sales.csv · не менялось")
+  await expect(file).toHaveAttribute("colspan", "2")
+  await importer.getByText("Настройки и связи", { exact: true }).click()
+
+  const added = nodes.getByRole("listitem").filter({ has: page.getByText("Проверка пустых значений", { exact: true }) })
+  await added.getByText("Настройки и связи", { exact: true }).click()
+  await expect(added.getByText("Узел Loginom — Фильтр строк", { exact: true })).toBeVisible()
+  await expect(added.getByRole("row", { name: /^Условие / }).getByRole("cell")).toHaveText(["—", "Цена не пустое"], {
+    useInnerText: true,
+  })
+  await expect(added.getByRole("row", { name: /^Выход «Не соответствуют условию» / }).getByRole("cell")).toHaveText(
+    ["—", "не подключён"],
+    { useInnerText: true },
+  )
+  await added.getByText("Настройки и связи", { exact: true }).click()
+
+  const removed = nodes.getByRole("listitem").filter({ has: page.getByText("Промежуточная выгрузка", { exact: true }) })
+  await removed.getByText("Настройки и связи", { exact: true }).click()
+  await expect(removed.getByRole("row", { name: /^Имя / }).getByRole("cell")).toHaveText(
+    ["Промежуточная выгрузка", "—"],
+    { useInnerText: true },
+  )
+  await removed.getByText("Настройки и связи", { exact: true }).click()
+
+  const revenue = nodes.getByRole("listitem").filter({ has: page.getByText("Выручка по регионам", { exact: true }) })
+  await expect(revenue.getByText("Изменён", { exact: true })).toBeVisible()
+  await expect(revenue.getByText("изменены связи")).toBeVisible()
+  await revenue.getByText("Настройки и связи", { exact: true }).click()
+  await expect(revenue.getByRole("row", { name: /^Показатели / }).getByRole("cell")).toHaveText(
+    "Выручка — сумма · не менялось",
+  )
+  await expect(revenue.getByRole("row", { name: /^Вход «Входной источник данных» / }).getByRole("cell")).toHaveText(
+    ["← «Фильтр по дате»", "← «Проверка пустых значений»"],
+    { useInnerText: true },
+  )
+  await importer.getByText("Настройки и связи", { exact: true }).click()
+  await card.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath("settings-and-connections-1280.png"), animations: "disabled" })
+})
+
+test("stacks a setting name over its labelled values on a narrow screen", async ({ page }, testInfo) => {
+  const { card } = await setupPackageChanges(page, { review: "changes", width: 390 })
+  await page.setViewportSize({ width: 390, height: 1080 })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  const node = card.getByRole("listitem").filter({ has: page.getByText("Выручка по регионам", { exact: true }) })
+  await node.getByText("Настройки и связи", { exact: true }).click()
+  const row = node.getByRole("row", { name: /^Вход «Входной источник данных» / })
+  await expect(row.getByText("Было:", { exact: true })).toBeVisible()
+  await expect(row.getByText("Стало:", { exact: true })).toBeVisible()
+  expect(
+    await row.evaluate((element) => {
+      const boxes = Array.from(element.children, (cell) => cell.getBoundingClientRect())
+      const [label, before, after] = boxes
+
+      return (
+        !!label &&
+        !!before &&
+        !!after &&
+        label.bottom <= before.top &&
+        label.bottom <= after.top &&
+        label.width > before.width &&
+        label.width > after.width &&
+        after.right <= window.innerWidth
+      )
+    }),
+  ).toBe(true)
+  await card.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath("settings-and-connections-390.png"), animations: "disabled" })
+})
+
+test("keeps the only changed setting in a large package and replaces from the version shown", async ({ page }) => {
+  const { card, calls, sessionID, revision, version, savedFingerprint, savedRecordID } = await setupPackageChanges(page, {
+    review: "setting",
+  })
+
+  await expect(card.getByRole("list", { name: "Счётчики изменений" }).getByRole("listitem")).toHaveText([
+    "+0 добавлено",
+    "~1 изменено",
+    "−0 удалено",
+  ])
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await card.getByText("Настройки и связи", { exact: true }).click()
+  await expect(card.getByRole("row", { name: /^Разделитель столбцов / }).getByRole("cell")).toHaveText(
+    ["точка с запятой (;)", "запятая (,)"],
+    { useInnerText: true },
+  )
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
+  await card.getByRole("button", { name: "Открыть", exact: true }).click()
+  await card.getByRole("button", { name: "Заменить исходный…" }).click()
+  await page
+    .getByRole("dialog", { name: "Заменить исходный пакет?" })
+    .getByRole("button", { name: "Заменить", exact: true })
+    .click()
+  await expect(card.getByRole("status")).toContainText("Исходный пакет заменён.")
+  expect(calls).toEqual([
+    { method: "save-version", input: { sessionID, revision } },
+    { method: "open", input: { sessionID, path: version } },
+    {
+      method: "replace-original",
+      input: { sessionID, sourcePath: version, fingerprint: savedFingerprint, recordID: savedRecordID, confirmed: true },
+    },
+  ])
+})
+
+test("shows a change to the hidden part of the import URL without displaying it", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "hidden" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await card.getByText("Настройки и связи", { exact: true }).click()
+  await expect(card.getByRole("row", { name: /^Имя файла\/URL / }).getByRole("cell")).toHaveText(
+    [
+      "продажи.csv|https://example.test/sales.csv",
+      "продажи.csv|https://example.test/sales.csv · скрытая часть изменена",
+    ],
+    { useInnerText: true },
+  )
+  await expect(card).not.toContainText(/stub(?:Query|Changed|Fragment)/)
+})
+
+for (const width of [1280, 390]) {
+  test(`compares the separator after 320 other edits (${width}px)`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { review: "large-setting", width })
+    await card.getByRole("button", { name: "Изменённые узлы (321)", exact: true }).click()
+    const imported = card.getByRole("listitem").filter({ has: page.getByText("Импорт продаж", { exact: true }) })
+    await imported.getByText("Настройки и связи", { exact: true }).click()
+    const row = imported.getByRole("row", { name: /^Разделитель столбцов / })
+    await expect(row.getByRole("cell")).toHaveText(
+      width === 390 ? ["Было: точка с запятой (;)", "Стало: запятая (,)"] : ["точка с запятой (;)", "запятая (,)"],
+      { useInnerText: true },
+    )
+    await row.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`large-separator-${width}.png`), animations: "disabled" })
+  })
+}
+
+test("explains when a changed setting itself exceeds the snapshot budget", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "oversize-setting" })
+  await card.getByRole("button", { name: "Изменённые узлы (1)", exact: true }).click()
+  await card.getByText("Настройки и связи", { exact: true }).click()
+  await expect(card.getByText("Изменённые значения настроек недоступны.", { exact: true })).toBeVisible()
+  await expect(card.getByRole("table", { name: "Настройки и связи" })).toHaveCount(0)
+})
+
+for (const { review, width } of [
+  { review: "replaced-import", width: 1280 },
+  { review: "large-replaced-import", width: 1280 },
+  { review: "large-replaced-import", width: 390 },
+] as const) {
+  test(`compares settings of an added and a removed import (${review}, ${width}px)`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { review, width })
+    await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+
+    for (const [name, before, after] of [
+      ["Новый импорт CSV", "—", "запятая (,)"],
+      ["Прежний импорт CSV", "точка с запятой (;)", "—"],
+    ]) {
+      const imported = card.getByRole("listitem").filter({ has: page.getByText(name, { exact: true }) })
+      await imported.getByText("Настройки и связи", { exact: true }).click()
+      const row = imported.getByRole("row", { name: /^Разделитель столбцов / })
+      await expect(row.getByRole("cell")).toHaveText(
+        width === 390 ? [`Было: ${before}`, `Стало: ${after}`] : [before, after], { useInnerText: true },
+      )
+
+      if (review === "large-replaced-import") {
+        await row.scrollIntoViewIfNeeded()
+        await page.screenshot({ path: testInfo.outputPath(`replaced-import-${before === "—" ? "added" : "removed"}-${width}.png`), animations: "disabled" })
+      }
+    }
+  })
+}
+
+test("explains when added and removed import settings exceed the snapshot budget", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "oversize-replaced-import" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await card.getByText("Настройки и связи", { exact: true }).nth(0).click()
+  await card.getByText("Настройки и связи", { exact: true }).nth(1).click()
+  const notes = card.getByText("Изменённые значения настроек недоступны.", { exact: true })
+  await expect(notes).toHaveCount(2)
+  await expect(notes.nth(0)).toBeVisible()
+  await expect(notes.nth(1)).toBeVisible()
+})
+
+for (const { review, width } of [
+  { review: "ports", width: 1280 },
+  { review: "large-ports", width: 1280 },
+  { review: "large-ports", width: 390 },
+] as const) {
+  test(`names both outputs in the input comparison (${review}, ${width}px)`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { review, width })
+    await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+    const revenue = card.getByRole("listitem").filter({ has: page.getByText("Выручка по регионам", { exact: true }) })
+    await revenue.getByText("Настройки и связи", { exact: true }).click()
+    const compared = revenue.getByRole("row", { name: /^Вход «Входной источник данных» / })
+    const before = "← «Фильтр по дате» · «Соответствуют условию»"
+    const after = "← «Фильтр по дате» · «Не соответствуют условию»"
+    await expect(compared.getByRole("cell")).toHaveText(
+      width === 390 ? [`Было: ${before}`, `Стало: ${after}`] : [before, after], { useInnerText: true },
+    )
+
+    if (review === "large-ports") {
+      await compared.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath(`large-rewire-${width}.png`), animations: "disabled" })
+    }
+  })
+}
+
+test("shows both filter bounds when the upper bound changes in a saved LGP", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "range" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  const filter = card.getByRole("listitem").filter({ hasText: "Полностью наблюдаемые периоды" })
+  await filter.getByText("Настройки и связи", { exact: true }).click()
+  await expect(filter.getByRole("row", { name: /^Условие / }).getByRole("cell")).toHaveText(
+    ["observed равно 1 И age_month между 0 и 2", "observed равно 1 И age_month между 0 и 3"],
+    { useInnerText: true },
+  )
+})
+
+test("shows the Loginom name for a Union node in a saved LGP", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "union" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  const union = card.getByRole("listitem").filter({ hasText: "Товарные строки" })
+  await union.getByText("Настройки и связи", { exact: true }).click()
+  await expect(union.getByText("Узел Loginom — Объединение", { exact: true })).toBeVisible()
+})
+
+test("shows that redacted filter values changed", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "credentials" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  await card.getByText("Настройки и связи", { exact: true }).click()
+  const condition = card.getByRole("row", { name: /^Условие / })
+  await expect(condition.getByRole("cell")).toHaveCount(2)
+  await expect(condition.getByRole("cell").nth(0)).toContainText("Authorization равно [redacted]")
+  await expect(condition.getByRole("cell").nth(1)).toContainText("скрытая часть изменена")
+  await expect(condition).not.toContainText(/sample(?:Authorization|Password|Access|Russian|Lower|Upper)/)
+})
+
+test("shows an added link as an event when both snapshots exceed the budget", async ({ page }) => {
+  const { card } = await setupPackageChanges(page, { review: "fanout" })
+  await card.getByRole("button", { name: /^Изменённые узлы/ }).click()
+  const source = card.getByRole("listitem").filter({ has: page.getByText("Импорт продаж", { exact: true }) })
+  await source.getByText("Настройки и связи", { exact: true }).click()
+  await expect(source.getByRole("list", { name: "Изменения связей" }).getByRole("listitem"))
+    .toHaveText(["Выход «Выходной набор данных» · добавлена связь → «Проверка пустых значений» · «Входной источник данных»"])
+  await expect(source.getByRole("table")).toHaveCount(0)
+})
+
+test("a snapshot pair without a confirmed change offers no package actions", async ({ page }) => {
+  const { card, calls } = await setupPackageChanges(page, { review: "snapshot-only" })
+  await expect(page.getByText("Внёс изменения в копию пакета.")).toBeVisible()
+  await expect(card).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "Заменить исходный…" })).toHaveCount(0)
+  expect(calls).toEqual([])
+})
+
 for (const reload of [false, true]) {
   test(`checks an interrupted save ${reload ? "after reloading" : "in the current card"} and offers to undo the confirmed version`, async ({ page }) => {
     const { card, calls, copy, revision, sessionID, statusReads } =
       await setupPackageChanges(page, { interrupted: "saved" })
+
     await card.getByRole("button", { name: "Сохранить новой версией" }).click()
     await expect(card.getByRole("alert")).toContainText("Не удалось подтвердить результат")
+
     if (reload) await page.reload()
     await expect(card.getByRole("status")).toHaveText("Подтверждение сохранения прервалось.")
     await card.getByRole("button", { name: "Проверить сохранение" }).click()
@@ -265,12 +589,15 @@ for (const reload of [false, true]) {
       interruptedDiscard: true,
       width: reload ? 1280 : 390,
     })
+
     await card.getByRole("button", { name: "Отменить изменения" }).click()
     await expect(card.getByRole("alert")).toHaveText("Подтверждение отмены прервалось.")
+
     if (reload) await page.reload()
     await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toHaveCount(0)
     const resume = card.getByRole("button", { name: "Завершить отмену" })
     await expect(resume).toBeEnabled()
+
     if (!reload) await page.screenshot({ path: testInfo.outputPath("package-changes-discard-390.png"), animations: "disabled" })
     await resume.click()
     await expect(card.getByRole("status")).toHaveText("Изменения отменены.")
@@ -288,14 +615,17 @@ for (const reload of [false, true]) {
       interruptedUndo: true,
       width: reload ? 1280 : 390,
     })
+
     const save = card.getByRole("button", { name: "Сохранить новой версией" })
     await save.click()
     await card.getByRole("button", { name: "Отменить сохранение", exact: true }).click()
     await expect(card.getByRole("alert")).toHaveText("Подтверждение отмены сохранения прервалось.")
+
     if (reload) await page.reload()
     await expect(save).toHaveCount(0)
     const resume = card.getByRole("button", { name: "Завершить отмену сохранения" })
     await expect(resume).toBeEnabled()
+
     if (!reload) await page.screenshot({ path: testInfo.outputPath("package-changes-undo-390.png"), animations: "disabled" })
     await resume.click()
     await expect(save).toBeEnabled()
@@ -313,27 +643,33 @@ for (const published of [false, true]) {
     test(`finishes an interrupted replacement from a ${published ? "saved version" : "draft"} ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
       const { card, calls, revision, copy, version, savedFingerprint, savedRecordID, sessionID, statusReads, backup } =
         await setupPackageChanges(page, { interruptedReplace: true, width: reload ? 390 : 1280 })
+
       if (published) {
         await card.getByRole("button", { name: "Сохранить новой версией" }).click()
         await expect(card.getByRole("status")).toContainText("Сохранено новой версией")
       }
+
       await card.getByRole("button", { name: "Заменить исходный…" }).click()
       const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
       await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
       await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+
       if (reload) await page.reload()
       const resume = card.getByRole("button", { name: "Завершить замену" })
       await expect(resume).toBeEnabled()
       await expect(card.getByRole("button", { name: "Заменить исходный…" })).toHaveCount(0)
+
       if (published && reload)
         await page.screenshot({ path: testInfo.outputPath("package-changes-replace-recovery-390.png"), animations: "disabled" })
       await resume.click()
       await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
       await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toBeEnabled()
+
       const input = {
         sessionID, sourcePath: published ? version : copy, fingerprint: published ? savedFingerprint : revision, confirmed: true,
         ...(published && { recordID: savedRecordID }),
       }
+
       expect(calls).toEqual([
         ...(published ? [{ method: "save-version", input: { sessionID, revision } }] : []),
         { method: "replace-original", input },
@@ -348,16 +684,21 @@ for (const reload of [false, true]) {
   test(`checks an interrupted restore ${reload ? "after reloading" : "in the current card"}`, async ({ page }, testInfo) => {
     const { card, calls, revision, copy, sessionID, statusReads, backup, backupRecordID } =
       await setupPackageChanges(page, { interruptedRestore: true, width: reload ? 390 : 1280 })
+
     await card.getByRole("button", { name: "Заменить исходный…" }).click()
     const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
     await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
     const restore = card.getByRole("button", { name: "Вернуть прежнюю версию" })
     await restore.click()
+    await page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
+      .getByRole("button", { name: "Вернуть прежнюю версию", exact: true }).click()
     await expect(card.getByRole("alert")).toHaveText("Подтверждение возврата прежней версии прервалось.")
+
     if (reload) await page.reload()
     const resume = card.getByRole("button", { name: "Завершить возврат" })
     await expect(resume).toBeEnabled()
     await expect(restore).toHaveCount(0)
+
     if (reload)
       await page.screenshot({ path: testInfo.outputPath("package-changes-restore-recovery-390.png"), animations: "disabled" })
     await resume.click()
@@ -374,14 +715,27 @@ for (const reload of [false, true]) {
 for (const newTimeline of [false, true]) {
   test(`keeps the confirmation active while the final reply is updated (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
     const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, { newTimeline })
-    await card.getByRole("button", { name: "Заменить исходный…" }).click()
+    const replace = card.getByRole("button", { name: "Заменить исходный…" })
     const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
     const backgroundCard = page.getByRole("region", { name: "Изменения пакета", includeHidden: true })
+
+    await replace.click()
+    await expect(dialog).toBeVisible()
+    await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
+    await expect(backgroundCard.getByRole("button", { name: "Посмотреть в Loginom", includeHidden: true })).toBeDisabled()
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+    await expect(replace).toBeFocused()
+    await expect(card).toHaveAttribute("aria-busy", "false")
+    expect(calls).toEqual([])
+
+    await replace.click()
     await expect(dialog).toBeVisible()
     await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
     await timeline.send(partUpdated({ ...textPart(finalPartID, "Сценарий продаж обновлён."), messageID: finalMessageID }))
     await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeAttached()
     await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
+    expect(calls).toEqual([])
     await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
     await expect(card.getByRole("status")).toContainText("Исходный пакет заменён.")
     expect(statusReads()).toBe(1)
@@ -417,6 +771,7 @@ test("keeps actions above all 150 changed node rows on a narrow screen", async (
   await expect(nodes.getByRole("listitem").last()).toContainText("Узел 150")
   await expect.poll(() => save.evaluate((button) => {
     const list = button.closest("section")?.querySelector('ul[aria-label="Изменённые узлы"]')
+
     return !!list && Boolean(button.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)
   })).toBe(true)
   await disclosure.click()
@@ -434,16 +789,20 @@ test("keeps the draft when Loginom says the package is busy", async ({ page }) =
   await expect(card.getByRole("alert")).toHaveText("Пакет занят. Закройте его в Loginom и попробуйте ещё раз.")
   await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toBeEnabled()
   await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
-  expect(calls).toEqual([{ method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }])
+  expect(calls).toEqual([
+    { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
+  ])
 })
 
 for (const newTimeline of [false, true]) {
   const name = newTimeline ? "new timeline" : "original timeline"
   test(`saves the previous card after a stopped continuation without a new card (${name})`, async ({ page }, info) => {
     const width = newTimeline ? 390 : 1280
+
     const { card, calls, revision, sessionID } = await setupPackageChanges(page, {
       newTimeline, stopped: newTimeline ? "idle" : "assistant", width,
     })
+
     await expect(page.getByText("Улучши пакет ещё.", { exact: true })).toBeVisible()
     await expect(card).toHaveCount(1)
     const save = card.getByRole("button", { name: "Сохранить новой версией" })
@@ -458,18 +817,23 @@ for (const newTimeline of [false, true]) {
 
   test(`re-enables the previous card after a save attempt during a stopped edit (${name})`, async ({ page }, info) => {
     const width = newTimeline ? 390 : 1280
+
     const { card, calls, copy, interruptContinuation, revision, sessionID } = await setupPackageChanges(page, {
       newTimeline, running: true, width,
     })
+
     await expect(page.getByText("Улучши пакет ещё.", { exact: true })).toBeVisible()
     const save = card.getByRole("button", { name: "Сохранить новой версией" })
+
     const actions = [
       save,
       card.getByRole("button", { name: "Заменить исходный…" }),
       card.getByRole("button", { name: "Отменить изменения" }),
     ]
+
     await expect(card.getByRole("status")).toHaveText(copy)
     await card.scrollIntoViewIfNeeded()
+
     if (await save.isVisible() && await save.isEnabled()) {
       await save.click()
       await expect(card.getByRole("alert")).toHaveText("Карточка больше не соответствует текущему пакету. Пакет не изменён.")
@@ -481,6 +845,7 @@ for (const newTimeline of [false, true]) {
     await page.screenshot({ path: info.outputPath(`package-changes-during-edit-${width}.png`), animations: "disabled" })
 
     await interruptContinuation()
+
     for (const action of actions) await expect(action).toBeEnabled()
     await expect(card.getByRole("alert")).toHaveCount(0)
     await card.scrollIntoViewIfNeeded()
@@ -514,12 +879,704 @@ test("does not report replacement when the confirmed revision has changed", asyn
     "Карточка больше не соответствует текущему пакету. Пакет не изменён.",
   )
   await expect(replace).toBeDisabled()
-  expect(calls).toEqual([{ method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }])
+  expect(calls).toEqual([
+    { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
+  ])
 })
 
 function questionInput() {
   return { questions: [{ header: "Stability", question: "Keep it stable?", options: [] }] }
 }
+
+function at<Event extends OpenCodeEvent>(event: Event, created: number) {
+  return { ...event, created }
+}
+
+const loginomPlan = [
+  { content: "Прочитать таблицу", status: "completed" },
+  { content: "Собрать сценарий", status: "in_progress" },
+  { content: "Сохранить пакет", status: "pending" },
+  { content: "Открыть результат", status: "pending" },
+]
+
+function loginomRead() {
+  return toolPart(
+    "prt_loginom_read",
+    "loginom_dock_node_read",
+    "completed",
+    {},
+    {
+      metadata: { loginom: loginomReceipts.read },
+    },
+  )
+}
+
+function loginomSave() {
+  return toolPart(
+    "prt_loginom_save",
+    "loginom_dock_action_run",
+    "completed",
+    {},
+    {
+      metadata: { loginom: Schema.decodeUnknownSync(Schema.MutableJson)(receipts.save) },
+    },
+  )
+}
+
+function loginomExport() {
+  return toolPart(
+    "prt_loginom_export",
+    "loginom_dock_node_apply",
+    "completed",
+    {},
+    {
+      metadata: { loginom: loginomReceipts.export },
+    },
+  )
+}
+
+for (const [width, newTimeline] of [
+  [1280, false],
+  [390, true],
+] as const) {
+  test(`Loginom live plan at ${width}px`, async ({ page }, testInfo) => {
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 850 },
+      settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+      messages: [
+        userMessage([userText("Построй сценарий ABC-анализа по продажам.")]),
+        assistantMessage([toolPart("prt_loginom_todo", "todowrite", "completed", { todos: loginomPlan })], {
+          completed: false,
+        }),
+      ],
+    })
+
+    const plan = page.getByRole("list", { name: "План", exact: true })
+    await expect(plan.getByRole("listitem")).toHaveText([
+      /✓.*Прочитать таблицу/,
+      /●.*Собрать сценарий/,
+      /○.*Сохранить пакет/,
+    ])
+    await expect(plan.getByText("Собрать сценарий")).toHaveAttribute("aria-current", "step")
+    const step = "prt_loginom_read"
+    await timeline.send(partUpdated(toolPart(step, "loginom_dock_node_read", "running", {})))
+    await expect(page.locator(`[data-timeline-part-ids="${step}"], [data-timeline-part-id="${step}"]`)).toHaveCount(1)
+    await expect(plan.getByText("Собрать сценарий")).toHaveAttribute("aria-current", "step")
+    await expect(page.getByRole("button", { name: /^Работал / })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-plan-${width}.png`), animations: "disabled" })
+  })
+
+  test(`Loginom waits for execution to finish after a delivered correction at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    const correctionID = "msg_loginom_correction"
+    const correction = "Используй регион вместо категории."
+    const initialTask = "Собрать сценарий по категориям"
+    const nextTask = "Пересобрать сценарий по регионам"
+
+    const previousIdle = {
+      id: "msg_loginom_previous_idle",
+      type: "idle",
+      outcome: "succeeded",
+      time: { created: 1699999999000 },
+    } as const
+
+    const timeline = await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 850 },
+      reducedMotion: true,
+      settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+      sessionStatus: { [sessionID]: { type: "busy" } },
+      sessions: [session({ time: { ...session().time, busy: 1700000000000 } })],
+      sessionMessages: [
+        ...(newTimeline ? [previousIdle] : []),
+        userMessage([userText("Построй сценарий ABC-анализа по продажам.")]),
+        assistantMessage(
+          [
+            toolPart("prt_loginom_initial_plan", "todowrite", "completed", {
+              todos: [{ content: initialTask, status: "in_progress" }],
+            }),
+            loginomRead(),
+            loginomExport(),
+          ],
+          { created: 1700000012000 },
+        ),
+      ],
+    })
+
+    const summary = page.getByRole("button", { name: /^Работал / })
+    const read = page.locator('[data-timeline-part-id="prt_loginom_read"]')
+    const plan = page.getByRole("list", { name: "План", exact: true })
+    const correctionMessage = page.getByText(correction, { exact: true })
+
+    await expect(plan.getByText(initialTask)).toHaveAttribute("aria-current", "step")
+    await expect(read).toBeVisible()
+    await expect(summary).toHaveCount(0)
+
+    await timeline.send(
+      inboxEnqueued({
+        sessionID,
+        inboxID: correctionID,
+        item: { type: "user", payload: { text: correction }, delivery: "steer" },
+      }),
+    )
+    await expect(correctionMessage).toBeVisible()
+    await expect(summary).toHaveCount(0)
+
+    const next = assistantMessage([], {
+      id: "msg_loginom_corrected_step",
+      parentID: correctionID,
+      created: 1700000034000,
+    })
+
+    await timeline.send([
+      at(inboxDelivered({ sessionID, inboxID: correctionID }), 1700000020000),
+      stepStarted(next),
+      ...partUpdated({ ...loginomSave(), messageID: next.id }),
+      at(messageUpdated(next), 1700000036000),
+    ])
+    await expect(page.getByText("Сохранил «ABC-анализ.lgp» в /user", { exact: true })).toBeVisible()
+    await expect(plan.getByText(initialTask)).toHaveAttribute("aria-current", "step")
+    await page.screenshot({ path: testInfo.outputPath(`loginom-steer-plan-${width}.png`), animations: "disabled" })
+
+    const updated = assistantMessage([], { id: "msg_loginom_updated_plan", parentID: correctionID, created: 1700000036000 })
+
+    await timeline.send([
+      stepStarted(updated),
+      ...partUpdated({
+        ...toolPart("prt_loginom_corrected_plan", "todowrite", "completed", {
+          todos: [{ content: nextTask, status: "in_progress" }],
+        }),
+        messageID: updated.id,
+      }),
+      at(messageUpdated(updated), 1700000037000),
+    ])
+
+    await expect(plan.getByText(nextTask)).toHaveAttribute("aria-current", "step")
+    await expect(correctionMessage).toBeInViewport()
+    await expect(summary).toHaveCount(0)
+    await expect(read).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`loginom-steer-working-${width}.png`), animations: "disabled" })
+
+    await timeline.send(at(status("idle"), 1700000037000))
+
+    const exported = page.locator('[data-timeline-part-id="prt_loginom_export"]')
+    const save = page.locator('[data-timeline-part-id="prt_loginom_save"]')
+
+    await expect(summary).toHaveText([
+      "Работал 37 с · прочитал результат узла «Продажи», выгрузил «ABC-анализ.csv», сохранил «ABC-анализ.lgp» в /user",
+    ])
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(plan).toHaveCount(0)
+    await expect(read.getByText("0 строк", { exact: true })).toBeVisible()
+    await expect(exported).toHaveCount(0)
+    await expect(save).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-steer-completed-${width}.png`), animations: "disabled" })
+
+    await summary.click()
+    await expect(exported).toBeVisible()
+    await expect(save).toBeVisible()
+    await summary.click()
+    await expect(read.getByText("0 строк", { exact: true })).toBeVisible()
+    await expect(exported).toHaveCount(0)
+    await expect(save).toHaveCount(0)
+  })
+
+  for (const outcome of ["succeeded", "failed"] as const) {
+    test(`Loginom restores older history using a matching busy time after ${outcome} at ${width}px`, async ({
+      page,
+    }, testInfo) => {
+      const timelineStart = 1700000000000
+      const executionStart = timelineStart + 120000
+      const terminalTime = executionStart + 37000
+
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 850 },
+        reducedMotion: true,
+        settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+        sessions: [session({ time: { ...session().time, busy: executionStart } })],
+        sessionMessages: [
+          userMessage([userText("Прочитай результат предыдущего сценария.")]),
+          assistantMessage([loginomRead()], { created: timelineStart + 12000 }),
+          userMessage([userText("Сохрани пакет.")], { id: "msg_loginom_old_save", created: executionStart }),
+          assistantMessage([loginomSave()], { id: "msg_loginom_old_save_step", created: terminalTime - 1000 }),
+          {
+            id: "msg_loginom_old_idle",
+            type: "idle",
+            outcome,
+            error: outcome === "failed" ? { type: "provider.error", message: "Failed to settle old turn" } : undefined,
+            time: { created: terminalTime },
+          },
+        ],
+      })
+
+      const labels = ["Работал 13 с · прочитал результат узла «Продажи»"]
+
+      if (outcome === "succeeded") labels.push("Работал 37 с · сохранил «ABC-анализ.lgp» в /user")
+
+      await expect(page.getByRole("button", { name: /^Работал / })).toHaveText(labels)
+      await page.screenshot({
+        path: testInfo.outputPath(`loginom-old-marker-${outcome}-${width}.png`),
+        animations: "disabled",
+      })
+    })
+
+    for (const hasStart of [false, true]) {
+      test(`Loginom reopens an old corrected ${outcome} execution with start=${hasStart} at ${width}px`, async ({
+        page,
+      }, testInfo) => {
+        const startedAt = 1700000000000
+        const laterStart = startedAt + 60000
+        const reply = "Пакет сохранён с поправкой."
+        const error = "Не удалось завершить ход после поправки."
+
+        await setupTimeline(page, {
+          locale: "ru",
+          viewport: { width, height: 850 },
+          reducedMotion: true,
+          settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+          sessions: [session({ time: { ...session().time, busy: laterStart } })],
+          sessionMessages: [
+            userMessage([userText("Прочитай результат узла.")], { created: startedAt }),
+            assistantMessage([loginomRead()], { created: startedAt + 12000 }),
+            userMessage([userText("Поправка. Сохрани пакет.")], {
+              id: "msg_loginom_old_steer",
+              created: startedAt + 20000,
+            }),
+            assistantMessage(
+              outcome === "succeeded" ? [loginomSave(), textPart("prt_loginom_old_reply", reply)] : [loginomSave()],
+              { id: "msg_loginom_old_corrected_step", created: startedAt + 36000 },
+            ),
+            {
+              id: "msg_loginom_old_corrected_idle",
+              type: "idle",
+              outcome,
+              metadata: hasStart ? { executionStartedAt: startedAt } : undefined,
+              error: outcome === "failed" ? { type: "provider.error", message: error } : undefined,
+              time: { created: startedAt + 37000 },
+            },
+            userMessage([userText("Выгрузи результат.")], { id: "msg_loginom_later_export", created: laterStart }),
+            assistantMessage([loginomExport()], { id: "msg_loginom_later_step", created: laterStart + 8000 }),
+            {
+              id: "msg_loginom_later_idle",
+              type: "idle",
+              outcome: "succeeded",
+              metadata: { executionStartedAt: laterStart },
+              time: { created: laterStart + 9000 },
+            },
+          ],
+        })
+
+        const summaries = page.getByRole("button", { name: /^Работал / })
+        const labels = ["Работал 9 с · выгрузил «ABC-анализ.csv»"]
+        const read = page.locator('[data-timeline-part-id="prt_loginom_read"]')
+        const save = page.locator('[data-timeline-part-id="prt_loginom_save"]')
+
+        if (hasStart && outcome === "succeeded")
+          labels.unshift("Работал 37 с · прочитал результат узла «Продажи», сохранил «ABC-анализ.lgp» в /user")
+
+        await expect(summaries).toHaveText(labels)
+        await expect(page.getByText(outcome === "failed" ? error : reply, { exact: true })).toBeVisible()
+
+        if (hasStart && outcome === "succeeded") await summaries.first().click()
+
+        await expect(read).toBeVisible()
+        await expect(save).toBeVisible()
+        await page.screenshot({
+          path: testInfo.outputPath(`loginom-reopened-${outcome}-${hasStart}-${width}.png`),
+          animations: "disabled",
+        })
+      })
+    }
+
+    test(`Loginom preserves markerless history after the first ${outcome} execution at ${width}px`, async ({
+      page,
+    }, testInfo) => {
+      const started = 1700000120000
+      const legacyLabel = "Работал 13 с · прочитал результат узла «Продажи»"
+      const newLabel = "Работал 37 с · сохранил «ABC-анализ.lgp» в /user"
+
+      const next = assistantMessage([], { id: "msg_loginom_first_execution_step", created: started + 36000 })
+
+      const history: SessionMessageInfo[] = [
+        userMessage([userText("Прочитай результат предыдущего сценария.")]),
+        assistantMessage([loginomRead()], { created: 1700000012000 }),
+      ]
+
+      const storedSession = session({ time: { ...session().time, busy: started } })
+
+      const timeline = await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 850 },
+        reducedMotion: true,
+        settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+        sessions: [storedSession],
+        sessionMessages: history,
+      })
+
+      const summaries = page.getByRole("button", { name: /^Работал / })
+
+      await expect(summaries).toHaveText([legacyLabel])
+
+      const prompt = { sessionID, inboxID: "msg_loginom_first_execution" }
+
+      await timeline.send([
+        at(status("busy"), started),
+        inboxEnqueued({ ...prompt, item: { type: "user", payload: { text: "Сохрани пакет." }, delivery: "steer" } }),
+        at(inboxDelivered(prompt), started),
+        stepStarted(next),
+        ...partUpdated({ ...loginomSave(), messageID: next.id }),
+        at(messageUpdated(next), started + 37000),
+      ])
+      await expect(page.getByText("Сохрани пакет.", { exact: true })).toBeVisible()
+      await expect(summaries).toHaveText([legacyLabel])
+
+      const succeeded = status("idle")
+
+      if (succeeded.type !== "session.execution.succeeded") throw new Error("Expected a successful execution event")
+
+      const terminal = { ...succeeded, created: started + 37000, metadata: { executionStartedAt: started } }
+
+      await timeline.send(
+        outcome === "succeeded"
+          ? terminal
+          : {
+              ...terminal,
+              type: "session.execution.failed",
+              data: { sessionID, error: { type: "provider.error", message: "Test execution failure" } },
+            },
+      )
+
+      if (outcome === "failed") await expect(page.getByText("Test execution failure", { exact: true })).toBeVisible()
+
+      const labels = outcome === "succeeded" ? [legacyLabel, newLabel] : [legacyLabel]
+      await expect(summaries).toHaveText(labels)
+      await page.screenshot({
+        path: testInfo.outputPath(`loginom-mixed-${outcome}-${width}.png`),
+        animations: "disabled",
+      })
+
+      storedSession.time.busy = started + 60000
+
+      history.push(
+        userMessage([userText("Сохрани пакет.")], { id: prompt.inboxID, created: started }),
+        assistantMessage([loginomSave()], { id: next.id, created: next.time.created }),
+        {
+          id: "msg_loginom_first_execution_idle",
+          type: "idle",
+          outcome,
+          metadata: terminal.metadata,
+          time: { created: terminal.created },
+        },
+      )
+      await page.reload()
+      await expect(summaries).toHaveText(labels)
+    })
+  }
+
+  test(`Loginom folds every ordinary step in a long completed turn at ${width}px`, async ({ page }, testInfo) => {
+    const labels = ["Альфа", "Бета", "Гамма", "Дельта", "Омега", "Альфа"]
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 850 },
+      settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+      messages: [
+        userMessage(),
+        assistantMessage(
+          labels.map((label, index) =>
+            toolPart(`prt_loginom_long_read_${index}`, "loginom_dock_node_read", "completed", {}, {
+              metadata: {
+                loginom: {
+                  ...loginomReceipts.regions,
+                  operationId: `read-${index}`,
+                  node: { ...loginomReceipts.regions.node, guid: `node-${label}`, label },
+                },
+              },
+            }),
+          ),
+          { created: 1700000036000 },
+        ),
+      ],
+    })
+
+    const summary = page.getByRole("button", { name: /^Работал 37 с · / })
+    const steps = page.getByText(/^Прочитал результат узла «/)
+
+    await expect(summary).toHaveText(
+      "Работал 37 с · прочитал результат узла «Альфа», прочитал результат узла «Бета», прочитал результат узла «Гамма», прочитал результат узла «Дельта», …",
+    )
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(steps).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-long-summary-${width}.png`), animations: "disabled" })
+
+    await summary.click()
+    await expect(summary).toHaveAttribute("aria-expanded", "true")
+    await expect(steps).toHaveText(labels.map((label) => `Прочитал результат узла «${label}»`))
+    await page.screenshot({ path: testInfo.outputPath(`loginom-long-expanded-${width}.png`), animations: "disabled" })
+
+    await summary.click()
+    await expect(steps).toHaveCount(0)
+  })
+
+  test(`Loginom keeps a Save rename in a closed turn at ${width}px`, async ({ page }, testInfo) => {
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport: { width, height: 850 },
+      settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+      messages: [
+        userMessage([userText("Сохрани пакет.")]),
+        assistantMessage(
+          [
+            toolPart("prt_saved_rename", "loginom_dock_action_run", "completed", { action_key: "package.save_checkpoint" }, {
+              metadata: { loginom: wireJson(receipts.saveGraph) },
+            }),
+            textPart("prt_saved_rename_answer", "Пакет сохранён."),
+          ],
+          { created: 1700000036000 },
+        ),
+      ],
+    })
+
+    const summary = page.getByRole("button", { name: /^Работал 37 с · / })
+    const rename = page.getByText("В сохранённом пакете имя узла изменилось с «Слияние» на «Левое»", { exact: true })
+    const repair = page.getByRole("button", { name: "Попросить исправить", exact: true })
+
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(page.getByText("Пакет сохранён.", { exact: true })).toBeVisible()
+    await expect(rename).toBeVisible()
+    await expect(repair).toBeVisible()
+    await expect(repair).toBeEnabled()
+    await page.screenshot({ path: testInfo.outputPath(`loginom-closed-save-rename-${width}.png`), animations: "disabled" })
+  })
+
+  test(`Loginom completed turn at ${width}px`, async ({ page }, testInfo) => {
+    const viewport = { width, height: 850 }
+
+    const response = assistantMessage(
+      [
+        reasoningPart("prt_loginom_thought", "Проверю входные поля и пороги."),
+        toolPart(
+          "prt_loginom_output",
+          "loginom_dock_node_wait",
+          "completed",
+          {},
+          { metadata: { loginom: nodeOutput.sales } },
+        ),
+        toolPart("prt_loginom_export", "loginom_dock_node_apply", "completed", {}, {
+          metadata: {
+            loginom: {
+              ...loginomReceipts.export,
+              manualEdits: {
+                edits: [{ kind: "node_renamed", guid: "sales", from: "Sales", to: "Продажи" }],
+                omitted: 0,
+              },
+            },
+          },
+        }),
+        loginomSave(),
+        toolPart("prt_loginom_running", "loginom_dock_node_wait", "completed", {}, {
+          metadata: { loginom: loginomReceipts.running },
+        }),
+        toolPart("prt_loginom_pending", "loginom_dock_node_status", "completed", {}, {
+          metadata: { loginom: loginomReceipts.regions, loginomPending: true },
+        }),
+        toolPart("prt_loginom_help", "loginom_dock_action_describe", "completed", {}, {
+          output: "Описание действия",
+        }),
+        textPart(
+          "prt_loginom_answer",
+          "Готово. Сценарий проверен.\n\n[ABC-анализ.csv](https://example.test/ABC.csv)",
+        ),
+      ],
+      { created: 1700000036000 },
+    )
+
+    response.metadata = { ...response.metadata, instructionSources: ["api/loginom-profile"] }
+
+    await setupTimeline(page, {
+      locale: "ru",
+      viewport,
+      settings: { newTimeline, timelineDetail: timelinePresets[2].value },
+      sessionMessages: [
+        userMessage([userText("Построй сценарий ABC-анализа по продажам.")]),
+        response,
+        {
+          id: "msg_loginom_permission_denied",
+          type: "system",
+          text: "Вы отклонили доступ к пакету.",
+          metadata: { notice: "permission-replied" },
+          time: { created: 1700000036500 },
+        },
+      ],
+    })
+
+    const summary = page.getByRole("button", { name: /^Работал 37 с · / })
+    const answer = page.getByText("Готово. Сценарий проверен.")
+    const result = page.getByRole("link", { name: "ABC-анализ.csv" })
+    const manualEdit = page.getByText("Учёл ваши правки: переименовали «Sales» в «Продажи».", { exact: true })
+    const permission = page.getByText("Вы отклонили доступ к пакету.", { exact: true })
+    const scroller = page.locator('[data-slot="session-timeline-scroll"] .scroll-view__viewport')
+    const scrollToTurnStart = () => scroller.evaluate((element) => (element.scrollTop = 0))
+
+    const output = page.locator('[data-timeline-part-id="prt_loginom_output"]')
+    const step = page.locator('[data-timeline-part-id="prt_loginom_save"]')
+    const count = output.getByText("132 строки", { exact: true })
+
+    const running = page.locator('[data-timeline-part-id="prt_loginom_running"]')
+    const pending = page.locator('[data-timeline-part-id="prt_loginom_pending"]')
+    const help = page.locator('[data-timeline-part-ids="prt_loginom_help"]')
+    const helpToggle = help.getByRole("button", { name: /^Использовано/ })
+
+    await expect(summary).toHaveText(
+      "Работал 37 с · выполнил узел «Продажи», выгрузил «ABC-анализ.csv», сохранил «ABC-анализ.lgp» в /user",
+    )
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(count).toBeVisible()
+    await expect(step).toHaveCount(0)
+    await expect(running).toBeVisible()
+    await expect(pending).toBeVisible()
+    await expect(helpToggle).toBeEnabled()
+    await helpToggle.click()
+    await expect(help.locator('[data-timeline-part-id="prt_loginom_help"]')).toBeVisible()
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(count).toBeVisible()
+    await expect(step).toHaveCount(0)
+    await helpToggle.click()
+    await expect(helpToggle).toHaveAttribute("aria-expanded", "false")
+    await expect(answer).toBeVisible()
+    await expect(result).toBeVisible()
+    await expect(page.getByText("Учёл ваши инструкции", { exact: true })).toBeVisible()
+    await expect(page.getByText("Работал 37 с", { exact: true })).toHaveCount(0)
+    await expect(manualEdit).toBeVisible()
+    await expect(page.getByText(/^Учёл ваши правки/)).toHaveCount(1)
+    await expect(permission).toBeVisible()
+    await expect(page.getByRole("list", { name: "План", exact: true })).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath(`loginom-summary-${width}.png`), animations: "disabled" })
+
+    const detail = page.getByRole("group", { name: "Подробность ленты" })
+    const detailed = detail.getByRole("button", { name: "Подробно", exact: true })
+    const brief = detail.getByRole("button", { name: "Кратко", exact: true })
+
+    await expect(brief).toHaveAttribute("aria-pressed", "true")
+    await detailed.click()
+    await expect(detailed).toHaveAttribute("aria-pressed", "true")
+    await expect(step).toContainText("Сохранил «ABC-анализ.lgp» в /user")
+    await expect(result).toBeVisible()
+
+    // Expanded notices and details can put the opening rows above the virtualized viewport.
+    await scrollToTurnStart()
+    await expect(summary).toHaveAttribute("aria-expanded", "true")
+    await page.screenshot({ path: testInfo.outputPath(`loginom-detailed-${width}.png`), animations: "disabled" })
+
+    await brief.click()
+    await expect(brief).toHaveAttribute("aria-pressed", "true")
+    await page.reload()
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(count).toBeVisible()
+    await expect(step).toHaveCount(0)
+    await summary.focus()
+    await summary.press("Enter")
+    await expect(step).toBeVisible()
+    await expect(answer).toBeVisible()
+    await expect(result).toBeVisible()
+    await scrollToTurnStart()
+    await expect(summary).toHaveAttribute("aria-expanded", "true")
+    await page.screenshot({ path: testInfo.outputPath(`loginom-expanded-${width}.png`), animations: "disabled" })
+
+    await page.reload()
+    await expect(step).toBeVisible()
+    await scrollToTurnStart()
+    await expect(summary).toHaveAttribute("aria-expanded", "true")
+    await summary.click()
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
+    await expect(count).toBeVisible()
+    await expect(step).toHaveCount(0)
+    await expect(running).toBeVisible()
+    await expect(pending).toBeVisible()
+    await expect(helpToggle).toBeVisible()
+    await expect(answer).toBeVisible()
+    await expect(result).toBeVisible()
+  })
+}
+
+test("a shell notice locates its call without expanding the Loginom summary", async ({ page }) => {
+  await setupTimeline(page, {
+    sessionMessages: [
+      userMessage(),
+      assistantMessage([
+        loginomRead(),
+        toolPart(
+          "prt_loginom_shell",
+          "shell",
+          "completed",
+          { command: "bun serve.ts" },
+          {
+            output: "listening",
+            metadata: { shellID: "shell_loginom", status: "running" },
+          },
+        ),
+      ]),
+      {
+        id: "msg_1002_shell_finished",
+        type: "synthetic",
+        text: '<shell id="shell_loginom" state="completed" command="bun serve.ts">\nlistening\n</shell>',
+        description: "bun serve.ts",
+        metadata: { source: "shell", shellID: "shell_loginom", state: "completed" },
+        time: { created: 1700000003000 },
+      },
+    ],
+  })
+
+  const summary = page.getByRole("button", { name: /^Worked / })
+  const notice = page.getByRole("button", { name: /^Shell finished/ })
+  const call = page.locator('[data-timeline-part-id="prt_loginom_shell"]')
+
+  await expect(summary).toHaveAttribute("aria-expanded", "false")
+  await expect(call).toHaveCount(0)
+  await notice.click()
+  await expect(call).toBeInViewport()
+  await expect(summary).toHaveAttribute("aria-expanded", "false")
+})
+
+test("a Loginom help call without a receipt does not create a turn summary", async ({ page }) => {
+  await setupTimeline(page, {
+    settings: { timelineDetail: timelinePresets[2].value },
+    messages: [
+      userMessage([userText("Describe the available action.")]),
+      assistantMessage([
+        toolPart("prt_loginom_help_only", "loginom_dock_action_describe", "completed", {}, {
+          output: "Action documentation",
+        }),
+        textPart("prt_loginom_help_reply", "Here is the action description."),
+      ]),
+    ],
+  })
+
+  const activity = page.locator('[data-timeline-part-ids="prt_loginom_help_only"]')
+  await expect(activity).toBeVisible()
+  await expect(page.getByText("Here is the action description.")).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Worked / })).toHaveCount(0)
+})
+
+test("an OpenCode turn keeps its native tools and reply", async ({ page }) => {
+  await setupTimeline(page, {
+    messages: [
+      userMessage([userText("Read the notes.")]),
+      assistantMessage([
+        toolPart("prt_native_read", "read", "completed", { path: "notes.md" }),
+        textPart("prt_native_reply", "The notes are ready."),
+      ]),
+    ],
+  })
+
+  const tools = page.locator('[data-timeline-part-ids="prt_native_read"]')
+  await expect(tools.getByRole("button")).toHaveAccessibleName(/read/i)
+  await expect(page.getByText("The notes are ready.")).toBeVisible()
+  await expect(page.getByRole("button", { name: /^Worked / })).toHaveCount(0)
+})
 
 const readTool = "loginom_dock_node_read"
 
@@ -553,17 +1610,21 @@ const readyConnection = {
   },
 }
 
-test("Loginom: a retry with a new operation ID needs a matching terminal receipt", async ({ page, context }) => {
+const retryReadInput = { source_operation_id: "configure-orders", execution: "existing", read: { ports: [0] } }
+const retryReadNode = { guid: "orders", label: "Orders", type: "imports.text" }
+const readReceipt = { v: 1, operationId: "new-read", kind: "read", phase: "read", node: retryReadNode }
+const runningRead = { loginomPending: true, loginom: { ...readReceipt, state: "running" } }
+const completedRead = { loginom: { ...readReceipt, state: "settled", status: "SUCCEEDED" } }
+
+function retryReadHistory(): SessionMessageInfo[] {
   const secret = "Bearer must-not-copy /private/example.lgp password=do-not-copy"
-  const input = { source_operation_id: "configure-orders", execution: "existing", read: { ports: [0] } }
-  const node = { guid: "orders", label: "Orders", type: "imports.text" }
 
   const failedRead = (attempt: number) =>
     toolPart(
       attempt === 1 ? "prt_loginom_read_first" : "prt_loginom_read_second",
       readTool,
       "error",
-      { ...input, read: attempt === 1 ? undefined : input.read, operation_id: `read-${attempt}` },
+      { ...retryReadInput, read: attempt === 1 ? undefined : retryReadInput.read, operation_id: `read-${attempt}` },
       {
         error: secret,
         metadata: {
@@ -574,14 +1635,14 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
             state: "settled",
             status: "FAILED",
             phase: "read",
-            node,
+            node: retryReadNode,
             readSelection: { ports: [0], variablePorts: [] },
           },
         },
       },
     )
 
-  const history: SessionMessageInfo[] = [
+  return [
     userMessage(),
     assistantMessage([failedRead(1)]),
     assistantMessage(
@@ -589,7 +1650,20 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
       { id: "msg_loginom_parallel_step" },
     ),
   ]
+}
 
+function retryReadPart(metadata: Record<string, JsonValue>, execution = retryReadInput.execution) {
+  return toolPart(
+    "prt_loginom_read_retry",
+    readTool,
+    "completed",
+    { ...retryReadInput, execution, operation_id: "new-read", budget_ms: 10_000 },
+    { metadata },
+  )
+}
+
+test("Loginom: a retry with a new operation ID needs a matching terminal receipt", async ({ page, context }) => {
+  const history = retryReadHistory()
   let retries = 0
   let retryID: string | undefined
   await context.grantPermissions(["clipboard-read", "clipboard-write"])
@@ -649,57 +1723,30 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   await expect(pending).toBeVisible()
   await expect(attention).toBeVisible()
 
-  const result = (metadata: Record<string, JsonValue>, execution = input.execution, poll?: Record<string, JsonValue>) =>
-    assistantMessage(
-      [
-        toolPart(
-          "prt_loginom_read_retry",
-          readTool,
-          "completed",
-          { ...input, execution, operation_id: "new-read", budget_ms: 10_000 },
-          { metadata },
-        ),
-        ...(poll
-          ? [
-              toolPart(
-                "prt_loginom_read_poll",
-                "loginom_dock_node_wait",
-                "completed",
-                { operation_id: "new-read" },
-                { metadata: poll },
-              ),
-            ]
-          : []),
-      ],
-      { id: "msg_loginom_retried", parentID: retryID, created: 1700000005000 },
-    )
-
-  const receipt = { v: 1, operationId: "new-read", kind: "read", phase: "read", node }
-  const running = { loginomPending: true, loginom: { ...receipt, state: "running" } }
-  const completed = { loginom: { ...receipt, state: "settled", status: "SUCCEEDED" } }
-  history.push(result(running))
-  await page.reload()
+  const result = { id: "msg_loginom_retried", parentID: retryID, created: 1700000005000 }
+  const step = assistantMessage([], result)
+  const read = retryReadPart(runningRead)
+  await timeline.transport.waitForConnection()
+  await timeline.send([
+    stepStarted(step),
+    ...partUpdated({ ...read, messageID: result.id }),
+    messageUpdated(step),
+  ])
+  await timeline.waitForPart(read.id)
   await expect(pending).toBeVisible()
   await expect(succeeded).toHaveCount(0)
   await expect(attention).toBeVisible()
 
-  const unconfirmed = page.getByText("После повтора выполнение шага не подтверждено.")
-
-  for (const unrelated of [
-    result({}),
-    result({ loginom: { ...completed.loginom, node: { ...node, guid: "another-node" } } }),
-    result({ loginom: { ...completed.loginom, kind: "execute" } }),
-    result(completed, "execute"),
-  ]) {
-    history[history.length - 1] = unrelated
-    await page.reload()
-    await expect(unconfirmed).toBeVisible()
-    await expect(succeeded).toHaveCount(0)
-    await expect(attention).toBeVisible()
-  }
-
-  history[history.length - 1] = result(running, "existing", completed)
-  await page.reload()
+  const poll = toolPart(
+    "prt_loginom_read_poll",
+    "loginom_dock_node_wait",
+    "completed",
+    { operation_id: "new-read" },
+    { metadata: completedRead },
+  )
+  const pollEvents = partUpdated({ ...poll, messageID: result.id })
+  history.push(assistantMessage([read, poll], result))
+  await timeline.send(pollEvents)
   await expect(succeeded).toBeVisible()
   const receiptRow = page.locator('[data-timeline-part-id="prt_loginom_read_poll"]')
   await expect(receiptRow.getByText("Вы повторили шаг", { exact: true })).toBeVisible()
@@ -724,6 +1771,51 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   await expect(receiptRow.getByText("Вы повторили шаг", { exact: true })).toBeVisible()
   await expect(succeeded).toHaveCount(1)
 })
+
+const unconfirmedReadResults: { reason: string; metadata: Record<string, JsonValue>; execution?: string }[] = [
+  { reason: "a result without a receipt", metadata: {} },
+  {
+    reason: "a receipt for another node",
+    metadata: { loginom: { ...completedRead.loginom, node: { ...retryReadNode, guid: "another-node" } } },
+  },
+  {
+    reason: "a receipt for another operation kind",
+    metadata: { loginom: { ...completedRead.loginom, kind: "execute" } },
+  },
+  { reason: "a result with another execution mode", metadata: completedRead, execution: "execute" },
+]
+
+for (const { reason, metadata, execution } of unconfirmedReadResults) {
+  test(`Loginom: ${reason} cannot confirm a retry with a new operation ID`, async ({ page }) => {
+    const retry = userMessage([userText("Запрос на повтор отправлен")], {
+      id: "msg_loginom_retry_request",
+      created: 1700000004000,
+    })
+    retry.metadata = {
+      displayText: "Запрос на повтор отправлен",
+      loginomRetry: "prt_loginom_read_second",
+      loginomRetryMessage: "msg_loginom_parallel_step",
+    }
+
+    const result = assistantMessage([retryReadPart(metadata, execution)], {
+      id: "msg_loginom_retried",
+      parentID: retry.id,
+      created: 1700000005000,
+    })
+
+    await setupTimeline(page, {
+      locale: "ru",
+      tabs: [sessionID],
+      sessionMessages: [...retryReadHistory(), retry, result],
+    })
+
+    await expect(page.getByText("После повтора выполнение шага не подтверждено.")).toBeVisible()
+    await expect(page.getByText("Вы повторили шаг", { exact: true })).toHaveCount(0)
+    await expect(
+      page.locator("[data-titlebar-tab]:visible").getByRole("img", { name: "Шаг Loginom требует внимания" }),
+    ).toBeVisible()
+  })
+}
 
 test("Loginom: retry waits for a live connection even when Host status is ready", async ({ page }, testInfo) => {
   let reachable = false
@@ -1194,6 +2286,7 @@ test("Loginom: marks a failed conversation in the Desktop project sidebar", asyn
   await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toBeVisible()
   await expect(row).toBeVisible()
   await expect(other).toBeVisible()
+  await expect(row.getByText(title, { exact: true })).toHaveAttribute("title", title)
   await expect(row.getByRole("img", { name: "Шаг Loginom требует внимания", exact: true })).toBeVisible()
   await expect(other.getByRole("img", { name: "Шаг Loginom требует внимания", exact: true })).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath("desktop-recovery-sidebar.png"), animations: "disabled" })
@@ -1634,11 +2727,15 @@ for (const argument of ["formula", "position"] as const) {
       pageMessages: () => ({ items: [userMessage(), source, retry, latest] }),
     })
     const label = page.getByText("Вы повторили шаг", { exact: true })
+    const summary = page.getByRole("button", { name: /^Работал / })
     await expect(page.getByText("После повтора выполнение шага не подтверждено.")).toBeVisible()
+    await summary.click()
     await expect(label).toHaveCount(0)
+    await summary.click()
 
     latest = result(false)
     await page.reload()
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(label).toBeVisible()
   })
 }
@@ -1838,13 +2935,18 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
 
     const row = page.locator('[data-timeline-part-id="prt_paged_retry"]')
     const confirmed = row.getByText("Вы повторили шаг", { exact: true })
+    const summary = page.getByRole("button", { name: /^Работал / })
+    await summary.click()
     await expect(row).toBeVisible()
     await expect.poll(() => lookups).toBeGreaterThan(0)
     await expect(confirmed).toHaveCount(0)
+    await summary.click()
 
     result = terminal(node.guid)
+
     const previousLookups = lookups
     await page.reload()
+    await expect(summary).toHaveAttribute("aria-expanded", "false")
     await expect(confirmed).toBeVisible()
     await expect(page.locator('[data-timeline-part-id="prt_old_read"]')).toHaveCount(0)
     expect(lookups).toBeGreaterThan(previousLookups)

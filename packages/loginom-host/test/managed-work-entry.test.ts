@@ -14,14 +14,16 @@ import { supervise } from "../src/supervisor"
 import { createLoginomHost } from "../src/host"
 import { chatId, loginomHostPort } from "../src/host-port"
 import { LoginomHost } from "../src/adapter"
+import { DockReply } from "../src/loginom-result"
 import { transport } from "../src/transport"
 import { HostTaskScope } from "../src/task-scope"
+import { SessionV1 } from "../src/session-v1"
 import type { ManualEdits } from "../src/manual-edits"
 import { connectionStore } from "../src/connection/connection-store"
 import { credentials } from "../src/connection/credentials"
 import { WindowSnapshot } from "../src/windows"
 import { stageKnowledgeFixture, waitForKnowledge } from "./fixtures/knowledge"
-import { dockTools } from "../../loginom-agent/src/dock"
+import { dockToolResult, dockTools } from "../../loginom-agent/src/dock"
 import { exportReceipts } from "../../loginom-agent/src/export-receipts"
 
 async function managedFixture() {
@@ -59,6 +61,10 @@ async function managedFixture() {
       new URL("../../loginom-runtime/src/short-login-timeouts.mjs", import.meta.url),
       "utf8",
     ),
+    "runtime/src/validation-phases.mjs": await readFile(
+      new URL("../../loginom-runtime/src/validation-phases.mjs", import.meta.url),
+      "utf8",
+    ),
     "runtime/src/call-timeout.mjs": await readFile(
       new URL("../../loginom-runtime/src/call-timeout.mjs", import.meta.url),
       "utf8",
@@ -88,6 +94,14 @@ async function managedFixture() {
     ),
     "runtime/src/package-access.mjs": await readFile(
       new URL("../../loginom-runtime/src/package-access.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/saved-copy-readback.mjs": await readFile(
+      new URL("../../loginom-runtime/src/saved-copy-readback.mjs", import.meta.url),
+      "utf8",
+    ),
+    "runtime/src/package-folder-path.mjs": await readFile(
+      new URL("../../loginom-runtime/src/package-folder-path.mjs", import.meta.url),
       "utf8",
     ),
     "runtime/src/resources.mjs": `export async function verifyResources() {
@@ -176,6 +190,10 @@ async function managedFixture() {
       };
       export const reauthenticateReloadedPage = async () => { throw Error('work state fixture does not log in again'); };`,
     "runtime/client/package.json": JSON.stringify({ type: "module" }),
+    "runtime/client/lib/audit-file-writer.mjs": await readFile(
+      new URL("../../loginom-runtime/client/lib/audit-file-writer.mjs", import.meta.url),
+      "utf8",
+    ),
     "runtime/client/lib/execution-journal.mjs": await readFile(
       new URL("../../loginom-runtime/client/lib/execution-journal.mjs", import.meta.url),
       "utf8",
@@ -251,9 +269,12 @@ async function managedFixture() {
       export let saveReply;
       export let nodeReply;
       export let markPrepared;
+      export let editFilter;
       export async function createBridge(_config, session, {packageCopy, presentNodeReply, protectOperation}) {
         protect = protectOperation;
         let cleanupUnconfirmed = false;
+        let filter = 'original';
+        editFilter = () => { filter = 'draft-filter'; };
         markPrepared = () => { session.metadata.fixturePrepared = true; };
         const readPackage = createPackageStateReader(session.metadata, 'http://example.test');
         const node = {document_id:'document', workflow_id:'workflow', node_id:'node'};
@@ -266,7 +287,8 @@ async function managedFixture() {
        saveReply = async ({operation_id, action_key, status, path, savedFile}) => {
         const end = await protectOperation(operation_id);
         end();
-        return presentNodeReply({content:[{type:'text',text:status}]}, options => status === 'SUCCEEDED'
+        return presentNodeReply({content:[{type:'text',text:status}],
+          ...(work().trackFilter ? {structuredContent:{filter}} : {})}, options => status === 'SUCCEEDED'
           ? loginomSaveMetadata({operation_id,action_key,status,output:{package_ref:{path,active_identity:path}}}, {...options,savedFile})
           : {operationId:operation_id,state:'settled',status});
        };
@@ -309,6 +331,7 @@ async function managedFixture() {
           return !cleanupUnconfirmed;
         },
         readNodeOutput: async ({portGuid}, signal) => {
+          if (portGuid === 'lost-reply') { cleanupUnconfirmed = true; return null; }
           const uncertain = portGuid === 'uncertain-port';
           if (uncertain || !existsSync(${JSON.stringify(finishSample)})) {
             if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
@@ -332,7 +355,13 @@ async function managedFixture() {
         },
         async packageState(page, busy, inventory) {
           if (page.isClosed()) return readPackage(page, null, busy, inventory);
-          if (inventory) return page.context().inputLocked ? { open: true, modified: work().dirty === true } : null;
+          if (inventory) {
+            const state = work();
+            if (!page.context().inputLocked || state.unknownInventory) return null;
+            if (state.emptyWindow) return { open: false, path: null, modified: null };
+            return { open: true, path: state.pathlessDraft ? null : '/user/Sales.lgp',
+              modified: state.dirty === true || filter === 'draft-filter' };
+          }
           if (!existsSync(${JSON.stringify(snapshotHold)})) return { open: true, path: '/user/Sales.lgp' };
           while (!busy && !existsSync(${JSON.stringify(snapshotRelease)})) await setTimeout(5);
           return { staleForSeconds: busy ? 2 : null };
@@ -400,14 +429,21 @@ async function managedFixture() {
       exports.Client = class {
         async connect() {} async close() {}
         async listTools() {
-          return { tools: ['fixture', 'dock_node_apply', 'dock_workspace_observe', 'dock_action_describe', 'dock_node_read']
+          return { tools: ['fixture', 'dock_action_run', 'dock_node_apply', 'dock_workspace_observe', 'dock_action_describe', 'dock_node_read']
             .map(name => ({ name, inputSchema: { type: 'object' } })) };
         }
         async callTool(input, _unused, { signal }) {
           if (input.name === 'dock_artifact_delivery_status') return input.arguments.reply;
           if (input.name === 'dock_prepare') {
+            if (input.arguments.fixtureNotReady) return {
+              content: [{type:'text',text:JSON.stringify({prepared:false, workspace:{status:'NOT_READY', reason:'WORKFLOW_LOST'}})}],
+            };
             const { markPrepared } = await import('../../../../lib/bridge.mjs');
             markPrepared();
+          }
+          if (input.arguments.fixtureEditFilter) {
+            const { editFilter } = await import('../../../../lib/bridge.mjs');
+            editFilter();
           }
           if (input.name === 'dock_action_run') {
             const { saveReply } = await import('../../../../lib/bridge.mjs');
@@ -447,7 +483,7 @@ async function managedFixture() {
                 end();
               }
             }
-            const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/bridge.mjs", import.meta.url).href)});
+            const { actionReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/action-reply.mjs", import.meta.url).href)});
             const { boundedUserToolReply } = await import(${JSON.stringify(new URL("../../loginom-runtime/client/lib/user-response-budget.mjs", import.meta.url).href)});
             const reply = actionReply({
               status: mode === 'NOT_APPLIED' || mode === 'FAILED' ? mode : 'SUCCEEDED',
@@ -614,6 +650,115 @@ async function managedDock(
   return { dock, tools, receipts }
 }
 
+test("a lost sample reply allows Save and the next step after replacing an empty window", async () => {
+  const { node, directory, work } = await managedFixture()
+  const { host, close } = await managedHost(directory, node, true)
+  const session = Session.ID.make("ses_sample_cleanup")
+  const task = SessionV1.MessageID.make("msg_sample_cleanup")
+  const path = "/user/Sales.lgp"
+  const prepare = { intent: "open_package", package_path: path }
+  const receipt = { generation: 1, operationId: "sample", executionId: "execution", portGuid: "lost-reply" }
+  const preparedWindow = { activeWork: false, unsettledWork: false, prepared: true, requirePreparation: true }
+  try {
+    await waitForKnowledge(host)
+    await Bun.write(work, JSON.stringify(preparedWindow))
+    const first = await LoginomHost.acquire(session)
+    if (!first) throw Error("Adapter unavailable")
+    await first.scope("bind", { taskMessageID: task, profile: "loginom-automation" })
+    await first.call("dock_prepare", prepare, task)
+    await first.release()
+
+    expect(await LoginomHost.readNodeOutput(session, receipt)).toBeNull()
+    expect(host.journal.pending()).toEqual([])
+
+    await Bun.write(work, JSON.stringify({ ...preparedWindow, emptyWindow: true }))
+    const next = await LoginomHost.acquire(session)
+    if (!next) throw Error("Adapter unavailable")
+    await Bun.write(work, JSON.stringify(preparedWindow))
+    await next.scope("bind", { taskMessageID: task, profile: "loginom-automation" })
+    const refused = await next.call("dock_prepare", { ...prepare, fixtureNotReady: true }, task)
+    expect(await dockToolResult(Schema.decodeUnknownSync(DockReply)(refused), next.generation)).toMatchObject({
+      content: '{"prepared":false,"workspace":{"status":"NOT_READY","reason":"WORKFLOW_LOST"}}',
+      metadata: { generation: 1 },
+    })
+    expect(refused).not.toHaveProperty("_meta.loginomWindowRestarted")
+    const reopened = await next.call("dock_prepare", prepare, task).catch((error: unknown) => error)
+    expect(reopened).toEqual({ content: [], _meta: { loginomWindowRestarted: true } })
+    await next.tools()
+    expect(await next.call("dock_action_run", {
+      action_key: "package.save_checkpoint", operation_id: "save-after-sample", status: "SUCCEEDED", path,
+    }, task)).toMatchObject({
+      _meta: { loginom: { operationId: "save-after-sample", evidence: [{ kind: "saved", path }] } },
+    })
+    expect(await next.call("dock_node_apply", { operation_id: "next-step" }, task)).toEqual({ content: [] })
+    expect(await dockToolResult(Schema.decodeUnknownSync(DockReply)(reopened), next.generation)).toEqual({
+      content: "Окно Loginom перезапущено",
+      metadata: { generation: 1, loginomWindowRestarted: true },
+    })
+    expect(await next.call("dock_prepare", prepare, task)).not.toHaveProperty("_meta.loginomWindowRestarted")
+    expect(host.journal.pending()).toEqual([])
+    await next.release()
+  } finally {
+    await close()
+  }
+}, 30_000)
+
+test.each(["late cleanup before acquire", "clean open package", "dirty package", "unknown package state", "pathless draft"])(
+  "sample cleanup protects the original window with %s",
+  async (scenario) => {
+    const { node, directory, work, lateSampleCleanup } = await managedFixture()
+    const { host, close } = await managedHost(directory, node, true)
+    const session = Session.ID.make("ses_sample_draft")
+    const task = SessionV1.MessageID.make("msg_sample_draft")
+    const path = "/user/Sales.lgp"
+    const prepare = { intent: "open_package", package_path: path }
+    const save = { action_key: "package.save_checkpoint", operation_id: "save-draft-filter", status: "SUCCEEDED", path }
+    const scope = { taskMessageID: task, profile: "loginom-automation" } satisfies HostTaskScope.Info
+    try {
+      await waitForKnowledge(host)
+      await Bun.write(work, JSON.stringify({
+        activeWork: false, unsettledWork: false, prepared: true, requirePreparation: true, trackFilter: true,
+        unknownInventory: scenario === "unknown package state", pathlessDraft: scenario === "pathless draft",
+      }))
+      const first = await LoginomHost.acquire(session)
+      if (!first) throw Error("Adapter unavailable")
+      await first.scope("bind", scope)
+      await first.call("dock_prepare", prepare, task)
+      await first.tools()
+      if (scenario === "late cleanup before acquire" || scenario === "dirty package")
+        await first.call("fixture", { fixtureEditFilter: true }, task)
+      await first.release()
+
+      expect(await LoginomHost.readNodeOutput(session, {
+        generation: 1, operationId: "sample", executionId: "execution", portGuid: "lost-reply",
+      })).toBeNull()
+      if (scenario === "late cleanup before acquire") await Bun.write(lateSampleCleanup, "")
+
+      const next = await LoginomHost.acquire(session)
+      if (!next) throw Error("Adapter unavailable")
+      await next.scope("bind", scope)
+      const prepared = await next.call("dock_prepare", prepare, task).catch((error: unknown) => error)
+      await next.tools()
+      if (scenario !== "late cleanup before acquire") {
+        expect(prepared).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+        expect(await next.call("dock_action_run", save, task).catch((error: unknown) => error))
+          .toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
+        await Bun.write(lateSampleCleanup, "")
+      }
+      expect(await next.call("dock_action_run", save, task)).toMatchObject({
+        structuredContent: { filter: scenario === "late cleanup before acquire" || scenario === "dirty package" ? "draft-filter" : "original" },
+        _meta: { loginom: { evidence: [{ kind: "saved", path }] } },
+      })
+      expect(prepared).not.toHaveProperty("_meta.loginomWindowRestarted")
+      expect(host.journal.pending()).toEqual([])
+      await next.release()
+    } finally {
+      await close()
+    }
+  },
+  30_000,
+)
+
 test("actual managed entry relays work, dispatch and Dock tool progress over private IPC", async () => {
   const {
     node, directory, work, snapshot, snapshotHold, snapshotRelease, src,
@@ -673,6 +818,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         prepared,
         tools: [
           { name: "fixture", inputSchema: { type: "object" } },
+          { name: "dock_action_run", inputSchema: { type: "object" } },
           { name: "dock_node_apply", inputSchema: { type: "object" } },
           { name: "dock_workspace_observe", inputSchema: { type: "object" } },
           { name: "dock_action_describe", inputSchema: { type: "object" } },
@@ -736,6 +882,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
           source: "window", generation: 1, document_id: "new-document", workflow_id: "new-workflow",
         } } },
       },
+      prepared: true,
       recoveryPending: false,
       activeWork: false,
       writeVerdict: "applied",
@@ -929,15 +1076,15 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
       while (!(await Bun.file(cancelledSample).exists()) && performance.now() < deadline) await Bun.sleep(5)
       expect(await Bun.file(cancelledSample).exists()).toBe(true)
       expect(await runtime.request("work")).toMatchObject({ dispatching: true })
-      expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
+      expect(await runtime.request("nodeOutput", nodeOutputRequest)).toEqual({ sample: null })
     } finally {
       await Bun.write(finishSample, "")
     }
     expect(await nextCall).toMatchObject({ result: { content: [{ type: "text", text: "new turn ran" }] } })
     expect(await packageWhileSampling).toEqual({ staleForSeconds: 2 })
-    expect(await sample).toBeNull()
+    expect(await sample).toEqual({ sample: null })
     expect(await runtime.request("packageSchema")).toEqual(snapshot)
-    expect(await runtime.request("nodeOutput", nodeOutputRequest)).toEqual({ rows: [[{ value: "sample" }]] })
+    expect(await runtime.request("nodeOutput", nodeOutputRequest)).toEqual({ sample: { rows: [[{ value: "sample" }]] } })
     const projectionFailure = await runtime.request("call", {
       name: "dock_node_apply",
       arguments: { content, structuredContent: { ...receipt, operation_id: "projection-error", projectionError: true } },
@@ -999,7 +1146,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     await Bun.write(work, JSON.stringify({ activeWork: false, unsettledWork: false, holdSchema: true }))
     const reading = runtime.request("packageSchema")
     expect(await runtime.request("work")).toMatchObject({ dispatching: true })
-    expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
+    expect(await runtime.request("nodeOutput", nodeOutputRequest)).toEqual({ sample: null })
     expect(await runtime.request("call", { name: "fixture", arguments: {} })).toMatchObject({ result: { content: [] } })
     expect(await reading).toBeNull()
     const readingBeforePrepare = runtime.request("packageSchema")
@@ -1040,12 +1187,11 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
         .catch((error: unknown) => error)
       expect(blocked).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
     }
-    expect(await uncertainSample).toBeNull()
+    expect(await uncertainSample).toEqual({ sample: null, readCleanupPending: true })
     expect(await runtime.request("write-outcome.prepare", { name: "fixture", arguments: {} })
       .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
-    // An unfinished sample read is its own signal, not unsettled write recovery.
-    expect(await runtime.request("work")).toMatchObject({ unsettledWork: false, dispatching: false })
-    expect(await runtime.request("nodeOutput", nodeOutputRequest)).toBeNull()
+    expect(await runtime.request("work")).toMatchObject({ readCleanupPending: true, unsettledWork: false, dispatching: false })
+    expect(await runtime.request("nodeOutput", nodeOutputRequest)).toEqual({ sample: null })
     expect(await runtime.request("packageSchema")).toBeNull()
     expect(await runtime.request("packageAction", savePackage)).toEqual({ status: "not_attempted" })
     expect(await runtime.request("dashboardPublish", {}).catch((error: unknown) => error))
@@ -1067,7 +1213,7 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     const secondSample = runtime.request("nodeOutput", { ...nodeOutputRequest, portGuid: "uncertain-port" })
     expect(await runtime.request("call", { name: "fixture", arguments: { afterSample: true } })
       .catch((error: unknown) => error)).toMatchObject({ message: "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED" })
-    expect(await secondSample).toBeNull()
+    expect(await secondSample).toEqual({ sample: null, readCleanupPending: true })
     expect(await runtime.request("checkStepState", { operationId: "sample-gate" }))
       .toEqual({ state: "busy", retryAvailable: false })
     await Bun.write(lateSampleCleanup, "")
@@ -1369,30 +1515,39 @@ test("actual managed entry relays work, dispatch and Dock tool progress over pri
     for (const expired of [false, true]) {
       const checkId = expired ? "expired-check" : state.checkId
       const entered = work + "." + checkId
-      runtime.request = (operation, value, timeout, progress) =>
-        request(operation, value, expired && operation === "checkStepState" ? 1_000 : timeout, progress)
+      const expiry = Promise.withResolvers<never>()
+      let childCheck: Promise<unknown> | undefined
+      if (expired) {
+        runtime.request = (operation, value, timeout, progress) => {
+          const result = request(operation, value, timeout, progress)
+          if (operation !== "checkStepState") return result
+          childCheck = result
+          return Promise.race([result, expiry.promise])
+        }
+      }
       await Bun.write(work, JSON.stringify({ ...state, checkId, holdCheck: true }))
-      const checking = privateHost.request("checkStepState", { sessionID, operationId: checkId }, 5000)
+      const checking = privateHost.request("checkStepState", { sessionID, operationId: checkId })
       try {
         const deadline = Date.now() + 3_000
         while (Date.now() < deadline && !(await stat(entered).catch(() => false))) await Bun.sleep(20)
         expect(await stat(entered)).toBeDefined()
-        if (expired) await expect(checking).resolves.toEqual({ state: "unavailable", retryAvailable: false })
+        if (expired) {
+          // Deliver the parent's timeout only after the actual child owns the browser dispatch.
+          expiry.reject(new Error("LOGINOM_RUNTIME_TIMEOUT"))
+          await expect(checking).resolves.toEqual({ state: "unavailable", retryAvailable: false })
+        }
         await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).rejects.toThrow(
           "LOGINOM_CALL_BUSY",
         )
         expect(journalAdmissions).toBe(0)
         expect(host.journal.pending()).toEqual([])
       } finally {
-        await Bun.write(work, JSON.stringify(state))
-        await Bun.write(entered + ".release", "")
         runtime.request = request
-        if (!expired)
-          expect(await checking).toMatchObject({ state: "observed", resumeAvailable: true, retryAvailable: false })
-        else {
-          const deadline = Date.now() + 3_000
-          while (Date.now() < deadline && (await host.workState(1, chat)).dispatching) await Bun.sleep(20)
-        }
+        await Bun.write(entered + ".release", "")
+        await expect(childCheck ?? checking).resolves.toMatchObject(expired
+          ? { state: "observed", retryAvailable: true }
+          : { state: "observed", resumeAvailable: true, retryAvailable: false })
+        await Bun.write(work, JSON.stringify(state))
       }
     }
     await expect(run.call("dock_node_apply", { operation_id: "parallel-apply" }, "msg_original")).resolves.toEqual({

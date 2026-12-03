@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { PackagePath } from "./package-access"
 import { CopyRevision } from "./package-copy"
 
@@ -31,6 +31,9 @@ const edit = Schema.Union([
     link,
     sourceLabel: node.fields.label,
     targetLabel: node.fields.label,
+    sourcePortName: Schema.optionalKey(Schema.String),
+    targetPortName: Schema.optionalKey(Schema.String),
+    soleInputLink: Schema.optionalKey(Schema.Boolean),
   }),
 ])
 
@@ -47,6 +50,59 @@ export const PackageRun = Schema.Struct({
   }),
 })
 
+const reviewPort = Schema.Struct({
+  guid: Schema.String,
+  name: Schema.String,
+  direction: Schema.Literals(["input", "output"]),
+})
+const reviewNode = Schema.Struct({
+  guid: Schema.String,
+  label: Schema.String,
+  component: Schema.optionalKey(Schema.String),
+  ports: Schema.Array(reviewPort),
+  hidden_filter_changed: Schema.optionalKey(Schema.Boolean),
+  filter_conditions: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        field: Schema.String,
+        relation: Schema.String,
+        join: Schema.NullOr(Schema.String),
+        value: Schema.NullOr(Schema.String),
+        lower_bound: Schema.optionalKey(Schema.String),
+        upper_bound: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
+  grouping_fields: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        field: Schema.String,
+        role: Schema.Literals(["group", "measure"]),
+        functions: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
+  text_import: Schema.optionalKey(
+    Schema.Struct({
+      file_or_url: Schema.optionalKey(Schema.String),
+      column_separator: Schema.optionalKey(Schema.String),
+      hidden_source_changed: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+})
+const endpoint = Schema.Struct({ node_guid: Schema.String, port_guid: Schema.String })
+const snapshot = Schema.Struct({
+  nodes: Schema.Array(reviewNode),
+  links: Schema.Array(Schema.Struct({ source: endpoint, target: endpoint })),
+})
+const reviewSchemas = Schema.Struct({
+  scope: Schema.Literals(["changed_nodes", "changed_settings"]),
+  before: snapshot,
+  after: snapshot,
+})
+
+export type PackageReviewSchemas = typeof reviewSchemas.Type
+
 export const PackageReview = Schema.Struct({
   packageName: Schema.NonEmptyString,
   copyPath: PackagePath,
@@ -59,49 +115,17 @@ export const PackageReview = Schema.Struct({
     changed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
     removed: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   })),
+  schemas: Schema.optionalKey(
+    Schema.UndefinedOr(reviewSchemas).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  ),
+  schemaPair: Schema.optionalKey(
+    Schema.UndefinedOr(Schema.Struct({ revision: CopyRevision, before: Schema.Json, after: Schema.Json }))
+      .pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+  ),
   comparison: Schema.optionalKey(Schema.Struct({ original: PackageRun, copy: PackageRun })),
 })
 
-type Reason = { kind: "renamed"; from: string } | { kind: "moved" | "links" | "configured" }
-type NodeRow = { label: string; kind: "added" | "changed" | "removed"; reasons: Reason[] }
-
-export function nodeRows(edits: typeof PackageReview.Type.edits) {
-  const rows = new Map<string, NodeRow>()
-  const row = (guid: string, label: string) => {
-    const existing = rows.get(guid)
-    if (existing) return existing
-    const created: NodeRow = { label, kind: "changed", reasons: [] }
-    rows.set(guid, created)
-    return created
-  }
-
-  for (const entry of edits) {
-    if (entry.kind === "node_added" || entry.kind === "node_removed") {
-      rows.set(entry.node.guid, {
-        label: entry.node.label,
-        kind: entry.kind === "node_added" ? "added" : "removed",
-        reasons: [],
-      })
-    }
-    if (entry.kind === "node_renamed") {
-      const renamed = row(entry.guid, entry.to)
-      renamed.label = entry.to
-      renamed.reasons.push({ kind: "renamed", from: entry.from })
-    }
-    if (entry.kind === "node_moved") row(entry.guid, entry.label).reasons.push({ kind: "moved" })
-    if (entry.kind === "node_configured") row(entry.guid, entry.label).reasons.push({ kind: "configured" })
-  }
-  for (const entry of edits) {
-    if (entry.kind !== "link_added" && entry.kind !== "link_removed") continue
-    for (const endpoint of [row(entry.link.source, entry.sourceLabel), row(entry.link.target, entry.targetLabel)]) {
-      if (endpoint.kind === "changed" && !endpoint.reasons.some((reason) => reason.kind === "links"))
-        endpoint.reasons.push({ kind: "links" })
-    }
-  }
-  return [...rows.values()]
-}
-
-export function nodeCounts(rows: readonly NodeRow[]) {
+export function nodeCounts(rows: readonly { kind: "added" | "changed" | "removed" }[]) {
   const counts = { added: 0, changed: 0, removed: 0 }
   for (const row of rows) counts[row.kind]++
   return counts

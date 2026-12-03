@@ -508,11 +508,20 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             reply({ id: data.id, result: notApplied }, lease.generation)
             return
           }
+          const rollbackFailure = await service.rollbackPackageCopy(lease.generation, run.chat, runtime)
+          if (rollbackFailure) {
+            reply({ id: data.id, result: { failure: rollbackFailure } }, lease.generation)
+            return
+          }
+          if (cancelled || state.closed || run.released) {
+            reply({ id: data.id, result: notApplied }, lease.generation)
+            return
+          }
           const mutation = request.action === "check-save"
             ? { action: "save-version" as const, revision: request.revision }
             : request
           let legacyID: string | undefined
-          if (writes) {
+          if (writes && mutation.action !== "open") {
             try {
               const { legacyRecord, ...target } = await service.copyWriteTarget(lease.generation, run.chat, mutation)
               // Older Host receipts omitted the ID of an older Runtime record.
@@ -566,7 +575,8 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               if (request.action !== "check-save") await writes?.finish(write, "applied")
               else if (Schema.is(CopySaveCheck)(result.output))
                 await writes?.finish(write, result.output.kind === "saved" ? "applied" : "not_applied")
-            } else if (write.status !== "unknown" && result.failure.code !== "state_check_required") {
+            } else if (write.status !== "unknown" && result.failure.code !== "state_check_required" &&
+                       result.failure.code !== "rollback_path_occupied") {
               await writes?.finish(write, "not_applied")
             }
           }
@@ -920,6 +930,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               if (pending.length && !pending.some((entry) => entry.generation === lease.generation &&
                 entry.receipt.owner === intent.owner && entry.receipt.operationID === intent.operationId)) throw uncertainCall()
             } else if (intent.effect !== "read") {
+              const rollbackFailure = await service.rollbackPackageCopy(lease.generation, run.chat, runtime)
+              if (rollbackFailure?.code === "rollback_path_occupied")
+                throw hostException({ error: "LOGINOM_COPY_ROLLBACK_PATH_OCCUPIED", details: rollbackFailure.data })
+              if (rollbackFailure) throw new Error("LOGINOM_COPY_ROLLBACK_UNCONFIRMED")
               // Resume stays under the same durable record. Runtime checks the
               // original receipt before it can perform more work.
               const original = input.name === "dock_node_resume" && stepId === intent.receipt.operationID
@@ -1000,7 +1014,10 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               ...(input.name === "dock_node_apply" && "scanReceipt" in input ? { scanReceipt: input.scanReceipt } : {}),
               ...(stepProgress ? { stepProgress: true } : {}),
               ...(invocation ? { invocation } : {}),
-              ...(write ? { writeReceipt: write.receipt } : {}),
+              ...(write ? { writeReceipt: {
+                ...write.receipt,
+                ...(write.effect === "save" && { saveProof: { id: write.id, path: write.baseline.packagePath } }),
+              } } : {}),
               ...(!write && writes && server && writes.hasPending(server) ? { observeOnly: true } : {}),
             },
             runtimeCallTimeout(input.name, "args" in input ? input.args : undefined) + 15_000,
@@ -1029,6 +1046,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
             typeof result !== "object" ||
             !("recoveryPending" in result) ||
             typeof result.recoveryPending !== "boolean" ||
+            ("prepared" in result && typeof result.prepared !== "boolean") ||
             ("readCleanupPending" in result && typeof result.readCleanupPending !== "boolean") ||
             !("result" in result)
           )
@@ -1053,8 +1071,9 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           }
           const recoveryRequired = result.recoveryPending && !("activeWork" in result && result.activeWork === true)
           if (recoveryRequired && !writes) await abandon(run)
-          if (recoveryRequired || ("readCleanupPending" in result && result.readCleanupPending === true))
-            service.markRuntimeStale(run.chat)
+          const readCleanupPending = "readCleanupPending" in result && result.readCleanupPending === true
+          if (recoveryRequired || readCleanupPending)
+            service.markRuntimeStale(run.chat, readCleanupPending ? "read-cleanup" : "uncertain")
           if (!writes && result.recoveryPending === false) {
             // Only this owner and runtime can prove completion of its prior async work.
             // Keep records durable across wait timeouts; a restart recovers them.
@@ -1083,7 +1102,11 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
               .then(({ projectPackageReview }) => projectPackageReview(result.packageCopyReview))
               .catch(() => undefined)
             : undefined
-          const body = result.result
+          let body = result.result
+          if (input.name === prepareTool.name && "prepared" in result && result.prepared === true &&
+            !result.recoveryPending && Schema.is(DockReply)(body) &&
+            loginomResultState(body) === "completed" && service.takeReadCleanupRestart(run.chat))
+            body = { ...body, _meta: { ...body._meta, loginomWindowRestarted: true } }
           const manualEdits =
             pendingEdits && Schema.is(DockReply)(body) && loginomResultState(body) !== "failed" &&
             (Schema.is(LoginomReceiptIdentity)(body._meta?.loginom) ||
@@ -1116,6 +1139,7 @@ export function loginomHostPort(port: HostPort, service: Awaited<ReturnType<type
           reply({ id: data.id, result: body }, lease.generation)
         } catch (error) {
           if (error instanceof Error && error.message === "LOGINOM_NODE_OUTPUT_CLEANUP_UNCONFIRMED") {
+            service.markSampleCleanupPending(lease.generation, run.chat)
             if (writes && write) await writes.finish(write, "not_applied")
             if (recovery.id) {
               await service.journal.settle(recovery.id, true)

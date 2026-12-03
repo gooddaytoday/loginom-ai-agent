@@ -245,10 +245,12 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const scanStarted = Date.now(), maxElements = 6000, maxWork = 250000;
     let maxMs = 500;
     let work = 0,scanStage='collect';
+    const scanLimitError = (kind, message) => Object.assign(new Error(message), {
+      code: 'UI_SCAN_LIMIT', limit_kind: kind, scan_stage: scanStage
+    });
     const charge = () => {
       if (++work > maxWork || Date.now() - scanStarted > maxMs) {
-        const error = new Error('Workspace scan budget exceeded; no complete observation or action references were issued');
-        error.code = 'UI_SCAN_LIMIT'; error.limit_kind=work>maxWork?'work':'time'; error.scan_stage=scanStage; throw error;
+        throw scanLimitError(work>maxWork?'work':'time','Workspace scan budget exceeded; no complete observation or action references were issued');
       }
     };
     const stateKey = Symbol.for('loginom-dock.workspace-ui.identity.v1');
@@ -316,7 +318,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const dom = [], seenElements = new Set();
     const include = element => {
       charge(); if (seenElements.has(element)) return;
-      if (dom.length >= maxElements) { const error=new Error('Selected region or global guards exceed the scan budget');error.code='UI_SCAN_LIMIT';error.limit_kind='elements';throw error; }
+      if (dom.length >= maxElements) throw scanLimitError('elements','Selected region or global guards exceed the scan budget');
       seenElements.add(element);dom.push(element);
     };
     const regionSelector='[data-tid$=";FileStorageForm;btnRefresh"],[data-tid$=";btnProduceType;mn"],[data-tid$=";ReplaceColumnsWizard;btnTypeChange;mn"],[data-tid$=";CalcDataWizard;btnCalcMode;mn"],[data-tid="mn"],[data-tid="mnUnionGrid"],[data-tid="mnContextData"],[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"],[data-tid$=";FileStorageForm;pnlFileStorage;tbl"],[data-tid$=";PreviewForm;DataSetForm"],[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid="MF;cntMain;tlbMainToolbar"],[data-tid="MF;MainMenuForm"],[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br"],[role="dialog"],.x-window,.bg-dialog,[role="grid"],table,[role="form"],[data-tid$=";WizrdMCF"],[data-tid$=";boundlist"],[data-tid*=";WizrdMCF;ReformColumnsWizard;pedDataSourceCachingMethod;ValueControl;boundlist-"],[data-tid$=";MapTreeForm;tree"],[data-tid$=";cmpDiagram"],[data-tid$=";pnlWorkarea"],[data-tid$="NavigationBar;NavigationPanel"]';
@@ -392,7 +394,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const walker=discoverRoots ? null : document.createTreeWalker(requestedRoot ?? document.documentElement,1,definitionFilter);
     if (requestedRoot) include(requestedRoot);
     let next, traversed=0;while (walker && (next=walker.nextNode())) {
-      if (++traversed>maxElements) { const error=new Error('DOM traversal exceeds the scan budget');error.code='UI_SCAN_LIMIT';error.limit_kind='traversal';throw error; }
+      if (++traversed>maxElements) throw scanLimitError('traversal','DOM traversal exceeds the scan budget');
       include(next);
     }
     const detailElements=dom.length;
@@ -966,7 +968,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
           const label=value(node,'FLabel'),labelCell=value(label,'FCell');
           if(value(label,'parent')===node&&labelCell&&value(labelCell,'parent')===cell){
             const text=value(value(getState.call(view,labelCell),'text'),'node');
-            if(getTid(text)===tid+';Label;Label')retain(text,[...identity,label,labelCell],icon);
+            if(getTid(text)===tid+';Label;Label')retain(text,[...identity,label,labelCell],icon,guid);
           }
           for(const suffix of [';Setting',';Visualizers']){
             charge();const elements=scoped.get(tid+suffix);if(elements?.length===1)retain(elements[0],identity,icon);
@@ -2519,7 +2521,7 @@ function readRenderedInputMapping(observation) {
         ? [...document.querySelectorAll('[data-tid^='+JSON.stringify(columnBase)+']')].filter(e=>{
           charge();return /^\d{1,4}(?:_[0-4])?$/.test(getTid(e).slice(columnBase.length));}) : all;
       if(importFieldBase===columnBase&&definitionElements.length>6000) {
-        const error=new Error('Import definition inventory exceeds 1000 fields');error.code='UI_SCAN_LIMIT';error.limit_kind='elements';throw error;
+        throw scanLimitError('elements','Import definition inventory exceeds 1000 fields');
       }
       // Native hit-testing also scales with the rendered preview. Allow up
       // to 4 ms per field; generic time and the element/work limits stay fixed.
@@ -4471,8 +4473,8 @@ function readRenderedInputMapping(observation) {
     cacheReadPredicates:!!task.prepared_node_context,definitionPrefix:task.prepared_node_context?.workflow_ref.prefix??null});
     timeout();
     if (observed?.ui_read_failure) {
-      const code=observed.ui_read_failure.code;
-      if(code==='UI_SCAN_LIMIT')record('ui_scan_limit',{limit_kind:observed.ui_read_failure.limit_kind??'unknown',scan_stage:observed.ui_read_failure.scan_stage??'unknown'});
+      const {code,limit_kind='unknown',scan_stage='unknown'}=observed.ui_read_failure;
+      if(code==='UI_SCAN_LIMIT')record('ui_scan_limit',{limit_kind,scan_stage});
       const before=task.snapshot,scroll=task.mode==='act'&&task.action?.verb==='scroll'
         ?before?.ui.elements.find(e=>e.ref===task.action.ref):null;
       const moved=effectPossible&&scroll?.scroll&&trace.find(t=>t.event==='ui_scroll_applied'
@@ -4534,7 +4536,7 @@ function readRenderedInputMapping(observation) {
         }
         return fresh;
       }
-      const messages={UI_SCAN_LIMIT:'Workspace scan budget exceeded; use root discovery and a narrower observation',
+      const messages={UI_SCAN_LIMIT:`Workspace scan budget exceeded (limit: ${limit_kind}, stage: ${scan_stage}); use root discovery and a narrower observation`,
         UI_ROOT_STALE:'Observed root is detached, hidden, inactive or expired',
         UI_PORT_MENU_VISIBLE:'A port context menu is visible',
         UI_EPOCH_UNAVAILABLE:'DOM mutation tracking is unavailable',UI_OBSERVATION_FAILED:'Browser observation failed'};
@@ -4576,11 +4578,9 @@ function readRenderedInputMapping(observation) {
           await page.waitForTimeout(Math.min(50,timeout()));
           return readUi(rediscover,false,settleMasks);
         }
-        // Finish can paint the old graph caption before Loginom applies the
-        // automatic caption already observed on Done. Its input strips native
-        // newlines, so it cannot reconstruct the graph key. Discard this mixed
-        // read only on the wizard's original native node; targetNode below
-        // still requires its exact graph body and matching rendered caption.
+        // Finish can paint the old graph caption before Loginom publishes
+        // the new one. Discard a mixed read only on the wizard's original
+        // native node; final verification still requires its body and label.
         const finish=task.snapshot?.ui?.elements?.find(e=>e.ref===task.action?.ref)?.wizard_finish;
         const ownerPrefix=finish?.owner?.path?.at(-3)?.tid+'>';
         const graphPrefix=task.prepared_node_context?.workflow_ref?.prefix+';Graph;';
@@ -4589,14 +4589,15 @@ function readRenderedInputMapping(observation) {
         const joinCaption=typeof task.join_design_title==='string'&&finish?.owner?.node?.label===task.join_design_title
           &&finish.owner.node.icon==='bg-vendor-icon-joindata'&&finish.owner.node.tid===ownerPrefix+task.join_design_title
           &&nodeContext.tid===graphPrefix+'Левое';
-        if(['finish_wizard','execute_wizard'].includes(task.action?.verb)&&effectPossible
-          &&task.snapshot?.prepared_node_context?.verified===true&&task.snapshot.prepared_node_context.surface==='wizard'
-          &&finish?.completion?.ready===true&&finish.completion.fields.label_mode.value==='Автоматическая метка'
+        const automaticCaption=finish?.completion?.ready===true&&finish.completion.fields.label_mode.value==='Автоматическая метка'
           &&finish.owner.node.tid.startsWith(ownerPrefix)
+          &&(nodeContext.tid===graphPrefix+finish.owner.node.tid.slice(ownerPrefix.length)||joinCaption);
+        const outputCaption=finish?.mode==='output_port'&&preparedPortReturn&&nodeContext.tid?.startsWith(graphPrefix);
+        if(['finish_wizard','execute_wizard'].includes(task.action?.verb)&&effectPossible
+          &&previousNode?.verified===true&&previousNode.surface==='wizard'
           &&nodeContext.surface==='graph'&&after.surface==='graph'
-          &&['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===task.snapshot.prepared_node_context[k])
-          &&nodeContext.node_id===task.prepared_node_context?.node.node_id
-          &&(nodeContext.tid===graphPrefix+finish.owner.node.tid.slice(ownerPrefix.length)||joinCaption)
+          &&['document_id','workflow_id','node_id'].every(k=>nodeContext[k]===previousNode[k])
+          &&nodeContext.node_id===task.prepared_node_context?.node.node_id&&(automaticCaption||outputCaption)
           &&after.tid?.startsWith(graphPrefix)&&after.tid!==nodeContext.tid
           &&same({...nodeContext,tid:after.tid},after)&&finishSurfaceReads<2) {
           record('wizard_finish_label_rediscovery',{attempt:++finishSurfaceReads,node_id:after.node_id,before_tid:nodeContext.tid,after_tid:after.tid});
@@ -5310,11 +5311,16 @@ function readRenderedInputMapping(observation) {
                   &&fresh.ui.dialogs[0].title==='Информация'
                   &&typeof qualityLabel==='string'&&qualityLabel.length>0
                   &&fresh.ui.dialogs[0].text==='Информация Мастера настройки для "'+qualityLabel+'" не существует. Будут отображены страницы настройки полей и/ или описания узла.';
-                // A bound Execute can leave a native toast beyond 50 reads.
-                // Observe the same completed gesture within its remaining node
-                // budget; all owner checks and graph settlement still apply.
+                // Done can return the same GUID under a new caption while a
+                // native toast remains. The original node deadline bounds the
+                // readback; the toast never authorizes a gesture.
+                const before=current.prepared_node_context,after=fresh.prepared_node_context;
+                const ownedFinishReturn=task.action.verb==='finish_wizard'&&task.settlement_timeout_ms
+                  &&before?.verified===true&&before.surface==='wizard'&&after?.verified===true&&after.surface==='graph'
+                  &&['document_id','workflow_id','node_id'].every(k=>typeof before[k]==='string'&&before[k]===after[k]);
                 if((qualityInformation||['finish_wizard','execute_wizard','confirm_wizard_close'].includes(task.action.verb)) && lifecycleContextMatches(fresh,true)
-                  && (transientToastReads<50 || qualityInformation&&task.opening_timeout_ms || task.action.verb==='execute_wizard'&&task.prepared_node_context&&task.settlement_timeout_ms)){
+                  && (transientToastReads<50 || qualityInformation&&task.opening_timeout_ms || ownedFinishReturn
+                    || task.action.verb==='execute_wizard'&&task.prepared_node_context&&task.settlement_timeout_ms)){
                   transientToastReads++;record('wizard_toast_wait',{attempt:transientToastReads});
                   await page.waitForTimeout(Math.min(100,timeout()));timeout();continue;
                 }
@@ -5495,7 +5501,12 @@ function readRenderedInputMapping(observation) {
               return actual===full||nativeBody&&actual.endsWith('…')&&actual.length>1&&full.startsWith(actual.slice(0,-1));};
             const labels=fresh.ui.elements.filter(e=>e.graph_node?.part==='label'
               && e.graph_node.node_label===key && typeof e.graph_node.label_text==='string'
-              && matchesText(e.graph_node.label_text));
+              && (matchesText(e.graph_node.label_text)
+                // Mapping Done can recalculate the caption without a Done
+                // label field. Only a label bound to the returned native GUID
+                // can supersede the caption from the opening breadcrumb.
+                ||outputPort&&nativeBody&&e.graph_node.label_text.trim().length>0
+                  &&e.signature?.native_graph?.node_id===bound.node_id));
             if(labels.length!==1)return null;
             const bodies=fresh.ui.elements.filter(e=>e.graph_node?.part==='body' && e.graph_node.node_label===key);
             return bodies.length===1?bodies[0]:null;
