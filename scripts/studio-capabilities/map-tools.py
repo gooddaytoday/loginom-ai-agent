@@ -193,17 +193,17 @@ def staged_files(directory):
 
 
 def regression_candidates(rows, last_merge):
-    pending = [row for row in rows if row["status"] == "Принято" and row["regression_sha"] == "-"]
+    accepted = [row for row in rows if row["status"] == "Принято"]
     if last_merge is not None:
         cutoff = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{last_merge}^{{commit}}", check=False)
         if cutoff.returncode != 0:
             raise ValueError("unknown loginom merge SHA")
-    elif any(row["sha"] != "-" for row in pending):
+    elif any(row["sha"] != "-" for row in accepted):
         cutoff = git("log", "--first-parent", "--merges", "-1", "--format=%H", "origin/loginom", "--", check=False)
     else:
-        return [row["id"] for row in pending]
+        return accepted
     sha = cutoff.stdout.decode("ascii").strip()
-    return [row["id"] for row in pending if not sha or row["sha"] == "-"
+    return [row for row in accepted if not sha or row["sha"] == "-"
             or git("merge-base", "--is-ancestor", row["sha"], sha, check=False).returncode != 0]
 
 
@@ -216,17 +216,18 @@ def next_action(rows, last_merge):
     ):
         if row := next((row for row in rows if matches(row)), None):
             return {"action": action, "row_id": row["id"]}
-    pending = regression_candidates(rows, last_merge)
-    if len(pending) >= 5:
-        return {"action": "OPEN_LINEAR_REGRESSION", "rows": pending}
-    for priority in ("1", "2"):
-        eligible = [row for row in rows if row["priority"] == priority]
-        if row := next((row for row in eligible if row["status"] == "Подтверждённый пробел"), None):
-            return {"action": "IMPLEMENT_GAP", "row_id": row["id"]}
-        if row := next((row for row in eligible if row["status"] == "В очереди"), None):
-            return {"action": f"RESEARCH_QUEUED_P{priority}", "area": row["area"]}
-    if pending:
-        return {"action": "OPEN_LINEAR_REGRESSION", "rows": pending}
+    candidates = regression_candidates(rows, last_merge)
+    pending_count = sum(row["regression_sha"] == "-" for row in candidates)
+    if pending_count < 5:
+        for priority in ("1", "2"):
+            eligible = [row for row in rows if row["priority"] == priority]
+            if row := next((row for row in eligible if row["status"] == "Подтверждённый пробел"), None):
+                return {"action": "IMPLEMENT_GAP", "row_id": row["id"]}
+            if row := next((row for row in eligible if row["status"] == "В очереди"), None):
+                return {"action": f"RESEARCH_QUEUED_P{priority}", "area": row["area"]}
+    if pending_count:
+        # A new regression round checks every unreleased acceptance on its fixed SHA.
+        return {"action": "OPEN_LINEAR_REGRESSION", "rows": [row["id"] for row in candidates]}
     return {"action": "IDLE"}
 
 

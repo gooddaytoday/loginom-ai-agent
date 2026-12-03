@@ -208,9 +208,11 @@ test("next opens regression at five pending acceptances or when other work is ex
   const checked = row("FILES-06", "Принято", { regressionSha: "abcdef0123", defect: "DEFECT_DATA_LOSS" })
   const gap = row("FILES-07", "Подтверждённый пробел", { priority: "1" })
   for (const [rows, expected] of [
-    [[gap, ...pending, checked], { action: "OPEN_LINEAR_REGRESSION", rows: pending.map((item) => item.split("\t")[0]) }],
+    [[gap, ...pending, checked], {
+      action: "OPEN_LINEAR_REGRESSION", rows: ["FILES-01", "FILES-02", "FILES-03", "FILES-04", "FILES-05", "FILES-06"],
+    }],
     [[...pending.slice(0, 4), checked, gap], { action: "IMPLEMENT_GAP", row_id: "FILES-07" }],
-    [[pending[0], checked], { action: "OPEN_LINEAR_REGRESSION", rows: ["FILES-01"] }],
+    [[pending[0], checked], { action: "OPEN_LINEAR_REGRESSION", rows: ["FILES-01", "FILES-06"] }],
     [[checked], { action: "IDLE" }],
   ]) {
     const dir = mapFixture(t, rows)
@@ -229,20 +231,22 @@ test("next uses the merge into loginom as the exact regression cutoff", (t) => {
   const commit = (title, ...parents) => git(dir, "commit-tree", tree, "-m", title, ...parents.flatMap((id) => ["-p", id]))
   const base = commit("base")
   const delivered = commit("delivered through a second parent", base)
-  const team = commit("not delivered to loginom", base)
+  const teamPassed = commit("passed regression without delivery to loginom", base)
+  const team = commit("waiting for regression and delivery", teamPassed)
   const cutoff = commit("merge into loginom", base, delivered)
   const inbound = commit("merge from loginom into the team branch", team, cutoff)
   git(dir, "update-ref", "refs/remotes/origin/loginom", cutoff)
   git(dir, "update-ref", "HEAD", inbound)
   const map = mapFixture(t, [
     row("FILES-01", "Принято", { sha: delivered }),
+    row("FILES-04", "Принято", { sha: teamPassed, regressionSha: teamPassed }),
     row("FILES-02", "Принято", { sha: team }),
     row("FILES-03", "Принято", { sha: cutoff }),
   ])
   for (const [args, expected] of [
-    [["--last-loginom-merge-sha", cutoff], ["FILES-02"]],
-    [[], ["FILES-02"]],
-    [["--last-loginom-merge-sha", base], ["FILES-01", "FILES-02", "FILES-03"]],
+    [["--last-loginom-merge-sha", cutoff], ["FILES-04", "FILES-02"]],
+    [[], ["FILES-04", "FILES-02"]],
+    [["--last-loginom-merge-sha", base], ["FILES-01", "FILES-04", "FILES-02", "FILES-03"]],
   ]) {
     const result = run(dir, "next", map, ...args)
     assert.equal(result.status, 0, result.stderr)
@@ -251,4 +255,12 @@ test("next uses the merge into loginom as the exact regression cutoff", (t) => {
   const unknown = run(dir, "next", map, "--last-loginom-merge-sha", "1234567890")
   assert.equal(unknown.status, 1, unknown.stderr)
   assert.match(unknown.stderr, /unknown loginom merge SHA/)
+
+  const noPending = mapFixture(t, [
+    row("FILES-01", "Принято", { sha: delivered }),
+    row("FILES-04", "Принято", { sha: teamPassed, regressionSha: teamPassed }),
+  ])
+  const idle = run(dir, "next", noPending)
+  assert.equal(idle.status, 0, idle.stderr)
+  assert.deepEqual(JSON.parse(idle.stdout), { action: "IDLE" })
 })
