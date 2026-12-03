@@ -5,6 +5,8 @@ import type { Page } from "@playwright/test"
 import { Option, Schema } from "effect"
 import { idleLoginomHeaderRpc } from "./loginom-windows"
 import { MockRpcError } from "./mock-api"
+import type { MockServerConfig } from "./mock-server"
+import { loginomProductPlugin } from "./loginom-settings"
 import {
   assistantID,
   assistantMessage,
@@ -43,6 +45,7 @@ const decodeRequest = Schema.decodeUnknownOption(Schema.Struct({ input: Schema.J
 const decodeRecord = Schema.decodeUnknownOption(Schema.Struct({ recordID: Schema.String }))
 
 const decodePath = Schema.decodeUnknownOption(Schema.Struct({ path: Schema.String }))
+const decodeSaveSelection = Schema.decodeUnknownOption(Schema.Struct({ fingerprint: Schema.optionalKey(Schema.String) }))
 
 const evidence = (executionId: string, rowCount: number) => ({
   run: { kind: "executed", scope: "workspace", executionId },
@@ -119,6 +122,7 @@ export async function setupPackageChanges(
     review?: Case
     wrongSchemaRevision?: boolean
     state?: ReturnType<typeof packageChangesState>
+    onRpc?: MockServerConfig["onRpc"]
   } = {},
 ) {
   const calls: { method: string; input: unknown }[] = []
@@ -218,6 +222,7 @@ export async function setupPackageChanges(
     viewport: { width: options.width ?? 1280, height: 900 },
     settings: { newTimeline: options.newTimeline ?? false },
     messages,
+    plugins: options.onRpc ? [loginomProductPlugin] : undefined,
     sessionStatus: options.running
       ? { [sessionID]: { type: "busy" } }
       : options.openReply
@@ -237,13 +242,13 @@ export async function setupPackageChanges(
       if (rpcID === "loginom.appVerified" && method === "summary")
         return { output: { facts: [], notVerified: [] } }
 
-      if (rpcID !== "loginom.package-copy") return idleLoginomHeaderRpc(request)
+      if (rpcID !== "loginom.package-copy") return (await options.onRpc?.(request)) ?? idleLoginomHeaderRpc(request)
       const input = Option.getOrUndefined(decodeRequest(body))?.input
 
       if (method === "status") {
         statusReads++
 
-        return { output: state.outcome }
+        return (await options.onRpc?.(request)) ?? { output: state.outcome }
       }
 
       calls.push({ method, input })
@@ -285,7 +290,9 @@ export async function setupPackageChanges(
         })
 
       if (method === "save-version" && options.interrupted === "draft") {
-        state.outcome = { kind: "pending", action: "save-version" }
+        const selected = Option.getOrUndefined(decodeSaveSelection(input))
+
+        state.outcome = { kind: "pending", action: "save-version", fingerprint: selected?.fingerprint }
 
         return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
       }
@@ -298,7 +305,7 @@ export async function setupPackageChanges(
 
       if (method === "check-save" && outcome.action === "save-version") {
         const { action, ...receipt } = outcome
-        state.outcome = { ...receipt, kind: "saved" }
+        state.outcome = { ...receipt, kind: "saved", fingerprint: savedFingerprint }
 
         return { output: state.outcome }
       }
@@ -310,7 +317,8 @@ export async function setupPackageChanges(
         }
 
         if (options.interrupted === "saved") {
-          state.outcome = { kind: "pending", action: "save-version", ...output }
+          const selected = Option.getOrUndefined(decodeSaveSelection(input))
+          state.outcome = { ...output, kind: "pending", action: "save-version", fingerprint: selected?.fingerprint }
 
           return new MockRpcError({ type: "state_check_required", message: "Подтверждение потеряно.", data: {} })
         }

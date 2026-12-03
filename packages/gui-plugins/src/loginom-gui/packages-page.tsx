@@ -6,6 +6,7 @@ import type definition from "./index"
 import type { watchPackageVariables } from "./package-selection"
 import { PackageVariables } from "./package-variables"
 import { SelectedPackageDiagram } from "./package-schema/page"
+import { PackageViewButton } from "./package-view"
 
 export default function Packages(props: {
   selected?: PackageSelection
@@ -65,12 +66,17 @@ export default function Packages(props: {
           <Match when={remote()} keyed>
             {(entry) => (
               <section class="rounded-xl border border-border-weak-base p-4">
-                <div class="flex items-start gap-3">
+                <div class="flex flex-wrap items-start gap-3">
                   <ui.Icon name="file-document" />
                   <div class="min-w-0 break-all">
                     <h2 class="text-16-medium">{entry.package.name}</h2>
                     <p class="text-12-regular text-text-weak">{entry.package.path}</p>
                   </div>
+                  <PackageViewButton
+                    server={ctx.servers.get(entry.connection.server)}
+                    path={entry.package.path}
+                    generation={entry.connection.generation}
+                  />
                 </div>
                 <div class="mt-4">
                   {diagram(entry)}

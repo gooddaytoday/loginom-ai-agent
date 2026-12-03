@@ -18,6 +18,8 @@ import nodeOutput from "../fixtures/loginom-node-output.json" with { type: "json
 import loginomReceipts from "../utils/loginom-feed-receipts.json" with { type: "json" }
 import { sessionHref } from "../utils/app"
 import { finalMessageID, finalPartID, packageChangesState, setupPackageChanges } from "../utils/loginom-package-changes"
+import { openConversationDiagram, openLoginomNodeConversation, savedPackageFixture } from "../utils/loginom-schema"
+import { loginomSettingsFixture } from "../utils/loginom-settings"
 import {
   assistantMessage,
   inboxDelivered,
@@ -36,7 +38,209 @@ import {
   userMessage,
   userText,
 } from "../utils/timeline"
+
+for (const width of [1440, 390]) {
+  test(`D4c keeps an open conversation diagram on its original connection at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 })
+    const connection = loginomSettingsFixture()
+    let generation = 4
+    let observed = 0
+    const requests: unknown[] = []
+
+    await openLoginomNodeConversation(page, {
+      packageState: "saved",
+      onRpc(request) {
+        if (request.rpcID === "loginom.connection" && request.method === "status") {
+          observed = generation
+
+          return { output: { ok: true, value: { ...connection.status, generation,
+            username: generation === 4 ? "analyst" : "another-user" } } }
+        }
+
+        if (request.rpcID === "loginom.window" && request.method === "openPackage") {
+          requests.push(request.body)
+
+          return { output: "opened" }
+        }
+
+        return connection.onRpc?.(request)
+      },
+    })
+    await expect.poll(() => observed).toBe(4)
+    await openConversationDiagram(page)
+    const graph = page.getByRole("region", { name: "Схема пакета" })
+    const viewer = page.getByRole("button", { name: "Посмотреть в Loginom" })
+    await expect(graph).toBeVisible()
+    await viewer.click()
+    await expect.poll(() => requests).toEqual([{ input: { path: "/analyst/Пакеты/Продажи.lgp", generation: 4 } }])
+    requests.length = 0
+
+    generation = 5
+    await expect.poll(() => observed).toBe(5)
+    await expect(viewer).toHaveCount(0)
+    await expect(graph).toBeVisible()
+    expect(requests).toEqual([])
+    await page.screenshot({ path: testInfo.outputPath(`diagram-${width}.png`) })
+  })
+
+  test(`D4c opens the selected Loginom revision at ${width}px`, async ({ page }, testInfo) => {
+    const connection = loginomSettingsFixture()
+    const requests: unknown[] = []
+    const release = Promise.withResolvers<void>()
+    let statusReads = 0
+
+    const { card, copy } = await setupPackageChanges(page, {
+      width,
+      async onRpc(request) {
+        if (request.rpcID === "loginom.connection" && request.method === "status") statusReads++
+
+        if (request.rpcID === "loginom.window" && request.method === "openPackage") {
+          requests.push(request.body)
+          await release.promise
+
+          return { output: "session-limit" }
+        }
+
+        if (request.rpcID === "loginom.package" && request.method === "storedSchema")
+          return { output: { snapshot: savedPackageFixture } }
+
+        return connection.onRpc?.(request)
+      },
+    })
+
+    const open = card.getByRole("button", { name: "Посмотреть в Loginom" })
+    await expect(open).toBeVisible()
+    await open.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath("view-card.png") })
+    await open.click()
+
+    try {
+      const progress = card.getByText("Открываем окно Loginom…", { exact: false })
+      await expect(progress).toBeVisible()
+      await expect.poll(() => requests).toEqual([{ input: { path: copy, generation: 4 } }])
+      const observed = statusReads
+      await expect.poll(() => statusReads).toBeGreaterThan(observed)
+      await expect(progress).toBeVisible()
+      await progress.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath("view-loading.png") })
+    } finally {
+      release.resolve()
+    }
+
+    const busy = card.getByRole("alert")
+    await expect(busy).toContainText("Сейчас заняты все сессии Loginom вашей организации")
+    await expect(busy).toContainText(copy)
+    await busy.scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath("view-session-limit.png") })
+    await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+    await expect(page.getByRole("button", { name: "Фильтр продаж" })).toBeVisible()
+    const scheme = page.getByRole("button", { name: "Посмотреть в Loginom" })
+    await expect(scheme).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath("view-scheme.png") })
+    await scheme.click()
+    await expect(page.getByRole("alert")).toContainText(copy)
+    expect(requests).toEqual([
+      { input: { path: copy, generation: 4 } },
+      { input: { path: copy, generation: 4 } },
+    ])
+  })
+}
+
 import { mockWorkspace } from "../utils/workspace"
+
+test("D4c replaces the displayed comparison after a manual Save", async ({ page }, testInfo) => {
+  const connection = loginomSettingsFixture()
+  const fingerprint = "6".repeat(64)
+  let saved = false
+
+  const { card, calls, copy, original, revision } = await setupPackageChanges(page, {
+    interrupted: "saved",
+    onRpc(request) {
+      if (request.rpcID === "loginom.package-copy" && request.method === "status" && saved) {
+        return { output: { kind: "draft", review: { kind: "changed", value: {
+          packageName: "Продажи.lgp", copyPath: copy, originalPath: original, revision: fingerprint,
+          edits: [{ kind: "node_renamed", guid: "summary", from: "Группировка", to: "Итоги после ручного Save" }],
+        } } } }
+      }
+
+      if (request.rpcID === "loginom.window" && request.method === "openPackage") return { output: "opened" }
+
+      return connection.onRpc?.(request)
+    },
+  })
+
+  const check = card.getByRole("region", { name: "Проверено приложением" })
+  await expect(check).toBeVisible()
+  await card.getByRole("button", { name: "Посмотреть в Loginom" }).click()
+  saved = true
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await expect(card.getByText(/Прежняя сверка запуском устарела/)).toBeVisible()
+  await expect(check).toHaveCount(0)
+  await card.getByRole("button", { name: "Изменённые узлы (1)", exact: true }).click()
+  await expect(card.getByText("Итоги после ручного Save", { exact: true })).toBeVisible()
+  await expect(card.getByText("Итоги продаж", { exact: true })).toHaveCount(0)
+  await card.getByText("Настройки и связи", { exact: true }).click()
+  const comparison = card.getByRole("table", { name: "Настройки и связи" })
+  await expect(comparison).toContainText("Группировка")
+  await expect(comparison).toContainText("Итоги после ручного Save")
+  await page.screenshot({ path: testInfo.outputPath("manual-save.png") })
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect.poll(() => calls).toContainEqual({ method: "save-version", input: { sessionID, revision, fingerprint } })
+  await card.getByRole("button", { name: "Проверить сохранение" }).click()
+  await expect.poll(() => calls).toContainEqual({ method: "check-save", input: { sessionID, copyPath: copy, revision, fingerprint } })
+  await expect(card.getByText("Продажи — v2.lgp", { exact: true })).toBeVisible()
+})
+
+test("D4c saves the confirmed draft if the separate review cannot be refreshed", async ({ page }) => {
+  const connection = loginomSettingsFixture()
+  const review = Schema.is(Schema.Struct({ input: Schema.Struct({ generation: Schema.Number }) }))
+
+  const { card, calls, revision } = await setupPackageChanges(page, {
+    onRpc(request) {
+      if (request.rpcID === "loginom.package-copy" && request.method === "status" && review(request.body))
+        return { output: { kind: "draft", review: { kind: "unavailable" } } }
+
+      return connection.onRpc?.(request)
+    },
+  })
+
+  await expect(card.getByText(/Не удалось проверить сохранённую копию/)).toBeVisible()
+  await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+  await expect.poll(() => calls).toContainEqual({ method: "save-version", input: { sessionID, revision } })
+  await expect(card.getByText("Продажи — v2.lgp", { exact: true })).toBeVisible()
+})
+
+test("D4c never pairs a rendered card with a replacement connection", async ({ page }) => {
+  const connection = loginomSettingsFixture()
+  let generation = 4
+  let observed = 0
+  const calls: unknown[] = []
+
+  const { card } = await setupPackageChanges(page, {
+    onRpc(request) {
+      if (request.rpcID === "loginom.connection" && request.method === "status") {
+        observed = generation
+
+        return { output: { ok: true, value: { ...connection.status, generation,
+          username: generation === 4 ? "analyst" : "another-user" } } }
+      }
+
+      if (request.rpcID === "loginom.window" || request.method === "storedSchema") calls.push(request.body)
+
+      return connection.onRpc?.(request)
+    },
+  })
+
+  const viewer = card.getByRole("button", { name: "Посмотреть в Loginom" })
+  const scheme = card.getByRole("button", { name: "Посмотреть на схеме" })
+  await expect(viewer).toBeVisible()
+  await expect(scheme).toBeVisible()
+  generation = 5
+  await expect.poll(() => observed).toBe(5)
+  await expect(viewer).toHaveCount(0)
+  await expect(scheme).toHaveCount(0)
+  expect(calls).toEqual([])
+})
 
 test("keeps shell and question failures in their Used group", async ({ page }) => {
   const shellID = "prt_transition_error_shell"
@@ -186,6 +390,7 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await page.reload()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp /analyst/Продажи — v2.lgp")
   await expect(card.getByRole("button", { name: "Открыть", exact: true })).toBeEnabled()
+  await expect(card.getByRole("button", { name: "Посмотреть в Loginom" })).toHaveCount(0)
   await card.getByRole("button", { name: "Отменить сохранение" }).click()
   await expect(save).toBeEnabled()
   expect(calls).toEqual([
@@ -367,8 +572,17 @@ test("stacks a setting name over its labelled values on a narrow screen", async 
 })
 
 test("keeps the only changed setting in a large package and replaces from the version shown", async ({ page }) => {
+  const connection = loginomSettingsFixture()
+  const viewerCalls: unknown[] = []
+
   const { card, calls, sessionID, revision, version, savedFingerprint, savedRecordID } = await setupPackageChanges(page, {
     review: "setting",
+    onRpc(request) {
+      if (request.rpcID !== "loginom.window" || request.method !== "openPackage") return connection.onRpc?.(request)
+      viewerCalls.push(request.body)
+
+      return { output: "opened" }
+    },
   })
 
   await expect(card.getByRole("list", { name: "Счётчики изменений" }).getByRole("listitem")).toHaveText([
@@ -385,6 +599,8 @@ test("keeps the only changed setting in a large package and replaces from the ve
   await card.getByRole("button", { name: "Сохранить новой версией" }).click()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp /analyst/Продажи — v2.lgp")
   await card.getByRole("button", { name: "Открыть", exact: true }).click()
+  await card.getByRole("button", { name: "Посмотреть в Loginom" }).click()
+  await expect.poll(() => viewerCalls).toEqual([{ input: { path: version, generation: 4 } }])
   await card.getByRole("button", { name: "Заменить исходный…" }).click()
   await page
     .getByRole("dialog", { name: "Заменить исходный пакет?" })
@@ -568,6 +784,29 @@ for (const reload of [false, true]) {
       { method: "check-save", input: { sessionID, revision, copyPath: copy } },
     ])
     expect(statusReads()).toBe(reload ? 2 : 1)
+  })
+}
+
+for (const outcome of [
+  { kind: "saved", path: "/analyst/Продажи — v2.lgp", name: "Продажи — v2.lgp", recordID: "1".repeat(64) },
+  { kind: "replaced", path: "/analyst/Продажи.lgp", backupPath: "/analyst/Продажи — до правки.lgp", recordID: "b".repeat(64) },
+]) {
+  test(`D4c opens the ${outcome.kind} path shown on the card`, async ({ page }) => {
+    const calls: unknown[] = []
+    const connection = loginomSettingsFixture()
+
+    const { card } = await setupPackageChanges(page, {
+      state: { outcome, publications: 0 },
+      onRpc(request) {
+        if (request.rpcID !== "loginom.window" || request.method !== "openPackage") return connection.onRpc?.(request)
+        calls.push(request.body)
+
+        return { output: "opened" }
+      },
+    })
+
+    await card.getByRole("button", { name: "Посмотреть в Loginom" }).click()
+    await expect.poll(() => calls).toEqual([{ input: { path: outcome.path, generation: 4 } }])
   })
 }
 

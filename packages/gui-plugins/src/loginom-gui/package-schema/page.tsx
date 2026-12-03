@@ -7,15 +7,15 @@ import { FactsTable, PackageChangesCard } from "../package-changes"
 import type { ReplacementRequests } from "../package-changes-replacements"
 import { nodeRows } from "../package-changes-data"
 import type { PackageChangeActions } from "../package-changes-model"
+import type { PackageViewConnection } from "../package-view"
 import type { PackageSelection } from "../contract"
 import type { PackageCopy } from "../copy"
-import { profileDirectory } from "../profile-service"
-import { guid, PackageSchema, type Node, type Port } from "./contract"
+import { guid, type Node, type Port } from "./contract"
 import { buildDiagram, cardHeight, cardWidth, componentKey, componentName, nativePortKey, type Diagram } from "./graph"
 import { settings } from "./settings"
 import type definition from "../index"
 import { locateSavedNode, type Event, type State } from "./machine"
-import { createSchemaModel } from "./model"
+import { createSchemaModel, readStoredSchema } from "./model"
 
 type Translate = Parameters<Plugin.Setup<typeof definition>>[0]["t"]
 
@@ -554,6 +554,7 @@ type DiagramProps = {
   copyPackage?: () => void
   copyText?: (text: string) => void
   comparison?: { session: MountedSession; actions: PackageChangeActions; replacements: ReplacementRequests }
+  viewConnection?: PackageViewConnection
 }
 
 function SchemaDiagram(props: DiagramProps) {
@@ -613,6 +614,7 @@ function SchemaDiagram(props: DiagramProps) {
                     session={comparison().session}
                     actions={comparison().actions}
                     replacements={comparison().replacements}
+                    connection={props.viewConnection}
                     actionsOnly
                     onSaved={() => props.dispatch({ type: "mode", mode: "after" })}
                   />
@@ -629,7 +631,7 @@ function SchemaDiagram(props: DiagramProps) {
   )
 }
 
-export default function SchemaPage(props: DiagramProps) {
+export default function SchemaPage(props: DiagramProps & { packageView?: JSX.Element }) {
   const changes = () => {
     const current = props.state()
 
@@ -645,6 +647,7 @@ export default function SchemaPage(props: DiagramProps) {
             {(changes) => props.t("schema.changesTitle", { name: changes().packageName })}
           </Show>
         </h1>
+        {props.packageView}
         <SchemaDiagram {...props} />
       </div>
     </main>
@@ -674,21 +677,8 @@ export function SelectedPackageDiagram(props: {
     }
 
     if (!("path" in request)) return { snapshot: null }
-    const server = ctx.servers.get(request.serverID)
 
-    if (!server) throw Error("Server unavailable")
-    const client = server.client
-    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(145_000)])
-    const directory = await profileDirectory(server, signal)
-
-    if (!directory) throw Error("Loginom location unavailable")
-    const location = { directory }
-
-    const { snapshot } = await client
-      .rpc(PackageSchema)
-      .storedSchema({ path: request.path, generation: request.generation }, { location, signal })
-
-    return { snapshot: ctx.servers.get(request.serverID)?.client === client ? snapshot : null }
+    return readStoredSchema(() => ctx.servers.get(request.serverID), request, lifetime)
   })
 
   onMount(() => {

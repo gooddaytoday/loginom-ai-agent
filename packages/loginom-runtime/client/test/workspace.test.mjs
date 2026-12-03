@@ -4,7 +4,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import { runInNewContext, createContext, runInContext } from 'node:vm';
-import { makeWorkspacePrepareCode, makeWorkspaceBootstrapCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace } from '../lib/workspace.mjs';
+import { makeWorkspacePrepareCode, makeWorkspaceBootstrapCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareSavedWorkspace, prepareWorkspaceSession, requirePreparedWorkspace } from '../lib/workspace.mjs';
 import { createPackageStateReader } from '../lib/package-state.mjs';
 import {readGraph} from '../lib/node-target-browser.mjs';
 import {NODE_TYPES} from '../lib/node-contracts.mjs';
@@ -303,6 +303,21 @@ test('private upload identity consumes the original deadline while waiting for i
   assert.equal(identity.effect_possible,false);assert.equal(identity.created_draft,false);
   assert.equal(fixture.context.__loginomDockPreparationV1.receipts.size,0);
   assert.deepEqual(fixture.events,['navigate']);
+});
+
+test('preparing a viewer opens the requested saved package without creating or saving a draft',async()=>{
+  const fixture=pageFixture({authenticated:true});
+  const path='/test-account/stage-d/Copy.lgp';
+  const opened=await prepareSavedWorkspace(fixture.page,{
+    loginomUrl:'http://loginom.example/app?testable=true',
+    compatibility:{profile_id:'tested-ui',loginom_build:build,platform:'macos',browser:'chromium'},
+    platform:'darwin',packagePath:path,timeoutMs:500,
+  });
+  assert.equal(opened.status,'READY',JSON.stringify(opened));
+  assert.equal(opened.package_ref.path,path);
+  assert.equal(opened.created_draft,false);
+  assert.equal(fixture.events.filter(event=>event==='open_package').length,1);
+  assert.equal(fixture.events.includes('create_draft'),false);
 });
 
 test('server-path opening from the exact native Files directory preserves the existing workflow and storage identity',async()=>{
