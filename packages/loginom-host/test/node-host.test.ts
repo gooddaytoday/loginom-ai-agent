@@ -95,6 +95,8 @@ test.skipIf(process.platform !== "linux")("Desktop refuses to save after a silen
 })
 
 test("Desktop keeps write evidence through lost replies, pending Save readback, runtime replacement and restart", async () => {
+  const releaseProbe = process.env.LOGINOM_DOCK_TEST_RELEASE_OUTPUT
+  const chromiumRelease = releaseProbe ? await readFile(releaseProbe, "utf8") : "null"
   const directory = await mkdtemp(join(fixture.directory, "desktop-writes-"))
   const root = join(directory, "profile")
   const resources = join(directory, "resources")
@@ -150,8 +152,6 @@ test("Desktop keeps write evidence through lost replies, pending Save readback, 
   const holdReadback = join(directory, "hold-readback")
   const readbackStarted = join(directory, "readback-started")
   const readbackClosed = join(directory, "readback-closed")
-  const releaseProbe = process.env.LOGINOM_DOCK_TEST_RELEASE_OUTPUT
-  const chromiumRelease = releaseProbe ? await readFile(releaseProbe, "utf8") : "null"
   await Promise.all(Object.values(savedCopies).map(file => writeFile(file, "previous saved copy")))
   await writeFile(entry, `
     import {writeFileSync} from 'node:fs';
