@@ -88,7 +88,8 @@ function readSavedCopy(page, input) {
         if (!ownsSession() || (sized ? streamSize !== size : !unsizedStream && !verifyUnsizedStream)) return null;
         const bytes = new Uint8Array(size);
         await stream.ReadBuffer(bytes);
-        if (!ownsSession() || (sized && await stream.Size !== size)) return null;
+        if (!ownsSession()) return null;
+        if (sized ? await stream.Size !== size : !verifyUnsizedStream && (await fileVersion())?.size !== size) return null;
         return { bytes, sized };
       } finally {
         await ReleaseObject(stream, true);
@@ -96,15 +97,13 @@ function readSavedCopy(page, input) {
     };
     const first = await readStream();
     if (!first || !ownsSession()) return null;
-    if (!first.sized) {
+    if (!first.sized && verifyUnsizedStream) {
       const matches = version => version?.size === size &&
-        (!verifyUnsizedStream || (Number.isFinite(before.time) && version.time === before.time));
+        Number.isFinite(before.time) && version.time === before.time;
       if (!matches(await fileVersion()) || !ownsSession()) return null;
-      if (verifyUnsizedStream) {
-        const fresh = await readStream();
-        if (!fresh || !ownsSession() || !matches(await fileVersion()) ||
-            !fresh.bytes.every((byte, index) => byte === first.bytes[index])) return null;
-      }
+      const fresh = await readStream();
+      if (!fresh || !ownsSession() || !matches(await fileVersion()) ||
+          !fresh.bytes.every((byte, index) => byte === first.bytes[index])) return null;
     }
     let binary = '';
     for (let offset = 0; offset < first.bytes.length; offset += 16384)
