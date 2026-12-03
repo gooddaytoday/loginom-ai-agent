@@ -17,6 +17,7 @@ const node = Schema.Struct({
   position: Schema.NullOr(Schema.Struct({ x: Schema.Finite, y: Schema.Finite })),
   ports: Schema.Array(port),
   boundary_role: Schema.optionalKey(Schema.Literals(["input", "output"])),
+  hidden_filter_changed: Schema.optionalKey(Schema.Boolean),
   filter_conditions: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -42,6 +43,7 @@ const node = Schema.Struct({
     Schema.Struct({
       file_or_url: Schema.optionalKey(Schema.String),
       column_separator: Schema.optionalKey(Schema.String),
+      hidden_source_changed: Schema.optionalKey(Schema.Boolean),
     }),
   ),
 })
@@ -99,16 +101,22 @@ export function readStepNode(metadata: { loginom?: unknown; loginomNode?: unknow
   )
 }
 
+const savedSnapshot = Schema.Struct({
+  source: Schema.Literal("saved"),
+  scope: Schema.Literal("package"),
+  complete: Schema.Literal(true),
+  observed_at: Schema.String,
+  package: Schema.Struct({ name: Schema.String, guid: Schema.NullOr(Schema.String) }),
+  workflows: Schema.Array(saved),
+  target: Schema.optionalKey(WorkflowTarget),
+})
+
+const captured = Schema.Struct({ ...savedSnapshot.fields, packagePath: Schema.NonEmptyString })
+export const SchemaPair = Schema.Struct({ before: captured, after: captured })
+export type SchemaPair = typeof SchemaPair.Type
+
 const snapshot = Schema.Union([
-  Schema.Struct({
-    source: Schema.Literal("saved"),
-    scope: Schema.Literal("package"),
-    complete: Schema.Literal(true),
-    observed_at: Schema.String,
-    package: Schema.Struct({ name: Schema.String, guid: Schema.NullOr(Schema.String) }),
-    workflows: Schema.Array(saved),
-    target: Schema.optionalKey(WorkflowTarget),
-  }),
+  savedSnapshot,
   Schema.Struct({
     source: Schema.Literal("window"),
     scope: Schema.Literal("active_workflow"),
