@@ -40,6 +40,7 @@ type Started = {
   readonly root: string
   readonly resources?: string
   readonly network?: NetworkMode.Mode
+  readonly liveNetwork?: NetworkMode.Live
   readonly networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   ready: Promise<Connection | undefined>
   startup?: "starting" | "ready" | { reason: string }
@@ -81,6 +82,7 @@ export async function start(input: {
   networkSettings?: RpcHandlers<typeof NetworkSettingsRpc>
   resources?: string
   network?: NetworkMode.Mode
+  liveNetwork?: NetworkMode.Live
   connect?: () => Promise<Connection>
 }) {
   if (state.current && !state.current.closing) throw Error("LOGINOM_HOST_ALREADY_STARTED")
@@ -107,6 +109,7 @@ export async function start(input: {
     root,
     resources: input.resources,
     network: input.network,
+    liveNetwork: input.liveNetwork,
     networkSettings: input.networkSettings,
     ready: Promise.resolve(undefined),
     startup: connect ? "starting" : undefined,
@@ -150,8 +153,17 @@ export function storageRoot() {
 
 export async function networkMode(config: string) {
   const current = state.current
+  if (current?.liveNetwork && !current.closing) return (await current.liveNetwork.snapshot()).mode
   return (current?.closing ? undefined : current?.network) ?? NetworkMode.read(config)
 }
+
+// Embedded hosts without a live policy retain their configured behavior.
+export async function onlineSignal() {
+  const current = state.current
+  if (current?.liveNetwork && !current.closing) return (await current.liveNetwork.snapshot()).online
+}
+
+export const networkClosed = NetworkMode.closed
 
 /** Read the conversation's existing runtime without taking a run lease. */
 export async function packageSchema(sessionID: string, target?: typeof PackageWorkflow.Type, signal?: AbortSignal) {
@@ -168,7 +180,7 @@ export function connected() {
 export function diagnosticsProfile() {
   const current = state.current
   if (!current || current.closing) return undefined
-  return { root: current.root, resources: current.resources, network: current.network }
+  return { root: current.root, resources: current.resources, network: current.network, liveNetwork: current.liveNetwork }
 }
 
 /**

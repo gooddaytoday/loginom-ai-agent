@@ -30,9 +30,9 @@ const pendingOutcomes = new Map<string, NonNullable<Status["pendingOutcome"]>>([
 
 export function connectionSettings(
   request: Request = ServiceHost.connectionSettings.request,
-  { publicStandDisabled = false } = {},
+  { publicStandDisabled = async () => false } = {},
 ) {
-  const readStatus = (reply: unknown): Status => {
+  const readStatus = async (reply: unknown): Promise<Status> => {
     const view = Schema.decodeUnknownSync(Loginom.View)(reply)
     if (view.failure === "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE") throw Error(view.failure)
     const pendingOutcome = view.failure && pendingOutcomes.get(view.failure)
@@ -48,7 +48,7 @@ export function connectionSettings(
       ...(view.browser ? { browser: view.browser } : {}),
       failed: !!view.failure || view.state === "recoverable-error" || view.browser?.state === "failed",
       ...(view.failure === "LOGINOM_CREDENTIAL_KEY_MISSING" ? { secretServiceKeyMissing: true } : {}),
-      ...(publicStandDisabled ? { publicStandDisabled: true } : {}),
+      ...((await publicStandDisabled()) ? { publicStandDisabled: true } : {}),
       ...(view.browser?.state === "failed" ? { browserFailed: true } : {}),
       recoveryPending: !!view.recoveries?.length,
       ...(view.recoveries?.length ? { recoveryToken: recoveryToken(view.recoveries) } : {}),
@@ -64,7 +64,7 @@ export function connectionSettings(
     signal?: AbortSignal,
   ) => {
     try {
-      const value = readStatus(await request(method, input, method === "connection.read" ? 30_000 : undefined, signal))
+      const value = await readStatus(await request(method, input, method === "connection.read" ? 30_000 : undefined, signal))
       return { ok: true as const, value }
     } catch (error) {
       return {
@@ -111,7 +111,7 @@ export function connectionSettings(
         signal.throwIfAborted()
         const reply = await request("connection.recover", { revision: input.revision, ids }, undefined, signal)
 
-        return { ok: true, value: readStatus(reply) }
+        return { ok: true, value: await readStatus(reply) }
       } catch (error) {
         return { ok: false, issue: issue(error, "recoverFailed") }
       }

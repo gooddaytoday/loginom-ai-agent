@@ -508,6 +508,7 @@ export default {
   "diagnostics.catalogBundledMissing": "The built-in catalog is unavailable.",
   "diagnostics.catalogHint": "No external source is connected.",
   "diagnostics.policyInvalid": "{{reason}} Ask your administrator to check this file: {{path}}",
+  "diagnostics.policyIssue.permissions": "The policy file is writable by a non-administrator or has an untrusted owner.",
   "diagnostics.policyIssue.syntax": "The policy file contains invalid JSON.",
   "diagnostics.policyIssue.unreadable": "The policy file cannot be read.",
   "diagnostics.policyIssue.document": "The policy must be a JSON object.",

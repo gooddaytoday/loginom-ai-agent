@@ -84,7 +84,7 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
         expect((await settings.status({}, location)).port).toEqual({ current, saved, editable: true, maximum })
         expect(await settings.saveMode({ mode: "intranet" }, location)).toBe("saved")
         expect((await settings.status({}, location)).network).toEqual({
-          mode: "online",
+          mode: "intranet",
           preference: "intranet",
           locked: false,
         })
@@ -116,6 +116,122 @@ test("settings RPC strips proxy credentials and keeps the active port until rest
     await close(occupied)
   }
 }, 60_000)
+
+// Use a disposable Linux container with a dedicated tmpfs mounted at the real policy directory.
+test.skipIf(process.env.LOGINOM_AI_AGENT_TEST_POLICY_TMPFS !== "1")(
+  "a running service applies and releases a protected machine policy and cancels active operations",
+  async () => {
+    const file = MachinePolicy.filePath(process.platform)
+    const directory = path.dirname(file)
+    const mounts = (await fs.readFile("/proc/self/mountinfo", "utf8")).split("\n")
+    expect(mounts.some((line) => line.split(" ")[4] === directory && line.split(" - ")[1]?.startsWith("tmpfs "))).toBe(true)
+    expect(await fs.readdir(directory)).toEqual([])
+
+    const root = await temporary("cli-live-machine-policy-")
+    const started = Promise.withResolvers<void>()
+    const cancelled = Promise.withResolvers<void>()
+    let requests = 0
+    const catalog = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        requests++
+        if (requests > 1) return Response.json({})
+        return new Response(new ReadableStream({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode("{"))
+            started.resolve()
+          },
+          cancel() {
+            cancelled.resolve()
+          },
+        }))
+      },
+    })
+    const deploy = async (mode: NetworkMode.Mode, permissions = 0o644) => {
+      const temporary = path.join(directory, "next.json")
+      await fs.writeFile(temporary, JSON.stringify({ network: mode }), { mode: permissions })
+      await fs.chmod(temporary, permissions)
+      await fs.rename(temporary, file)
+    }
+    const query = `location[directory]=${encodeURIComponent(root)}`
+    const location = { location: { directory: root } }
+
+    try {
+      await serve(root, async (call, client) => {
+        await active(call, root)
+        const settings = client.rpc(Definition)
+        const status = async () => (await settings.status({}, location)).network
+        const terminal = async () =>
+          (await call("POST", `/api/rpc/loginom.permission/terminalPolicy?${query}`, { input: {} })).output
+        const probe = async () =>
+          (await call("POST", `/api/rpc/loginom.model-server/catalogAvailable?${query}`, { input: {} })).output
+        const session = (await call("POST", "/api/session", { location: { directory: root } })).data.id
+        const shell = `/api/session/${session}/shell`
+        const persistent = `/api/experimental/session/${session}/terminal`
+        const pty = `/api/pty?${query}`
+
+        expect(await status()).toMatchObject({ mode: "online", locked: false })
+        expect(await terminal()).toEqual({ disabled: false })
+        await started.promise
+        const running = call("POST", shell, { command: "touch running; exec sleep 60" })
+        void running.catch(() => undefined)
+        const deadline = Date.now() + 10_000
+        while (!(await Bun.file(path.join(root, "running")).exists()) && Date.now() < deadline) await Bun.sleep(25)
+        expect(await Bun.file(path.join(root, "running")).exists()).toBe(true)
+        await call("POST", pty, { command: "/bin/sh", args: ["-c", "exec sleep 60"] })
+        await call("POST", persistent, {
+          command: "/bin/sh", args: ["-c", "exec sleep 60"], env: {}, title: "Open",
+        })
+        expect((await call("GET", persistent)).data).toHaveLength(1)
+
+        await deploy("device")
+        await Promise.race([Promise.all([cancelled.promise, running]), Bun.sleep(8_000).then(() => {
+          throw Error("The catalog request or shell did not stop")
+        })])
+        await expect(call("POST", shell, { command: "echo closed" })).rejects.toThrow("403")
+        await expect(call("POST", persistent, { args: [], env: {}, title: "Closed" })).rejects.toThrow("503")
+        await expect(call("POST", pty, { command: "/bin/sh" })).rejects.toThrow("403")
+        expect(await status()).toEqual({ mode: "device", locked: true, policyFile: file })
+        expect(await terminal()).toEqual({ disabled: true })
+        expect(await settings.saveMode({ mode: "intranet" }, location)).toBe("managed")
+        expect(await probe()).toMatchObject({ ok: true, value: false })
+        expect((await call("GET", pty)).data).toEqual([])
+        const removedBy = Date.now() + 8_000
+        while ((await call("GET", persistent)).data.length && Date.now() < removedBy) await Bun.sleep(25)
+        expect((await call("GET", persistent)).data).toEqual([])
+        expect(requests).toBe(1)
+
+        await deploy("online", 0o666)
+        expect(await status()).toMatchObject({
+          mode: "device",
+          locked: true,
+          policyError: { file, reason: "permissions" },
+        })
+        expect(await terminal()).toEqual({ disabled: true })
+
+        await deploy("online")
+        expect(await status()).toEqual({ mode: "online", locked: true, policyFile: file })
+        expect(await terminal()).toEqual({ disabled: false })
+        expect(await probe()).toMatchObject({ ok: true, value: true })
+        expect(requests).toBe(2)
+        await call("POST", shell, { command: "echo reopened" })
+        await fs.unlink(file)
+        expect(await status()).toEqual({ mode: "online", locked: false, preference: "online" })
+        const outcomes = await Promise.all([
+          settings.saveMode({ mode: "intranet" }, location),
+          status(),
+        ])
+        expect(outcomes[0]).toBe("saved")
+        expect(await status()).toEqual({ mode: "intranet", locked: false, preference: "intranet" })
+      }, { LOGINOM_AI_AGENT_MODELS_URL: catalog.url.href.replace(/\/$/, "") }, ["--service", "--port", "0"])
+    } finally {
+      await catalog.stop(true)
+      await fs.rm(file, { force: true })
+    }
+  },
+  45_000,
+)
 
 test("starting the same managed service after saving a different port keeps the registered owner", async () => {
   const root = await temporary("cli-network-single-owner-")
@@ -601,7 +717,7 @@ describe("product defaults of the server", () => {
     expect(result.value).toMatchObject({ report: { model: "[redacted]" }, preview: { model: "[redacted]" } })
   }, 60_000)
 
-  test("all working directories use the server's startup terminal policy until restart", async () => {
+  test("all working directories see the live terminal policy", async () => {
     const root = await temporary("cli-terminal-mode-")
     const first = path.join(root, "first")
     const second = path.join(root, "second")
@@ -628,19 +744,13 @@ describe("product defaults of the server", () => {
     const closed = await serve(root, async (call) => {
       expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
       await write("online")
+      expect(await policy(call, first)).toEqual({ disabled: false, effect: "ask" })
+      expect(await policy(call, second)).toEqual({ disabled: false, effect: "ask" })
+      await write("intranet")
       expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
       expect(await policy(call, second)).toEqual({ disabled: true, effect: "deny" })
-    })
+    }, { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" })
     expect(closed.requests).toEqual([])
-
-    await serve(
-      root,
-      async (call) => {
-        expect(await policy(call, first)).toEqual({ disabled: false, effect: "ask" })
-        expect(await policy(call, second)).toEqual({ disabled: false, effect: "ask" })
-      },
-      { LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "true" },
-    )
   }, 60_000)
 
   test("«Только этот компьютер» repeats S6 without a request off loopback", async () => {

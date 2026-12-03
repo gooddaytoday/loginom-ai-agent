@@ -17,12 +17,13 @@ export const ProxySource = Schema.Literals([
 const ProxyStatus = Schema.Struct({ source: ProxySource, hosts: Schema.Array(Schema.String) })
 export type ProxyStatus = typeof ProxyStatus.Type
 
-const Mode = Schema.Literals(["online", "intranet", "device"])
+export const Mode = Schema.Literals(["online", "intranet", "device"])
 export type Mode = typeof Mode.Type
 const Network = Schema.Struct({
   mode: Mode,
   preference: Schema.optionalKey(Mode),
   locked: Schema.Boolean,
+  policyFile: Schema.optionalKey(Schema.String),
   policyError: Schema.optionalKey(
     Schema.Struct({
       file: Schema.String,

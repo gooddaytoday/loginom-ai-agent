@@ -132,7 +132,7 @@ export async function openNetworkSettings(
         const input = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Struct({ mode: Schema.Literals(modes) }) }))(
           request.body,
         ).input
-        network = { ...network, preference: input.mode }
+        network = { ...network, mode: input.mode, preference: input.mode }
         return { output: "saved" }
       }
 

@@ -1083,13 +1083,13 @@ test("network settings save each of the three choices and distinguish the effect
   await closed.click()
   await page.getByRole("button", { name: "Включить закрытый контур", exact: true }).click()
   await expect(scope).toHaveValue("intranet")
-  await expect(panel.getByRole("status").filter({ hasText: "Сеть организации" })).toBeVisible()
+  await expect(active).toContainText("Сеть организации")
   await scope.selectOption("device")
-  await expect(panel.getByRole("status").filter({ hasText: "Только этот компьютер" })).toBeVisible()
-  await expect(active).toContainText("Интернет")
+  await expect(active).toContainText("Только этот компьютер")
   await internet.click()
   await expect(scope).toHaveCount(0)
   await expect(internet).toHaveAttribute("aria-pressed", "true")
+  await expect(active).toContainText("Интернет")
 })
 
 for (const width of [1440, 390]) {

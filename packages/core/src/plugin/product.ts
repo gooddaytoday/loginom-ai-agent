@@ -52,6 +52,10 @@ export function usesSessionRpcLocation(rpcID: string, method: string): boolean {
   return productUsesSessionRpcLocation(rpcID, method)
 }
 
+export const onlineSignal = Effect.promise(ServiceHost.onlineSignal)
+export const terminalDisabled = onlineSignal.pipe(Effect.map((signal) => signal?.aborted ?? false))
+export const terminalClosedMessage = "The network policy disables the terminal"
+
 export const removeSessionExportReceipts = (sessionID: Session.ID) => Effect.sync(() => removeExportReceipts(sessionID))
 
 const decodeSessionID = Schema.decodeUnknownEffect(Session.ID)
@@ -147,6 +151,7 @@ export const plugins: readonly InternalPlugin[] = [
         }
         const product = createLoginomAgent(readSession, {
           terminalDisabled: policy.terminalDisabled,
+          liveTerminalDisabled: async () => (await ServiceHost.onlineSignal())?.aborted ?? policy.terminalDisabled,
           readMessage: (input) => Effect.runPromise(sessions.message(input)),
           bindOwnSkills: policy.ownSkills,
           registerSkills: (apply) => run(skills.transform(apply)).then(() => undefined),

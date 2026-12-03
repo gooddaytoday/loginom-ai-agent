@@ -55,12 +55,18 @@ export async function diagnostics(
 
   async function snapshot(input: DiagnosticsInput & { check: boolean }, signal: AbortSignal) {
     const profile = ServiceHost.diagnosticsProfile()
-    const policyFile = policyPath()
-    const [saved, { model, keys }, policy] = await Promise.all([
+    const [saved, { model, keys }, network] = await Promise.all([
       connection.status(),
       modelStatus(input, signal),
-      policyStatus(policyFile),
+      profile?.liveNetwork?.snapshot(),
     ])
+    const policyFile = network?.policy.file ?? policyPath()
+    const issue = network?.policy.kind === "invalid" ? network.policy.reason : undefined
+    const policy: DiagnosticsStatus["policy"] = issue
+      ? { state: "invalid", issue: issue === "format" ? "syntax" : issue === "read" ? "unreadable" : issue }
+      : network
+        ? { state: network.policy.kind === "valid" ? "present" : "absent" }
+        : await policyStatus(policyFile)
     const status = saved.ok && "value" in saved ? saved.value : undefined
     async function loginom() {
       if (saved.ok && "state" in saved) return saved.state
@@ -86,7 +92,7 @@ export async function diagnostics(
       model,
       policy,
       policyFile,
-      network: profile?.network ?? null,
+      network: network?.mode ?? profile?.network ?? null,
     }
     return { status: diagnosticsStatus, keys }
   }

@@ -1,3 +1,4 @@
+import { ServiceHost } from "@loginom-ai-agent/loginom-agent/host"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
@@ -177,6 +178,7 @@ const layer = Layer.effect(
     let cached:
       | {
           data: Data
+          freeDisabled: boolean
           all: readonly Info[]
           available: readonly Info[]
           other: ReadonlyMap<Model.Type, readonly Info[]>
@@ -186,6 +188,7 @@ const layer = Layer.effect(
     // An unedited model keeps its shared definition object across rebuilds, so its merged output is reusable.
     const merged = new WeakMap<Info, { provider: Provider.Info | undefined; model: Info }>()
     const read = Effect.fn("Model.snapshot")(function* () {
+      const freeDisabled = disableFree || ((yield* Effect.promise(ServiceHost.onlineSignal))?.aborted ?? false)
       while (true) {
         const current = yield* providers.snapshot()
         if (input !== current) {
@@ -193,7 +196,7 @@ const layer = Layer.effect(
           state.invalidate()
         }
         const data = state.get()
-        if (cached?.data === data) return cached
+        if (cached?.data === data && cached.freeDisabled === freeDisabled) return cached
         // A failed model transform can remove its plugin's provider/integration registrations.
         // Re-materialize from the surviving inputs, not from the failed candidate's seed.
         if (current !== (yield* providers.snapshot())) continue
@@ -228,7 +231,7 @@ const layer = Layer.effect(
             ]
           }),
         )
-        if (disableFree)
+        if (freeDisabled)
           for (const providerID of [Provider.ID.opencode, Provider.ID.make("opencode-go")])
             byProvider.get(providerID)?.forEach((model, id, models) => {
               if (!model.cost.some((cost) => cost.input > 0)) models.delete(id)
@@ -248,7 +251,7 @@ const layer = Layer.effect(
           .sort((left, right) => right.time.released - left.time.released)
         other.forEach((models) => models.sort((left, right) => right.time.released - left.time.released))
         cached = freeze(
-          { data, all, available: preferFree(all.filter((model) => model.enabled)), other, byProvider },
+          { data, freeDisabled, all, available: preferFree(all.filter((model) => model.enabled)), other, byProvider },
           true,
         )
         return cached

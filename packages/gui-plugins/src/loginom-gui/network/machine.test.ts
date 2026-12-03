@@ -80,3 +80,15 @@ test("a locked mode issues no write and a late save can't change the new target"
   const switched = transition(started, { type: "target", available: true }).state
   expect(transition(switched, { type: "mode-saved", attempt: started.attempt, result: "saved" }).state).toBe(switched)
 })
+
+test("saving a mode updates the effective mode and a managed reply refreshes the lock", () => {
+  const started = transition(modeReady(unlocked), { type: "save-mode", mode: "intranet" }).state
+  const saved = transition(started, { type: "mode-saved", attempt: started.attempt, result: "saved" })
+  expect(saved.state).toMatchObject({ status: { network: { mode: "intranet", preference: "intranet" } } })
+
+  const managed = transition(started, { type: "mode-saved", attempt: started.attempt, result: "managed" })
+  expect(managed.command).toMatchObject({ type: "status" })
+  const locked = { ...unlocked, network: { mode: "device", locked: true } } satisfies Status
+  expect(transition(managed.state, { type: "loaded", attempt: managed.state.attempt, status: locked }).state)
+    .toMatchObject({ status: locked, modeIssue: "managed" })
+})

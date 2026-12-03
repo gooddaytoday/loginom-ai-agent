@@ -9,7 +9,7 @@ import { Global } from "@opencode/util/global"
 import { LOGINOM_AI_AGENT_ARTIFACT, LOGINOM_AI_AGENT_CHANNEL, LOGINOM_AI_AGENT_VERSION } from "./version"
 import { AppProcess } from "@opencode/util/process"
 import { randomBytes, randomUUID } from "node:crypto"
-import { Effect, Option, Redacted, Schema } from "effect"
+import { Effect, Option, Redacted, Schedule, Schema } from "effect"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
@@ -25,7 +25,6 @@ import { databasePath } from "./database-path"
 import { CliProfile } from "./profile"
 import { CliResources } from "./resources"
 import { NetworkMode } from "./network-mode"
-import { MachinePolicy } from "@loginom-ai-agent/product/policy"
 import { ServiceOwner } from "./service-owner"
 import { ShutdownDeadline } from "./shutdown-deadline"
 
@@ -124,18 +123,19 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
         withBundledRipgrep(process.env, process.env.LOGINOM_AI_AGENT_RESOURCES)
       // Machine policy takes precedence over the same global profile used by the server.
       const networkConfig = process.env.LOGINOM_AI_AGENT_CONFIG_DIR ?? global.config
-      const policy = yield* Effect.promise((signal) => MachinePolicy.read(signal))
-      const network = yield* Effect.promise(() => NetworkMode.read(networkConfig, policy))
+      const network = NetworkMode.live(networkConfig)
+      const initialNetwork = yield* Effect.promise(network.snapshot)
+      // Requests read the current policy on entry. Refresh idle services too so existing operations can be stopped.
+      yield* Effect.forkScoped(
+        Effect.promise(network.snapshot).pipe(Effect.repeat(Schedule.spaced("1 second"))),
+      )
       const settings = yield* networkSettings({
-        config: networkConfig,
-        mode: network,
-        policy,
+        network,
         editable: options.mode === "service" && options.port === undefined,
         hostname,
         maximum: ServiceConfig.maximumPort(platform),
         proxy: serviceProxyStatus(process.env, config.env),
       })
-      if (network !== "online") process.env.LOGINOM_AI_AGENT_DISABLE_FREE_MODELS = "1"
       // Loginom AI Agent (B2.3): the product's Loginom Host lives as long as this server. It recovers the leases a stopped
       // process left before any Location activates or a suspended session resumes.
       const { ServiceHost } = yield* Effect.promise(() => import("@loginom-ai-agent/loginom-agent/host"))
@@ -145,7 +145,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
           ServiceHost.start({
             data: profile?.root ?? global.data,
             resources: process.env.LOGINOM_AI_AGENT_RESOURCES,
-            network,
+            network: initialNetwork.mode,
+            liveNetwork: network,
             networkSettings: settings.handlers,
           }),
         ),
@@ -190,7 +191,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options, platform: N
             models: {
               url: process.env.LOGINOM_AI_AGENT_MODELS_URL,
               file: process.env.LOGINOM_AI_AGENT_MODELS_PATH,
-              fetch: network === "online" && !truthy(process.env.LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH),
+              fetch: !truthy(process.env.LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH),
             },
             config: {
               directory: process.env.LOGINOM_AI_AGENT_CONFIG_DIR,

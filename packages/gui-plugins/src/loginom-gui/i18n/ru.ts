@@ -514,6 +514,7 @@ export default {
   "diagnostics.catalogBundledMissing": "Встроенный каталог недоступен.",
   "diagnostics.catalogHint": "Внешний источник не подключён.",
   "diagnostics.policyInvalid": "{{reason}} Попросите администратора проверить файл: {{path}}",
+  "diagnostics.policyIssue.permissions": "Файл доступен для записи обычному пользователю или имеет недоверенного владельца.",
   "diagnostics.policyIssue.syntax": "В файле политики ошибка синтаксиса JSON.",
   "diagnostics.policyIssue.unreadable": "Не удалось прочитать файл политики.",
   "diagnostics.policyIssue.document": "Политика должна быть объектом JSON.",

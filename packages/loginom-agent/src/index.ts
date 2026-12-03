@@ -188,6 +188,7 @@ export default (
   readSession: (sessionID: string) => Promise<PackageConversation | undefined>,
   options: {
     terminalDisabled: boolean
+    liveTerminalDisabled: () => Promise<boolean>
     readMessage: ReadNodeOutputMessage
     bindOwnSkills: ReturnType<typeof ownSkillsProfile>
     registerSkills: (apply: (editor: OwnSkillEditor) => void) => Promise<void>
@@ -484,7 +485,7 @@ export default (
           return
         }
       }
-      if (options.terminalDisabled && event.action === "shell" && event.effect !== "deny") {
+      if (event.action === "shell" && event.effect !== "deny" && (await options.liveTerminalDisabled())) {
         event.effect = "deny"
         event.message = terminalClosedText
         return
@@ -540,7 +541,7 @@ export default (
     // `package-docs` grant.
     const profiles = join(Global.Path.data, "file-profiles")
     const files = await localFiles(ctx, profiles)
-    const connection = connectionSettings(undefined, { publicStandDisabled: options.terminalDisabled })
+    const connection = connectionSettings(undefined, { publicStandDisabled: options.liveTerminalDisabled })
     const { settledStatus, ...loginomSettings } = connection
     const connectionNeeded = (value: Status) =>
       value.state === "unconfigured" || value.browserFailed || value.recoveryPending ||
@@ -704,7 +705,7 @@ export default (
       Object.keys(event.tools)
         .filter((name) => !permits(current, name))
         .forEach((name) => delete event.tools[name])
-      if (options.terminalDisabled) delete event.tools.shell
+      if (event.tools.shell && (await options.liveTerminalDisabled())) delete event.tools.shell
       dock.hide(event)
     }
     await ctx.session.hook("context", async (event) => {
@@ -1123,7 +1124,7 @@ export default (
       },
     })
     await ctx.rpc.register(permission, {
-      terminalPolicy: async () => ({ disabled: options.terminalDisabled }),
+      terminalPolicy: async () => ({ disabled: await options.liveTerminalDisabled() }),
       conversation: async (value, call) => {
         const input = value as {
           sessionID: string
