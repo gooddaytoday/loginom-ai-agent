@@ -30,12 +30,13 @@ const pendingOutcomes = new Map<string, NonNullable<Status["pendingOutcome"]>>([
 
 export function connectionSettings(
   request: Request = ServiceHost.connectionSettings.request,
-  { publicStandDisabled = async () => false } = {},
+  { publicStandDisabled = false }: { publicStandDisabled?: boolean | (() => Promise<boolean>) } = {},
 ) {
   const readStatus = async (reply: unknown): Promise<Status> => {
     const view = Schema.decodeUnknownSync(Loginom.View)(reply)
     if (view.failure === "LOGINOM_CREDENTIAL_PROTECTION_UNAVAILABLE") throw Error(view.failure)
     const pendingOutcome = view.failure && pendingOutcomes.get(view.failure)
+    const disabled = typeof publicStandDisabled === "function" ? await publicStandDisabled() : publicStandDisabled
     return {
       revision: view.revision,
       generation: view.generation,
@@ -48,7 +49,7 @@ export function connectionSettings(
       ...(view.browser ? { browser: view.browser } : {}),
       failed: !!view.failure || view.state === "recoverable-error" || view.browser?.state === "failed",
       ...(view.failure === "LOGINOM_CREDENTIAL_KEY_MISSING" ? { secretServiceKeyMissing: true } : {}),
-      ...((await publicStandDisabled()) ? { publicStandDisabled: true } : {}),
+      ...(disabled ? { publicStandDisabled: true } : {}),
       ...(view.browser?.state === "failed" ? { browserFailed: true } : {}),
       recoveryPending: !!view.recoveries?.length,
       ...(view.recoveries?.length ? { recoveryToken: recoveryToken(view.recoveries) } : {}),
