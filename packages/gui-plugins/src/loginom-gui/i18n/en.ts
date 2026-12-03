@@ -1093,6 +1093,7 @@ export default {
   "changes.error.saveForbidden": "You do not have permission to save a new version in “{{folder}}”.",
   "changes.error.noCopy": "The agent copy is no longer available.",
   "changes.error.stale": "This card no longer matches the current package. No changes were made.",
+  "changes.error.preflight": "Could not prepare the write. Try again.",
   "changes.error.unconfirmed": "Could not confirm the outcome. Check the package in Loginom before trying again.",
   permissionTitle: "{{action}}?",
   permissionWaiting: "Waiting for your permission below",

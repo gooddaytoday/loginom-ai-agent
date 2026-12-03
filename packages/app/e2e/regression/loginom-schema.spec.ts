@@ -253,6 +253,48 @@ for (const width of [1440, 390]) {
     expect(state.publications).toBe(1)
     expect(statusReads()).toBe(2)
   })
+
+  test(`retries a replacement interrupted before dispatch and recovers after dispatch at ${width}px`, async ({ page }) => {
+    const { card, calls, copy, interruptLatestReview, interruptReplacementReply, revision, sessionID } =
+      await setupPackageChanges(page, { review: "changes", width })
+
+    const save = card.getByRole("button", { name: "Сохранить новой версией" })
+    const replace = card.getByRole("button", { name: "Заменить исходный…" })
+
+    const confirm = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+      .getByRole("button", { name: "Заменить", exact: true })
+
+    const diagram = card.getByRole("button", { name: "Посмотреть на схеме" })
+    const back = page.getByRole("button", { name: "Вернуться к разговору" })
+
+    await replace.click()
+    await interruptLatestReview()
+    await confirm.click()
+    await expect(save).toBeEnabled()
+    await expect(replace).toBeEnabled()
+    await expect(card.getByRole("alert")).toHaveText("Не удалось подготовить запись. Повторите действие.")
+    expect(calls).toEqual([])
+
+    await diagram.click()
+    await back.click()
+    await expect(save).toBeEnabled()
+    await expect(replace).toBeEnabled()
+    await replace.click()
+    await interruptReplacementReply()
+    await confirm.click()
+    await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+    expect(calls).toEqual([{
+      method: "replace-original",
+      input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true },
+    }])
+
+    await diagram.click()
+    await back.click()
+    await expect(card.getByRole("button", { name: "Завершить замену" })).toBeEnabled()
+    await expect(save).toHaveCount(0)
+    await expect(replace).toHaveCount(0)
+    expect(calls).toHaveLength(1)
+  })
 }
 
 for (const width of [1280, 390]) {
@@ -334,42 +376,45 @@ test("returning before the save reply checks for an undo in another tab once the
   expect(first.statusReads()).toBe(2)
 })
 
-test("returning before the open reply checks for an undo in another tab once the reply arrives", async ({ page, context }) => {
-  const state = packageChangesState()
-  const openReply = Promise.withResolvers<void>()
-  const first = await setupPackageChanges(page, { review: "changes", state, openReply: openReply.promise })
-  const save = first.card.getByRole("button", { name: "Сохранить новой версией" })
-  const open = first.card.getByRole("button", { name: "Открыть", exact: true })
+for (const width of [1440, 390]) {
+  test(`returning before the open reply checks for an undo in another tab at ${width}px`, async ({ page, context }) => {
+    const state = packageChangesState()
+    const openReply = Promise.withResolvers<void>()
+    const first = await setupPackageChanges(page, { review: "changes", width, state, openReply: openReply.promise })
+    const save = first.card.getByRole("button", { name: "Сохранить новой версией" })
+    const open = first.card.getByRole("button", { name: "Открыть", exact: true })
 
-  try {
-    await save.click()
-    await expect(first.card.getByRole("status")).toContainText(first.version)
-    await open.click()
-    await expect.poll(() => first.calls.at(-1)).toEqual({
-      method: "open", input: { sessionID: first.sessionID, path: first.version },
-    })
-    await first.card.getByRole("button", { name: "Посмотреть на схеме" }).click()
-    await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
+    try {
+      await save.click()
+      await expect(first.card.getByRole("status")).toContainText(first.version)
+      await open.click()
+      await expect.poll(() => first.calls.at(-1)).toEqual({
+        method: "open", input: { sessionID: first.sessionID, path: first.version },
+      })
+      await first.card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+      await expect(page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" })).toBeVisible()
 
-    const second = await setupPackageChanges(await context.newPage(), { review: "changes", state })
-    await expect(second.card.getByRole("status")).toContainText(first.version)
-    await second.card.getByRole("button", { name: "Отменить сохранение" }).click()
-    await expect(second.card.getByRole("status")).toHaveText(first.copy)
-    await page.bringToFront()
+      const second = await setupPackageChanges(await context.newPage(), { review: "changes", width, state })
+      await expect(second.card.getByRole("status")).toContainText(first.version)
+      await second.card.getByRole("button", { name: "Отменить сохранение" }).click()
+      await expect(second.card.getByRole("status")).toHaveText(first.copy)
+      await page.bringToFront()
 
-    await page.getByRole("button", { name: "Вернуться к разговору" }).click()
-    await expect(open).toBeDisabled()
-    expect(first.statusReads()).toBe(1)
-  } finally {
-    openReply.resolve()
-  }
+      await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+      await expect(open).toBeDisabled()
+      expect(first.statusReads()).toBe(1)
+    } finally {
+      openReply.resolve()
+    }
 
-  await expect(first.card.getByRole("status")).toHaveText(first.copy)
-  await expect(save).toBeEnabled()
-  await expect(open).toHaveCount(0)
-  expect(state.publications).toBe(1)
-  expect(first.statusReads()).toBe(2)
-})
+    await expect(first.card.getByRole("status")).toHaveText(first.copy)
+    await expect(save).toBeEnabled()
+    await expect(open).toHaveCount(0)
+    await expect(first.card.getByText("Не удалось открыть пакет в Loginom.", { exact: true })).toHaveCount(0)
+    expect(state.publications).toBe(1)
+    expect(first.statusReads()).toBe(2)
+  })
+}
 
 test("keeps the Save card when its diagram belongs to another revision", async ({ page }) => {
   const { card } = await setupPackageChanges(page, { review: "changes", wrongSchemaRevision: true })

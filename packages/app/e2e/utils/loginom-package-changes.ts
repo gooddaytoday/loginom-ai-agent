@@ -258,12 +258,12 @@ export async function setupPackageChanges(
         return new MockRpcError({ type: "copy_changed", message: "Пакет изменился после сверки карточки.", data: {} })
 
       if (method === "open") {
-        const path = Option.getOrUndefined(decodePath(input))
+        const target = Option.getOrUndefined(decodePath(input))
 
-        if (path) {
+        if (target) {
           await options.openReply
 
-          return { output: { path } }
+          return { output: target }
         }
       }
 
@@ -367,6 +367,25 @@ export async function setupPackageChanges(
     calls,
     statusReads: () => statusReads,
     timeline,
+    async interruptLatestReview() {
+      await page.route(
+        (url) => url.pathname === `/api/session/${sessionID}/message` &&
+          url.searchParams.get("limit") === "20" && url.searchParams.get("order") === "desc",
+        (route) => route.abort("connectionreset"),
+        { times: 1 },
+      )
+    },
+    async interruptReplacementReply() {
+      await page.route(
+        (url) => url.pathname.endsWith("/loginom.package-copy/replace-original"),
+        async (route) => {
+          const body = Option.getOrUndefined(decodeRequest(route.request().postDataJSON()))
+          calls.push({ method: "replace-original", input: body?.input })
+          await route.abort("connectionreset")
+        },
+        { times: 1 },
+      )
+    },
     async interruptContinuation() {
       history.push({
         id: "msg_loginom_interrupted", type: "idle", time: { created: 1700000007500 },

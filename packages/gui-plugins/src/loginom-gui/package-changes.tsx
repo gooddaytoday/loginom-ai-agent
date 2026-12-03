@@ -299,8 +299,9 @@ export function PackageChangesCard(props: {
       if (!controller.signal.aborted && (action === "save" || action === "checkSave") && result.kind === "saved")
         props.onSaved?.()
     } catch (error) {
-      if (state().kind === "confirming" || (!dispatched && controller.signal.aborted)) {
-        send({ kind: "cancel" })
+      if (!dispatched) {
+        const cancelled = state().kind === "confirming" || controller.signal.aborted
+        send(cancelled ? { kind: "cancel" } : { kind: "failure", failure: "preflight" })
 
         return
       }

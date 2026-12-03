@@ -1107,6 +1107,7 @@ export default {
   "changes.error.saveForbidden": "Нет прав для сохранения новой версии в папке «{{folder}}».",
   "changes.error.noCopy": "Копия агента больше недоступна.",
   "changes.error.stale": "Карточка больше не соответствует текущему пакету. Пакет не изменён.",
+  "changes.error.preflight": "Не удалось подготовить запись. Повторите действие.",
   "changes.error.unconfirmed": "Не удалось подтвердить результат. Перед повтором проверьте пакет в Loginom.",
   permissionTitle: "{{action}}?",
   permissionWaiting: "Жду вашего разрешения — внизу",
