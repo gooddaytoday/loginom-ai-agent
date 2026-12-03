@@ -6,6 +6,7 @@ import { Option, Schema } from "effect"
 import { Loginom } from "../loginom"
 import { Address, settingsAddress } from "../settings-rpc"
 import { Product } from "@loginom-ai-agent/product"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { connectionStore, type ActiveConnection, type ConnectionIdentity } from "./connection-store"
 import type { recoveryStore } from "./recovery-store"
 
@@ -585,7 +586,7 @@ export async function connectionService(
       }
     },
     api,
-    async probe(signal: AbortSignal) {
+    async probe(signal: AbortSignal, allowedOrigins?: readonly string[]) {
       const current = state.active
       const ready = () => {
         const status = view()
@@ -593,7 +594,7 @@ export async function connectionService(
       }
       if (!current || !ready() || signal.aborted) return { reachable: false }
       const lifetime = AbortSignal.any([signal, switching.signal, AbortSignal.timeout(3500)])
-      const reachable = await probeLoginom(current.url, lifetime).catch(() => false)
+      const reachable = await probeLoginom(current.url, lifetime, allowedOrigins).catch(() => false)
       return { reachable: reachable && !lifetime.aborted && state.active === current && ready() }
     },
     turn(id: string, task: string, active: boolean) {
@@ -667,11 +668,13 @@ export async function connectionService(
 }
 
 // Target the saved web entry point without opening a browser, a Loginom session or a package.
-async function probeLoginom(address: string, signal: AbortSignal) {
+async function probeLoginom(address: string, signal: AbortSignal, allowedOrigins?: readonly string[]) {
   const saved = settingsAddress(address)
   if (!Schema.is(Address)(saved)) return false
   let url = new URL(saved)
   for (let hop = 0; hop < 4; hop++) {
+    signal.throwIfAborted()
+    if (allowedOrigins && !NetworkMode.isLoopback(url) && !allowedOrigins.includes(url.origin)) return false
     const get = url.protocol === "https:" ? getHttps : getHttp
     // Loginom Chromium connects directly. A per-request agent avoids Node's global proxy.
     const response = await new Promise<IncomingMessage>((resolve, reject) => {

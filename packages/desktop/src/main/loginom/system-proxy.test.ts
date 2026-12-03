@@ -13,6 +13,8 @@ test.each([
   "cold online pac",
   "cold broken pac",
   "cold intranet pac",
+  "cold intranet inherited pac",
+  "cold intranet inherited direct",
 ])("Desktop system proxy: %s", async (scenario) => {
   const fixture = fileURLToPath(new URL("../../../test/system-proxy.fixture.ts", import.meta.url))
   const child = Bun.spawn([process.execPath, fixture, scenario], { stdout: "pipe", stderr: "pipe" })
