@@ -1,5 +1,5 @@
 import { InstructionsDefinition, instructionsMaxBytes } from "@loginom-ai-agent/loginom-host/settings-rpc"
-import { usePlugin } from "@opencode/plugin/gui"
+import { createKeyed, usePlugin } from "@opencode/plugin/gui"
 import { TextField } from "@opencode/ui/text-field"
 import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 import type definition from "./index"
@@ -80,6 +80,10 @@ export function InstructionsEditor(props: {
   }
 
   onMount(() => void request({ type: "load", attempt: initialInstructions.attempt }))
+  createKeyed(() => view().loadFailed, () => {
+    const retry = setTimeout(() => dispatch({ type: "retry" }), 1000)
+    onCleanup(() => clearTimeout(retry))
+  })
   onCleanup(() => {
     dispatch({ type: "disposed" })
     controller.abort()

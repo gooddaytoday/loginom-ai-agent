@@ -31,14 +31,17 @@ export const Overrides = Context.Reference<string | undefined>("@opencode/Flag/O
   defaultValue: () => process.env.LOGINOM_AI_AGENT_FLAGS,
 })
 
-// Any other channel, such as a release or a branch preview build, keeps flags off so none turns on by accident.
-const onByDefault = (channel: string) => channel === "local" || channel === "dev"
+const onByDefault = (channel: string, key: Key) =>
+  channel === "local" ||
+  channel === "dev" ||
+  (key === "todo" && (channel === "prod" || channel === "beta" || channel === "latest"))
 
 /**
  * Resolves every flag: `LOGINOM_AI_AGENT_FLAGS` (`-key`, then `all`), then `experimental.<key>` from the highest-priority
  * document that sets `experimental` (the same document every other `experimental` setting reads), then `all_flags: true`
  * from the highest-priority document that sets `all_flags`, so a global switch survives a project's own `experimental`
- * block, then on for local and dev builds. `all_flags: false` falls through rather than turning flags off.
+ * block, then channel defaults. All flags default on in local and dev. The release channels enable `todo` by default.
+ * `all_flags: false` falls through rather than turning flags off.
  * A remote kill switch belongs above `LOGINOM_AI_AGENT_FLAGS` here.
  */
 export function resolve(input: {
@@ -67,7 +70,7 @@ export function resolve(input: {
         ? [override, "env"]
         : configured !== undefined
           ? [configured, "config"]
-          : [onByDefault(input.channel), "default"]
+          : [onByDefault(input.channel, key), "default"]
     return { enabled, source }
   })
 }
