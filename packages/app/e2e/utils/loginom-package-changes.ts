@@ -107,6 +107,7 @@ export async function setupPackageChanges(
     legacySchemaUrl?: boolean
     saveDenied?: "policy" | "folder"
     saveReply?: Promise<void>
+    replaceReply?: Promise<void>
     openPackageReply?: Promise<void>
     interrupted?: "saved" | "draft"
     interruptedDiscard?: boolean
@@ -339,6 +340,8 @@ export async function setupPackageChanges(
 
         const output = { path: original, backupPath: backup, recordID: backupRecordID }
         state.outcome = { kind: "replaced", ...output }
+
+        await options.replaceReply
 
         return { output }
       }

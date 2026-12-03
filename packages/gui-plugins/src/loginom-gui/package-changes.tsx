@@ -62,6 +62,19 @@ async function latestReview(client: MountedSession["server"]["client"], sessionI
   } while (cursor && !signal.aborted)
 }
 
+async function readCopyOutcome(
+  session: MountedSession,
+  { copyPath, revision }: Pick<PackageChanges, "copyPath" | "revision">,
+  signal: AbortSignal,
+  client = session.server.client,
+) {
+  const reply = await client.rpc(packageCopy).status({ sessionID: session.id, copyPath, revision }, {
+    signal, location: { directory: session.directory },
+  })
+
+  return loadedOutcome(decodeStatus(reply))
+}
+
 export function PackageChangesCard(props: {
   changes: PackageChanges
   session: MountedSession
@@ -119,7 +132,10 @@ export function PackageChangesCard(props: {
   onMount(() => {
     send({ kind: "refresh" })
 
-    if (state().outcome.kind === "pendingReplace") void readStatus()
+    const value = state()
+
+    if (value.outcome.kind === "pendingReplace" || (value.kind === "working" && value.action === "replace"))
+      void readStatus()
 
     createKeyed(
       () => state().kind === "loading",
@@ -128,18 +144,12 @@ export function PackageChangesCard(props: {
   })
 
   async function readStatus() {
-    const owner = props.session
     const observedReplacement = replacementRequest()
 
     try {
-      const { copyPath, revision } = card()
-
-      const reply = await owner.server.client.rpc(packageCopy).status({ sessionID: owner.id, copyPath, revision }, {
-        signal: controller.signal, location: { directory: owner.directory },
-      })
+      const outcome = await readCopyOutcome(props.session, card(), controller.signal)
 
       if (controller.signal.aborted) return
-      const outcome = loadedOutcome(decodeStatus(reply))
 
       props.replacements.reconcile(observedReplacement, outcome)
       send({ kind: "loaded", outcome })
@@ -324,15 +334,21 @@ export function PackageChangesCard(props: {
       })()
 
       if (action === "replace") {
-        const settle = props.replacements.track(current, card())
+        const receipt = card()
+        const settle = props.replacements.track(current, receipt, () => readCopyOutcome(current, receipt, ctx.signal, client))
 
-        const finish = (event: Event) => {
+        const finish = async (event: Event) => {
           if (ctx.signal.aborted) return
 
-          settle(transition(actionState, event))
+          const result = await settle(transition(actionState, event))
+
+          if (ctx.signal.aborted) return
 
           // A diagram visit can keep the originating action state after this card unmounts.
-          if (controller.signal.aborted) send(event)
+          const value = state()
+
+          if (result && controller.signal.aborted && value.kind === "working" && value.action === "replace")
+            applyReplacement(result)
         }
 
         void work.then(
