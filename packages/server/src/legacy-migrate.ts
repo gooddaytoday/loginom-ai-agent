@@ -69,15 +69,18 @@ export function backupPath(source: string) {
 /**
  * Runs before the server opens its database: a 0.3.9/0.4 database at that path is migrated first, because the v2
  * schema migrations would drop its sessions and report success (spike S4), and a failed migration stops the start.
- * Anything else passes through to the server as before: a v2 or missing database, a file that does not read as a
- * database at all, the in-memory one, and the Node build, which cannot read the legacy file.
+ * A missing database passes through only when there is no evidence of an interrupted migration.
  */
 export function guard(file: string) {
-  if (file === ":memory:" || typeof Bun === "undefined" || !existsSync(file)) return Effect.void
+  if (file === ":memory:") return Effect.void
   return Effect.gen(function* () {
-    const sqlite = yield* Effect.promise(() => import("bun:sqlite"))
-    if (!(yield* readOnly(sqlite.Database, file, isLegacy).pipe(Effect.orElseSucceed(() => false)))) return
-    const result = yield* run({ source: file, target: file, backup: backupPath(file) })
+    const backup = backupPath(file)
+    if (!existsSync(file) && !interrupted(file, backup)) return
+    if (typeof Bun === "undefined") {
+      if (existsSync(file)) return
+      return yield* Effect.fail(incomplete(file, backup))
+    }
+    const result = yield* migrate({ source: file, target: file, backup }, { startup: true })
     if (result.status === "migrated")
       yield* Effect.logWarning("migrated a Loginom AI Agent 0.3.9/0.4 database before opening it", result.summary)
   }).pipe(
@@ -90,7 +93,11 @@ export function guard(file: string) {
   )
 }
 
-export function run(input: Input): Effect.Effect<Result, MigrateError, Global.Service> {
+export function run(input: Input, onWait?: Flock.Wait): Effect.Effect<Result, MigrateError, Global.Service> {
+  return migrate(input, { onWait })
+}
+
+function migrate(input: Input, options: { startup?: true; onWait?: Flock.Wait }) {
   return Effect.gen(function* () {
     if (typeof Bun === "undefined") return yield* Effect.fail(new MigrateError("migrate runs only in the Bun build"))
     // Imported here, not statically: the Node build of the CLI bundles this module too.
@@ -106,38 +113,65 @@ export function run(input: Input): Effect.Effect<Result, MigrateError, Global.Se
     // temporary file and the second start may open a half-built database. The state is read again under the lock.
     yield* Effect.acquireRelease(
       Effect.tryPromise({
-        try: (signal) => Flock.acquire(target, { dir: path.dirname(target), signal }),
+        try: (signal) => Flock.acquire(target, { dir: path.dirname(target), signal, onWait: options.onWait }),
         catch: (error) => describe(`cannot lock ${target}`, error),
       }),
       (lease) => Effect.promise(() => lease.release()),
     )
-    const existing = existsSync(target)
-      ? yield* readOnly(sqlite.Database, target, (db) => ({ next: isNext(db), done: marker(db, source) }))
-      : undefined
+    const inPlace = source === target
+    const staged = `${target}.migrating`
+    const hasTarget = existsSync(target)
+    const hasBackup = inPlace && existsSync(backup)
+    // moveDatabase moves sidecars before the main file. Put them back before any SQLite open can create new ones.
+    if (hasTarget && inPlace && !hasBackup && hasSidecars(backup)) {
+      if (!existsSync(staged)) return yield* Effect.fail(incomplete(target, backup))
+      moveSidecars(backup, source)
+    }
+    if (!hasTarget) {
+      if (existsSync(staged)) moveSidecars(target, staged)
+      if (hasSidecars(target)) return yield* Effect.fail(incomplete(target, backup))
+    }
+    if (options.startup && hasTarget) {
+      const legacy = yield* readOnly(sqlite.Database, target, isLegacy).pipe(Effect.orElseSucceed(() => false))
+      if (!legacy) return { status: "current" as const }
+    }
+    const existing =
+      hasTarget && !options.startup
+        ? yield* readOnly(sqlite.Database, target, (db) => ({ next: isNext(db), done: marker(db, source) }))
+        : undefined
     if (existing?.done) return { status: "already-migrated" as const, summary: existing.done }
     // A profile that never had 0.4 data, once the server has created its database there.
-    if (source === target && existing?.next) return { status: "current" as const }
-    if (!existsSync(source)) {
-      if (source === target && existsSync(backup))
-        return yield* Effect.fail(
-          new MigrateError(`${source} is missing and ${backup} exists: restore the backup and run migrate again`),
-        )
+    if (inPlace && existing?.next) return { status: "current" as const }
+    if (!hasTarget && hasBackup && existsSync(staged)) {
+      const done = yield* readOnly(sqlite.Database, staged, (db) => marker(db, source)).pipe(
+        Effect.orElseSucceed(() => undefined),
+      )
+      if (done) {
+        moveDatabase(staged, target)
+        return { status: "migrated" as const, summary: done }
+      }
+    }
+    const legacy = !hasTarget && hasBackup ? backup : source
+    if (!existsSync(legacy)) {
+      if (!hasTarget && interrupted(target, backup)) return yield* Effect.fail(incomplete(target, backup))
       return { status: "missing" as const }
     }
-    const inPlace = source === target
-    if (inPlace && existsSync(backup))
+    if (hasTarget && hasBackup)
       return yield* Effect.fail(new MigrateError(`backup ${backup} already exists; move it away and run again`))
     if (!inPlace && existing && !existing.next)
       return yield* Effect.fail(new MigrateError(`${target} is not an OpenCode 2 database`))
     // A new database is built beside the target and takes its place only once complete and verified.
     const fresh = !existing || inPlace
-    const destination = fresh ? `${target}.migrating` : target
+    const destination = fresh ? staged : target
     if (fresh) removeDatabase(destination)
-    const summary = yield* copy(sqlite.Database, destination, { source, target, ...(inPlace ? { backup } : {}) }).pipe(
-      Effect.tapCause(() => Effect.sync(() => fresh && removeDatabase(destination))),
-    )
+    const summary = yield* copy(
+      sqlite.Database,
+      destination,
+      { source, target, ...(inPlace ? { backup } : {}) },
+      legacy,
+    ).pipe(Effect.tapCause(() => Effect.sync(() => fresh && removeDatabase(destination))))
     if (fresh) {
-      if (inPlace) moveDatabase(source, backup)
+      if (inPlace && !hasBackup) moveDatabase(source, backup)
       moveDatabase(destination, target)
     }
     return { status: "migrated" as const, summary }
@@ -148,14 +182,15 @@ function copy(
   Sqlite: typeof SQLiteDatabase,
   destination: string,
   location: Pick<Summary, "source" | "target" | "backup">,
+  source: string,
 ) {
   return Effect.gen(function* () {
     const global = yield* Global.Service
     const legacy = yield* Effect.acquireRelease(
-      attempt(`cannot read ${location.source}`, () => openReadOnly(Sqlite, location.source)),
+      attempt(`cannot read ${source}`, () => openReadOnly(Sqlite, source)),
       (opened) => Effect.sync(opened.close),
     )
-    const read = yield* attempt(`cannot read ${location.source}`, () => readLegacy(legacy.db, location.source))
+    const read = yield* attempt(`cannot read ${source}`, () => readLegacy(legacy.db, source))
     const messages = legacy.db.query<V1Migration.SourceMessage, [string]>(
       "SELECT id, session_id, time_created, time_updated, data FROM message WHERE session_id = ?",
     )
@@ -512,8 +547,32 @@ function openReadOnly(Sqlite: typeof SQLiteDatabase, file: string) {
 
 // The WAL travels with its database: a v1 -wal left beside the new file would be replayed into it.
 function moveDatabase(from: string, to: string) {
-  SIDECARS.filter((suffix) => existsSync(from + suffix)).forEach((suffix) => renameSync(from + suffix, to + suffix))
+  moveSidecars(from, to)
   renameSync(from, to)
+}
+
+function moveSidecars(from: string, to: string) {
+  const suffixes = SIDECARS.filter((suffix) => existsSync(from + suffix))
+  for (const suffix of suffixes) {
+    if (existsSync(to + suffix))
+      throw new MigrateError(`Both ${from + suffix} and ${to + suffix} exist; preserve both before retrying`)
+  }
+  for (const suffix of suffixes) renameSync(from + suffix, to + suffix)
+}
+
+function hasSidecars(file: string) {
+  return SIDECARS.some((suffix) => existsSync(file + suffix))
+}
+
+function interrupted(target: string, backup: string) {
+  const staged = `${target}.migrating`
+  return [staged, backup].some((file) => existsSync(file) || hasSidecars(file)) || hasSidecars(target)
+}
+
+function incomplete(target: string, backup: string) {
+  return new MigrateError(
+    `Incomplete database migration at ${target}. If the original is at ${backup}, run migrate "${backup}"; otherwise run migrate with the original database path.`,
+  )
 }
 
 function removeDatabase(file: string) {

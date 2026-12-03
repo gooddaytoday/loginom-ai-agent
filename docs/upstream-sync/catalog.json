@@ -1040,8 +1040,11 @@
         "packages/client/src/shared-events.ts": "LAB-3028, upstream #65441: check subscriber cancellation before buffered events or source completion.",
         "packages/client/test/shared-events.test.ts": "LAB-3028, upstream #65441: cover cancellation after EOF and source error, including delivery to an uncancelled subscriber.",
         "packages/cli/src/commands/commands.ts": "LAB-3086: use Product.cliExecutable for the executable installed by Desktop and keep the build name for upstream.",
+        "packages/cli/src/commands/handlers/migrate.ts": "LAB-3296: acquire the CLI writer latch before opening the legacy database and report contention on the migration lock.",
+        "packages/cli/src/profile.ts": "LAB-3296: recover a 0.4.x writer latch after its local owner has exited.",
         "packages/cli/src/standalone.ts": "LAB-3086: print the product executable name and version before opening the CLI profile.",
-        "packages/cli/test/cli-standalone.test.ts": "LAB-3086: cover version, help and flag errors for the Desktop name and the standalone version format."
+        "packages/cli/test/cli-standalone.test.ts": "LAB-3086: cover version, help and flag errors for the Desktop name and the standalone version format. LAB-3296: check writer exclusion and recovery of all conversations across interrupted copies and handoffs.",
+        "packages/server/src/legacy-migrate.ts": "LAB-3296: recover a split SQLite file set or an interrupted handoff before the server opens the database."
       }
     }
   ]

@@ -2,6 +2,7 @@ export * as CliProfile from "./profile"
 
 import fs from "node:fs"
 import fsp from "node:fs/promises"
+import os from "node:os"
 import path from "node:path"
 import { randomUUID } from "node:crypto"
 import { Product, productChannel } from "@loginom-ai-agent/product"
@@ -27,8 +28,22 @@ const decodeMarker = Schema.decodeUnknownOption(
     }),
   ),
 )
+const pid = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0x7fffffff }))
 const decodeOwner = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ pid: Schema.Number, nonce: Schema.String, service: Schema.Boolean })),
+  Schema.fromJsonString(Schema.Struct({ pid, nonce: Schema.String, service: Schema.Boolean })),
+)
+const decodeLegacyOwner = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      format: Schema.Literal("loginom-cli-writer"),
+      version: Schema.Literal(1),
+      pid,
+      nonce: Schema.String,
+      host: Schema.String,
+      platform: Schema.String,
+      linux: Schema.optionalKey(Schema.Struct({ namespace: Schema.String })),
+    }),
+  ),
 )
 
 /**
@@ -89,9 +104,10 @@ export const hold = Effect.fnUntraced(function* (root: string, service: boolean)
 export class Busy extends Error {
   constructor(
     readonly root: string,
-    readonly owner?: { readonly pid: number; readonly service: boolean },
+    readonly owner?: { readonly pid: number; readonly service?: boolean; readonly host?: string },
   ) {
-    super(`PROFILE_BUSY: the CLI profile ${root} is open in another process${owner ? ` (pid ${owner.pid})` : ""}`)
+    const process = owner ? ` (pid ${owner.pid}${owner.host ? ` on ${owner.host}, 0.4.x writer` : ""})` : ""
+    super(`PROFILE_BUSY: the CLI profile ${root} is open in another process${process}`)
   }
 }
 
@@ -99,9 +115,8 @@ export class Busy extends Error {
  * Takes `.writer`, the latch of 0.4: a directory created exclusively, with an `owner` file. One server writes a profile at
  * a time: its database, its Loginom Host and its session executions. A latch whose owner process is gone is taken over,
  * unlike in 0.4: v2 stops its service with SIGKILL after the stop budget and exits on its shutdown deadline without
- * finalizers, so a latch that outlived its owner would keep the profile closed until someone removes it. A latch of a 0.4
- * CLI (its owner has no pid) and one whose owner never appeared stay, as in 0.4. A pid reused by another process only
- * keeps the profile busy, never opens it twice.
+ * finalizers. A 0.4.x owner with a local pid can also be reclaimed. An unrecognised owner, one whose pid belongs to
+ * another host or namespace, or a reused pid keeps the profile busy.
  */
 export async function take(root: string, service: boolean, retry = true): Promise<{ release(): Promise<void> }> {
   const lock = path.join(root, ".writer")
@@ -114,8 +129,10 @@ export async function take(root: string, service: boolean, retry = true): Promis
     return { release: () => release(lock, nonce) }
   }
   const text = await fsp.readFile(path.join(lock, "owner"), "utf8").catch(() => undefined)
-  const owner = text === undefined ? undefined : Option.getOrUndefined(decodeOwner(text))
-  if (!retry || text === undefined || owner === undefined || alive(owner.pid)) throw new Busy(root, owner)
+  if (text === undefined) throw new Busy(root)
+  const owner = Option.getOrUndefined(Option.orElse(decodeOwner(text), () => decodeLegacyOwner(text)))
+  if (!retry || !owner || ("host" in owner && !(await localLegacyOwner(owner))) || !gone(owner.pid))
+    throw new Busy(root, owner)
   await clear(lock, text, root)
   return take(root, service, false)
 }
@@ -142,14 +159,18 @@ async function release(lock: string, nonce: string) {
   await fsp.rmdir(lock)
 }
 
-function alive(pid: number) {
-  if (pid === process.pid) return true
+async function localLegacyOwner(owner: { host: string; platform: string; linux?: { namespace: string } }) {
+  if (owner.host !== os.hostname() || owner.platform !== process.platform) return false
+  if (!owner.linux) return true
+  return (await fsp.readlink("/proc/self/ns/pid").catch(() => undefined)) === owner.linux.namespace
+}
+
+function gone(pid: number) {
   try {
     process.kill(pid, 0)
-    return true
+    return false
   } catch (error) {
-    // EPERM: the process exists but belongs to someone else.
-    return code(error) === "EPERM"
+    return code(error) === "ESRCH"
   }
 }
 

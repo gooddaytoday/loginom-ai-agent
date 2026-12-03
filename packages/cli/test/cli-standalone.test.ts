@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Product } from "@loginom-ai-agent/product"
+import { restoreLegacy } from "../../server/test/fixture/legacy/restore"
 import { CliProfile } from "../src/profile"
 import { isolatedEnv } from "./fixture/environment"
 
@@ -130,6 +132,95 @@ test("diagnostics export runs while a server holds the profile, with or without 
     await latch.release()
   }
 }, 60_000)
+
+test("migrate leaves a populated 0.4 database untouched while its writer is alive", async () => {
+  const { root, database, backup, staged, oldWriter } = await migrationProfile()
+  await oldWriter(process.pid)
+  const before = await Bun.file(database).arrayBuffer()
+  const result = await product(root, ["migrate"])
+  expect(result).toMatchObject({ code: 3, stdout: "" })
+  expect(result.stderr).toContain("PROFILE_BUSY")
+  expect(result.stderr).toContain(`pid ${process.pid}`)
+  expect(await Bun.file(database).arrayBuffer()).toEqual(before)
+  expect(await Bun.file(backup).exists()).toBe(false)
+  expect(await Bun.file(staged).exists()).toBe(false)
+}, 60_000)
+
+test("migrate reclaims the profile latch of a crashed 0.4 CLI", async () => {
+  const fixture = await migrationProfile()
+  await fixture.oldWriter(fixture.deadPid)
+  await expectRecovered(fixture)
+}, 60_000)
+
+test("migrate reattaches a WAL already moved to the backup name", async () => {
+  const fixture = await migrationProfile()
+  await Bun.write(fixture.staged, "interrupted migration")
+  await fs.rename(fixture.database + "-wal", fixture.backup + "-wal")
+  await expectRecovered(fixture)
+}, 60_000)
+
+test("migrate publishes the prepared database after the original has moved to backup", async () => {
+  const fixture = await migrationProfile()
+  await expectRecovered(fixture)
+  // Replay the disk state between the two moves, before any SQLite connection can observe it.
+  await fs.rename(fixture.database, fixture.staged)
+  await expectRecovered(fixture)
+}, 60_000)
+
+test("standalone startup recovers a missing database from its backup before opening SQLite", async () => {
+  const { root, profile, database, backup, ids } = await migrationProfile()
+  for (const suffix of ["-wal", "-shm", ""]) await fs.rename(database + suffix, backup + suffix)
+  await Bun.write(path.join(profile.config, "loginom-ai-agent.json"), JSON.stringify(provider("test")))
+  const models = await product(root, ["models", "--standalone"])
+  expect(models.code).toBe(0)
+  expect(models.stdout).toContain("test/test-model")
+  expect(sessionIds(database, "session_v2")).toEqual(ids)
+  expect(sessionIds(backup, "session")).toEqual(ids)
+}, 60_000)
+
+test("standalone startup leaves the database path free for recovery when only a partial copy exists", async () => {
+  const { root, database, staged } = await migrationProfile()
+  for (const suffix of ["-wal", "-shm", ""]) await fs.rename(database + suffix, path.join(root, "original.db" + suffix))
+  await Bun.write(staged, "interrupted migration")
+  const models = await product(root, ["models", "--standalone"])
+  expect(models.code).not.toBe(0)
+  expect(models.stderr).toContain("Incomplete database migration")
+  expect(await Bun.file(database).exists()).toBe(false)
+  expect(await Bun.file(staged).text()).toBe("interrupted migration")
+}, 60_000)
+
+test.skipIf(process.platform === "win32")(
+  "migrate retries after SIGKILL during the copy transaction",
+  async () => {
+    const fixture = await migrationProfile()
+    const preload = path.join(fixture.root, "interrupt-copy.ts")
+    await Bun.write(
+      preload,
+      `import { Database } from "bun:sqlite"
+const query = Database.prototype.query
+Database.prototype.query = function (sql) {
+  if (sql.includes("INSERT INTO session_v2 (")) process.kill(process.pid, "SIGKILL")
+  return query.call(this, sql)
+}
+`,
+    )
+    const interrupted = await invoke(fixture.root, process.execPath, [
+      "--preload",
+      preload,
+      path.join(cli, "src/loginom-cli.ts"),
+      "migrate",
+    ])
+    expect(interrupted.code).toBe(137)
+    expect(await Bun.file(fixture.staged).exists()).toBe(true)
+    expect(await Bun.file(fixture.backup).exists()).toBe(false)
+    const lock = (await fs.readdir(fixture.profile.data)).find((name) => name.endsWith(".lock"))
+    if (!lock) throw new Error("the killed migration did not leave its lock")
+    const old = new Date(Date.now() - 65_000)
+    await fs.utimes(path.join(fixture.profile.data, lock, "heartbeat"), old, old)
+    await expectRecovered(fixture)
+  },
+  60_000,
+)
 
 // 0.4 ran `providers` (`auth`) and `models` in process without Loginom (`standalone-models.ts`); OpenCode 2 runs them
 // through a server of the profile, here a private one.
@@ -339,6 +430,88 @@ async function temporary() {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "loginom-cli-standalone-")))
   roots.push(root)
   return root
+}
+
+async function migrationProfile() {
+  const root = await temporary()
+  const profile = CliProfile.apply({ LOGINOM_AI_AGENT_CLI_PROFILE: path.join(root, "profile") })
+  const database = path.join(profile.data, Product.database)
+  await restoreLegacy("0.4", database, root)
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--eval",
+      `
+      import { Database } from "bun:sqlite"
+      const db = new Database(process.argv[1])
+      db.run("PRAGMA wal_autocheckpoint = 0")
+      db.run("CREATE TEMP TABLE extra AS SELECT * FROM session ORDER BY id LIMIT 1")
+      db.run("UPDATE extra SET id = 'ses_onlyinwal'")
+      db.run("INSERT INTO session SELECT * FROM extra")
+      console.log("committed")
+      await Bun.sleep(30_000)
+    `,
+      database,
+    ],
+    { env: environment(root), stdout: "pipe", stderr: "inherit" },
+  )
+  const reader = child.stdout.getReader()
+  try {
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("committed")
+  } finally {
+    reader.releaseLock()
+    child.kill("SIGKILL")
+    await child.exited
+  }
+  expect((await fs.stat(database + "-wal")).size).toBeGreaterThan(0)
+  const ids = sessionIds(database, "session")
+  expect(ids).toHaveLength(5)
+  expect(ids).toContain("ses_onlyinwal")
+  return {
+    root,
+    profile,
+    database,
+    ids,
+    deadPid: child.pid,
+    backup: path.join(profile.data, "loginom-ai-agent.v1-backup.db"),
+    staged: database + ".migrating",
+    async oldWriter(pid: number) {
+      const writer = path.join(profile.root, ".writer")
+      await fs.mkdir(writer, { mode: 0o700 })
+      await fs.writeFile(
+        path.join(writer, "owner"),
+        JSON.stringify({
+          format: "loginom-cli-writer",
+          version: 1,
+          pid,
+          nonce: "legacy",
+          host: os.hostname(),
+          platform: process.platform,
+        }),
+      )
+    },
+  }
+}
+
+function sessionIds(file: string, table: "session" | "session_v2") {
+  using db = new Database(file, { readonly: true })
+  return db
+    .query<{ id: string }, []>(`SELECT id FROM ${table} ORDER BY id`)
+    .all()
+    .map(({ id }) => id)
+}
+
+async function expectRecovered({ root, database, backup, staged, ids }: Awaited<ReturnType<typeof migrationProfile>>) {
+  const result = await product(root, ["migrate"])
+  expect(result).toMatchObject({ code: 0, stderr: "" })
+  expect(result.stdout).toContain("Written: 5 sessions")
+  expect(sessionIds(database, "session_v2")).toEqual(ids)
+  expect(sessionIds(backup, "session")).toEqual(ids)
+  expect(await Bun.file(staged).exists()).toBe(false)
+  const repeated = await product(root, ["migrate"])
+  expect(repeated).toMatchObject({ code: 0, stderr: "" })
+  expect(repeated.stdout).toContain("Already migrated")
+  expect(sessionIds(database, "session_v2")).toEqual(ids)
 }
 
 // A terminal of Desktop: its service's identity, port, config directory and database, and a profile for the CLI.
