@@ -48,6 +48,7 @@ export type HubBundlePreview = typeof BundlePreview.Type
 export type HubBundleEntry = typeof BundleEntry.Type
 
 const confirmation = Schema.Struct({ ticket: Ticket, accepted: Schema.Boolean })
+const strictConfirmation = Schema.toStandardSchemaV1(confirmation, { parseOptions: { onExcessProperty: "error" } })
 const installErrors = { blocked: noData, preview: noData, consent: noData, installed: noData, invalid: noData, revoked: noData }
 
 export const HubCatalogRpc = Rpc.define({
@@ -89,7 +90,8 @@ export const HubCatalogRpc = Rpc.define({
       errors: { invalid: noData, expired: noData },
     },
     installBundle: {
-      input: Schema.toStandardSchemaV1(confirmation, { parseOptions: { onExcessProperty: "error" } }),
+      // Keep the Standard Schema validator here so the RPC dispatcher applies its strict parse options.
+      input: { "~standard": strictConfirmation["~standard"] },
       output: Schema.toStandardSchemaV1(Schema.Array(Installed)),
       errors: { ...installErrors, expired: noData },
     },

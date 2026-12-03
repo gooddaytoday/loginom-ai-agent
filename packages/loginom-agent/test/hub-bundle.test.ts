@@ -1,7 +1,9 @@
-import { expect, test } from "bun:test"
+import { expect, setSystemTime, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { hubSkillsProfile } from "../src/hub-skills"
+import type { OwnSkillEditor } from "../src/own-skills"
 import { inspectHubBundle, offlineCatalogInfo, withOfflineCatalog } from "../src/hub-bundle"
 import { makeHubBundle, offlineCatalog } from "./fixture/hub-bundle"
 
@@ -62,6 +64,46 @@ test("rejects archives with expired signed metadata", async () => {
     await expect(inspectHubBundle({ profile, offlineRoot }, file, AbortSignal.timeout(10_000), () => undefined))
       .rejects.toThrow(/expired/i)
   } finally {
+    await rm(profile, { recursive: true, force: true })
+  }
+})
+
+test("an installed skill loads into a new service profile after the bundle expires", async () => {
+  const profile = await mkdtemp(join(tmpdir(), "hub-bundle-"))
+  try {
+    const signed = await offlineCatalog(join(profile, "versions.sqlite"), 1)(1)
+    const offlineRoot = join(profile, "anchor.json")
+    await writeFile(offlineRoot, signed.root)
+    const archive = (await makeHubBundle(signed.files, ["clean-data"])).toString("base64")
+    const source = { profile, offlineRoot, trustedRoot: undefined, baseURL: new URL("https://offline.invalid/"), agentVersion: "0.5.0" }
+    const start = () => hubSkillsProfile()(source, async () => false, () => true)
+    const call = {
+      signal: AbortSignal.timeout(10_000),
+      error(...[type, message]: [string, string, ...unknown[]]): never {
+        throw new Error(`${type}: ${message}`)
+      },
+    }
+    const first = start()
+    const preview = await first.handlers.previewBundle({ archive }, call)
+    if (!("ticket" in preview) || !preview.ticket) throw new Error("Missing preview ticket")
+    await expect(first.handlers.installBundle({ ticket: preview.ticket, accepted: false }, call)).rejects.toThrow("consent:")
+    const result = await first.handlers.installBundle({ ticket: preview.ticket, accepted: true }, call)
+    expect(result).toMatchObject([{ skillID: "community.clean-data", status: "ready" }])
+
+    setSystemTime(new Date(preview.expires + 1000))
+    const restarted = start()
+    await expect(restarted.handlers.previewBundle({ archive }, call)).rejects.toThrow("expired:")
+    expect(restarted.canInvoke("community.clean-data")).toBe(true)
+    const restored: { path: string; text: string }[] = []
+    restarted.apply({
+      add(skill: Parameters<OwnSkillEditor["add"]>[0], files?: Readonly<Record<string, string>>) {
+        restored.push({ path: "SKILL.md", text: skill.content })
+        for (const [path, text] of Object.entries(files ?? {})) restored.push({ path, text })
+      },
+    })
+    expect<readonly { path: string; text: string }[]>(restored).toEqual(preview.items[0]?.files ?? [])
+  } finally {
+    setSystemTime()
     await rm(profile, { recursive: true, force: true })
   }
 })

@@ -283,7 +283,7 @@ export function hubSkillsProfile() {
 
     return {
       handlers,
-      apply(editor: OwnSkillEditor) {
+      apply(editor: Pick<OwnSkillEditor, "add">) {
         for (const { card, files } of installed().active) {
           const id = hubSkillID(card)
           const instructions = files.find((file) => file.path === "SKILL.md")
