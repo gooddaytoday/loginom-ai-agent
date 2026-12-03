@@ -162,25 +162,27 @@ export async function networkSnapshot() {
   if (current?.liveNetwork && !current.closing) return current.liveNetwork.snapshot()
 }
 
-export const protectModelFetch = <Init extends RequestInit>(
-  send: (input: Request | string | URL, init?: Init) => Promise<Response>,
-) => async (input: Request | string | URL, init?: Init) => {
-  const network = await networkSnapshot()
-  if (!network) return send(input, init)
-  const url = new URL(input instanceof Request ? input.url : input)
-  if (!NetworkMode.allows(network, url))
-    return Response.json({ error: { message: "Model destination is blocked by the network mode" } }, { status: 403 })
-  const caller = init?.signal ?? (input instanceof Request ? input.signal : undefined)
-  const signal = caller ? AbortSignal.any([caller, network.outbound]) : network.outbound
-  signal.throwIfAborted()
+type ModelFetchInit = BunFetchRequestInit
 
-  return send(input, {
-    ...init,
-    signal,
-    ...(network.mode === "online" ? {} : { redirect: "error" as const }),
-    ...(network.mode !== "online" && NetworkMode.isLoopback(url) ? { proxy: "" } : {}),
-  })
-}
+export const protectModelFetch =
+  (send: (input: Request | string | URL, init?: ModelFetchInit) => Promise<Response>) =>
+  async (input: Request | string | URL, init?: ModelFetchInit) => {
+    const network = await networkSnapshot()
+    if (!network) return send(input, init)
+    const url = new URL(input instanceof Request ? input.url : input)
+    if (!NetworkMode.allows(network, url))
+      return Response.json({ error: { message: "Model destination is blocked by the network mode" } }, { status: 403 })
+    const caller = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+    const signal = caller ? AbortSignal.any([caller, network.outbound]) : network.outbound
+    signal.throwIfAborted()
+
+    const options: ModelFetchInit = { ...init, signal }
+    if (network.mode !== "online") {
+      options.redirect = "error"
+      if (NetworkMode.isLoopback(url)) options.proxy = false
+    }
+    return send(input, options)
+  }
 
 // Embedded hosts without a live policy retain their configured behavior.
 export async function onlineSignal() {
