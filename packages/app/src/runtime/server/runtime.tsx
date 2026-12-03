@@ -275,6 +275,7 @@ function createServerController(
 
     const resolve = async () => {
       const { sessionID, messageID, failedAt, retryAfterMs } = failure
+
       const message = await sdk.api.session.message
         .get({ sessionID, messageID }, { signal: requestSignal() })
         .catch(() => undefined)

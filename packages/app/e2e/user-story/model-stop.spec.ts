@@ -486,9 +486,12 @@ for (const release of ["reset", "deletion", "retry"] as const) {
     if (release === "retry") await page.setViewportSize(narrowViewport)
 
     const now = new Date("2026-11-27T02:00:00Z")
+
     if (release !== "retry") await page.clock.install({ time: now })
+
     const directory = "C:/OpenCode/Unidentified limit release"
     const otherSession = "ses_unidentified_release"
+
     const failure = freeLimitFailure({
       sessionID: otherSession,
       directory,
@@ -497,6 +500,7 @@ for (const release of ["reset", "deletion", "retry"] as const) {
       time: now.getTime(),
       retryAfterMs: release === "reset" ? 3_600_000 : undefined,
     })
+
     if (release === "deletion") {
       await page.addInitScript(
         ({ sessionPath, messagePath }) => {
@@ -507,17 +511,21 @@ for (const release of ["reset", "deletion", "retry"] as const) {
 
             const controller = new AbortController()
             setTimeout(() => controller.abort(new DOMException("Request timed out", "TimeoutError")), ms)
+
             return controller.signal
           }
 
           const originalFetch = window.fetch.bind(window)
+
           const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
             const path = new URL(input instanceof Request ? input.url : input, location.href).pathname
             const delay = path === messagePath ? 9_900 : path === sessionPath ? 200 : 0
 
             if (delay) await new Promise<void>((resolve) => setTimeout(resolve, delay))
+
             return originalFetch(input, init)
           }
+
           Object.defineProperty(window, "fetch", { configurable: true, writable: true, value: fetch })
         },
         {
@@ -529,6 +537,7 @@ for (const release of ["reset", "deletion", "retry"] as const) {
 
     const prompts: unknown[] = []
     let deletionChecks = 0
+
     const view = await openSession(page, {
       name: "Неопознанный лимит",
       directory,
@@ -547,15 +556,19 @@ for (const release of ["reset", "deletion", "retry"] as const) {
     const warning = page.getByRole("status").filter({ hasText: "Модель не определена" })
     const send = page.locator('[data-action="composer-submit"]')
     const retry = warning.getByRole("button", { name: "Попробовать снова", exact: true })
+
     if (release === "deletion") await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000))
 
     const failed =
       release !== "deletion"
         ? page.waitForResponse((response) => response.url().includes(failure.message.id) && response.status() === 404)
         : undefined
+
     await view.push([failure.event])
     await failed
+
     if (release === "deletion") await page.clock.runFor(100)
+
     await expect(warning).toBeVisible()
     const draft = "Построй график"
     await view.editor.fill(draft)
@@ -576,6 +589,7 @@ for (const release of ["reset", "deletion", "retry"] as const) {
         .poll(
           async () => {
             await page.clock.runFor(1_000)
+
             return send.isEnabled()
           },
           { intervals: [100] },
@@ -590,6 +604,7 @@ for (const release of ["reset", "deletion", "retry"] as const) {
     }
 
     await expect(warning).toHaveCount(0)
+
     if (release !== "retry") {
       await expect(send).toBeEnabled()
       await send.click()
