@@ -93,6 +93,8 @@ story.describe("message actions menu", () => {
       const menu = page.getByRole("menu")
       await expect(menu.locator("time")).toHaveText("Jan 1, 2025, 12:00 AM")
       await expect(fork).toBeEnabled()
+      await expect(fork).toHaveAccessibleDescription("New conversation with the history up to this point")
+      await expect(fork.getByText("New conversation with the history up to this point", { exact: true })).toBeVisible()
       await expect(copy).toBeEnabled()
       await expect(revert).toBeEnabled()
       // An open menu keeps its chevron in view after the pointer leaves the message.

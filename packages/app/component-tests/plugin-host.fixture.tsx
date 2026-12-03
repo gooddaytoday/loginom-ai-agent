@@ -190,7 +190,7 @@ export async function until(check: () => boolean) {
 
 /** Mounts the real plugin host with one plugin whose every renderer load settles when the test says so. */
 export function mountPluginHost(input?: {
-  builtins: ReadonlySet<string>
+  builtins?: ReadonlySet<string>
   View?: Component
   extra?: readonly Entry[]
   bridge?: Bridge

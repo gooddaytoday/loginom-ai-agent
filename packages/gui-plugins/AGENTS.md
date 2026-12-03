@@ -30,6 +30,9 @@ Built-in features of the desktop and web app, each behind the GUI plugin SDK, `@
 
 ## Host boundary
 
+- `Page` and `TurnPresentation` are built-in only. A completed turn summary can supply a footer for the owning turn. Use `createLatest` for asynchronous footer data to keep the timeline mounted.
+- Use Desktop `reveal(path, { checkOnly: true })` for availability checks and `reveal(path)` to open the location on a user action. Keep focus-triggered checks outside Suspense. Resolve the local export path with `loginom.exports.localFile` for the owning session before calling Desktop.
+
 - Host code must not name a plugin or know its internals: no plugin ids, command ids, DOM selectors, or stored key formats. When the host needs something from plugins, add a generic, documented field to the SDK (for example `PanelTab.file`, `Command.featured`, `Command.section`).
 - Only built-in plugins can contribute to `session.timeline.end` or `session.sidebar.status`. The timeline slot appends content without replacing a tool row; the conversation slot adds a passive status mark.
 - `ShellNavigation` is a built-in-only replacement for the Desktop sidecar's conversation sidebar. Use the live inventory and shell actions from its render input. Draft policy keeps explicit project folders intact, honors cancellation, and discards only unused private workspaces.

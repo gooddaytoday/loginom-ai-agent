@@ -41,6 +41,27 @@ const contributors = "https://api.github.com/repos/anomalyco/opencode/contributo
 
 test.use({ serviceWorkers: "block" })
 
+for (const width of [1440, 390]) {
+  test(`appearance offers a theme selector without upstream documentation (${width})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await mockWorkspace(page, { name: "Appearance", seed: { locale: "ru" } })
+    await page.goto("/settings")
+
+    const settings = page.getByTestId("settings-screen")
+
+    if (width === 390) {
+      await settings.getByRole("button", { name: "Общие", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: "Внешний вид", exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: "Внешний вид", exact: true }).click()
+    }
+
+    await expect(settings.getByRole("heading", { name: "Внешний вид", exact: true })).toBeVisible()
+    await expect(settings.locator('[data-action="settings-theme"]')).toBeEnabled()
+    await expect(settings.locator('a[href*="opencode.ai"]')).toHaveCount(0)
+  })
+}
+
 for (const { width, height, mode, scenario } of [
   { width: 1440, height: 900, mode: "resume", scenario: "resumes the original session (1440)" },
   { width: 390, height: 844, mode: "resume", scenario: "resumes the original session (390)" },
