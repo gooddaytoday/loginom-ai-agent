@@ -297,6 +297,7 @@ export function getConfig() {
   const channel = resolveChannel()
   const appId = Product.channels[channel]
   const packageName = productSlug(channel)
+  const deb = { packageName, depends: debDepends, afterInstall: "scripts/deb-after-install.tpl" }
 
   const base = {
     ...getBase(channel),
@@ -313,7 +314,7 @@ export function getConfig() {
     case "dev": {
       return {
         ...base,
-        deb: { packageName, depends: debDepends, fpm: [...previewCompressionFpm("deb"), metainfoFpm(appId)] },
+        deb: { ...deb, fpm: [...previewCompressionFpm("deb"), metainfoFpm(appId)] },
         rpm: {
           packageName,
           fpm: [rpmNoBuildIdLinksFpm, ...rpmSecretToolFpm, ...previewCompressionFpm("rpm"), metainfoFpm(appId)],
@@ -324,7 +325,7 @@ export function getConfig() {
     case "beta": {
       return {
         ...base,
-        deb: { packageName, depends: debDepends, fpm: [...previewCompressionFpm("deb"), metainfoFpm(appId)] },
+        deb: { ...deb, fpm: [...previewCompressionFpm("deb"), metainfoFpm(appId)] },
         rpm: {
           packageName,
           fpm: [rpmNoBuildIdLinksFpm, ...rpmSecretToolFpm, ...previewCompressionFpm("rpm"), metainfoFpm(appId)],
@@ -336,7 +337,7 @@ export function getConfig() {
       return {
         ...base,
         // Loginom AI Agent (B4.6): the 0.4 icons have no Icon Composer package, so prod keeps the shared ICNS.
-        deb: { packageName, depends: debDepends, fpm: [metainfoFpm(appId)] },
+        deb: { ...deb, fpm: [metainfoFpm(appId)] },
         rpm: { packageName, fpm: [rpmNoBuildIdLinksFpm, ...rpmSecretToolFpm, metainfoFpm(appId)] },
       }
     }

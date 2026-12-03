@@ -197,6 +197,7 @@ function MessageTimelineView(
     props.data.timelineDetail,
     props.session.data,
     () => props.view.key,
+    props.data.pendingInputIDs,
   )
 
   const projection = turns.projection
@@ -245,6 +246,7 @@ function MessageTimelineView(
     projection,
     revealActivity: projection.revealActivity,
     working: () => sessionStatus().type !== "idle",
+    keepToolVisible: turns.keepToolVisible,
     showHeader,
     extraHeaderHeight,
     follow: props.follow,
@@ -319,7 +321,7 @@ function MessageTimelineView(
   const title = props.title.view
 
   command.register(() =>
-    props.active === false || props.hideHeader
+    props.active === false
       ? []
       : [
           {
@@ -327,7 +329,7 @@ function MessageTimelineView(
             category: language.t("command.category.session"),
             title: language.t("command.session.rename"),
             keybind: "ctrl+r",
-            disabled: !sessionID() || !!parentID() || title().editing,
+            disabled: !!props.hideHeader || !sessionID() || !!parentID() || title().editing,
             skip: (event) => pluginScoped(event.target),
             onSelect: props.title.edit,
           },
@@ -826,12 +828,31 @@ function MessageTimelineView(
               {(current) => {
                 const id = () => current().userMessageID
 
+                const footer = () => current().placement === "footer" ? turns.footer(id()) : undefined
+
                 return (
-                  <Show when={turns.description(id())}>
+                  <Show when={footer()?.value ?? turns.description(id())}>
                     {(value) => (
                       <TurnPresentationRow
                         row={current()}
                         value={value()}
+                        turn={{
+                          get serverID() {
+                            return server.key
+                          },
+                          get sessionID() {
+                            return sessionID() ?? ""
+                          },
+                          get messageID() {
+                            return id()
+                          },
+                          get promptIDs() {
+                            return footer()?.prompts ?? []
+                          },
+                          get messages() {
+                            return footer()?.messages ?? []
+                          },
+                        }}
                         open={turns.open(id())}
                         forcedOpen={turns.forcedOpen()}
                         toggle={() => props.turnDisclosure.setOpen(id(), !props.turnDisclosure.open(id()))}

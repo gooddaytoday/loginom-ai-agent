@@ -1,6 +1,7 @@
 import {readPreparedNodeContext, validatePreparedNodeContext} from './node-context.mjs';
 import {captureProcessNodeFocus,restoreProcessNodeFocus} from './process-node-focus.mjs';
 import {NODE_TYPES} from './node-contracts.mjs';
+import {schemaRowCountEvent} from './schema-row-counts.mjs';
 
 const nodeTypesByIcon=Object.fromEntries(Object.values(NODE_TYPES).map(node=>[node.icon_class,node.type]));
 
@@ -127,12 +128,13 @@ export function validateNodeUiAction(action, snapshot, preparedNodeContext) {
   return action;
 }
 
-export function workspaceUiCapability(page, task, readNodeContext, captureProcessFocus, restoreProcessFocus) {
+export function workspaceUiCapability(page, task, readNodeContext, captureProcessFocus, restoreProcessFocus, schemaEvent) {
   // Dispatch time consumes the bound node budget; it cannot restart in the browser.
   const started = Date.now(), deadline = Math.min(task.deadline??Infinity,task.deadline_at??Infinity,
     started + (task.output_settlement_read?.timeout_ms??task.settlement_timeout_ms??task.opening_timeout_ms??15000));
   const trace = [], handles = [];
   const wizardMessageObservations = new WeakSet();
+  let schemaLaunch;
   let postActionRoot;
   let wizardReadback;
   const wizardReadbackErrors={
@@ -245,10 +247,12 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const scanStarted = Date.now(), maxElements = 6000, maxWork = 250000;
     let maxMs = 500;
     let work = 0,scanStage='collect';
+    const scanLimitError = (kind, message) => Object.assign(new Error(message), {
+      code: 'UI_SCAN_LIMIT', limit_kind: kind, scan_stage: scanStage
+    });
     const charge = () => {
       if (++work > maxWork || Date.now() - scanStarted > maxMs) {
-        const error = new Error('Workspace scan budget exceeded; no complete observation or action references were issued');
-        error.code = 'UI_SCAN_LIMIT'; error.limit_kind=work>maxWork?'work':'time'; error.scan_stage=scanStage; throw error;
+        throw scanLimitError(work>maxWork?'work':'time','Workspace scan budget exceeded; no complete observation or action references were issued');
       }
     };
     const stateKey = Symbol.for('loginom-dock.workspace-ui.identity.v1');
@@ -316,7 +320,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const dom = [], seenElements = new Set();
     const include = element => {
       charge(); if (seenElements.has(element)) return;
-      if (dom.length >= maxElements) { const error=new Error('Selected region or global guards exceed the scan budget');error.code='UI_SCAN_LIMIT';error.limit_kind='elements';throw error; }
+      if (dom.length >= maxElements) throw scanLimitError('elements','Selected region or global guards exceed the scan budget');
       seenElements.add(element);dom.push(element);
     };
     const regionSelector='[data-tid$=";FileStorageForm;btnRefresh"],[data-tid$=";btnProduceType;mn"],[data-tid$=";ReplaceColumnsWizard;btnTypeChange;mn"],[data-tid$=";CalcDataWizard;btnCalcMode;mn"],[data-tid="mn"],[data-tid="mnUnionGrid"],[data-tid="mnContextData"],[data-tid="ConsoleForm"],[data-tid="MF;ConsoleForm"],[data-tid$=";FileStorageForm;pnlFileStorage;tbl"],[data-tid$=";PreviewForm;DataSetForm"],[data-tid$=";ViewsForm;BrowseView"],[data-tid$=";ViewsForm"],[data-tid="MF;cntMain;tlbMainToolbar"],[data-tid="MF;MainMenuForm"],[data-tid="MF;cntMain;cntWorkspace;Workspace;t.br"],[role="dialog"],.x-window,.bg-dialog,[role="grid"],table,[role="form"],[data-tid$=";WizrdMCF"],[data-tid$=";boundlist"],[data-tid*=";WizrdMCF;ReformColumnsWizard;pedDataSourceCachingMethod;ValueControl;boundlist-"],[data-tid$=";MapTreeForm;tree"],[data-tid$=";cmpDiagram"],[data-tid$=";pnlWorkarea"],[data-tid$="NavigationBar;NavigationPanel"]';
@@ -392,7 +396,7 @@ export function workspaceUiCapability(page, task, readNodeContext, captureProces
     const walker=discoverRoots ? null : document.createTreeWalker(requestedRoot ?? document.documentElement,1,definitionFilter);
     if (requestedRoot) include(requestedRoot);
     let next, traversed=0;while (walker && (next=walker.nextNode())) {
-      if (++traversed>maxElements) { const error=new Error('DOM traversal exceeds the scan budget');error.code='UI_SCAN_LIMIT';error.limit_kind='traversal';throw error; }
+      if (++traversed>maxElements) throw scanLimitError('traversal','DOM traversal exceeds the scan budget');
       include(next);
     }
     const detailElements=dom.length;
@@ -2516,10 +2520,10 @@ function readRenderedInputMapping(observation) {
       scanStage='import_definitions';
       const columnBase=base+'ColumnDefsTuning;grdSettings;grd-1;normalHeaderCt;';
       const definitionElements=importFieldBase===columnBase
-        ? [...document.querySelectorAll('[data-tid^='+JSON.stringify(columnBase)+']')].filter(e=>{
+        ? [...wizardForms[0].querySelectorAll('[data-tid^='+JSON.stringify(columnBase)+']')].filter(e=>{
           charge();return /^\d{1,4}(?:_[0-4])?$/.test(getTid(e).slice(columnBase.length));}) : all;
       if(importFieldBase===columnBase&&definitionElements.length>6000) {
-        const error=new Error('Import definition inventory exceeds 1000 fields');error.code='UI_SCAN_LIMIT';error.limit_kind='elements';throw error;
+        throw scanLimitError('elements','Import definition inventory exceeds 1000 fields');
       }
       // Native hit-testing also scales with the rendered preview. Allow up
       // to 4 ms per field; generic time and the element/work limits stay fixed.
@@ -4471,8 +4475,8 @@ function readRenderedInputMapping(observation) {
     cacheReadPredicates:!!task.prepared_node_context,definitionPrefix:task.prepared_node_context?.workflow_ref.prefix??null});
     timeout();
     if (observed?.ui_read_failure) {
-      const code=observed.ui_read_failure.code;
-      if(code==='UI_SCAN_LIMIT')record('ui_scan_limit',{limit_kind:observed.ui_read_failure.limit_kind??'unknown',scan_stage:observed.ui_read_failure.scan_stage??'unknown'});
+      const {code,limit_kind='unknown',scan_stage='unknown'}=observed.ui_read_failure;
+      if(code==='UI_SCAN_LIMIT')record('ui_scan_limit',{limit_kind,scan_stage});
       const before=task.snapshot,scroll=task.mode==='act'&&task.action?.verb==='scroll'
         ?before?.ui.elements.find(e=>e.ref===task.action.ref):null;
       const moved=effectPossible&&scroll?.scroll&&trace.find(t=>t.event==='ui_scroll_applied'
@@ -4534,7 +4538,10 @@ function readRenderedInputMapping(observation) {
         }
         return fresh;
       }
-      const messages={UI_SCAN_LIMIT:'Workspace scan budget exceeded; use root discovery and a narrower observation',
+      const scanAdvice=scan_stage==='import_definitions'
+        ? 'the wizard checks all import definitions on every page; reduce the number of source columns before retrying'
+        : 'use root discovery and a narrower observation';
+      const messages={UI_SCAN_LIMIT:`Workspace scan budget exceeded (limit: ${limit_kind}, stage: ${scan_stage}); ${scanAdvice}`,
         UI_ROOT_STALE:'Observed root is detached, hidden, inactive or expired',
         UI_PORT_MENU_VISIBLE:'A port context menu is visible',
         UI_EPOCH_UNAVAILABLE:'DOM mutation tracking is unavailable',UI_OBSERVATION_FAILED:'Browser observation failed'};
@@ -5045,6 +5052,14 @@ function readRenderedInputMapping(observation) {
         record('ui_preconditions_verified', { verb: task.action.verb, refs });
         if(fieldBatch){outcome=await applyWizardFields(current,targets);break action;}
         if(retainedGesture)await checkRetainedGesture();
+        const binding=task.prepared_node_context;
+        if(schemaEvent&&binding&&(task.schema_launch||['finish_wizard','execute_wizard','deactivate_graph_node'].includes(task.action.verb))){
+          const scope={documentId:binding.document_id,origin:task.expected_origin,build:task.expected_build};
+          if(task.schema_launch){
+            schemaLaunch={...scope,binding,operationId:task.operation_id};
+            await page.evaluate(schemaEvent,{...schemaLaunch,...task.schema_launch,kind:'launch',startedAt:Date.now()}).catch(()=>false);
+          }else await page.evaluate(schemaEvent,{...scope,kind:'settings',nodeId:binding.node.node_id}).catch(()=>false);
+        }
         timeout();phase = 'applying'; effectPossible = true;
         const first = targets[0].handle;
         const clickTarget=(clickCount,button)=>clickAt(targets[0],clickCount,button);
@@ -6018,6 +6033,8 @@ function readRenderedInputMapping(observation) {
       try { outcome.output = { ...await readUi(false,false,!wizardReadbackRefused), verification_required: true }; }
       catch { outcome.output = { observation_required: true, verification_required: true }; }
     }
+    if(schemaLaunch&&outcome.status==='SUCCEEDED'&&effectPossible&&cleanupComplete)
+      await page.evaluate(schemaEvent,{...schemaLaunch,kind:'confirmed'}).catch(()=>false);
     return { ...outcome, cleanup_complete: cleanupComplete };
   })();
 }
@@ -6071,6 +6088,7 @@ export function makeWorkspaceUiCode(options, { snapshotArgument = false, downloa
     ...(downloadToastObservation?{download_toast_observation:true}:{}) };
   // Trusted composite operations may supply their own fresh native read after
   // a bounded preparatory gesture. This is not a public tool parameter.
-  if(snapshotArgument)return `async (page, snapshot) => (${workspaceUiCapability.toString()})(page, {...${JSON.stringify(task)},snapshot}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()})`;
-  return `async (page) => (${workspaceUiCapability.toString()})(page, ${JSON.stringify(task)}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()})`;
+  const schemaEvent=task.mode==='act'&&task.prepared_node_context?schemaRowCountEvent.toString():'undefined';
+  if(snapshotArgument)return `async (page, snapshot) => (${workspaceUiCapability.toString()})(page, {...${JSON.stringify(task)},snapshot}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()}, ${schemaEvent})`;
+  return `async (page) => (${workspaceUiCapability.toString()})(page, ${JSON.stringify(task)}, ${readPreparedNodeContext.toString()}, ${captureProcessNodeFocus.toString()}, ${restoreProcessNodeFocus.toString()}, ${schemaEvent})`;
 }

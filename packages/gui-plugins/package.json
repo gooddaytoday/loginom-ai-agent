@@ -7,6 +7,7 @@
   "license": "MIT",
   "exports": {
     "./renderer": "./src/renderer.ts",
+    "./provider-setup": "./src/loginom-gui/model-server-setup.ts",
     "./main": "./src/main.ts",
     "./terminal": "./src/terminal/index.ts",
     "./debug/options": "./src/debug/options.ts",
@@ -16,7 +17,7 @@
   "scripts": {
     "typecheck": "bun check --no-script -b",
     "typecheck:tsc": "tsc -b",
-    "test": "bun test"
+    "test": "bun test --conditions=browser --tsconfig-override tsconfig.test.json"
   },
   "dependencies": {
     "@betteroffice/docx": "0.4.3",

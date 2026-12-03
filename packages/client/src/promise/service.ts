@@ -29,7 +29,7 @@ export async function discover(options: DiscoverOptions = {}) {
 export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
   const timing = ensureTiming(options)
   const deadline = Date.now() + timing.promiseTimeout
-  const pool = contenderPool(timing)
+  const pool = contenderPool(timing, options.parallelStarts)
   let timeouts: { readonly info: Info; readonly count: number } | undefined
   let announced = false
 
@@ -42,7 +42,8 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
     const [command, ...args] = options.command ?? ["opencode", "serve", "--service"]
     if (command === undefined) throw new Error("Missing service command")
     try {
-      return spawnServiceContender(command, args, await PtyHandoff.environment(options.file ?? fallback(), options.env))
+      const env = await PtyHandoff.environment(options.file ?? fallback(), options.env)
+      return spawnServiceContender(command, args, env, options.onStderrLine)
     } catch (cause) {
       throw new Error("Failed to start server", { cause })
     }

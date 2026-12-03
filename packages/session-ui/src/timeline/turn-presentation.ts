@@ -11,6 +11,7 @@ export function createTurnPresentationProjection(input: {
   base: Projection
   presentation: (id: string) => Presentation | undefined
   summaryOwner: (id: string) => string
+  footer: (id: string) => boolean
   open: (id: string) => boolean
   setOpen: (id: string, open: boolean) => void
 }) {
@@ -40,9 +41,9 @@ export function createTurnPresentationProjection(input: {
   const rows = createMemo(() => {
     const native = base.rows()
 
-    const displayed = native.flatMap<TimelineRow.TimelineRow>((row) => {
+    const project = (row: TimelineRow.TimelineRow): TimelineRow.TimelineRow[] => {
       if (Predicate.isTagged(row, "UserMessage") && input.presentation(row.userMessageID))
-        return [row, new TimelineRow.TurnPresentation({ userMessageID: row.userMessageID })]
+        return [row, new TimelineRow.TurnPresentation({ userMessageID: row.userMessageID, placement: "header" })]
 
       if (Predicate.isTagged(row, "Worked") && row.instructions) {
         const owner = input.summaryOwner(row.userMessageID)
@@ -77,6 +78,16 @@ export function createTurnPresentationProjection(input: {
           },
         }),
       ]
+    }
+
+    const displayed = native.flatMap((row, index) => {
+      const projected = project(row)
+      const id = row.userMessageID
+
+      if (native[index + 1]?.userMessageID !== id && input.footer(id))
+        projected.push(new TimelineRow.TurnPresentation({ userMessageID: id, placement: "footer" }))
+
+      return projected
     })
 
     return displayed.length === native.length && displayed.every((row, index) => row === native[index])

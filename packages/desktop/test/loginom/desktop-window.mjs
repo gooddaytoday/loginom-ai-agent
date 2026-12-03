@@ -1,11 +1,14 @@
 import { execFile } from "node:child_process"
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { readFileSync } from "node:fs"
+import { copyFile, cp, glob, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { after, before, test } from "node:test"
 import { promisify } from "node:util"
+import { TextWriter, Uint8ArrayReader, ZipReader } from "@zip.js/zip.js"
 import { _electron, expect } from "@playwright/test"
 
 const desktop = resolve(import.meta.dirname, "../..")
@@ -18,6 +21,8 @@ const startupFailure = "Test service could not initialize storage"
 
 const timeout = 60_000
 const homeTitle = /^(Create a session to get started|Создайте (сессию|разговор), чтобы начать)$/
+const settingsLabel = /^(Settings|Настройки)$/
+const desktopSidebar = "#vertical-tabs-sidebar"
 
 const expectWindow = expect.configure({ timeout })
 
@@ -25,10 +30,20 @@ const require = createRequire(import.meta.url)
 
 function alive(pid) {
   try {
+    if (process.platform === "linux") {
+      // Signal 0 still succeeds after the process has exited but before it is reaped.
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+      const state = stat[stat.lastIndexOf(")") + 2]
+
+      return state !== "Z" && state !== "X"
+    }
+
     process.kill(pid, 0)
+
     return true
   } catch (error) {
-    if (error.code !== "ESRCH") throw error
+    if (error.code !== "ESRCH" && error.code !== "ENOENT") throw error
+
     return false
   }
 }
@@ -73,17 +88,20 @@ after(async () => {
   if (build) await rm(build, { recursive: true, force: true })
 })
 
-async function launch(t, { failStartup = false, missingCli = false } = {}) {
-  const profile = await mkdtemp(join(build, "p-"))
+async function launch(t, { failStartup = false, missingCli = false, prepareProfile, existingProfile } = {}) {
+  const profile = existingProfile ?? await mkdtemp(join(build, "p-"))
   const home = join(profile, "home")
   // Chromium places a Unix-domain socket below TMPDIR, so keep the path short.
   const tmp = join(profile, "t")
   const runtime = join(profile, "runtime")
   const userData = join(profile, "desktop")
   const servicePids = join(profile, "service-pids")
-  await Promise.all([home, tmp, runtime, userData].map((directory) => mkdir(directory, { mode: 0o700 })))
-  // An existing Desktop profile starts at Home instead of creating an onboarding draft.
-  await writeFile(join(userData, "loginom-ai-agent.settings"), "{}")
+  if (!existingProfile) {
+    await Promise.all([home, tmp, runtime, userData].map((directory) => mkdir(directory, { mode: 0o700 })))
+    // An existing Desktop profile starts at Home instead of creating an onboarding draft.
+    await writeFile(join(userData, "loginom-ai-agent.settings"), "{}")
+    await prepareProfile?.(profile)
+  }
 
   const app = await _electron.launch({
     executablePath: require("electron"),
@@ -108,6 +126,7 @@ async function launch(t, { failStartup = false, missingCli = false } = {}) {
       LOGINOM_AI_AGENT_DESKTOP_REMOTE_DEBUGGING_PORT: "0",
       ...(missingCli ? {} : { LOGINOM_AI_AGENT_DESKTOP_CLI_DEV: join(build, "cli") }),
       LOGINOM_AI_AGENT_VERSION: version,
+      LOGINOM_AI_AGENT_DISABLE_CHANNEL_DB: "1",
       LOGINOM_AI_AGENT_DISABLE_MODELS_FETCH: "1",
       LOGINOM_AI_AGENT_DISABLE_FREE_MODELS: "1",
       LOGINOM_AI_AGENT_CONFIG_CONTENT: JSON.stringify({
@@ -133,74 +152,79 @@ async function launch(t, { failStartup = false, missingCli = false } = {}) {
   const page = await app.firstWindow({ timeout })
   page.setDefaultTimeout(timeout)
 
-  return { app, page, home, servicePids }
+  return { app, page, home, servicePids, profile }
 }
 
-test(
-  "settings-ux: check and save Loginom settings",
-  {
-    skip: "LAB-2130 (C2.1): the Loginom settings page and connection RPC are still in review",
-  },
-  async (t) => {
-    const { page } = await launch(t)
-    const url = "https://loginom.example.invalid/"
-    const rpc = "**/api/rpc/loginom.connection/*"
-    let username = "user"
-    let revision = 0
+test("settings-ux: open Loginom from the sidebar, check and save settings", async (t) => {
+  const { page } = await launch(t)
+  const url = "https://loginom.example.invalid/"
+  const rpc = "**/api/rpc/loginom.connection/*"
+  let username = "user"
+  let revision = 0
 
-    const status = () => ({
-      url,
-      username,
-      folder: `/${username}`,
-      revision,
-      generation: revision,
-      state: revision ? "ready" : "unconfigured",
-      hasPassword: false,
-      failed: false,
+  const status = () => ({
+    url,
+    username,
+    folder: `/${username}`,
+    revision,
+    generation: revision,
+    state: revision ? "ready" : "unconfigured",
+    hasPassword: false,
+    failed: false,
+  })
+
+  await page.route(rpc, async (route) => {
+    const request = route.request()
+
+    if (request.method() !== "POST") return route.continue()
+    const method = new URL(request.url()).pathname.split("/").at(-1)
+    let value
+
+    if (method === "status") value = status()
+    else if (method === "check") {
+      expect(request.postDataJSON()).toMatchObject({ input: { url, username: "analyst", revision: 0 } })
+      value = { validationId: "checked", expiresAt: Date.now() + timeout }
+    } else if (method === "save") {
+      expect(request.postDataJSON()).toMatchObject({ input: { revision: 0, validationId: "checked" } })
+      username = "analyst"
+      revision = 1
+      value = status()
+    } else return route.abort()
+    await route.fulfill({
+      headers: { "access-control-allow-origin": "*" },
+      json: { output: { ok: true, value } },
     })
+  })
 
-    await page.route(rpc, async (route) => {
-      const request = route.request()
+  const openSettings = async (sidebar) => {
+    const entry = sidebar.getByRole("button", { name: settingsLabel })
+    await expectWindow(entry).toBeVisible()
+    const gap = await entry.evaluate((button) => innerHeight - button.getBoundingClientRect().bottom)
+    expect(gap).toBeLessThan(40)
+    await entry.click()
+  }
 
-      if (request.method() !== "POST") return route.continue()
-      const method = new URL(request.url()).pathname.split("/").at(-1)
-      let value
-
-      if (method === "status") value = status()
-      else if (method === "check") {
-        expect(request.postDataJSON()).toMatchObject({ input: { url, username: "analyst", revision: 0 } })
-        value = { validationId: "checked", expiresAt: Date.now() + timeout }
-      } else if (method === "save") {
-        expect(request.postDataJSON()).toMatchObject({ input: { revision: 0, validationId: "checked" } })
-        username = "analyst"
-        revision = 1
-        value = status()
-      } else return route.abort()
-      await route.fulfill({
-        headers: { "access-control-allow-origin": "*" },
-        json: { output: { ok: true, value } },
-      })
-    })
-
-    const openLoginom = async () => {
-      await page.getByRole("button", { name: "Settings", exact: true }).click()
-      await page.getByRole("tab", { name: "Loginom", exact: true }).click()
-
-      return page.getByRole("tabpanel", { name: "Loginom", exact: true })
-    }
-
-    const settings = await openLoginom()
-    const user = settings.getByRole("textbox", { name: "Username" })
-    await expectWindow(user).toHaveValue("user")
-    await user.fill("analyst")
-    await settings.getByRole("button", { name: "Check", exact: true }).click()
-    await expectWindow(settings.getByText("Checked, not yet saved")).toBeVisible()
-    await settings.getByRole("button", { name: "Save", exact: true }).click()
-    await expectWindow(settings.getByText("Connected as analyst · folder /analyst")).toBeVisible()
-    await page.getByRole("button", { name: "Home", exact: true }).click()
-    await expectWindow((await openLoginom()).getByRole("textbox", { name: "Username" })).toHaveValue("analyst")
-  },
-)
+  await openSettings(page.locator(desktopSidebar))
+  await page.getByRole("tab", { name: "Loginom", exact: true }).click()
+  const settings = page.getByRole("tabpanel", { name: "Loginom", exact: true })
+  const user = settings.getByRole("textbox", { name: /^(Username|Пользователь)$/ })
+  await expectWindow(user).toHaveValue("user")
+  await user.fill("analyst")
+  await settings.getByRole("button", { name: /^(Check|Проверить)$/ }).click()
+  await expectWindow(settings.getByText(/^(Checked, not yet saved|Проверено, ещё не сохранено)$/)).toBeVisible()
+  await settings.getByRole("button", { name: /^(Save|Сохранить)$/ }).click()
+  await expectWindow(
+    settings.getByText(/^(Connected as analyst · folder|Подключён как analyst · папка) \/analyst$/),
+  ).toBeVisible()
+  await page.getByRole("button", { name: /^(Back to app|Назад в приложение)$/ }).click()
+  await page.setViewportSize({ width: 640, height: 800 })
+  const tabsLabel = /^(Tabs|Вкладки)$/
+  await page.getByRole("button", { name: tabsLabel }).click()
+  await openSettings(page.getByRole("dialog", { name: tabsLabel }))
+  await page.getByTestId("settings-screen").getByRole("button", { name: /^(General|Общие)$/ }).click()
+  await page.getByRole("menuitemradio", { name: "Loginom", exact: true }).click()
+  await expectWindow(user).toHaveValue("analyst")
+})
 
 test("recovery-ui: the same window reconnects after the service crashes", async (t) => {
   const { page, servicePids } = await launch(t)
@@ -225,8 +249,8 @@ test("recovery-ui: the same window reconnects after the service crashes", async 
   )
 
   await Promise.all([reconnected, Promise.resolve().then(() => process.kill(pid, "SIGKILL"))])
-  const sidebar = page.locator('[data-slot="vertical-tabs-sidebar"]')
-  await sidebar.getByRole("button", { name: /^(Settings|Настройки)$/ }).click({ timeout })
+  const sidebar = page.locator(desktopSidebar)
+  await sidebar.getByRole("button", { name: settingsLabel }).click({ timeout })
   await expectWindow(page.getByTestId("settings-screen")).toBeVisible()
   await sidebar.getByRole("button", { name: /^(Home|Главная)$/ }).click()
   await expectWindow(ready).toBeVisible()
@@ -242,6 +266,243 @@ test("startup-failure: the window explains why the local service did not start",
   )
 })
 
+for (const copy of [
+  {
+    locale: "ru",
+    heading: "Не удалось перенести данные из прежней версии",
+    preserved: "Данные прежней версии не изменены.",
+    guide: "Как вернуться на 0.4.x",
+    anchor: "если-нужно-вернуться-на-04x",
+    buttons: ["Выгрузить диагностику", "Открыть папку данных", "Закрыть"],
+    exported: "Диагностика сохранена",
+    recent: "Недавние разговоры",
+  },
+  {
+    locale: "en",
+    heading: "Could not transfer data from the previous version",
+    preserved: "The data from the previous version is unchanged.",
+    guide: "Guide to returning to version 0.4.x",
+    anchor: "how-to-return-to-version-04x",
+    buttons: ["Export diagnostics", "Open data folder", "Close"],
+    exported: "Diagnostics saved to",
+    recent: "Recent sessions",
+  },
+]) {
+  test(`legacy migration recovery opens the ${copy.locale} guide and allows a deliberate retry`, (t) =>
+    checkLegacyMigrationRecovery(t, copy),
+  )
+}
+
+async function checkLegacyMigrationRecovery(t, copy) {
+  let directory
+  let source
+  let original
+  let saved
+
+  const { app, page, home, servicePids, profile } = await launch(t, {
+    async prepareProfile(profile) {
+      await writeFile(
+        join(profile, "desktop", "opencode.global.dat"),
+        JSON.stringify({ language: { locale: copy.locale } }),
+      )
+      directory = join(profile, "data", "loginom-ai-agent-dev")
+      source = join(directory, "loginom-ai-agent.db")
+      await mkdir(directory, { recursive: true })
+      const fixture = await readFile(join(cli, "../server/test/fixture/legacy/0.4.sql"), "utf8")
+      saved = join(profile, "saved-0.4.db")
+      const db = new DatabaseSync(saved)
+      try {
+        db.exec(fixture)
+      } finally {
+        db.close()
+      }
+
+      await copyFile(saved, source)
+      const broken = new DatabaseSync(source)
+      try {
+        broken.exec("ALTER TABLE session DROP COLUMN title")
+      } finally {
+        broken.close()
+      }
+
+      original = await readFile(source)
+    },
+  })
+
+  const heading = page.getByRole("heading", { name: copy.heading })
+  await expectWindow(heading).toBeVisible()
+  await expectWindow(page.getByText(copy.preserved)).toBeVisible()
+  await expectWindow(page.getByText(source, { exact: true })).toBeVisible()
+  const guide = page.getByRole("link", { name: copy.guide })
+  await expectWindow(guide).toBeVisible()
+  const guideUrl = new URL(await guide.getAttribute("href"))
+  expect(guideUrl.pathname).toMatch(/\/docs\/release\/upgrade-from-0\.4\.md$/)
+  expect(decodeURIComponent(guideUrl.hash)).toBe(`#${copy.anchor}`)
+  const buttons = page.getByRole("button")
+  await expectWindow(buttons).toHaveText(copy.buttons)
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    await expectWindow(buttons.last()).toBeInViewport()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  }
+
+  const [exportLabel, openLabel, closeLabel] = copy.buttons
+  await app.evaluate(({ app, shell }, home) => {
+    app.setPath("downloads", home)
+    // Observe the OS handoff on the test display.
+    shell.openExternal = async (target) => {
+      globalThis.migrationOpenedGuide = target
+    }
+    shell.openPath = async (target) => {
+      globalThis.migrationOpenedFolder = target
+
+      return ""
+    }
+
+    shell.showItemInFolder = (target) => {
+      globalThis.migrationExportedArchive = target
+    }
+  }, home)
+
+  await guide.click()
+  await expect.poll(() => app.evaluate(() => globalThis.migrationOpenedGuide)).toBe(guideUrl.href)
+
+  await page.getByRole("button", { name: openLabel }).click()
+  await expect.poll(() => app.evaluate(() => globalThis.migrationOpenedFolder)).toBe(directory)
+
+  await page.getByRole("button", { name: exportLabel }).click()
+  await expectWindow(page.getByRole("status")).toContainText(copy.exported)
+  const archive = await app.evaluate(() => globalThis.migrationExportedArchive)
+  const zip = new ZipReader(new Uint8ArrayReader(Uint8Array.from(await readFile(archive))))
+
+  try {
+    const logs = (await zip.getEntries()).filter((entry) => !entry.directory && entry.filename.endsWith(".log"))
+    const contents = await Promise.all(logs.map((entry) => entry.getData(new TextWriter())))
+    expect(contents.join("\n")).toContain("no such column: title")
+  } finally {
+    await zip.close()
+  }
+
+  // Reload requests startup again through IPC but must only show the previous failure.
+  await page.reload()
+  await expectWindow(heading).toBeVisible()
+  expect((await readFile(servicePids, "utf8")).trim().split("\n")).toHaveLength(1)
+  expect(await readFile(source)).toEqual(original)
+  const desktop = app.process()
+  await page.getByRole("button", { name: closeLabel, exact: true }).click()
+  await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
+
+  const { app: restartedApp, page: restarted } = await launch(t, { existingProfile: profile })
+  await expectWindow(restarted.getByRole("heading", { name: copy.heading })).toBeVisible()
+  await expectWindow(restarted.getByText(copy.preserved)).toBeVisible()
+  expect((await readFile(servicePids, "utf8")).trim().split("\n")).toHaveLength(2)
+  expect(await readFile(source)).toEqual(original)
+  const crashes = []
+  for await (const file of glob("desktop/logs/**/crash.log", { cwd: profile }))
+    crashes.push(await readFile(join(profile, file), "utf8"))
+
+  expect(crashes.join("\n")).toContain("The previous migration did not finish")
+  expect(crashes.join("\n")).toContain("no such column: title")
+
+  await restartedApp.close()
+
+  const failed = join(profile, "failed-migration")
+  await cp(directory, failed, { recursive: true })
+  await copyFile(saved, source)
+  const restored = new DatabaseSync(source)
+  let conversations
+  try {
+    restored.exec("UPDATE session SET title = 'Updated in 0.4 ' || id")
+    conversations = restored.prepare("SELECT id, title FROM session ORDER BY id").all()
+  } finally {
+    restored.close()
+  }
+  expect(conversations).toHaveLength(4)
+
+  const backup = join(directory, "loginom-ai-agent.v1-backup.db")
+  const attempt = source + ".migration-attempt.json"
+  const { app: blockedApp, page: blocked } = await launch(t, { existingProfile: profile })
+  await expectWindow(blocked.getByRole("heading", { name: copy.heading })).toBeVisible()
+  await expectWindow(blocked.getByText(copy.preserved)).toHaveCount(0)
+  await expect(readFile(backup)).rejects.toMatchObject({ code: "ENOENT" })
+  await blockedApp.close()
+
+  const beforeRetry = join(profile, "before-retry")
+  await cp(directory, beforeRetry, { recursive: true })
+  await rename(attempt, join(failed, "archived-migration-attempt.json"))
+  const { page: recovered } = await launch(t, { existingProfile: profile })
+  const recent = recovered.getByRole("region", { name: copy.recent })
+  for (const { title } of conversations) {
+    await expectWindow(recent.getByText(title, { exact: true })).toBeVisible()
+  }
+
+  const migrated = new DatabaseSync(source, { readOnly: true })
+  try {
+    expect(migrated.prepare("SELECT id, title FROM session_v2 ORDER BY id").all()).toEqual(conversations)
+  } finally {
+    migrated.close()
+  }
+  expect(await readFile(backup)).toEqual(await readFile(join(beforeRetry, "loginom-ai-agent.db")))
+  await expect(readFile(attempt)).rejects.toMatchObject({ code: "ENOENT" })
+}
+
+test("legacy migration failure lists split SQLite files and asks to save the profile", async (t) => {
+  const { page } = await launch(t, {
+    async prepareProfile(profile) {
+      const directory = join(profile, "data", "loginom-ai-agent-dev")
+      const donor = join(profile, "donor.db")
+      const source = join(directory, "loginom-ai-agent.db")
+      await mkdir(directory, { recursive: true })
+      const fixture = await readFile(join(cli, "../server/test/fixture/legacy/0.4.sql"), "utf8")
+      const db = new DatabaseSync(donor)
+
+      try {
+        db.exec(fixture)
+        db.exec("PRAGMA journal_mode = WAL; UPDATE session SET slug = 'only-in-wal'")
+        await copyFile(donor, source)
+        await copyFile(donor + "-shm", source + "-shm")
+        await copyFile(donor + "-wal", source + "-wal")
+      } finally {
+        db.close()
+      }
+
+      await rename(source + "-wal", join(directory, "loginom-ai-agent.v1-backup.db-wal"))
+    },
+  })
+
+  await expectWindow(page.getByRole("heading", { name: "Не удалось перенести данные из прежней версии" })).toBeVisible()
+  await expectWindow(page.getByText("Данные прежней версии не изменены.")).toHaveCount(0)
+  await expectWindow(page.getByText(/сохраните копию всей папки данных/)).toBeVisible()
+  await expectWindow(page.getByRole("link", { name: "Как вернуться на 0.4.x" })).toHaveAttribute(
+    "href",
+    /\/docs\/release\/upgrade-from-0\.4\.md#если-нужно-вернуться-на-04x$/,
+  )
+  await expectWindow(page.getByRole("listitem")).toHaveText([
+    "loginom-ai-agent.db",
+    "loginom-ai-agent.db-shm",
+    "loginom-ai-agent.v1-backup.db-wal",
+  ])
+})
+
+test("unreadable SQLite shows its path and advice to save the profile", async (t) => {
+  let source
+  const { page } = await launch(t, {
+    async prepareProfile(profile) {
+      const directory = join(profile, "data", "loginom-ai-agent-dev")
+      source = join(directory, "loginom-ai-agent.db")
+      await mkdir(directory, { recursive: true })
+      await writeFile(source, "not a database")
+    },
+  })
+
+  await expectWindow(page.getByRole("heading", { name: "Не удалось прочитать файл базы данных" })).toBeVisible()
+  await expectWindow(page.getByText(source, { exact: true })).toBeVisible()
+  await expectWindow(page.getByText(/сохраните копию всей папки данных/)).toBeVisible()
+  await expectWindow(page.getByRole("button", { name: "Выгрузить диагностику" })).toBeVisible()
+  expect(await readFile(source, "utf8")).toBe("not a database")
+})
+
 async function checkQuit(t, exercise) {
   const { app, page, home, servicePids } = await launch(t)
   const desktop = app.process()
@@ -250,7 +511,7 @@ async function checkQuit(t, exercise) {
     const service = Number((await readFile(servicePids, "utf8")).trim().split("\n").at(-1))
     expect(Number.isSafeInteger(service) && service > 1 && alive(service)).toBe(true)
     const window = await app.browserWindow(page)
-    await exercise({ app, page, home, close: () => window.evaluate((win) => win.close()) })
+    await exercise({ app, page, home, service, close: () => window.evaluate((win) => win.close()) })
     await expect.poll(() => desktop.exitCode, { timeout: 20_000 }).toBe(0)
     expect(alive(service)).toBe(false)
   } finally {
@@ -263,7 +524,7 @@ test("LIFE-01: closing Desktop without packages also stops its service", (t) =>
 )
 
 test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice when inventory fails", (t) =>
-  checkQuit(t, async ({ app, page, home, close }) => {
+  checkQuit(t, async ({ app, page, home, service, close }) => {
     await app.evaluate((_electron, directory) => {
       const fetchFromMain = globalThis.fetch
       globalThis.failPackageInventory = false
@@ -290,6 +551,28 @@ test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice whe
       return next
     }
 
+    async function choose(dialog, name) {
+      const button = dialog.getByRole("button", { name })
+      await expectWindow(button).toBeEnabled()
+      const box = await button.boundingBox()
+      expect(box).not.toBeNull()
+      const modal = await app.browserWindow(dialog)
+      // The click closes the dialog. Send it from the main process so its reply survives the modal.
+      await Promise.all([
+        dialog.waitForEvent("close", { timeout }),
+        modal.evaluate((win, { x, y, width, height }) => {
+          const click = {
+            x: Math.round(x + width / 2),
+            y: Math.round(y + height / 2),
+            button: "left",
+            clickCount: 1,
+          }
+          win.webContents.sendInputEvent({ ...click, type: "mouseDown" })
+          win.webContents.sendInputEvent({ ...click, type: "mouseUp" })
+        }, box),
+      ])
+    }
+
     const cancel = /^(Cancel|Отмена)$/
     const dirty = await prompt()
     await expectWindow(dirty.getByText(/fixture\.lgp.*Quit fixture/)).toBeVisible()
@@ -298,15 +581,16 @@ test("LIFE-01: Desktop prompts for known unsaved changes and offers a choice whe
       /^(Close Without Saving|Закрыть без сохранения)$/,
       cancel,
     ])
-    await Promise.all([dirty.waitForEvent("close"), dirty.getByRole("button", { name: cancel }).click()])
+    await choose(dirty, cancel)
     await expectWindow(page.getByText(homeTitle)).toBeVisible()
+    expect(alive(service)).toBe(true)
 
     await app.evaluate(() => { globalThis.failPackageInventory = true })
     const unknown = await prompt()
     const quitUnchecked = /^(Quit Without Checking|Выйти без проверки)$/
     await expectWindow(unknown.getByRole("button")).toHaveText([quitUnchecked, cancel])
     await expectWindow(unknown.getByRole("button", { name: cancel })).toBeFocused()
-    await unknown.getByRole("button", { name: quitUnchecked }).click()
+    await choose(unknown, quitUnchecked)
   }),
 )
 

@@ -27,6 +27,8 @@ export function withStepFields(reply, fields) {
 
 const saveMismatch=receipt=>receipt?.error?.code==='SAVE_RESULT_MISMATCH';
 const failedWithCleanup=receipt=>receipt?.status==='FAILED'&&receipt.cleanup_complete===true&&!saveMismatch(receipt);
+const provedNodeRelease=(step,receipt)=>!step.save&&failedWithCleanup(receipt)&&receipt.action_key==='node.apply'
+  &&receipt.output?.checkpoint_kind==='local_node_released';
 const noEffect=receipt=>!saveMismatch(receipt)&&['NOT_APPLIED','FAILED'].includes(receipt?.status)
   &&receipt.effect_possible===false&&receipt.cleanup_complete===true;
 // Declining the exact overwrite prompt proves that Save did not write the file.
@@ -163,10 +165,10 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
         step.outcome='not_applied';
       } else {
         step.outcome='check_required';
-        step.reason='unknown_write';
+        step.reason=provedNodeRelease(step,current)?'released_unverified':'unknown_write';
       }
       if(step.outcome==='check_required'){
-        if(failedWithCleanup(current)&&!unsettled()&&step.reason!=='graph_conflict')
+        if(failedWithCleanup(current)&&!unsettled()&&step.reason==='unknown_write')
           step.reason='partial_effect';
         else blocked=step;
       }
@@ -180,9 +182,12 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
       if(released)step.releasedReceipt=current;
       // Inspection can recheck a window that was changing after a confirmed release,
       // and its offered continuation needs the same window check as the Desktop RPC.
-      if(released||name==='dock_operation_inspect'&&(step.retainedDraftChanged||step.releasedReceipt===current&&current||offersResume(reply,id))){
+      const advice=step.name==='dock_node_apply'&&inspected===undefined&&name==='dock_operation_inspect'
+        ?replyReceipt(reply,id)?.output?.next_steps:undefined;
+      if(released||name==='dock_operation_inspect'&&(step.retainedDraftChanged||step.releasedReceipt===current&&current
+        ||offersResume(reply,id)||advice?.some(next=>next.tool==='dock_operation_inspect'))){
         await check(id,signal);
-        if(step.retainedDraftChanged&&blocked!==step&&inspectReleasedDraft)
+        if(name==='dock_operation_inspect'&&step.outcome==='released'&&inspectReleasedDraft)
           reply=await inspectReleasedDraft(id,signal).catch(()=>reply);
       }
     }
@@ -230,9 +235,12 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
     // Grant permission only while the whole observed window still agrees.
     const second=await read();
     if(!sameWindow(first,second)||!sameScope(scope,workspace())||signal.aborted)return unavailable;
-    if(step.retainedDraftChanged&&blocked===step&&quiet(second)&&settleEditedDraft
-      &&await settleEditedDraft(id,second.graph,signal,async()=>sameWindow(second,await read())).catch(()=>false)){
-      step.reason='partial_effect';
+    const releasedDraft=blocked===step&&quiet(second)&&!released&&!completedReceipt&&!clean&&settleEditedDraft
+      &&await settleEditedDraft(id,second.graph,signal,async()=>sameWindow(second,await read())).catch(()=>false);
+    if(releasedDraft){
+      refuseDraft(step);
+      step.outcome='released';
+      step.reason=releasedDraft;
       blocked=undefined;
     }
     if(released){
@@ -243,6 +251,8 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
         delete step.reason;
       }else{
         step.reason='partial_effect';
+        // A release proves the workspace can accept new writes. The original effect remains uncertain.
+        if(provedNodeRelease(step,released))step.outcome='released';
         blocked=undefined;
       }
     }

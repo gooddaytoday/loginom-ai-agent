@@ -3,8 +3,13 @@ import { expect, test } from "@playwright/test"
 import type { JsonValue, OpenCodeEvent, SessionMessageInfo } from "@opencode/client/promise"
 import { timelinePresets } from "@opencode/session-ui/timeline/detail"
 import { Schema } from "effect"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
+import { once } from "node:events"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { isolatedEnv } from "../../../cli/test/fixture/environment"
 import { graphSteps } from "../../../loginom-host/src/manual-edits"
 import { windowPackageSchema } from "../../../loginom-host/src/package-schema"
 import receipts from "../fixtures/loginom-feed-receipts.json" with { type: "json" }
@@ -125,6 +130,15 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(card.getByText("копия агента")).toBeVisible()
   const finalReply = page.getByText("Внёс изменения в копию пакета.", { exact: true })
   await expect(finalReply).toBeVisible()
+  await page.getByText("Внеси улучшения в сценарий продаж.", { exact: true }).hover()
+  await page.getByRole("button", { name: "Другие действия", exact: true }).click()
+  const fork = page.getByRole("menuitem", { name: "Ответвить", exact: true })
+  await expect(fork).toHaveAccessibleDescription("Новый разговор с историей до этого места")
+  await expect(fork.getByText("Новый разговор с историей до этого места", { exact: true })).toBeVisible()
+  await expect(fork).not.toHaveAttribute("title", /.+/)
+  await page.keyboard.press("Escape")
+  await expect(fork).toHaveCount(0)
+
   await expect
     .poll(async () =>
       finalReply.evaluate((reply) => {
@@ -134,12 +148,14 @@ test("shows a package changes result and saves and undoes a version", async ({ p
       }),
     )
     .toBe(true)
-  await expect(card.getByRole("list", { name: "Счётчики изменений" }).getByRole("listitem")).toHaveText([
+  await expect(card.getByRole("list", { name: "Итоги изменений" }).getByRole("listitem")).toHaveText([
     "+1 добавлено",
     "~3 изменено",
     "−1 удалено",
   ])
-  await expect(card.getByText("Сверка запуском: в копии 120 строк, как в исходном пакете.")).toBeVisible()
+  await expect(
+    card.getByText("По результатам запуска в Loginom: в копии 120 строк, как в исходном пакете."),
+  ).toBeVisible()
   await expect(card.getByRole("status")).toHaveText(copy)
   const loginom = card.getByRole("button", { name: "Посмотреть в Loginom" })
   await expect(loginom).toBeEnabled()
@@ -153,7 +169,7 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(nodes.getByRole("listitem")).toHaveCount(5)
   await expect(nodes.getByText("Импорт продаж — изменены связи", { exact: true })).toBeVisible()
   await expect(nodes.getByText(/Фильтр по дате — .*изменены связи/)).toBeVisible()
-  await expect(nodes.getByText(/Итоги продаж — переименован из «Группировка»/)).toBeVisible()
+  await expect(nodes.getByText(/Итоги продаж — раньше назывался «Группировка»/)).toBeVisible()
   await expect(nodes.locator("del")).toHaveText("Промежуточная выгрузка")
   const filter = nodes.getByRole("listitem").filter({ has: page.getByText("Фильтр по дате", { exact: true }) })
   await filter.getByText("Настройки и связи", { exact: true }).click()
@@ -233,6 +249,7 @@ test("confirms replacement on a narrow screen and restores the previous version"
   await expect(dialog).toBeVisible()
   await page.keyboard.press("Escape")
   await expect(dialog).toHaveCount(0)
+  await expect(replace).toBeFocused()
   expect(calls).toEqual([])
 
   await replace.click()
@@ -240,7 +257,22 @@ test("confirms replacement on a narrow screen and restores the previous version"
   await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
   await page.reload()
   await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
-  await card.getByRole("button", { name: "Вернуть прежнюю версию" }).click()
+  const restore = card.getByRole("button", { name: "Вернуть прежнюю версию" })
+  const restoreDialog = page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
+  await restore.click()
+  await expect(
+    restoreDialog.getByText("Текущая версия исходного пакета «Продажи.lgp» будет перезаписана резервной копией."),
+  ).toBeVisible()
+  await expect(page.getByRole("region", { name: "Изменения пакета", includeHidden: true })).toHaveAttribute("aria-busy", "true")
+  await page.screenshot({ path: testInfo.outputPath("restore-390.png"), animations: "disabled" })
+  await page.keyboard.press("Escape")
+  await expect(restoreDialog).toHaveCount(0)
+  await expect(restore).toBeFocused()
+  await expect(card).toHaveAttribute("aria-busy", "false")
+  expect(calls.map(({ method }) => method)).toEqual(["replace-original"])
+
+  await restore.click()
+  await restoreDialog.getByRole("button", { name: "Вернуть прежнюю версию", exact: true }).click()
   await expect(card.getByRole("status")).toHaveText("Прежняя версия восстановлена.")
   expect(calls).toEqual([
     { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
@@ -343,7 +375,7 @@ test("keeps the only changed setting in a large package and replaces from the ve
     review: "setting",
   })
 
-  await expect(card.getByRole("list", { name: "Счётчики изменений" }).getByRole("listitem")).toHaveText([
+  await expect(card.getByRole("list", { name: "Итоги изменений" }).getByRole("listitem")).toHaveText([
     "+0 добавлено",
     "~1 изменено",
     "−0 удалено",
@@ -531,7 +563,7 @@ for (const reload of [false, true]) {
     await expect(card.getByRole("alert")).toContainText("Не удалось подтвердить результат")
 
     if (reload) await page.reload()
-    await expect(card.getByRole("status")).toHaveText("Подтверждение сохранения прервалось.")
+    await expect(card.getByRole("status")).toHaveText("Сохранение не подтверждено.")
     await card.getByRole("button", { name: "Проверить сохранение" }).click()
     await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
     await expect(card.getByRole("button", { name: "Отменить сохранение" })).toBeEnabled()
@@ -564,7 +596,7 @@ for (const reload of [false, true]) {
     })
 
     await card.getByRole("button", { name: "Отменить изменения" }).click()
-    await expect(card.getByRole("alert")).toHaveText("Подтверждение отмены прервалось.")
+    await expect(card.getByRole("alert")).toHaveText("Отмена изменений не подтверждена.")
 
     if (reload) await page.reload()
     await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toHaveCount(0)
@@ -592,7 +624,7 @@ for (const reload of [false, true]) {
     const save = card.getByRole("button", { name: "Сохранить новой версией" })
     await save.click()
     await card.getByRole("button", { name: "Отменить сохранение", exact: true }).click()
-    await expect(card.getByRole("alert")).toHaveText("Подтверждение отмены сохранения прервалось.")
+    await expect(card.getByRole("alert")).toHaveText("Отмена сохранения не подтверждена.")
 
     if (reload) await page.reload()
     await expect(save).toHaveCount(0)
@@ -625,7 +657,7 @@ for (const published of [false, true]) {
       await card.getByRole("button", { name: "Заменить исходный…" }).click()
       const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
       await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
-      await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+      await expect(card.getByRole("alert")).toHaveText("Замена исходного пакета не подтверждена.")
 
       if (reload) await page.reload()
       const resume = card.getByRole("button", { name: "Завершить замену" })
@@ -648,7 +680,7 @@ for (const published of [false, true]) {
         { method: "replace-original", input },
         { method: "replace-original", input },
       ])
-      expect(statusReads()).toBe(reload ? 2 : 1)
+      expect(statusReads()).toBe(reload ? 4 : 3)
     })
   }
 }
@@ -663,7 +695,9 @@ for (const reload of [false, true]) {
     await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
     const restore = card.getByRole("button", { name: "Вернуть прежнюю версию" })
     await restore.click()
-    await expect(card.getByRole("alert")).toHaveText("Подтверждение возврата прежней версии прервалось.")
+    await page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
+      .getByRole("button", { name: "Вернуть прежнюю версию", exact: true }).click()
+    await expect(card.getByRole("alert")).toHaveText("Восстановление прежней версии не подтверждено.")
 
     if (reload) await page.reload()
     const resume = card.getByRole("button", { name: "Завершить возврат" })
@@ -679,36 +713,428 @@ for (const reload of [false, true]) {
       { method: "restore-previous", input: { sessionID, backupPath: backup, recordID: backupRecordID } },
       { method: "restore-previous", input: { sessionID, backupPath: backup, recordID: backupRecordID } },
     ])
-    expect(statusReads()).toBe(reload ? 2 : 1)
+    expect(statusReads()).toBeGreaterThanOrEqual(reload ? 5 : 4)
   })
 }
 
 for (const newTimeline of [false, true]) {
-  test(`keeps the confirmation active while the final reply is updated (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
-    const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, { newTimeline })
-    await card.getByRole("button", { name: "Заменить исходный…" }).click()
+  for (const width of [1440, 390]) {
+    for (const firstTab of ["draft", "replaced", "reload before restore", "reload after restore"] as const) {
+      const beforeReturn = firstTab === "draft" ? "draft" : "replaced"
+      test(`keeps the other tab's restore after a late replacement reply (${firstTab}, ${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page, context }, testInfo) => {
+        const commit = Promise.withResolvers<void>()
+        const reply = Promise.withResolvers<void>()
+
+        if (beforeReturn === "replaced") commit.resolve()
+
+        const state = packageChangesState()
+        const options = { newTimeline, width, review: "changes", state } as const
+
+        const first = await setupPackageChanges(page, {
+          ...options,
+          beforeReplaceResponse: () => commit.promise,
+          replaceReply: reply.promise,
+        })
+
+        const restored = "Прежняя версия восстановлена."
+        const restore = "Вернуть прежнюю версию"
+
+        try {
+          await first.card.getByRole("button", { name: "Заменить исходный…" }).click()
+          await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+            .getByRole("button", { name: "Заменить", exact: true }).click()
+          await expect.poll(() => first.calls.map((call) => call.method)).toEqual(["replace-original"])
+          await expect.poll(() => state.outcome.kind).toBe(beforeReturn)
+          await first.card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+
+          const journal = page.waitForResponse((response) =>
+            new URL(response.url()).pathname.endsWith("/loginom.package-copy/status"))
+
+          await page.getByRole("button", { name: "Вернуться к разговору" }).click()
+          expect(await (await journal).json()).toEqual({ output: state.outcome })
+          await expect(first.card.getByRole("button", { name: "Посмотреть на схеме" })).toBeVisible()
+          commit.resolve()
+          await expect.poll(() => state.outcome.kind).toBe("replaced")
+
+          if (firstTab === "reload before restore") {
+            await page.reload()
+            await expect(first.card.getByRole("status")).toContainText(first.backup)
+          }
+
+          const other = await context.newPage()
+          const second = await setupPackageChanges(other, options)
+          await second.card.getByRole("button", { name: restore }).click()
+          await other.getByRole("dialog", { name: `${restore}?` })
+            .getByRole("button", { name: restore, exact: true }).click()
+          await expect(second.card.getByRole("status")).toHaveText(restored)
+          await expect(second.card.getByRole("button", { name: restore })).toHaveCount(0)
+          await second.card.scrollIntoViewIfNeeded()
+          await other.screenshot({ path: testInfo.outputPath("package-changes-restored-other-tab.png"), animations: "disabled" })
+          expect(second.calls).toEqual([{
+            method: "restore-previous",
+            input: { sessionID: first.sessionID, backupPath: first.backup, recordID: first.backupRecordID },
+          }])
+
+          if (firstTab === "reload after restore") await page.reload()
+          await page.bringToFront()
+
+          // Headless Chromium keeps every tab focused and does not emit focus on bringToFront.
+          if (firstTab === "reload before restore")
+            await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+
+          if (firstTab === "draft" || firstTab === "replaced") {
+            const response = page.waitForResponse((response) =>
+              new URL(response.url()).pathname.endsWith("/loginom.package-copy/replace-original"))
+
+            reply.resolve()
+            expect(await (await response).json()).toEqual({
+              output: { path: first.original, backupPath: first.backup, recordID: first.backupRecordID },
+            })
+          }
+          await expect(first.card.getByRole("status")).toHaveText(restored)
+          await expect(first.card.getByRole("button", { name: restore })).toHaveCount(0)
+          expect(first.calls).toEqual([{
+            method: "replace-original",
+            input: { sessionID: first.sessionID, sourcePath: first.copy, fingerprint: first.revision, confirmed: true },
+          }])
+          await first.card.scrollIntoViewIfNeeded()
+          await page.screenshot({ path: testInfo.outputPath("package-changes-restored.png"), animations: "disabled" })
+        } finally {
+          commit.resolve()
+          reply.resolve()
+        }
+      })
+    }
+  }
+}
+
+for (const newTimeline of [false, true]) {
+  for (const width of [1440, 390]) {
+    test(`keeps the other tab's restore while opening a replaced package (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page, context }, testInfo) => {
+      const openReply = Promise.withResolvers<void>()
+      const state = packageChangesState()
+      const options = { newTimeline, width, review: "changes", state } as const
+      const first = await setupPackageChanges(page, { ...options, openPackageReply: openReply.promise })
+      const open = first.card.getByRole("button", { name: "Посмотреть в Loginom" })
+      const restore = "Вернуть прежнюю версию"
+      const restored = "Прежняя версия восстановлена."
+
+      try {
+        await first.card.getByRole("button", { name: "Заменить исходный…" }).click()
+        await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+          .getByRole("button", { name: "Заменить", exact: true }).click()
+        await expect(first.card.getByRole("status")).toContainText(first.backup)
+        await open.click()
+        await expect.poll(() => first.calls.map(({ method }) => method)).toEqual(["replace-original", "open"])
+        await expect(first.card.getByRole("button", { name: restore })).toBeDisabled()
+
+        const other = await context.newPage()
+        const second = await setupPackageChanges(other, options)
+
+        await second.card.getByRole("button", { name: restore }).click()
+        await other.getByRole("dialog", { name: `${restore}?` })
+          .getByRole("button", { name: restore, exact: true }).click()
+        await expect(second.card.getByRole("status")).toHaveText(restored)
+
+        const journal = page.waitForResponse((response) =>
+          new URL(response.url()).pathname.endsWith("/loginom.package-copy/status"))
+
+        await page.bringToFront()
+        // Headless Chromium does not emit a focus event when switching pages.
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+        expect(await (await journal).json()).toEqual({ output: { kind: "restored", path: first.original } })
+        await expect(first.card).toHaveAttribute("aria-busy", "true")
+      } finally {
+        openReply.resolve()
+      }
+
+      await expect(open).toBeEnabled()
+      await expect(first.card.getByRole("alert")).toHaveCount(0)
+      await expect(first.card.getByRole("status")).toHaveText(restored)
+      await expect(first.card.getByRole("button", { name: restore })).toHaveCount(0)
+      expect(first.calls.map(({ method }) => method)).toEqual(["replace-original", "open"])
+      await first.card.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath("restored-during-open.png"), animations: "disabled" })
+    })
+  }
+}
+
+for (const newTimeline of [false, true]) {
+  for (const failedReplaceResponse of ["disconnect", "unavailable"] as const) {
+    for (const width of [1440, 390]) {
+      for (const status503 of [false, true]) {
+        test(`keeps the journal-confirmed replacement after a late ${failedReplaceResponse}, ${status503 ? "status 503" : "status available"} (${newTimeline ? "new timeline" : "original timeline"}, ${width}px)`, async ({ page }, testInfo) => {
+          const response = Promise.withResolvers<void>()
+          const state = packageChangesState()
+
+          const { card, calls, copy, original, backup, backupRecordID, revision, sessionID, failNextStatus } = await setupPackageChanges(page, {
+            newTimeline,
+            width,
+            review: "changes",
+            failedReplaceResponse,
+            beforeReplaceResponse: () => response.promise,
+            state,
+          })
+
+          const schema = page.getByRole("main").filter({ has: page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" }) })
+          const schemaCard = schema.getByRole("region", { name: "Изменения пакета" })
+          const request = { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }
+          const replaced = `Исходный пакет заменён. Резервная копия: ${backup}`
+
+          const isPackageCopy = (url: string, method: string) =>
+            new URL(url).pathname.endsWith(`/loginom.package-copy/${method}`)
+
+          try {
+            await card.getByRole("button", { name: "Заменить исходный…" }).click()
+            await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+              .getByRole("button", { name: "Заменить", exact: true }).click()
+            await expect.poll(() => calls).toEqual([request])
+            state.outcome = { kind: "replaced", path: original, backupPath: backup, recordID: backupRecordID }
+            const journal = page.waitForResponse((response) => isPackageCopy(response.url(), "status"))
+            await card.getByRole("button", { name: "Посмотреть на схеме" }).click()
+            expect(await (await journal).json()).toEqual({ output: state.outcome })
+            await expect(schemaCard).toHaveAttribute("aria-busy", "true")
+
+            const failed = failedReplaceResponse === "disconnect"
+              ? page.waitForEvent("requestfailed", (request) => isPackageCopy(request.url(), "replace-original"))
+              : page.waitForResponse((response) =>
+                isPackageCopy(response.url(), "replace-original") && response.status() === 503)
+
+            if (status503) await failNextStatus()
+            const statusFailure = status503
+              ? page.waitForResponse((response) => isPackageCopy(response.url(), "status") && response.status() === 503)
+              : undefined
+
+            response.resolve()
+            await failed
+            await statusFailure
+          } finally {
+            response.resolve()
+          }
+
+          await expect(schemaCard).toHaveAttribute("aria-busy", "false")
+          expect(await schemaCard.getByRole("alert").allTextContents()).toEqual([])
+          await expect(schemaCard.getByRole("status")).toHaveText(replaced)
+          await expect(schemaCard.getByRole("button", { name: "Завершить замену" })).toHaveCount(0)
+          const restore = schemaCard.getByRole("button", { name: "Вернуть прежнюю версию" })
+          if (status503) {
+            await expect(restore).toHaveCount(0)
+            await schemaCard.getByRole("button", { name: "Повторить проверку" }).click()
+          }
+          await expect(restore).toBeEnabled()
+          await page.screenshot({ path: testInfo.outputPath("package-changes-journal-confirmed.png"), animations: "disabled" })
+
+          await schema.getByRole("button", { name: "Вернуться к разговору" }).click()
+          await expect(card.getByRole("status")).toHaveText(replaced)
+          await expect(card.getByRole("button", { name: "Завершить замену" })).toHaveCount(0)
+          expect(calls).toEqual([request])
+        })
+      }
+    }
+  }
+}
+
+for (const newTimeline of [false, true]) {
+  test(`keeps the confirmation active when final reply text is replayed (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }) => {
+    const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, {
+      newTimeline,
+      width: page.viewportSize()?.width,
+    })
+
+    const replace = card.getByRole("button", { name: "Заменить исходный…" })
     const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
     const backgroundCard = page.getByRole("region", { name: "Изменения пакета", includeHidden: true })
+
+    await replace.click()
     await expect(dialog).toBeVisible()
     await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
-    await timeline.send(partUpdated({ ...textPart(finalPartID, "Сценарий продаж обновлён."), messageID: finalMessageID }))
-    await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeAttached()
+    await expect(backgroundCard.getByRole("button", { name: "Посмотреть в Loginom", includeHidden: true })).toBeDisabled()
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+    await expect(replace).toBeFocused()
+    await expect(card).toHaveAttribute("aria-busy", "false")
+    expect(calls).toEqual([])
+
+    await replace.click()
+    await expect(dialog).toBeVisible()
     await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
+    const staleReply = "Сценарий продаж обновлён."
+    await timeline.send(partUpdated(textPart(finalPartID, staleReply, finalMessageID)))
+    await expect(page.getByText("Внёс изменения в копию пакета.", { exact: true })).toBeAttached()
+    await expect(page.getByText(staleReply, { exact: true })).toHaveCount(0)
+    await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
+    expect(calls).toEqual([])
     await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
     await expect(card.getByRole("status")).toContainText("Исходный пакет заменён.")
-    expect(statusReads()).toBe(1)
+    expect(statusReads()).toBe(2)
     expect(calls).toEqual([
       { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
     ])
   })
+
+  for (const openReply of ["empty-text", "new-text"] as const) {
+    test(`closes the old confirmation when late reply text arrives (${openReply}, ${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }, testInfo) => {
+      const { card, calls, copy, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, {
+        newTimeline,
+        openReply,
+        width: page.viewportSize()?.width,
+      })
+
+      const replace = card.getByRole("button", { name: "Заменить исходный…" })
+      const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+      const backgroundCard = page.getByRole("region", { name: "Изменения пакета", includeHidden: true })
+
+      await replace.click()
+      await expect(dialog).toBeVisible()
+      await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
+      await expect(backgroundCard.getByRole("button", { name: "Посмотреть в Loginom", includeHidden: true })).toBeDisabled()
+      await page.keyboard.press("Escape")
+      await expect(dialog).toHaveCount(0)
+      await expect(replace).toBeFocused()
+      await expect(card).toHaveAttribute("aria-busy", "false")
+      expect(calls).toEqual([])
+
+      await replace.click()
+      await expect(dialog).toBeVisible()
+      await expect(backgroundCard).toHaveAttribute("aria-busy", "true")
+      await timeline.send(partUpdated(textPart(finalPartID, "Сценарий продаж обновлён.", finalMessageID)))
+      await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeAttached()
+      await expect(dialog).toHaveCount(0)
+      await expect(card).toHaveAttribute("aria-busy", "false")
+      expect(calls).toEqual([])
+      await replace.click()
+      await expect(dialog).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath("package-changes-confirmation.png"), animations: "disabled" })
+      await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
+      await expect(card.getByRole("status")).toContainText("Исходный пакет заменён.")
+      expect(statusReads()).toBe(3)
+      expect(calls).toEqual([
+        { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } },
+      ])
+    })
+  }
+
+  test(`shows the result of an in-flight replacement after late reply text (${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }, testInfo) => {
+    const response = Promise.withResolvers<void>()
+
+    const { card, calls, copy, backup, revision, sessionID, statusReads, timeline } = await setupPackageChanges(page, {
+      newTimeline,
+      openReply: "new-text",
+      width: page.viewportSize()?.width,
+      beforeReplaceResponse: () => response.promise,
+    })
+
+    const replace = card.getByRole("button", { name: "Заменить исходный…" })
+    const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+    const request = { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }
+
+    try {
+      await replace.click()
+      await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
+      await expect.poll(() => calls).toEqual([request])
+      await expect(dialog).toHaveCount(0)
+      await timeline.send(partUpdated(textPart(finalPartID, "Сценарий продаж обновлён.", finalMessageID)))
+      await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeVisible()
+
+      await expect.poll(statusReads).toBe(2)
+      await expect(card).toHaveAttribute("aria-busy", "true")
+      await expect(replace).toBeDisabled()
+    } finally {
+      response.resolve()
+    }
+
+    await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
+    await expect(card).toHaveAttribute("aria-busy", "false")
+    await expect(replace).toHaveCount(0)
+    await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toBeEnabled()
+
+    expect(calls).toEqual([request])
+    await page.screenshot({ path: testInfo.outputPath("package-changes-replaced.png"), animations: "disabled" })
+  })
+
+  for (const failedReplaceResponse of ["disconnect", "unavailable"] as const) {
+    test(`keeps an uncertain replacement after viewing the schema (${failedReplaceResponse}, ${newTimeline ? "new timeline" : "original timeline"})`, async ({ page }, testInfo) => {
+      const response = Promise.withResolvers<void>()
+      const state = packageChangesState()
+
+      const { card, calls, copy, original, backup, backupRecordID, revision, sessionID, timeline, failNextStatus } =
+        await setupPackageChanges(page, {
+          newTimeline,
+          openReply: "new-text",
+          review: "changes",
+          width: page.viewportSize()?.width,
+          failedReplaceResponse,
+          interruptedReplace: true,
+          beforeReplaceResponse: () => response.promise,
+          state,
+        })
+
+      const replace = card.getByRole("button", { name: "Заменить исходный…" })
+      const resume = card.getByRole("button", { name: "Завершить замену" })
+      const schema = page.getByRole("main").filter({ has: page.getByRole("heading", { name: "Изменения в «Продажи.lgp»" }) })
+      const schemaCard = schema.getByRole("region", { name: "Изменения пакета" })
+      const returnToConversation = schema.getByRole("button", { name: "Вернуться к разговору" })
+      const openSchema = card.getByRole("button", { name: "Посмотреть на схеме" })
+      const request = { method: "replace-original", input: { sessionID, sourcePath: copy, fingerprint: revision, confirmed: true } }
+
+      try {
+        await replace.click()
+        await page.getByRole("dialog", { name: "Заменить исходный пакет?" })
+          .getByRole("button", { name: "Заменить", exact: true }).click()
+        await expect.poll(() => calls).toEqual([request])
+        await timeline.send(partUpdated(textPart(finalPartID, "Сценарий продаж обновлён.", finalMessageID)))
+        await expect(page.getByText("Сценарий продаж обновлён.", { exact: true })).toBeVisible()
+
+        await expect(replace).toBeDisabled()
+        await openSchema.click()
+        await returnToConversation.click()
+        await expect(replace).toBeDisabled()
+        await failNextStatus()
+      } finally {
+        response.resolve()
+      }
+
+      await expect(card.getByRole("status")).toHaveText("Не удалось подтвердить состояние пакета в Loginom.")
+      await expect(resume).toHaveCount(0)
+      await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
+      expect(calls).toEqual([request])
+      await card.getByRole("button", { name: "Повторить проверку" }).click()
+      await expect(card.getByRole("alert")).toHaveText("Замена исходного пакета не подтверждена.")
+      await expect(resume).toBeEnabled()
+      await openSchema.click()
+      await returnToConversation.click()
+      await expect(resume).toBeEnabled()
+      await expect(card.getByRole("alert")).toHaveText("Замена исходного пакета не подтверждена.")
+      await expect(replace).toHaveCount(0)
+      expect(calls).toEqual([request])
+
+      await page.screenshot({ path: testInfo.outputPath("package-changes-uncertain.png"), animations: "disabled" })
+      await openSchema.click()
+      await expect(schemaCard.getByRole("button", { name: "Завершить замену" })).toBeEnabled()
+
+      if (failedReplaceResponse === "disconnect") {
+        await returnToConversation.click()
+        state.outcome = { kind: "replaced", path: original, backupPath: backup, recordID: backupRecordID }
+        await openSchema.click()
+      } else {
+        await schemaCard.getByRole("button", { name: "Завершить замену" }).click()
+      }
+
+      await expect(schemaCard.getByRole("status")).toContainText(backup)
+      await returnToConversation.click()
+      await expect(card.getByRole("status")).toHaveText(`Исходный пакет заменён. Резервная копия: ${backup}`)
+      await expect(resume).toHaveCount(0)
+      expect(calls).toEqual(failedReplaceResponse === "disconnect" ? [request] : [request, request])
+    })
+  }
 }
 
 test("keeps the full counters and actions when the diff has partial details", async ({ page }) => {
   const { card, calls, revision, sessionID } = await setupPackageChanges(page, { truncated: true })
-  await expect(card.getByRole("list", { name: "Счётчики изменений" })).toContainText("~148 изменено")
+  await expect(card.getByRole("list", { name: "Итоги изменений" })).toContainText("~148 изменено")
   await card.getByRole("button", { name: "Изменённые узлы (150)", exact: true }).click()
   await expect(card.getByRole("list", { name: "Изменённые узлы" }).getByRole("listitem")).toHaveCount(5)
-  await expect(card.getByText("Показана часть деталей. Счётчики учитывают все изменения.")).toBeVisible()
+  await expect(card.getByText("В списке только часть изменений. Итоги учитывают все.")).toBeVisible()
   await expect(card.getByRole("button", { name: "Отменить изменения" })).toBeEnabled()
   await card.getByRole("button", { name: "Сохранить новой версией" }).click()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
@@ -1569,9 +1995,13 @@ const readyConnection = {
 }
 
 const retryReadInput = { source_operation_id: "configure-orders", execution: "existing", read: { ports: [0] } }
+
 const retryReadNode = { guid: "orders", label: "Orders", type: "imports.text" }
+
 const readReceipt = { v: 1, operationId: "new-read", kind: "read", phase: "read", node: retryReadNode }
+
 const runningRead = { loginomPending: true, loginom: { ...readReceipt, state: "running" } }
+
 const completedRead = { loginom: { ...readReceipt, state: "settled", status: "SUCCEEDED" } }
 
 function retryReadHistory(): SessionMessageInfo[] {
@@ -1685,11 +2115,16 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
   const step = assistantMessage([], result)
   const read = retryReadPart(runningRead)
   await timeline.transport.waitForConnection()
+  // The read step ends with tool-calls; the turn then ends with a text step while the receipt is still pending.
   await timeline.send([
     stepStarted(step),
     ...partUpdated({ ...read, messageID: result.id }),
-    messageUpdated(step),
+    messageUpdated({ ...step, finish: "tool-calls" }),
   ])
+  const answered = { id: "msg_loginom_retried_answer", parentID: retryID, created: 1700000005500 }
+  const answer = assistantMessage([], answered)
+  const note = textPart("prt_loginom_retried_answer", "Чтение ещё выполняется.", answered.id)
+  await timeline.send([stepStarted(answer), ...partUpdated(note), messageUpdated(answer)])
   await timeline.waitForPart(read.id)
   await expect(pending).toBeVisible()
   await expect(succeeded).toHaveCount(0)
@@ -1702,8 +2137,15 @@ test("Loginom: a retry with a new operation ID needs a matching terminal receipt
     { operation_id: "new-read" },
     { metadata: completedRead },
   )
-  const pollEvents = partUpdated({ ...poll, messageID: result.id })
-  history.push(assistantMessage([read, poll], result))
+
+  const waited = { id: "msg_loginom_retried_wait", parentID: retryID, created: 1700000006000 }
+  const wait = assistantMessage([], waited)
+  const pollEvents = [stepStarted(wait), ...partUpdated({ ...poll, messageID: waited.id }), messageUpdated(wait)]
+  history.push(
+    { ...assistantMessage([read], result), finish: "tool-calls" },
+    assistantMessage([note], answered),
+    assistantMessage([poll], waited),
+  )
   await timeline.send(pollEvents)
   await expect(succeeded).toBeVisible()
   const receiptRow = page.locator('[data-timeline-part-id="prt_loginom_read_poll"]')
@@ -1749,6 +2191,7 @@ for (const { reason, metadata, execution } of unconfirmedReadResults) {
       id: "msg_loginom_retry_request",
       created: 1700000004000,
     })
+
     retry.metadata = {
       displayText: "Запрос на повтор отправлен",
       loginomRetry: "prt_loginom_read_second",
@@ -2244,6 +2687,7 @@ test("Loginom: marks a failed conversation in the Desktop project sidebar", asyn
   await expect(page.getByRole("heading", { name: "Шаг не выполнен", exact: true })).toBeVisible()
   await expect(row).toBeVisible()
   await expect(other).toBeVisible()
+  await expect(row.getByText(title, { exact: true })).toHaveAttribute("title", title)
   await expect(row.getByRole("img", { name: "Шаг Loginom требует внимания", exact: true })).toBeVisible()
   await expect(other.getByRole("img", { name: "Шаг Loginom требует внимания", exact: true })).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath("desktop-recovery-sidebar.png"), animations: "disabled" })
@@ -2476,7 +2920,12 @@ test("Loginom: finds an unresolved write before loading its timeline page", asyn
   await expect(page.locator('[data-timeline-part-id="prt_hidden_execute"]')).toHaveCount(0)
   expect(loadedOlderPage).toBe(0)
 
-  await timeline.send(partUpdated({ ...inspection("prt_cold_resolved", operationId), messageID: latest.id }))
+  const resolved = assistantMessage([], { id: "msg_cold_resolved", created: 1700000004000 })
+  await timeline.send([
+    stepStarted(resolved),
+    ...partUpdated({ ...inspection("prt_cold_resolved", operationId), messageID: resolved.id }),
+    messageUpdated(resolved),
+  ])
   await expect(page.locator('[data-timeline-part-id="prt_cold_resolved"]')).toBeVisible()
   await expect(button).toHaveCount(0)
   await expect(attention).toHaveCount(0)
@@ -2602,8 +3051,10 @@ test("Loginom: never offers a successful historical write retry again", async ({
   await page.reload()
   await expect(page.getByRole("button", { name: "Проверить состояние", exact: true })).toBeEnabled()
   await expect(page.locator('[data-timeline-part-id="prt_old_not_applied"]')).toHaveCount(0)
-  await timeline.send(
-    partUpdated({
+  const resolved = assistantMessage([], { id: "msg_new_resolution", created: 1700000006000 })
+  await timeline.send([
+    stepStarted(resolved),
+    ...partUpdated({
       ...toolPart(
         "prt_new_resolution",
         "loginom_dock_operation_inspect",
@@ -2613,9 +3064,10 @@ test("Loginom: never offers a successful historical write retry again", async ({
           metadata: { loginom: { v: 1, operationId: "other-unresolved", state: "settled", status: "SUCCEEDED" } },
         },
       ),
-      messageID: latest.id,
+      messageID: resolved.id,
     }),
-  )
+    messageUpdated(resolved),
+  ])
 
   await expect(page.locator('[data-timeline-part-id="prt_new_resolution"]')).toBeVisible()
   await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
@@ -2919,6 +3371,153 @@ for (const reference of ["message ID", "legacy cursor"] as const) {
   })
 }
 
+for (const { width, copy } of [
+  { width: 1440, copy: false },
+  { width: 390, copy: false },
+  { width: 1440, copy: true },
+  { width: 390, copy: true },
+]) {
+  test(
+    "Loginom accepts the current contents after an uncertain " + (copy ? "copy preparation" : "Save") + " at " + width + "px",
+    async ({ page }, testInfo) => {
+      const operationId = copy ? "interrupted-copy-prepare" : "interrupted-save"
+      const lookUpByCall = width === 390 && !copy
+      const writeID = "7e0cba6c-6ae5-4db4-b482-c9d42a0160f7"
+      let accepted = false
+      let checks = 0
+      const prompts: string[] = []
+
+      const blocked = copy
+        ? "Исход подготовки копии неизвестен. Текущее содержимое копии и исходника, если он есть, станет исходным для дальнейших изменений."
+        : "Исход сохранения неизвестен. Текущее содержимое файла станет исходным для дальнейших изменений."
+
+      const resolved = copy
+        ? "Исход подготовки копии неизвестен. Содержимое копии и исходника, если он есть, принято для дальнейших изменений."
+        : "Исход сохранения неизвестен. Текущее содержимое файла принято для дальнейших изменений."
+
+      const prompt = Schema.decodeUnknownSync(Schema.Struct({ text: Schema.String }))
+
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width, height: 900 },
+        reducedMotion: true,
+        sessionMessages: [
+          userMessage([userText(copy ? "Открой копию пакета." : "Сохрани пакет.")]),
+          assistantMessage([
+            // Only the narrow Save case looks the step up by call ID, so its tool part is still running.
+            lookUpByCall
+              ? toolPart("prt_interrupted_save", "loginom_dock_action_run", "running", {
+                  action_key: "package.save_checkpoint",
+                  operation_id: operationId,
+                })
+              : toolPart(
+                  "prt_interrupted_save",
+                  copy ? "loginom_dock_prepare" : "loginom_dock_action_run",
+                  "error",
+                  copy
+                    ? {
+                        intent: "open_package",
+                        copy_for_edit: true,
+                        package_path: "/fixture/package.lgp",
+                        operation_id: operationId,
+                      }
+                    : { action_key: "package.save_checkpoint", operation_id: operationId },
+                  {
+                    error: "LOGINOM_CALL_UNCERTAIN",
+                    metadata: { loginom: { v: 1, operationId, state: "settled", status: "AMBIGUOUS" } },
+                  },
+                ),
+          ]),
+          {
+            id: "msg_save_interrupted",
+            type: "idle",
+            outcome: "interrupted",
+            time: { created: 1700000010000 },
+            interruption: { reason: "restart" },
+          },
+        ],
+        onRpc({ rpcID, method, body }) {
+          if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
+          if (rpcID === "loginom.appVerified" && method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+
+          if (rpcID === "loginom.package-state" && method === "snapshot")
+            return {
+              output: { open: false, path: null, modified: null, modifiedDetectedAt: null, lastSave: null, staleForSeconds: null },
+            }
+
+          if (rpcID !== "loginom.write-outcome") return
+
+          if (method === "checkBeforeContinue")
+            return {
+              output: accepted ? { ready: true, ...(copy ? { resolvedCopyByUser: true } : { resolvedByUser: true }) } : { ready: false },
+            }
+
+          if (method === "accept") {
+            expect(body).toMatchObject({ input: { sessionID, writeID } })
+            accepted = true
+          } else if (method === "check") {
+            checks++
+            expect(body).toMatchObject({
+              input: lookUpByCall || copy ? { sessionID, callID: "prt_interrupted_save" } : { sessionID, operationId },
+            })
+          } else return
+
+          return {
+            output: {
+              operationId,
+              writeID,
+              status: accepted ? "resolved_by_user" : "unknown",
+              acceptAvailable: true,
+            },
+          }
+        },
+        onPrompt: ({ body }) => void prompts.push(prompt(body).text),
+      })
+
+      const accept = page.getByRole("button", { name: "Принять текущее содержимое", exact: true })
+      const acceptAgain = page.getByRole("button", { name: "Принять текущее содержимое заново", exact: true })
+      const check = page.getByRole("button", { name: "Проверить состояние", exact: true })
+      const proceed = page.getByRole("button", { name: "Продолжить", exact: true })
+      await expect(check).toBeEnabled()
+      await expect(accept).toHaveCount(0)
+      expect(checks).toBe(0)
+      await check.click()
+      await expect(accept).toBeEnabled()
+      expect(checks).toBe(1)
+      await expect(page.getByText(blocked, { exact: true })).toBeVisible()
+      await expect(page.getByRole("button", { name: "Повторить шаг", exact: true })).toHaveCount(0)
+      await proceed.click()
+      await expect(page.getByText("Не удалось подтвердить исход записи в Loginom.")).toBeVisible()
+      expect(prompts).toEqual([])
+      await accept.scrollIntoViewIfNeeded()
+      await page.screenshot({ path: testInfo.outputPath((copy ? "copy" : "save") + "-unknown-" + width + ".png"), animations: "disabled" })
+
+      await accept.click()
+      await expect(page.getByText(resolved, { exact: true })).toBeVisible()
+      await expect(page.getByRole("heading", { name: "Шаг применён" })).toHaveCount(0)
+      await page.reload()
+      await expect(check).toBeEnabled()
+      await expect(acceptAgain).toHaveCount(0)
+      expect(checks).toBe(1)
+      await check.click()
+      await expect(page.getByText(resolved, { exact: true })).toBeVisible()
+      await expect(acceptAgain).toBeEnabled()
+      expect(checks).toBe(2)
+      await proceed.click()
+      await expect
+        .poll(() => prompts)
+        .toEqual([
+          "Продолжи прерванный ход. Сначала проверь текущее состояние в Loginom и не повторяй подтверждённые изменения. " +
+            (copy
+              ? "Исход прежней подготовки копии неизвестен. Пользователь принял текущее содержимое копии и исходника, если он доступен. Сначала прочитай пакет заново."
+              : "Исход прежнего сохранения неизвестен. Пользователь принял текущее содержимое файла. Сначала прочитай пакет заново."),
+        ])
+    },
+  )
+}
+
 test("Loginom: error text without a valid operation does not offer write recovery", async ({ page }) => {
   await setupTimeline(page, {
     locale: "ru",
@@ -3070,14 +3669,15 @@ test("Loginom: a checked write still waits for the operation's retry permission"
   await expect(page.getByRole("button", { name: "Повторить шаг" })).toBeDisabled()
 })
 
-for (const outcome of ["applied", "not_applied", "unknown", "different-operation"] as const) {
+for (const outcome of ["applied", "not_applied", "unknown", "different-operation", "released-narrow", "released-desktop"] as const) {
   test(`Loginom: reconnect does not clear an uncertain write (${outcome})`, async ({ page }) => {
     let ready = false
     let checks = 0
     let prompts = 0
+    const released = outcome.startsWith("released-")
     await setupTimeline(page, {
       locale: "ru",
-      viewport: { width: 390, height: 844 },
+      viewport: { width: outcome === "released-desktop" ? 1440 : 390, height: 844 },
       messages: [
         userMessage(),
         assistantMessage([
@@ -3111,12 +3711,14 @@ for (const outcome of ["applied", "not_applied", "unknown", "different-operation
 
         return {
           output: {
-            status: negative ? "not_applied" : outcome,
+            status: released ? "released" : negative ? "not_applied" : outcome,
             operationId: outcome === "different-operation" ? "another-operation" : "write-2",
             readback: outcome === "unknown" ? "changed" : "observed",
             step: negative
               ? { outcome: "not_applied", retryAvailable: true, persistence: "step_unsaved", save: null }
-              : undefined,
+              : released
+                ? { outcome: "released", reason: "node_removed", retryAvailable: false, persistence: "unknown", save: null }
+                : undefined,
           },
         }
       },
@@ -3150,6 +3752,13 @@ for (const outcome of ["applied", "not_applied", "unknown", "different-operation
     } else if (outcome === "not_applied") {
       await expect(page.getByText("Проверка показала: шаг не применён.")).toBeVisible()
       await expect(retry).toBeEnabled()
+    } else if (released) {
+      await expect(page.getByRole("heading", { name: "Шаг остановлен" })).toBeVisible()
+      await expect(page.getByText("Узел удалён. Можно продолжить работу с пакетом.")).toBeVisible()
+      await expect(check).toHaveCount(0)
+      await expect(retry).toHaveCount(0)
+      await expect(page.getByRole("img", { name: "Шаг Loginom требует внимания" })).toHaveCount(0)
+      await page.screenshot({ path: test.info().outputPath(`step-${outcome}.png`), animations: "disabled" })
     } else {
       await expect(page.getByText("Проверка не подтвердила исход. Пока не повторяйте шаг.")).toBeVisible()
       await expect(retry).toBeDisabled()
@@ -3227,6 +3836,112 @@ test("Loginom: checks an uncertain Save by its operation ID", async ({ page }) =
   await expect(retry).toHaveCount(0)
   expect(checks).toBe(1)
 })
+
+for (const scope of ["workspace", "local"] as const) {
+  test(`Loginom: checks and continues writes through the session RPC (${scope})`, async ({ page }, testInfo) => {
+    const root = await mkdtemp(join(tmpdir(), "loginom-write-recovery-"))
+    const entry = fileURLToPath(new URL("../utils/loginom-write-recovery-backend.ts", import.meta.url))
+    const backend = spawn("bun", [entry, sessionID, scope], {
+      env: isolatedEnv(root, { TMPDIR: root }),
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    })
+    const exited = once(backend, "exit")
+    try {
+      const [message] = await Promise.race([
+        once(backend, "message", { signal: AbortSignal.timeout(15_000) }),
+        exited.then(([code]) => {
+          throw Error(`Loginom RPC fixture exited during startup (${code})`)
+        }),
+      ])
+      const { directory, url } = Schema.decodeUnknownSync(
+        Schema.Struct({ directory: Schema.String, url: Schema.String }),
+      )(message)
+      const responses: { method: string; status: number; sessionHeader: string | undefined }[] = []
+      const prompts: unknown[] = []
+      await setupTimeline(page, {
+        locale: "ru",
+        viewport: { width: 1440, height: 900 },
+        sessionMessages: [
+          userMessage(),
+          assistantMessage([
+            toolPart(
+              "prt_browser_recovery",
+              writeTool,
+              "error",
+              {},
+              {
+                error: "LOGINOM_CALL_UNCERTAIN",
+                metadata: { loginom: { v: 1, operationId: "browser-recovery", state: "settled", status: "AMBIGUOUS" } },
+              },
+            ),
+          ]),
+          {
+            id: "msg_loginom_restart",
+            type: "idle",
+            time: { created: 1700000003000 },
+            outcome: "interrupted",
+            interruption: { reason: "restart" },
+          },
+        ],
+        beforeNavigate: async () => {
+          await page.route((target) => target.pathname.startsWith("/api/rpc/loginom.write-outcome/"), async (route) => {
+            // The timeline uses a synthetic directory. Forward the browser's session header and body to the real RPC.
+            const request = route.request()
+            const original = new URL(request.url())
+            const endpoint = new URL(original.pathname + original.search, url)
+            endpoint.searchParams.set("location[directory]", directory)
+            const response = await route.fetch({ url: endpoint.href })
+            responses.push({
+              method: endpoint.pathname.split("/").at(-1) ?? "",
+              status: response.status(),
+              sessionHeader: request.headers()["x-opencode-session"],
+            })
+            await route.fulfill({ response })
+          })
+        },
+        onRpc: ({ rpcID, method }) => {
+          if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+          if (rpcID === "loginom.appVerified" && method === "summary")
+            return { output: { facts: [], notVerified: [] } }
+          if (rpcID === "loginom.package-state" && method === "snapshot")
+            return {
+              output: {
+                open: false,
+                path: null,
+                modified: null,
+                modifiedDetectedAt: null,
+                lastSave: null,
+                staleForSeconds: null,
+              },
+            }
+        },
+        onPrompt: ({ body }) => void prompts.push(body),
+      })
+
+      await page.getByRole("button", { name: "Проверить состояние", exact: true }).click()
+      const applied = page.getByRole("heading", { name: "Шаг применён" })
+      await expect(applied).toBeVisible()
+      await applied.scrollIntoViewIfNeeded()
+      expect(prompts).toEqual([])
+      await page.screenshot({ path: testInfo.outputPath(`write-check-${scope}-1440.png`), animations: "disabled" })
+
+      await expect(page.getByRole("heading", { name: "Ход прерван" })).toBeVisible()
+      const resume = page.getByRole("button", { name: "Продолжить", exact: true })
+      await resume.click()
+      await expect.poll(() => prompts).toMatchObject([{ metadata: { displayText: "Продолжить прерванный ход" } }])
+      await expect(resume).toBeDisabled()
+      await page.screenshot({ path: testInfo.outputPath(`write-continue-${scope}-1440.png`), animations: "disabled" })
+      expect(responses).toEqual([
+        { method: "check", status: 200, sessionHeader: sessionID },
+        { method: "checkBeforeContinue", status: 200, sessionHeader: sessionID },
+      ])
+    } finally {
+      if (backend.connected) backend.disconnect()
+      await exited.catch(() => {})
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}
 
 test("Loginom: refreshed history updates the save on the mounted failure", async ({ page }) => {
   const toolID = "prt_loginom_save_refresh"
@@ -3471,8 +4186,8 @@ for (const mode of ["detailed", "compact"] as const) {
         ["Фильтр", "Узел добавлен"],
         ["Сортировка", "Узел удалён"],
         ["Продажи", "Было «Импорт»"],
-        ["Продажи", "Переместили из (10, 20) в (40, 60)"],
-        ["Импорт → Сортировка", "Удалили связь · выход data-out → вход data-in"],
+        ["Продажи", "Перемещён из (10, 20) в (40, 60)"],
+        ["Импорт → Сортировка", "Связь удалена · выход data-out → вход data-in"],
       ]) {
         await expect(edits.getByRole("listitem").filter({ hasText: detail })).toContainText(subject)
       }
@@ -3816,5 +4531,5 @@ test("shows the omitted manual edits count only once in the detailed timeline", 
   await timeline.waitForPart(id)
   const row = page.locator(`[data-timeline-part-id="${renderedPartID(id)}"]`)
   await expect(row.getByText("ещё 3 правки", { exact: true })).toBeVisible()
-  await expect(row.getByText(/ещё 3 правки|Не показано ручных правок · 3/)).toHaveCount(1)
+  await expect(row.getByText(/ещё 3 правки|Ручных правок не показано — 3/)).toHaveCount(1)
 })

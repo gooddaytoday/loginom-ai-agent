@@ -12,7 +12,7 @@ import {makeArtifactDiscoveryDownloadCode,verifiedDiscoveryReference,completePac
 import {createArtifactDelivery} from './artifact-delivery.mjs';
 import {findNativeStorageRow} from './text-export-output.mjs';
 import { prepareNodeTarget, inspectNodeTarget, releaseNodeTarget, verifyPendingWorkflowReceipt, proveReloadedNode, sameDomainGraph, sameObservedNodeGraph, normalizeGraphRefusal } from './node-target.mjs';
-import {isPythonInputOpening,settledPythonInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
+import {isRecoverableInputOpening,settledRecoverableInputOpening,NODE_RELEASE_BUDGET_MS} from './node-pending-release.mjs';
 import { createNodeTargetBrowserAdapter } from './node-target-browser.mjs';
 import {samePlacementGraph} from './node-placement.mjs';
 import {normalizeVariablesToTableLinkGraph} from './variables-vartodata-target.mjs';
@@ -2492,7 +2492,10 @@ function browserReceipt(page, task, perform, verifyRetained, captureDraft) {
   return (async () => {
     const guardKey=Symbol.for('loginom-dock.retained-step-gesture.v1');
     const proof=task.retained_step??task.release_draft;
-    const guard=proof&&(()=>page.evaluate(verifyRetained,proof.ticket).catch(()=>false));
+    const guard=proof&&(async()=>{
+      const checked=await page.evaluate(verifyRetained,proof.ticket).catch(()=>false);
+      return task.release_draft&&checked!==true?'RETAINED_DRAFT_CHANGED':checked;
+    });
     try {
       const checked=guard?await guard():true;
       if(checked!==true){
@@ -2733,7 +2736,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const state=operation.nodeApply;
     operation.lastReceipt = { id, signature, action_key: key, operation_id: id };
     return { receipt_namespace: receiptNamespace, receipt_id: id, receipt_signature: signature,
-      ...(retainedWorkspace&&key==='ui.act'&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
+      ...(retainedWorkspace&&['ui.act','node.input_port.open.internal'].includes(key)&&state?.node&&!operation.releaseDraftKey?{retained_workspace:{...retainedWorkspace,
         binding:{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}}}:{}),
       ...(operation.releaseDraftKey&&key==='ui.act'?{release_draft:{ticket:operation.releaseDraftKey,action_key:key}}:{}),
       ...(operation.retainedContinuation?{retained_step:{ticket:operation.retainedContinuation.ticket,action_key:key}}:{}) };
@@ -3015,15 +3018,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     phase:result.status==='SUCCEEDED'?'node_ready':result.checkpoint_kind==='local_node_released'?'node_released':result.pending_phase??'node_incomplete',
     effect_possible:result.effect_possible,cleanup_complete:result.cleanup_complete,
     output:structuredClone(result),error:result.error??null,trace:[]});
-  const inspectPythonInputOpening=async operation=>{
-    if(!operation.transportUncertain||!isPythonInputOpening(operation))return;
+  const inspectInputPortOpening=async operation=>{
+    if(!operation.transportUncertain||!isRecoverableInputOpening(operation))return;
     running=true;
     try{
       // A lost MCP reply can leave a completed browser receipt. Inspection
       // settles transport only; release still has to prove the quiet graph and
       // rebind and close the port wizard if it is open.
       const state=await readReceipt(operation).catch(()=>null);
-      if(state?.state!=='completed'||!settledPythonInputOpening(operation,state.receipt))return;
+      if(state?.state!=='completed'||!settledRecoverableInputOpening(operation,state.receipt))return;
       await remember(operation,'receipt_recovered',state.receipt);
       operation.transportUncertain=false;
       operation.cleanupConfirmed=state.receipt.cleanup_complete===true;
@@ -3064,7 +3067,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(running)return failed(operation,'OPERATION_STILL_PENDING','The original node operation is not yet confirmed. Inspect its operation_id after the active Dock call completes; do not repeat effects.');
     if(operation.retainedDraftChanged)return structuredClone(operation.outcome);
     if(await inspectChangedNodeDocument(operation,signal))return structuredClone(operation.outcome);
-    if(!nodeJobs.busy)await inspectPythonInputOpening(operation);
+    if(!nodeJobs.busy)await inspectInputPortOpening(operation);
     if(operation.storageAdmissionChild?.transportUncertain){
       const child=operation.storageAdmissionChild;
       running=true;
@@ -3255,7 +3258,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       arguments:{operation_id:operation.id,strategy:'abandon_operation'},required_fields:['recovery_operation_id'],
       id_roles:{operation_id:'original_pending_operation',recovery_operation_id:'new_unique_request'},
       requires:['runtime_release_proof'],provides:['released_node_operation','unblocked_workspace'],
-      instruction:earlyNodePhase(operation)?'Release this early source/workflow/target failure with a NEW recovery_operation_id. Dock only reads the original receipts and quiet graph, proving that the target was not created or finding its exact partial node. Unknown effects remain blocked. Follow the released next_step; do not replay creation.'
+      instruction:operation.releaseRefused?.userOnly?operation.releaseRefused.ui_blocker
+        :earlyNodePhase(operation)?'Release this early source/workflow/target failure with a NEW recovery_operation_id. Dock only reads the original receipts and quiet graph, proving that the target was not created or finding its exact partial node. Unknown effects remain blocked. Follow the released next_step; do not replay creation.'
         :'Release this stopped node operation with a NEW recovery_operation_id; observation_id is not used. Dock itself proves that the node rests unlocked on an unchanged quiet graph. It may cancel only this node\'s own wizard draft or output Table view and never repeats the stopped gesture. Then follow next_step of the released outcome.'
           +(filterReconnectPending(operation)?' Release requires the original Loginom session to reconnect. If it cannot reconnect, report the operation as blocked.':'')}:null;
   const releaseAfterReload=async(operation,signal)=>{
@@ -3309,17 +3313,30 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     const operation=operations.get(id);
     if(operation)operation.retainedDraftChanged=true;
   };
-  const draftReceiptKey=operation=>receiptNamespace+'/'+operation.lastReceipt.id;
+  const draftReceiptKey=reference=>receiptNamespace+'/'+reference.id;
+  const readRetainedDraft=(key,signal)=>{
+    const code=`async page=>({status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
+      phase:'observed',effect_possible:false,error:null,trace:[],output:{
+        draft:await page.evaluate(${verifyRetainedDraft.toString()},${JSON.stringify(key)})}})`;
+    return execute(code,{timeout:6000,signal}).catch(()=>null);
+  };
   const checkDraftBeforeRelease=async(operation,signal)=>{
+    const opening=operation.inputOpeningRelease?.reference??operation.lastReceipt;
+    if(!operation.retainedDraftChanged&&opening?.action_key==='node.input_port.open.internal'){
+      if(!retainedWorkspace)return;
+      const key=draftReceiptKey(opening),checked=await readRetainedDraft(key,signal);
+      signal?.throwIfAborted();
+      // The input release driver may still verify a graph after manual Close.
+      if(checked?.status==='SUCCEEDED'&&checked.output?.draft===true)return key;
+      return;
+    }
     if(!operation.retainedDraftChanged&&retainedWorkspace&&operation.lastReceipt?.action_key==='ui.act'){
-      const key=draftReceiptKey(operation);
-      const code=`async page=>({status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
-        phase:'observed',effect_possible:false,error:null,trace:[],output:{
-          draft:await page.evaluate(${verifyRetainedDraft.toString()},${JSON.stringify(key)})}})`;
-      const checked=await execute(code,{timeout:6000,signal}).catch(()=>null);
+      const key=draftReceiptKey(operation.lastReceipt);
+      const checked=await readRetainedDraft(key,signal);
       if(checked?.status==='SUCCEEDED'&&checked.output?.draft==='RETAINED_DRAFT_CHANGED')markEditedDraft(operation.id);
       signal?.throwIfAborted();
-      if(checked?.output?.draft===true)return key;
+      if(checked?.status!=='SUCCEEDED')throw Error('The retained Loginom draft could not be checked before release');
+      if(checked.output?.draft===true&&!operation.retainedDraftChanged)return key;
     }
     if(operation.retainedDraftChanged)throw Error(editedDraftAdvice);
   };
@@ -3327,21 +3344,30 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   // Never run the normal release driver here: it can dismiss the wizard.
   const settleEditedDraft=async(id,graph,signal,verifyWindow)=>{
     const operation=pending,state=operation?.nodeApply,node=state?.node;
-    if(operation?.id!==id||!operation.retainedDraftChanged||!node||!state.pending||running||leased||nodeJobs.busy
-      ||operation.transportUncertain||!graph.nodes.some(n=>n.ref.document_id===node.document_id
-        &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id))return false;
+    if(operation?.id!==id||!node||!state.pending||running||leased||nodeJobs.busy
+      ||operation.transportUncertain||operation.releaseRefused?.identityChanged
+      ||graph.document_id!==node.document_id||graph.workflow_ref?.workflow_id!==node.workflow_id)return false;
+    const nodeRemoved=!graph.nodes.some(n=>n.ref.document_id===node.document_id
+      &&n.ref.workflow_id===node.workflow_id&&n.ref.node_id===node.node_id);
+    if(!nodeRemoved&&!operation.retainedDraftChanged)return false;
     running=true;
     try{
       const browser=await readReceipt(operation);
       if(browser?.state!=='completed'||browser.receipt.cleanup_complete!==true||!await verifyWindow()||signal.aborted)return false;
+      const releasePending=operation.inputOpeningRelease||isRecoverableInputOpening(operation)
+        ?operation.nodeApplyDrivers?.recoveryReleasePending
+        :()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{},
+          ...(nodeRemoved?{node_removed:true}:{})});
+      if(!releasePending)return false;
       const result=await releaseNodeApply({operation,handlers:nodeApplyHandlers,record:onRecord,signal,editedDraft:true,
-        failure:{code:'RETAINED_DRAFT_CHANGED',message:'The original step stopped and the edited Loginom window was resolved by the user.'},
-        drivers:{releasePending:()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{}})}});
+        failure:{code:'RETAINED_DRAFT_CHANGED',message:nodeRemoved?'The original step stopped and its node is absent from the current Loginom scenario.'
+          :'The original step stopped and the edited Loginom window was resolved by the user.'},
+        drivers:{releasePending}});
       operation.outcome=nodeApplyOutcome(operation,result);
       operation.cleanupConfirmed=true;
       settlePending(operation);
       nodeJobs.settle(id,operation.outcome);
-      return true;
+      return result.node===null?'node_removed':'partial_effect';
     }finally{running=false;}
   };
   const releaseApply=async(operation,{strategy,recoveryOperationId,signature,signal})=>{
@@ -3349,8 +3375,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(running||nodeJobs.busy)throw new Error('Another Dock action is still running');
     const draftKey=await checkDraftBeforeRelease(operation,signal);
     if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
-    if(operation.transportUncertain&&isPythonInputOpening(operation)){
-      await inspectPythonInputOpening(operation);
+    if(operation.transportUncertain&&isRecoverableInputOpening(operation)){
+      await inspectInputPortOpening(operation);
       signal?.throwIfAborted();
       if(running||nodeJobs.busy||pending!==operation)throw new Error('The stopped Dock operation is no longer available for release');
     }
@@ -3408,7 +3434,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         const waitingForLoginom=!reloaded&&filterReconnectPending(operation)&&diagnostic.code==='LOGINOM_DISCONNECTED'
           &&diagnostic.detail==='reason=awaiting_original_attempt';
         if(reloaded)refuseChangedNodeIdentity(operation,message);
-        else if(!waitingForLoginom)operation.releaseRefused={message,ui_blocker:error?.userAction??null};
+        else if(!waitingForLoginom)operation.releaseRefused={message,ui_blocker:error?.userAction??null,userOnly:error?.userOnly===true};
         const retry=reloaded&&canReleaseAfterReload(operation)?dockRecoveryAdvice(operation):null;
         const userAction=waitingForLoginom?error?.userAction:operation.releaseRefused.ui_blocker;
         const trigger=retry||waitingForLoginom?null:browserRecoveryTrigger(operation,null);
@@ -3574,7 +3600,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         || other.nodeApply.request.parameters.destination === destination));
   }
   function browserRecoveryTrigger(operation, advice) {
-    if (operation?.retainedDraftChanged||operation?.releaseRefused?.identityChanged) return null;
+    if (operation?.retainedDraftChanged||operation?.releaseRefused?.identityChanged||operation?.releaseRefused?.userOnly) return null;
     const exported = exportRecoveryTrigger(operation);
     if (exported) return exported;
     if (!browserRecovery || !operation || addOnlyWindowStep(operation) || pending !== operation || operation.action.capability !== 'node.apply'
@@ -3640,6 +3666,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         return { stopped: false, reason: 'The operation is no longer eligible for browser recovery' };
       if (running || nodeJobs.busy || delivery.busy || delivery.blocksMutations || sourceReads.busy) return { stopped: false, reason: 'A Dock action is still running' };
       if (operation.transportUncertain) return { stopped: false, reason: 'The last browser call of this operation is unconfirmed' };
+      if(operation.releaseRefused?.userOnly)return {stopped:false,reason:operation.releaseRefused.ui_blocker};
       try{await checkDraftBeforeRelease(operation);}
       catch(error){return {stopped:false,reason:error.message};}
       if(operation.nodeApply?.pending?.phase==='workflow'){
@@ -3819,10 +3846,13 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         phase:'observed',effect_possible:false,error:null,trace:[],output:{
           unchanged:await page.evaluate(${verifyRetainedStep.toString()},${JSON.stringify(continuation.ticket)})}})`;
       const checked=await execute(code,{timeout:6000,signal:options.signal}).catch(()=>null);
-      if(checked?.status==='SUCCEEDED'&&checked.output?.unchanged==='RETAINED_DRAFT_CHANGED')continuation.refuseDraft();
+      const changed=checked?.status==='SUCCEEDED'&&checked.output?.unchanged!==true;
+      if(changed)continuation.refuseDraft();
       options.signal.throwIfAborted();
-      if(now()>=continuation.expiresAt||checked?.status!=='SUCCEEDED'||checked.output?.unchanged!==true)
+      if(changed)
         throw Error('The checked Loginom window or draft changed before continuation');
+      if(now()>=continuation.expiresAt||checked?.status!=='SUCCEEDED')
+        throw Error('The checked Loginom continuation is no longer available');
       operation.retainedContinuation=continuation;
       try{return await runtime.runNodeApply(request,options);}
       finally{delete operation.retainedContinuation;}
@@ -5193,6 +5223,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           }
           // Private attestation of the existing session gate, including cleanup.
           operation.exclusiveNodeExecution=()=>running===true&&pending===operation;
+          if(retainedWorkspace)operation.requireReleaseDraft=()=>{
+            if(operation.releaseDraftKey&&!operation.retainedDraftChanged)return;
+            markEditedDraft(operation.id);
+            throw Error(editedDraftAdvice);
+          };
           operation.nodeTargetAdapter=targetAdapter(operation);
           // Only trusted host code supplies drivers, never a tool request.
           // Internal node readers return both typed action outcomes and plain
@@ -5214,7 +5249,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
             if(response.status!=='SUCCEEDED')throw new Error(response.error?.message??'Node driver transport failed');
             const result=response.output.value;
             if(result?.operation_id===reference?.id&&result?.action_key===reference?.action_key){
-              if(result?.error?.code==='RETAINED_DRAFT_CHANGED'){
+              if(['RETAINED_DRAFT_CHANGED','RETAINED_STEP_CHANGED'].includes(result?.error?.code)){
                 if(operation.releaseDraftKey)markEditedDraft(operation.id);
                 operation.retainedContinuation?.refuseDraft();
               }else if(result?.effect_possible===true)delete operation.retainedContinuation;
@@ -5276,6 +5311,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           const originalContinuation=operation.nodeApplyDrivers.verifyContinuation;
           const originalSource=operation.nodeApplyDrivers.verifySource;
           operation.nodeApplyDrivers={...operation.nodeApplyDrivers,
+            noteSchemaSettingsChange:ctx=>operation.nodeTargetAdapter.noteSchemaSettingsChange?.(ctx.node,ctx.deadline),
             ...(request.target.type==='variables.user'&&typeof operation.nodeTargetAdapter.needsWorkflowActivation==='function'?{
               needsWorkflowActivation:ctx=>operation.nodeTargetAdapter.needsWorkflowActivation(
                 {document_id:request.document_id,workflow_ref:request.workflow_ref},ctx)}:{}),

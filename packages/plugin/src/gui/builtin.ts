@@ -33,7 +33,7 @@ import type {
 } from "./host-apis.js"
 import type { MainContext } from "./main.js"
 import type { Command, IconName, Panel, PanelTab, SlotMap } from "./registries.js"
-import { type JSX } from "solid-js"
+import { type Component, type JSX } from "solid-js"
 
 /** Contracts shared only by the app's built-in plugins. */
 export const BuiltinContract = {
@@ -279,7 +279,7 @@ export interface TurnTodo {
 
 /** A completed or active turn as seen by a timeline contribution. */
 export type TurnPresentationInput = {
-  /** Identifies this conversation on its server. */
+  /** The owning session key, matching `SessionRef.key`. */
   readonly sessionKey: string
   /** Assistant messages in transcript order. */
   readonly messages: readonly SessionMessageAssistant[]
@@ -291,14 +291,28 @@ export type TurnPresentationInput = {
       readonly todos: readonly TurnTodo[]
     }
   | {
-      /** The turn completed successfully. */
+      /** The turn is settled, including failure or interruption. */
       readonly phase: "completed"
       /** Elapsed milliseconds from the opening prompt to the last assistant message. */
       readonly durationMs: number
     }
 )
 
-/** A localized row to show before the turn's activity. */
+/** The completed turn and its owning connection, available to a built-in footer. */
+export type TurnPresentationFooterProps = {
+  /** The owning server's host key, as accepted by `ctx.servers.get`. */
+  readonly serverID: string
+  /** The owning session's identifier on its server. */
+  readonly sessionID: string
+  /** The user message anchoring the footer at the end of the turn. */
+  readonly messageID: string
+  /** Delivered user inputs in order, from the opener through any corrections. */
+  readonly promptIDs: readonly string[]
+  /** The assistant messages currently loaded for the turn, in transcript order. */
+  readonly messages: readonly SessionMessageAssistant[]
+}
+
+/** Localized content before the turn's activity or after its answer. */
 export type TurnPresentationValue =
   | {
       /** Display an ordered plan without changing the live activity rows. */
@@ -318,8 +332,12 @@ export type TurnPresentationValue =
   | {
       /** A disclosure button for the completed turn's activity rows. */
       readonly kind: "summary"
-      /** The localized summary shown on the button. */
-      readonly label: string
+      /** The localized summary shown on the disclosure button, when there is activity to disclose. */
+      readonly label?: string
+      /** Optional component after the answer, mounted when the footer is in the visible timeline. */
+      readonly footer?: Component<TurnPresentationFooterProps>
+      /** Tool call IDs whose rows carry results and stay visible while activity is collapsed. */
+      readonly visibleToolIDs?: readonly string[]
       /** Tool parts eligible to fold into the summary, including actions omitted from its label. */
       readonly summarizedParts: readonly {
         /** Assistant message that contains the tool part. */
@@ -433,6 +451,8 @@ export interface BuiltinCommand extends Command {
    * Shortcuts lists only that command. Pair it with `scope`, so the shared shortcut reaches this command only there.
    */
   readonly follows?: string
+  /** While disabled, keep typed invocations in the composer and display this reason below it. */
+  readonly slashDisabledReason?: string
 }
 
 /**
@@ -557,13 +577,53 @@ export interface ShellNavigationInput {
     name: string
     /** Cancels the action before opening the project. */
     signal: AbortSignal
+    /** Whether to open the project on success. Defaults to true. */
+    open?: boolean
   }): Promise<void>
   /**
-   * Roll back a newly created project and its empty directory together.
+   * Forget an unused project when its directory is empty or already gone.
    *
-   * @param directory - The directory pending removal.
+   * @param directory - The canonical project directory.
+   * @param options - Restricts which project records can be forgotten.
    */
-  forgetProject(directory: string): Promise<boolean>
+  forgetProject(directory: string, options?: {
+    /** Restrict forgetting to hidden projects, such as private conversation workspaces. */
+    hiddenOnly?: boolean
+    /** Also withdraw the project from the visible project inventory. */
+    withdraw?: boolean
+  }): Promise<boolean>
+  /**
+   * Open the shell's settings for this project.
+   *
+   * @param directory - The project's canonical directory.
+   */
+  openProjectSettings?(directory: string): void
+  /**
+   * Remove sessions after the shell's close checks for the entire list.
+   *
+   * @param ids - The root session IDs to remove.
+   * @param callbacks - Validate each root before committing and report successful removals.
+   * @returns Whether removal went ahead after the checks.
+   */
+  removeSessions?(ids: readonly string[], callbacks: {
+    /**
+     * Recheck a root and its descendants after the user has made their decisions.
+     * @param id - The root about to be removed.
+     */
+    beforeRemove?(id: string): Promise<void>
+    /**
+     * Receives the root ID of a tree whose deletion succeeded.
+     * @param id - The root that was removed.
+     */
+    onRemoved(id: string): void
+  }): Promise<boolean>
+  /**
+   * Withdraw a removed session from the shell's inventory and open tabs.
+   *
+   * @param id - The removed session's ID.
+   * @param directory - The location of the removed session.
+   */
+  sessionRemoved?(id: string, directory: string): void
   /**
    * Open an existing project's page.
    *
@@ -862,6 +922,20 @@ export interface SessionCloseTarget {
   readonly sessionID: string
 }
 
+/** Decisions that apply before and after each checked conversation tree is removed. */
+export interface SessionRemovalDecisions {
+  /**
+   * Applies decisions that must succeed before deleting this tree.
+   * @param targets - The conversations in the tree about to be deleted.
+   */
+  beforeRemove?(targets: readonly SessionCloseTarget[]): Promise<boolean>
+  /**
+   * Applies decisions after confirmed deletion, independently of the confirmation dialog's lifetime.
+   * @param targets - The conversations in the deleted tree.
+   */
+  afterRemove?(targets: readonly SessionCloseTarget[]): Promise<boolean>
+}
+
 /** Lets a built-in plugin ask for a decision before the shell closes or deletes a conversation. */
 export interface BeforeSessionClose {
   /**
@@ -883,6 +957,12 @@ export interface BeforeSessionClose {
     /** Aborts when the user cancels or after the attempt settles. */
     readonly signal: AbortSignal
   }): Promise<false | void | (() => Promise<boolean>)>
+
+  /**
+   * Collects all decisions for a deletion, then applies them to each tree in the indicated phase.
+   * @param input - The conversations and the lifetime of the confirmation and pre-removal checks.
+   */
+  prepareRemoval?(input: Parameters<BeforeSessionClose["prepare"]>[0]): Promise<false | void | SessionRemovalDecisions>
 }
 
 /**
@@ -1116,6 +1196,9 @@ export interface BuiltinDesktop extends Desktop {
    */
   forceFocus(enabled: boolean): Promise<void>
 }
+
+/** Minimum viewport width in CSS pixels for the desktop session layout. */
+export const SESSION_DESKTOP_MIN_WIDTH = 768
 
 /** `Layout` with the abilities only built-ins use. */
 export interface BuiltinLayout extends Layout {

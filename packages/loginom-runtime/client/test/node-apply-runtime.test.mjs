@@ -16,8 +16,9 @@ import {inspectPendingWizardOpen} from '../lib/node-wizard-open.mjs';
 import {preflightCalculatorSource} from '../lib/calculator-preflight.mjs';
 import {prepareImportBinding,settleImportBindingBeforeTarget} from '../lib/import-bindings.mjs';
 import {actions} from './support/executor-fixture.mjs';
+import {chromiumSandbox} from './support/chromium-fixture.mjs';
 import {compactActionResult,compactNodeResult} from '../lib/user-results.mjs';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createExecutionJournal} from '../lib/execution-journal.mjs';
@@ -388,7 +389,7 @@ for(const phase of Object.keys(guardedSteps))for(const path of ['cli','rpc'])tes
 test('step guard reads the original retained node window through CLI and RPC', {
  skip:!process.env.LOGINOM_DOCK_TEST_BROWSER,
 },async t=>{
- const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox:true});
+ const browser=await chromium.launch({executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER,chromiumSandbox});
  t.after(()=>browser.close());
  const origin='http://loginom.test',build='7.4.2',sessionId='session';
  for(const [surface,path,fault] of [
@@ -397,19 +398,40 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['dialog','cli','foreign_dialog'],['nested','rpc','changed_during_check'],
   ['wizard','cli','manual_input'],['wizard','rpc','manual_input'],
   ['wizard','cli','manual_input_then_recover'],['wizard','rpc','manual_input_then_recover'],
+  ['wizard','cli','manual_edit_then_node_deleted'],['wizard','rpc','manual_edit_then_node_deleted'],
+  ['wizard','cli','node_deleted_before_check'],['wizard','rpc','node_deleted_before_check'],
   ['wizard','cli','manual_input_before_check'],['wizard','rpc','manual_input_before_check'],
+  ['wizard','cli','page_edit_before_check'],
   ['wizard','cli','manual_checkbox_before_check'],['wizard','rpc','manual_checkbox_before_check'],
   ['wizard','cli','manual_input_before_recover'],['wizard','cli','manual_input_before_close_confirmation'],
-  ['wizard','cli','unchanged_recovery'],
+  ['wizard','cli','page_edit_before_recover'],['wizard','cli','grid_check_before_recover'],['wizard','cli','field_reorder_before_recover'],
+  ['wizard','cli','page_edit_before_close_confirmation'],
+  ['wizard','cli','page_roundtrip_before_recover'],['wizard','cli','page_roundtrip_before_close_confirmation'],
+  ['wizard','cli','page_roundtrip_class_before_close_confirmation'],
+  ['wizard','cli','password_before_recover'],['wizard','cli','large_grid_before_recover'],
+  ['wizard','cli','unchanged_recovery'],['wizard','cli','focused_cancel_recovery'],
   ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
   ['wizard','rpc','manual_input_after_check'],['wizard','cli','manual_input_during_resume'],['wizard','rpc','controller_changed_after_check'],
  ])await t.test([surface,path,fault].filter(Boolean).join(' '),async t=>{
   const lateInput=fault==='manual_input_during_resume',afterCheck=fault==='manual_input_after_check';
   const replaced=['reopened_after_check','controller_changed_after_check'].includes(fault);
-  const recoverEdited=fault==='manual_input_then_recover',earlyCheckbox=fault==='manual_checkbox_before_check';
-  const earlyInput=fault==='manual_input_before_check'||earlyCheckbox;
-  const beforeRecovery=fault==='manual_input_before_recover',duringRecovery=fault==='manual_input_before_close_confirmation';
-  const supportsRecovery=recoverEdited||earlyInput||beforeRecovery||duringRecovery||fault==='unchanged_recovery';
+  const deletedBeforeCheck=fault==='node_deleted_before_check';
+  const nodeRemoved=fault==='manual_edit_then_node_deleted'||deletedBeforeCheck;
+  const recoverEdited=fault==='manual_input_then_recover'||fault==='manual_edit_then_node_deleted',earlyCheckbox=fault==='manual_checkbox_before_check';
+  const earlyPage=fault==='page_edit_before_check';
+  const earlyInput=fault==='manual_input_before_check'||earlyCheckbox||earlyPage;
+  const pageEdit=fault?.startsWith('page_edit_before_'),gridCheck=fault==='grid_check_before_recover',reorder=fault==='field_reorder_before_recover';
+  const uncaptured=fault==='password_before_recover'||fault==='large_grid_before_recover';
+  const roundTrip=fault?.startsWith('page_roundtrip_');
+  const classRoundTrip=fault==='page_roundtrip_class_before_close_confirmation';
+  const beforeRecovery=fault==='manual_input_before_recover'||fault==='page_edit_before_recover'||gridCheck||reorder||uncaptured
+   ||fault==='page_roundtrip_before_recover';
+  const duringRecovery=fault==='manual_input_before_close_confirmation'||fault==='page_edit_before_close_confirmation'
+   ||fault==='page_roundtrip_before_close_confirmation'||classRoundTrip;
+  const focusedCancel=fault==='focused_cancel_recovery';
+  const decorateCancel=focusedCancel||fault==='manual_input_before_close_confirmation';
+  const unchangedRecovery=fault==='unchanged_recovery'||focusedCancel;
+  const supportsRecovery=recoverEdited||earlyInput||beforeRecovery||duringRecovery||unchangedRecovery;
   const page=await browser.newPage();
   t.after(()=>page.close());
   const r=request(),prefix=r.workflow_ref.prefix;
@@ -425,21 +447,57 @@ test('step guard reads the original retained node window through CLI and RPC', {
    +(surface==='dialog'?'<div id="dialog" class="x-window" role="dialog">Confirmation</div>':''),
   }));
   await page.goto(origin+'/app');
+  if(roundTrip)await page.locator('#wizard').evaluate((root,classRoundTrip)=>{
+   if(classRoundTrip)document.head.insertAdjacentHTML('beforeend','<style>.x-hidden-display{display:none}</style>');
+   const hidden=classRoundTrip?'class="x-hidden-display"':'hidden';
+   root.insertAdjacentHTML('beforeend','<div id="second-page" '+hidden+'><input id="second-condition" value="17"></div>');
+  },classRoundTrip);
+  const editOtherPage=()=>page.locator('#wizard').evaluate((root,classRoundTrip)=>{
+   const first=root.querySelector('#screen'),second=root.querySelector('#second-page');
+   const show=(page,visible)=>{
+    if(classRoundTrip)page.classList.toggle('x-hidden-display',!visible);
+    else page.hidden=!visible;
+   };
+   show(first,false);
+   show(second,true);
+   second.querySelector('input').value='42';
+   show(first,true);
+   show(second,false);
+  },classRoundTrip);
+  if(uncaptured)await page.locator('#screen').evaluate((screen,password)=>{
+   if(password)screen.insertAdjacentHTML('beforeend','<input type="password">');
+   else screen.insertAdjacentHTML('beforeend','<table><tbody>'+'<tr class="x-grid-row"><td>Field</td></tr>'.repeat(513)+'</tbody></table>');
+  },fault==='password_before_recover');
+  if(gridCheck||reorder)await page.locator('#screen').evaluate(screen=>{
+   screen.insertAdjacentHTML('beforeend','<table><tbody><tr class="x-grid-row"><td>First</td><td><button class="x-grid-checkcolumn">Use</button></td></tr><tr class="x-grid-row"><td>Second</td></tr></tbody></table>');
+   const check=screen.querySelector('.x-grid-checkcolumn');
+   check.onclick=()=>check.classList.toggle('x-grid-checkcolumn-checked');
+  });
+  const editCondition=()=>page.locator('#condition').evaluate((input,changePage)=>{
+   if(changePage){
+    const newField=input.cloneNode();
+    input.replaceWith(newField);
+    input=newField;
+   }
+   input.value='42';
+  },pageEdit);
   if(earlyCheckbox)await page.locator('#screen').evaluate(screen=>{
    const owner=document.createElement('div'),input=document.createElement('input');
    owner.id='flag';input.type='button';input.setAttribute('role','checkbox');input.className='x-form-checkbox';
    input.onclick=()=>owner.classList.toggle('x-form-cb-checked');owner.append(input);screen.append(owner);
   });
-  if(supportsRecovery)await page.locator('#wizard').evaluate(root=>{
+  if(supportsRecovery)await page.locator('#wizard').evaluate((root,decorateCancel)=>{
    const close=document.createElement('button');
    close.id='cancel';close.textContent='Cancel';root.append(close);
+   if(decorateCancel)close.addEventListener('focus',()=>close.classList.add('x-btn-focus'));
    close.onclick=()=>{
     const dialog=document.createElement('div');dialog.id='confirm-close';dialog.setAttribute('role','dialog');
-    const yes=document.createElement('button');yes.id='yes';yes.textContent='Да';yes.onclick=()=>root.remove();
+    const yes=document.createElement('button');yes.id='yes';yes.textContent='Да';
+    yes.onclick=()=>{dialog.remove();globalThis.returnToGraph(false,false);};
     const no=document.createElement('button');no.id='no';no.textContent='Нет';no.onclick=()=>dialog.remove();
-    dialog.append(yes,no);root.append(dialog);
+    dialog.append(yes,no);document.body.append(dialog);
    };
-  });
+  },decorateCancel);
   await page.evaluate(({binding,build,sessionId})=>{
    class PackageTreeNode {}
    class WorkFlowTreeNode {}
@@ -478,9 +536,10 @@ test('step guard reads the original retained node window through CLI and RPC', {
     ui.ids.set(replacement,'manual-wizard');
     replacement.querySelector('input').value='42';
    };
-   globalThis.finishManually=()=>{
+   globalThis.returnToGraph=(nodeRemoved,keepDraft=true)=>{
     const graph=document.querySelector('[data-tid$=";cmpDiagram"]');
-    graph.dataset.savedCondition=root.querySelector('#condition').value;
+    graph.toggleAttribute('data-node-present',!nodeRemoved);
+    if(!nodeRemoved&&keepDraft)graph.dataset.savedCondition=root.querySelector('#condition').value;
     graph.style.cssText='width:100px;height:100px';
     card.Controller.FController=Object.assign(new ModelForm(),{FDiagram:{FmxGraph:{container:graph}}});
     root.remove();
@@ -490,7 +549,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
    };
   },{binding,build,sessionId});
   const runCode=code=>vm.runInNewContext('('+code+')')(page);
-  let openReceipt,reads=0,manuallyFinished=false;
+  let openReceipt,reads=0,onSettledGraph=false;
   const observations=[];
   const f=fixture({execute:runCode,retainedWorkspace:{origin,pathname:'/app',sessionId,expectedBuild:build},wrapDrivers:(ctx,drivers)=>{
    f.handler.configure=async()=>{
@@ -522,7 +581,14 @@ test('step guard reads the original retained node window through CLI and RPC', {
      const action=resolve(initialObservation);
      const expected=initialObservation.ui.dialogs.length?{verb:'confirm_wizard_close',ref:'yes'}:{verb:'click',ref:'cancel'};
      assert.deepEqual(action,expected);
-     if(duringRecovery&&action.ref==='yes')await page.locator('#condition').evaluate(input=>{input.value='42';});
+     if(focusedCancel&&action.ref==='yes'){
+      assert.equal(await page.locator('#cancel.x-btn-focus').count(),1);
+      assert.equal(await page.locator('#condition').inputValue(),'17');
+     }
+     if(duringRecovery&&action.ref==='yes'){
+      if(roundTrip)await editOtherPage();
+      else await editCondition();
+     }
      const id='apply:release'+(++releaseGestures),action_key='ui.act';
      const outcome={operation_id:id,action_key,action_revision:'1',phase:'observed',
       status:'SUCCEEDED',cleanup_complete:true,effect_possible:true,output:{},error:null,trace:[]};
@@ -531,6 +597,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
        return ${JSON.stringify(outcome)};
      })()`,ctx.receiptOptions(id,action_key,'release:'+action.ref)));
      if(result.status!=='SUCCEEDED')throw Error(result.error.message);
+     if(action.ref==='yes')onSettledGraph=true;
     },
    };
    return {...drivers,...(supportsRecovery?{releasePending:(_state,{signal})=>releasePendingNode({operation:ctx.operation,
@@ -561,10 +628,11 @@ test('step guard reads the original retained node window through CLI and RPC', {
    if(reads===2&&fault==='changed_during_check')await page.locator('#screen').evaluate(e=>{e.textContent='Other page';});
    if(reads===2&&(fault==='manual_input'||recoverEdited))await page.locator('#condition').evaluate(input=>{input.value='42';});
    const continuation=id&&f.runtime.stepContinuationWindow(id);
-   const readSettledGraph=async(_page,{request})=>({...request,complete:true,interaction_ready:true,links:[],foreign_links:[],
-    nodes:[{ref:{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,node_id:'new'},locked:false}]});
+   const readSettledGraph=async(page,{request})=>({...request,complete:true,interaction_ready:true,links:[],foreign_links:[],
+    nodes:await page.locator('[data-node-present]').count()===1
+      ?[{ref:{document_id:request.document_id,workflow_id:request.workflow_ref.workflow_id,node_id:'new'},locked:false}]:[]});
    const value=await runCode(makeWorkspaceStepCode({loginomUrl:origin+'/app',build,sessionId,workflowRef:{...scope.workflow_ref,document_id:scope.document_id},
-    types:{},readGraph:manuallyFinished?readSettledGraph:readGraph,inspectState:true,continuation}));
+    types:{},readGraph:onSettledGraph?readSettledGraph:readGraph,inspectState:true,continuation}));
    observations.push(value.output);
    return value.output;
   },busy:()=>f.runtime.stepCheckBusy(),unsettled:()=>f.runtime.hasUnsettledWork(),
@@ -581,19 +649,55 @@ test('step guard reads the original retained node window through CLI and RPC', {
   assert.equal(stopped.output.pending_phase,'open',JSON.stringify(stopped));
   assert.equal(stopped.error.message,'UI_EPOCH_CHANGED');
   await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
+  if(deletedBeforeCheck){
+   await page.locator('#condition').fill('42');
+   await page.evaluate(()=>globalThis.returnToGraph(true));
+   onSettledGraph=true;
+   await assertManualRelease();
+   return;
+  }
   if(earlyCheckbox)await page.locator('#flag input').click();
+  else if(gridCheck)await page.locator('.x-grid-checkcolumn').click();
+  else if(reorder)await page.locator('tbody').evaluate(rows=>rows.append(rows.firstElementChild));
+  else if(pageEdit&&(beforeRecovery||earlyPage))await editCondition();
+  else if(roundTrip&&beforeRecovery)await editOtherPage();
   else if(earlyInput||beforeRecovery)await page.locator('#condition').fill('42');
-  const recover=()=>f.runtime.recover(r.operation_id,{strategy:'abandon_operation',recoveryOperationId:'recover',signal});
+  const recoveryArgs={...args,strategy:'abandon_operation',recovery_operation_id:'recover'};
+  const recover=()=>f.runtime.recover(r.operation_id,{strategy:recoveryArgs.strategy,recoveryOperationId:recoveryArgs.recovery_operation_id,signal});
   if(beforeRecovery||duringRecovery){
    await assert.rejects(recover,/Keep the manual changes/);
    assert.equal(await page.locator('#confirm-close').count(),duringRecovery?1:0);
-   assert.equal(await page.locator('#condition').inputValue(),'42');
+   assert.equal(await page.locator('#condition').inputValue(),gridCheck||reorder||roundTrip?'17':'42');
+   if(roundTrip)assert.equal(await page.locator('#second-condition').inputValue(),'42');
+   if(gridCheck)assert.equal(await page.locator('.x-grid-checkcolumn-checked').count(),1);
+   if(reorder)assert.match(await page.locator('.x-grid-row').first().innerText(),/Second/);
    assert.ok(guard.admit('dock_node_resume',args).blocked);
+   if(uncaptured){
+    await page.evaluate(()=>globalThis.returnToGraph(false));
+    onSettledGraph=true;
+    await assertManualRelease();
+   }
    return;
   }
-  if(fault==='unchanged_recovery'){
-   assert.equal((await recover()).status,'SUCCEEDED');
+  if(unchangedRecovery){
+   const recovered=await recover();
+   assert.equal(recovered.status,'SUCCEEDED');
+   assert.equal(recovered.output.resolution,'released_after_proof');
+   assert.equal(recovered.output.original_outcome.cleanup_complete,true);
    assert.equal(await page.locator('#wizard').count(),0);
+   assert.equal(await page.locator('#confirm-close').count(),0);
+   assert.equal(await page.locator('[data-saved-condition]').count(),0);
+   const result=await guard.finish('dock_operation_recover',recoveryArgs,reply(recovered),undefined,signal);
+   const checked=await guard.check(r.operation_id,signal);
+   if(focusedCancel&&process.env.LOGINOM_DOCK_TEST_RELEASE_OUTPUT)
+    await writeFile(process.env.LOGINOM_DOCK_TEST_RELEASE_OUTPUT,JSON.stringify({result,checked}));
+   const step={outcome:'released',reason:'partial_effect',retryAvailable:false,persistence:'unknown',save:null};
+   assert.equal(result.structuredContent.output.resolution,'released_after_proof');
+   assert.deepEqual(result._meta.loginomFields.step,step);
+   assert.equal(checked.state,'observed');
+   assert.equal(checked.resumeAvailable,undefined);
+   assert.deepEqual(checked.step,step);
+   assert.ok(guard.admit('dock_action_run',{operation_id:'new-save',action_key:'package.save_checkpoint'}).step);
    return;
   }
   const inspect=await f.runtime.inspect({operationId:r.operation_id});
@@ -604,7 +708,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
     const checked=await guard.finish('dock_operation_inspect',args,
      {content:[{type:'text',text:JSON.stringify(inspect)}]},undefined,signal);
     const {output}=JSON.parse(checked.content[0].text);
-    offered=output.next_steps.some(next=>next.tool==='dock_node_resume');
+    offered=output.recovery_options.includes('resume')||output.next_steps.some(next=>next.tool==='dock_node_resume');
    }else offered=(await guard.check(r.operation_id,signal)).resumeAvailable??false;
    const admission=guard.admit('dock_node_resume',args);
    let status='blocked';
@@ -635,23 +739,35 @@ test('step guard reads the original retained node window through CLI and RPC', {
   if(recoverEdited){
    assert.ok(guard.admit('dock_node_resume',args).blocked);
    await assertEditedRecoveryRefused();
-   await page.evaluate(()=>globalThis.finishManually());
-   manuallyFinished=true;
+   await page.evaluate(deleted=>globalThis.returnToGraph(deleted),nodeRemoved);
+   onSettledGraph=true;
+   await assertManualRelease();
+   return;
+  }
+  async function assertManualRelease(){
    if(path==='cli'){
     const checked=await guard.finish('dock_operation_inspect',args,reply(await f.runtime.inspect({operationId:r.operation_id})),undefined,signal);
     assert.equal(checked.structuredContent.output.state,'resolved');
     assert.equal(checked.structuredContent.output.outcome.error.code,'RETAINED_DRAFT_CHANGED');
+    assert.equal(checked._meta.loginomFields.step.outcome,'released');
    }else{
     const checked=await guard.check(r.operation_id,signal);
     assert.equal(checked.state,'observed');
-    assert.equal(checked.step.reason,'partial_effect');
+    assert.equal(checked.step.outcome,'released');
+    assert.equal(checked.step.reason,nodeRemoved?'node_removed':'partial_effect');
+    assert.equal(checked.retryAvailable,false);
     assert.equal(checked.resumeAvailable,undefined);
    }
    assert.equal(f.runtime.hasUnsettledWork(),false);
-   assert.equal(await page.locator('[data-tid$=";cmpDiagram"]').getAttribute('data-saved-condition'),'42');
+   assert.equal(await page.locator('[data-tid$=";cmpDiagram"]').getAttribute('data-saved-condition'),nodeRemoved?null:'42');
+   if(nodeRemoved){
+    const {output}=await f.runtime.inspect({operationId:r.operation_id});
+    assert.equal(output.outcome.output.node,null);
+    assert.match(output.outcome.output.next_step.instruction,/node is no longer/);
+    assert.deepEqual(output.recovery_options,[]);
+   }
    assert.ok(guard.admit('dock_node_resume',args).blocked);
    assert.ok(guard.admit('dock_node_apply',{...r,operation_id:'next'}).step);
-   return;
   }
   async function assertEditedRecoveryRefused(){
    const inspected=await guard.finish('dock_operation_inspect',args,reply(await f.runtime.inspect({operationId:r.operation_id})),undefined,signal);
@@ -695,8 +811,10 @@ test('step guard reads the original retained node window through CLI and RPC', {
     await page.locator('#condition').evaluate(input=>{input.value='17';});
     assert.equal(await checkAgain(),false);
     assert.ok(guard.admit('dock_node_resume',args).blocked);
-   }else assert.deepEqual(observations.map(window=>window.status),
-    fault==='changed_during_check'?['READY','UNAVAILABLE']:['UNAVAILABLE']);
+   }else if(fault==='changed_during_check'){
+    assert.equal(observations[0].status,'READY');
+    assert.equal(observations[1].reason,'RETAINED_DRAFT_CHANGED');
+   }else assert.deepEqual(observations.map(window=>window.status),['UNAVAILABLE']);
    assert.equal(f.calls.includes('configure'),false);
    return;
   }
@@ -716,6 +834,9 @@ test('step guard reads the original retained node window through CLI and RPC', {
    assert.equal(result.output.pending_phase,lateInput?'configure':'open');
    assert.equal(f.calls.includes('configure'),false);
    assert.equal(await page.locator('#condition').inputValue(),fault==='controller_changed_after_check'?'17':'42');
+   const {output}=await f.runtime.inspect({operationId:r.operation_id});
+   assert.ok(!output.recovery_options.includes('resume'));
+   assert.ok(!output.next_steps.some(next=>next.tool==='dock_node_resume'));
    if(lateInput||afterCheck){
     await page.locator('#condition').evaluate(input=>{input.value='17';});
     assert.equal((await guard.check(r.operation_id,signal)).resumeAvailable,undefined);

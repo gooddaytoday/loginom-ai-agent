@@ -103,6 +103,51 @@
   stroke-width: 2;
 }
 
+.loginom-schema-link-count.is-inline {
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+
+.loginom-schema-link-count button {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  min-width: 24px;
+  padding-inline: 3px;
+  border-radius: 4px;
+  background: var(--v2-background-bg-layer-01);
+  color: var(--v2-text-text-base);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.loginom-schema-link-count button.is-compact {
+  border: 1px solid var(--v2-border-border-muted);
+}
+
+.loginom-schema-link-count-tooltip {
+  max-width: min(320px, calc(100vw - 16px));
+  overflow-wrap: anywhere;
+}
+
+.loginom-schema-link-count-fallback {
+  position: sticky;
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+}
+
+.loginom-schema-link-count-fallback button {
+  height: auto;
+  min-height: 24px;
+  padding-inline: 8px;
+  overflow-wrap: anywhere;
+}
+
 .loginom-schema-card {
   position: absolute;
   display: grid;
@@ -153,7 +198,7 @@
   border: 1px solid var(--v2-text-text-accent, currentColor);
   border-radius: 8px;
   background: var(--v2-background-bg-base);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .loginom-schema-port {

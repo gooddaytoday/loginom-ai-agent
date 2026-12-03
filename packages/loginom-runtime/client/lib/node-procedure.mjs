@@ -291,14 +291,17 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
       if(!preparedNodeContext)throw Error('Prepared node required for direct output read');
       const finish=operation.nodeOutputWitnesses&&operation.nodeApply?.phases.find(phase=>phase.phase==='finish')?.value;
       if(finish?.mode==='execute'&&finish.execution_id===request.execution.execution_id)request={...request,captureInput:true};
-      const code=makeNodePortOutputCode(preparedNodeContext,request,{origin:targetOrigin,build:targetBuild,deadline:operation.deadline});
+      const options={
+        origin:targetOrigin,build:targetBuild,deadline:operation.deadline,
+      };
+      const code=makeNodePortOutputCode(preparedNodeContext,request,options);
       snapshot=null;evidenceSnapshot=null;
       // Only an actual dispatch invalidates the previous read's cleanup proof.
       operation.portReadCleanupComplete=false;
       operation.cleanupConfirmed=false;
       let result;
       try{result=(operation.nodeApply?.request??operation.parameters)?.target?.type==='research.quality'&&request.port===4
-       ?await readQualityPortOutput(execute,preparedNodeContext,request,{origin:targetOrigin,build:targetBuild,deadline:operation.deadline})
+       ?await readQualityPortOutput(execute,preparedNodeContext,request,options)
        :await execute(code,{timeout:Math.max(5000,operation.deadline-now()+5000)});}
       catch(error){operation.transportUncertain=true;throw error;}
       const context=result?.node_context;
@@ -511,7 +514,8 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         deadline:operation.deadline});
       const envelope=`async page=>{const r=await (${code})(page);return {status:r.status,action_key:${JSON.stringify(actionKey)},action_revision:'1',operation_id:${JSON.stringify(id)},phase:'port_open',effect_possible:r.effect_possible,cleanup_complete:r.cleanup_complete,output:r,error:r.error?{code:'OUTPUT_PORT_OPEN_UNCONFIRMED',message:r.error}:null,trace:r.trace}}`;
       let result;
-      try{result=await execute(wrapMutation(envelope,{id,signature,action_key:actionKey}),{timeout:Math.max(1,operation.deadline-now())});}
+      // Leave time for input opening cleanup and receipt delivery at the native deadline.
+      try{result=await execute(wrapMutation(envelope,{id,signature,action_key:actionKey}),{timeout:Math.max(1,operation.deadline-now())+(direction==='input'?5000:0)});}
       catch(error){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw error;}
       if(result.operation_id!==id||result.action_key!==actionKey){operation.transportUncertain=true;operation.cleanupConfirmed=false;throw Error('Port opening receipt identity differs');}
       operation.cleanupConfirmed=result.cleanup_complete===true;operation.nodeEffectPossible ||= result.effect_possible===true;
@@ -672,16 +676,22 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
           }
           // Retain only bounded, non-content diagnostics: a root refusal must
           // not disappear behind a generic exception or leave usable refs.
+          const trace=Array.isArray(roots.trace)?roots.trace.slice(-12).map(e=>({event:String(e.event??'').slice(0,100),
+            ...(typeof e.limit_kind==='string'?{limit_kind:e.limit_kind.slice(0,40)}:{}),
+            ...(e.event==='ui_scan_limit'&&e.scan_stage==='import_definitions'?{scan_stage:e.scan_stage}:{})})):[];
+          const advice=roots.error?.code==='UI_SCAN_LIMIT'
+            &&trace.some(e=>e.event==='ui_scan_limit'&&e.limit_kind==='elements'&&e.scan_stage==='import_definitions')
+            ? 'Reduce the number of source columns before retrying.' : null;
           const outcome={status:roots.status,action_key:roots.action_key,phase:roots.phase,
             effect_possible:roots.effect_possible,cleanup_complete:roots.cleanup_complete,
-            error:{code:typeof roots.error?.code==='string'?roots.error.code.slice(0,100):null},
+            error:{code:typeof roots.error?.code==='string'?roots.error.code.slice(0,100):null,...(advice?{message:advice}:{})},
             binding_reason:['surface_unavailable','document','receipt','workflow_unbound','tab','package_or_workflow','node_guid','navigation','graph_binding','graph_node','wizard_model','views_model','views_binding','surface_ambiguous']
               .find(reason=>roots.error?.message?.endsWith(': '+reason))??null,
             surface_pending:roots.output?.prepared_node_context?.surface_pending===true,
-            trace:Array.isArray(roots.trace)?roots.trace.slice(-12).map(e=>({event:String(e.event??'').slice(0,100),
-              ...(typeof e.limit_kind==='string'?{limit_kind:e.limit_kind.slice(0,40)}:{})})):[]};
+            trace};
           await entry('node_observation_refused',{step,sample,internal_operation_id:id,condition,stage:'roots',outcome});
-          const error=new Error('Node procedure roots could not be observed'+(outcome.error.code?': '+outcome.error.code:''));
+          const error=new Error('Node procedure roots could not be observed'+(outcome.error.code?': '+outcome.error.code:'')
+            +(advice?'. '+advice:''));
           error.nodeObservationRefusal=outcome;
           throw error;
         }
@@ -1373,6 +1383,9 @@ export function createNodeProcedure({ operation, execute, record, wrapMutation,
         ||['finish_wizard','execute_wizard','apply_output_column','cancel_output_column','apply_reform_column','cancel_reform_column'].includes(action.verb))
         ?Math.max(1,Math.floor(operation.deadline-now())):null;
       const code = processCode??makeWorkspaceUiCode({ mode: 'act', operation_id: id, action,
+        ...(executionBaseline&&preparedNodeContext&&['execute_graph_node','execute_wizard'].includes(action.verb)&&{
+          schema_launch:{rootId:executionBaseline.root_id,previousIds:executionBaseline.roots.map(process=>process.process_id)},
+        }),
         ...(openingWait||settlementWait?{deadline:operation.deadline}:{}),
         ...(action.verb==='execute_graph_node'?{deadline_at:operation.deadline}:{}),
         ...(preserveJoinMapping?{preserve_join_mapping:true}:{}),...(variablesUnionInputChange?{variables_union_input_change:true}:{}),
