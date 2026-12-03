@@ -18,6 +18,7 @@ import { persisted } from "@/runtime/persistence/storage"
 import { createConnectionSync } from "./server-sync/connection"
 import type { Data } from "@opencode/client/solid"
 import { createWorktreeInventory, withWorktreeInventory, worktreeInventoryViewKey } from "@/workspaces/inventory"
+import { pathKey } from "@/workspaces/path-key"
 
 function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
   const language = useLanguage()
@@ -169,6 +170,15 @@ function createServerSyncContextInner(serverSDK: ServerSDK, data: Data) {
     update: applyProjectUpdate,
     ready: () => projectsQuery.isSuccess,
     refresh: refreshProjects,
+    async forget(directory: string) {
+      const key = pathKey(directory)
+      const { queryKey } = loadProjectsQuery(serverSDK.scope, serverSDK.api.project)
+      const remaining = (projects: readonly Project[]) => projects.filter((project) => pathKey(project.worktree) !== key)
+
+      await queryClient.cancelQueries({ queryKey, exact: true })
+      queryClient.setQueryData<Project[]>(queryKey, (projects) => projects && remaining(projects))
+      setGlobalStore("project", remaining)
+    },
     meta(directory: string, patch: ProjectMeta) {
       children.projectMeta(directory, patch)
     },

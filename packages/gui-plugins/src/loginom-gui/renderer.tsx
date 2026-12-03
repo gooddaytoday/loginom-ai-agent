@@ -43,8 +43,10 @@ import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
 import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
-import setupPackageSchema from "./package-schema/renderer"
 import { modelServerSetupID } from "./model-server-setup"
+import { createNavigationActions } from "./navigation-actions"
+import setupPackageSchema from "./package-schema/renderer"
+import type { SidebarActions } from "./sidebar-actions"
 import { registerNodeContext } from "./node-context-renderer"
 import type { CheckConversation } from "./package-check"
 import { PackageCheckResult, readCheckReport } from "./package-check-result"
@@ -78,6 +80,7 @@ const activityLabels: Record<NavigationActivity, Parameters<SidebarText>[0]> = {
 function Navigation(props: {
   input: ShellNavigationInput
   text: SidebarText
+  actions: SidebarActions
   create(name: string, signal: AbortSignal): Promise<void>
   renderAttention: ComponentProps<typeof ConversationSidebar>["renderAttention"]
 }) {
@@ -115,6 +118,7 @@ function Navigation(props: {
       projects={projects()}
       conversations={loose()}
       text={props.text}
+      actions={props.actions}
       onCreate={props.create}
       onLoadProjectSessions={props.input.loadProjectSessions}
       onOpenProject={props.input.openProject}
@@ -709,32 +713,42 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           <ProjectPage input={input} folders={folders} />
         </Suspense>
       ),
-      render: (input) => (
-        <Navigation
-          input={input}
-          text={(key) => ctx.t(key)}
-          renderAttention={(session) => (
-            <failure.Attention server={server()?.id} sessionID={session().id} busy={session().activity !== "idle"} />
-          )}
-          create={async (requested, attempt) => {
-            const signal = AbortSignal.any([attempt, ctx.signal])
-            const names = await input.projectNames(signal)
-            signal.throwIfAborted()
+      render: (input) => {
+        const create = async (requested: string, attempt: AbortSignal, open: boolean) => {
+          const signal = AbortSignal.any([attempt, ctx.signal])
+          const names = await input.projectNames(signal)
+          signal.throwIfAborted()
 
-            const name = availableProjectName(requested, names)
+          const name = availableProjectName(requested, names)
+          const project = await allocateManagedFolder(
+            folders.project(name),
+            (directory) => {
+              signal.throwIfAborted()
 
-            await allocateManagedFolder(
-              folders.project(name),
-              (directory) => {
-                signal.throwIfAborted()
+              return input.createProject({ directory, name, signal, open })
+            },
+            input.forgetProject,
+          )
 
-                return input.createProject({ directory, name, signal })
-              },
-              input.forgetProject,
-            )
-          }}
-        />
-      ),
+          return { directory: project.directory, title: name }
+        }
+
+        const actions = createNavigationActions(ctx, input, folders, create)
+
+        return (
+          <Navigation
+            input={input}
+            text={(key) => ctx.t(key)}
+            actions={actions}
+            renderAttention={(session) => (
+              <failure.Attention server={server()?.id} sessionID={session().id} busy={session().activity !== "idle"} />
+            )}
+            create={async (name, signal) => {
+              await create(name, signal, true)
+            }}
+          />
+        )
+      },
       async draft({ directory, draftID, hidden, register, forget, signal }) {
         if (directory && !hidden) return directory
 

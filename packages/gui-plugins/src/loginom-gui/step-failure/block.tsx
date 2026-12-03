@@ -139,7 +139,7 @@ export default function Block(props: {
     dispatch({ type: "check" })
     const sessionID = props.session.id
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(40_000)])
-    const options = { signal, location: props.session.location }
+    const options = { signal, location: props.session.location, headers: { "x-opencode-session": sessionID } }
     const previous = checked()
     const byCall = props.failure.kind === "write" && props.failure.byCall
     let result: Check = previous ?? { kind: "unknown", operationId }

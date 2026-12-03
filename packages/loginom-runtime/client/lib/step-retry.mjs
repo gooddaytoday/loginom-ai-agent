@@ -165,10 +165,10 @@ export function createStepRetry({workspace,observe,receipt,rebound,checkContinua
         step.outcome='not_applied';
       } else {
         step.outcome='check_required';
-        step.reason='unknown_write';
+        step.reason=provedNodeRelease(step,current)?'released_unverified':'unknown_write';
       }
       if(step.outcome==='check_required'){
-        if(failedWithCleanup(current)&&!unsettled()&&step.reason!=='graph_conflict'&&!provedNodeRelease(step,current))
+        if(failedWithCleanup(current)&&!unsettled()&&step.reason==='unknown_write')
           step.reason='partial_effect';
         else blocked=step;
       }
