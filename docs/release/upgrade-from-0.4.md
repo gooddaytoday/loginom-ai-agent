@@ -1,5 +1,7 @@
 # Переход с Loginom AI Agent 0.4.x
 
+[English rollback and retry instructions](#how-to-return-to-version-04x)
+
 Руководство для перехода на предварительную версию 0.5.0. Используйте ту же учётную запись операционной системы и тот же тип сборки.
 
 Сохраните открытые пакеты в Loginom и выйдите из приложения. До первого запуска 0.5.0 скопируйте папки закрытого профиля из раздела [«Журналы и диагностика»](#журналы-и-диагностика) в защищённое место. В профиле есть история разговоров и учётные данные. Для отката сохраните установщик или AppImage 0.4.x своего типа сборки.
@@ -138,3 +140,35 @@
 | `prod` | Основная пользовательская сборка со своим профилем.                         |
 
 `dev`, `beta` и `prod` обозначают тип установленной сборки. `stable` и `unstable` в политике выбирают ленту обновлений. Порядок выдачи Beta и перевода выпуска в основной канал [уточнить].
+
+## How to return to version 0.4.x
+
+If migration failed, select **Export diagnostics** and use **Open data folder** on the recovery screen to locate the profile. Quit Loginom AI Agent completely and save a copy of the entire data folder before moving any files.
+
+- If Desktop could not verify that all files of the original database are together, stop and contact support. Treat the files as split if you find `loginom-ai-agent.v1-backup.db-wal` or `loginom-ai-agent.v1-backup.db-shm` without `loginom-ai-agent.v1-backup.db`. Open 0.4.x only after you have restored a complete set from a known-good profile copy or with help from support.
+- If 0.5.0 has yet to start, or the recovery screen confirms that the original `loginom-ai-agent.db` is unchanged, leave that database and its companion files in place. Reinstall 0.4.x from your saved installer or open your saved 0.4.x AppImage, then check your conversation history.
+- If the original database is in a complete backup or a profile copy made before the upgrade, follow the steps below.
+
+### Restore the original database from a backup or profile copy
+
+1. Move the current `loginom-ai-agent.db` and its `-wal` and `-shm` files, if present, from the data folder to a secure folder. This preserves any 0.5.0 history.
+2. If the original backup is in the data folder, move `loginom-ai-agent.v1-backup.db` and its companion files to a separate secure folder. If you have a profile copy made before the upgrade, keep that copy in place.
+3. Use the same operating system account and the same type of build. On Windows, reinstall 0.4.x from the saved NSIS installer. On Linux, install the saved DEB with `sudo apt install --allow-downgrades ./loginom-ai-agent-linux-amd64.deb` using the name of your file, or use the saved 0.4.x AppImage. On macOS, replace the app in Applications with your saved 0.4.x version. If the app starts after installation, quit it completely and set aside any new database and companion files before continuing.
+4. Copy the original set back to the data folder. Keep all files from the same backup together, since the WAL can contain the most recent changes. Files from a profile copy made before the upgrade already have the names in the right column.
+
+   | Original backup file                | Name in the data folder   |
+   | ----------------------------------- | ------------------------- |
+   | `loginom-ai-agent.v1-backup.db`     | `loginom-ai-agent.db`     |
+   | `loginom-ai-agent.v1-backup.db-wal` | `loginom-ai-agent.db-wal` |
+   | `loginom-ai-agent.v1-backup.db-shm` | `loginom-ai-agent.db-shm` |
+
+5. Open 0.4.x and check your conversation history. If you use a shortcut, check that it opens 0.4.x. On Linux you may need to enter your Loginom password again.
+
+### Retry the upgrade after restoring your data
+
+1. Confirm that 0.4.x opens the restored conversation history. Quit both 0.4.x and 0.5.0 completely. Save a fresh copy of the entire data folder, including any conversations added since the restore.
+2. Leave the restored `loginom-ai-agent.db` and its `-wal` and `-shm` files in the data folder. Move any of the following files from the previous migration to a separate secure folder.
+   - `loginom-ai-agent.v1-backup.db` and its files ending in `-wal` and `-shm`
+   - `loginom-ai-agent.db.migrating` and its files ending in `-wal` and `-shm`
+   - `loginom-ai-agent.db.migration-attempt.json`, if present. This record blocks another migration attempt. Move it only after confirming the history in 0.4.x and saving a copy of the entire data folder.
+3. Install and open the same type of 0.5.0 build. Desktop migrates the restored database and creates a fresh backup. Check that the history and any changes made since the restore are visible in 0.5.0.
