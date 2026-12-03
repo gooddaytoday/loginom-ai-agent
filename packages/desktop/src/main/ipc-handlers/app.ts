@@ -1,4 +1,5 @@
 import { BrowserWindow } from "electron"
+import { dirname } from "node:path"
 import { parseDesktopNativeBundle } from "@opencode/app/i18n/desktop-native"
 import { Effect } from "effect"
 import { AppRpcs } from "../../shared/ipc-rpc"
@@ -11,6 +12,7 @@ import { IpcPortHandoff } from "../ipc-transport"
 import { ApplicationLifecycle } from "../lifecycle"
 import { finishFirstLaunchOnboarding, isFirstLaunchOnboardingPending } from "../lifecycle/onboarding"
 import { BackgroundService } from "../service/background-service"
+import { LegacyMigrationStartupError } from "../service/legacy-migration-failure"
 import { SidecarCredentials } from "../service/sidecar-credentials"
 import { getWindowID, setBackgroundColor } from "../windows"
 import { sender } from "./context"
@@ -23,7 +25,15 @@ export const appHandlers = AppRpcs.toLayer(
     const logging = yield* DesktopLogging.Service
 
     return AppRpcs.of({
-      AppAwaitInitialization: () => background.connection.pipe(Effect.map(SidecarCredentials.ready)),
+      AppAwaitInitialization: () =>
+        background.connection.pipe(
+          Effect.map(SidecarCredentials.ready),
+          Effect.catchDefect((error) =>
+            error instanceof LegacyMigrationStartupError
+              ? Effect.fail({ ...error.failure, directory: dirname(error.failure.source) })
+              : Effect.die(error),
+          ),
+        ),
       AppReconnectService: () => background.reconnect.pipe(Effect.map(SidecarCredentials.ready)),
       AppReadyDeepLinks: (_request, context) =>
         Effect.sync(() => {

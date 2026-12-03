@@ -23,6 +23,9 @@ on:
       - .github/workflows/loginom-macos.yml
       - packages/desktop/scripts/release/**
       - script/release-notes.ts
+      - packages/cli/src/commands/handlers/migrate.ts
+      - packages/loginom-host/script/build-cli-installer.ts
+      - packages/loginom-host/script/verify-cli-installed.ts
 
 permissions:
   contents: read
@@ -81,9 +84,11 @@ jobs:
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
       - name: Set the work paths
         run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          {
+            echo "WORK=$RUNNER_TEMP/work"
+            echo "INPUT=$RUNNER_TEMP/in"
+            echo "RELEASE=$RUNNER_TEMP/release"
+          } >> "$GITHUB_ENV"
       - name: Install the tools that unpack and run Linux packages
         run: |
           sudo apt-get update
@@ -105,6 +110,10 @@ jobs:
         run: bun packages/desktop/scripts/release/candidate.ts prepare --platform linux --version "$VERSION" --channel dev --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
       - name: G5, resources are complete and the check is red without a file
         run: bun packages/desktop/scripts/release/candidate.ts g5 --platform linux --work "$WORK" --output "$RELEASE"
+      - name: G12, installed CLI, migration and removal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun packages/desktop/scripts/release/candidate.ts g12 --platform linux --work "$WORK" --output "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
       - name: G5 mutation, an undamaged copy turns the control red
         run: |
@@ -139,9 +148,11 @@ jobs:
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
       - name: Set the work paths
         run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          {
+            echo "WORK=$RUNNER_TEMP/work"
+            echo "INPUT=$RUNNER_TEMP/in"
+            echo "RELEASE=$RUNNER_TEMP/release"
+          } >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-bun
       # The Loginom client keeps its dependencies (yaml, Playwright) in its own lock file; verifyProductSkills needs them.
       - name: Install locked client dependencies
@@ -159,6 +170,10 @@ jobs:
         run: bun packages/desktop/scripts/release/candidate.ts prepare --platform windows --version "$VERSION" --channel dev --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
       - name: G5, resources are complete and the check is red without a file
         run: bun packages/desktop/scripts/release/candidate.ts g5 --platform windows --work "$WORK" --output "$RELEASE"
+      - name: G12, installed CLI, migration and removal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun packages/desktop/scripts/release/candidate.ts g12 --platform windows --work "$WORK" --output "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
       - name: G5 mutation, an undamaged copy turns the control red
         run: |
@@ -188,9 +203,11 @@ jobs:
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
       - name: Set the work paths
         run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          {
+            echo "WORK=$RUNNER_TEMP/work"
+            echo "INPUT=$RUNNER_TEMP/in"
+            echo "RELEASE=$RUNNER_TEMP/release"
+          } >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-bun
       # The Loginom client keeps its dependencies (yaml, Playwright) in its own lock file; verifyProductSkills needs them.
       - name: Install locked client dependencies
@@ -208,6 +225,10 @@ jobs:
         run: bun packages/desktop/scripts/release/candidate.ts prepare --platform macos --version "$VERSION" --channel dev --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
       - name: G5, resources are complete and the check is red without a file
         run: bun packages/desktop/scripts/release/candidate.ts g5 --platform macos --work "$WORK" --output "$RELEASE"
+      - name: G12, installed CLI, migration and removal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun packages/desktop/scripts/release/candidate.ts g12 --platform macos --work "$WORK" --output "$RELEASE"
       # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
       - name: G5 mutation, an undamaged copy turns the control red
         run: |

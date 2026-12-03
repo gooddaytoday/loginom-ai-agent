@@ -72,6 +72,18 @@ test("keeps at most two attempts alive", async () => {
   expect(pool.shouldRecruit(false)).toBe(true)
 })
 
+test("a caller can let a slow start finish without starting a second process", async () => {
+  const pool = contenderPool({ ...defaultEnsureTiming, spawnDelay: 0 }, false)
+  expect(pool.shouldRecruit(false)).toBe(true)
+  const attempt = failing("original startup failure")
+  pool.add(attempt)
+  expect(pool.shouldRecruit(false)).toBe(false)
+
+  await finished(attempt)
+  expect(pool.reap()?.message).toContain("original startup failure")
+  expect(pool.shouldRecruit(false)).toBe(false)
+})
+
 test("clean exits back off up to the maximum spawn delay", async () => {
   const pool = contenderPool({ ...defaultEnsureTiming, spawnDelay: 200, maxSpawnDelay: 300 })
   const exiting = clean()

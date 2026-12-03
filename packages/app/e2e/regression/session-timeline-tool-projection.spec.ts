@@ -148,7 +148,7 @@ test("shows a package changes result and saves and undoes a version", async ({ p
       }),
     )
     .toBe(true)
-  await expect(card.getByRole("list", { name: "Счётчики изменений" }).getByRole("listitem")).toHaveText([
+  await expect(card.getByRole("list", { name: "Итоги изменений" }).getByRole("listitem")).toHaveText([
     "+1 добавлено",
     "~3 изменено",
     "−1 удалено",
@@ -169,7 +169,7 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   await expect(nodes.getByRole("listitem")).toHaveCount(5)
   await expect(nodes.getByText("Импорт продаж — изменены связи", { exact: true })).toBeVisible()
   await expect(nodes.getByText(/Фильтр по дате — .*изменены связи/)).toBeVisible()
-  await expect(nodes.getByText(/Итоги продаж — переименован из «Группировка»/)).toBeVisible()
+  await expect(nodes.getByText(/Итоги продаж — раньше назывался «Группировка»/)).toBeVisible()
   await expect(nodes.locator("del")).toHaveText("Промежуточная выгрузка")
   const filter = nodes.getByRole("listitem").filter({ has: page.getByText("Фильтр по дате", { exact: true }) })
   await filter.getByText("Настройки и связи", { exact: true }).click()
@@ -375,7 +375,7 @@ test("keeps the only changed setting in a large package and replaces from the ve
     review: "setting",
   })
 
-  await expect(card.getByRole("list", { name: "Счётчики изменений" }).getByRole("listitem")).toHaveText([
+  await expect(card.getByRole("list", { name: "Итоги изменений" }).getByRole("listitem")).toHaveText([
     "+0 добавлено",
     "~1 изменено",
     "−0 удалено",
@@ -563,7 +563,7 @@ for (const reload of [false, true]) {
     await expect(card.getByRole("alert")).toContainText("Не удалось подтвердить результат")
 
     if (reload) await page.reload()
-    await expect(card.getByRole("status")).toHaveText("Подтверждение сохранения прервалось.")
+    await expect(card.getByRole("status")).toHaveText("Сохранение не подтверждено.")
     await card.getByRole("button", { name: "Проверить сохранение" }).click()
     await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
     await expect(card.getByRole("button", { name: "Отменить сохранение" })).toBeEnabled()
@@ -596,7 +596,7 @@ for (const reload of [false, true]) {
     })
 
     await card.getByRole("button", { name: "Отменить изменения" }).click()
-    await expect(card.getByRole("alert")).toHaveText("Подтверждение отмены прервалось.")
+    await expect(card.getByRole("alert")).toHaveText("Отмена изменений не подтверждена.")
 
     if (reload) await page.reload()
     await expect(card.getByRole("button", { name: "Сохранить новой версией" })).toHaveCount(0)
@@ -624,7 +624,7 @@ for (const reload of [false, true]) {
     const save = card.getByRole("button", { name: "Сохранить новой версией" })
     await save.click()
     await card.getByRole("button", { name: "Отменить сохранение", exact: true }).click()
-    await expect(card.getByRole("alert")).toHaveText("Подтверждение отмены сохранения прервалось.")
+    await expect(card.getByRole("alert")).toHaveText("Отмена сохранения не подтверждена.")
 
     if (reload) await page.reload()
     await expect(save).toHaveCount(0)
@@ -657,7 +657,7 @@ for (const published of [false, true]) {
       await card.getByRole("button", { name: "Заменить исходный…" }).click()
       const dialog = page.getByRole("dialog", { name: "Заменить исходный пакет?" })
       await dialog.getByRole("button", { name: "Заменить", exact: true }).click()
-      await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+      await expect(card.getByRole("alert")).toHaveText("Замена исходного пакета не подтверждена.")
 
       if (reload) await page.reload()
       const resume = card.getByRole("button", { name: "Завершить замену" })
@@ -697,7 +697,7 @@ for (const reload of [false, true]) {
     await restore.click()
     await page.getByRole("dialog", { name: "Вернуть прежнюю версию?" })
       .getByRole("button", { name: "Вернуть прежнюю версию", exact: true }).click()
-    await expect(card.getByRole("alert")).toHaveText("Подтверждение возврата прежней версии прервалось.")
+    await expect(card.getByRole("alert")).toHaveText("Восстановление прежней версии не подтверждено.")
 
     if (reload) await page.reload()
     const resume = card.getByRole("button", { name: "Завершить возврат" })
@@ -1043,17 +1043,17 @@ for (const newTimeline of [false, true]) {
         response.resolve()
       }
 
-      await expect(card.getByRole("status")).toHaveText("Не удалось проверить состояние пакета в Loginom.")
+      await expect(card.getByRole("status")).toHaveText("Не удалось подтвердить состояние пакета в Loginom.")
       await expect(resume).toHaveCount(0)
       await expect(card.getByRole("button", { name: "Вернуть прежнюю версию" })).toHaveCount(0)
       expect(calls).toEqual([request])
       await card.getByRole("button", { name: "Повторить проверку" }).click()
-      await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+      await expect(card.getByRole("alert")).toHaveText("Замена исходного пакета не подтверждена.")
       await expect(resume).toBeEnabled()
       await openSchema.click()
       await returnToConversation.click()
       await expect(resume).toBeEnabled()
-      await expect(card.getByRole("alert")).toHaveText("Подтверждение замены прервалось.")
+      await expect(card.getByRole("alert")).toHaveText("Замена исходного пакета не подтверждена.")
       await expect(replace).toHaveCount(0)
       expect(calls).toEqual([request])
 
@@ -1080,10 +1080,10 @@ for (const newTimeline of [false, true]) {
 
 test("keeps the full counters and actions when the diff has partial details", async ({ page }) => {
   const { card, calls, revision, sessionID } = await setupPackageChanges(page, { truncated: true })
-  await expect(card.getByRole("list", { name: "Счётчики изменений" })).toContainText("~148 изменено")
+  await expect(card.getByRole("list", { name: "Итоги изменений" })).toContainText("~148 изменено")
   await card.getByRole("button", { name: "Изменённые узлы (150)", exact: true }).click()
   await expect(card.getByRole("list", { name: "Изменённые узлы" }).getByRole("listitem")).toHaveCount(5)
-  await expect(card.getByText("Показана часть деталей. Счётчики учитывают все изменения.")).toBeVisible()
+  await expect(card.getByText("В списке только часть изменений. Итоги учитывают все.")).toBeVisible()
   await expect(card.getByRole("button", { name: "Отменить изменения" })).toBeEnabled()
   await card.getByRole("button", { name: "Сохранить новой версией" }).click()
   await expect(card.getByRole("status")).toHaveText("Сохранено новой версией: Продажи — v2.lgp")
@@ -4135,8 +4135,8 @@ for (const mode of ["detailed", "compact"] as const) {
         ["Фильтр", "Узел добавлен"],
         ["Сортировка", "Узел удалён"],
         ["Продажи", "Было «Импорт»"],
-        ["Продажи", "Переместили из (10, 20) в (40, 60)"],
-        ["Импорт → Сортировка", "Удалили связь · выход data-out → вход data-in"],
+        ["Продажи", "Перемещён из (10, 20) в (40, 60)"],
+        ["Импорт → Сортировка", "Связь удалена · выход data-out → вход data-in"],
       ]) {
         await expect(edits.getByRole("listitem").filter({ hasText: detail })).toContainText(subject)
       }
@@ -4480,5 +4480,5 @@ test("shows the omitted manual edits count only once in the detailed timeline", 
   await timeline.waitForPart(id)
   const row = page.locator(`[data-timeline-part-id="${renderedPartID(id)}"]`)
   await expect(row.getByText("ещё 3 правки", { exact: true })).toBeVisible()
-  await expect(row.getByText(/ещё 3 правки|Не показано ручных правок · 3/)).toHaveCount(1)
+  await expect(row.getByText(/ещё 3 правки|Ручных правок не показано — 3/)).toHaveCount(1)
 })
