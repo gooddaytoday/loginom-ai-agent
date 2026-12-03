@@ -119,12 +119,18 @@ async function captureWorkspaceStep(page, options) {
     if(continuation){
       // Only a settled gesture of this operation can identify a retained window.
       const {node,observed}=continuation,ui=globalThis[Symbol.for('loginom-dock.workspace-ui.identity.v1')];
-      if(!samePath(source.crumbs,crumbs.slice(0,source.crumbs.length))||ui?.document!==document
-        ||ui.epoch!==observed.document||ui.ids.get(source.tab)!==observed.tab)return {status:'UNAVAILABLE'};
+      const inputOpening=observed.inputOpeningId;
+      if(!samePath(source.crumbs,crumbs.slice(0,source.crumbs.length))||ui?.document!==document)return {status:'UNAVAILABLE'};
       const root=node.surface==='graph'?graph[0]:model?.FView?.el?.dom;
       if(!root?.isConnected||!visible(root))return {status:'UNAVAILABLE'};
-      if(node.surface!=='graph'&&(root.getAttribute('data-tid')!==node.tid
-        ||node.surface==='wizard'&&ui.ids.get(root)!==observed.wizard))return {status:'UNAVAILABLE'};
+      if(inputOpening){
+        // A newly opened port has a native receipt before it has an observation ID.
+        const opening=state.inputPortOpenReceipts?.get(inputOpening);
+        if(opening?.phase!=='verified'||opening.wizard!==model||opening.wizardRoot!==root
+          ||opening.workflow!==owner||opening.packageNode!==packageNode)return {status:'UNAVAILABLE'};
+      }else if(ui.epoch!==observed.document||ui.ids.get(source.tab)!==observed.tab
+        ||node.surface==='wizard'&&ui.ids.get(root)!==observed.wizard)return {status:'UNAVAILABLE'};
+      if(node.surface!=='graph'&&root.getAttribute('data-tid')!==node.tid)return {status:'UNAVAILABLE'};
       const windows=blockers.filter(e=>e.matches('[role="dialog"],.x-window,.bg-dialog,.x-message-box'));
       const dialogs=windows.filter(e=>!windows.some(parent=>parent!==e&&parent.contains(e)));
       const dialogRefs=dialogs.map(e=>ui.ids.get(e));
@@ -1202,12 +1208,15 @@ function retainedWindowEvidence(receipt,key) {
 
 export function retainedDraftCaptureCode() {
   return `async (page,options,receipt,key)=>{
-    const evidence=(${retainedWindowEvidence.toString()})(receipt,key);
-    if(!evidence)return;
+    const inputOpening=receipt?.action_key==='node.input_port.open.internal';
+    const evidence=inputOpening?null:(${retainedWindowEvidence.toString()})(receipt,key);
+    if(inputOpening?!['SUCCEEDED','AMBIGUOUS'].includes(receipt.status):!evidence)return;
     const node=await (${readPreparedNodeContext.toString()})(page,options.binding);
-    if(JSON.stringify(node)!==JSON.stringify(evidence.node))return;
+    if(inputOpening){
+      if(node?.verified!==true||node.surface!=='wizard'||node.input_port?.opening_operation_id!==receipt.operation_id)return;
+    }else if(JSON.stringify(node)!==JSON.stringify(evidence.node))return;
     await (${captureWorkspaceStep.toString()})(page,{...options,workflowRef:{...options.binding.workflow_ref,document_id:options.binding.document_id},
-      captureDraft:true,continuation:evidence});
+      captureDraft:true,continuation:inputOpening?{node,observed:{key,inputOpeningId:receipt.operation_id,dialogs:[],modalMasks:[]}}:evidence});
   }`;
 }
 

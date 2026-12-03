@@ -9,7 +9,7 @@ import {
 import { SessionActivityChips, type SessionActivityItem } from "@/session/composer/activity-chips"
 import { SessionComposerLane } from "@/session/composer/composer-lane"
 import { SessionTodoPill } from "@/session/composer/todo-pill"
-import type { Todo } from "@/session/composer/todos"
+import type { Todo } from "@opencode/session-ui/todos"
 import { SettingsProvider } from "@/settings/model"
 import { SubagentBar } from "@/session/composer/subagent-bar"
 import { SessionPanelFrame, SessionRouteFrame } from "@/session/session-frame"
