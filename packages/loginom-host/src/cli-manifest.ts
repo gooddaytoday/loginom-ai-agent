@@ -3,6 +3,8 @@ import { createReadStream, lstatSync, readdirSync, readlinkSync, realpathSync, s
 import { open, readFile, writeFile } from "node:fs/promises"
 import { isAbsolute, join, relative, sep } from "node:path"
 import { Option, Schema } from "effect"
+import release from "../../product/loginom-release.json"
+import { verifyResources, type InventoriedResource } from "../../loginom-runtime/src/resources.mjs"
 import { verifyProductSkills } from "./bundled-skills"
 
 const file = Schema.Struct({
@@ -29,6 +31,9 @@ const manifest = Schema.Struct({
   files: Schema.Array(file),
 })
 const filename = "cli-manifest.json"
+const resourcePrefix = "resources/loginom/"
+const resourceDirectory = join("resources", "loginom") + sep
+const resourceManifest = `${resourcePrefix}resource-manifest.json`
 
 // Shared by build/installer verification and the installed runtime resolver.
 export async function writeCliManifest(root: string, info: typeof metadata.Type) {
@@ -38,7 +43,10 @@ export async function writeCliManifest(root: string, info: typeof metadata.Type)
   return value
 }
 
-export async function verifyCliManifest(root: string, expected: { platform: string; arch: string; version?: string }) {
+export async function verifyCliManifest(
+  root: string,
+  expected: { platform: string; arch: string; version?: string; requireBrowser?: boolean },
+) {
   const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))(
     await readFile(join(root, filename), "utf8"),
   )
@@ -61,7 +69,9 @@ export async function verifyCliManifest(root: string, expected: { platform: stri
     files.some((item) => !safePath(item.path) || !/^[a-f0-9]{64}$/.test(item.sha256))
   )
     throw new Error("LOGINOM_MANIFEST_INVALID")
-  const actual = await inventory(root)
+  const resourceInventory =
+    expected.requireBrowser || info.browserRecovery ? new Map<string, InventoriedResource>() : undefined
+  const actual = await inventory(root, resourceInventory)
   if (actual.length !== files.length) throw new Error("LOGINOM_MANIFEST_PAYLOAD_MISMATCH")
   const entries = new Map(files.map((item) => [item.path, item]))
   if (
@@ -76,10 +86,33 @@ export async function verifyCliManifest(root: string, expected: { platform: stri
     binary,
     ...(info.platform === "darwin" ? ["resources/loginom/bin/loginom-keychain"] : []),
     "resources/loginom/host/node-host.mjs",
-    "resources/loginom/resource-manifest.json",
+    resourceManifest,
     `resources/loginom/bin/${info.platform === "win32" ? "node.exe" : "node"}`,
   ]) {
     if (!entries.has(required)) throw new Error("LOGINOM_MANIFEST_INCOMPLETE")
+  }
+  if (resourceInventory) {
+    const resources = join(root, "resources/loginom")
+    const verified = await verifyResources(resources, {
+      nodePath: join(resources, "bin", info.platform === "win32" ? "node.exe" : "node"),
+      nodeVersion: release.nodeVersion,
+      manifestHash: entries.get(resourceManifest)?.sha256,
+      inventory: resourceInventory,
+    }).catch((error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new Error(`LOGINOM_MANIFEST_BROWSER_INCOMPLETE: ${reason}`, { cause: error })
+    })
+    const { browser, browserSha256 } = verified.manifest
+    const executable = entries.get(`${resourcePrefix}${browser}`)
+    if (
+      !browser.startsWith("browsers/chromium-") ||
+      !executable ||
+      executable.link !== undefined ||
+      executable.sha256 !== browserSha256 ||
+      (info.platform !== "win32" && (executable.mode & 0o111) === 0) ||
+      verified.browserHash !== browserSha256
+    )
+      throw new Error("LOGINOM_MANIFEST_BROWSER_INCOMPLETE")
   }
   if (info.platform === "win32" && info.arch === "x64") await verifyWindowsPayload(root, entries)
   if (info.platform === "linux") await verifyProductSkills(join(root, "resources/loginom"))
@@ -166,7 +199,7 @@ function safePath(path: string) {
   )
 }
 
-async function inventory(root: string) {
+async function inventory(root: string, resources?: Map<string, InventoriedResource>) {
   if (!isAbsolute(root)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   const canonical = realpathSync(root)
   const files: Array<typeof file.Type> = []
@@ -176,7 +209,8 @@ async function inventory(root: string) {
       const key = relative(root, path).split(sep).join("/")
       if (key === filename) continue
       if (!safePath(key)) throw new Error("LOGINOM_MANIFEST_INVALID")
-      const info = lstatSync(path)
+      const resourceStat = resources && key.startsWith(resourcePrefix) ? lstatSync(path, { bigint: true }) : undefined
+      const info = resourceStat ?? lstatSync(path)
       if (info.isDirectory()) {
         await visit(path)
         continue
@@ -186,15 +220,24 @@ async function inventory(root: string) {
       if (!target || target === ".." || target.startsWith(".." + sep) || isAbsolute(target))
         throw new Error("LOGINOM_MANIFEST_PATH_ESCAPE")
       const link = info.isSymbolicLink() ? readlinkSync(path) : undefined
+      const stats = resourceStat && (link === undefined ? resourceStat : statSync(path, { bigint: true }))
       const hash = createHash("sha256")
+      const manifestBytes = key === resourceManifest && stats?.isFile() ? await readFile(path) : undefined
       // macOS app frameworks contain directory symlinks. Record the link text;
       // target files are inventoried through their real directory, never twice.
-      if (link !== undefined && statSync(path).isDirectory()) hash.update(link)
+      if (manifestBytes) hash.update(manifestBytes)
+      else if (link !== undefined && (stats ?? statSync(path)).isDirectory()) hash.update(link)
       else for await (const chunk of createReadStream(path)) hash.update(chunk)
+      const sha256 = hash.digest("hex")
+      if (stats && target.startsWith(resourceDirectory)) {
+        const resource: InventoriedResource = { sha256, stats, direct: link === undefined }
+        if (manifestBytes) resource.manifestBytes = manifestBytes
+        resources?.set(key.slice(resourcePrefix.length), resource)
+      }
       files.push({
         path: key,
-        sha256: hash.digest("hex"),
-        mode: info.mode & 0o7777,
+        sha256,
+        mode: Number(info.mode) & 0o7777,
         ...(link !== undefined ? { link } : {}),
       })
     }
