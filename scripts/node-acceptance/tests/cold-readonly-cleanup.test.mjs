@@ -105,6 +105,25 @@ for(const kind of ['rejected','foreign','readonly'])test('D56c cold Open keeps t
  assert.equal(state.openFailure?.reason,kind==='rejected'?'PACKAGE_OPEN_REJECTED':kind==='foreign'?'PACKAGE_PATH_MISMATCH':'PACKAGE_READ_ONLY');
 });
 
+test('cold Open writes the interrupted preparation cause to the execution journal and result',async()=>{
+ const error={stage:'packages_menu_click',code:'MENU_UNAVAILABLE',message:'Menu unavailable; [redacted]'};
+ const state={openAttempted:true,openDeadline:Date.now(),prepared:{status:'NOT_READY',reason:'PREPARATION_INTERRUPTED',
+  effect_possible:false,preparation_error:error}};
+ const saved={path},config={loginom_url:'https://loginom.invalid/app/',workflow_profile:{loginom_user:'own'}};
+ assert.throws(()=>{
+  try{classify(state.prepared,saved,state);}catch(refusal){handleFailure(state,config,'',refusal);}
+ },{message:'COLD_PACKAGE_OPEN_NOT_READY'});
+ const records=[],writes=new Map();
+ await run({state,saved,session:'own-session',config,page:{},
+  record:async event=>records.push(event),writeFile:async(name,body)=>writes.set(name,JSON.parse(body)),
+  join:(...p)=>p.join('/'),args:{output:'cold'},context:{close:async()=>{}}});
+ const result=writes.get('cold/result.json');
+ assert.equal(result.error,'COLD_PACKAGE_OPEN_NOT_READY');
+ assert.equal(result.reason,'PREPARATION_INTERRUPTED');
+ assert.deepEqual(result.open_failure.preparation_error,error);
+ assert.deepEqual(records.find(e=>e.phase==='cold_open_refused_native').open_failure.preparation_error,error);
+});
+
 for(const scenario of ['clean writer','dirty writer','no effect','transport lost','journal failure'])test('D56c saved rejected Open runs guarded cleanup before browser: '+scenario,async()=>{
  const {makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode}=await import('../../../packages/loginom-runtime/client/lib/package-cleanup.mjs');
  // Same refusal shape as LAB-138 q5-base cold-execution-events.jsonl:1.

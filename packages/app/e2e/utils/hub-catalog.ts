@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url"
 import { Schema } from "effect"
 import { isolatedEnv } from "../../../cli/test/fixture/environment"
 import type { MockServerConfig } from "./mock-server"
+import { APP_READY_TIMEOUT } from "./waits"
 
 const backend = fileURLToPath(new URL("../../../server/test/fixture/loginom-hub-server.ts", import.meta.url))
 
@@ -23,7 +24,7 @@ const rpcBody = Schema.decodeUnknownSync(Schema.Struct({ input: Schema.Json }))
 export async function withHubCatalog(
   run: (fixture: {
     onRpc: NonNullable<MockServerConfig["onRpc"]>
-    publish: (name: "valid" | "broken" | "foreign" | "rollback") => Promise<void>
+    publish: (name: "recovered" | "broken" | "foreign" | "rollback") => Promise<void>
   }) => Promise<void>,
 ) {
   const root = await mkdtemp(join(tmpdir(), "loginom-hub-browser-"))
@@ -48,7 +49,7 @@ export async function withHubCatalog(
     })
 
     const closed = once(child, "close")
-    const started = once(child, "message", { signal: AbortSignal.timeout(20_000) })
+    const started = once(child, "message", { signal: AbortSignal.timeout(APP_READY_TIMEOUT) })
 
     try {
       const fixture = await Promise.race([

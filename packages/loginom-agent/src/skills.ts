@@ -5,7 +5,7 @@
 // claims one is dropped, so it neither replaces a bundled skill nor grants Loginom access (B2.2 grants by skill ID).
 import { isReservedSkillName } from "@loginom-ai-agent/product/skills"
 import { Skill } from "@opencode/plugin"
-import type { SkillEditor } from "@opencode/plugin/promise/skill"
+import type { OwnSkillEditor } from "./own-skills"
 
 /** Whether a skill may stay in the catalog: it is a bundled one, or neither its ID nor its name is reserved. */
 export function admits(skill: Pick<Skill.Info, "id" | "name" | "path">, bundled: readonly Skill.Info[]) {
@@ -18,30 +18,39 @@ export function admits(skill: Pick<Skill.Info, "id" | "name" | "path">, bundled:
  * or when its catalog cannot be verified: a reserved name then comes from nowhere (fail closed), and the rest of the
  * product plugin keeps working.
  */
-export async function bundled(resources: string | undefined): Promise<Skill.Info[]> {
-  if (!resources) return []
-  return verified(resources).catch(() => [])
+export async function bundled(resources: string | undefined): Promise<{
+  catalog: Skill.Info[]
+  packageDocsReferences?: Readonly<Record<string, string>>
+}> {
+  return resources ? verified(resources).catch(() => ({ catalog: [] })) : { catalog: [] }
 }
 
 async function verified(resources: string) {
   // The verifier needs the runtime client's npm dependencies, so only a run with a resource root loads it.
   const { productSkills } = await import("@loginom-ai-agent/loginom-host/bundled-skills")
-  return (await productSkills(resources)).map((skill) =>
+  const skills = await productSkills(resources)
+  const packageDocs = skills.find((skill) => skill.name === "package-docs")
+  const catalog = skills.map((skill) =>
     Skill.Info.make({
       id: Skill.ID.make(skill.name),
       name: Skill.Name.make(skill.name),
       description: skill.description,
-      path: Skill.Info.fields.path.make(skill.location),
+      path: Skill.Info.fields.path.make(skill === packageDocs ? "skill://package-docs/SKILL.md" : skill.location),
       content: skill.content,
     }),
   )
+  return { catalog, packageDocsReferences: packageDocs?.references }
 }
 
 /** Installations own the three Hub namespaces. Reserve them even when the profile has no matching skill. */
 export const isHubSkillName = (name: string) => /^(?:loginom|verified|community)\./u.test(name)
 
-export function apply(editor: SkillEditor, catalog: readonly Skill.Info[]) {
-  catalog.forEach((skill) => editor.add(skill))
+export function apply(
+  editor: OwnSkillEditor,
+  catalog: readonly Skill.Info[],
+  packageDocsReferences?: Readonly<Record<string, string>>,
+) {
+  catalog.forEach((skill) => editor.add(skill, skill.id === "package-docs" ? packageDocsReferences : undefined))
   editor
     .list()
     .filter((skill) => !admits(skill, catalog) || isHubSkillName(skill.id) || isHubSkillName(skill.name))

@@ -6,24 +6,36 @@ $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'windows-installed-smoke.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 # Load the actual check functions, never the installer, registry or process operations.
-foreach ($name in @('Check', 'Convert-LogRecord', 'Read-LogRecords', 'Test-LogEvent', 'Test-StartupLog', 'Test-CrashLog', 'Test-ErrorLogLine', 'Get-LogFiles', 'Check-Logs', 'Stop-Requests', 'Test-RetiredEndpoint', 'Test-InstalledUriScheme', 'Test-PortExcluded', 'Get-ProcessRole')) {
+foreach ($name in @('Check', 'Convert-LogRecord', 'Read-LogRecords', 'Test-LogEvent', 'Test-StartupLog', 'Test-CrashLog', 'Test-ErrorLogLine', 'Get-LogFiles', 'Check-Logs', 'Stop-Requests', 'Test-RetiredEndpoint', 'Get-ChannelResources', 'Test-InstalledUriScheme', 'Test-PortExcluded', 'Get-ProcessRole')) {
     $fn = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $fn) { throw "Missing smoke function: $name" }
     Invoke-Expression $fn.Extent.Text
 }
 function Assert([bool]$Pass, [string]$Message) { if (-not $Pass) { throw $Message } }
 foreach ($case in @(
+    @{ slug='loginom-ai-agent'; cache='@loginom-ai-agentdesktop-updater'; uri='loginom-ai-agent' },
+    @{ slug='loginom-ai-agent-beta'; cache='loginom-ai-agent-beta-updater'; uri='loginom-ai-agent-beta' },
+    @{ slug='loginom-ai-agent-dev'; cache='loginom-ai-agent-dev-updater'; uri='loginom-ai-agent-dev' }
+)) {
+    $resolved = Get-ChannelResources $case.slug 'C:\lab\LocalAppData'
+    Assert ($resolved.updaterCache -eq "C:\lab\LocalAppData\$($case.cache)") "Wrong cache for $($case.slug)"
+    Assert ($resolved.uriRoot -eq "HKCU:\Software\Classes\$($case.uri)") "Wrong URI class for $($case.slug)"
+    Assert ($resolved.uriKey -eq "$($resolved.uriRoot)\shell\open\command") "Wrong URI command key for $($case.slug)"
+}
+Write-Output 'PASS channel resources: prod, beta, dev'
+foreach ($case in @(
     @{ command='"C:\lab\installed\loginom-ai-agent.exe" "%1"'; owned=$true },
     @{ command='C:\lab\installed\loginom-ai-agent.exe %1'; owned=$true },
-    @{ command='"c:\LAB\INSTALLED\loginom-ai-agent-dev.exe" "%1"'; owned=$true },
+    @{ command='"c:\LAB\INSTALLED\loginom-ai-agent.exe" "%1"'; owned=$true },
+    @{ command='"C:\lab\installed\loginom-ai-agent-dev.exe" "%1"'; owned=$false },
     @{ command='"C:\lab\installed-dev\loginom-ai-agent-dev.exe" "%1"'; owned=$false },
     @{ command='"C:\lab\installed\..\prod\loginom-ai-agent.exe" "%1"'; owned=$false },
     @{ command='"C:\foreign\app.exe" "C:\lab\installed\argument"'; owned=$false },
     @{ command=''; owned=$false }
 )) {
-    Assert ((Test-InstalledUriScheme $case.command 'C:\lab\installed') -eq $case.owned) 'URI ownership check failed'
+    Assert ((Test-InstalledUriScheme $case.command 'C:\lab\installed\loginom-ai-agent.exe') -eq $case.owned) 'URI ownership check failed'
 }
-Write-Output 'PASS URI ownership: quoted/unquoted, case, foreign sibling, traversal, arguments and absence'
+Write-Output 'PASS URI ownership: quoted/unquoted, case, another EXE in the same directory, foreign sibling, traversal, arguments and absence'
 $start = '{"timestamp":"2026-12-01T22:28:38.109Z","level":"info","scope":"main","data":["app starting",{"packaged":true,"version":"2.3.0"}]}'
 $ready = '{"timestamp":"2026-12-01T22:28:40.176Z","level":"info","scope":"main","data":["v2 CLI background service ready",{"port":28290}]}'
 $healthy = @($start, $ready | ForEach-Object { Convert-LogRecord $_ })

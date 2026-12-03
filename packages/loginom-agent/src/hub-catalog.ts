@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { join } from "node:path"
 import {
   Card,
@@ -20,27 +20,26 @@ import { Schema } from "effect"
 import { BaseFetcher, Updater } from "tuf-js"
 import { DownloadHTTPError } from "tuf-js/dist/error"
 import type { CatalogResult, HubCard } from "./hub-catalog-contract"
+import { readOptional, stageCatalogTrust } from "./hub-catalog-trust"
 
 const delegated = [...itemRoles, "revocations"] as const
 const metadataFiles = ["root", "timestamp", "snapshot", "targets", ...delegated].map((role) => `${role}.json`)
-const savedFiles = Schema.Record(Schema.String, Schema.String)
 const decodeCard = Schema.decodeUnknownSync(Card)
 const decodeRevocations = Schema.decodeUnknownSync(Revocations, { onExcessProperty: "error" })
 const sha256Pattern = /^[a-f0-9]{64}$/u
 const byteLimit = 5 * 1024 * 1024
 
-function missing(error: Error) {
-  return "code" in error && error.code === "ENOENT"
-}
-
 class CatalogFetcher extends BaseFetcher {
   unavailable = false
+  checkpoint?: () => Promise<void>
 
   constructor(private signal: AbortSignal) {
     super()
   }
 
   async fetch(url: string) {
+    // Commit the roles tuf-js has already accepted before it starts a later download.
+    await this.checkpoint?.()
     const response = await fetch(url, { signal: this.signal, redirect: "error" }).catch((error: Error) => {
       this.unavailable = true
       throw error
@@ -50,11 +49,28 @@ class CatalogFetcher extends BaseFetcher {
       if (!noNewRoot) this.unavailable = true
       throw new DownloadHTTPError("Hub file unavailable", response.status)
     }
-    return response.body
+    const body = response.body.getReader()
+    return new ReadableStream<Uint8Array<ArrayBuffer>>({
+      pull: async (stream) => {
+        const chunk = await body.read().catch((error: Error) => {
+          this.unavailable = true
+          body.releaseLock()
+          throw error
+        })
+        if (chunk.done) {
+          body.releaseLock()
+          stream.close()
+        } else {
+          stream.enqueue(chunk.value)
+        }
+      },
+      cancel: (reason) => body.cancel(reason).finally(() => body.releaseLock()),
+    })
   }
 
   override downloadBytes(url: string, maxLength: number) {
-    return super.downloadBytes(url, Math.min(maxLength, zipLimit))
+    const limit = new URL(url).pathname.endsWith(".zip") ? zipLimit : byteLimit
+    return super.downloadBytes(url, Math.min(maxLength, limit))
   }
 }
 
@@ -102,45 +118,33 @@ async function withOnlineCatalog<A>(
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(8_000)])
   const fetcher = new CatalogFetcher(signal)
   try {
-    const anchor = await readFile(input.trustedRoot, "utf8").catch((error: Error) => {
-      if (!missing(error)) throw error
-    })
+    const anchor = await readOptional(input.trustedRoot)
     if (anchor === undefined) return { status: "unconfigured" }
     await mkdir(input.profile, { mode: 0o700, recursive: true })
     return await Flock.withLock(
       "online-catalog",
       async () => {
+        const abandoned = (await readdir(input.profile, { withFileTypes: true })).filter(
+          (entry) => entry.isDirectory() && /^refresh-[a-zA-Z0-9]{6}$/u.test(entry.name),
+        )
+        await Promise.all(
+          abandoned.map((entry) => rm(join(input.profile, entry.name), { recursive: true, force: true })),
+        )
         const dir = await mkdtemp(join(input.profile, "refresh-"))
         try {
-          const cache = join(input.profile, "online.json")
-          const saved = await readFile(cache, "utf8").catch((error: Error) => {
-            if (!missing(error)) throw error
+          const checkpoint = await stageCatalogTrust({
+            anchor,
+            dir,
+            cache: join(input.profile, "online.json"),
+            metadataFiles,
           })
-          if (saved === undefined) {
-            await writeFile(join(dir, "root.json"), anchor)
-          } else {
-            const files = Schema.decodeUnknownSync(savedFiles)(JSON.parse(saved))
-            await Promise.all(
-              metadataFiles.map((file) => {
-                const content = files[file]
-                if (!content) throw new Error("Missing trusted Hub metadata")
-                return writeFile(join(dir, file), content)
-              }),
-            )
-          }
-
-          const catalog = await verifyCatalog(dir, input.baseURL, fetcher)
-          const records = await Promise.all(
-            metadataFiles.map(async (file) => [file, await readFile(join(dir, file), "utf8")] as const),
-          )
+          fetcher.checkpoint = checkpoint
+          // Keep the accepted roles even if validation fails or the caller leaves.
+          const catalog = await verifyCatalog(dir, input.baseURL, fetcher).finally(checkpoint)
           signal.throwIfAborted()
-          // The Updater writes individual metadata files. Publish a complete verified set to the profile atomically.
-          const next = join(dir, "online.json")
-          await writeFile(next, JSON.stringify(Object.fromEntries(records)), { mode: 0o600 })
-          await rename(next, cache)
           const value = await use(catalog, dir)
           signal.throwIfAborted()
-          return { status: "ready", value } satisfies OnlineResult<A>
+          return { status: "ready", value }
         } finally {
           await rm(dir, { recursive: true, force: true })
         }

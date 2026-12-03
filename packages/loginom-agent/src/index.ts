@@ -1,3 +1,4 @@
+import { Product } from "@loginom-ai-agent/product"
 import { conversationPackageAction, localPackageUploadPermission, packagePermissionAction, serverPackageCopyPermission } from "@loginom-ai-agent/product/permissions"
 // Loginom AI Agent product plugin. Core runs it as a built-in server plugin: last in `post`, with a guarded and
 // reserved ID (seam U1, `packages/core/src/plugin/product.ts`). The Host itself belongs to the server process
@@ -34,6 +35,7 @@ import { appVerifiedHandler } from "./app-verified"
 import { AppVerifiedRpc } from "./app-verified-contract"
 import { BrowserRecovery } from "./browser-recovery"
 import { connectionSettings } from "./connection-settings"
+import { ConversationSkillRpc, skillDraftMarker, skillDraftSchema, skillDraftTool } from "./conversation-skill"
 import { Dashboard } from "./dashboard"
 import { DashboardTarget } from "./dashboard-target"
 import { Definition as Packages } from "./package-list-contract"
@@ -54,8 +56,9 @@ import { PackageActionReply, packageStateRpc } from "./package-state-contract"
 import { decodeLoginomMetadata } from "./loginom-metadata"
 import { packageAccessRpc, visiblePackageAccess } from "./package-access"
 import { registerPackageCopy } from "./package-copy"
-import { packageVariablesHandler, packageVariablesRpc } from "./package-variables"
 import { registerPackageSchema } from "./package-schema"
+import { packageVariablesHandler } from "./package-variables"
+import { PackageVariablesSnapshot, packageVariablesRpc } from "./package-variables-contract"
 import {
   classify,
   conversationGrantable,
@@ -201,6 +204,7 @@ export default (
     // A dashboard's work folder confines every session of its Location to `loginom-dashboard` for good (B2.9b, 0.4
     // `baseProfile`): no skill, attachment or wizard grant changes it, and a subsession or a fork lives here too.
     const dashboard = Dashboard.latch(ctx.location.directory)
+    const skillDraftAvailable = () => !dashboard()
     // A dashboard chat runs only on its own draft (B2.9d): an old chat of a folder that was deleted or prepared again,
     // or one moved in from elsewhere, is refused before its prompt is admitted, before the model and before any tool.
     const binding = Dashboard.binding(ctx, dashboard)
@@ -213,7 +217,7 @@ export default (
 
     // Skill sources (G6): the bundled catalog owns the product's skill IDs and names, so only it grants access.
     const resources = process.env.LOGINOM_AI_AGENT_RESOURCES
-    const catalog = await bundled(resources)
+    const { catalog, packageDocsReferences } = await bundled(resources)
     const ownSkills = await options.bindOwnSkills(ctx, (id) => {
       if (options.skillPolicy(id, false) === "deny") return false
       if (!id.startsWith("file.")) return true
@@ -221,7 +225,7 @@ export default (
     })
     const hubSkills = options.bindHubSkills(
       {
-        baseURL: new URL("https://hub.loginom.ai/"),
+        baseURL: new URL(Product.hub.url),
         trustedRoot: resources && isAbsolute(resources) ? join(resources, "hub", "root.json") : undefined,
         profile: join(Global.Path.data, "hub"),
       },
@@ -236,7 +240,7 @@ export default (
     )
     await options.registerSkills((editor) => {
       ownSkills.apply(editor)
-      apply(editor, catalog)
+      apply(editor, catalog, packageDocsReferences)
       hubSkills.apply(editor)
     })
     // The delivered task, its profile and whether a user steer waits, read once per task. A read scans every answer since
@@ -245,7 +249,13 @@ export default (
     // So `experimental.tools.prepare` reads again at the first step, after a step without tool calls (where a queued
     // prompt is delivered), after a skill call and while a steer waits. A steer revokes the grant once admitted: its
     // prompt and each inbox change drop the read, so the next check sees it.
-    type DeliveredTurn = { task: SessionMessage.ID | ""; profile: Profile; steering: boolean; inherited: boolean }
+    type DeliveredTurn = {
+      task: SessionMessage.ID | ""
+      profile: Profile
+      steering: boolean
+      inherited: boolean
+      skillDraft: boolean
+    }
     const turns = new Map<string, Promise<DeliveredTurn>>()
     const turn = (sessionID: string) => {
       const cached = turns.get(sessionID)
@@ -254,6 +264,7 @@ export default (
         task: active.user?.id ?? "",
         profile: await deliveredProfile(sessionID, active),
         steering: active.steering,
+        skillDraft: !active.inherited && active.user?.metadata?.[skillDraftMarker] === true,
         inherited: active.inherited,
       }))
       turns.set(sessionID, read)
@@ -551,6 +562,17 @@ export default (
     })
     await ctx.tool.transform((editor) => {
       editor.add({
+        name: skillDraftTool,
+        description:
+          "Present a skill draft in the conversation for the user to review and edit. Call once only when the user asks to turn work from this conversation into a skill. It does not save or activate a skill. After the call, tell the user they can review the draft in the editor.",
+        input: skillDraftSchema,
+        options: { codemode: false },
+        execute: async (draft) => ({
+          content: "Skill draft prepared for review in the editor.",
+          metadata: { [skillDraftMarker]: draft },
+        }),
+      })
+      editor.add({
         name: connectionRequiredTool,
         description:
           "Only when the user's task requires opening or changing a Loginom server package, check connection readiness and show the connection card if setup is required. Do not use for questions or local package documentation.",
@@ -705,6 +727,11 @@ export default (
       }
       await bound(event.sessionID)
       await hide(event)
+      if ((await turn(event.sessionID)).skillDraft) {
+        Object.keys(event.tools).filter((name) => name !== skillDraftTool).forEach((name) => delete event.tools[name])
+        offered.set(event.sessionID, new Set(Object.keys(event.tools)))
+        return
+      }
       if (event.tools[connectionRequiredTool]) {
         const status = hostStarting.has(event.sessionID) ? undefined : await loginomSettings.status()
         if (!status || (status.ok && "state" in status)) {
@@ -740,6 +767,8 @@ export default (
       await bound(event.sessionID)
       if (!permits(await profile(event.sessionID), event.tool))
         throw new Error(`LOGINOM_SCOPE_DENIED: tool ${event.tool} is not available in this task`)
+      if (event.tool !== skillDraftTool && (await turn(event.sessionID)).skillDraft)
+        throw new Error("This request is limited to preparing a skill draft.")
       const docsRun = event.tool === "package_docs_run" ? await deliveredDocumentation(event.sessionID) : undefined
       if (docsRun) {
         const input = event.input
@@ -805,6 +834,8 @@ export default (
       await bound(event.sessionID)
       // Attachments read the skill catalog directly, before any model tool or permission hook runs.
       if (event.prompt.skills?.some(({ id }) => !hubSkills.canInvoke(id))) await ctx.skill.reload()
+      if (event.metadata?.[skillDraftMarker] === true && !skillDraftAvailable())
+        throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session cannot prepare a skill draft")
       // An attached agent asks for a subagent, which a dashboard session does not run (0.4 refused its subtask).
       if (event.prompt.agents?.length && dashboard())
         throw new Error("LOGINOM_SCOPE_DENIED: a dashboard session does not run subagents")
@@ -962,6 +993,14 @@ export default (
           (await ownsSession(sessionID).catch(() => false)) ? ctx.location.directory : undefined,
         canRead: async (sessionID, resources) => (await rules({ sessionID }, "read", resources)) === undefined,
       }),
+      async stored(input, call) {
+        try {
+          const snapshot = await ServiceHost.storedPackageVariables(input, call.signal)
+          if (Schema.is(PackageVariablesSnapshot)(snapshot)) return { snapshot }
+        } catch {}
+        call.signal.throwIfAborted()
+        return call.error("unreadable_package", "The saved package could not be read in Loginom", {})
+      },
     })
     await ctx.rpc.register(UploadRpc, {
       async upload(input, call) {
@@ -1173,6 +1212,9 @@ export default (
     })
     await ctx.rpc.register(HubCatalogRpc, hubSkills.handlers)
     await ctx.rpc.register(OwnSkillsRpc, ownSkills.handlers)
+    await ctx.rpc.register(ConversationSkillRpc, {
+      available: async () => ({ available: skillDraftAvailable() }),
+    })
     const unsubscribeSkills = ownSkills.watch(() => ctx.skill.reload())
     const unsubscribeHub = hubSkills.watch(() => ctx.skill.reload())
     await ctx.skill.reload()
