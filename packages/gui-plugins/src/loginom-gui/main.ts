@@ -8,7 +8,7 @@ import { productChannel, productSlug } from "@loginom-ai-agent/product"
 import type { Embed, Plugin } from "@opencode/plugin/gui/main"
 import { Schema } from "effect"
 import { app, dialog, screen, session, WebContentsView, type BrowserWindow, type Rectangle } from "electron"
-import { DashboardPreview, Focus, LoginomWindow, type WindowFeedback } from "./contract"
+import { DashboardPreview, Focus, LoginomWindow, ReportSave, reportName, type WindowFeedback } from "./contract"
 import { ManagedFolders } from "./folders"
 import { managedFolders } from "./folders-main"
 import { addProjectSource, projectSources, readProjectInstructions, saveProjectInstructions } from "./project-content"
@@ -226,6 +226,16 @@ const setupWindow: Plugin.MainSetup = (ctx) => {
 
 const setup: Plugin.MainSetup = (ctx) => {
   setupWindow(ctx)
+  ctx.provide(ReportSave, {
+    async write({ title, content }, { signal }) {
+      const result = await dialog.showSaveDialog({ title, defaultPath: reportName })
+
+      if (result.canceled || !result.filePath || signal.aborted) return null
+      await writeFile(result.filePath, content, { mode: 0o600 })
+
+      return result.filePath
+    },
+  })
   ctx.provide(ManagedFolders, {
     ...managedFolders(app.getPath("documents"), app.getPath("userData")),
     projectSources,

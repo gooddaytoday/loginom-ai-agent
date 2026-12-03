@@ -745,7 +745,9 @@ async function handle(message) {
       }
       return
     }
-    if (message.operation === "preparePackageQuit") {
+    if (message.operation === "preparePackageQuit" || message.operation === "prepareSampleRetirement") {
+      const sampleRetirement = message.operation === "prepareSampleRetirement"
+      const refused = sampleRetirement ? "blocked" : false
       const page = state.windowPage
       const browser = state.browser
       const ownsAllPages = () => {
@@ -754,7 +756,7 @@ async function handle(message) {
       }
       if (!page || !ownsAllPages() || state.controller || state.nodeOutput || state.packageAction
         || state.packageReleased || state.bridge.hasActiveWork() || state.bridge.hasUnsettledWork()) {
-        send({ id: message.id, result: false })
+        send({ id: message.id, result: refused })
         return
       }
       const closeNewPage = (newPage) => { if (newPage !== page) void newPage.close().catch(() => undefined) }
@@ -773,14 +775,16 @@ async function handle(message) {
       }
       const ready = lock.acquisition.then(async () => {
         await state.packageStateRead
-        if (state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup())
-          return false
-        if (lock.cancelled) return false
+        const cleanupPending = state.bridge.hasUnconfirmedNodeOutputCleanup() && !await state.bridge.recheckNodeOutputCleanup()
+        if (lock.cancelled) return refused
+        if (sampleRetirement && !cleanupPending) return "released"
+        if (!sampleRetirement && cleanupPending) return refused
         const snapshot = await state.bridge.packageState(page, false, true)
-        return !lock.cancelled && ownsAllPages() && (page.isClosed() || lock.inputLocked === true)
-          && (snapshot?.open === false || snapshot?.modified === false)
+        const canClose = snapshot?.open === false || (!sampleRetirement && snapshot?.modified === false)
+        if (lock.cancelled || !ownsAllPages() || (!page.isClosed() && lock.inputLocked !== true) || !canClose) return refused
+        return sampleRetirement ? "ready" : true
       })
-      send({ id: message.id, result: await ready.catch(() => false) })
+      send({ id: message.id, result: await ready.catch(() => refused) })
       return
     }
     if (message.operation === "releasePackageQuit") {
@@ -865,7 +869,8 @@ async function handle(message) {
         result: {
           activeWork: state.bridge.hasActiveWork(),
           unsettledWork: state.bridge.hasUnsettledWork(),
-          ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),
+          ...(state.bridge.hasReadCleanupPending() || state.bridge.hasUnconfirmedNodeOutputCleanup()
+            ? { readCleanupPending: true } : {}),
           dispatching: state.controller !== undefined,
           busy: state.protectedOperation.snapshotForWork() ?? null,
         },
@@ -917,15 +922,18 @@ async function handle(message) {
       if (state.controller || state.nodeOutput || state.packageAction || state.packageReleased
         || state.bridge.hasUnconfirmedNodeOutputCleanup() || state.placingWindow || state.packageStateRead
         || state.protectedOperation.snapshot()?.active || message.input?.generation !== state.owner.generation) {
-        send({ id: message.id, result: null })
+        send({ id: message.id, result: { sample: null } })
         return
       }
       const controller = new AbortController()
       const pending = Promise.resolve(state.bridge.readNodeOutput(message.input, controller.signal))
       state.nodeOutput = { controller, pending }
       try {
-        const result = await pending
-        send({ id: message.id, result: controller.signal.aborted || state.closing ? null : result })
+        const sample = await pending
+        const result = state.bridge.hasUnconfirmedNodeOutputCleanup()
+          ? { sample: null, readCleanupPending: true }
+          : { sample: controller.signal.aborted || state.closing ? null : sample }
+        send({ id: message.id, result })
       } finally {
         state.nodeOutput = undefined
       }
@@ -1045,6 +1053,7 @@ async function handle(message) {
             } } : {}),
           } } : result,
           ...(typeof packagePath === "string" ? { packagePath } : {}),
+          ...(name === "dock_prepare" ? { prepared: state.session.metadata.workspaceReady === true } : {}),
           ...(state.packageCopyReview && result.isError !== true ? { packageCopyReview: state.packageCopyReview } : {}),
           recoveryPending,
           ...(state.bridge.hasReadCleanupPending() ? { readCleanupPending: true } : {}),

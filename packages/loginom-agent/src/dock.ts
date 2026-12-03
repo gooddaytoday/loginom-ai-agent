@@ -502,7 +502,8 @@ export async function dockToolResult(
         }
       : fields
   const notice = host && typeof host === "object" && "manualEdits" in host ? manualEditNotice(host.manualEdits) : undefined
-  const content = notice ? [notice, body].filter(Boolean).join("\n\n") : body
+  const windowRestarted = result._meta?.loginomWindowRestarted === true
+  const content = [windowRestarted ? "Окно Loginom перезапущено" : undefined, notice, body].filter(Boolean).join("\n\n")
   const operationId = notice && state !== "failed" ? loginomReceiptId(result) : undefined
   const loginom = decodeLoginomMetadata(
     result._meta?.loginom,
@@ -536,6 +537,7 @@ export async function dockToolResult(
     content: images.length ? [{ type: "text", text: content }, ...images] : content,
     metadata: {
       ...metadata,
+      ...(windowRestarted && { loginomWindowRestarted: true }),
       ...(review ? { loginomPackageChanges: { v: 1, ...feed?.packageReview, ...review } } : {}),
       ...(destination && { [fullExportDestination]: destination }),
       ...(feed?.missingExport ? { [missingExportReceipt]: feed.missingExport } : {}),
