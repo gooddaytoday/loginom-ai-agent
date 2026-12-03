@@ -877,7 +877,7 @@ export default {
   permissionTerminalPolicyUnavailable: "Доступность терминала пока не подтверждена.",
   permission_terminal_hint: "Если включить, агент спросит про каждую команду и покажет её целиком.",
   permissionsProjectOverride: "В этой рабочей папке: {{effect}}",
-  permissionsProfileOverride: "Другие правила профиля перекрыли ваш выбор. Сейчас действует „{{effect}}“.",
+  permissionsProfileOverride: "Другие правила профиля перекрыли ваш выбор. В профиле действует „{{effect}}“.",
   "packages.title": "Пакеты",
   "packages.pickFromLoginom": "Пакет из Loginom…",
   "packages.fromLoginom": "Из Loginom",
