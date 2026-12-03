@@ -22,10 +22,10 @@ const todos = [
 
 const it = testEffect(AppNodeBuilder.build(Tool.node, toolNodeReplacements()))
 
-const setup = (experimental: ConfigExperimental.Info | undefined) =>
+const setup = (experimental: ConfigExperimental.Info | undefined, channel = "unknown") =>
   Effect.gen(function* () {
     yield* registerToolPlugin(TodoTool.Plugin, { event: { subscribe: () => Stream.never } }).pipe(
-      Effect.provide(Flag.testLayer([document(experimental)])),
+      Effect.provide(Flag.testLayer([document(experimental)], { app: { channel }, overrides: "" })),
       Effect.provide(permissionLayer({ assert: () => Effect.void })),
     )
     return yield* Tool.Service
@@ -35,12 +35,22 @@ const names = (registry: Tool.Interface) =>
   toolDefinitions(registry).pipe(Effect.map((definitions) => definitions.map((definition) => definition.name)))
 
 describe("TodoTool", () => {
-  it.effect("is absent unless experimental.todo is enabled", () =>
+  it.effect("keeps todowrite off for unknown channels without an opt-in and for explicit release opt-outs", () =>
     Effect.gen(function* () {
       expect(yield* names(yield* setup(undefined))).not.toContain(TodoTool.name)
-      expect(yield* names(yield* setup(new ConfigExperimental.Info({ todo: false })))).not.toContain(TodoTool.name)
+      expect(yield* names(yield* setup(new ConfigExperimental.Info({ todo: false }), "prod"))).not.toContain(
+        TodoTool.name,
+      )
     }),
   )
+
+  for (const channel of ["prod", "beta", "latest"]) {
+    it.effect(`offers todowrite to the model on a clean ${channel} profile`, () =>
+      Effect.gen(function* () {
+        expect(yield* names(yield* setup(undefined, channel))).toContain(TodoTool.name)
+      }),
+    )
+  }
 
   it.effect("registers todowrite on the native tool list and summarizes the update", () =>
     Effect.gen(function* () {

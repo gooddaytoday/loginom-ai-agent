@@ -1,6 +1,22 @@
 import graph from "./graph-en"
 
 export const dict = {
+  "export.step": "Ran the export",
+  "export.node": "Node “{{name}}”",
+  "export.path": "Loginom path: {{path}}",
+  "export.reveal": "Open folder",
+  "export.unavailable": "The local copy is unavailable",
+  "export.turnFiles": "Files from this turn: {{names}}",
+  "export.partialTurnFiles": "Confirmed files from this turn: {{names}}. The list is incomplete.",
+  "export.incompleteTurnFiles": "The file list for this turn is incomplete",
+  "export.noFiles": "No files were created",
+  "turn.plan": "Plan",
+  "turn.plan.completed": "Done",
+  "turn.plan.in_progress": "In progress",
+  "turn.plan.pending": "Upcoming",
+  "turn.duration.seconds": "{{seconds}}s",
+  "turn.duration.minutesSeconds": "{{minutes}}m {{seconds}}s",
+  "turn.worked": "Worked {{duration}} · {{actions}}",
   "interruption.title": "Turn interrupted",
   "interruption.restart": "The turn was interrupted by a restart. Unsaved changes may have been lost.",
   "interruption.lastActivity": "Last activity at {{time}}",

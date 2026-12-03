@@ -10,6 +10,7 @@ export function WorkedRow(props: {
   user: SessionMessageInfo | undefined
   steps: readonly SessionMessageAssistant[]
   instructions?: true
+  summarized?: true
   grouped?: boolean
   children?: JSX.Element
   detail?: TimelineDetail
@@ -59,7 +60,7 @@ export function WorkedRow(props: {
         when={props.instructions && props.grouped && !detailed()}
         fallback={
           <>
-            {label()}
+            <Show when={!props.summarized}>{label()}</Show>
             <Show when={props.instructions}>{instructions()}</Show>
           </>
         }
