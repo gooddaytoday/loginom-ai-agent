@@ -32,12 +32,16 @@ function alive(pid) {
       // Signal 0 still succeeds after the process has exited but before it is reaped.
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
       const state = stat[stat.lastIndexOf(")") + 2]
+
       return state !== "Z" && state !== "X"
     }
+
     process.kill(pid, 0)
+
     return true
   } catch (error) {
     if (error.code !== "ESRCH" && error.code !== "ENOENT") throw error
+
     return false
   }
 }
