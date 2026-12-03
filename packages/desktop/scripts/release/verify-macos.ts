@@ -1,7 +1,9 @@
 import { $ } from "bun"
+import { Product } from "@loginom-ai-agent/product"
 import { dirname, join, resolve } from "node:path"
 import { mkdir, readdir, readFile, stat } from "node:fs/promises"
 import { decodeManifest, verifyContainedLinks, verifyResourceTree, relativePath } from "./manifest"
+import { macSigning } from "./mac-signing"
 import { verifyDesktopVersion } from "./verify-desktop-version"
 
 export async function verifyMacArtifact(input: {
@@ -11,11 +13,32 @@ export async function verifyMacArtifact(input: {
   directory: string
   runServiceVersion?: boolean
 }) {
+  const signing = input.manifest.signing
+  if (process.env.GITHUB_REF_TYPE === "tag") {
+    const expected = macSigning()
+    if (
+      expected.status === "developer-id" &&
+      (signing.status !== "developer-id" || signing.identity !== expected.identity || signing.teamId !== expected.teamId)
+    )
+      throw Error("RELEASE_MAC_SIGNING_MISMATCH")
+  }
+
   if (process.platform !== "darwin") throw Error("RELEASE_MAC_VERIFICATION_REQUIRES_MACOS")
   const root = join(input.directory, "extracted")
   await mkdir(root)
-  if (input.kind === "dmg")
-    await $`hdiutil attach -readonly -nobrowse -noautoopen -mountpoint ${root} ${resolve(input.artifact)}`.quiet()
+  if (input.kind === "dmg") {
+    const dmg = resolve(input.artifact)
+    if (signing.status === "developer-id") {
+      await verifyDeveloperId(dmg, signing)
+      await $`xcrun stapler validate ${dmg}`.quiet()
+      await $`spctl --assess --type open --context context:primary-signature ${dmg}`.quiet()
+    } else {
+      const details = await $`codesign -d ${dmg}`.quiet().nothrow()
+      if (details.exitCode === 0 || !details.stderr.toString().includes("code object is not signed at all"))
+        throw Error("RELEASE_MAC_DMG_SIGNATURE_INVALID")
+    }
+    await $`hdiutil attach -readonly -nobrowse -noautoopen -mountpoint ${root} ${dmg}`.quiet()
+  }
   try {
     if (input.kind === "zip") {
       const listing = await $`unzip -Z1 ${resolve(input.artifact)}`.text()
@@ -68,18 +91,60 @@ export async function verifyMacArtifact(input: {
         throw Error("RELEASE_MAC_MINIMUM_OS_INVALID")
     }
     const chromiumSignature = await verifyMacBrowserSignature(join(application, input.manifest.paths.chromium))
-    await $`codesign --verify --deep --strict ${application}`.quiet()
-    const signature = await $`codesign -d -vv ${application}`.quiet()
-    if (!signature.stderr.toString().includes("Signature=adhoc")) throw Error("RELEASE_MAC_SIGNATURE_INVALID")
+    await verifyMacApplicationSignature(application, signing, input.manifest.product.appId)
+    if (signing.status === "developer-id") {
+      for (const file of [
+        input.manifest.paths.node,
+        input.manifest.paths.chromium,
+        `Contents/Resources/${Product.cliExecutable}`,
+        "Contents/Resources/loginom/bin/loginom-keychain",
+      ])
+        await verifyDeveloperId(join(application, file), signing)
+      // Gatekeeper assesses the app as a download, using a writable copy when it came from the read-only DMG.
+      const quarantined = join(input.directory, apps[0])
+      await $`ditto ${application} ${quarantined}`.quiet()
+      await $`xattr -w com.apple.quarantine ${"0081;" + Math.floor(Date.now() / 1000).toString(16) + ";Loginom Release Verification;"} ${quarantined}`.quiet()
+      await $`syspolicy_check distribution ${quarantined}`.quiet()
+    }
     const versions = await verifyDesktopVersion(
       join(application, "Contents/Resources"),
       input.manifest.version,
       input.runServiceVersion,
     )
-    return { ...resource, ...versions, minimumOS: "14.0", signing: "ad-hoc", vendorCodeSignaturesVerified: true, chromiumSignature }
+    return {
+      ...resource,
+      ...versions,
+      minimumOS: "14.0",
+      signing: signing.status === "none" ? "ad-hoc" : signing.status,
+      notarized: signing.notarized,
+      gatekeeper: signing.notarized ? "PASS" : "NOT_RUN",
+      vendorCodeSignaturesVerified: true,
+      chromiumSignature,
+    }
   } finally {
     if (input.kind === "dmg") await $`hdiutil detach ${root}`.quiet()
   }
+}
+
+type Signing = ReturnType<typeof decodeManifest>["signing"]
+
+export async function verifyMacApplicationSignature(app: string, signing: Signing, bundleId: string) {
+  await $`codesign --verify --deep --strict --all-architectures ${app}`.quiet()
+  const signature = (await $`codesign -d -vv ${app}`.quiet()).stderr.toString().split(/\r?\n/)
+  if (!signature.includes(`Identifier=${bundleId}`)) throw Error("RELEASE_MAC_IDENTITY_INVALID")
+  if (signing.status === "developer-id") {
+    await verifyDeveloperId(app, signing)
+    await $`xcrun stapler validate ${app}`.quiet()
+  } else if (!signature.includes("Signature=adhoc")) {
+    throw Error("RELEASE_MAC_SIGNATURE_INVALID")
+  }
+}
+
+async function verifyDeveloperId(file: string, signing: Extract<Signing, { status: "developer-id" }>) {
+  const requirement =
+    "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" +
+    ` and certificate leaf[subject.OU] = "${signing.teamId}" and certificate leaf[subject.CN] = "${signing.identity}"`
+  await $`codesign --verify --strict --all-architectures ${"-R=" + requirement} ${file}`.quiet()
 }
 
 export async function verifyMacBrowserSignature(executable: string) {
