@@ -1,3 +1,3 @@
 export default {
-  "command.narrow": "Побочный вопрос доступен в окне шире {{width}} px",
+  "command.narrow": "Команда /btw доступна при ширине окна от {{width}} пикселей",
 }
