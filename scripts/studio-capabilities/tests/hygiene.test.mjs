@@ -33,36 +33,18 @@ async function lock(t, path) {
   assert.equal(String((await once(holder.stdout, "data"))[0]), "locked")
 }
 
-test("only old completed lab workspaces with an idle lock are eligible", async (t) => {
+test("workspace retention belongs to Multica even when an old task lock is idle", (t) => {
   const root = fixture(t)
-  const workspace = (name, completed_at, makeLock = true) => {
-    const path = join(root, "workspaces", "lab-fixture", name)
-    mkdirSync(path, { recursive: true })
-    writeJson(join(path, ".gc_meta.json"), { kind: "issue", completed_at })
-    if (makeLock) writeFileSync(join(path, ".task_lock"), "")
-    return path
-  }
-  const old = new Date(daysAgo(8)).toISOString().replace("Z", "123456Z")
-  const expired = workspace("lab-expired", old)
-  const busy = workspace("lab-busy", old)
-  await lock(t, join(busy, ".task_lock"))
-  const fresh = workspace("lab-fresh", new Date(daysAgo(1)).toISOString())
-  const invalid = workspace("lab-unknown", "tomorrow")
-  const noLock = workspace("lab-missing-lock", old, false)
-  const service = join(root, "workspaces", "maintenance")
-  mkdirSync(service)
-  const outside = join(root, "outside")
-  mkdirSync(outside)
-  const link = join(root, "workspaces", "lab-fixture", "linked")
-  symlinkSync(outside, link)
-  const protectedPaths = [busy, fresh, invalid, noLock, service, outside, link]
-  const dryRun = run(root, "--dry-run")
-  assert.ok(dryRun.includes(expired))
-  for (const path of [expired, ...protectedPaths]) assert.equal(existsSync(path), true, path)
+  const workspace = join(root, "workspaces", "lab-fixture", "completed")
+  mkdirSync(workspace, { recursive: true })
+  const taskLock = join(workspace, ".task_lock")
+  writeFileSync(taskLock, "")
+  const completed_at = new Date(daysAgo(8)).toISOString().replace("Z", "123456Z")
+  writeJson(join(workspace, ".gc_meta.json"), { kind: "issue", completed_at })
+  const inode = statSync(taskLock).ino
+  assert.ok(!run(root, "--dry-run").includes(workspace))
   run(root)
-  assert.equal(existsSync(expired), false)
-  for (const path of protectedPaths) assert.equal(existsSync(path), true, path)
-  run(root)
+  assert.equal(statSync(taskLock).ino, inode)
 })
 
 test("run retention uses finished results and preserves active and unrecognized directories", async (t) => {
@@ -100,6 +82,32 @@ function git(repo, ...args) {
   assert.equal(result.status, 0, result.stderr)
   return result.stdout.trim()
 }
+
+test("worktree pruning previews stale registrations and preserves live checkouts", (t) => {
+  const root = fixture(t)
+  const repo = join(root, "repo")
+  mkdirSync(repo)
+  git(repo, "init", "-q")
+  git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture")
+  const stale = join(root, "stale")
+  const live = join(root, "live")
+  for (const worktree of [stale, live]) git(repo, "worktree", "add", "--quiet", "--detach", worktree, "HEAD")
+  rmSync(stale, { recursive: true })
+  const registration = join(repo, ".git", "worktrees", "stale", "gitdir")
+  const expired = new Date(daysAgo(120))
+  utimesSync(registration, expired, expired)
+  assert.ok(run(root, "--dry-run").includes("worktrees/stale"))
+  assert.equal(existsSync(registration), true)
+  const unrelated = join(root, "unrelated")
+  mkdirSync(unrelated)
+  symlinkSync(repo, join(unrelated, "repo"))
+  run(unrelated)
+  assert.equal(existsSync(registration), true)
+  run(root)
+  assert.equal(existsSync(registration), false)
+  assert.equal(git(live, "status", "--porcelain"), "")
+  assert.ok(git(repo, "worktree", "list").includes(live))
+})
 
 test("cache eviction keeps the newest builds, live runs, locks and dirty worktrees", async (t) => {
   const root = fixture(t)
@@ -184,7 +192,7 @@ test("log rotation preserves the open append inode and dry-run preserves both fi
   assert.equal(statSync(`${log}.1`).size, initial.size)
 })
 
-test("Chrome reaper preserves a young orphan and excludes unrelated profiles", (t) => {
+test("live Chrome keeps a finished run even after its reporting TTL", async (t) => {
   const root = fixture(t)
   const directory = join(root, "runs", "finished")
   const temporary = join(directory, "tmp")
@@ -202,7 +210,7 @@ import subprocess, sys
 for profile in sys.argv[2:]:
     p = subprocess.Popen([sys.argv[1], "-c", "import signal; signal.pause()", "--user-data-dir=" + profile], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(p.pid)
-`, chrome, profile, foreign], { encoding: "utf8", env: { ...process.env, TMPDIR: temporary } })
+`, chrome, profile, foreign], { encoding: "utf8", env: { ...process.env, TMPDIR: root } })
   assert.equal(launcher.status, 0, launcher.stderr)
   const [ours, other] = launcher.stdout.trim().split("\n").map(Number)
   t.after(() => {
@@ -223,10 +231,19 @@ for profile in sys.argv[2:]:
   assertRunning(other)
   writeJson(join(directory, "request.json"), { out: directory })
   writeJson(join(directory, "worker.json"), { pid: launcher.pid })
-  writeJson(join(directory, "results.json"), { finished: daysAgo(1) / 1000 })
+  writeJson(join(directory, "results.json"), { finished: daysAgo(31) / 1000 })
   assert.equal(run(root, "--dry-run"), "")
   assert.equal(run(root), "")
+  assert.equal(existsSync(directory), true)
   assertRunning(ours)
+  assertRunning(other)
+
+  process.kill(ours)
+  const proc = `/proc/${ours}`
+  for (let n = 0; existsSync(proc) && n < 100; n++) await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(existsSync(proc), false)
+  run(root)
+  assert.equal(existsSync(directory), false)
   assertRunning(other)
 })
 
@@ -252,6 +269,22 @@ assert identity(proc, 4601, 100) == (100000, str(chrome))
 fields[1] = "2"
 (proc / "stat").write_text("123 (chrome (fixture)) " + " ".join(fields))
 assert identity(proc, 4601, 100) is None
+manager = next((p for p in (Path("/usr/lib/systemd/systemd"), Path("/lib/systemd/systemd")) if p.is_file()), None)
+if manager:
+    guardian = root / "2"
+    guardian.mkdir()
+    (guardian / "exe").symlink_to(manager)
+    (guardian / "stat").write_text("2 (systemd) S 1")
+    (guardian / "cmdline").write_bytes(os.fsencode(manager) + bytes(1) + b"--user" + bytes(1))
+    assert identity(proc, 4601, 100) == (100000, str(chrome))
+    (guardian / "cmdline").write_bytes(os.fsencode(manager) + bytes(1))
+    assert identity(proc, 4601, 100) is None
+    (guardian / "cmdline").write_bytes(b"systemd" + bytes(1) + b"--user" + bytes(1))
+    (guardian / "exe").unlink()
+    imitation = root / "systemd"
+    imitation.touch()
+    (guardian / "exe").symlink_to(imitation)
+    assert identity(proc, 4601, 100) is None
 runs = root / "runs"
 out = runs / "finished"
 tmp = out / "tmp"

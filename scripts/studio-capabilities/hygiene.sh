@@ -2,7 +2,6 @@
 exec python3 /dev/fd/3 "$@" 3<<'PY'
 import argparse
 from contextlib import contextmanager
-from datetime import datetime
 import fcntl
 import json
 import os
@@ -19,6 +18,7 @@ import time
 
 
 DAY = 86400
+CHROME_EXECUTABLES = {"chrome", "chromium", "chromium-browser"}
 
 
 def main():
@@ -30,24 +30,18 @@ def main():
     if not owned(root, stat.S_ISDIR):
         parser.error("studio-root must be a directory owned by the service user")
     now = time.time()
-    cutoff = now - 7 * DAY
-    for lab in directories(root / "workspaces", "lab-*"):
-        for workspace in directories(lab):
-            with idle_lock(workspace / ".task_lock") as locked:
-                if not locked:
-                    continue
-                metadata = read_json(workspace / ".gc_meta.json")
-                completed = completed_at(metadata.get("completed_at"))
-                if metadata.get("kind") == "issue" and completed and completed < cutoff:
-                    remove(workspace, args.dry_run)
-
+    # Multica owns workspace retention through MULTICA_GC_COMPLETED_TASK_TTL=168h.
     prune_builds(root, args.dry_run)
+    prune_worktrees(root / "repo", args.dry_run)
     runs = root / "runs"
+    chrome_runs = set()
     if owned(runs, stat.S_ISDIR):
         rotate_log(runs / "multica.log", args.dry_run)
-        reap_chrome(runs, args.dry_run)
+        chrome_runs = reap_chrome(runs, args.dry_run)
 
     for directory in directories(runs):
+        if directory.name in chrome_runs:
+            continue
         finished = finished_run(directory)
         if finished and finished < now - 30 * DAY:
             remove(directory, args.dry_run)
@@ -62,12 +56,21 @@ def main():
 
 
 def reap_chrome(runs, dry_run):
-    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
-        return
+    protected_runs = set()
+    can_signal = hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")
     uptime = time.clock_gettime(time.CLOCK_BOOTTIME)
     ticks = os.sysconf("SC_CLK_TCK")
     for proc in Path("/proc").iterdir():
         if not proc.name.isdecimal() or not owned(proc, stat.S_ISDIR):
+            continue
+        try:
+            profiles = chrome_profiles(proc)
+        except OSError:
+            continue
+        # Preserve evidence even when age, parent, or profile ownership precludes a signal.
+        local = [profile.relative_to(runs).parts for profile in profiles if profile.is_relative_to(runs)]
+        protected_runs.update(parts[0] for parts in local if len(parts) >= 2)
+        if not local or not can_signal or len(profiles) != 1:
             continue
         identity = orphan_chrome_identity(proc, uptime, ticks)
         if identity is None:
@@ -78,7 +81,10 @@ def reap_chrome(runs, dry_run):
             continue
         try:
             profile = chrome_profile(proc, runs)
-            if profile is None or identity != orphan_chrome_identity(proc, uptime, ticks):
+            if profile is None:
+                continue
+            protected_runs.add(profile.parent.parent.name)
+            if profile != profiles[0] or identity != orphan_chrome_identity(proc, uptime, ticks):
                 continue
             if dry_run:
                 print(f"[dry-run] terminate orphan Chrome PID {proc.name}")
@@ -89,16 +95,17 @@ def reap_chrome(runs, dry_run):
             continue
         finally:
             os.close(fd)
+    return protected_runs
 
 
 def orphan_chrome_identity(proc, uptime, ticks):
     try:
         fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
         started = int(fields[19])
-        if fields[1] != "1" or uptime - started / ticks <= 3600:
+        if uptime - started / ticks <= 3600 or not verified_chrome_guardian(proc.parent / fields[1]):
             return None
         exe = os.readlink(proc / "exe")
-        if Path(exe).name not in {"chrome", "chromium", "chromium-browser"}:
+        if Path(exe).name not in CHROME_EXECUTABLES:
             return None
         uid = str(os.geteuid())
         status = (proc / "status").read_text().splitlines()
@@ -110,12 +117,41 @@ def orphan_chrome_identity(proc, uptime, ticks):
     return None
 
 
-def chrome_profile(proc, runs):
+def verified_chrome_guardian(parent):
+    if parent.name == "1":
+        return True
+    if not owned(parent, stat.S_ISDIR):
+        return False
+    state = (parent / "stat").read_text().rsplit(")", 1)[1].split()
+    if state[1] != "1" or b"--user" not in (parent / "cmdline").read_bytes().split(b"\0"):
+        return False
+    executable = (parent / "exe").stat()
+    for path in (Path("/usr/lib/systemd/systemd"), Path("/lib/systemd/systemd")):
+        try:
+            installed = path.stat()
+        except OSError:
+            continue
+        if installed.st_uid == 0 and stat.S_ISREG(installed.st_mode) and not installed.st_mode & 0o022 and os.path.samestat(executable, installed):
+            return True
+    return False
+
+
+def chrome_profiles(proc):
     args = (proc / "cmdline").read_bytes().split(b"\0")
-    flags = [arg.split(b"=", 1)[1] for arg in args if arg.startswith(b"--user-data-dir=")]
-    if len(flags) != 1:
+    paths = []
+    for index, arg in enumerate(args[:-1]):
+        if arg.startswith(b"--user-data-dir="):
+            paths.append(arg.split(b"=", 1)[1])
+        elif arg == b"--user-data-dir":
+            paths.append(args[index + 1])
+    return [Path(os.path.normpath(os.fsdecode(path))) for path in paths]
+
+
+def chrome_profile(proc, runs):
+    profiles = chrome_profiles(proc)
+    if len(profiles) != 1:
         return None
-    profile = Path(os.fsdecode(flags[0]))
+    profile = profiles[0]
     tmp = profile.parent
     directory = tmp.parent
     if directory.parent != runs or tmp.name != "tmp" or not re.fullmatch(r"lbw[A-Za-z0-9]{6}", profile.name):
@@ -226,7 +262,7 @@ def run_checks_active(home):
 def remove_source(repo, source, sha, dry_run):
     if not os.path.lexists(source):
         return True
-    if not owned(source, stat.S_ISDIR) or not owned(repo, stat.S_ISDIR) or not owned(repo / ".git", stat.S_ISDIR):
+    if not owned(source, stat.S_ISDIR) or not service_clone(repo):
         return False
     listed = git(repo, "worktree", "list", "--porcelain")
     if listed.returncode or not any(
@@ -246,6 +282,22 @@ def remove_source(repo, source, sha, dry_run):
         return False
     print(f"git worktree remove {source}")
     return True
+
+
+def service_clone(repo):
+    return owned(repo, stat.S_ISDIR) and owned(repo / ".git", stat.S_ISDIR) and not os.path.lexists(repo / ".git/commondir")
+
+
+def prune_worktrees(repo, dry_run):
+    if not service_clone(repo) or not owned(repo / ".git/worktrees", stat.S_ISDIR):
+        return
+    flags = ["--dry-run"] if dry_run else []
+    result = git(repo, "worktree", "prune", "--verbose", *flags)
+    if result.returncode:
+        print(f"git worktree prune failed in {repo}", file=sys.stderr)
+    else:
+        for line in (result.stdout + result.stderr).decode(errors="replace").splitlines():
+            print(f"{'[dry-run] ' if dry_run else ''}{line}")
 
 
 def git(directory, *args):
@@ -275,9 +327,9 @@ def owned(path, kind):
         return None
 
 
-def directories(path, pattern="*"):
+def directories(path):
     if owned(path, stat.S_ISDIR) and path.resolve() == path:
-        yield from (child for child in path.glob(pattern) if owned(child, stat.S_ISDIR))
+        yield from (child for child in path.iterdir() if owned(child, stat.S_ISDIR))
 
 
 def open_regular(path, flags=os.O_RDONLY):
@@ -314,19 +366,6 @@ def read_json(path):
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
-
-
-def completed_at(value):
-    if not isinstance(value, str):
-        return None
-    parts = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z", value)
-    if not parts:
-        return None
-    try:
-        seconds = parts[1] + "." + (parts[2] or "").ljust(6, "0")[:6]
-        return datetime.fromisoformat(seconds + "+00:00").timestamp()
-    except ValueError:
-        return None
 
 
 def remove(path, dry_run):
