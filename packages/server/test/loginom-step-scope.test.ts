@@ -103,15 +103,60 @@ it.live("keeps the active work invocation in its workspace", () =>
   }),
 )
 
-it.live("reports the saved diagnostic model only in the conversation's workspace", () =>
+it.live("checks diagnostic conversation ownership before reading or checking the Host profile", () =>
   Effect.gen(function* () {
-    const { directory, create, request } = yield* setup()
-    const own = yield* create(Location.Ref.make({ directory, workspaceID: WorkspaceID.create() }))
+    const calls: string[] = []
+    const address = "https://loginom.test/"
+    const { directory, create, request } = yield* setup((method) => {
+      calls.push(method)
+      if (method === "connection.status")
+        return {
+          revision: 1,
+          generation: 1,
+          url: address,
+          username: "fixture",
+          folder: "/fixture",
+          hasPassword: false,
+          state: "ready",
+        }
+      if (method === "connection.settings.check")
+        return { validationId: "fixture", expiresAt: 0 }
+    })
+    const workspaceID = WorkspaceID.create()
+    const own = yield* create(Location.Ref.make({ directory, workspaceID }))
     const other = yield* create(Location.Ref.make({ directory, workspaceID: WorkspaceID.create() }))
-    const input = { sessionID: own.id, check: false }
-    expect(yield* request(`/api/experimental/rpc/session/${other.id}/loginom.diagnostics/status`, input))
-      .toMatchObject({ status: 200, body: { output: { model: null } } })
-    expect(yield* request(directoryRoute(directory, "loginom.diagnostics/status"), input, { "x-opencode-session": own.id }))
-      .toMatchObject({ status: 200, body: { output: { model: { id: "test/fixture" } } } })
+    const otherDirectory = AbsolutePath.make((yield* tmpdirScoped("loginom-other-project-")).path)
+    const outside = yield* create(Location.Ref.make({ directory: otherDirectory, workspaceID }))
+    yield* create(Location.Ref.make({ directory }))
+    const sessionRoute = (caller: typeof own.id, method: string) =>
+      `/api/experimental/rpc/session/${caller}/loginom.diagnostics/${method}`
+    for (const { method, options } of [
+      { method: "status", options: { check: true } },
+      { method: "report", options: {} },
+    ]) {
+      expect(yield* request(sessionRoute(own.id, method), { ...options, sessionID: "ses_missing" }))
+        .toMatchObject(invalidSession)
+      expect(yield* request(sessionRoute(other.id, method), { ...options, sessionID: own.id }))
+        .toMatchObject(invalidSession)
+      expect(yield* request(sessionRoute(outside.id, method), { ...options, sessionID: own.id }))
+        .toMatchObject(invalidSession)
+    }
+    expect(calls).toEqual([])
+
+    const statusRoute = directoryRoute(directory, "loginom.diagnostics/status")
+    const reportRoute = directoryRoute(directory, "loginom.diagnostics/report")
+    const headers = { "x-opencode-session": own.id }
+    expect(yield* request(statusRoute, { sessionID: own.id, check: true }, headers))
+      .toMatchObject({ status: 200, body: { output: { model: { id: "test/fixture" }, loginom: "ready" } } })
+    expect(yield* request(reportRoute, { sessionID: own.id }, headers))
+      .toMatchObject({ status: 200, body: { output: expect.stringContaining('"model": "test/fixture"') } })
+    expect(yield* request(statusRoute, { check: true }))
+      .toMatchObject({ status: 200, body: { output: { address, loginom: "ready" } } })
+    expect(yield* request(reportRoute, {}))
+      .toMatchObject({ status: 200, body: { output: expect.stringContaining('"loginom": "https://loginom.test"') } })
+    expect(calls).toEqual([
+      "connection.status", "connection.settings.check", "connection.status",
+      "connection.status", "connection.settings.check", "connection.status",
+    ])
   }),
 )

@@ -938,16 +938,29 @@ export default (
       },
     })
     const settingsRpc = await ctx.rpc.register(ConnectionSettingsRpc, loginomSettings)
-    await ctx.rpc.register(DiagnosticsRpc, await diagnostics(ctx.model, connection, {
-      location: ctx.location,
-      session: {
-        ...ctx.session,
-        async get(input, options) {
-          if (!(await ownsSession(input.sessionID))) throw Error("LOGINOM_SCOPE_DENIED")
-          return ctx.session.get(input, options)
-        },
+    const diagnosticsHandlers = await diagnostics(ctx.model, connection, ctx)
+    const ownsDiagnosticSession = (sessionID?: string) =>
+      sessionID === undefined || ownsSession(sessionID).catch(() => false)
+    await ctx.rpc.register({
+      ...DiagnosticsRpc,
+      methods: {
+        status: { ...DiagnosticsRpc.methods.status, errors: invalidSessionErrors },
+        report: { ...DiagnosticsRpc.methods.report, errors: invalidSessionErrors },
       },
-    }))
+    }, {
+      status: async (input, call) => {
+        if (!(await ownsDiagnosticSession(input.sessionID)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        call.signal.throwIfAborted()
+        return diagnosticsHandlers.status(input, call)
+      },
+      report: async (input, call) => {
+        if (!(await ownsDiagnosticSession(input.sessionID)))
+          return call.error("invalid_session", "The conversation is unavailable in this location", {})
+        call.signal.throwIfAborted()
+        return diagnosticsHandlers.report(input, call)
+      },
+    })
     const network = ServiceHost.networkSettings()
     if (network) await ctx.rpc.register(NetworkSettingsRpc, network)
     await ctx.rpc.register(InstructionsDefinition, {

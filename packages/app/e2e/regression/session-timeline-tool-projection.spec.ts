@@ -3332,8 +3332,8 @@ for (const scope of ["workspace", "local"] as const) {
             interruption: { reason: "restart" },
           },
         ],
-        beforeNavigate: () =>
-          page.route((target) => target.pathname.startsWith("/api/rpc/loginom.write-outcome/"), async (route) => {
+        beforeNavigate: async () => {
+          await page.route((target) => target.pathname.startsWith("/api/rpc/loginom.write-outcome/"), async (route) => {
             // The timeline uses a synthetic directory. Forward the browser's session header and body to the real RPC.
             const request = route.request()
             const original = new URL(request.url())
@@ -3346,7 +3346,8 @@ for (const scope of ["workspace", "local"] as const) {
               sessionHeader: request.headers()["x-opencode-session"],
             })
             await route.fulfill({ response })
-          }),
+          })
+        },
         onRpc: ({ rpcID, method }) => {
           if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
           if (rpcID === "loginom.appVerified" && method === "summary")

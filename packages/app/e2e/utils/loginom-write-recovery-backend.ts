@@ -19,7 +19,7 @@ await Effect.runPromise(
       const workspaceID = mode === "workspace" ? WorkspaceID.create() : undefined
       yield* create(Location.Ref.make({ directory, workspaceID }), Session.ID.make(id))
       const server = yield* Effect.acquireRelease(
-        Effect.sync(() => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: routes.handler })),
+        Effect.sync(() => Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => routes.handler(request) })),
         (server) => Effect.promise(() => server.stop(true)),
       )
       process.send?.({ url: server.url.href, directory })
