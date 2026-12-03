@@ -171,7 +171,12 @@ describe("loginom-release workflow", () => {
   })
 
   test("SHA256SUMS.txt is written only after all three platforms are verified", () => {
-    expect(doc.jobs.collect.needs).toEqual(["verify-linux", "verify-windows", "macos"])
+    expect(doc.jobs.collect.needs).toEqual(["verify-linux", "verify-windows", "macos", "verify-macos-cli"])
+    const cli = doc.jobs["verify-macos-cli"]
+    expect(cli.needs).toBe("macos")
+    expect(cli.environment).toBeUndefined()
+    const g12 = cli.steps.find((step: { run?: string }) => step.run?.includes("candidate.ts g12 --platform macos"))
+    expect(g12?.run).toContain('--downloads "$RUNNER_TEMP/macos"')
     expect(workflow).toContain("scripts/release/sums.ts")
     expect(doc.jobs.collect.steps.map((step: any) => step.with?.pattern).filter(Boolean)).toEqual(["loginom-release-*"])
   })
