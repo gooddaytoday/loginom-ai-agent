@@ -23,6 +23,7 @@ import { createActionRuntime, parseCapabilityResult, saveResultForDiagnostics } 
 import {createCandidateNodeSupport} from './node-support.mjs';
 import {NODE_ADD_ONLY_MODE,NODE_TYPES} from './node-contracts.mjs';
 import {readGraph} from './node-target-browser.mjs';
+import {schemaRowCountEvent} from './schema-row-counts.mjs';
 import {isNodeApiTool,dispatchNodeApi} from './node-api.mjs';
 import { editedDraftAdvice, makeWorkspacePrepareCode, makeWorkspaceStepCode, parseWorkspacePreparation, prepareWorkspaceSession, requirePreparedWorkspace, workspaceObserveTool, packageReadOnlyAdvice } from './workspace.mjs';
 import { makeBrowserGeometryCode, parseBrowserGeometry } from './browser-geometry.mjs';
@@ -486,6 +487,22 @@ export async function createBridge(config, session, { browserTransport: managedB
       session.metadata.targetIdentity = null;
       session.metadata.workflowRef = null;
     };
+    let schemaResetDocument;
+    async function resetSchemaCounts(signal) {
+      const documentId=session.metadata.workspacePreparation?.state?.document_id;
+      if(!documentId)return;
+      schemaResetDocument=documentId;
+      const event={kind:'reset',documentId,origin:new URL(config.loginomUrl).origin,build:session.metadata.targetIdentity?.loginom_build};
+      try{
+        const code=`async page=>({status:'SUCCEEDED',phase:'observed',action_key:'workspace.schema_reset',action_revision:'1',
+          effect_possible:false,error:null,trace:[],output:{reset:await page.evaluate(${schemaRowCountEvent.toString()},${JSON.stringify(event)})}})`;
+        const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{
+          code:config.storageDirectories?withStorageIdentity(code,session.metadata.storageBinding):code,
+        }},undefined,{timeout:3000,signal});
+        if(parseCapabilityResult(response,{redactor}).output?.reset===true&&schemaResetDocument===documentId)
+          schemaResetDocument=undefined;
+      }catch{ /* A lost reset reply must not expose old receipts. */ }
+    }
     const executePackageSave = async (kind, path, operationId, signal) => {
       const response = await invokeCopyTool('dock_action_run', {
         operation_id:operationId, action_key:kind, parameters:{path, conflict_policy:'replace'},
@@ -505,7 +522,11 @@ export async function createBridge(config, session, { browserTransport: managedB
     let preparedCopy;
     const copies = packageCopy && createPackageCopy({
       ...packageCopy,
-      record: recordExecution,
+      async record(event) {
+        await recordExecution(event);
+        if(event.phase==='package_copy_not_applied'&&event.reason==='staging_rolled_back')
+          await resetSchemaCounts();
+      },
       async checkpoint(path, signal, requireClean) {
         const state = await copyStorage.workspace(path);
         if (!state?.modified) return;
@@ -1528,6 +1549,7 @@ export async function createBridge(config, session, { browserTransport: managedB
           ||nativeStepDocument!==prepared.document_id||actionRuntime?.hasUnsettledWork()||actionRuntime?.hasActiveWork()
           ||recovery.unsettled()||clipboardUncertain||heldLeases.size>0)
           return null;
+        if(schemaResetDocument===prepared.document_id)await resetSchemaCounts(signal);
         const code=makeWorkspaceStepCode({loginomUrl:config.loginomUrl,build:session.metadata.targetIdentity.loginom_build,
           sessionId:session.metadata.sessionId,workflowRef:{...prepared.workflow_ref,document_id:prepared.document_id},
           readGraph,types:NODE_TYPES,snapshotDetails:true});
@@ -1535,6 +1557,8 @@ export async function createBridge(config, session, { browserTransport: managedB
           code:config.storageDirectories?withStorageIdentity(code,session.metadata.storageBinding):code,
         }},undefined,{timeout:3000,signal});
         const snapshot=parseCapabilityResult(response,{redactor}).output?.snapshot;
+        if(snapshot&&schemaResetDocument===snapshot.document)
+          for(const link of snapshot.links)delete link.row_count_receipt;
         return snapshot?redactor.redact(snapshot):null;
       },
       async packageSchema(page, target, signal) {
@@ -1581,6 +1605,7 @@ export async function createBridge(config, session, { browserTransport: managedB
         const closing = action === 'undo-save' && input.path === active
           || action === 'discard' && await copies.draftFor(active);
         const result = await copies.execute(action, input, signal);
+        if(closing||action==='restore-previous'&&active&&result.path===active)await resetSchemaCounts(signal);
         if (action === 'open') {
           if (active && active !== result.path && (await copyStorage.workspace(active))?.modified) throw notApplied();
           const response = await invokeCopyTool('dock_prepare', {

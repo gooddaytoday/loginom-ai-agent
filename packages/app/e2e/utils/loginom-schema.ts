@@ -24,6 +24,14 @@ const link = (from: number, output: number, to: number, input: number) => ({
   target: end(to, input),
 })
 
+const startedAt = Date.UTC(2026, 10, 27, 14, 5)
+
+const counted = { last_execution_row_count: 12_345, last_execution_started_at: startedAt }
+
+function tablePorts<Node extends { ports: readonly ReturnType<typeof port>[] }>(node: Node) {
+  return { ...node, ports: node.ports.map((port) => ({ ...port, kind: "data" })) }
+}
+
 const root = {
   label: "Сценарий продаж",
   key: [id(2)],
@@ -127,7 +135,10 @@ const windowSnapshot = {
 
 export const packageFinding = "Проверьте, куда попадают строки без выручки."
 
-export function openLoginomSchemaConversation(page: Page, source: "saved" | "window") {
+export function openLoginomSchemaConversation(
+  page: Page,
+  source: "saved" | "window" | "row-counts" | "tight" | "crossing" | "single-digits",
+) {
   const sessionID = "ses_schema"
   const finding = { text: packageFinding, package_guid: id(1), node_guids: [id(4), id(5)] }
 
@@ -162,6 +173,77 @@ export function openLoginomSchemaConversation(page: Page, source: "saved" | "win
         return { output: { snapshot: savedPackageFixture } }
 
       if (requested === JSON.stringify({ input: { sessionID } })) {
+        if (source === "tight" || source === "crossing" || source === "single-digits") {
+          const node = (number: number, label: string, x: number, y: number, direction: "input" | "output") => ({
+            guid: id(number),
+            label,
+            type: "",
+            position: point(x, y),
+            ports: [{ ...port(number + 100, direction, 0, "Данные"), kind: "data" }],
+          })
+
+          const nodes = [node(11, "Источник А", 0, 0, "output"), node(12, "Приёмник А", 172, 0, "input")]
+          const links = [{ ...link(11, 111, 12, 112), ...counted }]
+
+          if (source === "crossing") {
+            nodes[1] = node(12, "Приёмник А", 530, 220, "input")
+            nodes.push(node(13, "Источник Б", 0, 220, "output"), node(14, "Приёмник Б", 530, 0, "input"))
+            links.push({
+              ...link(13, 113, 14, 114),
+              ...counted,
+              last_execution_row_count: 98_765,
+              last_execution_started_at: startedAt + 60_000,
+            })
+          }
+
+          if (source === "single-digits") {
+            nodes[1] = node(12, "Приёмник А", 380, 0, "input")
+            nodes.push(node(13, "Источник Б", 0, 156, "output"), node(14, "Приёмник Б", 380, 156, "input"))
+            links[0] = { ...links[0], last_execution_row_count: 0 }
+            links.push({ ...link(13, 113, 14, 114), ...counted, last_execution_row_count: 9 })
+          }
+
+          return { output: { snapshot: { ...windowSnapshot, workflow: { ...windowSnapshot.workflow, nodes, links } } } }
+        }
+
+        if (source === "row-counts") {
+          return {
+            output: {
+              snapshot: {
+                ...windowSnapshot,
+                workflow: {
+                  ...windowSnapshot.workflow,
+                  nodes: [
+                    ...root.nodes
+                      .slice(0, 3)
+                      .map(tablePorts)
+                      .map((node) =>
+                        node.guid === id(5)
+                          ? {
+                              ...node,
+                              ports: [...node.ports, { ...port(52, "input", 0, "Параметры"), kind: "variables" }],
+                            }
+                          : node,
+                      ),
+                    {
+                      guid: id(36),
+                      label: "Параметры",
+                      type: "variables.set",
+                      position: point(70, 250),
+                      ports: [{ ...port(360, "output", 0, "Параметры"), kind: "variables" }],
+                    },
+                  ],
+                  links: [
+                    { ...link(3, 30, 4, 40), ...counted },
+                    { ...link(4, 41, 5, 50), last_execution_row_count: 77 },
+                    { ...link(36, 360, 5, 52), ...counted, last_execution_row_count: 98_765 },
+                  ],
+                },
+              },
+            },
+          }
+        }
+
         return { output: { snapshot: source === "window" ? windowSnapshot : savedPackageFixture } }
       }
 
@@ -304,6 +386,7 @@ export async function openLoginomNodeConversation(page: Page, options: NodeLinks
   // expanded steps. A legacy step without those facts gets no summary and shows its actions directly.
   const summary = page.getByRole("button", { name: /^Работал / })
   await expect(summary.or(page.getByRole("button", { name: "Действия шага" }))).toBeVisible()
+
   if (await summary.isVisible()) {
     await summary.click()
     await expect(summary).toHaveAttribute("aria-expanded", "true")
