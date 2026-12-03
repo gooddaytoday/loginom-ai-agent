@@ -435,6 +435,15 @@ export interface SettingsPage {
       readonly server: string
       /** The workspace directory on that server. */
       readonly directory: string
+      /** The originating conversation, if Settings opened from one. */
+      readonly sessionID?: string
+      /** The originating composer's model selection, including a change before submission. */
+      readonly model?: {
+        /** The selected model's provider ID. */
+        readonly providerID: string
+        /** The selected model's ID within the provider. */
+        readonly modelID: string
+      }
     }
   }): JSX.Element
 }

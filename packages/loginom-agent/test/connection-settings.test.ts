@@ -246,6 +246,7 @@ test("the settings RPC reports a failed browser login without exposing recovery 
     ok: true,
     value: {
       ...stored, state: "recoverable-error", failed: true, browserFailed: true, recoveryPending: true,
+      browser: { state: "failed", failure: "LOGINOM_LOGIN_REJECTED" },
       recoveryToken: expect.any(String),
     },
   })
