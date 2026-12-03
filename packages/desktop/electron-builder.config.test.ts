@@ -431,9 +431,9 @@ test.skipIf(process.platform !== "linux")(
 
 test("shared packaging defaults", async () => {
   const config = load("dev")
-  // Packaging runs in secretless build jobs; the release workflow signs and notarizes afterwards.
   expect(config.mac?.sign).toBeUndefined()
-  expect(config.mac?.notarize).toBeUndefined()
+  expect(config.mac?.identity).toBe("-")
+  expect(config.mac?.notarize).toBe(false)
   expect(config.win?.signtoolOptions).toBeUndefined()
   expect(config.dmg?.sign).not.toBe(true)
   expect(config.mac?.extendInfo?.NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac).toBe(true)
