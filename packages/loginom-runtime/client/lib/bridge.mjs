@@ -35,6 +35,7 @@ import { makePackageCleanupCode, makeFailedOpenCleanupCode, parseFailedOpenBindi
 import {makeSavedPackageStateCode,parseSavedPackageState,readSavedPackageState,savedPackageStateAdvice} from './package-persistence.mjs';
 import { createStorageBinding, requireStorageDestination, withStorageIdentity,isServerDownloadTool } from './storage-policy.mjs';
 import {storageCopyTool} from './storage-copy.mjs';
+import {makeModuleScenarioCode,moduleScenarioTool} from './module-scenario.mjs';
 import { createBrowserRecovery, makeRecoveryPageProbeCode, parseRecoveryPageProbe } from './browser-recovery.mjs';
 import {runtimeCallTimeout} from '../../src/call-timeout.mjs';
 
@@ -316,6 +317,8 @@ export async function createBridge(config, session, { browserTransport: managedB
             additionalProperties:false,oneOf:[userResultSchema,javascriptSourceReceiptSchema,javascriptContextReceiptSchema]}:userResultSchema}:isServerDownloadTool(tool.name)?{...tool,outputSchema:userResultSchema}:userActionTool(tool));
     }
     if (storageCopyEnabled) groups.local.push(storageCopyTool);
+    const moduleScenarioEnabled = actionRuntime && userProfile;
+    if (moduleScenarioEnabled) groups.local.push(moduleScenarioTool);
     const catalog = combineCatalogs(groups);
     const describeTool=catalog.tools.find(tool=>tool.name==='dock_action_describe');
     if (actionRuntime) {
@@ -327,6 +330,7 @@ export async function createBridge(config, session, { browserTransport: managedB
       for(const tool of actionRuntime.tools.filter(tool=>isNodeApiTool(tool.name)))catalog.routes.set(tool.name,'action');
       for(const tool of actionRuntime.tools.filter(tool=>isServerDownloadTool(tool.name)))catalog.routes.set(tool.name,'action');
       if (storageCopyEnabled) catalog.routes.set(storageCopyTool.name, 'action');
+      if (moduleScenarioEnabled) catalog.routes.set(moduleScenarioTool.name, 'action');
     }
     await session.save(catalog);
     // The recovery lease is a temporary part of the catalog outside its hashed static tools.
@@ -601,6 +605,62 @@ export async function createBridge(config, session, { browserTransport: managedB
           }) }] };
         }
         if (owner === 'action') {
+          if (request.params.name === moduleScenarioTool.name) return await dockGate(moduleScenarioTool.name, async () => {
+            requirePreparedWorkspace(session.metadata);
+            const args=request.params.arguments??{};
+            validateActionParameters(moduleScenarioTool.inputSchema,args);
+            extra.signal.throwIfAborted();
+            actionRuntime.assertPreparationAllowed();
+            const previous=session.metadata.workspacePreparation;
+            const state=previous.state, ref=state.workflow_ref;
+            const original=JSON.parse(previous.identity);
+            const url=new URL(config.loginomUrl), timeoutMs=30000;
+            const code=makeModuleScenarioCode({origin:url.origin,pathname:url.pathname,build:state.target.loginom_build,
+              sessionId:session.metadata.sessionId,documentId:state.document_id,workflowRef:ref,
+              sourceOperation:previous.operation_id,operationId:args.operation_id,moduleName:args.module_name,timeoutMs});
+            const pending={identity:JSON.stringify({intent:'module_scenario',operation_id:args.operation_id}),
+              operation_id:args.operation_id,attempted:true,effect_possible:true};
+            session.metadata.workspacePreparation=pending;
+            session.metadata.workspaceReady=false;
+            await session.save(catalog);
+            let outcome;
+            try{
+              const response=await browser.callTool({name:'browser_run_code_unsafe',arguments:{code}},undefined,
+                {timeout:timeoutMs+2000,signal:extra.signal});
+              outcome=parseCapabilityResult(response,{redactor});
+              extra.signal.throwIfAborted();
+            }catch{
+              outcome={status:'AMBIGUOUS',operation_id:args.operation_id,action_key:'workspace.open_module_scenario',
+                action_revision:'1',phase:'verification',trace:[],output:{},effect_possible:true,cleanup_complete:false,
+                error:{code:'MODULE_SCENARIO_INTERRUPTED',message:'Inspect the active tab in Studio before further navigation.'}};
+            }
+            if(outcome.status==='SUCCEEDED'){
+              const workflow_ref=outcome.output.workflow_ref;
+              if(outcome.effect_possible){
+                session.metadata.workspacePreparation={identity:JSON.stringify({...original,operation_id:args.operation_id}),
+                  operation_id:args.operation_id,attempted:true,effect_possible:true,
+                  state:{...state,operation_id:args.operation_id,workflow_ref,effect_possible:true,replayed:false}};
+                session.metadata.workflowRef=workflow_ref;
+              }else session.metadata.workspacePreparation=previous;
+              session.metadata.workspaceReady=true;
+              outcome.output.document_id=state.document_id;
+            }else if(!outcome.effect_possible){
+              session.metadata.workspacePreparation=previous;
+              session.metadata.workspaceReady=true;
+            }
+            try{
+              await logResult(moduleScenarioTool.name,outcome);
+              await session.save(catalog);
+            }catch(error){
+              session.metadata.workspacePreparation=pending;
+              session.metadata.workspaceReady=false;
+              throw error;
+            }
+            if(outcome.status==='SUCCEEDED'&&outcome.effect_possible)
+              userWorkflows.remember({document_id:state.document_id,workflow_ref:outcome.output.workflow_ref,previous_workflow_ref:ref});
+            const result=redactor.redact(outcome);
+            return {...actionReply(result,{userProfile}),structuredContent:result};
+          });
           if (request.params.name === storageCopyTool.name) return await dockGate(storageCopyTool.name, async () => {
             requirePreparedWorkspace(session.metadata);
             const args = request.params.arguments ?? {};
