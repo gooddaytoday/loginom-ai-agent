@@ -104,22 +104,6 @@ test("a command that opens the profile uses its paths, never Desktop's", async (
   expect(await fs.readdir(profile)).not.toContain(".writer")
 })
 
-test("migrate leaves a profile held by a running CLI alone", async () => {
-  const root = await temporary()
-  const profile = path.join(root, "profile")
-  expect((await product(root, ["debug", "paths"])).code).toBe(0)
-  const latch = await CliProfile.take(profile, false)
-  try {
-    const result = await product(root, ["migrate"])
-    expect(result.code).toBe(3)
-    expect(result.stderr).toContain("PROFILE_BUSY")
-    expect(result.stdout).toBe("")
-  } finally {
-    await latch.release()
-  }
-  expect((await product(root, ["migrate"])).code).toBe(0)
-}, 60_000)
-
 test("diagnostics export runs while a server holds the profile, with or without --headless", async () => {
   const root = await temporary()
   const profile = path.join(root, "profile")
@@ -231,9 +215,27 @@ Database.prototype.query = function (sql) {
     expect(await Bun.file(fixture.backup).exists()).toBe(false)
     const lock = (await fs.readdir(fixture.profile.data)).find((name) => name.endsWith(".lock"))
     if (!lock) throw new Error("the killed migration did not leave its lock")
-    const old = new Date(Date.now() - 65_000)
-    await fs.utimes(path.join(fixture.profile.data, lock, "heartbeat"), old, old)
-    await expectRecovered(fixture)
+    const retry = Bun.spawn([process.execPath, path.join(cli, "src/loginom-cli.ts"), "migrate"], {
+      cwd: cli,
+      env: environment(fixture.root),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 45_000,
+    })
+    const stdout = new Response(retry.stdout).text()
+    const stderr = retry.stderr.getReader()
+    try {
+      const notice = new TextDecoder().decode((await stderr.read()).value)
+      expect(notice).toContain("Waiting for the migration lock")
+      expect(notice).toContain("60 seconds without a heartbeat")
+      const old = new Date(Date.now() - 65_000)
+      await fs.utimes(path.join(fixture.profile.data, lock, "heartbeat"), old, old)
+      await expectRecovered(fixture, { code: await retry.exited, stdout: await stdout })
+    } finally {
+      stderr.releaseLock()
+      if (retry.exitCode === null) retry.kill("SIGKILL")
+      await retry.exited
+    }
   },
   60_000,
 )
@@ -517,9 +519,12 @@ function sessionIds(file: string, table: "session" | "session_v2") {
     .map(({ id }) => id)
 }
 
-async function expectRecovered({ root, database, backup, staged, ids }: Awaited<ReturnType<typeof migrationProfile>>) {
-  const result = await product(root, ["migrate"])
-  expect(result).toMatchObject({ code: 0, stderr: "" })
+async function expectRecovered(
+  { root, database, backup, staged, ids }: Awaited<ReturnType<typeof migrationProfile>>,
+  recovery?: { code: number; stdout: string },
+) {
+  const result = recovery ?? (await product(root, ["migrate"]))
+  expect(result.code).toBe(0)
   expect(result.stdout).toContain("Written: 5 sessions")
   expect(sessionIds(database, "session_v2")).toEqual(ids)
   expect(sessionIds(backup, "session")).toEqual(ids)

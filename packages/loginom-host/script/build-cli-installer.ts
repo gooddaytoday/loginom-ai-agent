@@ -81,7 +81,11 @@ CLI Loginom credentials use the bundled Keychain helper and an encrypted envelop
       `
 ## Move a CLI profile from 0.4.4 or 0.4.5
 
-Stop the old CLI and back up its profile. Use the old archive's uninstaller to remove its payload, then install this archive. Keep the same channel and the same \`LOGINOM_AI_AGENT_CLI_PROFILE\` if you set one. Open a terminal with the new launcher on PATH and run \`loginom-ai-agent-cli migrate\` before using the profile. The migration keeps the original database as \`loginom-ai-agent.v1-backup.db\` in the profile's data directory. Keep that backup if you may need to return to 0.4.x.
+Stop the old CLI and back up its profile. Use the old archive's uninstaller to remove its payload, then install this archive. Keep the same channel and the same \`LOGINOM_AI_AGENT_CLI_PROFILE\` if you set one. Open a terminal with the new launcher on PATH and run \`loginom-ai-agent-cli migrate\` before using the profile.
+
+The migration keeps the original database as \`loginom-ai-agent.v1-backup.db\` in the profile's data directory. Keep a copy of it outside the profile, together with its \`-wal\` and \`-shm\` files if present. To return to 0.4.x, stop the CLI, move the current database and its sidecars to a safe location, then restore the saved files as \`loginom-ai-agent.db\` and the matching sidecars. Move any remaining \`loginom-ai-agent.v1-backup.db\` and its sidecars out of the data directory before upgrading again.
+
+The new CLI can recover a 0.4.x writer lock when it verifies that the local owner process has exited. If you still see \`PROFILE_BUSY\`, stop all processes using the profile. Once you have confirmed that no process is using it, you can remove the leftover \`<profile>/.writer\` directory and run \`migrate\` again.
 `,
   )
 }
