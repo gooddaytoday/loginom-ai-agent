@@ -48,7 +48,7 @@ def main():
 
 
 def run_attempt(attempt, timeout, interrupted):
-    env = dict(os.environ, ATTEMPT_DIR=attempt)
+    env = dict(os.environ, ATTEMPT_DIR=attempt, LOGINOM_AI_AGENT_CLI_PROFILE=str(Path(attempt) / "cli-profile"))
     for key, name in (("TMPDIR", "tmp"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache")):
         directory = Path(attempt) / name
         directory.mkdir()

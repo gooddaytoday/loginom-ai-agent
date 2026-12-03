@@ -247,7 +247,7 @@ for profile in sys.argv[2:]:
   assertRunning(other)
 })
 
-test("Chrome eligibility and incomplete process observations preserve run results", (t) => {
+function pythonFixture(t, source) {
   const root = fixture(t)
   const result = spawnSync("python3", ["-c", `
 import json, os, subprocess, sys, time
@@ -256,6 +256,14 @@ script = Path(sys.argv[1])
 handlers = {}
 exec(compile("\\n".join(script.read_text().splitlines()[2:-2]), str(script), "exec"), handlers)
 root = Path(sys.argv[2])
+${source}
+`, hygiene, root], { encoding: "utf8", timeout: 15_000 })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+}
+
+test("Chrome eligibility and incomplete process observations preserve run results", (t) => {
+  pythonFixture(t, `
 proc = root / "proc"
 proc.mkdir()
 chrome = root / "chrome"
@@ -312,7 +320,51 @@ assert out.is_dir(), "a visible process whose cmdline could not be read must pre
 unreadable.rmdir()
 assert handlers["main"]() == 0
 assert not out.exists(), "a process disappearing before cmdline read must not stop retention"
-`, hygiene, root], { encoding: "utf8", timeout: 15_000 })
-  assert.ifError(result.error)
-  assert.equal(result.status, 0, result.stderr)
+`)
+})
+
+test("a standalone Chrome alias is resolved in the process namespace before pruning results", (t) => {
+  pythonFixture(t, `
+runs = root / "runs"
+out = runs / "finished"
+cli_profile = out / "scenario" / "profile"
+real_tmp = cli_profile / "cache" / "tmp"
+real_profile = real_tmp / "lbwQwerty"
+real_profile.mkdir(parents=True)
+(cli_profile / "cli-profile.json").write_text(json.dumps({"format": "loginom-cli", "version": 1, "channel": "dev"}))
+(out / "request.json").write_text(json.dumps({"out": str(out)}))
+worker = subprocess.Popen(["true"])
+assert worker.wait() == 0
+(out / "worker.json").write_text(json.dumps({"pid": worker.pid}))
+(out / "results.json").write_text(json.dumps({"finished": time.time() - 31 * 86400}))
+
+processes = root / "processes"
+proc = processes / "123"
+namespace = proc / "root"
+requested = Path("/tmp/loginom-cli-Qw3Rt7/tmp/lbwQwerty")
+namespace_alias = namespace / requested.parent.relative_to("/")
+namespace_alias.parent.mkdir(parents=True, mode=0o700)
+namespace_alias.symlink_to(real_tmp)
+mirror = namespace / runs.relative_to("/")
+mirror.parent.mkdir(parents=True)
+mirror.symlink_to(runs)
+(proc / "exe").symlink_to(root / "chrome")
+(proc / "cmdline").write_bytes(b"chrome" + bytes(1) + b"--user-data-dir=" + os.fsencode(requested) + bytes(1))
+(proc / "environ").write_bytes(b"TMPDIR=" + os.fsencode(requested.parent) + bytes(1))
+handlers["Path"] = lambda value: processes if value == "/proc" else Path(value)
+sys.argv = [str(script), str(root)]
+assert handlers["main"]() == 0
+assert out.is_dir(), "a live Chrome using a namespace-local alias must preserve its run"
+assert handlers["chrome_profile"](proc, runs) == real_profile
+mirror.unlink()
+(mirror / real_tmp.relative_to(runs)).mkdir(parents=True)
+assert handlers["main"]() == 0
+assert out.is_dir(), "a mismatched mount must defer pruning"
+namespace_alias.unlink()
+assert handlers["main"]() == 0
+assert out.is_dir(), "a missing alias while the process remains visible must defer pruning"
+(proc / "cmdline").unlink()
+assert handlers["main"]() == 0
+assert not out.exists()
+`)
 })

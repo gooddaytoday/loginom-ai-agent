@@ -40,7 +40,7 @@ def main():
         chrome_runs = reap_chrome(runs, args.dry_run)
 
     if chrome_runs is None:
-        print("run retention skipped: could not read process arguments", file=sys.stderr)
+        print("run retention skipped: could not verify process profiles", file=sys.stderr)
     else:
         for directory in directories(runs):
             if directory.name in chrome_runs:
@@ -74,6 +74,12 @@ def reap_chrome(runs, dry_run):
         except OSError:
             scan_complete = False
             continue
+        try:
+            profiles = [resolve_chrome_alias(proc, profile) for profile in profiles]
+        except (OSError, ValueError, RuntimeError):
+            if proc.exists():
+                scan_complete = False
+            continue
         # Preserve evidence even when age, parent, or profile ownership precludes a signal.
         local = [profile.relative_to(runs).parts for profile in profiles if profile.is_relative_to(runs)]
         protected_runs.update(parts[0] for parts in local if len(parts) >= 2)
@@ -90,7 +96,7 @@ def reap_chrome(runs, dry_run):
             profile = chrome_profile(proc, runs)
             if profile is None:
                 continue
-            protected_runs.add(profile.parent.parent.name)
+            protected_runs.add(profile.relative_to(runs).parts[0])
             if profile != profiles[0] or identity != orphan_chrome_identity(proc, uptime, ticks):
                 continue
             if dry_run:
@@ -98,7 +104,7 @@ def reap_chrome(runs, dry_run):
                 continue
             signal.pidfd_send_signal(fd, signal.SIGTERM)
             print(f"terminate orphan Chrome PID {proc.name}")
-        except (OSError, ValueError):
+        except (OSError, ValueError, RuntimeError):
             continue
         finally:
             os.close(fd)
@@ -154,21 +160,53 @@ def chrome_profiles(proc):
     return [Path(os.path.normpath(os.fsdecode(path))) for path in paths]
 
 
+def resolve_chrome_alias(proc, profile):
+    parts = profile.parts
+    if len(parts) < 5 or parts[:2] != ("/", "tmp") or parts[3] != "tmp" or not re.fullmatch(r"loginom-cli-[A-Za-z0-9]{6}", parts[2]):
+        return profile
+    if Path(os.readlink(proc / "exe")).name.removesuffix(" (deleted)") not in CHROME_EXECUTABLES:
+        return profile
+    namespace = proc / "root"
+    alias = namespace / "tmp" / parts[2] / "tmp"
+    directory = owned(alias.parent, stat.S_ISDIR)
+    if not directory or directory.st_mode & 0o077 or not owned(alias, stat.S_ISLNK):
+        raise ValueError("unverified CLI temporary alias")
+    target = Path(os.readlink(alias))
+    if not target.is_absolute() or target.resolve(strict=True) != target:
+        raise ValueError("unverified CLI temporary target")
+    # The service and Chrome may see different mounts at the same path.
+    info = owned(target, stat.S_ISDIR)
+    mounted = owned(namespace / target.relative_to("/"), stat.S_ISDIR)
+    if not info or not mounted or not os.path.samestat(info, mounted):
+        raise ValueError("CLI temporary target is not shared with the service")
+    return target.joinpath(*parts[4:])
+
+
 def chrome_profile(proc, runs):
     profiles = chrome_profiles(proc)
     if len(profiles) != 1:
         return None
-    profile = profiles[0]
+    requested = profiles[0]
+    profile = resolve_chrome_alias(proc, requested)
     tmp = profile.parent
-    directory = tmp.parent
-    if directory.parent != runs or tmp.name != "tmp" or not re.fullmatch(r"lbw[A-Za-z0-9]{6}", profile.name):
+    if not tmp.is_relative_to(runs) or not re.fullmatch(r"lbw[A-Za-z0-9]{6}", profile.name):
         return None
+    parts = tmp.relative_to(runs).parts
+    if requested == profile:
+        if len(parts) != 2 or parts[1] != "tmp":
+            return None
+    else:
+        if len(parts) != 5 or parts[2:] != ("profile", "cache", "tmp"):
+            return None
+        marker = read_json(tmp.parent.parent / "cli-profile.json")
+        if marker.get("format") != "loginom-cli" or marker.get("version") != 1:
+            return None
     if not owned(profile, stat.S_ISDIR) or profile.resolve() != profile:
         return None
     env = (proc / "environ").read_bytes().split(b"\0")
-    if b"TMPDIR=" + os.fsencode(tmp) not in env:
+    if b"TMPDIR=" + os.fsencode(requested.parent) not in env:
         return None
-    return profile if finished_run(directory) else None
+    return profile if finished_run(runs / parts[0]) else None
 
 
 def rotate_log(log, dry_run):

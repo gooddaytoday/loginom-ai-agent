@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { once } from "node:events"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -43,6 +43,22 @@ test("timeout stops the private process group and removes its isolated directori
   for (const dir of [config, data, temp]) assert.ok(dir.startsWith(`${attempt}/`))
   assert.equal(existsSync(attempt), false)
   assert.equal(alive(pid), false)
+})
+
+test("the attempt overrides an inherited explicit CLI profile", (t) => {
+  const root = fixture(t)
+  const inherited = join(root, "persistent-profile")
+  mkdirSync(inherited)
+  const result = spawnSync(wrapper, [root, "5", "--", "bash", "-c", `
+    mkdir -p "$LOGINOM_AI_AGENT_CLI_PROFILE" || exit 23
+    printf '%s\\n' "$ATTEMPT_DIR" "$LOGINOM_AI_AGENT_CLI_PROFILE"
+  `], { encoding: "utf8", timeout: 5000, env: { ...process.env, LOGINOM_AI_AGENT_CLI_PROFILE: inherited } })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+  const [attempt, profile] = result.stdout.trim().split("\n")
+  assert.ok(profile.startsWith(`${attempt}/`), profile)
+  assert.equal(existsSync(profile), false)
+  assert.equal(existsSync(inherited), true)
 })
 
 test("leader exit cleans up detached descendants and preserves the command exit status", (t) => {
