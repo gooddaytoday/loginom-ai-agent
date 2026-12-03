@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+import argparse
+import csv
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+
+FIELDS = "id area status priority fail_count pr sha regression_sha prev_status issue_id defect_class".split()
+AREAS = {
+    "Пакеты и модули": "packages-modules",
+    "Хранилище": "storage",
+    "Поле сценария": "scenario-canvas",
+    "Переменные и области действия": "variables",
+    "Подключения и интеграция": "connections",
+    "Визуализаторы и отчёты": "visualizers",
+    "Планировщик": "scheduler",
+    "Совместная работа": "collaboration",
+    "Администрирование": "administration",
+}
+CARD_ID = r"[A-Z]+-[0-9]+"
+CARD_ROW = re.compile(r"\*\*(" + CARD_ID + r")\*\*")
+CARD_HEADING = re.compile(r"^#{1,6} (" + CARD_ID + r")(?=$|[\s:—])", re.MULTILINE)
+STATUSES = {"Поддержано", "Частично", "Подтверждённый пробел", "Не проверено", "В очереди",
+            "Кандидат", "Принято", "Отложено"}
+DEFECT_CLASSES = {"-", "DEFECT_DATA_LOSS", "DEFECT_SYSTEM"}
+ISSUE_ID = re.compile(r"\bLAB-[0-9]+\b")
+PRIVATE_TRACKER = re.compile(r"https?://[^/\s<>()]+/lab/issues/[^\s<>()\]`|]+", re.IGNORECASE)
+REFERENCE = re.compile(r"\[([^\]\n]+)\]\[([^\]\n]+)\]")
+REFERENCE_DEFINITION = re.compile(r"^\[([^\]\n]+)\]: (\S+).*", re.MULTILINE)
+
+
+def migrate(source, directory):
+    markdown = without_private_links(source.read_text(encoding="utf-8"))
+    references = {match[1]: match[0] for match in REFERENCE_DEFINITION.finditer(markdown)}
+    sections = re.split(r"^## ([^\n]+)\n", markdown, flags=re.MULTILINE)
+    rows = []
+    area_files = {}
+    for title, body in zip(sections[1::2], sections[2::2]):
+        if title not in AREAS:
+            raise ValueError(f"unknown area heading: {title}")
+        area = AREAS[title]
+        if area in area_files:
+            raise ValueError(f"duplicate area heading: {title}")
+        rows.extend(legacy_rows(area, body))
+        defined = {match[1] for match in REFERENCE_DEFINITION.finditer(body)}
+        shared = dict.fromkeys(match[2] for match in REFERENCE.finditer(body) if match[2] not in defined)
+        area_markdown = f"# {title}\n{body.rstrip()}\n"
+        if shared:
+            area_markdown += "\n" + "\n".join(references[name] for name in shared) + "\n"
+        area_files[area] = re.sub(r"(?:(?<=\]\()|(?<=\]: ))(?=\.\.?/)", "../", area_markdown)
+    if not rows:
+        raise ValueError("no cards found in source map")
+    areas_path = directory / "areas"
+    areas_path.mkdir(parents=True, exist_ok=True)
+    for area, markdown in area_files.items():
+        (areas_path / f"{area}.md").write_text(markdown, encoding="utf-8")
+    with (directory / "index.tsv").open("w", encoding="utf-8", newline="") as index:
+        writer = csv.writer(index, delimiter="\t", lineterminator="\n")
+        writer.writerow(FIELDS)
+        writer.writerows(rows)
+
+
+def without_private_links(markdown):
+    def issue_label(label, url):
+        issue = ISSUE_ID.search(url)
+        return f"{label} ({issue[0]})" if issue and not ISSUE_ID.search(label) else label
+
+    definitions = {match[1]: match[2] for match in REFERENCE_DEFINITION.finditer(markdown)
+                   if PRIVATE_TRACKER.fullmatch(match[2])}
+    for match in REFERENCE.finditer(markdown):
+        if match[2] in definitions and (issue := ISSUE_ID.search(match[1])):
+            definitions[match[2]] = issue[0]
+    markdown = REFERENCE_DEFINITION.sub(lambda match: "" if match[1] in definitions else match[0], markdown)
+    markdown = REFERENCE.sub(
+        lambda match: issue_label(match[1], definitions[match[2]]) if match[2] in definitions else match[0], markdown
+    )
+    markdown = re.sub(r"\[([^\]\n]+)\]\((" + PRIVATE_TRACKER.pattern + r")\)",
+                      lambda match: issue_label(match[1], match[2]), markdown, flags=re.IGNORECASE)
+    markdown = PRIVATE_TRACKER.sub(lambda match: issue[0] if (issue := ISSUE_ID.search(match[0]))
+                                   else "ссылка на карточку", markdown)
+    # The test endpoint in CONN-10 is a private address independent of the tracker.
+    return re.sub(r"https?://[^/\s`]+(?=/lab3204manual\b)", "https://example.invalid", markdown)
+
+
+def legacy_rows(area, markdown):
+    priority_default = "2" if area in {"storage", "scheduler", "administration"} else "-"
+    sections = re.split(r"^### ([^\n]+)\n", markdown, flags=re.MULTILINE)
+    for title, content in zip([""] + sections[1::2], sections[::2]):
+        vertical_id = re.match(CARD_ID + r"\b", title)
+        section_status = re.search(r"^Для строк ниже статус (\*\*[^*]+\*\*)", content, re.MULTILINE)
+        default_status = section_status[1] if section_status else ""
+        status_column = None
+        card = {}
+        for line in content.splitlines():
+            if not line.startswith("|"):
+                continue
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if vertical_id:
+                card[cells[0]] = cells[1]
+            elif cells[0] == "ID и просьба":
+                status_column = next((i for i, cell in enumerate(cells) if cell.startswith("Статус")), None)
+            elif match := CARD_ROW.match(cells[0]):
+                status = cells[status_column] if status_column is not None else default_status
+                yield legacy_row(match[1], area, status, priority_default)
+        if vertical_id:
+            yield legacy_row(vertical_id[0], area, card.get("Статус", ""), priority_default, card.get("Учёт", ""))
+
+
+def legacy_row(card_id, area, text, priority_default, evidence=""):
+    match = re.match(r"\*\*([^*]+)\*\*(?:, ([12])\b|\. Приоритет \*\*([12])\*\*)?", text)
+    if not match:
+        raise ValueError(f"missing status for {card_id}")
+    pr = re.search(r"https://github\.com/[^/]+/[^/]+/pull/([0-9]+)", evidence)
+    sha = re.search(r"SHA слияния.*?`([0-9a-f]{40})`", evidence)
+    failure = re.search(r"Отказов приёмки — ([0-9]+)", evidence)
+    issue = re.search(r"(LAB-[0-9]+) — независимая приёмка", evidence)
+    return (card_id, area, match[1], match[2] or match[3] or priority_default, failure[1] if failure else "0",
+            pr[1] if pr else "-", sha[1] if sha else "-", "-", "-", issue[1] if issue else "-", "-")
+
+
+def index_rows(index):
+    lines = index.splitlines()
+    if not lines or lines[0].split("\t") != FIELDS:
+        raise ValueError("index.tsv: invalid header")
+    rows = {}
+    for line_number, line in enumerate(lines[1:], 2):
+        cells = line.split("\t")
+        if len(cells) != len(FIELDS):
+            raise ValueError(f"index.tsv:{line_number}: expected {len(FIELDS)} columns")
+        row = dict(zip(FIELDS, cells))
+        constraints = {
+            "id": re.fullmatch(CARD_ID, row["id"]),
+            "area": row["area"] in AREAS.values(),
+            "status": row["status"] in STATUSES,
+            "priority": row["priority"] in {"-", "1", "2"},
+            "fail_count": re.fullmatch(r"[0-9]+", row["fail_count"]),
+            "pr": re.fullmatch(r"-|[1-9][0-9]*", row["pr"]),
+            "sha": re.fullmatch(r"-|[0-9a-f]{3,64}", row["sha"]),
+            "regression_sha": re.fullmatch(r"-|[0-9a-f]{3,64}", row["regression_sha"]),
+            "prev_status": row["prev_status"] in STATUSES | {"-", "REGRESSION_DEFECT"},
+            "issue_id": row["issue_id"] == "-" or ISSUE_ID.fullmatch(row["issue_id"]),
+            "defect_class": row["defect_class"] in DEFECT_CLASSES,
+        }
+        for field, valid in constraints.items():
+            if not valid:
+                raise ValueError(f"index.tsv:{line_number}: invalid {field}")
+        if row["id"] in rows:
+            raise ValueError(f"index.tsv:{line_number}: duplicate ID {row['id']}")
+        rows[row["id"]] = row
+    return list(rows.values())
+
+
+def lint(files):
+    if "index.tsv" not in files:
+        raise ValueError("missing index.tsv")
+    areas = {}
+    for name, content in files.items():
+        if PRIVATE_TRACKER.search(content):
+            raise ValueError(f"{name}: private tracker URL")
+        if name.startswith("areas/") and name.endswith(".md"):
+            card_ids = set(CARD_HEADING.findall(content))
+            card_ids.update(match[1] for line in content.splitlines() if line.startswith("|")
+                            if (match := CARD_ROW.match(line[1:].lstrip())))
+            areas[name] = card_ids
+    for row in index_rows(files["index.tsv"]):
+        name = f"areas/{row['area']}.md"
+        if row["id"] not in areas.get(name, ()):
+            raise ValueError(f"missing {row['id']} in {name}")
+
+
+def git(*args, check=True):
+    return subprocess.run(["git", *args], capture_output=True, check=check)
+
+
+def staged_files(directory):
+    root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").stdout.rstrip(b"\n")))
+    prefix = Path(os.path.abspath(directory)).relative_to(root)
+    entries = git("-C", root, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", prefix).stdout
+    files = {}
+    for entry in entries.split(b"\0")[:-1]:
+        metadata, raw_path = entry.split(b"\t", 1)
+        mode, sha, stage = metadata.split()
+        name = Path(os.fsdecode(raw_path)).relative_to(prefix).as_posix()
+        if stage != b"0" or mode not in {b"100644", b"100755"}:
+            raise ValueError(f"{name}: expected a regular staged file")
+        files[name] = git("cat-file", "blob", sha.decode("ascii")).stdout.decode("utf-8", errors="replace")
+    return files
+
+
+def regression_candidates(rows, last_merge):
+    pending = [row for row in rows if row["status"] == "Принято" and row["regression_sha"] == "-"]
+    if last_merge is not None:
+        cutoff = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{last_merge}^{{commit}}", check=False)
+        if cutoff.returncode != 0:
+            raise ValueError("unknown loginom merge SHA")
+    elif any(row["sha"] != "-" for row in pending):
+        cutoff = git("log", "--first-parent", "--merges", "-1", "--format=%H", "origin/loginom", "--", check=False)
+    else:
+        return [row["id"] for row in pending]
+    sha = cutoff.stdout.decode("ascii").strip()
+    return [row["id"] for row in pending if not sha or row["sha"] == "-"
+            or git("merge-base", "--is-ancestor", row["sha"], sha, check=False).returncode != 0]
+
+
+def next_action(rows, last_merge):
+    for action, matches in (
+        ("OWNER_STOP_DEFECT", lambda row: row["defect_class"] == "DEFECT_DATA_LOSS" and row["status"] != "Принято"),
+        ("CANDIDATE_PIPELINE", lambda row: row["status"] == "Кандидат"),
+        ("FIX_REGRESSION_DEFECT", lambda row: row["prev_status"] == "REGRESSION_DEFECT"
+         and row["status"] == "Подтверждённый пробел"),
+    ):
+        if row := next((row for row in rows if matches(row)), None):
+            return {"action": action, "row_id": row["id"]}
+    pending = regression_candidates(rows, last_merge)
+    if len(pending) >= 5:
+        return {"action": "OPEN_LINEAR_REGRESSION", "rows": pending}
+    for priority in ("1", "2"):
+        eligible = [row for row in rows if row["priority"] == priority]
+        if row := next((row for row in eligible if row["status"] == "Подтверждённый пробел"), None):
+            return {"action": "IMPLEMENT_GAP", "row_id": row["id"]}
+        if row := next((row for row in eligible if row["status"] == "В очереди"), None):
+            return {"action": f"RESEARCH_QUEUED_P{priority}", "area": row["area"]}
+    if pending:
+        return {"action": "OPEN_LINEAR_REGRESSION", "rows": pending}
+    return {"action": "IDLE"}
+
+
+def main():
+    cli = argparse.ArgumentParser(description="Работа с картой возможностей Loginom Studio")
+    commands = cli.add_subparsers(dest="command", required=True)
+    migration = commands.add_parser("migrate")
+    migration.add_argument("source", type=Path)
+    migration.add_argument("directory", type=Path)
+    validation = commands.add_parser("lint")
+    validation.add_argument("directory", type=Path)
+    validation.add_argument("--staged", action="store_true", help="проверить содержимое индекса Git")
+    commands.add_parser("summary").add_argument("directory", type=Path)
+    selection = commands.add_parser("next")
+    selection.add_argument("directory", type=Path)
+    selection.add_argument("--last-loginom-merge-sha")
+    args = cli.parse_args()
+    try:
+        if args.command == "migrate":
+            migrate(args.source, args.directory)
+        elif args.command == "lint":
+            lint(staged_files(args.directory) if args.staged else {
+                file.relative_to(args.directory).as_posix(): file.read_text(encoding="utf-8", errors="replace")
+                for file in args.directory.rglob("*") if file.is_file()
+            })
+        else:
+            rows = index_rows((args.directory / "index.tsv").read_text(encoding="utf-8"))
+            result = ({field: Counter(row[field] for row in rows) for field in ("status", "priority")}
+                      if args.command == "summary" else next_action(rows, args.last_loginom_merge_sha))
+            print(json.dumps(result, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
