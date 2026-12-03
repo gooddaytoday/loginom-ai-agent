@@ -1142,6 +1142,7 @@ export default {
   "changes.discarded": "Изменения отменены.",
   "changes.loading": "Проверяем состояние пакета…",
   "changes.unavailable": "Не удалось подтвердить состояние пакета в Loginom.",
+  "changes.retryStatus": "Повторить проверку",
   "changes.pendingDiscard": "Отмена изменений не подтверждена.",
   "changes.resumeDiscard": "Завершить отмену",
   "changes.pendingUndo": "Отмена сохранения не подтверждена.",
