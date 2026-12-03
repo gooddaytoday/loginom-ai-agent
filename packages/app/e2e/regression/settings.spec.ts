@@ -3990,6 +3990,95 @@ test("providers: OpenCode Console signs in from its method list", async ({ page,
   await expect(signIn.getByRole("button", { name: "Copy sign-in link", exact: true })).toBeVisible()
 })
 
+for (const platform of ["Web", "Desktop"] as const) {
+  for (const width of [1440, 390]) {
+    test(`providers: two Escapes close Console OAuth and Settings in ${platform} (${width}px)`, async ({
+      page,
+      context,
+    }, testInfo) => {
+      const url = "https://auth.example.test/device?user_code=ABCD-EFGH"
+      let authorized = false
+      await page.setViewportSize({ width, height: 900 })
+      await context.route("https://auth.example.test/**", (route) => route.fulfill({ body: "Device sign-in" }))
+
+      const workspace = await mockWorkspace(page, {
+        name: "Settings demo",
+        directory,
+        provider: () =>
+          authorized
+            ? {
+                all: [
+                  { id: "opencode", integrationID: "opencode", name: "Workspace / OpenCode", models: {} },
+                  { id: "console-google", integrationID: "opencode", name: "Workspace / Google", models: {} },
+                ],
+                connected: ["opencode", "console-google"],
+                default: {},
+              }
+            : NO_PROVIDER,
+        integrations: () =>
+          consoleIntegrations.map((integration) =>
+            integration.id === "opencode" && authorized
+              ? {
+                  ...integration,
+                  connections: [{ type: "credential", id: "cred_console", label: "Workspace", method: "oauth" }],
+                }
+              : integration,
+          ),
+        onIntegrationOAuth: () => ({ url }),
+        onIntegrationOAuthStatus: () => (authorized ? "complete" : "pending"),
+      })
+
+      await page.goto(
+        platform === "Desktop"
+          ? `/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: workspace.server, mode: "ready", path: "/" })}`
+          : "/",
+      )
+      if (width === 390) await page.getByRole("button", { name: "Tabs", exact: true }).click()
+      await page.getByRole("button", { name: "Settings", exact: true }).click()
+
+      const settings = page.getByTestId("settings-screen")
+
+      if (width === 390) {
+        await settings.getByRole("button", { name: "General", exact: true }).click()
+        await page.getByRole("menuitemradio", { name: "Providers", exact: true }).click()
+      } else {
+        await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+      }
+
+      const connect = settings
+        .locator(".settings-provider-row", { hasText: "OpenCode Console" })
+        .getByRole("button", { name: "Connect", exact: true })
+      await connect.click()
+      const methods = page.getByRole("dialog", { name: "Connect OpenCode Console", exact: true })
+      const popup = context.waitForEvent("page")
+      await methods.getByRole("button", { name: "OpenCode Console account", exact: true }).click()
+      const signInPage = await popup
+      await expect(signInPage).toHaveURL(url)
+
+      const signIn = page.getByRole("dialog", { name: "Connecting to OpenCode Console", exact: true })
+      await expect(signIn.getByRole("group", { name: "Device code: ABCD-EFGH", exact: true })).toBeVisible()
+      await signInPage.close()
+      authorized = true
+
+      const dialog = page.getByRole("dialog")
+      await expect(dialog.getByText("OpenCode connected", { exact: true })).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath("console-oauth-complete.png") })
+      await page.keyboard.press("Escape")
+      await expect(dialog).toBeHidden()
+
+      const connected = settings.locator('[data-component="connected-providers-section"]')
+      const row = connected.locator('[data-provider-id="opencode"]')
+      await expect(row.getByText("OpenCode Console", { exact: true })).toBeVisible()
+      await expect(connect).toHaveCount(0)
+      await expect(row).toBeFocused()
+      await page.screenshot({ path: testInfo.outputPath("console-connected-focus.png") })
+
+      await page.keyboard.press("Escape")
+      await expect(settings).toBeHidden()
+    })
+  }
+}
+
 for (const width of [1280, 480]) {
   test(`providers: Desktop completes device sign-in without a Console return link (${width}px)`, async ({
     page,

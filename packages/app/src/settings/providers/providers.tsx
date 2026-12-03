@@ -75,6 +75,8 @@ export const SettingsProviders: Component<{
   const providerConnect = useProviderConnectController()
   const accountActions = useProviderAccountActions(() => props.directory)
 
+  let connectedSection: HTMLDivElement | undefined
+  const [focusProvider, setFocusProvider] = createSignal<string>()
   const [consoleExpanded, setConsoleExpanded] = createSignal(false)
   const [removalState, setRemovalState] = createSignal<RemovalState>({ status: "idle" })
   const dispatchRemoval = (event: RemovalEvent) => setRemovalState((state) => transitionRemoval(state, event))
@@ -97,6 +99,8 @@ export const SettingsProviders: Component<{
   // Results that arrive after Settings closes still report through a toast, as the user asked for the change.
   const run = (effect: SettingsProvidersEffect) => {
     if (effect.type === "dialog.open") {
+      const opener = document.activeElement
+      let connectedProvider: string | undefined
       const setup = setups().find((entry) => entry.id === effect.provider)?.id
       providerConnect.select(setup ? undefined : effect.provider)
       void dialog.show(
@@ -106,10 +110,25 @@ export const SettingsProviders: Component<{
             defaultLocation={props.directory === undefined}
             controller={providerConnect}
             setup={setup}
-            onConnected={(providerID) => dispatch({ type: "provider.reconnected", providerID })}
+            onConnected={(providerID) => {
+              connectedProvider = providerID
+              dispatch({ type: "provider.reconnected", providerID })
+            }}
           />
         ),
-        () => dispatch({ type: "dialog.closed", attempt: effect.attempt }),
+        () => {
+          dispatch({ type: "dialog.closed", attempt: effect.attempt })
+          const providerID = connectedProvider
+
+          if (!providerID || opener?.isConnected) return
+
+          // The old Connect button was removed. Keep Escape in Settings while the connected row is loading.
+          queueMicrotask(() => {
+            if (dialog.active || document.activeElement !== document.body || !connectedSection?.isConnected) return
+            connectedSection.focus({ preventScroll: true })
+            setFocusProvider(providerID)
+          })
+        },
       )
 
       return
@@ -255,6 +274,13 @@ export const SettingsProviders: Component<{
   const displayedBySource = createMemo(() =>
     displayed().toSorted((left, right) => Number(local(left.id)) - Number(local(right.id))),
   )
+
+  createEffect(() => {
+    const id = focusProvider()
+    if (!id || !displayed().some((item) => item.id === id)) return
+
+    connectedSection?.querySelector<HTMLElement>(`[data-provider-id="${CSS.escape(id)}"]`)?.focus()
+  })
 
   const popular = createMemo(() => {
     const connectedIDs = new Set(connected().map((p) => p.id))
@@ -501,7 +527,15 @@ export const SettingsProviders: Component<{
       </div>
 
       <div class="settings-tab-body settings-tab-body--sectioned settings-providers">
-        <div class="settings-section" data-component="connected-providers-section">
+        <div
+          ref={connectedSection}
+          class="settings-section"
+          data-component="connected-providers-section"
+          role="group"
+          aria-label={language.t("settings.providers.section.connected")}
+          tabIndex={-1}
+          onBlur={() => setFocusProvider(undefined)}
+        >
           <h3 class="settings-section-title">{language.t("settings.providers.section.connected")}</h3>
           <SettingsList variant="catalog">
             <Show
@@ -517,7 +551,13 @@ export const SettingsProviders: Component<{
                     <Show
                       when={managedGroup()}
                       fallback={
-                        <div class="settings-provider-row group">
+                        <div
+                          class="settings-provider-row group"
+                          data-provider-id={item.id}
+                          role="group"
+                          aria-label={item.name}
+                          tabIndex={-1}
+                        >
                           <div class="settings-provider-lead">
                             <ProviderModelIcon provider={item} class="settings-provider-icon shrink-0" />
 
@@ -584,7 +624,13 @@ export const SettingsProviders: Component<{
                       }
                     >
                       {(group) => (
-                        <div class="settings-provider-console group">
+                        <div
+                          class="settings-provider-console group"
+                          data-provider-id={item.id}
+                          role="group"
+                          aria-label={language.t("provider.connect.opencode.name")}
+                          tabIndex={-1}
+                        >
                           <div class="settings-provider-console-header">
                             <div class="settings-provider-lead">
                               <OpenCodeLogo class="settings-provider-icon size-4 shrink-0" />
