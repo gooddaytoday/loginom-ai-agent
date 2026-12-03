@@ -225,7 +225,9 @@ export function transitionUpload(state: UploadState, event: UploadEvent): Upload
 
 type Draft = { url: string; username: string; password: string; noPassword: boolean }
 
-type Form = { status: Status; draft: Draft }
+type ConnectionStatus = Status & { reachable?: boolean }
+
+type Form = { status: ConnectionStatus; draft: Draft }
 
 type SavedIdentity = Pick<Status, "revision" | "url" | "username" | "hasPassword"> & { kind: "save" }
 
@@ -253,7 +255,7 @@ type Event =
   | { type: "application"; revision: number; generation: number; now: number }
   | { type: "edit"; patch: Partial<Draft> }
   | { type: "submit"; submit: "check" | "save"; now: number }
-  | { type: "status"; attempt: number; result: StatusResult | undefined; now: number }
+  | { type: "status"; attempt: number; result: StatusResult | { ok: true; value: ConnectionStatus } | undefined; now: number }
   | { type: "saved"; attempt: number; result: StatusResult; now: number }
   | { type: "recovered"; attempt: number; result: StatusResult | undefined; now: number }
   | { type: "checked"; attempt: number; result: CheckResult }
@@ -277,7 +279,7 @@ export const statusPollDelay = 1_000
 
 export const initial: State = { type: "unavailable", attempt: 0 }
 
-function form(status: Status): Form {
+function form(status: ConnectionStatus): Form {
   return {
     status,
     draft: {
@@ -657,13 +659,16 @@ export function view(state: State) {
   const form = "draft" in state ? state : undefined
   const issue = state.type === "editing" || state.type === "unavailable" ? state.issue : undefined
 
+  const connected = form?.status.state === "ready" && !form.status.browserFailed && !form.status.recoveryPending
+    ? form.status
+    : undefined
+
   return {
     draft: form?.draft,
     status: form?.status,
     awaitingActivation: "submitted" in state && !!state.submitted,
-    connected: form?.status.state === "ready" && !form.status.browserFailed && !form.status.recoveryPending
-      ? form.status
-      : undefined,
+    connected,
+    reachable: connected?.reachable === true,
     message: message(state),
     pendingCleanupFailed: form?.status.pendingCleanupFailed,
     canAcknowledge: state.type === "editing" && !!state.status.pendingNotice,
@@ -725,5 +730,140 @@ export function permissionTransition(
       return { ...state, type: event }
     case "not_grantable":
       return { type: "ready", locked: true }
+  }
+}
+
+type SidebarActionMessage =
+  | "actionCrossProject"
+  | "actionProjectMovePending"
+  | "actionUnavailable"
+  | "actionBusy"
+  | "actionFilesBusy"
+  | "actionFilesRestoreFailed"
+  | "actionMoveUncertain"
+  | "actionFailed"
+
+export type SidebarActionIssue =
+  | SidebarActionMessage
+  | { type: "projectPartial"; reason: SidebarActionMessage; removed: number; remaining?: number }
+
+export type SidebarActionPrompt =
+  | { type: "rename" | "moveNew" | "deleteConversation"; id: string; title: string }
+  | { type: "deleteProject"; id: string; title: string }
+
+export type SidebarAction =
+  | { type: "rename"; id: string; title: string }
+  | {
+      type: "move"
+      id: string
+      target: { type: "project"; id: string } | { type: "new"; name: string } | { type: "loose" }
+    }
+  | { type: "deleteConversation"; id: string; files: boolean }
+  | { type: "deleteProject"; id: string }
+
+type SidebarDialog = {
+  readonly prompt: SidebarActionPrompt
+  readonly count?: number
+  readonly issue?: SidebarActionIssue
+}
+
+export type SidebarActionState =
+  | { type: "closed"; attempt: number }
+  | { type: "counting" | "editing"; attempt: number; dialog: SidebarDialog }
+  | { type: "working"; attempt: number; dialog?: SidebarDialog }
+
+export type SidebarActionEvent =
+  | { type: "ask"; prompt: SidebarActionPrompt }
+  | { type: "cancel" }
+  | { type: "submit"; value: string; files: boolean }
+  | { type: "run"; action: SidebarAction }
+  | { type: "counted"; attempt: number; count?: number; issue?: SidebarActionIssue }
+  | { type: "completed"; attempt: number; issue?: SidebarActionIssue }
+
+type SidebarActionEffect =
+  | { type: "count"; attempt: number; id: string }
+  | { type: "execute"; attempt: number; action: SidebarAction }
+  | { type: "notify"; issue: SidebarActionIssue }
+
+type SidebarActionTransition = { state: SidebarActionState; effects: readonly SidebarActionEffect[] }
+
+export const initialSidebarAction: SidebarActionState = { type: "closed", attempt: 0 }
+
+function promptedAction(prompt: SidebarActionPrompt, value: string, files: boolean): SidebarAction | undefined {
+  switch (prompt.type) {
+    case "rename":
+      return value ? { type: "rename", id: prompt.id, title: value } : undefined
+    case "moveNew":
+      return value ? { type: "move", id: prompt.id, target: { type: "new", name: value } } : undefined
+    case "deleteConversation":
+      return { type: "deleteConversation", id: prompt.id, files }
+    case "deleteProject":
+      return { type: "deleteProject", id: prompt.id }
+  }
+}
+
+export function transitionSidebarAction(state: SidebarActionState, event: SidebarActionEvent): SidebarActionTransition {
+  const keep = { state, effects: [] }
+  const attempt = state.attempt + 1
+
+  switch (event.type) {
+    case "ask": {
+      if (state.type === "working") return keep
+
+      const dialog = { prompt: event.prompt }
+      if (event.prompt.type !== "deleteConversation")
+        return { state: { type: "editing", attempt, dialog }, effects: [] }
+
+      return {
+        state: { type: "counting", attempt, dialog },
+        effects: [{ type: "count", attempt, id: event.prompt.id }],
+      }
+    }
+    case "cancel":
+      if (state.type === "working") return keep
+      return { state: { type: "closed", attempt }, effects: [] }
+    case "submit": {
+      if (state.type !== "editing") return keep
+
+      const action = promptedAction(
+        state.dialog.prompt,
+        event.value.trim(),
+        event.files && state.dialog.count !== undefined,
+      )
+
+      if (!action) return keep
+
+      return {
+        state: { type: "working", attempt, dialog: { ...state.dialog, issue: undefined } },
+        effects: [{ type: "execute", attempt, action }],
+      }
+    }
+    case "run":
+      if (state.type !== "closed") return keep
+      return { state: { type: "working", attempt }, effects: [{ type: "execute", attempt, action: event.action }] }
+    case "counted":
+      if (state.type !== "counting" || event.attempt !== state.attempt) return keep
+      return {
+        state: {
+          type: "editing",
+          attempt: state.attempt,
+          dialog: { ...state.dialog, count: event.count, issue: event.issue },
+        },
+        effects: [],
+      }
+    case "completed":
+      if (state.type !== "working" || event.attempt !== state.attempt) return keep
+
+      if (state.dialog && event.issue) {
+        return {
+          state: { type: "editing", attempt: state.attempt, dialog: { ...state.dialog, issue: event.issue } },
+          effects: [],
+        }
+      }
+
+      return {
+        state: { type: "closed", attempt },
+        effects: event.issue ? [{ type: "notify", issue: event.issue }] : [],
+      }
   }
 }

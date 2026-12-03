@@ -35,8 +35,12 @@ import { registerConversationSkill } from "./conversation-skill"
 import { transitionDashboard, type DashboardState, type DashboardStore } from "./dashboard-machine"
 import type { ChatAction } from "./documentation-run"
 import { allocateManagedFolder, availableProjectName, conversationTitle, ManagedFolders } from "./folders"
+import { registerFilesAndSteps } from "./files-and-steps"
 import type definition from "./index"
+import { modelServerSetupID } from "./model-server-setup"
+import { createNavigationActions } from "./navigation-actions"
 import setupPackageSchema from "./package-schema/renderer"
+import type { SidebarActions } from "./sidebar-actions"
 import { registerNodeContext } from "./node-context-renderer"
 import { remember } from "./package-model"
 import { watchPackageSelection, watchPackageVariables } from "./package-selection"
@@ -53,6 +57,7 @@ import { createStepProtection } from "./step-busy"
 import { registerSteps } from "./step-renderer"
 import { registerTurnInterruption } from "./turn-interruption"
 import { registerSystemProxy } from "./system-proxy"
+import setupTurnPresentation from "./turn-presentation"
 import windowSetup from "./window-renderer"
 import { createConnection } from "./connection"
 
@@ -67,6 +72,7 @@ const activityLabels: Record<NavigationActivity, Parameters<SidebarText>[0]> = {
 function Navigation(props: {
   input: ShellNavigationInput
   text: SidebarText
+  actions: SidebarActions
   create(name: string, signal: AbortSignal): Promise<void>
   renderAttention: ComponentProps<typeof ConversationSidebar>["renderAttention"]
 }) {
@@ -104,6 +110,7 @@ function Navigation(props: {
       projects={projects()}
       conversations={loose()}
       text={props.text}
+      actions={props.actions}
       onCreate={props.create}
       onLoadProjectSessions={props.input.loadProjectSessions}
       onOpenProject={props.input.openProject}
@@ -122,9 +129,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const protection = createStepProtection(() => ctx.sessions.current())
   const packageSchema = setupPackageSchema(ctx)
   registerSteps(ctx, protection, failure.confirmed, packageSchema)
-  setupPackageChanges(ctx)
+  registerFilesAndSteps(ctx)
+  setupPackageChanges(ctx, packageSchema)
   closeConversation(ctx)
   registerNodeContext(ctx)
+  setupTurnPresentation(ctx, failure.confirmed)
   windowSetup(ctx)
   registerPackageWindows(ctx, () => protection.active() !== undefined, packageSchema.openNode)
 
@@ -193,48 +202,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const ModelServer = lazy(() => import("./model-server"))
 
   ctx.add(BuiltinProviderSetup, {
-    id: "loginom-own-model-server",
+    id: modelServerSetupID,
     get title() {
       return ctx.t("modelServerTitle")
     },
     matchesProvider: isModelServerID,
-    async preferFirst(client, directory, signal, report, listen) {
-      const { ModelServerRpc } = await import("@loginom-ai-agent/loginom-host/model-server-rpc")
-
-      if (signal.aborted) return
-
-      const isAvailability = Schema.is(ModelServerRpc.events.catalogAvailabilityChanged.schema)
-      let revision = 0
-
-      const refresh = async () => {
-        const requested = ++revision
-
-        const result = await client().rpc(ModelServerRpc).catalogAvailable(
-          {},
-          {
-            location: directory ? { directory } : undefined,
-            signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
-          },
-        )
-
-        if (!signal.aborted && requested === revision && result.ok) report(!result.value)
-      }
-
-      const unsubscribe = listen((event) => {
-        if (event.type === "server.connected") return void refresh().catch(() => undefined)
-
-        if (event.type !== `rpc.${ModelServerRpc.id}.catalogAvailabilityChanged`) return
-
-        if (!isAvailability(event.data)) return
-
-        revision++
-        report(!event.data.available)
-      })
-
-      signal.addEventListener("abort", unsubscribe, { once: true })
-
-      await refresh()
-    },
     removal: {
       get title() {
         return ctx.t("modelServerRemove")
@@ -467,6 +439,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     render: (input) => <PermissionPrompt {...input} />,
   })
 
+  const Diagnostics = lazy(() => import("./diagnostics-page"))
   const Instructions = lazy(() => import("./instructions"))
 
   ctx.add(SettingsPage, {
@@ -478,6 +451,20 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       return ctx.t("title")
     },
     render: connection.renderSettings,
+  })
+  ctx.add(SettingsPage, {
+    id: "diagnostics",
+    group: "application",
+    order: 40,
+    icon: "checklist",
+    get title() {
+      return ctx.t("diagnostics.title")
+    },
+    render: (input) => (
+      <Suspense>
+        <Diagnostics workspace={input.workspace} />
+      </Suspense>
+    ),
   })
 
   if (ctx.desktop) {
@@ -495,32 +482,42 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           <ProjectPage input={input} folders={folders} />
         </Suspense>
       ),
-      render: (input) => (
-        <Navigation
-          input={input}
-          text={(key) => ctx.t(key)}
-          renderAttention={(session) => (
-            <failure.Attention server={server()?.id} sessionID={session().id} busy={session().activity !== "idle"} />
-          )}
-          create={async (requested, attempt) => {
-            const signal = AbortSignal.any([attempt, ctx.signal])
-            const names = await input.projectNames(signal)
-            signal.throwIfAborted()
+      render: (input) => {
+        const create = async (requested: string, attempt: AbortSignal, open: boolean) => {
+          const signal = AbortSignal.any([attempt, ctx.signal])
+          const names = await input.projectNames(signal)
+          signal.throwIfAborted()
 
-            const name = availableProjectName(requested, names)
+          const name = availableProjectName(requested, names)
+          const project = await allocateManagedFolder(
+            folders.project(name),
+            (directory) => {
+              signal.throwIfAborted()
 
-            await allocateManagedFolder(
-              folders.project(name),
-              (directory) => {
-                signal.throwIfAborted()
+              return input.createProject({ directory, name, signal, open })
+            },
+            input.forgetProject,
+          )
 
-                return input.createProject({ directory, name, signal })
-              },
-              input.forgetProject,
-            )
-          }}
-        />
-      ),
+          return { directory: project.directory, title: name }
+        }
+
+        const actions = createNavigationActions(ctx, input, folders, create)
+
+        return (
+          <Navigation
+            input={input}
+            text={(key) => ctx.t(key)}
+            actions={actions}
+            renderAttention={(session) => (
+              <failure.Attention server={server()?.id} sessionID={session().id} busy={session().activity !== "idle"} />
+            )}
+            create={async (name, signal) => {
+              await create(name, signal, true)
+            }}
+          />
+        )
+      },
       async draft({ directory, draftID, hidden, register, forget, signal }) {
         if (directory && !hidden) return directory
 

@@ -95,17 +95,18 @@ const renderValue = (value: Schema.Json) => (typeof value === "string" ? value :
 const sourcePrefix = "api/"
 const blockStart = (key: string) => `<context key="${key}">\n`
 const blockEnd = "\n</context>"
-const renderBlock = (key: Key, value: Schema.Json) => blockStart(key) + renderValue(value) + blockEnd
+export const renderBlock = (key: Key, value: Schema.Json) => blockStart(key) + renderValue(value) + blockEnd
 
-/** Verify the entry payload in the prepared system, after context hooks can reformat or drop it. */
+/** Record applied instruction sources after context hooks can reformat or drop their payloads. */
 export function sourcesInSystem(input: {
   initial: readonly Instructions.Rendered[]
   before: readonly SystemPart[]
   system: readonly SystemPart[]
 }) {
   return input.initial.flatMap(({ key, text }) => {
-    if (!key.startsWith(sourcePrefix)) return []
+    if (!key.startsWith(sourcePrefix) && key !== "core/instructions") return []
     if (input.system.some((part) => part.text.includes(text))) return [key]
+    if (!key.startsWith(sourcePrefix)) return []
 
     const start = blockStart(key.slice(sourcePrefix.length))
     if (!text.startsWith(start) || !text.endsWith(blockEnd)) return []
