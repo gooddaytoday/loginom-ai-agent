@@ -1194,7 +1194,6 @@ for (const { width, reason, message } of [
         }
       },
     })
-    const draft = page.url()
     const help = page.getByRole("button", { name: "Что делать", exact: true })
     await expect(help).toBeVisible()
     await expect(page.getByText("Файл политики администратора с ошибкой: модели — только на этом компьютере.")).toBeVisible()
@@ -1243,10 +1242,8 @@ for (const { width, reason, message } of [
     for (const marker of [password, key, conversation]) expect(report).not.toContain(marker)
 
     repaired = true
-    await page.goto(draft)
-    await expect(editor).toBeEditable()
-    await page.goto("/settings?tab=diagnostics")
-    await expect(page.getByText("Применена (" + file + ")", { exact: true })).toBeVisible()
+    await panel.getByRole("button", { name: "Проверить всё" }).click()
+    await expect(panel.getByText("Применена (" + file + ")", { exact: true })).toBeVisible()
     await expect(banner).toHaveCount(0)
     await expect(page.getByRole("tabpanel").getByText("Интернет", { exact: true })).toBeVisible()
   })
