@@ -167,9 +167,10 @@ export function registerStepFailure(ctx: Parameters<Plugin.Setup<typeof definiti
       if (!current) return false
 
       const state = stateFor(key, current.failure)
+      const checked = checkedOperation(current.failure, state)
 
       return (
-        checkedOperation(current.failure, state)?.kind !== "applied" &&
+        checked?.kind !== "applied" && checked?.kind !== "released" &&
         (current.failure.kind === "write" || !props.busy || !!current.retry || pending(state))
       )
     })
