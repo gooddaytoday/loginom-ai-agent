@@ -167,6 +167,7 @@ export async function inspectHubBundle<A>(
       const signed = await verifyCatalog(candidate, origin, new BundleFetcher(signal, bundle))
       const expires = await verifiedExpiry(candidate)
       const supplied = []
+      let reviewedBytes = 0
       for (const path of bundle.targets) {
         if (path === "revoked.json") continue
         signal.throwIfAborted()
@@ -176,9 +177,12 @@ export async function inspectHubBundle<A>(
         if (!data) throw new Error("Missing Hub bundle target")
         await entry.target.verify(Readable.from([data]))
         const { item, card } = entry
-        const skill = item.kind === "skill" && !signed.withdrawn.has(path)
-          ? { item, card, files: await readSkillTree(item, data) }
-          : undefined
+        const review = item.kind === "skill" && !signed.withdrawn.has(path)
+        if (review) {
+          reviewedBytes += item.files.reduce((total, [, , size]) => total + size, 0)
+          if (reviewedBytes > hubBundleUploadLimit) throw new Error("Hub preview exceeds the review limit")
+        }
+        const skill = review ? { item, card, files: await readSkillTree(item, data) } : undefined
         supplied.push({ path, card, skill, hash: entry.target.hashes.sha256 })
       }
 
