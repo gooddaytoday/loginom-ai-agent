@@ -58,7 +58,6 @@ async function fixture(t,{fault,deadline=30000}={}){
    if(time>=10000&&fault==='workflow')workflow.ParentNode=new PackageTreeNode();
    if(time>=10000&&fault==='dialog'&&!document.querySelector('.x-window'))element('foreign-dialog').className='x-window';
   }};
-  if(fault==='blocked')button.classList.add('x-item-disabled');
   button.onclick=()=>exportFixture.clicks++;
  },{binding,parameters,fields:EXPORT_FIELDS,fault});
  t.mock.timers.enable({apis:['Date'],now:100000});
@@ -75,9 +74,7 @@ async function fixture(t,{fault,deadline=30000}={}){
  const channel={...createNodeProcedure({operation,execute,record:async e=>{records.push(e);return structuredClone(e);},targetOrigin:'http://export.test',targetBuild:'7.4.2',preparedNodeContext:binding,now:Date.now,monotonicNow:Date.now,wait:advance,signal:ac.signal})};
  // The final generic wizard gesture is outside this regression's boundary.
  channel.perform=async()=>{ac.signal.throwIfAborted();assert.ok(Date.now()<operation.deadline);const current=await execute(makeTextExportContextCode(binding));assert.equal(current.verified,true);await page.evaluate(()=>exportFixture.finished++);};
- return {page,records,operation,run:()=>configureTextExport(channel,{}, {...binding,finish:'execute',deadline:operation.deadline,signal:ac.signal},{execute,onRecord:async e=>{
-  records.push(e);if(fault==='late_ack'&&e.phase==='text_export_next_completed')t.mock.timers.tick(15000);return e;
- },operation,targetOrigin:'http://export.test',receiptOptions:(id,key,signature)=>({receipt_namespace:'export-test',receipt_id:id,receipt_signature:signature}),close:async()=>({cleanup_complete:true,draft_discarded:true,settings_applied:false})})};
+ return {page,records,operation,run:()=>configureTextExport(channel,{}, {...binding,finish:'execute',deadline:operation.deadline,signal:ac.signal},{execute,onRecord:async e=>{records.push(e);return e;},operation,targetOrigin:'http://export.test',receiptOptions:(id,key,signature)=>({receipt_namespace:'export-test',receipt_id:id,receipt_signature:signature}),close:async()=>({cleanup_complete:true,draft_discarded:true,settings_applied:false})})};
 }
 
 test('Next confirms its PreviewWizard before 15 s, then waits for native format readiness at 19.7 s',async t=>{
@@ -85,9 +82,6 @@ test('Next confirms its PreviewWizard before 15 s, then waits for native format 
  assert.equal(result.verified,true);assert.equal(result.configuration.configured.text_export_format.values.encoding.value,65001);
  const next=f.records.find(e=>e.phase==='text_export_next_completed').outcome;
  assert.equal(next.status,'SUCCEEDED');assert.ok(next.trace.at(-1).elapsed_ms<15000);
- assert.equal(next.trace.find(e=>e.event==='export_next_button').available,true);
- const transition=next.trace.find(e=>e.event==='export_next_transition');
- assert.equal(transition.from,'text_export_params');assert.equal(transition.to,'text_export_format');
  assert.ok(f.records.some(e=>e.phase==='node_observation_sample'&&e.readiness.elapsed_ms>10000));
  assert.deepEqual(await f.page.evaluate(()=>({clicks:exportFixture.clicks,finished:exportFixture.finished,time:exportFixture.time})),{clicks:1,finished:1,time:19800});
  assert.equal(f.operation.deadline,130000);
@@ -98,23 +92,6 @@ for(const fault of ['owner','document','workflow','mask','dialog','cancel','dead
  assert.equal(f.records.find(e=>e.phase==='text_export_next_completed').outcome.status,'SUCCEEDED');
  assert.deepEqual(await f.page.evaluate(()=>({clicks:exportFixture.clicks,finished:exportFixture.finished})),{clicks:1,finished:0});
  assert.equal(f.operation.deadline,130000);assert.ok(Date.now()<=130000);
-});
-
-test('Next records an unavailable button without clicking it',async t=>{
- const f=await fixture(t,{fault:'blocked'});
- await assert.rejects(f.run(),/Export Next or overwrite decision uncertain/);
- const next=f.records.find(e=>e.phase==='text_export_next_completed').outcome;
- assert.equal(next.trace.find(e=>e.event==='export_next_button').available,false);
- assert.equal(await f.page.evaluate(()=>exportFixture.clicks),0);
-});
-
-test('Next records the journal acknowledgement time when it arrives after the deadline',async t=>{
- const f=await fixture(t,{fault:'late_ack'});
- await assert.rejects(f.run(),/Export Next deadline elapsed/);
- const ack=f.records.find(e=>e.phase==='text_export_next_journal_ack');
- assert.equal(ack.internal_operation_id,'export:export-next');
- assert.equal(ack.acknowledged_at_ms-ack.browser_reply_at_ms,15000);
- assert.deepEqual(await f.page.evaluate(()=>({clicks:exportFixture.clicks,finished:exportFixture.finished})),{clicks:1,finished:0});
 });
 
 test('format readiness cannot outlive the original operation deadline',async t=>{

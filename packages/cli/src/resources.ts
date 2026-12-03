@@ -10,6 +10,8 @@ import { Effect } from "effect"
 import { LOGINOM_AI_AGENT_VERSION } from "./version"
 
 declare const LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY: boolean
+const browserRecovery =
+  typeof LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY !== "undefined" && LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY
 
 /**
  * The verified `resources/loginom` of the artifact whose `bin/` holds `executable`, or `undefined` for a CLI run from
@@ -25,6 +27,7 @@ export async function locate(executable = process.execPath) {
     platform: process.platform,
     arch: process.arch,
     version: LOGINOM_AI_AGENT_VERSION,
+    requireBrowser: browserRecovery,
   }).then(
     () => join(root, "resources", "loginom"),
     (error: Error) =>
@@ -48,5 +51,5 @@ export const apply = Effect.fnUntraced(function* (env: NodeJS.ProcessEnv = proce
   })
   if (!resources) return false
   env.LOGINOM_AI_AGENT_RESOURCES = resources
-  return typeof LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY !== "undefined" && LOGINOM_AI_AGENT_CLI_BROWSER_RECOVERY
+  return browserRecovery
 })

@@ -107,10 +107,12 @@ describe.skipIf(process.platform !== "linux")("serve of the product CLI", () => 
   }, 60_000)
 
   test.each([
-    { enabled: true, explicitResources: false, expected: true },
-    { enabled: false, explicitResources: false, expected: false },
-    { enabled: true, explicitResources: true, expected: false },
-  ])("built, serve passes browser recovery capability to its Host: %p", async ({ enabled, explicitResources, expected }) => {
+    { enabled: true, browser: "present", explicitResources: false, expected: true },
+    { enabled: true, browser: "omitted", explicitResources: false, expected: undefined },
+    { enabled: true, browser: "missing", explicitResources: false, expected: undefined },
+    { enabled: false, browser: "omitted", explicitResources: false, expected: false },
+    { enabled: true, browser: "present", explicitResources: true, expected: false },
+  ])("built, serve gates Host browser recovery: %p", async ({ enabled, browser, explicitResources, expected }) => {
     const node = process.env.LOGINOM_AI_AGENT_TEST_NODE
     if (!node) throw Error("LOGINOM_AI_AGENT_TEST_NODE_REQUIRED")
     const { executable, resources, root } = await artifact(process.execPath)
@@ -128,8 +130,29 @@ describe.skipIf(process.platform !== "linux")("serve of the product CLI", () => 
         if (m.method === 'close') process.send({ id: m.id, result: { closed: true } }, () => process.disconnect())
       })
     `)
-    await manifests(root, enabled)
+    const browserPath = "browsers/chromium-fixture/chrome-linux64/chrome"
+    const browserBytes = "Chromium fixture"
+    if (browser === "present") {
+      await Bun.write(path.join(resources, browserPath), browserBytes)
+      await fs.chmod(path.join(resources, browserPath), 0o755)
+    }
+    await manifests(
+      root,
+      enabled,
+      browser === "omitted" ? undefined : {
+        browser: browserPath,
+        browserSha256: Bun.CryptoHasher.hash("sha256", browserBytes, "hex"),
+      },
+    )
     const result = await serve(executable, enabled, explicitResources ? resources : undefined)
+    if (expected === undefined) {
+      expect(result.stderr).toContain("LOGINOM_BUNDLE_INCOMPLETE")
+      expect(result.stderr).toContain("LOGINOM_MANIFEST_BROWSER_INCOMPLETE")
+      expect(result.url).toBeUndefined()
+      expect(result.code).not.toBe(0)
+      expect(await Bun.file(path.join(result.profile, "loginom/browser-recovery.json")).exists()).toBe(false)
+      return
+    }
     if (!result.url) throw new Error(result.stderr)
     expect(await Bun.file(path.join(result.profile, "loginom/browser-recovery.json")).json()).toBe(expected)
   }, 60_000)
@@ -166,11 +189,11 @@ async function artifact(binary?: string) {
 }
 
 // The resource inventory and the artifact manifest, as `build-cli.ts` writes them.
-async function manifests(root: string, browserRecovery?: boolean) {
+async function manifests(root: string, browserRecovery?: boolean, browser?: { browser: string; browserSha256: string }) {
   const resources = path.join(root, "resources", "loginom")
   await Bun.write(
     path.join(resources, "resource-manifest.json"),
-    JSON.stringify({ protocol: 1, files: await resourceInventory(resources) }),
+    JSON.stringify({ protocol: 1, ...browser, files: await resourceInventory(resources) }),
   )
   await writeCliManifest(root, {
     version: LOGINOM_AI_AGENT_VERSION,

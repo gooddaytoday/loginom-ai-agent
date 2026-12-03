@@ -23,12 +23,9 @@ export async function exportNext(page,task,readNode,readContext,readBrowser,fiel
   remaining();
   const before=await read();if(!before.verified||before.stage!=='text_export_params'||!same(before,task.before)||!task.change_binding&&before.values.destination.value!==task.destination)return result('NOT_APPLIED','EXPORT_NEXT_CONTEXT',{},true);
   const click=async(tid,label)=>{
-   const next=tid===base+'btnNext';
-   remaining();const l=page.locator('[data-tid='+JSON.stringify(tid)+']');
-   if(await l.count()!==1){if(next)record('export_next_button',{available:false});throw Error('ambiguous control');}remaining();
+   remaining();const l=page.locator('[data-tid='+JSON.stringify(tid)+']');if(await l.count()!==1)throw Error('ambiguous control');remaining();
    const h=await l.elementHandle();try{
     remaining();const ok=await h.evaluate((e,label)=>{const b=e.getBoundingClientRect(),hit=document.elementFromPoint(b.x+b.width/2,b.y+b.height/2);return e.isConnected&&b.width>0&&b.height>0&&!e.classList.contains('x-item-disabled')&&(!label||e.textContent.trim()===label)&&!!hit&&(hit===e||e.contains(hit));},label);
-    if(next)record('export_next_button',{available:ok});
     const timeout=Math.min(5000,remaining());if(!ok)throw Error('control blocked');effect=true;await h.click({timeout});remaining();
    }finally{await h.dispose();}
   };
@@ -79,10 +76,7 @@ export async function exportNext(page,task,readNode,readContext,readBrowser,fiel
    if(state!==lastState){record('export_next_observed',JSON.parse(state));lastState=state;}
    // The owned page proves this single transition even while its fields load.
    // Full format validation follows the procedure's existing owned-mask wait.
-   if(current.stage==='text_export_format'&&(current.verified||current.node_context?.verified===true&&same(current.node_context,owner))){
-    record('export_next_transition',{from:'text_export_params',to:current.stage});
-    return result('SUCCEEDED',null,{verified:true,destination:task.destination,overwrite:task.overwrite,existed:answered,decision,format_page:current,node_context:owner},true);
-   }
+   if(current.stage==='text_export_format'&&(current.verified||current.node_context?.verified===true&&same(current.node_context,owner)))return result('SUCCEEDED',null,{verified:true,destination:task.destination,overwrite:task.overwrite,existed:answered,decision,format_page:current,node_context:owner},true);
    if(answered&&decision==='reject'&&same(current,before))return result('SUCCEEDED',null,{verified:true,destination:task.destination,overwrite:'reject',existed:true,decision:'reject',rejected:true,node_context:owner},true);
    await page.waitForTimeout(Math.min(100,remaining()));
   }
@@ -102,16 +96,7 @@ export async function runExportNext(task,ctx,options){
  try{
   guard();await onRecord({phase:'text_export_next_prepared',operation_id:operation.id,task,signature});guard();
   issued=true;const result=await execute(withBrowserReceipt('('+makeExportNextCode(task)+')(page)',{...receiptOptions(task.operation_id,'node.export.next',signature),operation_id:task.operation_id}));settled=true;
-  const browserReplyAt=Date.now();
-  await onRecord({phase:'text_export_next_completed',operation_id:operation.id,outcome:result});
-  const acknowledgedAt=Date.now();
-  try{guard();return result;}
-  finally{
-   // The diagnostic cannot delay the guarded transition or replace its result.
-   if(!task.change_binding)void Promise.resolve().then(()=>onRecord({phase:'text_export_next_journal_ack',
-    operation_id:operation.id,internal_operation_id:task.operation_id,
-    browser_reply_at_ms:browserReplyAt,acknowledged_at_ms:acknowledgedAt})).catch(()=>{});
-  }
+  await onRecord({phase:'text_export_next_completed',operation_id:operation.id,outcome:result});guard();return result;
  }finally{
   ctx.signal?.removeEventListener('abort',cancel);if(cancellation)await cancellation;
   if(cancellation&&(!issued||settled)&&!markerError)await execute(`async page=>{page[Symbol.for('loginom-dock.text-export-cancel')]?.delete(${JSON.stringify(task.operation_id)});return true;}`);

@@ -29,6 +29,11 @@ const manifest = Schema.Struct({
   files: Schema.Array(file),
 })
 const filename = "cli-manifest.json"
+const browserResource = Schema.Struct({
+  browser: Schema.String,
+  browserSha256: Schema.String,
+  files: Schema.Array(Schema.Struct({ path: Schema.String, sha256: Schema.String })),
+})
 
 // Shared by build/installer verification and the installed runtime resolver.
 export async function writeCliManifest(root: string, info: typeof metadata.Type) {
@@ -38,7 +43,10 @@ export async function writeCliManifest(root: string, info: typeof metadata.Type)
   return value
 }
 
-export async function verifyCliManifest(root: string, expected: { platform: string; arch: string; version?: string }) {
+export async function verifyCliManifest(
+  root: string,
+  expected: { platform: string; arch: string; version?: string; requireBrowser?: boolean },
+) {
   const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))(
     await readFile(join(root, filename), "utf8"),
   )
@@ -80,6 +88,23 @@ export async function verifyCliManifest(root: string, expected: { platform: stri
     `resources/loginom/bin/${info.platform === "win32" ? "node.exe" : "node"}`,
   ]) {
     if (!entries.has(required)) throw new Error("LOGINOM_MANIFEST_INCOMPLETE")
+  }
+  if (expected.requireBrowser || info.browserRecovery) {
+    const resource = Schema.decodeUnknownOption(Schema.fromJsonString(browserResource))(
+      await readFile(join(root, "resources/loginom/resource-manifest.json"), "utf8"),
+    )
+    if (Option.isNone(resource)) throw new Error("LOGINOM_MANIFEST_BROWSER_INCOMPLETE")
+    const { browser, browserSha256, files } = resource.value
+    const executable = entries.get(`resources/loginom/${browser}`)
+    if (
+      !browser.startsWith("browsers/chromium-") ||
+      !executable ||
+      executable.link !== undefined ||
+      executable.sha256 !== browserSha256 ||
+      (info.platform !== "win32" && (executable.mode & 0o111) === 0) ||
+      !files.some((file) => file.path === browser && file.sha256 === browserSha256)
+    )
+      throw new Error("LOGINOM_MANIFEST_BROWSER_INCOMPLETE")
   }
   if (info.platform === "win32" && info.arch === "x64") await verifyWindowsPayload(root, entries)
   if (info.platform === "linux") await verifyProductSkills(join(root, "resources/loginom"))
