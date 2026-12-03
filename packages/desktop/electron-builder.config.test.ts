@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { statSync } from "node:fs"
-import { cp, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import os from "node:os"
 import path from "node:path"
@@ -107,6 +107,15 @@ test.each(channels)("channel identity for $channel", ({ channel, appId, name, sl
   // fpm rejects flags after the first src=dest mapping, so the flag must come first.
   expect(config.rpm?.fpm?.[0]).toBe("--rpm-rpmbuild-define=_build_id_links none")
   expect(config.deb?.fpm).not.toContain("--rpm-rpmbuild-define=_build_id_links none")
+})
+
+test.each(channels)("the $channel DEB postinst sets the Electron sandbox owner and mode", async ({ channel }) => {
+  const { deb } = load(channel, "linux-x64")
+  expect(deb?.afterInstall).toBeTruthy()
+  const postinst = await readFile(path.resolve(import.meta.dirname, deb?.afterInstall ?? ""), "utf8")
+  const sandbox = "'/opt/${sanitizedProductName}/chrome-sandbox'"
+  expect(postinst).toContain(`chown root:root ${sandbox} || exit $?\nchmod 4755 ${sandbox} || exit $?`)
+  expect(postinst).not.toContain("unshare --user")
 })
 
 test.each(channels)("the $channel packaging names nothing of OpenCode", ({ channel }) => {
