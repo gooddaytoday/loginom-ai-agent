@@ -216,7 +216,7 @@ describe("LegacyMigrate", () => {
     expect(await fs.readdir(dir.path)).toEqual(["loginom-ai-agent.db"])
   })
 
-  test.each([
+  test.each<{ layout: string; moved: readonly string[]; state: string }>([
     { layout: "original", moved: [], state: "preserved" },
     { layout: "split", moved: ["-wal"], state: "uncertain" },
     { layout: "backup", moved: ["", "-wal", "-shm"], state: "preserved" },
