@@ -50,7 +50,7 @@ export const incumbent = Effect.fn("service.incumbent")(function* (
 /** Ensure a healthy, compatible local service is running. */
 export const ensure = Effect.fn("service.ensure")(function* (options: EnsureOptions = {}) {
   const timing = ensureTiming(options)
-  const pool = contenderPool(timing)
+  const pool = contenderPool(timing, options.parallelStarts)
   let timeouts: { readonly info: Info; readonly count: number } | undefined
   let announced = false
   const announce = (reason: "missing" | "version-mismatch", previousVersion?: string) =>
