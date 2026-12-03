@@ -49,9 +49,11 @@ if (import.meta.main) {
   const platform = args.values.platform as keyof typeof platforms
   const work = args.values.work
   if (!platforms[platform] || !work || !args.positionals[0])
-    throw Error("Required: prepare|g5 --platform linux|windows|macos --work <dir> --output <dir> (prepare also --version --channel --downloads)")
+    throw Error("Required: prepare|g5|g12 --platform linux|windows|macos --work <dir> --output <dir> (prepare also --version --channel --downloads)")
   if (args.positionals[0] === "g5" && args.values.output)
     await g5(platform, resolve(work), resolve(args.values.output), args.values.undamaged === true)
+  else if (args.positionals[0] === "g12" && args.values.output)
+    await g12(platform, resolve(work), resolve(args.values.output))
   else {
     const values = args.values
     if (!values.version || !values.channel || !values.downloads || !values.output) throw Error("Missing prepare options")
@@ -155,6 +157,18 @@ async function g5(platform: keyof typeof platforms, work: string, output: string
   // The same checks are green again once the files are back: the red above came from the missing file.
   await verifyCli()
   await verifyResources()
+}
+
+async function g12(platform: keyof typeof platforms, work: string, output: string) {
+  const resources = await Bun.file(join(work, "resources")).text()
+  const archive = await Bun.file(join(work, "cli-archive")).text()
+  const manifest = decodeManifest(await Bun.file(join(output, manifestName[platform])).json())
+  const verifier = resolve(import.meta.dir, "../../../loginom-host/script/verify-cli-installed.ts")
+  const result = await $`${process.execPath} ${verifier} ${archive} ${manifest.version} ${manifest.channel} ${dirname(resources)} ${join(work, "cli-installed")}`.text()
+  const report = JSON.parse(result)
+  if (report.sourceCommit !== manifest.source.commit || report.sourceDirty) throw Error("RELEASE_CLI_SOURCE_MISMATCH")
+  await Bun.write(join(output, `cli-installed-${platform}.json`), result)
+  console.log(result.trim())
 }
 
 // Moves `file` away, requires `check` to fail, and puts the file back. With `undamaged` the file stays: the control
