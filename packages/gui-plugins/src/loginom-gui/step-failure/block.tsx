@@ -121,7 +121,7 @@ export default function Block(props: {
     dispatch({ type: "check" })
     const sessionID = props.session.id
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(40_000)])
-    const options = { signal, location: props.session.location }
+    const options = { signal, location: props.session.location, headers: { "x-opencode-session": sessionID } }
     let result: Check = { kind: "unknown", operationId }
 
     const response = await props.session.server.client

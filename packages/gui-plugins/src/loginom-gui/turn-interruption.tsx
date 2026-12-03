@@ -158,6 +158,7 @@ export function registerTurnInterruption(ctx: Parameters<Plugin.Setup<typeof def
                   {
                     signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(42_000)]),
                     location: input.session.location,
+                    headers: { "x-opencode-session": id },
                   },
                 )
                 .catch(() => undefined)
