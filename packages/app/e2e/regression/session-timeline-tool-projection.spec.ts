@@ -3130,14 +3130,15 @@ test("Loginom: a checked write still waits for the operation's retry permission"
   await expect(page.getByRole("button", { name: "Повторить шаг" })).toBeDisabled()
 })
 
-for (const outcome of ["applied", "not_applied", "unknown", "different-operation"] as const) {
+for (const outcome of ["applied", "not_applied", "unknown", "different-operation", "released-narrow", "released-desktop"] as const) {
   test(`Loginom: reconnect does not clear an uncertain write (${outcome})`, async ({ page }) => {
     let ready = false
     let checks = 0
     let prompts = 0
+    const released = outcome.startsWith("released-")
     await setupTimeline(page, {
       locale: "ru",
-      viewport: { width: 390, height: 844 },
+      viewport: { width: outcome === "released-desktop" ? 1440 : 390, height: 844 },
       messages: [
         userMessage(),
         assistantMessage([
@@ -3171,12 +3172,14 @@ for (const outcome of ["applied", "not_applied", "unknown", "different-operation
 
         return {
           output: {
-            status: negative ? "not_applied" : outcome,
+            status: released ? "released" : negative ? "not_applied" : outcome,
             operationId: outcome === "different-operation" ? "another-operation" : "write-2",
             readback: outcome === "unknown" ? "changed" : "observed",
             step: negative
               ? { outcome: "not_applied", retryAvailable: true, persistence: "step_unsaved", save: null }
-              : undefined,
+              : released
+                ? { outcome: "released", reason: "node_removed", retryAvailable: false, persistence: "unknown", save: null }
+                : undefined,
           },
         }
       },
@@ -3210,6 +3213,13 @@ for (const outcome of ["applied", "not_applied", "unknown", "different-operation
     } else if (outcome === "not_applied") {
       await expect(page.getByText("Проверка показала: шаг не применён.")).toBeVisible()
       await expect(retry).toBeEnabled()
+    } else if (released) {
+      await expect(page.getByRole("heading", { name: "Шаг остановлен" })).toBeVisible()
+      await expect(page.getByText("Узел удалён. Можно продолжить работу с пакетом.")).toBeVisible()
+      await expect(check).toHaveCount(0)
+      await expect(retry).toHaveCount(0)
+      await expect(page.getByRole("img", { name: "Шаг Loginom требует внимания" })).toHaveCount(0)
+      await page.screenshot({ path: test.info().outputPath(`step-${outcome}.png`), animations: "disabled" })
     } else {
       await expect(page.getByText("Проверка не подтвердила исход. Пока не повторяйте шаг.")).toBeVisible()
       await expect(retry).toBeDisabled()
