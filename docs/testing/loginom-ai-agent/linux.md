@@ -44,7 +44,7 @@ test -x packages/cli/dist/cli-linux-x64-baseline/bin/opencode
   cd packages/desktop
   "$LOGINOM_AI_AGENT_NODE_SOURCE" node_modules/electron/install.js
   bun run build
-  bunx --no-install electron-builder --linux deb --x64 --publish never --config electron-builder.config.ts
+  bun x --no-install electron-builder --linux deb --x64 --publish never --config electron-builder.config.ts
 )
 ```
 

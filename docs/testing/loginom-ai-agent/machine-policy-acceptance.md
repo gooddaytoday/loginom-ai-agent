@@ -60,6 +60,7 @@ docker run --detach --rm --name "$name" --init --network none \
 прогона.
 
 ```sh
+export PATH="$HOME/.local/bin:$PATH"
 profile=$(mktemp -d)
 export HOME="$profile" TMPDIR="$profile/tmp"
 export XDG_CONFIG_HOME="$profile/config" XDG_CACHE_HOME="$profile/cache"
@@ -67,6 +68,7 @@ export XDG_DATA_HOME="$profile/data" XDG_STATE_HOME="$profile/state"
 export XDG_RUNTIME_DIR="$profile/runtime"
 mkdir -m 700 "$TMPDIR" "$XDG_RUNTIME_DIR"
 cd "$profile"
+unshare --user --map-root-user --pid --fork true
 xvfb-run -a dbus-run-session -- "$F13_DESKTOP" --verify-resources
 xvfb-run -a dbus-run-session -- "$F13_DESKTOP"
 ```
