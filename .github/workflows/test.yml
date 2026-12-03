@@ -87,7 +87,7 @@ jobs:
         run: xvfb-run -a env GITHUB_ACTIONS=false bun run test
 
       - name: Test app client
-        if: ${{ github.ref == 'refs/heads/oc2-migration' && !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ (github.ref == 'refs/heads/oc2-migration' || github.base_ref == 'oc2-migration') && !cancelled() && steps.ready.outcome == 'success' }}
         working-directory: packages/client
         run: bun run test
 

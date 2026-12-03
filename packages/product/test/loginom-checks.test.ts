@@ -20,6 +20,7 @@ const checked = await Promise.all(
     .map(async (step) => ({
       name: (Bun.JSONC.parse(await text(`${step["working-directory"]}/package.json`)) as { name: string }).name,
       migrationOnly: step.if?.includes("github.ref == 'refs/heads/oc2-migration'") ?? false,
+      condition: step.if,
     })),
 )
 const shared = checked.filter((step) => !step.migrationOnly).map((step) => step.name).sort()
@@ -36,8 +37,10 @@ describe("loginom-checks (test.yml)", () => {
     )
   })
 
-  test("also runs the app client on oc2-migration", () => {
-    expect(checked.filter((step) => step.migrationOnly).map((step) => step.name)).toEqual(["@opencode/client"])
+  test("also runs the app client on pushes to and pull requests targeting oc2-migration", () => {
+    const migrationOnly = checked.filter((step) => step.migrationOnly)
+    expect(migrationOnly.map((step) => step.name)).toEqual(["@opencode/client"])
+    expect(migrationOnly[0]?.condition).toContain("|| github.base_ref == 'oc2-migration'")
   })
 })
 
