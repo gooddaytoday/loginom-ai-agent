@@ -316,6 +316,20 @@ test("schema version 1 reads the released Linux manifest and accepts the macOS e
     })),
   }
   expect(decodeManifest(mac).target.platform).toBe("darwin")
+  const unsigned = { status: "none", identity: "-", notarized: false, note: "signing: none (как 0.4.5)" }
+  expect(decodeManifest({ ...mac, signing: unsigned }).signing).toEqual(unsigned)
+  const developerId = {
+    status: "developer-id",
+    identity: "Developer ID Application: Fixture (FIXTURE123)",
+    teamId: "FIXTURE123",
+    notarized: true,
+  }
+  expect(decodeManifest({ ...mac, signing: developerId }).signing).toEqual(developerId)
+  expect(() => decodeManifest({ ...mac, signing: { ...developerId, notarized: false } })).toThrow()
+  expect(() => decodeManifest({ ...mac, signing: { ...developerId, teamId: "FOREIGN123" } })).toThrow(
+    "RELEASE_MAC_POLICY_INVALID",
+  )
+  expect(() => decodeManifest({ ...linux, signing: developerId })).toThrow("RELEASE_MAC_POLICY_INVALID")
   expect(() => decodeManifest({ ...mac, signing: linux.signing })).toThrow("RELEASE_MAC_POLICY_INVALID")
   expect(() => decodeManifest({ ...mac, target: { ...mac.target, arch: "x64" } })).toThrow("RELEASE_TARGET_INVALID")
   expect(() => decodeManifest({ ...mac, artifacts: linux.artifacts })).toThrow("RELEASE_MANIFEST_INVALID")
@@ -332,6 +346,64 @@ test("native executable validation rejects another platform's binary", () => {
   expect(() => verifyExecutable(mac, "win32-x64")).toThrow("RELEASE_EXECUTABLE_INVALID")
   expect(() => verifyExecutable(pe(), "darwin-arm64")).toThrow("RELEASE_EXECUTABLE_INVALID")
   expect(() => verifyExecutable(mac, "linux-x64")).toThrow("RELEASE_EXECUTABLE_INVALID")
+})
+
+test.each(["dmg", "zip"] as const)("a release tag requires the configured Developer ID for %s", async (kind) => {
+  const credentials = {
+    CSC_LINK: "fixture.p12",
+    CSC_KEY_PASSWORD: "fixture",
+    LOGINOM_MAC_SIGNING_IDENTITY: "Developer ID Application: Fixture (FIXTURE123)",
+    APPLE_TEAM_ID: "FIXTURE123",
+    APPLE_ID: "fixture@example.invalid",
+    APPLE_APP_SPECIFIC_PASSWORD: "fixture",
+  }
+  const keys = ["GITHUB_REF_TYPE", ...Object.keys(credentials)]
+  const previous = keys.map((key) => [key, process.env[key]] as const)
+  const directory = await mkdtemp(join(tmpdir(), "loginom-mac-release-signing-"))
+  const release = releaseManifest("linux")
+  const verify = (signing: ReturnType<typeof decodeManifest>["signing"]) =>
+    verifyMacArtifact({
+      manifest: decodeManifest({
+        ...release,
+        target: { platform: "darwin", arch: "arm64", minimumOS: "14.0", backend: "v1" },
+        installation: { ...release.installation, scope: "user" },
+        signing,
+        artifacts: [{ file: `agent.${kind}`, kind, bytes: 1, sha256: "8".repeat(64) }],
+      }),
+      artifact: join(directory, `agent.${kind}`),
+      kind,
+      directory: join(directory, "missing"),
+    })
+  const unsigned = { status: "none", identity: "-", notarized: false, note: "signing: none (как 0.4.5)" } as const
+  const signed = {
+    status: "developer-id",
+    identity: credentials.LOGINOM_MAC_SIGNING_IDENTITY,
+    teamId: credentials.APPLE_TEAM_ID,
+    notarized: true,
+  } as const
+  // The missing extraction directory stops native verification once the signing policy accepts the manifest.
+  const artifactError = process.platform === "darwin" ? "ENOENT" : "RELEASE_MAC_VERIFICATION_REQUIRES_MACOS"
+  try {
+    process.env.GITHUB_REF_TYPE = "tag"
+    Object.assign(process.env, credentials)
+    for (const signing of [
+      unsigned,
+      { ...signed, identity: "Developer ID Application: Foreign (FIXTURE123)" },
+      { ...signed, identity: "Developer ID Application: Fixture (FOREIGN123)", teamId: "FOREIGN123" },
+    ]) {
+      await expect(verify(signing)).rejects.toThrow("RELEASE_MAC_SIGNING_MISMATCH")
+    }
+    await expect(verify(signed)).rejects.toThrow(artifactError)
+
+    for (const key of Object.keys(credentials)) process.env[key] = ""
+    await expect(verify(unsigned)).rejects.toThrow(artifactError)
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test.skipIf(process.platform !== "darwin")(

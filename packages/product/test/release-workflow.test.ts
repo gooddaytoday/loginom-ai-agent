@@ -7,12 +7,22 @@ import { trackedSnapshot } from "./tracked"
 const { read } = trackedSnapshot(resolve(import.meta.dir, "../../.."))
 const workflow = read(".github/workflows/loginom-release.yml")
 const doc: any = (Bun as any).YAML.parse(workflow)
+const macWorkflow = read(".github/workflows/loginom-macos.yml")
+const macDoc: any = (Bun as any).YAML.parse(macWorkflow)
 const stepNames = (job: string): string[] => doc.jobs[job].steps.map((step: any) => step.name ?? step.uses)
 const platforms = [
   ["linux", "verify-linux"],
   ["windows", "verify-windows"],
-  ["macos", "verify-macos"],
 ] as const
+
+const macSigningSecrets = [
+  "CSC_LINK",
+  "CSC_KEY_PASSWORD",
+  "LOGINOM_MAC_SIGNING_IDENTITY",
+  "APPLE_TEAM_ID",
+  "APPLE_ID",
+  "APPLE_APP_SPECIFIC_PASSWORD",
+]
 
 describe("loginom-release workflow", () => {
   test("runs as a candidate on dispatch and on the migration branch, and as a release on a v* tag", () => {
@@ -72,8 +82,47 @@ describe("loginom-release workflow", () => {
     )
   })
 
+  test("macOS finalizes and verifies its installers before uploading the candidate", () => {
+    const job = macDoc.jobs.macos
+    expect(job["runs-on"]).toMatch(/^macos-/)
+    const steps = job.steps as { name?: string; uses?: string; run?: string; with?: { name?: string } }[]
+    const inputs = steps.findIndex((step) => step.uses === "./.github/actions/setup-loginom-inputs")
+    const pack = steps.findIndex((step) => step.run?.includes("bun run --cwd packages/desktop pack"))
+    const g5 = steps.findIndex((step) => step.run?.includes("candidate.ts g5 --platform macos"))
+    const upload = steps.findIndex((step) => step.uses?.startsWith("actions/upload-artifact@"))
+    expect(inputs).toBeGreaterThanOrEqual(0)
+    expect(pack).toBeGreaterThan(inputs)
+    expect(g5).toBeGreaterThan(pack)
+    expect(upload).toBeGreaterThan(g5)
+    expect(steps[pack].run?.indexOf("candidate.ts prepare --platform macos")).toBeGreaterThan(
+      steps[pack].run?.indexOf("bun run --cwd packages/desktop pack") ?? -1,
+    )
+    expect(steps[g5].run).toContain("--undamaged")
+    expect(doc.jobs.collect.steps.some((step: any) => step.with?.name === steps[upload].with?.name)).toBe(true)
+  })
+
   test("macOS is built once per branch push: the release run calls it, it has no push trigger", () => {
-    expect(Object.keys((Bun as any).YAML.parse(read(".github/workflows/loginom-macos.yml")).on)).not.toContain("push")
+    expect(Object.keys(macDoc.on)).not.toContain("push")
+  })
+
+  test("only release tag pushes pass macOS signing secrets to the reusable workflow", () => {
+    const tag = "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'"
+    expect(doc.jobs.macos.secrets).toEqual(
+      Object.fromEntries(macSigningSecrets.map((name) => [name, "\${{ " + tag + " && secrets." + name + " || '' }}"])),
+    )
+    expect(macDoc.on.workflow_call.secrets).toEqual(Object.fromEntries(macSigningSecrets.map((name) => [name, { required: true }])))
+  })
+
+  test("builds macOS Desktop without signing credentials", () => {
+    const job = macDoc.jobs.macos
+    const build = job.steps.find((step: { name?: string }) => step.name === "Build Desktop")
+    for (const env of [job.env ?? {}, build.env ?? {}]) {
+      for (const name of macSigningSecrets) {
+        expect(env).not.toHaveProperty(name)
+        expect(JSON.stringify(env)).not.toContain("secrets." + name)
+      }
+    }
+    expect(build.run).toMatch(/^unset CSC_LINK\s*\n\s*bun run --cwd packages\/desktop build$/m)
   })
 
   test("the Linux job also runs cli-resources.test.ts", () => {
@@ -81,13 +130,13 @@ describe("loginom-release workflow", () => {
   })
 
   test("SHA256SUMS.txt is written only after all three platforms are verified", () => {
-    expect(doc.jobs.collect.needs).toEqual(["verify-linux", "verify-windows", "verify-macos"])
+    expect(doc.jobs.collect.needs).toEqual(["verify-linux", "verify-windows", "macos"])
     expect(workflow).toContain("scripts/release/sums.ts")
     expect(doc.jobs.collect.steps.map((step: any) => step.with?.pattern).filter(Boolean)).toEqual(["loginom-release-*"])
   })
 
   test("signs only verified tag builds in the release environment", () => {
-    const { ["sign-wsl"]: signing, ...candidate } = doc.jobs
+    const { ["sign-wsl"]: signing, macos: _macos, ...candidate } = doc.jobs
     expect(JSON.stringify(candidate)).not.toContain("secrets.")
     expect(signing.needs).toEqual(["plan", "collect"])
     expect(signing.if).toBe(

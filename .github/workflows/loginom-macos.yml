@@ -1,9 +1,6 @@
 name: Loginom macOS candidate
 
-# Builds the ad-hoc signed macOS arm64 candidate: the product CLI (tar.gz) and the Desktop app (DMG and ZIP) from one commit.
-# Run it with workflow_dispatch, or call it from a release workflow (workflow_call); a branch push builds macOS once, inside
-# loginom-release.yml, because macOS runners are scarce. Signing is ad-hoc only, as in 0.4;
-# Developer ID and notarization are stage G.
+# Builds and verifies the macOS arm64 candidate from one commit. Release tags use the protected signing environment.
 
 on:
   workflow_call:
@@ -11,14 +8,28 @@ on:
       version:
         description: Candidate version (empty uses run number)
         type: string
+      channel:
+        description: Installation channel (defaults to prod for a tag, dev otherwise)
+        type: string
       browser_recovery:
         description: Bake temporary browser recovery into this candidate (demo and acceptance builds)
         type: boolean
         default: false
+    # Required mappings keep the caller wired even when the release environment has no signing credentials.
+    secrets:
+      CSC_LINK: { required: true }
+      CSC_KEY_PASSWORD: { required: true }
+      LOGINOM_MAC_SIGNING_IDENTITY: { required: true }
+      APPLE_TEAM_ID: { required: true }
+      APPLE_ID: { required: true }
+      APPLE_APP_SPECIFIC_PASSWORD: { required: true }
   workflow_dispatch:
     inputs:
       version:
         description: Candidate version (empty uses run number)
+        type: string
+      channel:
+        description: Installation channel (defaults to prod for a tag, dev otherwise)
         type: string
       browser_recovery:
         description: Bake temporary browser recovery into this candidate (demo and acceptance builds)
@@ -48,16 +59,21 @@ jobs:
     needs: pty
     runs-on: macos-15
     timeout-minutes: 120
+    environment: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && 'release' || 'candidate' }}
     env:
-      LOGINOM_AI_AGENT_CHANNEL: dev
+      LOGINOM_AI_AGENT_CHANNEL: ${{ inputs.channel || (github.ref_type == 'tag' && 'prod' || 'dev') }}
       LOGINOM_AI_AGENT_VERSION: ${{ inputs.version || format('0.1.4-macos.{0}', github.run_number) }}
       # Independent of the channel: an explicit candidate input bakes browser recovery.
       LOGINOM_AI_AGENT_BROWSER_RECOVERY: ${{ inputs.browser_recovery && '1' || '0' }}
       LOGINOM_AI_AGENT_TARGET: darwin-arm64
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # PR builds have no release secrets and still need the same ad-hoc app signature.
+      CSC_FOR_PULL_REQUEST: "true"
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version-file: package.json
@@ -96,36 +112,52 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: bun run --cwd packages/cli build --skip-install --skip-web-ui
-      - name: Build and pack Desktop
+      - name: Build Desktop
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
+          unset CSC_LINK
           bun run --cwd packages/desktop build
+      - name: Pack, finalize and verify both macOS installers
+        env:
+          CSC_LINK: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.CSC_KEY_PASSWORD || '' }}
+          LOGINOM_MAC_SIGNING_IDENTITY: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.LOGINOM_MAC_SIGNING_IDENTITY || '' }}
+          APPLE_TEAM_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+        run: |
           bun run --cwd packages/desktop pack
-      - name: Check the signature
-        run: |
-          app=$(ls -d packages/desktop/dist/mac-arm64/*.app)
-          bun packages/desktop/script/check-macos-signature.ts "$PWD/$app"
-      - name: Verify and collect
-        run: |
-          candidate="$RUNNER_TEMP/candidate"
-          cp dist/desktop/*.dmg dist/desktop/*.zip "$candidate/"
           check="$RUNNER_TEMP/cli-check"
           mkdir "$check"
-          tar -xpzf "$candidate"/loginom-ai-agent-cli-*-darwin-arm64.tar.gz -C "$check"
+          tar -xpzf "$RUNNER_TEMP/candidate"/loginom-ai-agent-cli-*-darwin-arm64.tar.gz -C "$check"
           cli="$check/bin/loginom-ai-agent-cli"
           test "$("$cli" --version)" = "${cli##*/} v$LOGINOM_AI_AGENT_VERSION"
           bun packages/loginom-host/script/verify-cli-candidate.ts "$check" "$GITHUB_WORKSPACE"
-          (cd "$candidate" && shasum -a 256 -- *.dmg *.zip *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          app=$(ls -d packages/desktop/dist/mac-arm64/*.app)
+          bun packages/desktop/script/check-macos-signature.ts "$PWD/$app"
+          cp dist/desktop/*.dmg dist/desktop/*.zip "$RUNNER_TEMP/candidate/"
+          bun packages/desktop/scripts/release/candidate.ts prepare --platform macos \
+            --version "$LOGINOM_AI_AGENT_VERSION" --channel "$LOGINOM_AI_AGENT_CHANNEL" \
+            --downloads "$RUNNER_TEMP/candidate" --work "$RUNNER_TEMP/work" --output "$RUNNER_TEMP/release"
+          cp dist/desktop/*.blockmap dist/desktop/latest-mac.yml "$RUNNER_TEMP/release/"
+      - name: Check missing resources with the existing G5 control
+        run: |
+          bun packages/desktop/scripts/release/candidate.ts g5 --platform macos \
+            --work "$RUNNER_TEMP/work" --output "$RUNNER_TEMP/release"
+          if bun packages/desktop/scripts/release/candidate.ts g5 --platform macos \
+            --work "$RUNNER_TEMP/work" --output "$RUNNER_TEMP/release" --undamaged; then
+            echo "::error::The G5 control stayed green on an undamaged copy"
+            exit 1
+          fi
+      - name: Write candidate checksums
+        working-directory: ${{ runner.temp }}/release
+        run: |
+          cp "$RUNNER_TEMP/candidate/cli/cli-manifest.json" .
+          shasum -a 256 -- *.dmg *.zip *.tar.gz *.blockmap latest-mac.yml > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
         with:
           name: loginom-macos15-arm64-${{ github.run_number }}
-          path: |
-            ${{ runner.temp }}/candidate/*.dmg
-            ${{ runner.temp }}/candidate/*.zip
-            ${{ runner.temp }}/candidate/*.tar.gz
-            ${{ runner.temp }}/candidate/*.sha256
-            ${{ runner.temp }}/candidate/SHA256SUMS
-            ${{ runner.temp }}/candidate/cli/cli-manifest.json
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
           retention-days: 14

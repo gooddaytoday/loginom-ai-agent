@@ -3,12 +3,13 @@ import { $ } from "bun"
 import { cp, mkdir, readdir, rm } from "node:fs/promises"
 import path from "node:path"
 import { Product } from "@loginom-ai-agent/product"
+import { finalizeMacDmg, macBuilderEnv, macSigning } from "../scripts/release/mac-signing"
 import { getConfig } from "../electron-builder.config"
+import desktop from "../package.json"
 import { getCurrentCli, resolveChannel } from "./utils"
 
-// Packages the built app (out/) for LOGINOM_AI_AGENT_TARGET into dist/desktop at the repository root, unsigned except macOS (ad-hoc):
-// macOS: ad-hoc signed DMG and ZIP, and the .app as a tarball. Windows: the unpacked app in app/, or with LOGINOM_AI_AGENT_DESKTOP_APP, the NSIS
-// installer around that (signed) app. Linux: AppImage, deb and rpm. The release workflow signs afterwards.
+// Packages out/ for LOGINOM_AI_AGENT_TARGET into dist/desktop. macOS signing and notarization finish before copying
+// the installers. Windows can wrap a prepackaged app with NSIS. Linux produces AppImage, deb and rpm.
 const dir = path.resolve(import.meta.dir, "..")
 
 const out = path.resolve(dir, "../../dist/desktop")
@@ -47,16 +48,22 @@ if (!app && os === "linux") {
 }
 
 if (!app && os === "mac") {
-  // Ad-hoc signature as in 0.4: electron-builder signs the app but skips the staged resources (`mac.signIgnore`), so
-  // their resource-manifest hashes stay valid. Developer ID and notarization are stage G. The DMG is not signed itself.
-  await $`bunx electron-builder ${flags} -c.mac.identity=- -c.dmg.sign=false`
+  const signing = macSigning()
+  await $`bunx electron-builder ${flags}`.env(macBuilderEnv())
   const parent = path.join("dist", cli.cpu === "arm64" ? "mac-arm64" : "mac")
   const bundles = (await readdir(parent)).filter((file) => file.endsWith(".app"))
 
   if (bundles.length !== 1) throw new Error(`Expected one .app bundle in ${parent}, found ${bundles.join(", ")}`)
-  const files = (await readdir("dist")).filter((file) => /\.(dmg|zip)$/.test(file))
-  if (files.length !== 2) throw new Error(`Expected one dmg and one zip in dist, found ${files.join(", ")}`)
-  await Promise.all(files.map((file) => cp(path.join("dist", file), path.join(out, file))))
+  const files = await readdir("dist")
+  const [dmg, zip] = [".dmg", ".zip"].map((extension) => {
+    const matches = files.filter((file) => file.endsWith(extension))
+    if (matches.length !== 1) throw Error(`Expected one ${extension} in dist, found ${matches.length}`)
+    return path.join("dist", matches[0])
+  })
+  const version = process.env.LOGINOM_AI_AGENT_VERSION || desktop.version
+  await finalizeMacDmg({ dmg, zip, version }, signing)
+  const assets = [dmg, zip, dmg + ".blockmap", zip + ".blockmap", "dist/latest-mac.yml"]
+  await Promise.all(assets.map((file) => cp(file, path.join(out, path.basename(file)))))
   await $`tar -cf ${path.join(out, `${Product.slug}-mac-${cli.cpu}.app.tar`)} -C ${parent} ${bundles[0]}`
 }
 

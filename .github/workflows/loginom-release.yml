@@ -6,10 +6,10 @@ name: Loginom release candidate
 #
 # Candidate: workflow_dispatch on any ref, or a push to oc2-migration that touches this workflow or the release scripts.
 # Release: a push of a v* tag (the tag must be v<version of packages/desktop/package.json>).
-# The release environment signs WSL metadata for tags only. Stage G handles Desktop feed signing and publication.
+# The release environment is available to macOS native signing and WSL metadata signing for tags.
 #
 # The version of the candidate is the Desktop package version, so the Debian package, the macOS bundle and the
-# manifest agree; the channel is dev, as in the platform workflows.
+# manifest agree. The macOS workflow selects the installation channel.
 
 on:
   workflow_dispatch:
@@ -65,6 +65,13 @@ jobs:
     uses: ./.github/workflows/loginom-macos.yml
     with:
       version: ${{ needs.plan.outputs.version }}
+    secrets:
+      CSC_LINK: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.CSC_LINK || '' }}
+      CSC_KEY_PASSWORD: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.CSC_KEY_PASSWORD || '' }}
+      LOGINOM_MAC_SIGNING_IDENTITY: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.LOGINOM_MAC_SIGNING_IDENTITY || '' }}
+      APPLE_TEAM_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_TEAM_ID || '' }}
+      APPLE_ID: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_ID || '' }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
 
   verify-linux:
     name: verify linux
@@ -81,9 +88,11 @@ jobs:
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
       - name: Set the work paths
         run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          {
+            echo "WORK=$RUNNER_TEMP/work"
+            echo "INPUT=$RUNNER_TEMP/in"
+            echo "RELEASE=$RUNNER_TEMP/release"
+          } >> "$GITHUB_ENV"
       - name: Install the tools that unpack and run Linux packages
         run: |
           sudo apt-get update
@@ -139,9 +148,11 @@ jobs:
       # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
       - name: Set the work paths
         run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          {
+            echo "WORK=$RUNNER_TEMP/work"
+            echo "INPUT=$RUNNER_TEMP/in"
+            echo "RELEASE=$RUNNER_TEMP/release"
+          } >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-bun
       # The Loginom client keeps its dependencies (yaml, Playwright) in its own lock file; verifyProductSkills needs them.
       - name: Install locked client dependencies
@@ -173,58 +184,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  verify-macos:
-    name: verify macos
-    needs: [plan, macos]
-    runs-on: macos-15
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: bash
-    env:
-      VERSION: ${{ needs.plan.outputs.version }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      # The runner context is not available in a job-level env, so the paths are set from $RUNNER_TEMP.
-      - name: Set the work paths
-        run: |
-          echo "WORK=$RUNNER_TEMP/work" >> "$GITHUB_ENV"
-          echo "INPUT=$RUNNER_TEMP/in" >> "$GITHUB_ENV"
-          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
-      - uses: ./.github/actions/setup-bun
-      # The Loginom client keeps its dependencies (yaml, Playwright) in its own lock file; verifyProductSkills needs them.
-      - name: Install locked client dependencies
-        working-directory: packages/loginom-runtime/client
-        run: npm ci --ignore-scripts --omit=dev --no-audit --fund=false --workspaces=false
-      # write-manifest.ts reads the Electron version from the installed binary; Bun skips the download script.
-      - name: Install Electron
-        run: node packages/desktop/node_modules/electron/install.js
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: loginom-macos15-arm64-${{ github.run_number }}
-          path: ${{ runner.temp }}/in
-      # The payload is taken out of the installer itself, so the manifest describes the bytes that are published.
-      - name: Write the manifest and verify every installer against it
-        run: bun packages/desktop/scripts/release/candidate.ts prepare --platform macos --version "$VERSION" --channel dev --downloads "$INPUT" --work "$WORK" --output "$RELEASE"
-      - name: G5, resources are complete and the check is red without a file
-        run: bun packages/desktop/scripts/release/candidate.ts g5 --platform macos --work "$WORK" --output "$RELEASE"
-      # The control must be able to fail: on an undamaged copy it reports a green check as an error, so this step has to exit non-zero.
-      - name: G5 mutation, an undamaged copy turns the control red
-        run: |
-          if bun packages/desktop/scripts/release/candidate.ts g5 --platform macos --work "$WORK" --output "$RELEASE" --undamaged; then
-            echo "::error::The G5 control stayed green on an undamaged copy"
-            exit 1
-          fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: loginom-release-macos
-          path: ${{ runner.temp }}/release/*
-          if-no-files-found: error
-          retention-days: 14
-
   collect:
     name: SHA256SUMS
-    needs: [verify-linux, verify-windows, verify-macos]
+    needs: [verify-linux, verify-windows, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -239,6 +201,14 @@ jobs:
           pattern: loginom-release-*
           merge-multiple: true
           path: ${{ runner.temp }}/candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: loginom-macos15-arm64-${{ github.run_number }}
+          path: ${{ runner.temp }}/macos
+      - name: Collect verified macOS release assets
+        run: |
+          cp "$RUNNER_TEMP/macos/"*.{dmg,zip,tar.gz,sha256} "$RUNNER_TEMP/candidate/"
+          cp "$RUNNER_TEMP/macos/macos-release-manifest.json" "$RUNNER_TEMP/macos/"static-{dmg,zip}.json "$RUNNER_TEMP/candidate/"
       # Every file the three manifests list must have the hash its manifest holds; then SHA256SUMS.txt covers them all.
       - name: Write SHA256SUMS.txt
         run: |
