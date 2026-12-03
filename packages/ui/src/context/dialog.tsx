@@ -49,7 +49,44 @@ type Layer = {
 
 const Context = createContext<ReturnType<typeof init>>()
 
-const openStacks = new Set<() => number>()
+type OpenStack = { order: () => number; escape: () => void }
+
+const openStacks = new Set<OpenStack>()
+
+function topStack() {
+  let top: OpenStack | undefined
+  let order = 0
+
+  for (const stack of openStacks) {
+    const candidate = stack.order()
+
+    if (candidate <= order) continue
+    top = stack
+    order = candidate
+  }
+
+  return top
+}
+
+function onKeyDown(event: KeyboardEvent) {
+  if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return
+
+  // A control that cancels its own edit on Escape, such as an inline rename, keeps the dialog open.
+  if (event.target instanceof Element && event.target.closest("[data-owns-escape]")) return
+
+  const top = topStack()
+
+  if (!top) return
+  event.preventDefault()
+  top.escape()
+}
+
+function onLayerEscape(event: KeyboardEvent) {
+  // Kobalte calls this in document bubbling only when its top dismissable layer is a dialog.
+  onKeyDown(event)
+  // The dialog stack owns dismissals, including dialogs that opt out of Escape.
+  event.preventDefault()
+}
 
 let layerOrder = 0
 
@@ -63,6 +100,7 @@ const LayerContext = createContext<{
   readonly closing: Accessor<boolean>
   setBackdropDismiss: (value: boolean) => void
   setEscapeDismiss: (value: boolean) => void
+  onEscapeKeyDown: (event: KeyboardEvent) => void
   setExitDuration: (ms: number) => void
   container?: HTMLElement
 }>()
@@ -108,11 +146,7 @@ function init(container: () => HTMLElement | undefined) {
   const topLayer = () => layers().find((layer) => layer.attempt === selectTopDialog(machine())?.attempt)
   const topOrder = () => topLayer()?.order ?? 0
 
-  const isTopStack = () => {
-    const order = topOrder()
-
-    return order > 0 && !Array.from(openStacks).some((top) => top() > order)
-  }
+  const stack: OpenStack = { order: topOrder, escape: () => dispatch({ type: "escape" }) }
 
   const topDialogElement = () => topLayer()?.ref()?.querySelector<HTMLElement>('[role="dialog"]')
 
@@ -162,25 +196,14 @@ function init(container: () => HTMLElement | undefined) {
 
   onCleanup(() => dispatch({ type: "disposed" }))
 
-  // Escape is captured only while a dialog is open, not while the last one plays its exit animation.
   const open = createMemo(() => !!selectTopDialog(machine()))
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.defaultPrevented || !isTopStack()) return
-
-    // A control that cancels its own edit on Escape, such as an inline rename, keeps the dialog open.
-    if (event.target instanceof Element && event.target.closest("[data-owns-escape]")) return
-    event.preventDefault()
-    event.stopPropagation()
-    dispatch({ type: "escape" })
-  }
 
   createEffect(() => {
     if (!open()) return
 
-    openStacks.add(topOrder)
-    onCleanup(() => openStacks.delete(topOrder))
-    makeEventListener(window, "keydown", onKeyDown, { capture: true })
+    openStacks.add(stack)
+    onCleanup(() => openStacks.delete(stack))
+    makeEventListener(window, "keydown", (event) => onKeyDown(event))
 
     let focusFrame: number | undefined
 
@@ -191,7 +214,7 @@ function init(container: () => HTMLElement | undefined) {
       focusFrame = requestAnimationFrame(() => {
         focusFrame = undefined
 
-        if (container() || document.activeElement !== document.body || !document.hasFocus() || !isTopStack()) return
+        if (container() || document.activeElement !== document.body || !document.hasFocus() || topStack() !== stack) return
 
         topDialogElement()?.focus({ preventScroll: true })
       })
@@ -199,7 +222,15 @@ function init(container: () => HTMLElement | undefined) {
 
     makeEventListener(window, "focus", restoreModalFocus)
     makeEventListener(document, "focusout", (event) => {
-      if (!event.relatedTarget) restoreModalFocus()
+      if (event.relatedTarget || !(event.target instanceof Element)) return
+
+      // Nested focus scopes restore their own trigger after close, including content rendered in a portal.
+      const content = topDialogElement()
+
+      if (!content || event.target.closest('[role="dialog"]') !== content) return
+
+      if (event.target.closest("[data-kb-top-layer]")) return
+      restoreModalFocus()
     })
     onCleanup(() => {
       if (focusFrame !== undefined) cancelAnimationFrame(focusFrame)
@@ -255,6 +286,7 @@ function init(container: () => HTMLElement | undefined) {
                     closing,
                     setBackdropDismiss: (enabled) => dispatch({ type: "layer.backdrop-dismiss", attempt, enabled }),
                     setEscapeDismiss: (enabled) => dispatch({ type: "layer.escape-dismiss", attempt, enabled }),
+                    onEscapeKeyDown: onLayerEscape,
                     setExitDuration: (exitMs) => dispatch({ type: "layer.exit-duration", attempt, exitMs }),
                     container: container(),
                   }}

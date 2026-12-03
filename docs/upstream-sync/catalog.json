@@ -581,7 +581,10 @@
         "packages/ui/src/context/dialog-machine.test.ts",
         "packages/ui/src/context/dialog-machine.ts",
         "packages/ui/src/overlays/dialog/dialog.tsx"
-      ]
+      ],
+      "notes": {
+        "packages/ui/src/overlays/dialog/dialog.tsx": "LAB-3325: use the stack's Escape handler after nested dismissable layers and keep standalone dialogs open during IME composition."
+      }
     },
     {
       "id": "CAT-34",
@@ -738,14 +741,18 @@
         "packages/app/src/shell/state/layout.test.ts", "packages/app/vite.config.ts",
         "packages/plugin/src/gui/host-apis.ts",
         "packages/ui/src/context/dialog.tsx",
+        "packages/ui/src/components/diagram-preview.tsx",
+        "packages/ui/src/components/image-preview.tsx",
         "packages/app/src/runtime/platform/pwa.ts", "packages/app/test-browser/pwa-route.test.ts",
         "packages/app/src/runtime/plugin/pages.tsx",
         "packages/app/component-tests/plugin-host.fixture.tsx", "packages/app/component-tests/plugin-host.spec.ts"
       ],
       "notes": {
-        "packages/ui/src/context/dialog.tsx": "LAB-3325: route Escape to the top open dialog and restore focus to its opener or a registered surface fallback.",
-        "packages/app/component-tests/dialog-focus.fixture.tsx": "LAB-3325: exercise the contained dialog stack with an outside focus target and a removable opener.",
-        "packages/app/component-tests/focus-ring.spec.ts": "LAB-3325: verify Escape outside the dialog container and focus fallback after removal."
+        "packages/ui/src/context/dialog.tsx": "LAB-3325: route unhandled, non-composing Escape to the top open dialog in bubbling order. Restore focus to its opener or the registered useDialog().setFocusFallback surface. Let nested focus scopes restore their trigger.",
+        "packages/ui/src/components/diagram-preview.tsx": "LAB-3325: preserve the first Escape to reset zoom and then let the dialog stack dismiss the preview. Ignore Escape during IME composition.",
+        "packages/ui/src/components/image-preview.tsx": "LAB-3325: preserve the first Escape to reset zoom and then let the dialog stack dismiss the preview. Ignore Escape during IME composition.",
+        "packages/app/component-tests/dialog-focus.fixture.tsx": "LAB-3325: exercise modal and contained dialog stacks with nested overlays, an outside focus target and a removable opener.",
+        "packages/app/component-tests/focus-ring.spec.ts": "LAB-3325: verify Escape ordering, IME handling, opener focus and focus fallback after removal."
       }
     },
     {

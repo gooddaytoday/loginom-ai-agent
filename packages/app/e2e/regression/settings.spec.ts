@@ -4811,8 +4811,16 @@ test("providers: the connect dialog lists connected providers and manages their 
   await expect(list.getByRole("radio")).toHaveText(["Home", "Work"])
   await expect(page.getByRole("dialog", { name: "OpenAI", exact: true })).toBeVisible()
 
-  await list.getByRole("button", { name: "Work options", exact: true }).click()
-  await page.getByRole("menuitem", { name: "Remove", exact: true }).click()
+  const workOptions = list.getByRole("button", { name: "Work options", exact: true })
+  const removeWork = page.getByRole("menuitem", { name: "Remove", exact: true })
+  await workOptions.click()
+  await expect(removeWork).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(removeWork).toBeHidden()
+  await expect(page.getByRole("dialog", { name: "OpenAI", exact: true })).toBeVisible()
+  await expect(workOptions).toBeFocused()
+  await workOptions.click()
+  await removeWork.click()
   await expect(dialog.getByText("Remove Work?", { exact: true })).toBeVisible()
 
   const removed = page.waitForRequest(
