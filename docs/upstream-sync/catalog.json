@@ -715,10 +715,12 @@
         "packages/app/component-tests/plugin-graph.spec.ts",
         "packages/app/src/session/session-identity-header.tsx", "packages/app/e2e/regression/session-header.spec.ts",
         "packages/app/component-tests/mobile-drawer.spec.ts", "packages/app/component-tests/mobile-drawer.fixture.tsx",
+        "packages/app/e2e/regression/mobile-session.spec.ts",
         "packages/app/e2e/utils/mock-api.ts", "packages/app/e2e/utils/mock-server.ts",
         "packages/app/e2e/utils/page-plugin-builtins.ts",
         "packages/gui-plugins/src/loginom-gui/**"
       ],
+      "note": "LAB-3393: mobile-drawer.tsx skips deferred focus restoration when another drawer or dialog has opened. The mobile-session browser test opens Tabs as More options closes and checks that Tabs retains focus.",
       "notes": {
         "packages/plugin/src/gui/builtin.ts": "C1.4b: optional project-page opening, project settings, and guarded session removal on the navigation seam (file classified in CAT-28). LAB-3214: add optional per-tree removal phases without changing the existing close callback.",
         "packages/app/src/runtime/plugin/navigation.tsx": "C1.4b: route sidebar deletion through the shell's session removal checks. LAB-3214: prepare all roots before committing sidebar deletion and withdraw confirmed project removals from the shell inventory.",
