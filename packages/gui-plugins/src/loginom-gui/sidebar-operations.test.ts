@@ -45,12 +45,13 @@ async function fixture(
       },
       registerLoose: async () => {},
       forgetLoose: async () => true,
-      async removeSessions(ids, onRemoved) {
+      async removeSessions(ids, callbacks) {
         for (const sessionID of ids) {
+          await callbacks.beforeRemove?.(sessionID)
           await session.remove({ sessionID }).catch((cause: unknown) => {
             if (!isSessionNotFoundError(cause)) throw cause
           })
-          onRemoved(sessionID)
+          callbacks.onRemoved(sessionID)
         }
 
         return true

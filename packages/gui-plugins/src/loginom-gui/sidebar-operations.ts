@@ -6,6 +6,7 @@ import {
   type SessionsResponse,
 } from "@opencode/client/promise"
 import { sameDirectory } from "@opencode/util/path"
+import type { ShellNavigationInput } from "@opencode/plugin/gui/builtin"
 import type { managedFolders } from "./folders-main"
 import { isManagedConversation, isManagedProject } from "./folders"
 import type { SidebarAction, SidebarActionIssue } from "./machine"
@@ -37,7 +38,7 @@ type SidebarOperationsInput = {
   forgetLoose(directory: string): Promise<boolean>
   forgetNewProject(directory: string): Promise<boolean>
   observe?(session: SessionInfo): void
-  removeSessions(ids: readonly string[], onRemoved: (id: string) => void): Promise<boolean>
+  removeSessions: ShellNavigationInput["removeSessions"]
   sessionDeleted(id: string, directory: string): void
   projectDeleted(id: string, directory: string): Promise<void>
 }
@@ -82,20 +83,28 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
 
   async function validateCascade(inventory: readonly SessionInfo[], projectID: string, check: { idle: boolean }) {
     // The server follows parentID across projects, including archived descendants.
-    const active = check.idle ? await session.active() : undefined
-    const seen = new Set<string>()
+    const seen = new Map<string, SessionInfo>()
     const pending = [...inventory]
 
     for (const item of pending) {
       if (seen.has(item.id)) continue
-      seen.add(item.id)
+      seen.set(item.id, item)
 
       if (item.projectID !== projectID) throw new SidebarActionError("actionCrossProject")
-      if (active?.[item.id]) throw new SidebarActionError("actionBusy")
-      if (check.idle) requireIdle(item)
 
       pending.push(...(await listAll({ parentID: item.id })))
     }
+
+    if (check.idle) {
+      const active = await session.active()
+
+      for (const item of seen.values()) {
+        if (active[item.id]) throw new SidebarActionError("actionBusy")
+        requireIdle(item)
+      }
+    }
+
+    return seen
   }
 
   async function requireNoPendingMove(directory: string) {
@@ -123,7 +132,7 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
     await validateCascade(inventory, id, { idle: true })
 
     const ids = new Set(inventory.map((item) => item.id))
-    const roots = new Map<string, SessionInfo>()
+    const roots: string[] = []
 
     for (const item of inventory) {
       if (item.parentID && ids.has(item.parentID)) continue
@@ -134,14 +143,23 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
       if (!current || current.projectID !== id) continue
 
       await validateCascade([current], id, { idle: true })
-      roots.set(current.id, current)
+      roots.push(current.id)
     }
 
-    if (roots.size) {
-      const removed = await input.removeSessions([...roots.keys()], (id) => {
-        const item = roots.get(id)
+    if (roots.length) {
+      let checked = new Map<string, SessionInfo>()
 
-        if (item) input.sessionDeleted(id, item.location.directory)
+      const removed = await input.removeSessions(roots, {
+        async beforeRemove(sessionID) {
+          const current = await session.get({ sessionID })
+
+          if (current.projectID !== id) throw new SidebarActionError("actionUnavailable")
+
+          checked = await validateCascade([current], id, { idle: true })
+        },
+        onRemoved() {
+          for (const item of checked.values()) input.sessionDeleted(item.id, item.location.directory)
+        },
       })
 
       if (!removed) return
@@ -150,10 +168,6 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
     const remaining = await session.list({ project: id, limit: 1 })
 
     if (remaining.data.length) throw new SidebarActionError("actionBusy")
-
-    for (const item of inventory) {
-      if (item.parentID && ids.has(item.parentID)) input.sessionDeleted(item.id, item.location.directory)
-    }
 
     await folders.removeProject(selected.directory)
     await input.projectDeleted(id, selected.directory)
@@ -327,9 +341,9 @@ export function createSidebarOperations(input: SidebarOperationsInput) {
 
         await validateCascade([item], item.projectID, { idle: false })
 
-        const removed = await input.removeSessions([item.id], () =>
-          input.sessionDeleted(item.id, item.location.directory),
-        )
+        const removed = await input.removeSessions([item.id], {
+          onRemoved: () => input.sessionDeleted(item.id, item.location.directory),
+        })
 
         if (!removed) return
 

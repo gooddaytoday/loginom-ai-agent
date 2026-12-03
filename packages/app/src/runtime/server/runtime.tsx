@@ -1,4 +1,5 @@
 import { createSimpleContext } from "@opencode/ui/context"
+import type { ShellNavigationInput } from "@opencode/plugin/gui/builtin"
 import { useBeforeSessionClose, type SessionCloseOptions } from "@/runtime/plugin/session-close"
 import {
   Accessor,
@@ -422,32 +423,47 @@ function createServerController(
       })
   }
 
-  async function prepareSessionsRemove(sessionIDs: readonly string[], options?: SessionCloseOptions) {
+  async function withSessionRemoval<T>(
+    sessionIDs: readonly string[],
+    options: SessionCloseOptions | undefined,
+    commit: (plan: {
+      apply(sessionID: string): Promise<boolean>
+      remove(sessionID: string): Promise<void>
+    }) => Promise<T>,
+  ): Promise<T | false> {
     const api = sdk.api
     const request = { signal: options?.signal ?? new AbortController().signal }
     const connected = () => !request.signal.aborted && sdk.api === api
     const beginCommit = () => connected() && options?.beginCommit?.() !== false
     const trees = new Map<string, readonly string[]>()
+    const targets = (ids: readonly string[]) => ids.map((sessionID) => ({ server: connKey, sessionID }))
 
-    const remove = async (onRemoved?: (id: string) => void) => {
-      for (const sessionID of sessionIDs) {
-        const confirmedSessionIDs = trees.get(sessionID)
+    function remove(sessionID: string) {
+      const confirmedSessionIDs = trees.get(sessionID)
 
-        await data.session.remove(sessionID, async () => {
-          if (sdk.api !== api) throw new Error(language.t("session.delete.failed.title"))
+      return data.session.remove(sessionID, async () => {
+        if (sdk.api !== api) throw new Error(language.t("session.delete.failed.title"))
 
-          if (!confirmedSessionIDs) return api.session.remove({ sessionID })
+        if (!confirmedSessionIDs) return api.session.remove({ sessionID })
 
-          try {
-            await api.experimental.session.tree.remove({ sessionID, confirmedSessionIDs })
-          } catch (error) {
-            if (isConflictError(error)) throw new Error(language.t("session.delete.treeChanged"), { cause: error })
-            throw error
-          }
+        try {
+          await api.experimental.session.tree.remove({ sessionID, confirmedSessionIDs })
+        } catch (error) {
+          if (isConflictError(error)) throw new Error(language.t("session.delete.treeChanged"), { cause: error })
+          throw error
+        }
+      })
+    }
+
+    function failed(description: string): false {
+      if (connected())
+        showToast({
+          variant: "error",
+          title: language.t("session.delete.failed.title"),
+          description,
         })
 
-        onRemoved?.(sessionID)
-      }
+      return false
     }
 
     try {
@@ -462,16 +478,20 @@ function createServerController(
         if (!connected()) return false
         trees.set(sessionID, confirmed)
       }
+    } catch (error) {
+      return failed(formatServerError(error, language.t))
+    }
 
-      if (!trees.size) return beginCommit() ? remove : false
+    if (!trees.size) return beginCommit() ? commit({ remove, apply: async () => connected() }) : false
 
-      const guarded = new Set([...trees.values()].flat())
+    const guarded = new Set([...trees.values()].flat())
 
-      const prepared = await beforeSessionClose.prepare(
-        [...guarded].map((sessionID) => ({ server: connKey, sessionID })),
-        {
-          ...options,
-          async validateBeforeActions(signal) {
+    return beforeSessionClose.withDecisions(
+      targets([...guarded]),
+      {
+        ...options,
+        async validateBeforeActions(signal) {
+          try {
             for (const [sessionID, confirmed] of trees) {
               const latest = await api.experimental.session.tree.get({ sessionID }, { signal })
               const current = new Set(latest.sessionIDs)
@@ -490,28 +510,39 @@ function createServerController(
             }
 
             return true
-          },
-          beginCommit,
+          } catch (error) {
+            return signal.aborted ? false : failed(formatServerError(error, language.t))
+          }
         },
-      )
-
-      return prepared ? remove : false
-    } catch (error) {
-      if (connected())
-        showToast({
-          variant: "error",
-          title: language.t("session.delete.failed.title"),
-          description: formatServerError(error, language.t),
-        })
-
-      return false
-    }
+        beginCommit,
+      },
+      (apply) => commit({ remove, apply: (sessionID) => apply(targets(trees.get(sessionID) ?? [])) }),
+    )
   }
 
   return {
-    prepareSessionsRemove,
     prepareSessionRemove(sessionID: string, options?: SessionCloseOptions) {
-      return prepareSessionsRemove([sessionID], options)
+      return withSessionRemoval([sessionID], options, async ({ apply, remove }) => {
+        if (!(await apply(sessionID))) return false
+
+        return () => remove(sessionID)
+      })
+    },
+    removeSessions(ids: readonly string[], callbacks: Parameters<ShellNavigationInput["removeSessions"]>[1]) {
+      return withSessionRemoval(ids, undefined, async ({ apply, remove }) => {
+        for (const id of ids) {
+          await callbacks.beforeRemove?.(id)
+
+          if (!(await apply(id))) return false
+
+          // A package RPC can take long enough for the conversation to start working again.
+          await callbacks.beforeRemove?.(id)
+          await remove(id)
+          callbacks.onRemoved(id)
+        }
+
+        return true
+      })
     },
     data,
     freeModelLimits,

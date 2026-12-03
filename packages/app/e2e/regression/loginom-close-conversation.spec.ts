@@ -39,6 +39,7 @@ async function openConversation(
     timelineText?: string
     draft?: boolean
     sidebar?: "conversation" | "project"
+    projectDeletion?: { failsOn?: string }
   } = {},
 ) {
   const records = options.batch
@@ -48,12 +49,17 @@ async function openConversation(
   const timelineText = options.timelineText
   const packagePath = options.draft ? null : path
   const savedPath = packagePath ?? "/user/package-new.lgp"
+  const projectDeletion = options.projectDeletion
+  const running = new Set<string>()
 
   const { sessions: mockedSessions, directory } = await mockWorkspace(page, {
     name: "Loginom",
     directory: options.sidebar === "project" ? "C:/OpenCode/Loginom AI Agent/Проекты/Loginom" : undefined,
     sessions: records,
     checkedDeletion: options.checkedDeletion,
+    forgetProjects: !!projectDeletion,
+    onSessionTreeRemove: projectDeletion ? (id) => id !== projectDeletion.failsOn : undefined,
+    sessionStatus: () => Object.fromEntries([...running].map((id) => [id, { type: "running" as const }])),
     pageMessages: () => ({ items: timelineText ? [userMessage([userText(timelineText)])] : [] }),
     plugins:
       options.plugins ??
@@ -146,7 +152,7 @@ async function openConversation(
 
         let packageState = state
 
-        if (options.sidebar === "project" && record.id === other.id) packageState = "absent"
+        if (options.sidebar === "project" && !projectDeletion && record.id === other.id) packageState = "absent"
 
         if (options.dirtyDescendants && record.parentID) packageState = "dirty"
 
@@ -230,6 +236,7 @@ async function openConversation(
     answeredSnapshot,
     removeRequests,
     packageRequests,
+    startSession: (id: string) => running.add(id),
   }
 }
 
@@ -237,6 +244,35 @@ const dialog = (page: Page) => page.getByRole("dialog", { name: "Закрыть 
 
 const tab = (page: Page, id = conversation.id) =>
   page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(id)}"])`)
+
+function projectSidebar(page: Page, narrow: boolean) {
+  const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
+  const project = sidebar.getByRole("button", { name: "Loginom", exact: true })
+  const confirmation = page.getByRole("dialog", { name: "Удалить проект", exact: true })
+  const cancel = confirmation.getByRole("button", { name: "Отмена", exact: true })
+  const row = (title: string) => sidebar.getByTitle(title, { exact: true })
+
+  const open = async () => {
+    if (narrow) await page.getByRole("button", { name: "Вкладки", exact: true }).click()
+  }
+
+  const expand = async () => {
+    if (!(await sidebar.isVisible())) await open()
+
+    await expect(project).toBeVisible()
+
+    if ((await project.getAttribute("aria-expanded")) !== "true") await project.click()
+  }
+
+  const remove = async () => {
+    await expand()
+    await sidebar.getByRole("button", { name: "Действия — Loginom", exact: true }).click()
+    await page.getByRole("menuitem", { name: "Удалить проект", exact: true }).click()
+    await confirmation.getByRole("button", { name: "Удалить проект", exact: true }).click()
+  }
+
+  return { sidebar, project, confirmation, cancel, row, open, expand, remove }
+}
 
 const deleteDialog = (page: Page) => page.getByRole("dialog", { name: "Удалить разговор" })
 
@@ -496,27 +532,14 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   test(`cancelling project deletion keeps both conversations at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport)
     const fixture = await openConversation(page, "dirty", "saved", false, { sidebar: "project" })
+    const navigation = projectSidebar(page, viewport.width === 390)
+    const first = navigation.row(other.title)
+    const second = navigation.row(conversation.title)
 
-    const tabsButton = page.getByRole("button", { name: "Вкладки", exact: true })
-    const sidebar = page.getByRole("navigation", { name: "Навигация по разговорам" })
-    const project = sidebar.getByRole("button", { name: "Loginom", exact: true })
-    const first = sidebar.getByTitle(other.title, { exact: true })
-    const second = sidebar.getByTitle(conversation.title, { exact: true })
-
-    const openSidebarProject = async () => {
-      if (viewport.width === 390) await tabsButton.click()
-      await expect(project).toBeVisible()
-
-      if ((await project.getAttribute("aria-expanded")) !== "true") await project.click()
-    }
-
-    await openSidebarProject()
+    await navigation.expand()
     await expect(first).toBeVisible()
     await expect(second).toBeVisible()
-    await sidebar.getByRole("button", { name: "Действия — Loginom", exact: true }).click()
-    await page.getByRole("menuitem", { name: "Удалить проект", exact: true }).click()
-    const confirmation = page.getByRole("dialog", { name: "Удалить проект", exact: true })
-    await confirmation.getByRole("button", { name: "Удалить проект", exact: true }).click()
+    await navigation.remove()
 
     await expect(dialog(page)).toContainText(conversation.title)
     await cancel(page).click()
@@ -524,8 +547,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     expect(fixture.removeRequests).toEqual([])
     expect(fixture.closedSessions).toEqual([])
 
-    if (viewport.width === 390) await expect(sidebar).toBeHidden()
-    await openSidebarProject()
+    if (viewport.width === 390) await expect(navigation.sidebar).toBeHidden()
+
+    await navigation.expand()
     await expect(first).toBeVisible()
     await expect(second).toBeVisible()
     await expectSessionTitle(page, conversation.title)
@@ -540,7 +564,133 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       animations: "disabled",
     })
   })
+
+  test(`project deletion preserves later packages after a server failure at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const narrow = viewport.width === 390
+
+    const fixture = await openConversation(page, "dirty", "saved", false, {
+      batch: "tabs",
+      sidebar: "project",
+      projectDeletion: { failsOn: other.id },
+    })
+
+    const navigation = projectSidebar(page, narrow)
+
+    const failed = page.waitForResponse(
+      (response) => response.request().method() === "DELETE" && new URL(response.url()).pathname === treePath(other.id),
+    )
+
+    await navigation.remove()
+
+    for (const item of [child, other, conversation]) {
+      await expect(dialog(page)).toContainText(item.title)
+      expect(fixture.removeRequests).toEqual([])
+      expect(fixture.closedSessions).toEqual([])
+      await discard(page).click()
+    }
+
+    expect((await failed).status()).toBe(503)
+    await expect(navigation.confirmation.getByRole("alert")).toHaveText("Не удалось выполнить действие. Попробуйте снова.")
+    expect(fixture.removeRequests).toEqual([treePath(child.id), treePath(other.id)])
+    expect(fixture.closedSessions).toEqual([child.id, other.id])
+    await navigation.cancel.click()
+    await expect(navigation.confirmation).toBeHidden()
+    await navigation.expand()
+    await expect(navigation.row(child.title)).toHaveCount(0)
+    await expect(navigation.row(other.title)).toBeVisible()
+    await expect(navigation.row(conversation.title)).toBeVisible()
+
+    if (narrow) {
+      const drawer = page.locator('[data-slot="mobile-drawer-content"][data-side="left"]')
+      await expect(drawer).toBeInViewport({ ratio: 1 })
+    }
+
+    await page.screenshot({
+      path: test.info().outputPath(`project-delete-partial-${viewport.width}.png`),
+      animations: "disabled",
+    })
+  })
+
+  test(`project deletion keeps a conversation that starts running during confirmation at ${viewport.width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport)
+
+    const fixture = await openConversation(page, "dirty", "saved", false, {
+      sidebar: "project",
+      projectDeletion: {},
+    })
+
+    const navigation = projectSidebar(page, viewport.width === 390)
+    await navigation.remove()
+
+    await expect(dialog(page)).toContainText(other.title)
+    fixture.startSession(conversation.id)
+    await discard(page).click()
+    await expect(dialog(page)).toContainText(conversation.title)
+    await discard(page).click()
+
+    await expect(navigation.confirmation.getByRole("alert")).toHaveText(
+      "Дождитесь завершения работы агента или остановите его, затем попробуйте снова.",
+    )
+    expect(fixture.removeRequests).toEqual([treePath(other.id)])
+    expect(fixture.closedSessions).toEqual([other.id])
+    await expectSessionTitle(page, conversation.title)
+  })
+
+  test(`a successfully deleted project leaves the project lists at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    const narrow = viewport.width === 390
+    const fixture = await openConversation(page, "absent", "saved", false, { sidebar: "project", projectDeletion: {} })
+    const navigation = projectSidebar(page, narrow)
+
+    const forgotten = page.waitForResponse(
+      (response) =>
+        response.request().method() === "DELETE" &&
+        new URL(response.url()).pathname === "/api/experimental/project/proj_loginom",
+    )
+
+    await navigation.remove()
+
+    expect((await forgotten).status()).toBe(204)
+    expect(fixture.removeRequests).toEqual([treePath(other.id), treePath(conversation.id)])
+    await expect(navigation.confirmation).toBeHidden()
+
+    if (narrow && !(await navigation.sidebar.isVisible())) await navigation.open()
+
+    await expect(navigation.sidebar).toBeVisible()
+    await expect(navigation.project).toHaveCount(0)
+
+    if (!narrow) {
+      const projects = page.getByRole("region", { name: "Проекты", exact: true })
+      await expect(projects).toBeVisible()
+      await expect(projects.getByText("Loginom", { exact: true })).toHaveCount(0)
+    }
+  })
 }
+
+test("the mobile project deletion error can be dismissed after a package decision", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+
+  const fixture = await openConversation(page, "dirty", "saved", false, {
+    sidebar: "project",
+    projectDeletion: { failsOn: other.id },
+  })
+
+  const navigation = projectSidebar(page, true)
+  await navigation.remove()
+  await expect(dialog(page)).toContainText(other.title)
+  await discard(page).click()
+  await expect(dialog(page)).toContainText(conversation.title)
+  await discard(page).click()
+
+  await expect(navigation.confirmation.getByRole("alert")).toBeVisible()
+  await expect(navigation.sidebar).toBeHidden()
+  await navigation.cancel.click()
+  await expect(navigation.confirmation).toBeHidden()
+  expect(fixture.removeRequests).toEqual([treePath(other.id)])
+})
 
 for (const decision of ["save", "discard"] as const) {
   test(`Escape cannot dismiss a pending ${decision}`, async ({ page }) => {

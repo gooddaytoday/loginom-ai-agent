@@ -122,7 +122,7 @@ createKeyed(ctx.use(Changes), (changes) =>
 
 ### The routed session
 
-Built-in window plugins can register `BeforeSessionClose` to check all conversations in a close or delete request. The guard can return a callback for package changes. The host calls those callbacks after every guard approves, and aborts the request when the owner dismisses the confirmation. The `session.timeline.end` built-in slot shows content below the messages.
+Built-in window plugins can register `BeforeSessionClose` to check all conversations in a close or delete request. The guard can return a callback that applies package changes for the supplied conversations. After every guard approves, the host applies the decisions for each tree as its deletion begins. Dismissing a confirmation aborts the request. The `session.timeline.end` built-in slot shows content below the messages.
 
 ```mermaid
 flowchart LR

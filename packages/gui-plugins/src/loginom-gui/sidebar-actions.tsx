@@ -225,7 +225,7 @@ export function SidebarActionDialog(props: { actions: SidebarActions; text: Side
     <dialog
       ref={dialog}
       aria-label={props.text(view()?.prompt.type ?? "actions")}
-      class="m-auto w-[min(26rem,calc(100%-2rem))] rounded-lg bg-v2-background-bg-base p-4 text-v2-text-text-base shadow-lg backdrop:bg-black/40"
+      class="pointer-events-auto m-auto w-[min(26rem,calc(100%-2rem))] rounded-lg bg-v2-background-bg-base p-4 text-v2-text-text-base shadow-lg backdrop:bg-black/40"
       onCancel={(event) => {
         event.preventDefault()
         props.actions.dispatch({ type: "cancel" })

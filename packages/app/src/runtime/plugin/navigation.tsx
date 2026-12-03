@@ -78,6 +78,8 @@ export async function forgetNavigationWorkspace(ctx: ServerCtx, directory: strin
 
   if (cached) ctx.data.project.forget(cached.id)
 
+  if (!hiddenOnly) await ctx.sync.project.forget(directory)
+
   return true
 }
 
@@ -340,14 +342,8 @@ export function PluginNavigation(props: { connection: ServerConnection.Sidecar; 
                 props.onNavigate?.()
                 settingsSurface.openProject({ server: key(), project: directory })
               },
-              async removeSessions(ids, onRemoved) {
-                const remove = await ctx()?.prepareSessionsRemove(ids)
-
-                if (!remove) return false
-
-                await remove(onRemoved)
-
-                return true
+              async removeSessions(ids, callbacks) {
+                return (await ctx()?.removeSessions(ids, callbacks)) ?? false
               },
               sessionRemoved(id, directory) {
                 ctx()?.data.session.forget(id)

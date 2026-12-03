@@ -31,6 +31,7 @@ const readRecord = Schema.decodeUnknownOption(Schema.Struct({ lastClose: Package
 const packageName = (path: string) => path.split(/[/\\]/).pop() ?? path
 
 type PackageClose = {
+  target: SessionCloseTarget
   title: string
   path: string | null
   modified: boolean
@@ -105,6 +106,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       const { path, targetId, modified } = state
 
       return {
+        target,
         title: session.title?.trim() || ctx.t("close.untitledConversation"),
         path,
         modified,
@@ -128,7 +130,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
     async prepare(input) {
       const signal = AbortSignal.any([ctx.signal, input.signal])
-      const targets = new Map(input.targets.map((target) => [`${target.server}\n${target.sessionID}`, target]))
+      const key = (target: SessionCloseTarget) => `${target.server}\n${target.sessionID}`
+      const targets = new Map(input.targets.map((target) => [key(target), target]))
 
       if (signal.aborted || [...targets.keys()].some((key) => activeRequests.has(key))) return false
 
@@ -163,8 +166,11 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
         decisions.set(item, decision)
       }
 
-      return async () => {
+      return async (group) => {
+        const selected = new Set(group.map(key))
+
         for (const item of packages) {
+          if (!selected.has(key(item.target))) continue
           if (signal.aborted) return false
           const decision = decisions.get(item) ?? "clean"
           const reply = await item.close(decision).catch(() => undefined)

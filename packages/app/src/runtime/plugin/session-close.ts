@@ -7,13 +7,19 @@ export type SessionCloseOptions = {
   beginCommit?: () => boolean
 }
 
+type ApplyDecisions = (targets: readonly SessionCloseTarget[]) => Promise<boolean>
+
 export function useBeforeSessionClose() {
   const host = usePluginHost()
 
-  const prepare = async (targets: readonly SessionCloseTarget[], options?: SessionCloseOptions) => {
+  async function withDecisions<T>(
+    targets: readonly SessionCloseTarget[],
+    options: SessionCloseOptions | undefined,
+    commit: (apply: ApplyDecisions) => Promise<T>,
+  ): Promise<T | false> {
     const lifetime = new AbortController()
     const signal = options?.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal
-    const actions: { plugin: string; run: () => Promise<boolean> }[] = []
+    const actions: { plugin: string; run: ApplyDecisions }[] = []
 
     try {
       for (const item of host.items(BeforeSessionClose)) {
@@ -39,24 +45,29 @@ export function useBeforeSessionClose() {
 
       if (signal.aborted || options?.beginCommit?.() === false) return false
 
-      for (const { plugin, run } of actions) {
-        try {
-          if (signal.aborted || !(await run())) return false
-        } catch (error) {
-          if (!signal.aborted) host.fail(plugin, error)
+      return await commit(async (group) => {
+        for (const { plugin, run } of actions) {
+          try {
+            if (signal.aborted || !(await run(group))) return false
+          } catch (error) {
+            if (!signal.aborted) host.fail(plugin, error)
 
-          return false
+            return false
+          }
         }
-      }
 
-      return !signal.aborted
+        return !signal.aborted
+      })
     } finally {
       lifetime.abort()
     }
   }
 
   return {
-    prepare,
+    prepare(targets: readonly SessionCloseTarget[], options?: SessionCloseOptions) {
+      return withDecisions(targets, options, (apply) => apply(targets))
+    },
+    withDecisions,
     async requiresTree(target: SessionCloseTarget, signal: AbortSignal) {
       for (const { value } of host.items(BeforeSessionClose)) {
         signal.throwIfAborted()

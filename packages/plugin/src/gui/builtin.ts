@@ -598,10 +598,21 @@ export interface ShellNavigationInput {
    * Remove sessions after the shell's close checks for the entire list.
    *
    * @param ids - The root session IDs to remove.
-   * @param onRemoved - Called after each root is removed.
+   * @param callbacks - Validate each root before committing and report successful removals.
    * @returns Whether removal went ahead after the checks.
    */
-  removeSessions(ids: readonly string[], onRemoved: (id: string) => void): Promise<boolean>
+  removeSessions(ids: readonly string[], callbacks: {
+    /**
+     * Recheck a root and its descendants after the user has made their decisions.
+     * @param id - The root about to be removed.
+     */
+    beforeRemove?(id: string): Promise<void>
+    /**
+     * Receives the root ID of a tree whose deletion succeeded.
+     * @param id - The root that was removed.
+     */
+    onRemoved(id: string): void
+  }): Promise<boolean>
   /**
    * Withdraw a removed session from the shell's inventory and open tabs.
    *
@@ -919,7 +930,7 @@ export interface BeforeSessionClose {
 
   /**
    * Collects decisions without changing the conversations. False vetoes the whole action. A returned function runs
-   * only after every guard approves, and can report failure with false.
+   * only after every guard approves. It applies the decisions for the supplied subset and can report failure with false.
    * @param input - The conversations and the lifetime of the close attempt.
    */
   prepare(input: {
@@ -927,7 +938,7 @@ export interface BeforeSessionClose {
     readonly targets: readonly SessionCloseTarget[]
     /** Aborts when the user cancels or after the attempt settles. */
     readonly signal: AbortSignal
-  }): Promise<false | void | (() => Promise<boolean>)>
+  }): Promise<false | void | ((targets: readonly SessionCloseTarget[]) => Promise<boolean>)>
 }
 
 /**

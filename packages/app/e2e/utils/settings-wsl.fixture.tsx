@@ -253,7 +253,7 @@ export function mount(input: {
       packaged: false,
       async call(request) {
         if (request.ipc === "loginom-gui.folders" && loginomNavigation) {
-          if (request.method === "validateProject") return
+          if (request.method === "validateProject" || request.method === "removeProject") return
 
           if (request.method === "projectMovePending") return null
 
