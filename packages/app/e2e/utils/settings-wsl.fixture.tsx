@@ -246,9 +246,32 @@ export function mount(input: {
       ["ssh", ssh],
     ])
 
+    const loginomNavigation = !!localStorage.getItem("opencode.e2e.loginom-navigation")
+    let sidebarChange: string | null = null
+
     const bridge: Bridge = {
       packaged: false,
       async call(request) {
+        if (request.ipc === "loginom-gui.folders" && loginomNavigation) {
+          if (request.method === "validateProject" || request.method === "removeProject") return
+
+          if (request.method === "projectMovePending") return null
+
+          if (request.method === "claimSidebarChange") {
+            if (sidebarChange) return null
+
+            sidebarChange = "sidebar-change"
+
+            return sidebarChange
+          }
+
+          if (request.method === "releaseSidebarChange" && request.input === sidebarChange) {
+            sidebarChange = null
+
+            return
+          }
+        }
+
         if (request.ipc === "loginom-gui.window" && input.loginomWindow) {
           if (request.method === "track") return
 
@@ -270,6 +293,8 @@ export function mount(input: {
         return result ?? null
       },
       async subscribe(ipc) {
+        if (ipc === "loginom-gui.folders" && loginomNavigation) return { available: true }
+
         if (ipc === "loginom-gui.window" && input.loginomWindow) return { available: true }
 
         if (ipc === "updater" && input.updater != null) return { available: true, state: { status: "idle" } }
