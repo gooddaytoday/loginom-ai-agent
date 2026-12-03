@@ -5,7 +5,8 @@ import { basename, join, resolve } from "node:path"
 import { mkdtemp, rm, readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { $ } from "bun"
-import { decodeManifest, fileHash, verifyResourceTree, verifyWindowsApplication } from "./manifest"
+import { decodeManifest, fileHash, verifyExecutable, verifyResourceTree, verifyWindowsApplication } from "./manifest"
+import { verifyDesktopMetadata } from "./verify-identity"
 import { Product, desktopScheme, productName, productSlug } from "@loginom-ai-agent/product"
 import { verifyDesktopVersion } from "./verify-desktop-version"
 
@@ -44,6 +45,9 @@ if (manifest.target.platform === "win32") {
   if (artifact.kind !== "nsis" || !args.unpacked) throw Error("RELEASE_WINDOWS_PAYLOAD_REQUIRED")
   const installer = await readFile(args.artifact)
   if (installer.length < 64 || installer.subarray(0, 2).toString() !== "MZ") throw Error("RELEASE_INSTALLER_INVALID")
+  await verifyDesktopMetadata(join(args.unpacked, "resources/app.asar"), {
+    ...manifest, platform: "win32",
+  })
   const result = await verifyWindowsApplication(
     args.unpacked,
     manifest.product.executable,
@@ -134,6 +138,9 @@ try {
       await $`unsquashfs -no-progress -d ${root} -offset ${offsets[0]} ${resolve(args.artifact)}`.quiet()
     } else throw Error("Only Linux installer artifacts can be statically extracted")
     const application = artifact.kind === "deb" ? join(root, "opt", manifest.product.executable) : root
+    const executable = Bun.file(join(application, manifest.product.executable))
+    verifyExecutable(Buffer.from(await executable.slice(0, 64).arrayBuffer()), "linux-x64")
+    await verifyDesktopMetadata(join(application, "resources/app.asar"), { ...manifest, platform: "linux" })
     await verifyLinuxPermissions(application)
     await verifyLinuxPermissions(
       artifact.kind === "deb"

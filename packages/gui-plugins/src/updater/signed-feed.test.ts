@@ -7,7 +7,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NsisUpdater } from "electron-updater/out/NsisUpdater.js"
 import { checkAutomaticUpdate, loadSignedUpdate } from "./signed-feed"
-import { readUpdateBytes, readUpdateSettings } from "../update-feed"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
+import { readUpdateBytes, readUpdateSettings, updateAssetUrl, updateTargetAllowed } from "../update-feed"
 
 const installedVersion = "0.4.3"
 
@@ -66,6 +67,16 @@ test.each([
     target: "releases/0.4.2/loginom-ai-agent-win-x64.exe",
   },
   { name: "updates off makes no requests", policy: { updates: "off" } },
+  { name: "device mode disables even the policy feed", network: "device", policy: { feedUrl: override } },
+  { name: "organization mode without policy makes no requests", network: "organization", githubStatus: 200 },
+  {
+    name: "organization mode uses only the machine policy feed",
+    network: "organization",
+    githubStatus: 200,
+    policy: { updates: "on", channel: "unstable", feedUrl: override },
+    path: "/alternate/unstable",
+    offered: nextVersion,
+  },
   { name: "invalid policy fails closed", policy: { updates: "false" }, error: "POLICY_INVALID" },
   { name: "the imported preference is used", preference: "unstable", path: "/updates/unstable", offered: nextVersion },
   {
@@ -92,12 +103,13 @@ test.each([
   { name: "an absent GitHub release does not fall back", githubStatus: 404 },
 ])(
   "UPDATE-01: $name",
-  async ({ path, offered, signer, tamper, policy, preference, error, target, version, githubStatus }) => {
+  async ({ path, offered, signer, tamper, policy, preference, error, target, version, githubStatus, network }) => {
     const root = mkdtempSync(join(tmpdir(), "loginom-updates-"))
     const policyPath = join(root, "policy.json")
     const s3Path = join(root, "updates-s3.json")
 
     if (policy) writeFileSync(policyPath, JSON.stringify(policy))
+    if (network) writeFileSync(join(root, "loginom-ai-agent.jsonc"), JSON.stringify({ network }))
     writeFileSync(
       s3Path,
       JSON.stringify({
@@ -160,6 +172,7 @@ test.each([
     const check = async () => {
       const settings = readUpdateSettings({
         policyPath,
+        network: await NetworkMode.readUpdateMode(root),
         s3Path,
         feed: githubStatus ? null : feed,
         preference,
@@ -193,7 +206,7 @@ test.each([
       else expect(await check()).toBe(offered)
       expect(emitted).toEqual(offered ? [offered] : [])
       expect(observed).toEqual([
-        ...(githubStatus ? ["/releases/latest"] : []),
+        ...(githubStatus && network !== "organization" ? ["/releases/latest"] : []),
         ...(path ? [`${path}/latest.yml`, `${path}/latest.yml.sig`] : []),
       ])
     } finally {
@@ -202,3 +215,95 @@ test.each([
     }
   },
 )
+
+// Owner decision policy-feed-redirects. The same check guards redirects of metadata and WSL reads (update-request.ts)
+// and every request of the updater session, including electron-updater's installer download (platform.ts).
+const policyFeed = "https://corp.example.test/loginom"
+
+function policySources(network: "online" | "organization", policy?: { feedUrl: string }) {
+  const root = mkdtempSync(join(tmpdir(), "loginom-update-sources-"))
+
+  try {
+    if (policy) writeFileSync(join(root, "policy.json"), JSON.stringify(policy))
+    writeFileSync(
+      join(root, "updates-s3.json"),
+      JSON.stringify({
+        endpoint: "https://s3.example.test",
+        region: "fixture",
+        bucket: "updates",
+        accessKeyId: "fixture:reader",
+        secretAccessKey: "fixture-only",
+      }),
+    )
+
+    return readUpdateSettings({
+      policyPath: join(root, "policy.json"),
+      s3Path: join(root, "updates-s3.json"),
+      network,
+      feed: null,
+      github,
+      preference: null,
+    }).sources
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+const outsidePolicyFeed = [
+  "https://other.example.test/loginom/stable/latest.yml",
+  "https://corp.example.test/elsewhere/latest.yml",
+  "https://corp.example.test/loginom-x/stable/latest.yml",
+  "https://corp.example.test:8443/loginom/stable/latest.yml",
+  "http://corp.example.test/loginom/stable/latest.yml",
+  "https://reader@corp.example.test/loginom/stable/latest.yml",
+]
+
+test.each(["online", "organization"] as const)(
+  "UPDATE-01: a machine-policy feed in %s mode refuses metadata redirects outside it",
+  (network) => {
+    const sources = policySources(network, { feedUrl: policyFeed })
+    expect(sources).toEqual([{ kind: "policy", feed: `${policyFeed}/stable/`, base: `${policyFeed}/` }])
+    const [source] = sources
+
+    expect(
+      [
+        updateAssetUrl(source, `${policyFeed}/stable/`, "latest.yml"),
+        updateAssetUrl(source, `${policyFeed}/stable/`, "latest.yml.sig"),
+        `${policyFeed}/mirror/latest.yml`,
+      ].filter((url) => !updateTargetAllowed(url, source)),
+    ).toEqual([])
+    expect(outsidePolicyFeed.filter((url) => updateTargetAllowed(url, source))).toEqual([])
+  },
+)
+
+test("UPDATE-01: a machine-policy feed refuses installer and WSL archive redirects outside it", () => {
+  const [source] = policySources("online", { feedUrl: policyFeed })
+  const installer = `loginom-ai-agent-${nextVersion}-win-x64.exe`
+
+  expect(
+    [
+      updateAssetUrl(source, `${policyFeed}/stable/`, `releases/${nextVersion}/${installer}`),
+      updateAssetUrl(
+        source,
+        `${policyFeed}/stable/`,
+        `releases/${nextVersion}/loginom-ai-agent-cli-${nextVersion}-linux-x64.tar.gz`,
+      ),
+      `${policyFeed}/blobs/${installer}`,
+    ].filter((url) => !updateTargetAllowed(url, source)),
+  ).toEqual([])
+  expect(
+    [
+      `https://other.example.test/files/${installer}`,
+      `https://corp.example.test/outside/${installer}`,
+      ...outsidePolicyFeed,
+    ].filter((url) => updateTargetAllowed(url, source)),
+  ).toEqual([])
+})
+
+test("UPDATE-01: without a machine policy GitHub may redirect to its CDN", () => {
+  const sources = policySources("online")
+  const cdn = `https://release-assets.githubusercontent.example.test/1/loginom-ai-agent-${nextVersion}-win-x64.exe?sig=x`
+
+  expect(sources.map((source) => source.kind)).toEqual(["github", "s3"])
+  expect(sources.filter((source) => !updateTargetAllowed(cdn, source))).toEqual([])
+})

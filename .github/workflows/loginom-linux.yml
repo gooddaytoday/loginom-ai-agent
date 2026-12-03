@@ -184,7 +184,7 @@ jobs:
           mkdir -p "$out/cli" "$out/desktop"
           cp "$RUNNER_TEMP"/cli/loginom-ai-agent-cli-*-linux-x64.tar.gz "$RUNNER_TEMP"/cli/loginom-ai-agent-cli-*-linux-x64.tar.gz.sha256 "$out/cli/"
           cp "$RUNNER_TEMP/cli/loginom-ai-agent-cli-linux-x64/cli-manifest.json" "$out/cli/"
-          cp dist/desktop/*.AppImage dist/desktop/*.deb dist/desktop/*.rpm "$out/desktop/"
+          cp dist/desktop/*.AppImage dist/desktop/*.deb dist/desktop/*.rpm dist/desktop/latest-linux.yml "$out/desktop/"
           for dir in cli desktop; do
             (
               cd "$out/$dir"

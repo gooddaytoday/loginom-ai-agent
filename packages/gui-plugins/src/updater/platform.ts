@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { promisify } from "node:util"
+import { isDeepStrictEqual, promisify } from "node:util"
 import { app, autoUpdater, shell, type AuthInfo } from "electron"
 import pkg from "electron-updater"
 import { Effect, Match } from "effect"
@@ -15,7 +15,7 @@ import {
   updateMode,
   updateNotificationLink,
 } from "./signed-feed"
-import { readUpdateBytes, type UpdateSource } from "../update-feed"
+import { readUpdateBytes, updateTargetAllowed, type UpdateSource } from "../update-feed"
 import type { Platform } from "./machine"
 import { updateProxy } from "../update-proxy"
 import { updateRequest } from "../update-request"
@@ -29,7 +29,8 @@ const restartTimeout = 10_000
 const unpackTimeout = 120_000
 
 export const make = Effect.fn("Updater.platform")(function* (
-  sources: readonly UpdateSource[],
+  readSources: () => Promise<readonly UpdateSource[]>,
+  productChannel: keyof typeof Product.channels,
   systemProxyEnabled: () => boolean,
 ) {
   const currentVersion = app.getVersion()
@@ -77,10 +78,32 @@ export const make = Effect.fn("Updater.platform")(function* (
   updateClient.disableWebInstaller = true
   updateClient.disableDifferentialDownload = true
 
-  const read = (url: string, timeout?: number) =>
-    readUpdateBytes(url, (url) => updateRequest(url, updateClient.netSession, login), timeout)
+  const read = (url: string, timeout: number, source: UpdateSource) =>
+    readUpdateBytes(url, (url) => updateRequest(url, updateClient.netSession, source, login), timeout)
 
   const failure = (message: string) => Error(redactUpdateMessage(message))
+
+  let selectedSources: readonly UpdateSource[] = []
+
+  // Owner decision policy-feed-redirects: electron-updater follows installer redirects on its own, so the updater
+  // session cancels any request outside a machine-policy feed before it is sent.
+  yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      updateClient.netSession.webRequest.onBeforeRequest((details, callback) =>
+        callback({ cancel: !selectedSources.every((source) => updateTargetAllowed(details.url, source)) }),
+      ),
+    ),
+    () => Effect.sync(() => updateClient.netSession.webRequest.onBeforeRequest(null)),
+  )
+
+  const currentSources = async () => {
+    const sources = await readSources()
+
+    if (!isDeepStrictEqual(sources, selectedSources)) throw Error("LOGINOM_UPDATE_SOURCES_CHANGED")
+
+    return sources
+  }
+
   let approved: Awaited<ReturnType<typeof checkAutomaticUpdate>>
   let notification: ReturnType<typeof updateNotificationLink> | undefined
 
@@ -89,13 +112,17 @@ export const make = Effect.fn("Updater.platform")(function* (
       try: async (signal) => {
         approved = undefined
         notification = undefined
+        const sources = await readSources()
+        selectedSources = sources
+
+        if (!sources.length) return undefined
         const proxy = updateProxy(process.env, systemProxyEnabled())
 
         credentials = proxy.credentials
         await updateClient.netSession.setProxy(proxy.config)
         await updateClient.netSession.closeAllConnections()
         signal.throwIfAborted()
-        const selected = await loadSignedUpdate({ sources, file, currentVersion, read })
+        const selected = await loadSignedUpdate({ sources, file, currentVersion, read, productChannel })
         signal.throwIfAborted()
 
         if (
@@ -128,21 +155,23 @@ export const make = Effect.fn("Updater.platform")(function* (
     }),
     stageUpdate: () =>
       Effect.tryPromise({
-        try: () => {
+        try: async () => {
           if (!approved || downloadTarget(updateClient) !== approved.info)
             throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
           const { selected, info } = approved
           matchUpdateManifest(selected.signed, info)
+          await currentSources()
 
           return downloadSignedUpdate(
             updateClient,
             selected,
-            () =>
+            async () =>
               loadSignedUpdate({
-                sources: sources.filter((source) => source.kind !== "github"),
+                sources: (await currentSources()).filter((source) => source.kind !== "github"),
                 file,
-                currentVersion: selected.signed.version,
+                currentVersion,
                 read,
+                productChannel,
               }),
             preferArm64,
           )
@@ -153,7 +182,9 @@ export const make = Effect.fn("Updater.platform")(function* (
       mode === "notify"
         ? (url: string) =>
             Effect.tryPromise({
-              try: () => {
+              try: async () => {
+                await currentSources()
+
                 if (!notification) throw Error("LOGINOM_UPDATE_TARGET_INVALID")
 
                 return shell.openExternal(notification.resolve(url))
