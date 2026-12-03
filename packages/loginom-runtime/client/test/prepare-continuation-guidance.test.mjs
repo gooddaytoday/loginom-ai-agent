@@ -28,7 +28,7 @@ test('prepare schema explains continuation before admission and keeps the same-r
 
 test('verified main skill delivers saved-package preparation rule without reading browser.md',async t=>{
  const source=await createBundledSkillFixture(t),loaded=await createSkillLoader({resources:source.resources}).prepare();
- assert.match(loaded.detail.content,/без успешной подготовки в текущем runtime начинай\s+с `open_package`/);
- assert.match(loaded.detail.content,/точного пути из просьбы или подтверждённого Save/);
- assert.match(loaded.detail.content,/при pending сначала следуй recovery/);
+ assert.match(loaded.detail.content,/without successful preparation in the current runtime, start\s+with `open_package`/);
+ assert.match(loaded.detail.content,/exact path from the request or the confirmed Save/);
+ assert.match(loaded.detail.content,/If an operation is pending, follow recovery first/);
 });

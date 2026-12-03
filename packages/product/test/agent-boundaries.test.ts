@@ -6,16 +6,21 @@ const workflow = await read("references/workflow.md")
 const excel = await read("references/nodes/imports.excel.md")
 const boundaries = workflow.split("\n## Границы действий\n")[1] ?? ""
 
+test("English SKILL.md enforces replying in the user's message language", () => {
+  const entry = skill.split("\n## ")[0]
+  expect(entry).toContain("Reply in the same language as the user's message.")
+})
+
 // Bughunt bh-a11/bh-a05/bh-a09, #1251: after refusals the agent read product logs and sources,
 // computed totals in local Python, converted data without consent, and created a doomed 70-column Import.
 test("entry keeps the action boundaries visible before any reference is read", () => {
   const entry = skill.split("\n## ")[0]
-  expect(entry).toContain("Считай и сверяй итоги в Loginom")
-  expect(entry).toContain("`loginom_file_profile` проверяет допуск файла к загрузке")
-  expect(entry).toContain("только его `next_step`/recovery, затем отчёт о блокере")
-  expect(entry).toContain("без чтения\nжурналов, diagnostics и исходников продукта")
-  expect(entry).toContain("Конвертация и производные файлы — с\nсогласия")
-  expect(entry).toContain("[границы](references/workflow.md#границы-действий)")
+  expect(entry).toContain("Compute and verify totals in Loginom")
+  expect(entry).toContain("`loginom_file_profile` checks whether a file is eligible for upload")
+  expect(entry).toContain("follow only its `next_step` or recovery, then report the blocker")
+  expect(entry).toContain("Do not read\nlogs, diagnostics, or product source code")
+  expect(entry).toContain("Get consent before converting files or creating derived files")
+  expect(entry).toContain("[action boundaries](references/workflow.md#границы-действий)")
 })
 
 test("workflow reference defines Loginom-only results, standard recovery and consent", () => {
@@ -66,12 +71,14 @@ test("description makes the first scenario message of a chat activate the skill 
     ?.split(/\n[a-z]+:/)[0]
     .replace(/\s+/g, " ")
   expect(description).toBeDefined()
-  const rule = description?.match(/Первое сообщение чата[^.:]*начинай с активации этого skill[^.]*\./)?.[0]
+  const rule = description?.match(/Start the first message in a chat[^.]*by activating this skill\. Activation persists[^.]*\./)?.[0]
   expect(rule).toBeDefined()
-  expect(rule).toContain("о сценарии или пакете Loginom")
-  expect(rule).toContain("в следующих сообщениях этого чата она сохраняется")
-  expect(description).not.toMatch(/[Кк]аждое новое сообщение|история их не возвращает/)
-  expect(description).toContain("обычные справочные вопросы используют Help без этого skill")
+  expect(rule).toContain("about a Loginom scenario or package")
+  expect(rule).toContain("persists for subsequent messages in that chat")
+  expect(description).not.toMatch(/every new message|history does not restore/i)
+  expect(description).toContain("Use Help for ordinary reference questions, package-docs to document a local .lgp, and loginom-dashboard for dashboard work. Do not activate this skill for requests limited to those tasks.")
+  for (const trigger of ["Loginom package/scenario", "build a scenario", "edit a package", "построй сценарий", "измени пакет"])
+    expect(description).toContain(trigger)
   expect(description!.length).toBeLessThanOrEqual(1024)
-  expect(skill).toContain("`existing_workflow` — только со ссылкой, выданной этим runtime, не из истории чата.")
+  expect(skill).toContain("Use `existing_workflow` only with a reference issued by this runtime. Do not reuse one from chat history.")
 })
