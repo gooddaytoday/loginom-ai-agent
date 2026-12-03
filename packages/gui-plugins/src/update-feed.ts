@@ -1,6 +1,7 @@
 import { Product, productSlug } from "@loginom-ai-agent/product"
-import { NetworkMode, type UpdateMode } from "@loginom-ai-agent/product/network-mode"
+import { NetworkMode, type Mode } from "@loginom-ai-agent/product/network-mode"
 import { readFileSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import {
@@ -16,7 +17,7 @@ import {
   type UpdateS3Config,
 } from "@loginom-ai-agent/product/update-signature"
 import type { EventEmitter } from "node:events"
-import { Predicate } from "effect"
+import { Predicate, Schema } from "effect"
 
 declare const LOGINOM_AI_AGENT_UPDATE_TEST_PUBLIC_KEY: string | null
 
@@ -39,15 +40,45 @@ function updateSettings(feed: string | null, preference: UpdateChannel | null | 
   }
 }
 
-export function desktopUpdateMode(channel: keyof typeof Product.channels) {
-  const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), productSlug(channel))
+const serviceConfig = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)) })),
+)
 
-  return NetworkMode.readUpdateMode(config)
+/** Match the config used by the bundled CLI, including an override saved for Desktop's service. */
+export async function desktopUpdateNetwork(config: string, state: string) {
+  try {
+    const saved = serviceConfig(await readFile(join(state, "service-desktop.json"), "utf8"))
+
+    return NetworkMode.read(saved.env?.LOGINOM_AI_AGENT_CONFIG_DIR ?? config)
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return NetworkMode.read(config)
+
+    return "device"
+  }
+}
+
+/** Resolve one channel-specific Desktop profile for updater checks and WSL installs. */
+export async function readDesktopUpdateSettings(input: {
+  channel: keyof typeof Product.channels
+  preference: UpdateChannel | null
+}) {
+  const slug = productSlug(input.channel)
+  const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), slug)
+  const state = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), slug)
+
+  return readUpdateSettings({
+    policyPath: updatePolicyPath(process.platform, process.env.ProgramData),
+    s3Path: join(process.resourcesPath, "updates-s3.json"),
+    feed: Product.updateFeed,
+    github: Product.updateGithub,
+    preference: input.preference,
+    network: await desktopUpdateNetwork(config, state),
+  })
 }
 
 export function readUpdateSettings(input: {
   policyPath: string
-  network?: UpdateMode
+  network?: Mode
   s3Path: string
   feed: string | null
   github: typeof Product.updateGithub
@@ -62,11 +93,14 @@ export function readUpdateSettings(input: {
       throw Error("LOGINOM_UPDATE_POLICY_INVALID")
   }
 
-  if (input.network === "device" || input.network === "organization") {
-    if (input.network === "organization" && policy.feedUrl) return updateSources(null, null, input.preference, policy)
-
-    return updateSources(null, null, input.preference, { updates: "off" })
-  }
+  if (input.network === "device" || policy.network === "device")
+    return {
+      channel: policy.channel ?? input.preference ?? "stable",
+      network: "device" as const,
+      blocked: "device" as const,
+      enabled: false,
+      sources: [],
+    }
 
   // `updates: "off"` turns off automatic downloads (`enabled`). The configured sources stay for a download the user
   // asks for, such as installing the CLI into WSL (owner decision, LAB-2374).
@@ -80,7 +114,13 @@ export function readUpdateSettings(input: {
     }
   }
 
-  return updateSources(input.feed, input.github, input.preference, policy, s3)
+  const settings = updateSources(input.feed, input.github, input.preference, policy, s3)
+
+  return {
+    ...settings,
+    network: "online" as const,
+    blocked: policy.updates === "off" ? "policy" as const : settings.enabled ? undefined : "unavailable" as const,
+  }
 }
 
 export function updatePolicyPath(platform: NodeJS.Platform, programData = "C:\\ProgramData") {
