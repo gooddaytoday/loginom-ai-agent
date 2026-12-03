@@ -5,6 +5,44 @@ import { expectSessionTitle } from "../utils/waits"
 
 test.use({ viewport: { width: 1440, height: 900 } })
 
+test("keeps a narrow /btw draft until it can be sent as a side question", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const prompts: unknown[] = []
+  const generations: string[] = []
+
+  const { editor } = await openSession(page, {
+    name: "BtwResize",
+    seed: { locale: "ru" },
+    onPrompt: (input) => prompts.push(input),
+    generate: (input) => {
+      generations.push(input.prompt)
+
+      return { text: "Ответ на побочный вопрос" }
+    },
+  })
+
+  await editor.fill("/btw вопрос")
+  await editor.press("Enter")
+  await expect(editor).toHaveText("/btw вопрос")
+  const hint = page.getByText("Побочный вопрос доступен в окне шире 767 px", { exact: true })
+  await expect(hint).toBeVisible()
+  expect(prompts).toEqual([])
+  expect(generations).toEqual([])
+  await page.screenshot({ path: testInfo.outputPath("btw-390.png") })
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(hint).toBeHidden()
+  await expect(editor).toHaveText("/btw вопрос")
+  await editor.press("Enter")
+  const panel = page.locator('[data-slot="session-btw-panel"]')
+  await expect(panel.getByText("Ответ на побочный вопрос", { exact: true })).toBeVisible()
+  await expect(editor).toHaveText("")
+  expect(prompts).toEqual([])
+  expect(generations).toHaveLength(1)
+  expect(generations[0]).toContain("вопрос")
+  await page.screenshot({ path: testInfo.outputPath("btw-1440.png") })
+})
+
 test("keeps separate one-shot /btw answers and restores them after reload", async ({ page }, testInfo) => {
   const prompts: unknown[] = []
   const generations: { sessionID: string; prompt: string }[] = []

@@ -22,6 +22,13 @@ export function MobileDrawer(
       onContentPresentChange={props.onContentPresentChange}
       side={props.side ?? "bottom"}
       initialFocusEl={props.initialFocus?.()}
+      onInitialFocus={(event) => {
+        // A nested menu may have restored focus while the drawer's fallback focus was queued.
+        const content = event.currentTarget
+        if (content instanceof HTMLElement && content.contains(content.ownerDocument.activeElement)) {
+          event.preventDefault()
+        }
+      }}
       finalFocusEl={props.returnFocus?.()}
       onFinalFocus={props.onFinalFocus}
       closeOnOutsideFocus={props.closeOnOutsideFocus}
