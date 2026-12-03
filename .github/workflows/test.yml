@@ -69,7 +69,8 @@ jobs:
       matrix:
         # Skip macOS for Studio PRs and for callers that explicitly pass macos: false.
         os: ${{ fromJSON((github.base_ref == 'studio-capabilities' || toJSON(inputs.macos) == 'false') && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-15"]') }}
-    runs-on: ${{ matrix.os }}
+    # Routine loginom CI uses Intel capacity. Reusable release jobs retain ARM64.
+    runs-on: ${{ matrix.os == 'macos-15' && toJSON(inputs.macos) != 'true' && (github.base_ref == 'loginom' || (github.event_name == 'push' && github.ref == 'refs/heads/loginom')) && 'macos-15-intel' || matrix.os }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -93,7 +94,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON((github.base_ref == 'studio-capabilities' || toJSON(inputs.macos) == 'false') && '["ubuntu-24.04","windows-2022"]' || '["ubuntu-24.04","windows-2022","macos-15"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-15' && toJSON(inputs.macos) != 'true' && (github.base_ref == 'loginom' || (github.event_name == 'push' && github.ref == 'refs/heads/loginom')) && 'macos-15-intel' || matrix.os }}
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -319,7 +320,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON((github.base_ref == 'studio-capabilities' || toJSON(inputs.macos) == 'false') && '["ubuntu-24.04","windows-2022"]' || '["ubuntu-24.04","windows-2022","macos-15"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-15' && toJSON(inputs.macos) != 'true' && (github.base_ref == 'loginom' || (github.event_name == 'push' && github.ref == 'refs/heads/loginom')) && 'macos-15-intel' || matrix.os }}
     timeout-minutes: 20
     steps:
       - name: Checkout repository
