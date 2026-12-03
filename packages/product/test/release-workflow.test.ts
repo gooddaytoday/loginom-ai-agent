@@ -15,6 +15,15 @@ const platforms = [
   ["windows", "verify-windows"],
 ] as const
 
+const macSigningSecrets = [
+  "CSC_LINK",
+  "CSC_KEY_PASSWORD",
+  "LOGINOM_MAC_SIGNING_IDENTITY",
+  "APPLE_TEAM_ID",
+  "APPLE_ID",
+  "APPLE_APP_SPECIFIC_PASSWORD",
+]
+
 describe("loginom-release workflow", () => {
   test("runs as a candidate on dispatch and on the migration branch, and as a release on a v* tag", () => {
     expect(Object.keys(doc.on).sort()).toEqual(["push", "workflow_dispatch"])
@@ -97,19 +106,23 @@ describe("loginom-release workflow", () => {
   })
 
   test("only release tag pushes pass macOS signing secrets to the reusable workflow", () => {
-    const names = [
-      "CSC_LINK",
-      "CSC_KEY_PASSWORD",
-      "LOGINOM_MAC_SIGNING_IDENTITY",
-      "APPLE_TEAM_ID",
-      "APPLE_ID",
-      "APPLE_APP_SPECIFIC_PASSWORD",
-    ]
     const tag = "github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag'"
     expect(doc.jobs.macos.secrets).toEqual(
-      Object.fromEntries(names.map((name) => [name, "\${{ " + tag + " && secrets." + name + " || '' }}"])),
+      Object.fromEntries(macSigningSecrets.map((name) => [name, "\${{ " + tag + " && secrets." + name + " || '' }}"])),
     )
-    expect(macDoc.on.workflow_call.secrets).toEqual(Object.fromEntries(names.map((name) => [name, { required: true }])))
+    expect(macDoc.on.workflow_call.secrets).toEqual(Object.fromEntries(macSigningSecrets.map((name) => [name, { required: true }])))
+  })
+
+  test("builds macOS Desktop without signing credentials", () => {
+    const job = macDoc.jobs.macos
+    const build = job.steps.find((step: { name?: string }) => step.name === "Build Desktop")
+    for (const env of [job.env ?? {}, build.env ?? {}]) {
+      for (const name of macSigningSecrets) {
+        expect(env).not.toHaveProperty(name)
+        expect(JSON.stringify(env)).not.toContain("secrets." + name)
+      }
+    }
+    expect(build.run).toMatch(/^unset CSC_LINK\s*\n\s*bun run --cwd packages\/desktop build$/m)
   })
 
   test("the Linux job also runs cli-resources.test.ts", () => {

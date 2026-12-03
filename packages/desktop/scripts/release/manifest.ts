@@ -5,7 +5,7 @@ import { createReadStream } from "node:fs"
 import { lstat, readdir, readFile, readlink, realpath, stat } from "node:fs/promises"
 import { isAbsolute, join, relative, sep } from "node:path"
 import { verifyProductSkills } from "@loginom-ai-agent/loginom-host/bundled-skills"
-import { isDeveloperId, macSigningSkipped } from "./mac-signing"
+import { isDeveloperId, macSigningSkipped } from "./mac-signing-policy"
 
 const text = Schema.String
 const nullable = Schema.Union([text, Schema.Null])

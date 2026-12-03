@@ -115,7 +115,9 @@ jobs:
       - name: Build Desktop
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-        run: bun run --cwd packages/desktop build
+        run: |
+          unset CSC_LINK
+          bun run --cwd packages/desktop build
       - name: Pack, finalize and verify both macOS installers
         env:
           CSC_LINK: ${{ github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref_type == 'tag' && secrets.CSC_LINK || '' }}

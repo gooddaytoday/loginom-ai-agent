@@ -2,8 +2,8 @@ import { execFile } from "node:child_process"
 import { basename, dirname, join } from "node:path"
 import { promisify } from "node:util"
 import { buildBlockMap } from "app-builder-lib/out/targets/blockmap/blockmap"
+import { isDeveloperId, macSigningSkipped } from "./mac-signing-policy"
 
-export const macSigningSkipped = "signing: none (как 0.4.5)"
 const developerIdPrefix = "Developer ID Application: "
 const secretNames = [
   "CSC_LINK",
@@ -32,14 +32,6 @@ export function macBuilderEnv(env = process.env) {
     if (builderEnv[name] === "") delete builderEnv[name]
   }
   return builderEnv
-}
-
-export function isDeveloperId(identity: string, teamId: string) {
-  return (
-    /^[A-Z0-9]{10}$/.test(teamId) &&
-    /^Developer ID Application: [^"\x00-\x1f\\]+ \([A-Z0-9]{10}\)$/.test(identity) &&
-    identity.endsWith(`(${teamId})`)
-  )
 }
 
 export function builderIdentity(identity: string) {
