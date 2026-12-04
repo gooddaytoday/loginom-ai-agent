@@ -1,6 +1,6 @@
 import { fork } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { appendFile, mkdir, rm, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
 import { tmpdir } from "node:os"
 import { hostError, hostException } from "./errors"
@@ -18,6 +18,7 @@ export type Launch = {
   resources: string
   stateDir: string
   startupLogDir?: string
+  closeDiagnosticsDir?: string
   generation: number
   chat: string
   connection: { apiKey: string; password: string; url: string; username: string }
@@ -53,7 +54,7 @@ export type Launch = {
 const guardedCloseTimeout = 45_000
 const closeReplyAllowance = 3_000
 
-type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "startupLogDir" | "generation" | "environment"> & {
+type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "startupLogDir" | "closeDiagnosticsDir" | "generation" | "environment"> & {
   diagnosticSecrets?: string[]
   validationChat?: string
 }
@@ -184,7 +185,7 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
   const runtime = await superviseProcess(
     { ...input, validationChat: input.validation ? input.chat : undefined,
       diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
-    { ...input, packageBrowserProfile, environment: undefined, protocol: 1,
+    { ...input, packageBrowserProfile, environment: undefined, closeDiagnosticsDir: undefined, protocol: 1,
       ...(input.validation ? { validationJournalByHost: true } : {}), ...(onWindow ? { observeWindow: true } : {}) },
     Math.max(1, Math.min(input.validation ? 210_000 : 120_000, (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
@@ -249,6 +250,15 @@ async function superviseProcess(
   if (![input.node, input.entry, input.stateDir].every(isAbsolute)) throw new Error("LOGINOM_ABSOLUTE_PATH_REQUIRED")
   await mkdir(input.stateDir, { recursive: true, mode: 0o700 })
   const startupFailures = join(input.startupLogDir ?? input.stateDir, "startup-failures.jsonl")
+  const diagnosticsDir = input.closeDiagnosticsDir && isAbsolute(input.closeDiagnosticsDir) ? input.closeDiagnosticsDir : undefined
+  const attemptId = randomUUID()
+  if (diagnosticsDir) {
+    // Register the attempt before spawning so a failed ACK write cannot erase it from acceptance.
+    await writeFile(join(diagnosticsDir, `runtime-attempt-${attemptId}.expected`), "", { mode: 0o600, flag: "wx" })
+      .catch((cause: unknown) => {
+        throw new RuntimeStartupError(new Error("LOGINOM_RUNTIME_FAILED", { cause }), true)
+      })
+  }
   signal?.throwIfAborted()
   const child = fork(input.entry, [], {
     execPath: input.node,
@@ -263,6 +273,7 @@ async function superviseProcess(
   >()
   const startupFailure: { value?: ReturnType<typeof knowledgeStartupFailure> } = {}
   let validationChecked = false
+  let runtimeSessionId: string | undefined
   const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }))
     child.on("error", () => {
@@ -372,14 +383,19 @@ async function superviseProcess(
           await publishValidationPhases(input.startupLogDir ?? input.stateDir, input.validationChat, validationChecked)
         // Private transport evidence, not a cleanup receipt. Never include the
         // remote reply or exception text; they may contain sensitive values.
-        const diagnostic = writeFile(join(input.stateDir, `runtime-close-${child.pid}-${randomUUID()}.json`), JSON.stringify({
+        const path = join(diagnosticsDir ?? input.stateDir, `runtime-close-${child.pid}-${attemptId}.json`)
+        const temporary = path + ".tmp"
+        const diagnostic = writeFile(temporary, JSON.stringify({
           version: 1, pid: child.pid, started_at: started, completed_at: new Date().toISOString(),
+          ...(diagnosticsDir ? { attempt_id: attemptId, session_id: runtimeSessionId } : {}),
           request_error: response.error,
           ...(closing.auditError ? { audit_error: closing.auditError } : {}),
           closed_ack: !!reply && typeof reply === "object" && "closed" in reply && reply.closed === true,
           exit_code: outcome?.code ?? null, exit_signal: outcome?.signal ?? null,
           ...(startupFailure.value ? { startup_failure: startupFailure.value } : {}),
-        }) + "\n", { mode: 0o600, flag: "wx" }).catch(() => undefined)
+        }) + "\n", { mode: 0o600, flag: "wx" })
+          .then(() => rename(temporary, path))
+          .catch(() => rm(temporary, { force: true }).catch(() => undefined))
         await (expired ? Promise.race([diagnostic, expired]) : diagnostic)
         const profiles = await Promise.allSettled(pickerProfiles.map((path) =>
           rm(path, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })))
@@ -421,6 +437,11 @@ async function superviseProcess(
       throw new Error("LOGINOM_HANDSHAKE_INVALID")
     }
     validationChecked = "checked" in ready && ready.checked === true
+    // Managed Runtime uses this UUID in its own cleanup receipt.
+    if (diagnosticsDir && "runtimeSessionId" in ready && typeof ready.runtimeSessionId === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(ready.runtimeSessionId)) {
+      runtimeSessionId = ready.runtimeSessionId
+    }
     return { ready, request, close, exited }
   } catch (cause) {
     await appendFile(startupFailures, JSON.stringify({ version: 1,

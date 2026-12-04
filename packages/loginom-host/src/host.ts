@@ -582,6 +582,7 @@ export async function createLoginomHost(options: {
         resources,
         stateDir,
         startupLogDir,
+        closeDiagnosticsDir: purpose === "chat" ? environment.LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR : undefined,
         generation: connection.generation,
         chat,
         connection,
