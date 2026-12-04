@@ -287,7 +287,7 @@ class Page extends EventEmitter {
   async execute(code) {
     const page = this;
     class Clock extends Date { static now() { return page.clock; } }
-    this.context ??= vm.createContext({ Date: Clock, bg: { app: this.app },
+    this.context ??= vm.createContext({ Date: Clock, bg: { app: this.app }, setTimeout, clearTimeout,
       getComputedStyle: element => ({ display: element.visible ? 'block' : 'none', visibility: element.visible ? 'visible' : 'hidden' }) });
     const fn = vm.runInContext(`(${code})`, this.context);
     return clone(await fn(this));

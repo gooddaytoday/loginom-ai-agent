@@ -780,6 +780,7 @@ test('a sent Save refusal survives cleanup timeout, inspect and restore without 
     }
     assert.notEqual(refused.cleanup_complete, true);
     const inspected = await engine.inspect({ operationId: 'refused-save' });
+    assert.ok(inspected.output.recovery_options.includes('restore_control'));
     assert.equal(inspected.output.outcome.error.message, page.error);
     assert.equal(inspected.output.outcome.output.cleanup_error.code, 'CLEANUP_FAILED');
     assert.equal(compactActionResult(inspected).output.outcome.error.message, page.error);
@@ -793,6 +794,57 @@ test('a sent Save refusal survives cleanup timeout, inspect and restore without 
     assert.equal(restored.output.outcome.error.message, 'Сценарий содержит 1 заблокированных узлов');
     assert.notEqual(restored.output.outcome.status, 'SUCCEEDED');
   }
+});
+
+for (const [stage, gesture, picker, submits, lostResponse] of [
+  ['wait_save_dialog', 'packages.save_as', false, 0, false],
+  ['stage_filename', 'packages.save_as', true, 0, false],
+  ['wait_save_result', 'file_dialog.confirm', true, 1, true],
+]) test('Save deadline preserves the UI state and refuses blind recovery at ' + stage, async () => {
+  const page = linkPage(), click = page.click.bind(page), records = [];
+  const deadlineAt = page.clock + 10000;
+  let replies = 0, writes = 0;
+  const engine = runtime(page, {
+    onRecord: async record => records.push(record),
+    execute: async code => {
+      const outcome = await page.execute(code);
+      if (++replies === 2 && lostResponse) throw Error('Lost Save reply');
+      return outcome;
+    },
+  });
+  page.click = async item => {
+    if (item.symbol === 'file_dialog.confirm') writes++;
+    if (item.symbol !== gesture) return click(item);
+    if (gesture === 'packages.save_as') {
+      await click(item);
+      if (!picker) page.dialog = null;
+    }
+  };
+  if (stage === 'stage_filename') {
+    const type = page.keyboard.type;
+    page.keyboard.type = async value => { await type(value); page.clock = deadlineAt; };
+  }
+  const action = lostResponse ? 'package.save_as' : 'package.save_checkpoint';
+  const expected = { last_stage: stage, dialog_state: { file_picker: picker, message: false, error: false, busy_mask: false } };
+  const expired = await engine.run(action, {
+    path: '/user/data/packages/deadline.lgp', conflict_policy: 'fail',
+  }, { operationId: 'expired-save', deadlineAt });
+  assert.equal(expired.error.code, lostResponse ? 'BROWSER_CALL_UNCERTAIN' : 'CAPABILITY_ERROR');
+  if (!lostResponse) assert.deepEqual(compactActionResult(expired).output.save_deadline, expected);
+
+  const inspected = compactActionResult(await engine.inspect({ operationId: 'expired-save' })).output;
+  assert.deepEqual(inspected.outcome.output.save_deadline, expected);
+  assert.deepEqual(records.findLast(row => row.outcome?.output.save_deadline).outcome.output.save_deadline, expected);
+  assert.equal(inspected.state, 'pending');
+  assert.equal(inspected.cleanup_confirmed, false);
+  assert.deepEqual(inspected.recovery_options, []);
+  assert.ok(inspected.next_steps.every(step => step.tool !== 'dock_operation_recover'));
+  await assert.rejects(engine.recover('expired-save', {
+    strategy: 'restore_control', recoveryOperationId: 'restore-expired-save',
+  }), /Save deadline/);
+  assert.equal(writes, submits);
+  assert.equal(page.storage.size, 0);
+  assert.equal(page.events.includes('Escape'), false);
 });
 
 test('both saves refuse topology drift during layout before writing the package', async () => {

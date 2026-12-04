@@ -921,6 +921,9 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
   let workflow = task.checkpoint?.workflow_ref ?? null;
   let loginomBuild = null;
   let saveGraph;
+  let saveStage = 'preflight';
+  const saveMutation = ['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler)
+    && (!task.mode || task.mode === 'apply');
   let graphBinding=task.checkpoint?.graph_binding??null;
   const record = (event, detail = {}) => trace.push({ at_ms: Date.now() - started, event, ...detail });
   const remaining = () => Math.max(0, deadline - Date.now());
@@ -1980,7 +1983,27 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     if (definition?.strategy !== 'data_tid' || definition.match !== 'exact') throw Error('Native Save selector unavailable');
     return tid('', definition.value);
   };
+  const captureSaveDeadline = async lastStage => {
+    const visibleSelector = async symbol => {
+      const { match, value } = task.selectors[symbol];
+      return (await visible(tid(match === 'suffix' ? '$' : '', value))).length > 0;
+    };
+    const observe = async () => {
+      const [filePicker, message, error, masks] = await Promise.all([
+        visibleSelector('file_dialog.file_name'), visibleSelector('message.text'),
+        visibleSelector('message.error'), visible(page.locator('.bg-mask-message')),
+      ]);
+      return { file_picker: filePicker, message, error, busy_mask: masks.length > 0 };
+    };
+    let timer;
+    const dialogState = await Promise.race([
+      observe().catch(() => null),
+      new Promise(resolve => { timer = setTimeout(resolve, 1000, null); }),
+    ]).finally(() => clearTimeout(timer));
+    return { last_stage: lastStage, dialog_state: dialogState };
+  };
   const verifyOpenCheckpoint = async (before, continuationsBefore) => {
+    saveStage = 'readback';
     const prefix = await ensureReady();
     const actualPath = normalizeStoredPath((await packageIdentity()).path);
     const graph = await graphSnapshot(prefix);
@@ -2019,12 +2042,14 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       checkpointOwner:{tabTid:before.workflow_ref.tab_tid, workflowIds},
     })).modified;
     await read();
+    saveStage = 'open_save_menu';
     const button = nativeSaveButton();
     transientDialog = true;
     if (!await button.isVisible() && !await resolve('packages.save_as', {}, {cardinality:'zeroOrOne', stable:false})) {
       const menu = await resolve('packages.menu');
       await interact(timeout => menu.click({timeout}));
     }
+    saveStage = 'verify_before_save';
     const staged = await packageCheckpoint();
     if (!same(staged, before)) throw Error('Package changed after save preflight');
     if (await button.count() !== 1 || !await button.isVisible() || !await button.isEnabled())
@@ -2032,8 +2057,10 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     await captureSaveGraph();
     await read();
     if (task.quit_package) await packageIdentity(task.quit_package);
+    saveStage = 'submit_save';
     await interact(timeout => button.click({timeout}), true);
     record('save_requested', {path:before.path, mode:'current'});
+    saveStage = 'wait_save_result';
     const assertNoSaveDialog = async () => {
       for (const selector of ['message.text', 'message.error', 'file_dialog.file_name']) {
         if (await resolve(selector, {}, {cardinality:'zeroOrOne', stable:false}))
@@ -2045,6 +2072,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return !await button.isVisible();
     });
     await waitForNoMask(60000);
+    saveStage = 'readback';
     const cleanDeadline = Math.min(deadline, Date.now()+5000);
     if (await read(cleanDeadline, Math.min(deadline, cleanDeadline+500)) !== false)
       throw Error('Native Save did not clear the modified state');
@@ -2073,6 +2101,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       ||before.package_identity.native_nodes.some(n=>typeof n[0]!=='string'||!n[0])
       ||new Set(before.package_identity.native_nodes.map(n=>n[0])).size!==before.package_identity.native_nodes.length))
       throw Error('Saved workflow native identities unavailable before Save');
+    saveStage = 'arrange_package';
     let arrangement = { status: 'skipped', reason: 'ownership_unconfirmed' };
     try {
       const admission = await page.evaluate(binding => {
@@ -2128,19 +2157,26 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return interact(timeout => control.click({ timeout }), true);
     };
     transientDialog = true;
+    saveStage = 'open_save_menu';
     if (!(await resolve('packages.save_as', {}, { cardinality: 'zeroOrOne' }))) await click('packages.menu');
+    saveStage = 'open_save_dialog';
     await click('packages.save_as');
+    saveStage = 'wait_save_dialog';
     const input = await poll(() => resolve('file_dialog.file_name', {}, { cardinality: 'zeroOrOne', stable: false }));
+    saveStage = 'stage_filename';
     await writeFileName(input, before.path);
     // Keep the original graph; inspect it after staging the dialog, beyond the
     // layout repaint, and before the gesture that writes the package.
+    saveStage = 'verify_before_save';
     const staged = await packageCheckpoint();
     if (staged.package_identity.running)
       throw new Error('Cannot save the package while a process is running or its nodes are locked. No save request was sent.');
     if (!same(staged, before)) throw Error('Package changed after save preflight');
     await captureSaveGraph();
+    saveStage = 'submit_save';
     await submit('file_dialog.confirm');
     record('save_requested', { path: before.path });
+    saveStage = 'wait_save_result';
     const expectedConflict = '"' + before.path + '" уже существует. Вы хотите заменить его?';
     const saved = await poll(async () => {
       const message = await resolve('message.text', {}, { cardinality: 'zeroOrOne', stable: false });
@@ -2157,6 +2193,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return !dialog && !masks.length ? 'saved' : null;
     });
     if (saved === 'conflict') {
+      saveStage = 'confirm_overwrite';
       const message = await resolve('message.text', {}, { stable: false });
       if ((await message.innerText()).trim() !== expectedConflict) throw new Error('Save confirmation changed before answer');
       const yes = await resolve('message.yes', {}, { stable: false });
@@ -2175,6 +2212,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
         return result('NOT_APPLIED', { path: before.path, conflict: true });
       }
     }
+    saveStage = 'wait_save_result';
     await waitForNoMask(60000);
     await poll(async () => !(await resolve('file_dialog.file_name', {}, { cardinality: 'zeroOrOne', stable: false })));
     const errorMessage = await resolve('message.error', {}, { cardinality: 'zeroOrOne', stable: false });
@@ -2188,6 +2226,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     record('save_flow_completed', { path: before.path });
     const normalizationStarted = Date.now();
     if (keepOpen && !normalizeRest) return verifyOpenCheckpoint(before, continuationsBefore);
+    saveStage = 'close_saved_package';
     transientDialog = false;
     await click('packages.menu');
     await poll(() => resolve('packages.close', {}, { cardinality: 'zeroOrOne', stable: false }));
@@ -2205,6 +2244,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       return await tid('', closedTabTid).count() === 0;
     });
     record('saved_package_closed');
+    saveStage = 'reopen_saved_package';
     const previousTab=await resolve('workspace.active_tab', {}, {cardinality:'zeroOrOne',stable:false});
     const previousTabTid=previousTab?await previousTab.getAttribute('data-tid'):null;
     // Closing the package can remove its tab before the old Packages menu
@@ -2237,6 +2277,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     });
     await waitForNoMask(60000);
     transientDialog = false;
+    saveStage = 'readback';
     const verified = await verifyReopenedPackage(before);
     // Keep the native relationship even if graph verification or normalization
     // subsequently remains ambiguous. It authorizes no action until another Save.
@@ -2244,6 +2285,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     catch { record('saved_reopen_binding_refused'); }
     if (verified.status !== 'SUCCEEDED' || !continuationsBefore.length || !normalizeRest&&!task.storage_binding) return verified;
     let modifiedBefore = null, modifiedAfter = null, additionalSave = false;
+    if (normalizeRest) saveStage = 'normalize_reopened_package';
     if(normalizeRest)try {
       const binding = task.storage_binding;
       if (!binding) throw Error('REST package normalization requires its prepared session storage identity');
@@ -2281,6 +2323,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     // Only our verified Save roundtrip may replace native objects behind an
     // issued logical workflow. Node GUID/type and complete graph checks above
     // preserve source ownership; subsequent operations still observe fresh links.
+    saveStage = 'readback';
     const continuations=await bindSavedContinuations(before,continuationsBefore,'rebind',
       {restNormalization:normalizeRest,redrawDeadline:additionalSave?Math.min(deadline,Date.now()+5000):0});
     record('save_continuations_observed',{continuations,reopened:true,native_identity_verified:true});
@@ -2377,7 +2420,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       packageSaveAs: { prepare: packageCheckpoint, apply: runPackageSaveAs,
         reconcile: reconcilePackageSave },
     };
-    let outcome;
+    let outcome, saveDeadline;
     try {
       const handler = handlers[task.handler];
       if (!handler) throw new Error('Unknown local capability handler');
@@ -2397,6 +2440,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
     } catch (error) {
       record('action_failed', { phase, effect_possible: effectPossible, message: safeMessage(error) });
       outcome = result(effectPossible || task.mode === 'reconcile' ? 'AMBIGUOUS' : 'FAILED', {}, { code: 'CAPABILITY_ERROR', message: safeMessage(error) });
+      if (saveMutation && !remaining()) saveDeadline = await captureSaveDeadline(saveStage);
     } finally {
       const cleanup = async (name, operation) => {
         try { await operation(); record('cleanup_completed', { resource: name }); }
@@ -2408,13 +2452,16 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
           outcome = ['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler) && outcome.error
             ? { ...outcome, status: 'AMBIGUOUS', output: { ...outcome.output, cleanup_error: { resource: name, ...cleanupError } } }
             : result('AMBIGUOUS', {}, cleanupError);
+          if (saveMutation && !saveDeadline && !remaining()) saveDeadline = await captureSaveDeadline('cleanup');
         }
       };
       if (mouseHeld) await cleanup('mouse', () => page.mouse.up());
       if (transientEditor) await cleanup('rename_editor', async () => {
         if (await transientEditor.isVisible()) await transientEditor.press('Escape', { timeout: 3000 });
       });
-      if (transientDialog) await cleanup('transient_dialog', async () => {
+      // The dialog may still be processing a Save. Escape cannot establish its outcome or cleanup.
+      if (transientDialog && saveDeadline) record('cleanup_deferred', { resource: 'transient_dialog', reason: 'save_deadline' });
+      else if (transientDialog) await cleanup('transient_dialog', async () => {
         const title = page.locator('[data-tid="msgbox;p.h;p.t"]');
         if (['packageSaveAs', 'packageSaveCheckpoint'].includes(task.handler)
             && await title.count() === 1 && await title.isVisible()
@@ -2435,6 +2482,7 @@ function browserCapability(page, task, readNodeTargetGraph, rebindTargetEpochs, 
       if (restoreViewport) await cleanup('viewport', restoreViewport);
     }
     outcome.cleanup_complete = !trace.some(entry => ['cleanup_failed', 'cleanup_deferred'].includes(entry.event));
+    if (saveDeadline) outcome.output.save_deadline = saveDeadline;
     if (saveGraph !== undefined && task.receipt_namespace) outcome.private_save_graph = saveGraph;
     return outcome;
   })();
@@ -3206,6 +3254,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       }
       if(operation.cleanupConfirmed===false && operation.verification?.byteOutcome?.output?.bytes_verified===true)
         return failed(operation,'TRANSFER_FINALIZATION_PENDING','Verified bytes are retained; transfer cleanup has not completed');
+      if (operation.cleanupConfirmed === false && saveTimedOut(operation)) return operation.outcome;
       if (['package.save_as', 'package.save_checkpoint'].includes(operation.action.action_key)
           && operation.outcome?.error && operation.outcome.output?.cleanup_error)
         return { ...operation.outcome, cleanup_complete: operation.cleanupConfirmed === true };
@@ -3460,6 +3509,10 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
   const saveConnectionPending=operation=>!operation?.transportUncertain
     &&['package.save_as','package.save_checkpoint'].includes(operation?.action.action_key)
     &&operation.outcome?.output?.connection_recovery_pending===true;
+  const saveTimedOut = operation => {
+    const stage = operation.outcome?.output?.save_deadline?.last_stage;
+    return isSaveAction(operation.action.action_key) && !!stage && stage !== 'cleanup';
+  };
   const dockRecoveryAdvice = operation => {
     const base = [{ tool: 'dock_workspace_observe', arguments: {}, required_fields: [],
       requires: [], provides: ['observation_id', 'fresh_ui_refs'] }];
@@ -3527,6 +3580,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
         requires:['fresh_observed_authorized_csv_ref','confirmed_browser_completion'],provides:['server_copy_byte_verification']});
       return {recovery_options:[],next_steps:base};
     }
+    if (!operation.cleanupConfirmed && saveTimedOut(operation)) return { recovery_options: [], next_steps: [base[0], {
+      ...base[1], instruction: 'The Save deadline expired and browser cleanup is unconfirmed. Observe the current workspace and check the original Save outcome. Do not repeat Save or dismiss its dialog.',
+    }] };
     const strategies = operation.storageDownloadNavigation && !operation.cleanupConfirmed ? []
       : operation.cleanupConfirmed === false ? ['restore_control']
       : ['abandon_operation', ...(operation.action.capability === 'ui.act' ? ['accept_observed_state'] : []),
@@ -4515,6 +4571,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
           return returned;
         }
         if (operation.transportUncertain) throw new Error('The browser operation has not confirmed completion; inspect before recovery');
+        if (strategy === 'restore_control' && saveTimedOut(operation))
+          throw new Error('Save deadline expired; inspect the original Save and observe the workspace');
         if (strategy !== 'restore_control' && !operation.cleanupConfirmed) throw new Error('Restore browser control before repairing the graph');
         if (strategy === 'accept_observed_state' || strategy === 'abandon_operation') {
           const snapshot = observations.get(observationId);
