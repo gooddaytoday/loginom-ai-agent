@@ -308,6 +308,7 @@ function ComposerModelControl(props: {
         >
           <ModelSelectorDrawer
             model={props.model}
+            unpaid={!props.paid}
             trigger={(triggerProps) => (
               <Button
                 {...triggerProps}

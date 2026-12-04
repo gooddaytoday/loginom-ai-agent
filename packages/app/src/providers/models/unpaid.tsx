@@ -6,7 +6,7 @@ import { ProviderModelIcon } from "@/providers/models/provider-group"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useTheme } from "@opencode/ui/theme"
-import { createMemo, onCleanup, onMount, type Component, For, Show } from "solid-js"
+import { createMemo, onCleanup, onMount, type Accessor, type Component, For, Show } from "solid-js"
 import { useLocal, type ModelSelection } from "@/providers/models/selection"
 import { isFreeModel } from "@/providers/models/models"
 import { useIntegrations } from "@/providers/catalog/integrations"
@@ -24,9 +24,7 @@ export const DialogSelectModelUnpaid: Component<{ model?: ModelState }> = (props
   const local = useLocal()
   const model = props.model ?? local.model
   const dialog = useDialog()
-  const theme = useTheme()
   const directory = () => decode64(local.slug())
-  const integrations = useIntegrations(directory)
   const language = useLanguage()
   const modelKey = (item: ReturnType<ModelState["list"]>[number]) => `${item.provider.id}:${item.id}`
 
@@ -35,9 +33,6 @@ export const DialogSelectModelUnpaid: Component<{ model?: ModelState }> = (props
 
     return c ? `${c.provider.id}:${c.id}` : undefined
   })
-
-  const providerName = (provider: { id: string; name: string }) =>
-    provider.id === "opencode" ? language.t("provider.connect.opencode.name") : provider.name
 
   const freeModels = createMemo(() => model.list().filter(isFreeModel))
 
@@ -134,60 +129,82 @@ export const DialogSelectModelUnpaid: Component<{ model?: ModelState }> = (props
               </For>
             </div>
 
-            <div class="flex w-full flex-col">
-              <div class="flex w-full flex-col items-start rounded-lg border-[0.5px] border-v2-border-border-muted bg-v2-background-bg-layer-02 p-2.5 pt-2">
-                <div class="flex h-8 w-full select-none items-center px-0.5 pb-2">
-                  <div class="flex h-5 items-center text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted [font-family:var(--v2-font-family-sans)] [font-variant-numeric:tabular-nums] [font-variation-settings:'slnt'_0]">
-                    {language.t("dialog.model.unpaid.connect.title")}
-                  </div>
-                </div>
-                <div class="grid w-full grid-cols-1 gap-y-1.5 gap-x-2 sm:grid-cols-2">
-                  <For
-                    each={integrations
-                      .modelProviders()
-                      .filter((provider) => featuredProviders.includes(provider.id))
-                      .sort((a, b) => featuredProviders.indexOf(a.id) - featuredProviders.indexOf(b.id))}
-                  >
-                    {(provider) => (
-                      <button
-                        type="button"
-                        data-provider-id={provider.id}
-                        class="flex min-h-11 w-full scroll-my-3.5 flex-row items-start gap-2 rounded-md bg-v2-background-bg-base px-3 py-2.5 text-left text-[13px] font-[530] leading-5 tracking-[-0.04px] text-v2-text-text-base [font-family:var(--v2-font-family-sans)] [font-variation-settings:'slnt'_0] hover:bg-v2-background-bg-layer-01 focus:bg-v2-background-bg-layer-01 focus:outline-none"
-                        classList={{
-                          "border-[0.5px] border-transparent shadow-[var(--v2-elevation-raised)]":
-                            theme.mode() !== "dark",
-                          "border-[0.5px] border-v2-border-border-strong": theme.mode() === "dark",
-                        }}
-                        onClick={() => openProviders(provider.id)}
-                      >
-                        <ProviderModelIcon
-                          provider={{ id: provider.id, name: providerName(provider) }}
-                          class="mt-0.5 shrink-0 text-v2-icon-icon-base"
-                        />
-                        <span class="flex min-w-0 flex-col">
-                          <span class="truncate">{providerName(provider)}</span>
-                          <Show when={provider.id === "opencode"}>
-                            <span class="truncate font-[440] text-v2-text-text-muted">
-                              {language.t("dialog.provider.opencode.tagline")}
-                            </span>
-                          </Show>
-                        </span>
-                      </button>
-                    )}
-                  </For>
-                  <button
-                    type="button"
-                    class="col-span-full flex h-8 w-full scroll-my-3.5 items-center justify-start rounded-md px-3 text-left text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted [font-family:var(--v2-font-family-sans)] [font-variation-settings:'slnt'_0] hover:bg-v2-overlay-simple-overlay-hover focus:bg-v2-overlay-simple-overlay-hover focus:outline-none"
-                    onClick={() => openProviders()}
-                  >
-                    {language.t("dialog.model.unpaid.moreProviders")}
-                  </button>
-                </div>
-              </div>
-            </div>
+            <FeaturedModelProviders directory={directory} onConnect={openProviders} showMore />
           </div>
         </MenuScroll>
       </DialogBody>
     </Dialog>
+  )
+}
+
+export function FeaturedModelProviders(props: {
+  directory: Accessor<string | undefined>
+  onConnect: (provider?: string) => void
+  showMore?: boolean
+}) {
+  const theme = useTheme()
+  const language = useLanguage()
+  const integrations = useIntegrations(props.directory)
+  const providers = createMemo(() =>
+    integrations
+      .modelProviders()
+      .filter((provider) => featuredProviders.includes(provider.id))
+      .sort((a, b) => featuredProviders.indexOf(a.id) - featuredProviders.indexOf(b.id)),
+  )
+
+  const providerName = (provider: { id: string; name: string }) =>
+    provider.id === "opencode" ? language.t("provider.connect.opencode.name") : provider.name
+
+  return (
+    <Show when={providers().length > 0 || props.showMore}>
+      <div class="flex w-full flex-col">
+        <div class="flex w-full flex-col items-start rounded-lg border-[0.5px] border-v2-border-border-muted bg-v2-background-bg-layer-02 p-2.5 pt-2">
+          <div class="flex h-8 w-full select-none items-center px-0.5 pb-2">
+            <div class="flex h-5 items-center text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted [font-family:var(--v2-font-family-sans)] [font-variant-numeric:tabular-nums] [font-variation-settings:'slnt'_0]">
+              {language.t("dialog.model.unpaid.connect.title")}
+            </div>
+          </div>
+          <div class="grid w-full grid-cols-1 gap-y-1.5 gap-x-2 sm:grid-cols-2">
+            <For each={providers()}>
+              {(provider) => (
+                <button
+                  type="button"
+                  data-provider-id={provider.id}
+                  class="flex min-h-11 w-full scroll-my-3.5 flex-row items-start gap-2 rounded-md bg-v2-background-bg-base px-3 py-2.5 text-left text-[13px] font-[530] leading-5 tracking-[-0.04px] text-v2-text-text-base [font-family:var(--v2-font-family-sans)] [font-variation-settings:'slnt'_0] hover:bg-v2-background-bg-layer-01 focus:bg-v2-background-bg-layer-01 focus:outline-none"
+                  classList={{
+                    "border-[0.5px] border-transparent shadow-[var(--v2-elevation-raised)]":
+                      theme.mode() !== "dark",
+                    "border-[0.5px] border-v2-border-border-strong": theme.mode() === "dark",
+                  }}
+                  onClick={() => props.onConnect(provider.id)}
+                >
+                  <ProviderModelIcon
+                    provider={{ id: provider.id, name: providerName(provider) }}
+                    class="mt-0.5 shrink-0 text-v2-icon-icon-base"
+                  />
+                  <span class="flex min-w-0 flex-col">
+                    <span class="truncate">{providerName(provider)}</span>
+                    <Show when={provider.id === "opencode"}>
+                      <span class="truncate font-[440] text-v2-text-text-muted">
+                        {language.t("dialog.provider.opencode.tagline")}
+                      </span>
+                    </Show>
+                  </span>
+                </button>
+              )}
+            </For>
+            <Show when={props.showMore}>
+              <button
+                type="button"
+                class="col-span-full flex h-8 w-full scroll-my-3.5 items-center justify-start rounded-md px-3 text-left text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted [font-family:var(--v2-font-family-sans)] [font-variation-settings:'slnt'_0] hover:bg-v2-overlay-simple-overlay-hover focus:bg-v2-overlay-simple-overlay-hover focus:outline-none"
+                onClick={() => props.onConnect()}
+              >
+                {language.t("dialog.model.unpaid.moreProviders")}
+              </button>
+            </Show>
+          </div>
+        </div>
+      </div>
+    </Show>
   )
 }
