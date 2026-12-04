@@ -105,6 +105,7 @@ export async function setupPackageChanges(
     openReply?: "empty-text" | "new-text"
     beforeStatusResponse?: (outcome: CopyOutcome) => Promise<void>
     beforeReplaceResponse?: () => Promise<void>
+    beforeSaveResponse?: () => Promise<void>
     failedReplaceResponse?: "disconnect" | "unavailable"
     changed?: boolean
     schema?: boolean
@@ -315,6 +316,8 @@ export async function setupPackageChanges(
           return { output: target }
         }
       }
+
+      if (method === "save-version" && options.beforeSaveResponse) await options.beforeSaveResponse()
 
       if (method === "save-version" && options.interrupted) {
         state.outcome = { kind: "pending", action: "save-version" }

@@ -107,7 +107,7 @@ export function PackageChangesCard(props: {
   const controller = new AbortController()
   let closeConfirmation: (() => void) | undefined
   let readGeneration = 0
-  let successfulReadGeneration = 0
+  let outcomeGeneration = 0
   const [journal, setJournal] = createSignal<"checking" | "fresh" | "failed">("checking")
   const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
   const pendingReplacement = () => replacementRequest() !== undefined
@@ -148,21 +148,21 @@ export function PackageChangesCard(props: {
     const latest = generation === readGeneration
     const failed = outcome.kind === "unavailable"
 
-    // The latest attempt controls freshness. The newest successful snapshot controls the outcome.
-    if (failed ? !latest : generation < successfulReadGeneration) return
-
-    if (!failed) successfulReadGeneration = generation
-
-    const current = state()
-
-    const confirmed = current.outcome.kind === "replaced" || current.outcome.kind === "restored" ||
-      (!check && current.outcome.kind === "saved")
-
-    const next = failed && confirmed ? current.outcome : outcome
-    const unchanged = JSON.stringify(next) === JSON.stringify(current.outcome)
-
     batch(() => {
       if (latest) setJournal(failed ? "failed" : "fresh")
+
+      // Only a newer successful snapshot can advance the outcome.
+      if (failed ? !latest : generation <= outcomeGeneration) return
+
+      if (!failed) outcomeGeneration = generation
+
+      const current = state()
+
+      const confirmed = current.outcome.kind === "replaced" || current.outcome.kind === "restored" ||
+        (!check && current.outcome.kind === "saved")
+
+      const next = failed && confirmed ? current.outcome : outcome
+      const unchanged = JSON.stringify(next) === JSON.stringify(current.outcome)
 
       if (current.kind === "working" &&
           (current.action !== "replace" && current.action !== "restore" || unchanged && !failed)) return
@@ -363,6 +363,9 @@ export function PackageChangesCard(props: {
       })()
 
       if (controller.signal.aborted) return
+
+      // Reads started before the direct write result may still describe its prior state.
+      outcomeGeneration = readGeneration
       send({ kind: "success", outcome: result })
 
       if ((action === "save" || action === "checkSave") && result.kind === "saved") props.onSaved?.()

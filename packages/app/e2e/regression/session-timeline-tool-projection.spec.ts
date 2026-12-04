@@ -199,6 +199,53 @@ test("shows a package changes result and saves and undoes a version", async ({ p
   expect(calls.at(-1)).toEqual({ method: "discard", input: { sessionID, revision } })
 })
 
+test("keeps a confirmed save when a journal read predates the write", async ({ page }) => {
+  const saving = Promise.withResolvers<void>()
+  const saveReply = Promise.withResolvers<void>()
+  const reading = Promise.withResolvers<void>()
+  const statusReply = Promise.withResolvers<void>()
+  let holdDraftRead = false
+
+  const { card, calls, failNextStatus } = await setupPackageChanges(page, {
+    async beforeSaveResponse() {
+      saving.resolve()
+      await saveReply.promise
+    },
+    async beforeStatusResponse(outcome) {
+      if (!holdDraftRead || outcome.kind !== "draft") return
+
+      reading.resolve()
+      await statusReply.promise
+    },
+  })
+
+  const status = card.getByRole("status")
+  const receipt = "Сохранено новой версией: Продажи — v2.lgp"
+  const focus = () => page.evaluate(() => window.dispatchEvent(new FocusEvent("focus")))
+
+  try {
+    await card.getByRole("button", { name: "Сохранить новой версией" }).click()
+    await saving.promise
+    holdDraftRead = true
+    await focus()
+    await reading.promise
+    saveReply.resolve()
+    await expect(status).toContainText(receipt)
+    await expect(card).toHaveAttribute("aria-busy", "true")
+  } finally {
+    saveReply.resolve()
+    statusReply.resolve()
+  }
+
+  await expect(card).toHaveAttribute("aria-busy", "false")
+  await expect(status).toContainText(receipt)
+  await failNextStatus()
+  await focus()
+  await expect(card.getByRole("button", { name: "Повторить проверку" })).toBeVisible()
+  await expect(status).toContainText(receipt)
+  expect(calls.map(({ method }) => method)).toEqual(["save-version"])
+})
+
 test("an older tab cannot undo a publication saved again at the same path", async ({ page, context }) => {
   const state = packageChangesState()
   const first = await setupPackageChanges(page, { state })
