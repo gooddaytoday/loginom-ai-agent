@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { $ } from "bun"
+import { createPackage } from "@electron/asar"
 import { verifyMacArtifact, verifyMacBrowserSignature } from "./verify-macos"
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises"
 import { join } from "node:path"
@@ -370,6 +371,7 @@ test.skipIf(process.platform !== "darwin")(
       await Bun.write(join(resources, "host/node-host.mjs"), "export {}")
       const marker = join(bundle, "Contents/Resources/marker.txt")
       await writeFile(marker, "sealed resource")
+      await writeVersionFixture(directory, join(bundle, "Contents/Resources"), "1.0.0")
       await $`codesign --force --sign - ${bundle}`.quiet()
       const manifest = decodeManifest({
         ...releaseManifest("linux"),
@@ -477,8 +479,8 @@ test("verify-artifact accepts the installer listed in the manifest and rejects a
     await mkdir(join(directory, "app/resources/icons"), { recursive: true })
     for (const path of ["loginom-ai-agent.exe", "LICENSE.electron.txt", "LICENSES.chromium.html"])
       await writeFile(join(directory, "app", path), path.endsWith(".exe") ? executable : path)
-    for (const path of ["resources/app.asar", "resources/icons/icon.ico"])
-      await writeFile(join(directory, "app", path), path)
+    await write("app/resources/icons/icon.ico", "icon.ico")
+    await writeVersionFixture(directory, join(directory, "app/resources"), base.version)
     const artifact = {
       file: "loginom-ai-agent-win-x64.exe",
       kind: "nsis",
@@ -496,6 +498,9 @@ test("verify-artifact accepts the installer listed in the manifest and rejects a
       expect(result.exitCode).not.toBe(0)
       expect(result.stderr.toString()).toContain(code)
     }
+    await write("app/resources/loginom-ai-agent-cli.version", "2.3.0")
+    await failure("manifest.json", artifact.file, "RELEASE_SERVICE_VERSION_MISMATCH")
+    await write("app/resources/loginom-ai-agent-cli.version", manifest.version)
     await Bun.write(host, 'export const marker = "con08-fault"')
     await failure("manifest.json", artifact.file, "RELEASE_CON08_FIXTURE_PRESENT")
     await Bun.write(host, "export {}")
@@ -527,3 +532,10 @@ test("verify-artifact accepts the installer listed in the manifest and rejects a
     await rm(directory, { recursive: true, force: true })
   }
 }, 30_000)
+
+async function writeVersionFixture(directory: string, resources: string, version: string) {
+  const app = join(directory, "asar-source")
+  await Bun.write(join(app, "package.json"), JSON.stringify({ version }))
+  await createPackage(app, join(resources, "app.asar"))
+  await Bun.write(join(resources, "loginom-ai-agent-cli.version"), version)
+}

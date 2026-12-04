@@ -370,6 +370,9 @@ function Launch([int]$Run, [int]$Previous) {
         $answer = Probe @('service', $registration, $resources, $workspace, [string]$TimeoutSeconds)
         $observation.service.port = [int]$answer.port
         $observation.service.version = $answer.version
+        if ($service.version -cne $ExpectedVersion -or $answer.version -cne $ExpectedVersion) {
+            throw "Desktop service version mismatch. Expected $ExpectedVersion, registration $($service.version), health $($answer.version)"
+        }
         $observation.sessions = [ordered]@{ count=[int]$answer.sessions; assistantMessages=[int]$answer.assistantMessages }
         $observation.skills = $answer.skills.actual
         $mainLog = Wait-For {

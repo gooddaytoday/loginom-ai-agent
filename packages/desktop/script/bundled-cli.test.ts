@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readdir, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Product } from "@loginom-ai-agent/product"
-import { copyBuiltCliToResources, getCurrentCli } from "./utils"
+import { getCurrentCli } from "./utils"
 
 // Loginom AI Agent: every channel bundles the CLI built from packages/cli. Without that build, dev and beta used to
 // download OpenCode's CLI from npm (`@opencode/cli-*`, found in B4.7c); now each channel fails and names the build.
@@ -61,16 +61,44 @@ await copyBuiltCliToResources(${JSON.stringify(path.join(root, "dist"))}, ${JSON
   },
 )
 
-test.skipIf(process.platform !== "linux")("a built CLI is bundled with its version", async () => {
+// The executable fixture is a shell script. macOS packaging needs a signable Mach-O.
+test.skipIf(process.platform !== "linux").each([
+  { packageVersion: "0.5.0", binaryVersion: "0.5.0", error: "" },
+  { packageVersion: "2.3.0", binaryVersion: "0.5.0", error: "Bundled CLI package version" },
+  { packageVersion: "0.5.0", binaryVersion: "2.3.0", error: "CLI version mismatch" },
+])("Desktop 0.5.0 with a CLI package $packageVersion and binary $binaryVersion", async ({
+  packageVersion,
+  binaryVersion,
+  error,
+}) => {
   const root = await temporary()
   const built = path.join(root, "dist", getCurrentCli().package.replace("@opencode/", ""))
-  await Bun.write(path.join(built, "bin", "opencode"), "cli")
-  await Bun.write(path.join(built, "package.json"), JSON.stringify({ version: "1.2.3-dev" }))
+  await Bun.write(path.join(built, "package.json"), JSON.stringify({ version: packageVersion }))
+  const binary = path.join(built, "bin", "opencode")
+  await Bun.write(binary, `#!/bin/sh\ntest "$1" = --version || exit 1\necho "${Product.cliExecutable} v${binaryVersion}"\n`)
   await mkdir(path.join(root, "resources"))
   const dest = path.join(root, "resources", Product.cliExecutable)
-  await copyBuiltCliToResources(path.join(root, "dist"), dest)
-  expect(await Bun.file(dest).text()).toBe("cli")
-  expect(await Bun.file(`${dest}.version`).text()).toBe("1.2.3-dev")
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--eval",
+      `import { copyBuiltCliToResources } from ${JSON.stringify(path.join(import.meta.dir, "utils.ts"))}
+await copyBuiltCliToResources(${JSON.stringify(path.join(root, "dist"))}, ${JSON.stringify(dest)})`,
+    ],
+    { env: { ...process.env, LOGINOM_AI_AGENT_VERSION: "0.5.0" }, stderr: "pipe" },
+  )
+
+  const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited])
+  const versionFile = Bun.file(`${dest}.version`)
+  if (error) {
+    expect(code).not.toBe(0)
+    expect(stderr).toContain(error)
+    expect(await versionFile.exists()).toBe(false)
+  } else {
+    expect(stderr).toBe("")
+    expect(code).toBe(0)
+    expect(await versionFile.text()).toBe("0.5.0")
+  }
 })
 
 // electron-vite loads electron.vite.config.ts, and so script/utils.ts, with the Node on PATH, not with Bun. A Bun-only
