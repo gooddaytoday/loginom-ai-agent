@@ -86,24 +86,29 @@ test.each([
   {
     message: 'NODE_EXECUTION_FAILED — Loginom не ответил\n{"private":"raw"}',
     title: "Не удалось выполнить узел в Loginom · Loginom не ответил · попытка 1",
+    copied: "Не удалось выполнить узел в Loginom · Loginom не ответил",
   },
   {
     message: "NODE_EXECUTION_FAILED",
     title: "Не удалось выполнить узел в Loginom · попытка 1",
+    copied: "Не удалось выполнить узел в Loginom",
   },
   {
     message: "NODE_EXECUTION_FAILED — Столбец «FACT_NODE_EXECUTION_FAILED» не найден",
     title: "Не удалось выполнить узел в Loginom · Столбец «FACT_NODE_EXECUTION_FAILED» не найден · попытка 1",
+    copied: "Не удалось выполнить узел в Loginom · Столбец «FACT_NODE_EXECUTION_FAILED» не найден",
   },
   {
     message: "NODE_EXECUTION_FAILED_COUNT не найден",
     title: "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED_COUNT не найден · попытка 1",
+    copied: "Не удалось выполнить узел в Loginom · NODE_EXECUTION_FAILED_COUNT не найден",
   },
   {
     message: "The node timed out",
     title: "Не удалось выполнить узел в Loginom · The node timed out · попытка 1",
+    copied: "Не удалось выполнить узел в Loginom · The node timed out",
   },
-])("shows the step explanation and copies a localized error followed by the code", ({ message, title }) => {
+])("shows the step explanation and copies a localized error followed by the code", ({ message, title, copied }) => {
   const facts = Option.getOrUndefined(
     decodeFacts({
       ...settled,
@@ -120,7 +125,7 @@ test.each([
   )
 
   expect(failureTitle(russianCopy(), facts)).toBe(title)
-  expect(stepErrorCopy(russianCopy(), facts)).toBe("Не удалось выполнить узел в Loginom\nNODE_EXECUTION_FAILED")
+  expect(stepErrorCopy(russianCopy(), facts)).toBe(`${copied}\nNODE_EXECUTION_FAILED`)
   expect(failureReason(russianCopy(), undefined)).toBeUndefined()
 })
 

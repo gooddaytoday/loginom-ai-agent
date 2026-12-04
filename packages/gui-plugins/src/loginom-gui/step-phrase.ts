@@ -269,7 +269,9 @@ function errorMessage(error: NonNullable<Facts["error"]>) {
   return detail.replace(/^[\s:—–-]+/, "")
 }
 
-function errorSummary(error: NonNullable<Facts["error"]>) {
+function errorSummary(error: Facts["error"]) {
+  if (!error || error.source === "host") return
+
   const firstLine = errorMessage(error).split(/\r?\n/, 1)[0]?.trim()
 
   if (!firstLine || firstLine.startsWith("{") || firstLine.startsWith("[")) return
@@ -291,9 +293,7 @@ function localizedFailureReason(copy: Copy, facts?: Facts) {
 }
 
 export function failureReason(copy: Copy, facts?: Facts) {
-  if (facts?.error?.source === "host") return localizedFailureReason(copy, facts)
-
-  return localizedFailureReason(copy, facts) ?? (facts?.error && errorSummary(facts.error))
+  return localizedFailureReason(copy, facts) ?? errorSummary(facts?.error)
 }
 
 function failureAction(copy: Copy, facts?: Facts) {
@@ -317,9 +317,15 @@ export function stepErrorCopy(copy: Copy, facts?: Facts, hostCode?: string) {
 
   if (!code) return
 
-  const reason = hostFailureTitle(copy, hostCode) ?? localizedFailureReason(copy, facts) ?? failureAction(copy, facts)
+  const localized = hostFailureTitle(copy, hostCode) ?? localizedFailureReason(copy, facts)
 
-  return `${reason}\n${code}`
+  if (localized) return `${localized}\n${code}`
+
+  const action = failureAction(copy, facts)
+  const reason = errorSummary(facts?.error)
+  const text = reason ? copy.t("failure.withReason", { action, reason }) : action
+
+  return `${text}\n${code}`
 }
 
 export function failureTitle(copy: Copy, facts?: Facts) {

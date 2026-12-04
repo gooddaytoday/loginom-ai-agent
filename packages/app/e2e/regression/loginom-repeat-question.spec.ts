@@ -12,7 +12,7 @@ import { repeatGuard } from "../../../loginom-agent/src/repeat-guard"
 import { SERVER, holdRoute, sessionHref } from "../utils/app"
 import { expectTextToFit } from "../utils/narrow-layout"
 import { installSseTransport } from "../utils/sse-transport"
-import { assistantMessage, toolPart, userMessage, userText } from "../utils/timeline"
+import { assistantMessage, setupTimeline, toolPart, userMessage, userText } from "../utils/timeline"
 import { expectSessionTitle } from "../utils/waits"
 import { mockWorkspace } from "../utils/workspace"
 
@@ -233,6 +233,38 @@ for (const scenario of scenarios) {
     await expect(question).toHaveCount(0)
     await expect(row).toHaveCount(1)
   })
+}
+
+for (const locale of ["ru", "en"]) {
+  for (const width of [1440, 390]) {
+    test(`localized history for a legacy Loginom repeat at ${width}px (${locale})`, async ({ page }, info) => {
+      const group = { id: "legacy-repeat" }
+      await setupTimeline(page, {
+        locale,
+        viewport: { width, height: 900 },
+        settings: { newTimeline: width === 390, timelineDetail: timelinePresets[2].value },
+        messages: [
+          userMessage(),
+          assistantMessage([
+            toolPart("prt_legacy_repeat_1", tool, "completed", {}, {
+              metadata: { timelineGroup: { ...group, attempt: 1 } },
+            }),
+            toolPart("prt_legacy_repeat_2", tool, "completed", {}, {
+              metadata: { timelineGroup: { ...group, attempt: 2 } },
+            }),
+            toolPart("prt_legacy_repeat_3", tool, "error", {}, {
+              metadata: { timelineGroup: { ...group, attempt: 3, formID: "form_legacy_repeat", summary } },
+            }),
+          ]),
+        ],
+      })
+
+      const row = page.locator('[data-component="tool-group-row"]')
+      const expected = locale === "en" ? "The agent ran an action twice with the same settings" : summary
+      await expectTextToFit(row.getByText(expected, { exact: true }))
+      await page.screenshot({ path: info.outputPath(`repeat-history-${locale}-${width}.png`), animations: "disabled" })
+    })
+  }
 }
 
 function wireForm(form: Form.Info) {

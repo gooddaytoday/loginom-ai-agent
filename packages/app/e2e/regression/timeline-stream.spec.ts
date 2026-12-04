@@ -4256,6 +4256,44 @@ test("delivers the persisted Save comparison and host fields to the Loginom time
   await expect(card).toContainText("запуск сохранённой версии (не было запроса)")
 })
 
+for (const [locale, action, detail, copy] of [
+  ["ru", "Не удалось выполнить узел в Loginom", "В источнике отсутствует столбец «Дата»", "Скопировать текст ошибки"],
+  ["en", "Could not run the node in Loginom", "The source has no Date column", "Copy error text"],
+] as const) {
+  for (const width of [1440, 390]) {
+    test(`copies the Loginom step failure explanation at ${width}px (${locale})`, async ({ page, context }, info) => {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"])
+      const code = "NODE_EXECUTION_FAILED"
+      await setupTimeline(page, {
+        locale,
+        viewport: { width, height: 900 },
+        settings: { newTimeline: width === 390 },
+        messages: [
+          userMessage(),
+          assistantMessage([
+            toolPart("prt_copy_step_failure", "loginom_dock_node_wait", "error", {}, {
+              metadata: {
+                loginom: {
+                  ...receipts.failure,
+                  error: { code, message: `${code} — ${detail}`, source: "loginom" },
+                },
+              },
+            }),
+          ]),
+        ],
+      })
+
+      const button = page.getByRole("button", { name: copy, exact: true })
+      const attempt = locale === "ru" ? "попытка 1" : "attempt 1"
+      await expect(page.getByText(`${action} · ${detail} · ${attempt}`, { exact: true })).toBeVisible()
+      await expect(page.getByText(code)).toHaveCount(0)
+      await button.click()
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`${action} · ${detail}\n${code}`)
+      await page.screenshot({ path: info.outputPath(`step-failure-${locale}-${width}.png`), animations: "disabled" })
+    })
+  }
+}
+
 for (const width of [1280, 390]) {
   test(`Loginom shows live, completed and failed steps in both detail modes at ${width}px`, async ({
     page,

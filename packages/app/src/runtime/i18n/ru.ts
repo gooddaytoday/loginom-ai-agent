@@ -1,4 +1,5 @@
 export const dict = {
+  "session.timeline.legacyRepeatSummary": "Агент дважды выполнил действие с теми же параметрами",
   "session.modelRetry.now": "Модель занята — повторяю · попытка {{attempt}}",
   "session.modelRetry.waiting": "Модель занята — повторю через {{seconds}} с · попытка {{attempt}}",
   "session.modelStop.limit": "дневной лимит исчерпан",

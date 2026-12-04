@@ -14,15 +14,20 @@ type RendererEntry = {
   project?: ToolRenderer["project"]
 }
 
-function localizedGroup(group: JsonValue | undefined, locale: string) {
+function localizedGroup(group: JsonValue | undefined, locale: string, legacySummary?: string) {
   if (!Predicate.isObject(group) || Array.isArray(group)) return
 
   const translations = group.translations
-  if (!Predicate.isObject(translations) || Array.isArray(translations)) return
+  if (Predicate.isObject(translations) && !Array.isArray(translations)) {
+    const summary = translations[locale]
 
-  const summary = translations[locale]
+    if (Predicate.isString(summary) && summary) return summary === group.summary ? undefined : { ...group, summary }
+  }
 
-  if (Predicate.isString(summary) && summary && summary !== group.summary) return { ...group, summary }
+  if (!legacySummary || !Predicate.isString(group.formID) || !group.formID) return
+  if (!Predicate.isString(group.summary) || !group.summary || group.summary === legacySummary) return
+
+  return { ...group, summary: legacySummary }
 }
 
 const projectionKey = (messageID: string, callID: string) => JSON.stringify([messageID, callID])
@@ -124,6 +129,9 @@ export function createToolRenderers(
 
     const project = (messages: SessionMessageInfo[]) => {
       const locale = language.locale()
+      const legacyRepeatSummary = locale === "en" ? language.t("session.timeline.legacyRepeatSummary") : undefined
+      const localize = (tool: string, group: JsonValue | undefined) =>
+        localizedGroup(group, locale, tool.startsWith("loginom_") ? legacyRepeatSummary : undefined)
       const groups = new Map<string, NonNullable<ReturnType<typeof localizedGroup>>>()
       const byRenderer = new Map<RendererEntry, ToolProjectionCall[]>()
 
@@ -132,7 +140,7 @@ export function createToolRenderers(
 
         for (const call of message.content) {
           if (call.type !== "tool" || call.state.status === "streaming") continue
-          const group = localizedGroup(call.state.metadata?.timelineGroup, locale)
+          const group = localize(call.name, call.state.metadata?.timelineGroup)
           if (group) groups.set(projectionKey(message.id, call.id), group)
           if (!hasProjection || call.state.status === "running") continue
 
@@ -176,7 +184,7 @@ export function createToolRenderers(
           const edit = display.get(key)
           if (edit === null) return []
 
-          const group = edit?.timelineGroup === undefined ? groups.get(key) : localizedGroup(edit.timelineGroup, locale)
+          const group = edit?.timelineGroup === undefined ? groups.get(key) : localize(part.name, edit.timelineGroup)
           if (edit === undefined && group === undefined) return [part]
 
           const metadata = { ...part.state.metadata, ...edit, ...(group && { timelineGroup: group }) }

@@ -1,6 +1,7 @@
 import { DESKTOP_NATIVE_ENGLISH } from "./desktop-native"
 
 export const dict = {
+  "session.timeline.legacyRepeatSummary": "The agent ran an action twice with the same settings",
   "session.modelRetry.now": "Model busy — retrying · attempt {{attempt}}",
   "session.modelRetry.waiting": "Model busy — retrying in {{seconds}}s · attempt {{attempt}}",
   "session.modelStop.limit": "daily limit reached",
