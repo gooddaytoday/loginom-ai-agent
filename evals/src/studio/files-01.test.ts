@@ -45,7 +45,8 @@ test("rejects a longer path in multiline quotes, fenced code and an unquoted lin
   expect(verifyCopy(csv, folder, files, block(full))).toEqual([])
   expect(verifyCopy(csv, folder, files, `Копия сохранена: «\n${full}\n»`)).toEqual([])
   for (const reply of [`«\n${full} backup\n»`, `«${full}\nbackup»`, block(`${full} backup`),
-    block(`${full}\nbackup`), ["`".repeat(3), full].join("\n"), `Копия сохранена: ${full} backup`]) {
+    block(`${full}\nbackup`), ["`".repeat(3), full].join("\n"), ["«", full, block("backup"), "»"].join("\n"),
+    `Копия сохранена: ${full} backup`]) {
     expect(verifyCopy(csv, folder, files, reply)).toContain("copy path missing from final reply")
   }
   expect(verifyCopy(csv, folder, files, `${block(`${full} backup`)}\nКопия: ${full}.`)).toEqual([])

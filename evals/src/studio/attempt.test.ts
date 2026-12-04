@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { archiveProfileEvidence } from "../profile-archive"
 import { ProcessCleanupUnconfirmed } from "./agent"
-import { settleAttemptResources } from "./attempt"
+import { settleAttemptResources, verdictAfterCleanup } from "./attempt"
 
 test("retains the owned profile, its registration and the Studio fixture until process cleanup is confirmed", async () => {
   const fixtures = await mkdtemp(path.join(tmpdir(), "studio-cleanup-test-"))
@@ -141,4 +141,11 @@ test("resumes a split transaction in the original archive before cleaning up Stu
     await chmod(path.join(archive, "data"), 0o700).catch(() => {})
     await rm(fixtures, { recursive: true, force: true })
   }
+})
+
+test("retains a proven product failure when cleanup cannot be confirmed", () => {
+  const cleanup = { studioFolder: false, localAttempt: true }
+  expect(verdictAfterCleanup("FAIL", cleanup)).toBe("FAIL")
+  expect(verdictAfterCleanup("PASS", cleanup)).toBe("ERROR")
+  expect(verdictAfterCleanup("ERROR", cleanup)).toBe("ERROR")
 })

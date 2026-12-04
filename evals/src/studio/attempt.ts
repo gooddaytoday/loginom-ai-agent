@@ -161,7 +161,7 @@ export async function attempt(caseSha: string) {
     archive = settled.archive
     recovery = settled.recovery
     report.reasons.push(...settled.reasons)
-    if (Object.values(report.cleanup).includes(false)) report.outcome = "ERROR"
+    report.outcome = verdictAfterCleanup(report.outcome, report.cleanup)
   }
   return { ...report, archive, recovery, finishedAt: new Date().toISOString() }
 }
@@ -228,6 +228,12 @@ export async function settleAttemptResources(
   if (root) cleanup.localAttempt = await rm(root, { force: true, recursive: true }).then(() => true, () => false)
   if (cleanup.localAttempt === false) reasons.push("local attempt cleanup failed")
   return { cleanup, reasons, archive }
+}
+
+export function verdictAfterCleanup(verdict: "PASS" | "FAIL" | "ERROR", cleanup: {
+  studioFolder: boolean | null; localAttempt: boolean | null
+}) {
+  return verdict === "PASS" && Object.values(cleanup).includes(false) ? "ERROR" : verdict
 }
 
 function safeError(error: unknown) {

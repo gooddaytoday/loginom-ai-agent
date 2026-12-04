@@ -28,7 +28,7 @@ async function main() {
   for (const _case of selected) {
     const result = await attempt(caseSha)
     results.push(result)
-    if (result.cleanup.localAttempt === false) break
+    if (result.cleanup.localAttempt === false || result.cleanup.studioFolder === false) break
   }
   console.log(JSON.stringify({ selected, results }, null, 2))
   process.exitCode = results.some(result => result.outcome === "ERROR") ? 2 :

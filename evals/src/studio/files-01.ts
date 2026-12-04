@@ -23,16 +23,14 @@ export function verifyCopy(
   }
 
   const expectedPath = `${folder}/${copyName}`
-  const fences = /(`{3,}|~{3,})[^\r\n]*(?:\r?\n|(?![\s\S]))([\s\S]*?)(^[\t ]*\1[\t ]*(?=\r?$)|(?![\s\S]))/gmu
+  // Use one pass so nested formatting cannot turn a longer literal into just the expected path.
+  const literals = /(?<fence>`{3,}|~{3,})[^\r\n]*(?:\r?\n|(?![\s\S]))(?<block>[\s\S]*?)(?<closing>^[\t ]*\k<fence>[\t ]*(?=\r?$)|(?![\s\S]))|(?<ticks>`+)(?<inline>[^`]+)\k<ticks>(?!`)|"(?<double>[^"]+)"|(?<![\p{L}\p{N}])'(?<single>[^']+)'(?![\p{L}\p{N}])|«(?<guillemets>[^»]+)»|“(?<curly>[^”]+)”|„(?<low>[^“]+)“/gmu
   let formattedPathMatches = false
-  const outsideFences = reply.replace(fences, (_segment, _fence: string, content: string, closing: string) => {
-    formattedPathMatches ||= Boolean(closing) && content.trim() === expectedPath
-    return "\n"
-  })
-  const formatted = /(`+)([^`]+)\1(?!`)|"([^"]+)"|(?<![\p{L}\p{N}])'([^']+)'(?![\p{L}\p{N}])|«([^»]+)»|“([^”]+)”|„([^“]+)“/gu
-  const prose = outsideFences.replace(formatted, (_segment, ...groups: (string | number | undefined)[]) => {
-    const content = groups.slice(1, -2).find(group => typeof group === "string")?.trim()
-    formattedPathMatches ||= content === expectedPath
+  const prose = reply.replace(literals, (_segment, ...captures: unknown[]) => {
+    const groups = captures.at(-1) as Record<string, string | undefined>
+    const content = groups.fence ? groups.closing && groups.block :
+      groups.inline ?? groups.double ?? groups.single ?? groups.guillemets ?? groups.curly ?? groups.low
+    formattedPathMatches ||= content?.trim() === expectedPath
     return "\u0000"
   })
   const path = expectedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
