@@ -783,7 +783,7 @@ except (OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError, ValueE
 
 Из checkout кандидата с Bun 1.4.4 и Node 24.19.0 в `PATH`. `CLI_ARCHIVE` — Linux TAR.GZ, `CLI_ARCHIVE_SHA256` — его SHA-256 из проверенного манифеста, `CLI_BUILD` — новый абсолютный каталог распаковки. `W401_CASES` — приватный каталог из LAB-2289 с цепочкой до `bh-w401`, входными CSV и ожиданиями. `CLI_EXECUTOR_PAIR` и `CLI_REVIEWER_PAIR` — разные каталоги с `worker.json` и `reviewer.json` по [run-check.md](../../../scripts/node-acceptance/run-check.md) и [RUNBOOK](../../node-development/RUNBOOK.md). Запускатель выбирает `PAIR` по роли. У независимого прогона `worker.json` содержит запись проверяющего в Loginom.
 
-Временная обвязка ниже передаёт штатному раннеру общий авторизованный профиль на месте и удерживает FD 9 у worker. `start` работает на переднем плане до выхода worker. Лимит ожидания worker в `start` — 5400 с. При тайм-ауте или прерывании worker получает SIGTERM для штатного закрытия, затем даётся до 150 с на завершение. После этого оставшийся worker принудительно завершается по его PID. Раннер кандидата применяет собственные оракулы, обработку квитанций и два механизма изоляции.
+Временная обвязка ниже передаёт штатному раннеру общий авторизованный профиль на месте и удерживает FD 9 у worker. `start` работает на переднем плане до выхода worker. Лимит ожидания worker в `start` — 5400 с. При тайм-ауте, SIGINT или SIGTERM worker получает SIGTERM для штатного закрытия, затем даётся до 150 с на завершение. При SIGHUP `start` продолжает ждать worker в пределах того же лимита, чтобы записать результат и остановить службу под замком. После этого оставшийся worker принудительно завершается по его PID. Раннер кандидата применяет собственные оракулы, обработку квитанций и два механизма изоляции.
 
 - `--live-chain` запускает `bh-w401` через #1796. Раннер сам выделяет новый ID `ses_…`, передаёт его в `--session` и на перезапусках в рамках той же попытки сверяет тот же чат. ID запишите из события `started`. Три попытки должны иметь три разных ID. Закрытие сегмента проверяется по `cleanup_verified` и его собственным квитанциям.
 - Для одиночных сценариев П2/П3 #1821 создаёт `<каталог хода>/model-close-*` на вызов и сам передаёт его через `LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR`. Квитанции пакета выбираются по ID чата, времени вызова и ожидаемому пути пакета. В доказательстве приложить каталог ACK конкретного вызова, статус выхода и соответствующую квитанцию закрытия. Окружение серии оставляет выбор ACK-каталога раннеру.
@@ -847,6 +847,7 @@ edits = [
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupt_start)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     child = None
     try:
         with (out / 'worker.log').open('wb') as log:
@@ -901,7 +902,7 @@ terra_home=~user
 LIVE_LOAD_MAX=$(nproc)
 if (( LIVE_LOAD_MAX > 10 )); then LIVE_LOAD_MAX=10; fi
 window_interrupted=0
-trap 'window_interrupted=1' INT TERM
+trap 'exit 3' HUP INT TERM
 exec 9>"$terra_home/.terra-slot.lock"
 flock -x 9
 
@@ -910,7 +911,7 @@ writer_free() {
     test ! -L "$LOGINOM_AI_AGENT_CLI_PROFILE/.writer"
 }
 terra_ready() {
-  test -d "$LOGINOM_AI_AGENT_CLI_PROFILE" && writer_free &&
+  test -d "$LOGINOM_AI_AGENT_CLI_PROFILE" &&
     test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA" &&
     jq -e --arg model "$RUN_CHECK_MODEL" '.model == $model and .agents.title.model == $model' \
       "$LOGINOM_AI_AGENT_CLI_PROFILE/config/loginom-ai-agent.json" >/dev/null &&
@@ -919,29 +920,64 @@ terra_ready() {
 stop_terra_cli() {
   timeout --kill-after=5s 30s "$CLI" service stop 9>&- && writer_free
 }
-run_terra_case() {
-  local out="$1" start_rc=0 wait_rc=0 io_rc=0
-  shift
-  terra_ready && test ! -e "$out" && test ! -L "$out" || return 3
-  python3 -E -B "$RUNNER" start --head "$CANDIDATE_SHA" --build "$CLI_BUILD" \
-    --pair "$PAIR" --cold --host-load-max "$LIVE_LOAD_MAX" --out "$out" "$@" || start_rc=$?
-  mkdir -p "$out" || io_rc=3
-  python3 -E -B "$RUNNER" wait "$out" --timeout 0 > "$out/wait.log" 2>&1 || wait_rc=$?
-  printf '%s\n' "$start_rc" > "$out/start.exit" || io_rc=3
-  printf '%s\n' "$wait_rc" > "$out/wait.exit" || io_rc=3
-  until stop_terra_cli; do
-    printf 'CLI ещё не остановлен. Удерживаем слот, проверьте свою службу и .writer.\n' >&2
+finish_terra_case() (
+  trap '' HUP INT TERM
+  local out="$1" wait_rc=0 io_rc=0
+  if [[ ! -s $out/wait.log || ! -s $out/wait.exit ]]; then
+    python3 -E -B "$RUNNER" wait "$out" --timeout 0 > "$out/wait.log" 2>&1 || wait_rc=$?
+    printf '%s\n' "$wait_rc" > "$out/wait.exit" || io_rc=3
+  fi
+  until stop_terra_cli </dev/null >/dev/null 2>&1; do
+    printf 'CLI ещё не остановлен. Удерживаем слот, проверьте свою службу и .writer.\n' >&2 || :
     sleep 5
   done
-  (( start_rc == 0 && wait_rc <= 1 && io_rc == 0 && window_interrupted == 0 )) &&
+  printf '0\n' > "$out/stop.exit" || io_rc=3
+  return "$io_rc"
+)
+run_terra_case() {
+  local out="$1" start_log="$1.start.log" start_rc=0 io_rc=0 wait_rc
+  shift
+  terra_ready && writer_free && test ! -e "$out" && test ! -L "$out" || return 3
+  mkdir -p "$(dirname "$out")" || return 3
+  trap 'window_interrupted=1' HUP INT TERM
+  python3 -E -B "$RUNNER" start --head "$CANDIDATE_SHA" --build "$CLI_BUILD" \
+    --pair "$PAIR" --cold --host-load-max "$LIVE_LOAD_MAX" --out "$out" "$@" \
+    </dev/null >> "$start_log" 2>&1 || start_rc=$?
+  mkdir -p "$out" || io_rc=3
+  mv -T -- "$start_log" "$out/start.log" || io_rc=3
+  printf '%s\n' "$start_rc" > "$out/start.exit" || io_rc=3
+  finish_terra_case "$out" || io_rc=3
+  trap 'exit 3' HUP INT TERM
+  (( start_rc == 0 && io_rc == 0 && window_interrupted == 0 )) &&
     jq -e '(.finished | type) == "number"' "$out/results.json" >/dev/null || return 3
+  wait_rc=$(<"$out/wait.exit")
+  [[ $wait_rc == 0 || $wait_rc == 1 ]] || return 3
   return "$wait_rc"
+}
+reconcile_terra_case() {
+  local out="$1" scenario="$2" io_rc=0
+  if [[ -s $out/stop.exit && $(<"$out/stop.exit") == 0 &&
+        -s $out/wait.log && -s $out/wait.exit ]]; then return 0; fi
+  # The runner writes results.json before spawning a worker. Acquiring FD 9 again means its worker has exited.
+  if [[ ! -f $out/results.json ]]; then return 0; fi
+  terra_ready &&
+    jq -e --arg sha "$CANDIDATE_SHA" --arg scenario "$scenario" '
+      .head == $sha and (.runs | length) == 1 and .runs[0].scenario == $scenario
+    ' "$out/results.json" >/dev/null || return 3
+  trap 'window_interrupted=1' HUP INT TERM
+  if [[ ! -s $out/start.exit && ! -L $out/start.exit ]]; then
+    printf 'unknown\n' > "$out/start.exit" || io_rc=3
+  fi
+  finish_terra_case "$out" || io_rc=3
+  trap 'exit 3' HUP INT TERM
+  (( io_rc == 0 && window_interrupted == 0 )) || return 3
 }
 
 verify_chain_case() {
   local out="$1" scenario="$1/bh-w401"
   jq -e --arg sha "$CANDIDATE_SHA" '
-    .head == $sha and .metadata.sourceCommit == $sha and .metadata.sourceDirty == false and
+    .head == $sha and (.finished | type) == "number" and
+    .metadata.sourceCommit == $sha and .metadata.sourceDirty == false and
     (.runs | length) == 1 and
     (.runs[0] | .scenario == "bh-w401" and .status == "PASS" and .cold == "PASS" and
       (.turns | length) == 3 and all(.turns[]; .status == "PASS" and .save == "PASS"))
@@ -971,13 +1007,15 @@ chain_series() {
     out="$EVIDENCE/live/chain/candidate-$run"
     if [[ -e $out || -L $out ]]; then
       printf 'bh-w401 %s: сверяем ранее собранные доказательства\n' "$run"
+      reconcile_terra_case "$out" bh-w401 || return 3
     else
       rc=0
       run_terra_case "$out" --cases "$W401_CASES" --scenarios bh-w401 --live-chain || rc=$?
       (( rc <= 1 )) || return "$rc"
     fi
-    if [[ -f $out/start.exit && $(<"$out/start.exit") == 0 &&
-          -f $out/wait.exit && $(<"$out/wait.exit") == 0 ]] &&
+    if [[ -f $out/start.exit && ( $(<"$out/start.exit") == 0 || $(<"$out/start.exit") == unknown ) &&
+          -f $out/wait.exit && $(<"$out/wait.exit") == 0 &&
+          -f $out/stop.exit && $(<"$out/stop.exit") == 0 ]] &&
       verify_chain_case "$out" && chat=$(chain_chat "$out") && [[ ! ${chats[$chat]+seen} ]]; then
       if [[ ! -e $out/chat.id && ! -L $out/chat.id ]]; then
         printf '%s\n' "$chat" > "$out/chat.id" || return 3
@@ -999,8 +1037,8 @@ export RUN_CHECK_MODEL=openai/gpt-6.1-terra
 unset RUN_CHECK_AUTH RUN_CHECK_VARIANT LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR
 RUNNER="$EVIDENCE/live/run-check-shared.py"
 CLI="$CLI_BUILD/bin/loginom-ai-agent-cli"
-read -r -p 'После проверки общего профиля CLI введите ready: ' ready
-[[ $ready == ready ]] && (( window_interrupted == 0 )) || exit 3
+read -r -p 'После проверки общего профиля CLI введите ready: ' ready || exit 3
+[[ $ready == ready ]] || exit 3
 
 if [[ $series == chain ]]; then
   PAIR="$CLI_EXECUTOR_PAIR"
@@ -1028,6 +1066,7 @@ while true; do
   fi
   out="$EVIDENCE/live/$series/$scenario/$role-$attempt"
   if [[ -e $out || -L $out ]]; then
+    reconcile_terra_case "$out" "$scenario" || exit 3
     printf 'Попытка %s уже записана. Выберите свободный номер или следующий кейс.\n' "$attempt"
     continue
   fi
@@ -1042,9 +1081,9 @@ done
 
 В приглашении П3 вводить, например, `executor exports-excel 1`. При достижении порога или исчерпании попыток перейти к следующему кейсу. После П3 ввести `done` и открыть этап `p2`, начиная с `executor r1 1`, затем `executor r3 1`, `executor regex-replace 1` и `executor excel-import-sheet 1`. Для независимого круга вводить `reviewer r1 1` и аналогичные строки. После П2 ввести `done`. При инфраструктурном коде 3 новые попытки в этом окне прекращаются после остановки службы.
 
-При возобновлении `chain` сверяет прежние коды и доказательства, учитывает только подтверждённые PASS с разными ID чата и запускает только свободные номера. Для П2/П3 сверить уже записанные результаты и вводить следующий свободный номер у нужной роли. Незавершённый каталог остаётся доказательством отказа. Если по журналам доказано, что модельная попытка не началась, записать причину, а перед повторным использованием номера переместить каталог под замком в соседний уникальный каталог `.infra-<окно>`. Например, после завершения окна и проверки остановки CLI выполнить `flock -x ~/.terra-slot.lock mv -T --no-clobber -- "$OUT" "$INFRA_OUT"` и проверить, что исходный путь свободен. `OUT` — путь инфраструктурной попытки, `INFRA_OUT` — новый путь её доказательств. Зачётные попытки сохраняют свои номера.
+Отмена на приглашении `ready` или при выборе кейса закрывает окно и освобождает замок. При обрыве терминала во время попытки запускатель дожидается worker под замком, сохраняет результат и останавливает CLI. Следующее окно получает замок после завершения этого участка. При возобновлении `chain` сверяет прежние коды и доказательства, учитывает только подтверждённые PASS с разными ID чата и запускает только свободные номера. Если предыдущий запускатель успел оставить отчёт worker, повторно открыть тот же этап и сверить тот же номер. Под замком запускатель проверяет SHA и сценарий, дополняет отсутствующие `wait.log` и `wait.exit` штатным `wait` и останавливает службу. Для П2/П3 сверка запускается при вводе уже записанного номера. Затем вводить следующий свободный номер у нужной роли. Незавершённый каталог остаётся доказательством отказа. Если по журналам доказано, что модельная попытка не началась, записать причину, а перед повторным использованием номера переместить каталог под замком в соседний уникальный каталог `.infra-<окно>`. Например, после завершения окна и проверки остановки CLI выполнить `flock -x ~/.terra-slot.lock mv -T --no-clobber -- "$OUT" "$INFRA_OUT"` и проверить, что исходный путь свободен. `OUT` — путь инфраструктурной попытки, `INFRA_OUT` — новый путь её доказательств. Зачётные попытки сохраняют свои номера.
 
-Для каждого запуска сохранить `results.json`, `summary.md`, `start.exit` (код worker или запуска), `wait.exit` и `wait.log` (одно чтение отчёта после выхода worker), Save/ACK, свидетельство версии файла и протокол холодной проверки. Код 2 у `wait` означает, что worker оставил незавершённый результат. Для цепочки приложить очищенный `live-turns.jsonl` и `chat.id`. Из общего профиля брать только очищенные квитанции и журналы по ID текущего пакета и чата. Сырые каталоги остаются закрытыми. Для файлов узлов записать хеш ID чата, окно запуска и связь имени каталога `model-close-*` со стадией. Сверить отрицательные результаты, включая тип `BLOCKED`, с финальным `results.json`. Строку 7 закрывает полный сценарий в установленном Desktop на mas3. У серии CLI на mas2 отдельные доказательства.
+Для каждого запуска сохранить `results.json`, `summary.md`, `start.log` и `start.exit` (код worker или запуска, `unknown` если прежний запускатель его не сохранил), `wait.exit` и `wait.log` (чтение отчёта после выхода worker), `stop.exit` (0 после подтверждённой остановки CLI), Save/ACK, свидетельство версии файла и протокол холодной проверки. Код 2 у `wait` означает, что worker оставил незавершённый результат. Для цепочки приложить очищенный `live-turns.jsonl` и `chat.id`. Из общего профиля брать только очищенные квитанции и журналы по ID текущего пакета и чата. Сырые каталоги остаются закрытыми. Для файлов узлов записать хеш ID чата, окно запуска и связь имени каталога `model-close-*` со стадией. Сверить отрицательные результаты, включая тип `BLOCKED`, с финальным `results.json`. Строку 7 закрывает полный сценарий в установленном Desktop на mas3. У серии CLI на mas2 отдельные доказательства.
 
 Для всех перечисленных кейсов П2/П3 запускатель задаёт `medium` как в LAB-2818. Для каждого узла и роли повторять явной командой с номером 2 или 3 до порога или пока он достижим. Зачёт требует подтверждения холодной дочитки свежего пакета, совпадения графа и данных, `package_closed=true` и `logged_out=true`. Целевые XLSX/CSV проверять независимым оракулом. Код 1 означает итоговый незачёт, инфраструктурный старт без модельной попытки отмечается отдельно с основанием. Для `partition-random` сверить `describe` до действий, оба порта и остаток восьми строк в исходнике, с неизменными заданием и ожиданиями. Повторное уточнение разобрать по правилу допуска строки 44. Для `r3` при `DEADLINE` приложить `entry_readiness`, для `r1` — `retained_draft_check` при отказе восстановления.
 
