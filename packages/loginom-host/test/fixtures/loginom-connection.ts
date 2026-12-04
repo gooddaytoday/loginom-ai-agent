@@ -152,8 +152,8 @@ export async function serveLoginomConnection(options: {
         const files = [...packages].filter(([file]) => posix.dirname(file) === folder && file.endsWith(".lgp"))
         void Promise.all(
           files.map(async ([file, pkg]) => {
-            const { size } = await stat(pkg.file)
-            return { FileName: posix.basename(file), Size: size, Time: "2026-01-01T00:00:00.000Z" }
+            const { size, mtime } = await stat(pkg.file)
+            return { FileName: posix.basename(file), Size: size, Time: mtime.toISOString() }
           }),
         ).then(
           (rows) => response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(rows)),
@@ -190,7 +190,8 @@ export async function serveLoginomConnection(options: {
       const download = searchParams.get("download") === "1"
       if (request.method === "HEAD") {
         void stat(pkg.file).then(
-          ({ size }) => response.writeHead(200, { "Content-Length": size }).end(),
+          ({ size, mtime }) =>
+            response.writeHead(200, { "Content-Length": size, "X-Loginom-Fixture-Mtime": mtime.toISOString() }).end(),
           () => response.writeHead(500).end(),
         )
         return
@@ -361,9 +362,13 @@ const packagesScript = `
       MoveFile: (path, target) => mutate("move", path, target),
       async GetFileInfo(path) {
         const response = await fetch(downloadURL(path), { method: "HEAD" });
-        return response.ok ? { Size: Number(response.headers.get("Content-Length")) } : null;
+        return response.ok ? {
+          Size: Number(response.headers.get("Content-Length")),
+          Time: new Date(response.headers.get("X-Loginom-Fixture-Mtime") ?? ""),
+        } : null;
       },
-      async OpenFile(path, mode) {
+      async OpenFile(path, mode, share) {
+        if (share !== undefined && share !== bg.TBGShareFileMode.sfmShareDenyWrite) return null;
         if (mode !== bg.TBGFileOpenMode.fomRead) return null;
         const response = await fetch(downloadURL(path));
         if (!response.ok) return null;
@@ -373,6 +378,7 @@ const packagesScript = `
     };
     Object.assign(window.bg, {
       TBGFileOpenMode: { fomRead: "read" },
+      TBGShareFileMode: { sfmShareDenyWrite: 2 },
       TBGFileInfoAttributes: { fiaNormalFilesOnly: "files" },
       selectAllAsync: async (rows) => (receive) => receive(rows),
       forEach: (rows, receive) => rows.forEach(receive),

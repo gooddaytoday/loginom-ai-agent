@@ -1,15 +1,18 @@
+import type { WriteCallRef } from "@loginom-ai-agent/loginom-host/step-state"
 import type { SessionMessage } from "@opencode/schema/session-message"
+
+type BlockingFile = typeof WriteCallRef.Type
 
 type Attempt = { attempt: string; requestID: SessionMessage.ID }
 
 export type State =
-  | { kind: "ready"; requestID?: SessionMessage.ID; error?: "check" | "send" }
+  | { kind: "ready"; requestID?: SessionMessage.ID; error?: "check" | "send"; blockingFile?: BlockingFile }
   | ({ kind: "checking" | "sending" } & Attempt)
   | { kind: "submitted" | "disposed" }
 
 export type Event =
   | ({ type: "start" } & Attempt)
-  | { type: "checked"; attempt: string; result: "ready" | "blocked" | "cancelled" }
+  | { type: "checked"; attempt: string; result: "ready" | "blocked" | "cancelled"; blockingFile?: BlockingFile }
   | { type: "sent"; attempt: string; ok: boolean }
   | { type: "disposed" }
 
@@ -24,7 +27,12 @@ export function transition(state: State, event: Event): State {
 
       if (event.result === "ready") return { ...state, kind: "sending" }
 
-      return { kind: "ready", requestID: state.requestID, error: event.result === "blocked" ? "check" : undefined }
+      return {
+        kind: "ready",
+        requestID: state.requestID,
+        error: event.result === "blocked" ? "check" : undefined,
+        ...(event.result === "blocked" && event.blockingFile && { blockingFile: event.blockingFile }),
+      }
     case "sent":
       if (state.kind !== "sending" || state.attempt !== event.attempt) return state
 
@@ -39,5 +47,6 @@ export function interruptionView(state: State) {
     enabled: state.kind === "ready",
     error: state.kind === "ready" ? state.error : undefined,
     checking: state.kind === "checking",
+    ...(state.kind === "ready" && state.blockingFile && { blockingFile: state.blockingFile }),
   }
 }
