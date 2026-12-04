@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite"
 import path from "node:path"
 import { beginStudioObservation, openStudioDisplay } from "./scn-02-observer"
+import { sameScenarioFixture, type GraphObservation } from "./scn-02"
 
 type Display = Awaited<ReturnType<typeof openStudioDisplay>>
 type Message = {
@@ -36,7 +37,7 @@ export function inspectScenarioTurn(messages: Message[], turn: number, model: st
 
 type TuiResult = { exitCode: number }
 export async function runScenarioTui<Result extends TuiResult>(input: {
-  root: string; profile: string; model: string; variant: string; prompt: string; limitMs: number
+  root: string; profile: string; model: string; variant: string; prompt: string; limitMs: number; fixture: GraphObservation
   start: (display: Display, stdin: ReadableStream<Uint8Array>, stdout: WritableStream<Uint8Array>, signal: AbortSignal) => Promise<Result>
 }) {
   const display = await openStudioDisplay(input.root)
@@ -82,6 +83,8 @@ export async function runScenarioTui<Result extends TuiResult>(input: {
     }
     await awaitTurn(1)
     const witness = await beginStudioObservation(display)
+    if (!sameScenarioFixture(input.fixture, witness.baseline))
+      throw Error("Studio observer: different scenario opened in CLI")
     send("\u001b[200~" + input.prompt + "\u001b[201~")
     await Bun.sleep(200)
     send("\r")

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { scoreScenarioLink, type GraphObservation } from "./scn-02"
+import { sameScenarioFixture, scoreScenarioLink, type GraphObservation } from "./scn-02"
 
 const nodes = [
   { id: "vars", label: "Переменные сценария", state: 0 },
@@ -36,4 +36,11 @@ test("does not score a saved graph when the live session was unavailable", () =>
   expect(scoreScenarioLink(baseline, final, null)).toEqual({
     outcome: "ERROR", reasons: ["The live Studio session was not observed"],
   })
+})
+
+test("binds the live CLI graph to the fixture created by the runner", () => {
+  expect(sameScenarioFixture(baseline, { ...baseline, nodes: [...nodes].reverse() })).toBe(true)
+  expect(sameScenarioFixture(baseline, { ...baseline, nodes: nodes.map(node => ({ ...node, id: "other-" + node.id })) }))
+    .toBe(false)
+  expect(sameScenarioFixture(baseline, final)).toBe(false)
 })

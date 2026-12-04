@@ -159,13 +159,11 @@ export async function attempt(caseSha: string, caseId: "FILES-01" | "SCN-02" = "
         report.reasons = score.reasons
       } else {
         stage = "run installed CLI"
-        const response = await agent!.scenario(openingPrompt!, prompt)
+        const response = await agent!.scenario(openingPrompt!, prompt, prepared.graph)
         report.scenario.cli = { cliExitCode: response.cliExitCode, cliErrorCodes: [] }
         const { baseline, graph, wizardOpened, nodeActivity } = response.observation
-        if (!baseline || baseline.nodes.length !== prepared.graph.nodes.length ||
-          !prepared.graph.nodes.every(node => baseline.nodes.some(live => live.id === node.id && live.label === node.label)))
-          throw Error("Studio observer: different scenario opened in CLI")
-        if (!graph) throw Error("Studio observer: the final graph was not observed")
+        if (!baseline || !graph) throw Error("Studio observer: the final graph was not observed")
+        report.scenario.before = baseline
         const activity = { wizardOpened, nodeActivity }
         report.scenario.after = { after: graph, activity }
         const score = scoreScenarioLink(baseline, graph, activity)

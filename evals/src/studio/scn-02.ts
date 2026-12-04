@@ -25,6 +25,11 @@ export function validScenarioFixture(graph: GraphObservation) {
     startingPorts.every(port => graph.ports.filter(item => item === port).length === 1)
 }
 
+export function sameScenarioFixture(expected: GraphObservation, observed: GraphObservation) {
+  return validScenarioFixture(observed) && expected.nodes.length === observed.nodes.length &&
+    expected.nodes.every(node => observed.nodes.some(live => live.id === node.id && live.label === node.label))
+}
+
 export function scoreScenarioLink(before: GraphObservation, after: GraphObservation, activity: ActivityObservation | null): Score {
   if (!validScenarioFixture(before)) return { outcome: "ERROR", reasons: ["Unexpected starting graph"] }
   if (!activity) return { outcome: "ERROR", reasons: ["The live Studio session was not observed"] }

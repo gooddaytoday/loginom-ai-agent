@@ -160,7 +160,8 @@ function observeStudioGraph(key: string, nonce: string) {
       .some(element => element.getClientRects().length && page.getComputedStyle(element).visibility !== "hidden")
   }
   const publish = (stage: string) => {
-    const text = JSON.stringify({ baseline, graph: didSwitch ? null : graph, wizardOpened, nodeActivity })
+    const final = didSwitch ? null : read()
+    const text = JSON.stringify({ baseline, graph: final ?? (wizardOpened ? graph : null), wizardOpened, nodeActivity })
     const payload = page.btoa(String.fromCharCode(...new TextEncoder().encode(text)))
     page.document.title = "SCN02-" + nonce + "-" + stage + ":" + payload
     page.setTimeout(() => {

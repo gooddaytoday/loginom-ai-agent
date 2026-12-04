@@ -6,6 +6,7 @@ import { superviseProcess, type ProcessCleanup } from "../process-supervisor"
 import { assertNoDebuggers, sandboxCommand } from "../sandbox"
 import { runScenarioTui, withScenarioTerminal } from "./scn-02-cli"
 import type { openStudioDisplay } from "./scn-02-observer"
+import type { GraphObservation } from "./scn-02"
 
 export const model = "openai/gpt-6.2-sol"
 export const variant = "medium"
@@ -101,13 +102,13 @@ export async function prepareAgent(root: string, binary: string, account: Accoun
       "--variant", variant, "--dangerously-skip-permissions"], prompt, modelTimeoutMs)
     return readModelReply(result.stdout, result.exitCode)
   }
-  const scenario = async (openingPrompt: string, prompt: string) => {
+  const scenario = async (openingPrompt: string, prompt: string, fixture: GraphObservation) => {
     await mkdir(path.join(profile, "state"), { recursive: true, mode: 0o700 })
     await writeFile(path.join(profile, "state/model.json"), JSON.stringify({
       recent: [], favorite: [], variant: { [model]: variant },
     }), { mode: 0o600 })
     return runScenarioTui({
-      root, profile, model, variant, prompt, limitMs: modelTimeoutMs,
+      root, profile, model, variant, prompt, fixture, limitMs: modelTimeoutMs,
       start: (display, stdin, stdout, signal) =>
         invoke("model", [workspace, "--no-headless", "--model", model, "--dangerously-skip-permissions",
           "--prompt", openingPrompt], stdin, modelTimeoutMs, { display, stdout, signal }),
