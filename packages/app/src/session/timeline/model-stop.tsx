@@ -101,6 +101,29 @@ export function stopReason(error: SessionMessageAssistant["error"]): StopReason 
   return Object.entries(stopReasons).find(([code]) => code === error?.type)?.[1]
 }
 
+const providerCode = Schema.Union([
+  Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_.-]*$/i)),
+  Schema.Int,
+])
+const decodeProviderCodes = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.optional(Schema.Struct({ code: Schema.optional(Schema.Unknown) })),
+      code: Schema.optional(Schema.Unknown),
+    }),
+  ),
+)
+const decodeProviderCode = Schema.decodeUnknownOption(providerCode)
+
+function modelStopCode(error: NonNullable<SessionMessageAssistant["error"]>) {
+  const codes = Option.getOrUndefined(decodeProviderCodes(error.response?.body))
+  return (
+    Option.getOrUndefined(decodeProviderCode(codes?.error?.code)) ??
+    Option.getOrUndefined(decodeProviderCode(codes?.code)) ??
+    error.status
+  )
+}
+
 export function ModelRetry(props: { attempt: number; seconds: number; message: string }) {
   const language = useLanguage()
   const text = () =>
@@ -119,7 +142,7 @@ export function ModelRetry(props: { attempt: number; seconds: number; message: s
 
 export function ModelStop(props: {
   reason: StopReason
-  error: string
+  error: NonNullable<SessionMessageAssistant["error"]>
   model: ModelRef | undefined
   modelName: string
   resetAt?: number
@@ -150,9 +173,11 @@ export function ModelStop(props: {
   })
 
   async function copyError() {
-    if (platform.writeClipboardText) return platform.writeClipboardText(props.error)
+    const code = modelStopCode(props.error)
+    const text = code === undefined ? reason() : `${reason()}\n${code}`
+    if (platform.writeClipboardText) return platform.writeClipboardText(text)
 
-    if (!(await writeClipboard(props.error))) throw new Error(language.t("common.requestFailed"))
+    if (!(await writeClipboard(text))) throw new Error(language.t("common.requestFailed"))
   }
 
   async function run(work: () => Promise<void>) {

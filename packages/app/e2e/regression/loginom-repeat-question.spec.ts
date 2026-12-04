@@ -29,8 +29,16 @@ const hint = "Проверь только заголовок"
 
 const decodeReply = Schema.decodeUnknownSync(Schema.Struct({ answer: Form.Answer }))
 
-const scenarios: { width: number; newTimeline: boolean; answer: FormAnswer; button: string; calls: number }[] = [
+const scenarios: {
+  width: number
+  newTimeline: boolean
+  answer: FormAnswer
+  button: string | RegExp
+  calls: number
+  locale?: "en"
+}[] = [
   { width: 1280, newTimeline: false, answer: { decision: "continue" }, button: "Продолжить", calls: 3 },
+  { width: 1440, newTimeline: false, answer: { decision: "continue" }, button: /^(Continue|Продолжить)$/, calls: 3, locale: "en" },
   { width: 390, newTimeline: true, answer: { decision: "stop" }, button: "Остановить", calls: 2 },
   { width: 390, newTimeline: false, answer: { decision: "hint", hint }, button: "Отправить", calls: 2 },
 ]
@@ -122,14 +130,19 @@ for (const scenario of scenarios) {
         reply.resolve({ status: "answered", answer: decodeReply(request.body).answer })
       },
       seed: {
-        locale: "ru",
+        locale: scenario.locale ?? "ru",
         settings: { general: { newTimeline: scenario.newTimeline, timelineDetail: timelinePresets[2].value } },
       },
     })
+    const initialForms = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" && new URL(response.url()).pathname === `/api/session/${sessionID}/form`,
+    )
     await page.goto(sessionHref(sessionID))
     await transport.waitForConnection()
     await expectSessionTitle(page, title)
     await expect(page.getByText(user.text)).toBeVisible()
+    await (await initialForms).finished()
 
     const row = page.locator('[data-component="tool-group-row"]')
     await expect(row).toHaveCount(0)
@@ -154,21 +167,30 @@ for (const scenario of scenarios) {
     const dock = page.locator('[data-component="session-composer-dock"]')
     const question = dock.locator('[data-component="dock-prompt"][data-kind="question"]')
     await expect(question).toHaveCount(1)
-    await expect(question.getByText(/Агент собирается в третий раз/)).toBeVisible()
+    if (scenario.locale === "en") {
+      await expect(question.getByText("Repeated action", { exact: true })).toBeVisible()
+      await expect(
+        question.getByText("The agent is about to run “Apply Loginom node settings” for the third time with the same settings."),
+      ).toBeVisible()
+    } else {
+      await expect(question.getByText(/Агент собирается в третий раз/)).toBeVisible()
+    }
     await expect(dock.locator('[data-component="composer"]')).toHaveCount(0)
     await expect(row).toHaveCount(1)
-    await expect(row).toHaveText(summary)
+    await expect(row).toHaveText(
+      scenario.locale === "en" ? "The agent ran “Apply Loginom node settings” twice with the same settings" : summary,
+    )
 
     for (const id of calls) await expect(page.locator(`[data-timeline-part-id="${id}"]`)).toHaveCount(0)
-    await expect(question.getByRole("button", { name: "Продолжить" })).toBeVisible()
-    await expect(question.getByRole("button", { name: "Остановить" })).toBeVisible()
-
-    const send = question.getByRole("button", { name: "Отправить" })
-    await expect(send).toBeDisabled()
+    if (scenario.locale !== "en") {
+      await expect(question.getByRole("button", { name: "Продолжить" })).toBeVisible()
+      await expect(question.getByRole("button", { name: "Остановить" })).toBeVisible()
+      await expect(question.getByRole("button", { name: "Отправить" })).toBeDisabled()
+    }
 
     if (scenario.answer.decision === "hint") {
       await question.getByRole("textbox", { name: "Подсказать агенту" }).fill(hint)
-      await expect(send).toBeEnabled()
+      await expect(question.getByRole("button", { name: "Отправить" })).toBeEnabled()
     }
 
     await page.screenshot({ path: info.outputPath(`repeat-question-${scenario.width}.png`) })

@@ -4,34 +4,36 @@ import type { Info, ToolContext, ToolDomain } from "@opencode/plugin/promise/too
 import { Form } from "@opencode/schema/form"
 import { Tool } from "@opencode/schema/tool"
 import { isRecord } from "@opencode/util/record"
+import { repeatQuestion as en } from "./en"
+import { repeatQuestion as ru } from "./ru"
 
 const stopped = "Остановлено: третий одинаковый вызов подряд. Не повторяй его с теми же параметрами."
 
-const stepNames = new Map([
-  ["loginom_dock_action_run", "запуск операции Loginom"],
-  ["loginom_dock_artifact_deliver", "доставку файла в Loginom"],
-  ["loginom_dock_artifact_delivery_cancel", "отмену доставки файла"],
-  ["loginom_dock_artifact_delivery_resume", "возобновление доставки файла"],
-  ["loginom_dock_artifact_upload", "загрузку файла в Loginom"],
-  ["loginom_dock_browser_recovery", "восстановление в браузере"],
-  ["loginom_dock_clipboard_transfer", "копирование и вставку данных"],
-  ["loginom_dock_node_apply", "применение настроек узла Loginom"],
-  ["loginom_dock_node_cancel", "отмену операции над узлом"],
-  ["loginom_dock_node_delete", "удаление узла Loginom"],
-  ["loginom_dock_node_resume", "возобновление операции над узлом"],
-  ["loginom_dock_node_stop", "остановку выполнения узла"],
-  ["loginom_dock_operation_recover", "восстановление операции Loginom"],
-  ["loginom_dock_ui_action", "действие в окне Loginom"],
-  ["loginom_browser_click", "нажатие на элемент в окне Loginom"],
-  ["loginom_browser_mouse_click_xy", "нажатие в окне Loginom"],
-  ["loginom_browser_drag", "перетаскивание элемента в окне Loginom"],
-  ["loginom_browser_mouse_drag_xy", "перетаскивание в окне Loginom"],
-  ["loginom_browser_type", "ввод текста в окне Loginom"],
-  ["loginom_browser_press_key", "нажатие клавиши в окне Loginom"],
-  ["loginom_browser_fill_form", "заполнение формы в окне Loginom"],
-  ["loginom_browser_select_option", "выбор значения в окне Loginom"],
-  ["loginom_browser_handle_dialog", "ответ на диалог Loginom"],
-  ["loginom_file_admit", "регистрацию файла для доставки в Loginom"],
+const stepNames = new Map<string, { ru: string; en: string }>([
+  ["loginom_dock_action_run", { ru: "запуск операции Loginom", en: "“Run Loginom operation”" }],
+  ["loginom_dock_artifact_deliver", { ru: "доставку файла в Loginom", en: "“Deliver file to Loginom”" }],
+  ["loginom_dock_artifact_delivery_cancel", { ru: "отмену доставки файла", en: "“Cancel file delivery”" }],
+  ["loginom_dock_artifact_delivery_resume", { ru: "возобновление доставки файла", en: "“Resume file delivery”" }],
+  ["loginom_dock_artifact_upload", { ru: "загрузку файла в Loginom", en: "“Upload file to Loginom”" }],
+  ["loginom_dock_browser_recovery", { ru: "восстановление в браузере", en: "“Recover in browser”" }],
+  ["loginom_dock_clipboard_transfer", { ru: "копирование и вставку данных", en: "“Copy and paste data”" }],
+  ["loginom_dock_node_apply", { ru: "применение настроек узла Loginom", en: "“Apply Loginom node settings”" }],
+  ["loginom_dock_node_cancel", { ru: "отмену операции над узлом", en: "“Cancel node operation”" }],
+  ["loginom_dock_node_delete", { ru: "удаление узла Loginom", en: "“Delete Loginom node”" }],
+  ["loginom_dock_node_resume", { ru: "возобновление операции над узлом", en: "“Resume node operation”" }],
+  ["loginom_dock_node_stop", { ru: "остановку выполнения узла", en: "“Stop node execution”" }],
+  ["loginom_dock_operation_recover", { ru: "восстановление операции Loginom", en: "“Recover Loginom operation”" }],
+  ["loginom_dock_ui_action", { ru: "действие в окне Loginom", en: "“Act in Loginom window”" }],
+  ["loginom_browser_click", { ru: "нажатие на элемент в окне Loginom", en: "“Click Loginom element”" }],
+  ["loginom_browser_mouse_click_xy", { ru: "нажатие в окне Loginom", en: "“Click in Loginom”" }],
+  ["loginom_browser_drag", { ru: "перетаскивание элемента в окне Loginom", en: "“Drag Loginom element”" }],
+  ["loginom_browser_mouse_drag_xy", { ru: "перетаскивание в окне Loginom", en: "“Drag in Loginom”" }],
+  ["loginom_browser_type", { ru: "ввод текста в окне Loginom", en: "“Type in Loginom”" }],
+  ["loginom_browser_press_key", { ru: "нажатие клавиши в окне Loginom", en: "“Press key in Loginom”" }],
+  ["loginom_browser_fill_form", { ru: "заполнение формы в окне Loginom", en: "“Fill Loginom form”" }],
+  ["loginom_browser_select_option", { ru: "выбор значения в окне Loginom", en: "“Select value in Loginom”" }],
+  ["loginom_browser_handle_dialog", { ru: "ответ на диалог Loginom", en: "“Answer Loginom dialog”" }],
+  ["loginom_file_admit", { ru: "регистрацию файла для доставки в Loginom", en: "“Register file for delivery to Loginom”" }],
 ])
 
 const pollingTools = new Set([
@@ -146,20 +148,32 @@ export function repeatGuard(options: {
               signal.throwIfAborted()
               const group = {
                 ...member(streak, formID).timelineGroup,
-                summary: `Агент дважды вызвал ${action} с теми же параметрами`,
+                summary: ru.summary.replace("{{action}}", action.ru),
               }
-              metadata = { timelineGroup: group }
+              metadata = {
+                timelineGroup: { ...group, translations: { en: en.summary.replace("{{action}}", action.en) } },
+              }
               waiting.set(session, { streak, formID })
               await call.progress(metadata)
               const reply = await options.ask(
                 {
                   id: formID,
-                  title: "Повтор действия",
+                  title: ru.title,
                   metadata: {
                     kind: "question",
                     loginomRepeat: true,
                     timelineGroup: group,
-                    message: `Агент собирается в третий раз вызвать ${action} с теми же параметрами.`,
+                    message: ru.message.replace("{{action}}", action.ru),
+                    translations: {
+                      en: {
+                        title: en.title,
+                        message: en.message.replace("{{action}}", action.en),
+                        fields: {
+                          decision: { options: { continue: en.continue, stop: en.stop, hint: en.hint } },
+                          hint: { title: en.hintTitle },
+                        },
+                      },
+                    },
                   },
                   fields: [
                     {
@@ -167,15 +181,15 @@ export function repeatGuard(options: {
                       type: "string",
                       required: true,
                       options: [
-                        { value: "continue", label: "Продолжить" },
-                        { value: "stop", label: "Остановить" },
-                        { value: "hint", label: "Подсказать агенту" },
+                        { value: "continue", label: ru.continue },
+                        { value: "stop", label: ru.stop },
+                        { value: "hint", label: ru.hint },
                       ],
                     },
                     {
                       key: "hint",
                       type: "string",
-                      title: "Подсказать агенту (необязательно)",
+                      title: ru.hintTitle,
                     },
                   ],
                 },
