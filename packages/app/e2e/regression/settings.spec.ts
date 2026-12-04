@@ -2029,8 +2029,16 @@ test("a settings page survives refresh", async ({ page }) => {
   const narrow = await trigger.isVisible()
   await expect(page).toHaveURL("/settings?tab=appearance")
   await page.reload()
-  if (narrow) await expect(trigger).toHaveAccessibleName("Appearance")
-  else await expect(settings.getByRole("tab", { name: "Appearance", exact: true })).toHaveAttribute("aria-selected", "true")
+  if (narrow) {
+    await expect(trigger).toHaveAccessibleName("Appearance")
+    await trigger.click()
+    await expect(settingsMenu(settings).getByRole("menuitemradio", { name: "Appearance", exact: true })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    )
+  } else {
+    await expect(settings.getByRole("tab", { name: "Appearance", exact: true })).toHaveAttribute("aria-selected", "true")
+  }
   await expect(page).toHaveURL("/settings?tab=appearance")
 })
 
@@ -2569,12 +2577,18 @@ test("a second page delivers a notification when the first closes the conversati
     await expect.poll(pending).toContain("opencode:notification-delivery")
     await secondEvents.send(idle)
     await expect.poll(pending).toContainEqual(expect.stringMatching(/:system:.*evt_shared_conversation_idle$/))
-    const firstTabs = (await openMobileTabs(page)) ?? page
+    const firstDrawer = await openMobileTabs(page)
+    const firstTabs = firstDrawer ?? page
     await firstTabs
       .locator("[data-titlebar-tab-slot]")
       .filter({ has: tab(page) })
       .getByRole("button", { name: "Close tab" })
       .click()
+    if (firstDrawer) {
+      await expect(firstDrawer).toBeHidden()
+      await openMobileTabs(page)
+      await expect(firstDrawer).toBeVisible()
+    }
     await expect(tab(firstTabs)).toHaveCount(0)
     const secondTabs = (await openMobileTabs(second)) ?? second
     await expect(tab(secondTabs)).toBeVisible()
@@ -4612,20 +4626,34 @@ test("providers: Back during a pending API key request does not report the provi
   await expect(dialog.getByPlaceholder("API key")).toHaveValue("")
 })
 
-test("providers: the free model picker lists Go without a subscription offer", async ({ page }) => {
+test("providers: the free model picker lists Go without a subscription offer", async ({ page }, info) => {
+  const narrow = (page.viewportSize()?.width ?? 1440) < 768
   const view = await openSession(page, { name: "FreeTier", integrations: consoleIntegrations })
   await expect(view.editor).toBeVisible()
   await page.locator('[data-action="composer-model"]').click()
   const models = page.getByRole("dialog", { name: "Select model", exact: true })
-  const drawer = models.locator('[data-slot="model-selector-drawer"]')
-  const freeModels = models.getByText("Free models provided by OpenCode", { exact: true })
-  await expect(drawer.or(freeModels)).toBeVisible()
-  if (await drawer.isVisible()) {
+  if (narrow) {
+    const drawer = models.locator('[data-slot="model-selector-drawer"]')
     await expect(drawer.getByRole("heading", { name: "OpenCode Free", exact: true })).toBeVisible()
     await expect(drawer.getByRole("button", { name: "Test Free", exact: true })).toBeVisible()
+    const go = drawer.getByRole("button", { name: "OpenCode Go", exact: true })
+    await expectTargetSize(go)
+    await go.scrollIntoViewIfNeeded()
+    await expect(go).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: info.outputPath("free-model-picker-390.png"), animations: "disabled" })
+    await go.click()
+    await expect(models).toBeHidden()
+    const setup = page.getByRole("dialog", { name: "Connect OpenCode Go", exact: true })
+    await expect(setup.getByPlaceholder("API key")).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(setup).toBeHidden()
+    await expect(page.locator('[data-action="composer-model"]')).toBeFocused()
+    await page.locator('[data-action="composer-model"]').click()
     await drawer.getByRole("button", { name: "Connect model…", exact: true }).click()
   } else {
+    await expect(models.getByText("Free models provided by OpenCode", { exact: true })).toBeVisible()
     await expect(models.getByRole("button", { name: "OpenCode Go", exact: true })).toBeVisible()
+    await page.screenshot({ path: info.outputPath("free-model-picker-1440.png"), animations: "disabled" })
     await models.getByRole("button", { name: "More providers", exact: true }).click()
   }
   const providers = page.getByRole("dialog", { name: "Connect provider", exact: true })
@@ -4659,9 +4687,9 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
     await page.locator('[data-action="composer-model"]').click()
     const models = page.getByRole("dialog", { name: "Выбрать модель", exact: true })
 
+    await expect(models.getByRole("button", { name: "OpenAI", exact: true })).toBeVisible()
+    await expect(models.locator("[data-provider-id]")).toHaveCount(1)
     if (viewport.width === 1280) {
-      await expect(models.getByRole("button", { name: "OpenAI", exact: true })).toBeVisible()
-      await expect(models.locator("[data-provider-id]")).toHaveCount(1)
       await page.screenshot({ path: info.outputPath("model-policy-1280.png"), animations: "disabled" })
     }
 
@@ -4684,6 +4712,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
 }
 
 test("providers: a policy edit refreshes the open picker and disables its old keyboard selection", async ({ page }) => {
+  const narrow = (page.viewportSize()?.width ?? 1440) < 768
   const openAI = { id: "openai", name: "OpenAI", methods: [{ type: "key" }], connections: [] } satisfies IntegrationInfo
   let denied = false
 
@@ -4694,7 +4723,7 @@ test("providers: a policy edit refreshes the open picker and disables its old ke
 
   await page.locator('[data-action="composer-model"]').click()
   const models = page.getByRole("dialog", { name: "Select model", exact: true })
-  await models.getByRole("button", { name: /^(More providers|Connect model…)$/ }).click()
+  await models.getByRole("button", { name: narrow ? "Connect model…" : "More providers", exact: true }).click()
   const picker = page.getByRole("dialog", { name: "Connect provider", exact: true })
   const provider = picker.getByRole("button", { name: "OpenAI", exact: true })
   const search = picker.getByRole("searchbox", { name: "Search providers" })
