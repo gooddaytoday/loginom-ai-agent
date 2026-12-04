@@ -586,6 +586,10 @@ for (const newTimeline of [false, true]) {
       await timeline.send(status("idle"))
       await expect(schema).toBeVisible()
       await expect(prompt).toBeFocused()
+
+      await timeline.send(status("busy"))
+      await expect(card).toHaveCount(0)
+      await expect(prompt).toBeFocused()
       await expect(prompt).toHaveText("Сохранить фокус")
     })
 
