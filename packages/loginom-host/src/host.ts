@@ -1060,6 +1060,8 @@ export async function createLoginomHost(options: {
   function preparePackageViewShutdown() {
     if (preparingShutdown) return preparingShutdown
     closingPackages = true
+    // With no package windows, the Host can cancel pending Runtime startup in the close handler.
+    if ([...generations.values()].every(({ packageViews }) => packageViews.size === 0)) return true
     return preparingShutdown = Promise.race([closePackageViews(), setTimeout(8000, false, { ref: false })]).then((closed) => {
       if (!closed && !windows.closing) closingPackages = false
       return closed
@@ -1329,7 +1331,8 @@ export async function createLoginomHost(options: {
       return result.value
     },
     async close() {
-      if (!await preparePackageViewShutdown()) throw Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
+      const prepared = preparePackageViewShutdown()
+      if (prepared !== true && !await prepared) throw Error("LOGINOM_PACKAGE_VIEW_CLOSE_BLOCKED")
       beginClose()
       await verifiedResources
       await Promise.allSettled([...dashboardOperations.values(), packageTail])
