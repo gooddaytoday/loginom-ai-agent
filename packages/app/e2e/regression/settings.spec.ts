@@ -225,7 +225,7 @@ test("diagnostics keeps the unsent composer model for status and download and ex
           model: { id, available: true },
           help: true,
           catalog: { bundled: true, source: "notConnected" },
-          policy: { state: "invalid", issue: calls.length > 1 ? "channel" : "syntax" },
+          policy: { state: "invalid", issue: calls.length > 1 ? "network" : "syntax" },
           policyFile,
           network: "device",
         },
@@ -252,7 +252,7 @@ test("diagnostics keeps the unsent composer model for status and download and ex
   await expect(settings.getByText(`В файле политики ошибка синтаксиса JSON. Попросите администратора проверить файл: ${policyFile}`)).toBeVisible()
 
   await settings.getByRole("button", { name: "Проверить всё", exact: true }).click()
-  const reason = settings.getByText(`Укажите в channel значение stable или unstable. Попросите администратора проверить файл: ${policyFile}`)
+  const reason = settings.getByText(`Укажите в network значение online, intranet или device. Попросите администратора проверить файл: ${policyFile}`)
   await expect(reason).toBeVisible()
   const downloaded = page.waitForEvent("download")
   await settings.getByRole("button", { name: "Сохранить отчёт для администратора", exact: true }).click()

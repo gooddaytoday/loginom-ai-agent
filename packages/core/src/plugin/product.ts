@@ -251,7 +251,7 @@ export function configured(allowed = true) {
       Effect.gen(function* () {
         const global = yield* Global.Service
         const network = yield* Effect.promise(() => ServiceHost.networkMode(global.config))
-        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network === "device", ownSkills: ownSkillsProfile() })
+        return Policy.of({ packagesAllowed: allowed, terminalDisabled: network !== "online", ownSkills: ownSkillsProfile() })
       }),
     ),
     deps: [Global.node],

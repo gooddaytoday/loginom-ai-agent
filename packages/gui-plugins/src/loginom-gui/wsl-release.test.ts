@@ -146,6 +146,7 @@ test.each([
 
   const settings = readUpdateSettings({
     policyPath,
+    network: input.source === "feedUrl" ? "device" : undefined,
     s3Path,
     feed: "https://bucket.store.example.test/",
     github: null,

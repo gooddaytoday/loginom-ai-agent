@@ -568,7 +568,7 @@ export default {
   "diagnostics.policyIssue.updates": "Set updates to on or off.",
   "diagnostics.policyIssue.channel": "Set channel to stable or unstable.",
   "diagnostics.policyIssue.feedUrl": "Set feedUrl to an HTTPS address without credentials, a query, or a fragment.",
-  "diagnostics.policyIssue.network": "Set network to online or device.",
+  "diagnostics.policyIssue.network": "Set network to online, intranet, or device.",
   "diagnostics.policyPresent": "The policy file is available.",
   "diagnostics.policyAbsent": "No policy file. You manage your settings.",
   "diagnostics.unknown": "No data. Check whether the agent service is running.",

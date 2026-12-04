@@ -42,11 +42,9 @@ export function parseUpdateAdminPolicy(value: unknown): UpdateAdminPolicy {
   return { updates, channel, feedUrl, network }
 }
 
-/** An undefined policy means it could not be read or validated. An absent policy is an empty object. */
+/** When policy has no mode, use the profile. An unreadable or invalid policy closes the network. */
 export function resolveUpdateNetwork(profile: Mode, policy: UpdateAdminPolicy | undefined): Mode {
-  if (!policy || profile === "device" || policy.network === "device") return "device"
-  if (profile === "intranet" || policy.network === "intranet") return "intranet"
-  return "online"
+  return policy ? policy.network ?? profile : "device"
 }
 
 export function resolveUpdateSettings(input: {

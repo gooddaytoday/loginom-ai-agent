@@ -82,10 +82,9 @@ export async function notify(input: {
     await fs.writeFile(marker, JSON.stringify({ checkedAt: now }), { mode: 0o600, signal })
     signal.throwIfAborted()
     // Bun fetch uses the same HTTP(S)_PROXY / NO_PROXY environment as the rest of the CLI.
-    const [bytes, signature] = await Promise.all([
-      readFeed(new URL("cli.json", base), signal, 64 * 1024, input.request),
-      readFeed(new URL("cli.json.sig", base), signal, 1024, input.request),
-    ])
+    const policyBase = source.kind === "policy" ? source.base : undefined
+    const read = (file: string, limit: number) => readFeed(new URL(file, base), signal, limit, policyBase, input.request)
+    const [bytes, signature] = await Promise.all([read("cli.json", 64 * 1024), read("cli.json.sig", 1024)])
     if (!verifyUpdateSignature(bytes, signature.toString("utf8"), input.publicKeys)) return
 
     const manifest: unknown = JSON.parse(bytes.toString("utf8"))
@@ -137,9 +136,22 @@ async function readFeed(
   url: URL,
   signal: AbortSignal,
   limit: number,
+  policyBase: string | undefined,
   request: (url: URL, init: RequestInit) => Promise<Response> = fetch,
 ) {
-  const response = await request(url, { signal, redirect: "error", headers: { "Cache-Control": "no-cache" } })
+  const init: RequestInit = { signal, redirect: policyBase ? "manual" : "error", headers: { "Cache-Control": "no-cache" } }
+  let response = await request(url, init)
+  for (let redirects = 0; policyBase && [301, 302, 303, 307, 308].includes(response.status); redirects++) {
+    const location = response.headers.get("location")
+    const target = location && URL.parse(location, url)
+    await response.body?.cancel()
+    if (!target || redirects >= 5 || !policyFeedTargetAllowed(target, policyBase))
+      throw new Error("Update feed redirect rejected")
+
+    signal.throwIfAborted()
+    url = target
+    response = await request(url, init)
+  }
   if (!response.ok || !response.body) throw new Error("Update feed unavailable")
   const chunks: Uint8Array[] = []
   const state = { size: 0 }

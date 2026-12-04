@@ -89,7 +89,7 @@ test("diagnostics distinguishes missing, readable and invalid administrator poli
   expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "feedUrl" })
   expect(await policyStatus(dirname(file))).toEqual({ state: "invalid", issue: "unreadable" })
 })
-test("Host diagnostics and downloads use the machine policy and honor profile restrictions", async () => {
+test("Host diagnostics use the machine mode when present and the profile otherwise", async () => {
   const config = profile().root
   const file = join(config, "policy.json")
   expect(await effectiveNetwork(config, file)).toBe("online")
@@ -98,8 +98,12 @@ test("Host diagnostics and downloads use the machine policy and honor profile re
   expect(await policyStatus(file)).toEqual({ state: "present" })
   const settings = join(config, "loginom-ai-agent.json")
   put(settings, '{"network":"device"}')
-  expect(await effectiveNetwork(config, file)).toBe("device")
-  put(settings, '{"network":"online"}')
+  expect(await effectiveNetwork(config, file)).toBe("intranet")
+  put(settings, '{"network":"intranet"}')
+  put(file, '{"network":"online"}')
+  expect(await effectiveNetwork(config, file)).toBe("online")
+  put(file, '{}')
+  expect(await effectiveNetwork(config, file)).toBe("intranet")
   put(file, '{"network":"device"}')
   expect(await effectiveNetwork(config, file)).toBe("device")
   put(file, '{"network":"intranet","feedUrl":"http://updates.example.test/feed/"}')

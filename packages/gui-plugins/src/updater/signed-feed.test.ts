@@ -90,8 +90,8 @@ test.each([
     error: "POLICY_INVALID",
   },
   {
-    name: "machine intranet policy offers the signed update from its feed only",
-    network: "online",
+    name: "machine intranet policy overrides a device profile and offers the signed update from its feed only",
+    network: "device",
     githubStatus: 200,
     policy: { network: "intranet", feedUrl: override },
     path: "/alternate/stable",
@@ -105,6 +105,13 @@ test.each([
     name: "machine intranet policy with an invalid feed blocks built-in sources",
     policy: { network: "intranet", feedUrl: "http://admin.example.test/feed" },
     error: "POLICY_INVALID",
+  },
+  {
+    name: "machine online policy overrides an intranet profile and uses the built-in feed",
+    network: "intranet",
+    policy: { network: "online" },
+    path: "/updates/stable",
+    offered: nextVersion,
   },
   { name: "the imported preference is used", preference: "unstable", path: "/updates/unstable", offered: nextVersion },
   {

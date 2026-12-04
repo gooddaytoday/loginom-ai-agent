@@ -598,7 +598,7 @@ describe("product defaults of the server", () => {
     expect(result.value).toMatchObject({ report: { model: "[redacted]" }, preview: { model: "[redacted]" } })
   }, 60_000)
 
-  test("all working directories use the server's startup terminal policy until restart", async () => {
+  test.each(["device", "intranet"] as const)("all working directories use the %s terminal policy until restart", async (network) => {
     const root = await temporary("cli-terminal-mode-")
     const first = path.join(root, "first")
     const second = path.join(root, "second")
@@ -621,9 +621,12 @@ describe("product defaults of the server", () => {
       return { disabled: status.output.disabled, effect: permission.data.effect }
     }
 
-    await write("device")
+    await write(network)
     const closed = await serve(root, async (call) => {
       expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
+      const location = `location[directory]=${encodeURIComponent(first)}`
+      const diagnostics = await call("POST", `/api/rpc/loginom.diagnostics/status?${location}`, { input: { check: false } })
+      expect(diagnostics.output.network).toBe(network)
       await write("online")
       expect(await policy(call, first)).toEqual({ disabled: true, effect: "deny" })
       expect(await policy(call, second)).toEqual({ disabled: true, effect: "deny" })

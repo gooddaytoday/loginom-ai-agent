@@ -574,7 +574,7 @@ export default {
   "diagnostics.policyIssue.updates": "Укажите в updates значение on или off.",
   "diagnostics.policyIssue.channel": "Укажите в channel значение stable или unstable.",
   "diagnostics.policyIssue.feedUrl": "Укажите в feedUrl адрес HTTPS без данных для входа, запроса и фрагмента.",
-  "diagnostics.policyIssue.network": "Укажите в network значение online или device.",
+  "diagnostics.policyIssue.network": "Укажите в network значение online, intranet или device.",
   "diagnostics.policyPresent": "Файл политики доступен.",
   "diagnostics.policyAbsent": "Файла политики нет — настройки задаёте вы.",
   "diagnostics.unknown": "Нет данных. Проверьте, работает ли служба агента.",
