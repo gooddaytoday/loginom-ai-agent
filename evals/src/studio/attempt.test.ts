@@ -111,6 +111,38 @@ test("retains the session, exact input and Studio fixture when the archive canno
   }
 })
 
+test("retains attempt evidence and skips Studio cleanup when a connection is pending", async () => {
+  const fixtures = await mkdtemp(path.join(tmpdir(), "studio-pending-connection-"))
+  const local = path.join(fixtures, "owned-attempt")
+  const profile = path.join(local, "profile")
+  const archive = path.join(fixtures, "history", "owned-attempt")
+  const pending = "loginom/connection/pending.json"
+  const db = "data/loginom-ai-agent.db"
+  const wal = `${db}-wal`
+  const input = JSON.stringify({ prompt: "Copy the original file", csv: "YSxiDQo=" })
+  try {
+    await Promise.all([path.join(profile, "data"), path.dirname(path.join(profile, pending))]
+      .map(directory => mkdir(directory, { recursive: true, mode: 0o700 })))
+    await writeFile(path.join(local, "studio-eval-input.json"), input, { mode: 0o600 })
+    await writeFile(path.join(profile, db), "synthetic database")
+    await writeFile(path.join(profile, wal), "synthetic wal")
+    await writeFile(path.join(profile, pending), '{"secrets":"synthetic"}', { mode: 0o600 })
+
+    let studioCalled = false
+    const result = await settleAttemptResources(local, async () => (studioCalled = true))
+    expect(result.cleanup).toEqual({ studioFolder: false, localAttempt: false })
+    expect(studioCalled).toBe(false)
+    expect(await readdir(archive)).toEqual([])
+    expect(await readdir(path.join(fixtures, "archive-journals"))).toEqual([])
+    expect(await Bun.file(path.join(local, "studio-eval-input.json")).text()).toBe(input)
+    expect(await Bun.file(path.join(profile, db)).text()).toBe("synthetic database")
+    expect(await Bun.file(path.join(profile, wal)).text()).toBe("synthetic wal")
+    expect(await Bun.file(path.join(profile, pending)).exists()).toBe(true)
+  } finally {
+    await rm(fixtures, { recursive: true, force: true })
+  }
+})
+
 test("resumes a split transaction in the original archive before cleaning up Studio", async () => {
   const fixtures = await mkdtemp(path.join(tmpdir(), "studio-history-test-"))
   const local = path.join(fixtures, "owned-attempt")

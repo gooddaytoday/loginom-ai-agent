@@ -23,6 +23,7 @@ const retainedProfileFiles = new Set([
   "config/config.json", "config/.gitignore", "loginom/connection/connection.json", "cache/models.json", "state/model.json",
 ])
 export const connectionGenerations = "loginom/connection/generations"
+export const pendingConnection = "loginom/connection/pending.json"
 export function isTemporaryConnectionCredential(relative: string) {
   return /^loginom\/connection\/(?:connection|pending)\.json\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/u.test(relative)
 }
@@ -61,7 +62,7 @@ export async function assertProfileSettled(profile: string) {
     if (error.code === "ENOENT") return []
     throw error
   })
-  const pending = await lstat(path.join(profile, "loginom/connection/pending.json")).catch((error: NodeJS.ErrnoException) => {
+  const pending = await lstat(path.join(profile, pendingConnection)).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined
     throw error
   })
