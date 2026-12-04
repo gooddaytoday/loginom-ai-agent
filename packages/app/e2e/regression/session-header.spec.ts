@@ -1,7 +1,7 @@
 import type { SessionMessageInfo } from "@opencode/client/promise"
 import { idleLoginomHeaderRpc, openLoginomWindowFixture } from "../utils/loginom-windows"
 import { expect, test, type Page } from "@playwright/test"
-import { holdRoute, NO_PROVIDER, REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
+import { holdRoute, NO_PROVIDER, project, REMOTE_SERVER, seed, SERVER, sessionHref, T0 } from "../utils/app"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { reviewTabs } from "../utils/side-panel"
 import { chooseUserMessageAction, openUserMessageMenu, userMessage, userText } from "../utils/timeline"
@@ -1463,6 +1463,56 @@ for (const { width, focused } of [
     await trigger.press("ArrowDown")
     await page.getByRole("menu", { name, exact: true }).getByRole("menuitem", { name, exact: true }).click()
     await expect(page.getByRole("tab", { name: "Разговоры", exact: true })).toBeVisible()
+  })
+}
+
+for (const width of [1440, 390]) {
+  test(`project archival restores focus from the workspace submenu at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    const checkout = "reports-checkout"
+    const directory = `C:/OpenCode/${checkout}`
+    const sessionID = "ses_reports"
+    const name = "Отчёты"
+    const reports = project({ id: "proj_reports", name, directory })
+    const { push } = await mockWorkspace(page, {
+      name,
+      directory,
+      project: reports,
+      sessions: [{ id: sessionID }],
+      onRpc: idleLoginomHeaderRpc,
+      seed: { locale: "ru", storage: { "opencode.e2e.loginom-navigation": "1" } },
+    })
+    const desktop = new URLSearchParams({
+      server: SERVER,
+      mode: "stopped",
+      path: sessionHref(sessionID, "sidecar"),
+      loginomWindow: "taskbar",
+    })
+    await page.goto(`/e2e/utils/settings-wsl.html?${desktop}`)
+
+    const location = page.locator(width === 390 ? '[data-slot="session-location-bar"]' : "[data-session-title]")
+    const projectButton = location.locator('button[data-slot="session-location-project"]')
+    const menuButton = location.locator('[data-slot="session-location-trigger"]')
+    const menu = page.getByRole("menu", { name, exact: true })
+    const workspace = menu.getByRole("menuitem", { name: "Локальный репозиторий", exact: true })
+    const newWorkspace = page.getByRole("menuitem", { name: "Новое рабочее пространство", exact: true })
+    await expect(projectButton).toHaveAccessibleName(name)
+    await menuButton.press("ArrowDown")
+    await workspace.press("ArrowRight")
+    await expect(newWorkspace).toBeFocused()
+
+    await push([
+      {
+        type: "project.updated",
+        id: "evt_reports_archived",
+        created: T0 + 1,
+        data: { ...reports, time: { ...reports.time, archived: T0 + 1 } },
+      },
+    ])
+
+    await expect(menu).toBeHidden()
+    await expect(newWorkspace).toBeHidden()
+    await expect(location.getByRole("button", { name: checkout, exact: true })).toBeFocused()
   })
 }
 
