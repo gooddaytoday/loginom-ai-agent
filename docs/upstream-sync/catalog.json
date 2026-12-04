@@ -279,12 +279,12 @@
         "packages/server/test/loginom-permissions.test.ts"
       ],
       "notes": {
-        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list. LAB-2987: save a replacement Loginom account after a slow check and ignore a superseded check. LAB-3125: Verify custom server setup under connection policy and after cold plugin activation in settings and the provider picker. LAB-2985: open Appearance and check its theme selector and links at 1440 and 390 pixels. LAB-2986: verify model server terminology, toast placement, status size, and focus on the first field when opening Settings from a conversation. LAB-3372: Check the narrow tab layout labels and the More providers target.",
+        "packages/app/e2e/regression/settings.spec.ts": "LAB-2456: verify the disabled terminal in a closed network and editable permissions while the product plugin activates. LAB-2613: verify wheel routing with the settings sidebar overflowing and after resizing so it fits. LAB-2676: Complete the settings integration, credential, MCP, skill, and plugin fixtures. LAB-2840: verify the provider recommendations in the model picker and its expanded list. LAB-2987: save a replacement Loginom account after a slow check and ignore a superseded check. LAB-3125: Verify custom server setup under connection policy and after cold plugin activation in settings and the provider picker. LAB-2985: open Appearance and check its theme selector and links at 1440 and 390 pixels. LAB-2986: verify model server terminology, toast placement, status size, and focus on the first field when opening Settings from a conversation. LAB-3372: Check the narrow tab layout labels and the More providers target. LAB-3325: Verify Escape on each visible settings tab and query clearing in Models and Shortcuts. Verify that Escape from the Providers dialog restores the original Connect button after a catalog refresh and verify both Escapes after Console OAuth at wide and narrow widths in Web and Desktop. Cover cancelling, denying and waiting on Console OAuth with lost focus, and verify focus transfer after API-key connections with delayed or empty model catalogs. Wait for the account menu and the removed OpenRouter row to leave before checking that Escape exits Settings. Verify that an open account menu still gets the first Escape after focus falls to the body.",
         "packages/core/src/managed-policy.ts": "LAB-3125: Evaluate one representative of each equivalent fixed-length resource class with the existing ordered policy decision.",
         "packages/util/src/wildcard.ts": "LAB-3125: Share wildcard normalization and optional trailing wildcard syntax with policy resource enumeration.",
-        "packages/app/src/settings/shell.tsx": "LAB-2986: focus the first visible enabled field when entering Settings from a conversation.",
+        "packages/app/src/settings/shell.tsx": "LAB-2986: focus the first visible enabled field when entering Settings from a conversation. LAB-3325: register Settings as the dialog focus fallback and handle Escape when its controls lose focus.",
         "packages/app/e2e/utils/mock-api.ts": "LAB-2456: return the server's rpc.unavailable error for a cold plugin. LAB-2676: Match mock JSON responses to the protocol by HTTP method and path.",
-        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types. LAB-2945: Report the requested page size to message list observers. LAB-2838: answer conversation-skill availability as the server does in a dashboard chat.",
+        "packages/app/e2e/utils/mock-server.ts": "LAB-2456: let settings tests model rpc.unavailable until plugin activation. LAB-2676: Check handler and seed responses against protocol and generated wire types. LAB-2945: Report the requested page size to message list observers. LAB-2838: answer conversation-skill availability as the server does in a dashboard chat. LAB-3325: allow the OAuth fixture to return failed attempts with a reason.",
         "packages/server/test/loginom-permissions.test.ts": "LAB-2456: verify that a closed network rejects a model shell call even with a saved profile permission."
       }
     },
@@ -600,7 +600,10 @@
         "packages/ui/src/context/dialog-machine.test.ts",
         "packages/ui/src/context/dialog-machine.ts",
         "packages/ui/src/overlays/dialog/dialog.tsx"
-      ]
+      ],
+      "notes": {
+        "packages/ui/src/overlays/dialog/dialog.tsx": "LAB-3325: use the stack's Escape handler after nested dismissable layers and keep standalone dialogs open during IME composition."
+      }
     },
     {
       "id": "CAT-34",
@@ -732,7 +735,7 @@
         "packages/app/src/runtime/plugin/session-close.ts": "LAB-3214: dispatch optional per-tree removal phases while preserving the original close guard (file classified in CAT-36).",
         "packages/app/src/runtime/server/runtime.tsx": "LAB-3214: gather close decisions for all requested session trees and distinguish a successful checked DELETE from an idempotent 404 before running post-removal decisions (file classified in CAT-22).",
         "packages/app/src/runtime/server/sync.tsx": "LAB-3214: evict a forgotten project from the visible project inventory and its query cache.",
-        "packages/app/e2e/regression/session-header.spec.ts": "C1.4b and LAB-2986: exercise sidebar menus, pinning and the full title on both window widths. LAB-3413: verify focus returns to the conversation actions button after cancelling rename or deletion.",
+        "packages/app/e2e/regression/session-header.spec.ts": "C1.4b and LAB-2986: exercise sidebar menus, pinning and the full title on both window widths. LAB-3413: verify focus returns to the conversation actions button after cancelling rename or deletion. LAB-3325: cancel a delete confirmation while its source menu still has focus.",
         "packages/app/e2e/regression/mobile-session.spec.ts": "LAB-3402: verify that the first tap on Home dismisses the tab context menu while keeping Tabs expanded, and that the second tap closes Tabs.",
         "packages/app/e2e/regression/loginom-close-conversation.spec.ts": "C1.4b and S10-11: verify that cancelling the unsaved package decision from the sidebar keeps the session (file classified in CAT-36). LAB-3214: verify that a failed DELETE keeps clean and unsaved packages open, that partial progress is shown, and that package cleanup failures after DELETE can be dismissed before the project dialog returns. LAB-3319: wait for the mobile drawer to finish closing before reopening it after cancellation. LAB-3364: verify keyboard and pointer access to sidebar actions, focus after Escape, and the narrow command palette delete action.",
         "packages/app/e2e/utils/settings-wsl.fixture.tsx": "C1.4b: simulate the sidebar change lock for desktop browser tests (file classified in CAT-14). LAB-3214: simulate project folder checks and removal.",
@@ -762,10 +765,19 @@
         "packages/app/src/shell/state/layout.test.ts", "packages/app/vite.config.ts",
         "packages/plugin/src/gui/host-apis.ts",
         "packages/ui/src/context/dialog.tsx",
+        "packages/ui/src/components/diagram-preview.tsx",
+        "packages/ui/src/components/image-preview.tsx",
         "packages/app/src/runtime/platform/pwa.ts", "packages/app/test-browser/pwa-route.test.ts",
         "packages/app/src/runtime/plugin/pages.tsx",
         "packages/app/component-tests/plugin-host.fixture.tsx", "packages/app/component-tests/plugin-host.spec.ts"
-      ]
+      ],
+      "notes": {
+        "packages/ui/src/context/dialog.tsx": "LAB-3325: route non-composing Escape to the top open dialog in bubbling order. Honor cancellation within it or from an overlay opened above it, including when focus is on the body during the key press. Restore focus to its opener or the registered useDialog().setFocusFallback surface. Let nested focus scopes restore their trigger.",
+        "packages/ui/src/components/diagram-preview.tsx": "LAB-3325: preserve the first Escape to reset zoom and then let the dialog stack dismiss the preview. Ignore Escape during IME composition.",
+        "packages/ui/src/components/image-preview.tsx": "LAB-3325: preserve the first Escape to reset zoom and then let the dialog stack dismiss the preview. Ignore Escape during IME composition.",
+        "packages/app/component-tests/dialog-focus.fixture.tsx": "LAB-3325: exercise modal and contained dialog stacks with nested overlays, an outside focus target and a removable opener.",
+        "packages/app/component-tests/focus-ring.spec.ts": "LAB-3325: verify Escape ordering, IME handling, opener focus and focus fallback after removal."
+      }
     },
     {
       "id": "CAT-16",
@@ -924,16 +936,18 @@
         "packages/app/src/settings/surface.tsx", "packages/app/src/settings/shell.tsx",
         "packages/app/src/settings/navigation.tsx", "packages/app/src/settings/general/general.tsx",
         "packages/app/src/settings/search-index.ts", "packages/app/src/settings/search-results.test.ts",
+        "packages/app/src/settings/search-field.tsx",
         "packages/app/src/settings/search-machine.test.ts",
         "packages/app/src/settings/model.tsx", "packages/app/src/settings/workspaces/project.tsx",
         "packages/app/src/session/commands/use-session-commands.tsx",
         "packages/app/src/runtime/plugin/settings-pages.ts", "packages/plugin/src/gui/registries.ts"
       ],
       "notes": {
+        "packages/app/src/settings/search-field.tsx": "LAB-3325: let Escape from an empty section filter reach the settings shell.",
         "packages/app/e2e/regression/settings.spec.ts": "Checks settings visibility, grouped navigation, and manual permission replies after the old shortcut or with saved auto-approval.",
         "packages/app/src/settings/surface.tsx": "C2.4: preserves the originating composer's effective model when opening settings.",
         "packages/app/src/shell/routes/session-ui-provider.tsx": "C2.4: supplies the originating composer's model selection to settings.",
-        "packages/app/e2e/regression/settings-search.spec.ts": "Checks navigation to every visible browser client control in the catalog and return from project settings opened through the command palette. LAB-3407 checks that search reveals the current version in Desktop Updates and omits it in Web.",
+        "packages/app/e2e/regression/settings-search.spec.ts": "Checks navigation to every visible browser client control in the catalog and return from project settings opened through the command palette. LAB-3407 checks that search reveals the current version in Desktop Updates and omits it in Web. LAB-3325: Expect Escape on an empty project filter to close Settings.",
         "packages/app/e2e/regression/multi-server.spec.ts": "Auto-approval scenarios require the product flag.",
         "packages/app/e2e/regression/session-request-docks.spec.ts": "The automatic retry scenario requires the product flag.",
         "packages/app/e2e/regression/tabs.spec.ts": "Attention scenarios that exercise automatic retries require the product flag."
@@ -992,8 +1006,11 @@
         "packages/app/src/shell/commands/dialog.tsx": "LAB-3372: Expose the entry type for narrow conversation result layout.",
         "packages/app/e2e/regression/command-palette.spec.ts": "LAB-3372: Verify that distinguishing conversation title endings fit at 360 and 390 px. LAB-3372: Exercise the complete 24-result audit and selecting the longer title after scrolling.",
         "packages/app/e2e/utils/narrow-layout.ts": "LAB-3372: Share viewport and geometry assertions for the narrow layout browser regressions.",
+        "packages/app/src/session/session-identity-header.tsx": "LAB-3325: Keep nested project labels in the breadcrumb and expose the full name on hover and keyboard focus.",
+        "packages/app/e2e/regression/session-header.spec.ts": "LAB-3325: Check the nested project name beside Files and steps with the panel open and closed at four widths, including accessible tooltips on Tab focus.",
+        "packages/ui/src/overlays/tooltip/tooltip.tsx": "LAB-3325: allow tooltips to follow keyboard focus inside their wrapper and expose a content ID for the focused control.",
         "packages/app/e2e/regression/timeline-cache.spec.ts": "LAB-3233: Exercise cached and verified paths from valid live replies and keep the inactive timeline responsive to a new fragment.",
-        "packages/app/src/settings/providers/providers.tsx": "LAB-3125: List only available built-in setup actions in provider settings.",
+        "packages/app/src/settings/providers/providers.tsx": "LAB-3125: List only available built-in setup actions in provider settings. LAB-3325: retain popular provider controls by provider ID when refreshing their records and focus the connected row when its original Connect button disappears. Transfer focus by provider ID after the connected catalog settles.",
         "packages/app/src/providers/connect/setups.ts": "LAB-3125: Observe policy-backed setup placement in Settings and in the connection dialog, with the original preferFirst hook for other built-in forms.",
         "packages/gui-plugins/src/loginom-gui/model-server-setup.ts": "LAB-3125: Refresh the custom setup verdict after plugin activation and policy or catalog changes.",
         "packages/app/component-tests/timeline-virtualizer.spec.ts": "LAB-3029 (#64565): verify rows keep their identities through removals and repeated keys.",
@@ -1064,16 +1081,16 @@
         "packages/app/e2e/utils/loginom-settings.ts": "LAB-2676: Check the built-in plugin fixture against the client plugin type.",
         "packages/app/e2e/utils/document-package.ts": "LAB-2676: Use complete model, session, and context responses in the documentation fixture. LAB-2842: hold the remote copy until the test observes the download step and simulate lost preparation, download and cleanup replies. LAB-2924: model local documentation tool results in session history.",
         "packages/app/e2e/utils/console.ts": "LAB-2676: Check the Console gateway config and its saved OAuth integration.",
-        "packages/app/e2e/regression/subagent-child-navigation.spec.ts": "LAB-2676: Check the overridden session-list payload. LAB-2622 exercises location collapse and recovery with room for the Loginom header controls. LAB-3233: use a desktop viewport where opening Review changes whether the nested session can show its project name. LAB-2764 verifies the project action and checks visible identity, breadcrumb navigation, and header height at five widths with both sidebar states.",
-        "packages/app/src/session/header/fit.ts": "LAB-2764: size only the project label within the location menu trigger as collapsible, measure the worktree label beside the managed project action, and measure the available width of a separate actions track.",
-        "packages/app/src/session/session-identity-header.css": "LAB-2764: share the available width between project, ancestor trail, and active title. Fit the identity and controls in two tracks within the same height when a nested header narrows.",
+        "packages/app/e2e/regression/subagent-child-navigation.spec.ts": "LAB-2676: Check the overridden session-list payload. LAB-2622 exercises location collapse and recovery with room for the Loginom header controls. LAB-3233: use a desktop viewport where opening Review changes whether the nested session can show its project name. LAB-2764 verifies the project action and checks visible identity, breadcrumb navigation, and header height at five widths with both sidebar states. LAB-3325: Keep the nested project name visible while toggling Review.",
+        "packages/app/src/session/header/fit.ts": "LAB-2764: size only the project label within the location menu trigger as collapsible, measure the worktree label beside the managed project action, and measure the available width of a separate actions track. LAB-3325: Measure only labels that participate in location collapse.",
+        "packages/app/src/session/session-identity-header.css": "LAB-2764: share the available width between project, ancestor trail, and active title. Fit the identity and controls in two tracks within the same height when a nested header narrows. LAB-3325: Share the two-row layout with nested conversations without a project-page action, and allow their project names to truncate.",
         "packages/app/e2e/regression/session-websearch-dock.spec.ts": "LAB-2676: Check the non-empty web-search form fields.",
         "packages/app/e2e/regression/session-summary.spec.ts": "LAB-2676: Check the plugin, MCP, and configuration data returned to the summary. LAB-2820: Expect the Conversation diagram entry in the project menu.",
         "packages/app/e2e/regression/session-request-docks.spec.ts": "LAB-2676: Check the elicitation forms against the client form type.",
         "packages/app/e2e/regression/mcp-workspace-toggle.spec.ts": "LAB-2676: Supply labeled OAuth methods and valid MCP statuses.",
         "packages/app/e2e/regression/home.spec.ts": "LAB-2676: Use typed project inventory seeds.",
         "packages/app/src/providers/catalog/integrations.ts": "LAB-2840: share the server-filtered recommendations between model and provider pickers.",
-        "packages/app/src/providers/connect/dialog.tsx": "C2.6: pass the reconnecting server event stream to built-in provider setup priority. LAB-2840: hide provider recommendations denied by policy. LAB-3125: List only available built-in setup actions in the connection dialog.",
+        "packages/app/src/providers/connect/dialog.tsx": "C2.6: pass the reconnecting server event stream to built-in provider setup priority. LAB-2840: hide provider recommendations denied by policy. LAB-3125: List only available built-in setup actions in the connection dialog. LAB-3325: retain dialog focus when a completed sign-in replaces the authorization step.",
         "packages/app/src/providers/models/unpaid.tsx": "LAB-2840: use policy-filtered recommendations in the model picker.",
         "packages/app/src/runtime/i18n/ru.ts": "C2.6 (В-90): Russian label for the remaining providers group.",
         "packages/app/test-browser/builtin-plugins.test.ts": "C2.1: covers registration of the Loginom built-in in gui-plugins/src/main.ts and gui-plugins/src/renderer.ts. LAB-2394: these three paths stay with CAT-10.",
