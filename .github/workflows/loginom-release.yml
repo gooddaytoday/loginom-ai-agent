@@ -56,14 +56,10 @@ jobs:
     environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       feed: ${{ steps.release-config.outputs.feed }}
       channel: ${{ steps.channel.outputs.channel }}
-      acceptance: ${{ steps.acceptance.outputs.enabled }}
     steps:
       - name: Select the candidate channel
         id: channel
@@ -107,32 +103,6 @@ jobs:
           LOGINOM_UPDATES_S3_READ_ACCESS_KEY: ${{ secrets.LOGINOM_RELEASE_UPDATES_S3_READ_ACCESS_KEY }}
           LOGINOM_UPDATES_S3_READ_SECRET_KEY: ${{ secrets.LOGINOM_RELEASE_UPDATES_S3_READ_SECRET_KEY }}
         run: bun script/update-feed.ts release-config --require-built-in
-      - name: Check acceptance environment protection
-        id: acceptance
-        if: github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref == 'refs/tags/v0.5.0'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          environment="repos/$GITHUB_REPOSITORY/environments/release-acceptance"
-          # Actions expressions compare strings case-insensitively.
-          if [[ "$GITHUB_REF_NAME" == v0.5.0 ]] \
-            && gh api "$environment" | jq -e '
-              .can_admins_bypass == false
-              and .deployment_branch_policy.protected_branches == false
-              and .deployment_branch_policy.custom_branch_policies == true
-              and any(.protection_rules[];
-                .type == "required_reviewers" and .prevent_self_review == true
-                and (.reviewers | type == "array" and length > 0))
-            ' >/dev/null \
-            && gh api --paginate "$environment/deployment-branch-policies" | jq -es --arg tag "$GITHUB_REF_NAME" '
-              all(.[]; (.branch_policies | type) == "array")
-              and ([.[].branch_policies[] | {type, name}] == [{type: "tag", name: $tag}])
-            ' >/dev/null; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::Acceptance mirror skipped. release-acceptance requires independent approval, disabled admin bypass, and v0.5.0 as its only deployment tag rule."
-          fi
 
   linux:
     needs: plan
@@ -367,7 +337,7 @@ jobs:
         working-directory: packages/desktop
         run: >-
           bun test ./scripts/release/candidate.test.ts
-          ../gui-plugins/src/updater/signed-feed.test.ts ../../script/wsl-update-feed.test.ts ../../script/update-feed-mirror.test.ts
+          ../gui-plugins/src/updater/signed-feed.test.ts ../../script/wsl-update-feed.test.ts
       - name: Write SHA256SUMS.txt
         run: |
           bun packages/desktop/scripts/release/sums.ts "$RUNNER_TEMP/candidate"
@@ -418,41 +388,3 @@ jobs:
           path: ${{ runner.temp }}/candidate/*
           if-no-files-found: error
           retention-days: 14
-
-  acceptance-mirror:
-    name: Mirror the signed release for acceptance
-    needs: [plan, sign-feed]
-    if: github.repository == 'gooddaytoday/loginom-ai-agent' && github.event_name == 'push' && github.ref == 'refs/tags/v0.5.0' && needs.plan.outputs.acceptance == 'true'
-    environment: release-acceptance
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-        with:
-          install-flags: --ignore-scripts
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: loginom-signed-${{ github.sha }}
-          path: ${{ runner.temp }}/signed
-      - name: Mirror only to the acceptance prefix
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-          FEED_BASE: ${{ vars.LOGINOM_ACCEPTANCE_FEED_BASE }}
-          LOGINOM_UPDATES_S3_BUCKET: ${{ vars.LOGINOM_ACCEPTANCE_S3_BUCKET }}
-          LOGINOM_UPDATES_S3_ENDPOINT: ${{ vars.LOGINOM_ACCEPTANCE_S3_ENDPOINT }}
-          LOGINOM_UPDATES_S3_REGION: ${{ vars.LOGINOM_ACCEPTANCE_S3_REGION }}
-          LOGINOM_UPDATES_S3_ACCESS_KEY: ${{ secrets.LOGINOM_ACCEPTANCE_S3_ACCESS_KEY }}
-          LOGINOM_UPDATES_S3_SECRET_KEY: ${{ secrets.LOGINOM_ACCEPTANCE_S3_SECRET_KEY }}
-        run: |
-          if [[ "$LOGINOM_UPDATES_S3_BUCKET" != updates-loginom || "$LOGINOM_UPDATES_S3_ENDPOINT" != https://s3.cloud.ru ]]; then
-            echo "::error::The acceptance mirror requires bucket updates-loginom at https://s3.cloud.ru."
-            exit 1
-          fi
-          if [[ "$FEED_BASE" != https://updates-loginom.s3.cloud.ru/acceptance-050/ ]]; then
-            echo "::error::LOGINOM_ACCEPTANCE_FEED_BASE must be exactly https://updates-loginom.s3.cloud.ru/acceptance-050/."
-            exit 1
-          fi
-          bun script/update-feed.ts mirror-release --assets "$RUNNER_TEMP/signed" --version "$VERSION" --channel unstable --feed-base "$FEED_BASE"

@@ -5,8 +5,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { signRelease } from "./update-feed"
 
-test("the release CLI mirrors a signed kit to the acceptance prefix and verifies it without writes", async () => {
-  const work = await mkdtemp(join(tmpdir(), "loginom-acceptance-mirror-"))
+test("the release CLI mirrors a signed kit to the S3 bucket root and verifies it without writes", async () => {
+  const work = await mkdtemp(join(tmpdir(), "loginom-release-mirror-"))
   const objects = new Map<string, { bytes: ArrayBuffer; cache: string }>()
   const writes: string[] = []
   const server = Bun.serve({
@@ -79,7 +79,7 @@ test("the release CLI mirrors a signed kit to the acceptance prefix and verifies
           "--channel",
           "unstable",
           "--feed-base",
-          "https://updates-loginom.s3.example.test/acceptance-050/",
+          "https://updates-loginom.s3.example.test/",
           "--public-key",
           pem,
         ],
@@ -106,11 +106,11 @@ test("the release CLI mirrors a signed kit to the acceptance prefix and verifies
     }
     expect(await run("mirror-release")).toBe("Release mirror: PASS\n")
     const names = await readdir(kit)
-    const prefix = "/updates-loginom/acceptance-050"
+    const bucketRoot = "/updates-loginom"
     expect([...writes].sort()).toEqual(
       [
-        ...names.map((name) => `${prefix}/releases/${version}/${name}`),
-        ...outputs.flatMap(([name]) => [`${prefix}/unstable/${name}`, `${prefix}/unstable/${name}.sig`]),
+        ...names.map((name) => `${bucketRoot}/releases/${version}/${name}`),
+        ...outputs.flatMap(([name]) => [`${bucketRoot}/unstable/${name}`, `${bucketRoot}/unstable/${name}.sig`]),
       ].sort(),
     )
     const writesAfterMirror = writes.length
