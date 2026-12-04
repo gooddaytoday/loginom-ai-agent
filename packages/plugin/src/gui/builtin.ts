@@ -824,6 +824,8 @@ export interface ComposerSlotInput {
    * @param id - The attachment's identity in the draft.
    */
   removeFile(id: string): void
+  /** Returns focus to the current draft editor at its saved caret. */
+  focusEditor(): void
   /**
    * Checks the current location's loaded skill list.
    * @param id - The skill's stable id.
