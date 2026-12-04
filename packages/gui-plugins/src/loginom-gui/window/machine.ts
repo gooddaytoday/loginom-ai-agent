@@ -1,7 +1,7 @@
 import type { Rectangle } from "electron"
 import { equal, layout, type Snapshot } from "../layout"
 
-export type Plan = NonNullable<ReturnType<typeof layout>>
+export type Plan = ReturnType<typeof layout>
 
 type Split = Extract<Plan, { kind: "split" }>
 
@@ -26,6 +26,7 @@ export function same(before: Snapshot, after: Snapshot) {
   return (
     equal(before.app, after.app) &&
     before.display.id === after.display.id &&
+    equal(before.display.bounds, after.display.bounds) &&
     equal(before.display.workArea, after.display.workArea) &&
     before.display.scaleFactor === after.display.scaleFactor &&
     before.others.length === after.others.length &&

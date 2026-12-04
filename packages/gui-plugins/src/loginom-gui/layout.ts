@@ -1,6 +1,6 @@
 import type { Rectangle } from "electron"
 
-type Display = { id: number; workArea: Rectangle; scaleFactor: number }
+type Display = { id: number; bounds: Rectangle; workArea: Rectangle; scaleFactor: number }
 
 export type Snapshot = {
   app: Rectangle
@@ -11,7 +11,7 @@ export type Snapshot = {
   minimumWidth: number
 }
 
-export function layout(snapshot: Snapshot, mode: "startup" | "show") {
+export function layout(snapshot: Snapshot, mode: "startup" | "show", platform: NodeJS.Platform) {
   const { app, display, others, maximized, fullscreen, minimumWidth } = snapshot
   const area = display.workArea
   const edge = app.x + app.width
@@ -25,9 +25,11 @@ export function layout(snapshot: Snapshot, mode: "startup" | "show") {
 
   for (const target of [...right, display]) {
     const available = target.workArea.x + target.workArea.width - Math.max(edge, target.workArea.x)
-    const desired = Math.round(target.workArea.width * 0.45)
+    const minimum = loginomMinimumWidth(target, platform)
 
-    if (available < Math.min(480, desired) || desired < 1) continue
+    if (available < minimum) continue
+
+    const desired = Math.max(minimum, Math.round(target.workArea.width * 0.45))
 
     return {
       kind: "beside",
@@ -36,27 +38,31 @@ export function layout(snapshot: Snapshot, mode: "startup" | "show") {
     } as const
   }
 
-  if (mode === "startup") {
-    const width = Math.max(1, Math.round(area.width * 0.45))
+  const minimum = loginomMinimumWidth(display, platform)
+  const chatWidth = Math.min(Math.floor(area.width / 2), area.width - minimum)
 
-    return { kind: "overlay", target: display, browser: { ...area, x: area.x + area.width - width, width } } as const
+  if (mode === "show" && !others.length && (maximized || fullscreen) && chatWidth >= Math.max(minimumWidth, 1)) {
+    return {
+      kind: "split",
+      target: display,
+      app: { ...area, width: chatWidth },
+      browser: { ...area, x: area.x + chatWidth, width: area.width - chatWidth },
+    } as const
   }
 
-  const width = Math.floor(area.width / 2)
+  const width = Math.min(area.width, Math.max(minimum, Math.round(area.width * 0.45)))
 
-  if (others.length || (!maximized && !fullscreen) || width < Math.max(minimumWidth, 1)) return
+  return { kind: "overlay", target: display, browser: { ...area, x: area.x + area.width - width, width } } as const
+}
 
-  return {
-    kind: "split",
-    target: display,
-    app: { ...area, width },
-    browser: { ...area, x: area.x + width, width: area.width - width },
-  } as const
+function loginomMinimumWidth(display: Display, platform: NodeJS.Platform) {
+  // Chromium is launched at device scale 1. Windows and Linux receive physical window bounds.
+  return Math.ceil(1280 / (platform === "win32" || platform === "linux" ? display.scaleFactor : 1))
 }
 
 export function chromiumBounds(
   bounds: Rectangle,
-  target: Display,
+  target: Pick<Display, "bounds" | "scaleFactor">,
   platform: NodeJS.Platform,
   dipToScreen: (bounds: Rectangle) => Rectangle,
 ) {
@@ -64,12 +70,15 @@ export function chromiumBounds(
 
   if (platform !== "linux") return bounds
   const scale = target.scaleFactor
+  const height = Math.round((bounds.y + bounds.height) * scale) - Math.round(bounds.y * scale)
+  // Chromium/X11 shrinks both dimensions when a normal window matches the monitor size.
+  const fillsMonitor = bounds.width === target.bounds.width && bounds.height === target.bounds.height
 
   return {
     x: Math.round(bounds.x * scale),
     y: Math.round(bounds.y * scale),
     width: Math.round((bounds.x + bounds.width) * scale) - Math.round(bounds.x * scale),
-    height: Math.round((bounds.y + bounds.height) * scale) - Math.round(bounds.y * scale),
+    height: fillsMonitor ? Math.max(1, height - 1) : height,
   }
 }
 
