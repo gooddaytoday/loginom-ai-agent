@@ -30,9 +30,11 @@ jobs:
           - suite: gate
           - suite: gate-b
           - suite: chromium-1
-            shard: 1/2
+            shard: 1/3
           - suite: chromium-2
-            shard: 2/2
+            shard: 2/3
+          - suite: chromium-3
+            shard: 3/3
           - suite: chromium-touch-scroll
     defaults:
       run:
@@ -52,6 +54,7 @@ jobs:
         uses: ./.github/actions/setup-loginom-inputs
 
       - name: Install Chromium and system dependencies
+        if: ${{ !matrix.shard }}
         run: |
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/loginom-e2e-chromium"
           bunx --no-install playwright install --with-deps chromium
@@ -92,6 +95,11 @@ jobs:
       - name: Run Chromium shard against the production build
         if: matrix.shard
         run: >-
+          docker run --rm --init --ipc=host
+          --user "$(id -u):$(id -g)" --env HOME=/tmp --env CI
+          --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$PWD"
+          --volume "$(command -v bun):/usr/local/bin/bun:ro"
+          mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948
           bun run test:e2e:built --project=chromium --shard=${{ matrix.shard }}
           --workers=2 --retries=0 --trace=retain-on-failure
 

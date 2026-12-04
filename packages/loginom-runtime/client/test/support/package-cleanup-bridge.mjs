@@ -21,6 +21,7 @@ import {createServer} from 'node:http';
 import {spawnSync} from 'node:child_process';
 import {constants} from 'node:fs';
 import {chromium} from 'playwright-core';
+import {TextReader, Uint8ArrayWriter, ZipWriter} from '@zip.js/zip.js';
 import {chromiumSandbox} from './chromium-fixture.mjs';
 import {stoppedImportOpen} from './stopped-import-open.mjs';
 
@@ -103,7 +104,8 @@ class ExternalClient {
       this.f.events.push('saved-state');
       if(this.f.scenario==='state-unavailable')throw Error('Read response lost');
       value={version:1,session_id:'own-session',document_id:'own-doc',account:'test-2',package_path:this.f.path,
-        modified:this.f.scenario==='dirty-after-save'&&this.f.saves===1,observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
+        modified:(this.f.scenario==='dirty-after-save'||this.f.dirtyAfterSaveAs===true)&&this.f.saves===1,
+        observation:'after_confirmed_save',read_only:true,persisted_content_verified:false};
     }
     else if(this.f.savedFixture && code.includes('function inSavedFileTab')){
       this.f.events.push('saved-file');
@@ -226,9 +228,9 @@ mock.module(new URL('../../lib/executor.mjs',import.meta.url).href,{namedExports
   return {tools:f.storageReturn?[...executor.executorTools,...serverDownloadTools]:executor.executorTools,
     saveNodeLabels:()=>new Map(),
     stepReceipt:id=>f.receipts.get(id),stepReboundScope:()=>undefined,stepContinuationWindow:()=>undefined,stepCheckBusy:()=>false,settleUnappliedStep:async()=>false,
-    savedGraphBefore:()=>f.savedFixture ? {
+    savedGraphBefore:()=>f.saveGraph ?? (f.savedFixture ? {
       nodes:[{id:'770a65bc-5ea0-47f2-80f8-ab900e5e43c2',label:f.previousLabel??'Сортировка',sorting:true}],links:[],
-    } : undefined,
+    } : undefined),
     serverDownload:async(_args,_name,{onWorkflowReturn})=>{onWorkflowReturn?.(f.storageReturn);return f.storageReceipt;},
     describe:()=>({available_node_types:[],actions:[],node_types:[],available_node_types:[]}),assertPreparationAllowed(){if(f.busy)throw Error('busy');},hasActiveWork:()=>false,hasUnsettledWork:()=>f.unsettled || (f.scenario==='product-gate-unsettled' && ++f.workChecks>1),async cleanupServerCache(){},closeArtifactDeliveries:async()=>{},
     requestFailure:error=>{
@@ -681,23 +683,26 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
   let downloads=0,uploads=0,cancelledReceipt,shutdownDeadline,clock=Date.now();
   const initialVersion={bytes:artifact.bytes,mtime:'2026-11-28T00:00:00.000Z'};
   const ack=Promise.withResolvers();
+  const closeAuditReached=Promise.withResolvers();
   let reachedAck=false;
   let eventsAtCloseAudit;
   const stalledReceipt=fault==='stalled-close-audit-and-receipt';
   const stalledCloseAudit=fault==='stalled-close-audit'||stalledReceipt;
   const stalled=stalledCloseAudit||['stalled-ack','stalled-terminal'].includes(fault);
   const receiptRelease=Promise.withResolvers();
+  const blockedReceiptReached=Promise.withResolvers();
   let attemptedBlockedReceipt=false;
   const receiptPath=join(directory,'saved-package-cleanup.json');
   if(stalledReceipt)f.writeCleanupReceipt=(file,data)=>{
     if(!isCleanupReceipt(file,receiptPath)||JSON.parse(data).audit_error?.code!=='CLEANUP_AUDIT_DEADLINE')return;
     attemptedBlockedReceipt=true;
+    blockedReceiptReached.resolve();
     return receiptRelease.promise;
   };
   const auditError=fault==='stalled-terminal'?{code:'ARTIFACT_DELIVERY_AUDIT_DEADLINE'}:
     fault==='terminal-error'?{code:'ARTIFACT_DELIVERY_AUDIT_WRITE_FAILED',phase:'verification_completed'}:
     stalledCloseAudit?{code:'CLEANUP_AUDIT_DEADLINE'}:null;
-  f.artifactNow=stalled?Date.now:()=>clock;
+  f.artifactNow=stalled?()=>Date.now():()=>clock;
   f.beforeArtifactRecord=event=>{
     if(fault==='terminal-error'&&event.phase==='verification_completed')throw Object.assign(Error('Private journal write failed'),{code:'EIO'});
   };
@@ -706,7 +711,10 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
     if(stalledCloseAudit?event.event!=='managed_saved_package_cleanup':
       event.phase!==heldPhase&&!(fault==='late-ack'&&event.phase==='artifact_delivery_completed'))return;
     reachedAck=true;
-    if(stalledCloseAudit)eventsAtCloseAudit=[...f.events];
+    if(stalledCloseAudit){
+      eventsAtCloseAudit=[...f.events];
+      closeAuditReached.resolve();
+    }
     if(fault==='late-ack')clock=shutdownDeadline+1;
     if(stalled)await ack.promise;
   };
@@ -781,15 +789,33 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
   };
   if(fault==='cancelled')await closeManagedResources(managed,[]);
   else if(stalled){
+    const wallClock={setTimeout,clearTimeout};
+    if(stalledCloseAudit){
+      t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+      t.mock.method(performance,'now',()=>Date.now());
+    }
     const started=performance.now();
     const closing=closeManagedResources(managed,[],stalledCloseAudit?{deadline:Date.now()+2000}:undefined);
+    const rejected=assert.rejects(closing,auditError?expectAuditFailure:/LOGINOM_RUNTIME_CLEANUP_FAILED/);
     let timer;
     try{
-      await assert.rejects(Promise.race([closing,new Promise((_,reject)=>{
-        timer=setTimeout(()=>reject(Error('Close still waits for the journal after its budget')),stalledCloseAudit?3000:9000);
-      })]),auditError?expectAuditFailure:/LOGINOM_RUNTIME_CLEANUP_FAILED/);
+      const settle=async()=>{
+        if(stalledCloseAudit){
+          // Upload verification and filesystem I/O must finish before the test expires the close audit.
+          await Promise.race([closeAuditReached.promise,rejected.then(()=>assert.fail('Close skipped the terminal audit'))]);
+          t.mock.timers.tick(1600);
+          if(stalledReceipt){
+            await Promise.race([blockedReceiptReached.promise,rejected.then(()=>assert.fail('Close skipped the failure receipt'))]);
+            t.mock.timers.tick(400);
+          }
+        }
+        await rejected;
+      };
+      await Promise.race([settle(),new Promise((_,reject)=>{
+        timer=wallClock.setTimeout(()=>reject(Error('Close still waits for the journal after its budget')),stalledCloseAudit?30000:9000);
+      })]);
       assert.equal(reachedAck,true);
-      t.diagnostic(`Close refused after ${Math.round(performance.now()-started)} ms with journal acknowledgement still blocked`);
+      t.diagnostic(`Close refused after ${Math.round(performance.now()-started)} ${stalledCloseAudit?'virtual ':''}ms with journal acknowledgement still blocked`);
       if(stalledReceipt){
         assert.equal(attemptedBlockedReceipt,true);
         assert.deepEqual(eventsAtCloseAudit.filter(event=>['package-cleanup','browser-close','window-close'].includes(event)),
@@ -801,9 +827,10 @@ for(const fault of ['cancelled','unknown','wrong-bytes','changed-mtime','late-ha
       }
       if(!stalledCloseAudit)assert.equal(bridge.hasUnsettledWork(),true);
     }finally{
-      clearTimeout(timer);
+      wallClock.clearTimeout(timer);
       receiptRelease.resolve();
       ack.resolve();
+      if(stalledCloseAudit)t.mock.timers.tick(2000);
       await closing.catch(()=>{});
       await f.artifactRuntime.closeArtifactDeliveries();
     }
@@ -1768,6 +1795,96 @@ for(const fault of ['none','transport'])test('ambiguous reopen then confirmed ov
   assert.equal(cleanup.package_closed,true);assert.equal(cleanup.logged_out,true);
   assert.equal(cleanup.save_operation_id,'confirmed-save');assert.equal(f.cleanupOptions.tabTid,f.activeTab);
  }finally{await client.close();await bridge.close();await rm(directory,{recursive:true,force:true});}
+});
+
+for(const scenario of ['different graph','matching graph','dirty after verified Save As',
+  'dirty after unverified Save As','dirty after preparing again','dirty across runtime restart'])
+test('checkpoint access for an agent-created package: '+scenario,async t=>{
+  const mismatch=scenario==='different graph', dirty=scenario.startsWith('dirty');
+  const directory=await mkdtemp(join(tmpdir(),'own-save-restart-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const resources=await createBundledSkillFixture(t),catalog=await createActionCatalogFixture(target);
+  const moduleId='27cb94a9-f6e9-35ff-80b7-bc7d01ba6aa7';
+  const archive=new ZipWriter(new Uint8ArrayWriter(),{useWebWorkers:false});
+  await archive.add('PackageIndex.xml',new TextReader('<PackageIndex><Units><Item BasePath="Unit_0"><Unit XMLFile="Unit_0/Unit.xml"/><Info XMLFile="Unit_0/Info.xml"/></Item></Units></PackageIndex>'));
+  await archive.add('Unit_0/Info.xml',new TextReader(`<Info Guid="${moduleId}" Name="Unit1" DisplayName="Module"/>`));
+  await archive.add('Unit_0/Unit.xml',new TextReader('<Unit><WorkFlow><Nodes/></WorkFlow></Unit>'));
+  const savedFixture=Buffer.from(await archive.close());
+  const saveGraph={nodes:[],links:[],modules:[{id:moduleId,name:mismatch?'Unrelated':'Unit1',label:'Module',
+    workflow:{nodes:[],serviceNodes:[],links:[],serviceLinks:[]}}]};
+  const f=current={scenario:'draft-navigated',events:[],busy:false,saves:0,path,receipts:new Map(),catalog,savedFixture,saveGraph,
+    reopen:dirty,verifiedReopen:dirty,dirtyAfterSaveAs:dirty,bindingError:scenario==='dirty after unverified Save As'};
+  const config={resources:resources.resources,actionManifestUri:catalog.manifestUri,actionManifestSha256:catalog.manifestSha256,
+    mode:'executor-replay',resultProfile:'user-v1',apiKey:'test-only',endpoint:'https://dock.invalid/mcp',stateDir:directory,
+    loginomUrl:'http://loginom.invalid/app',replayBootstrap:true,replayLoginUser:'test-2',closeSavedPackageOnShutdown:true};
+  let serverHash=createHash('sha256').update(savedFixture).digest('hex');
+  const packageCopy={file:join(directory,'chat','package-copy.json'),root:'/test-2',storage:{
+    digest:async file=>file===path?serverHash:null,
+    verifiedVersion:async file=>file===path?{hash:serverHash,size:savedFixture.length,mtime:'2026-11-27T15:00:00.000Z'}:null,
+  }};
+  async function runRuntime(prepare,action,operationId,copy=packageCopy,afterOpen,afterSave){
+    const attempt=await mkdtemp(join(directory,'attempt-'));
+    const session={directory:attempt,browserCli:'/test/browser',browserRoot:'/test',browserConfig:'/test/config',
+      metadata:{client:'test',sessionId:'own-session',clientRevision:'a'.repeat(64)},async save(){},artifactStore:{list:()=>[],async releaseUploads(){}}};
+    const bridge=await createBridge(config,session,{packageCopy:copy});
+    const client=new AgentClient({name:'own-save-restart',version:'1'});
+    try{
+      const [a,b]=InMemoryTransport.createLinkedPair();await bridge.server.connect(b);await client.connect(a);
+      const opened=await client.callTool({name:'dock_prepare',arguments:prepare});
+      assert.equal(JSON.parse(opened.content[0].text).workspace?.status,'READY',opened.content[0].text);
+      await afterOpen?.(client);
+      const reply=await client.callTool({name:'dock_action_run',arguments:{action_key:action,parameters:{path},operation_id:operationId}});
+      await afterSave?.(client,reply);
+      return JSON.parse(reply.content[0].text);
+    }finally{await client.close();await bridge.close();}
+  }
+  const followupAllowed=scenario==='dirty after verified Save As';
+  const open={intent:'open_package',package_path:path};
+  const finishSave=dirty&&scenario!=='dirty across runtime restart'?async(client,reply)=>{
+    const advice=JSON.parse(reply.content.find(block=>block.text?.startsWith('{"kind":"dock_saved_package_state"')).text);
+    assert.equal(advice.modified,true);
+    assert.equal(advice.next_step.arguments.action_key,'package.save_checkpoint');
+    f.verifiedReopen=false;
+    if(scenario==='dirty after preparing again'){
+      const prepared=await client.callTool({name:'dock_prepare',arguments:{...open,operation_id:'new-package-binding'}});
+      assert.equal(JSON.parse(prepared.content[0].text).workspace?.status,'READY');
+    }
+    if(followupAllowed){
+      for(const [operationId,actionKey,destination] of [['wrong-action','package.save_as',path],
+        ['wrong-path','package.save_checkpoint',secondPath]]){
+        const refused=await client.callTool({name:'dock_action_run',arguments:{
+          action_key:actionKey,parameters:{path:destination},operation_id:operationId}});
+        assert.equal(JSON.parse(refused.content[0].text).status,'NOT_APPLIED');
+      }
+    }
+    const finished=await client.callTool({name:advice.next_step.tool,arguments:{
+      ...advice.next_step.arguments,operation_id:'finishing-checkpoint'}});
+    assert.equal(JSON.parse(finished.content[0].text).status,followupAllowed?'SUCCEEDED':'NOT_APPLIED',finished.content[0].text);
+  }:undefined;
+  const created=await runRuntime({intent:'new_draft'},'package.save_as','first-save',undefined,undefined,finishSave);
+  assert.equal(created.status,'SUCCEEDED',JSON.stringify(created));
+  f.scenario='opened-clean';
+  const continued=await runRuntime(open,'package.save_checkpoint','continued-save');
+  if(mismatch||dirty&&!followupAllowed){
+    assert.equal(continued.status,'NOT_APPLIED',JSON.stringify(continued));
+    assert.equal(f.saves,1);
+    return;
+  }
+  assert.equal(continued.status,'SUCCEEDED',JSON.stringify(continued));
+  if(followupAllowed){
+    assert.equal(f.saves,3);
+    return;
+  }
+  const differentChat={...packageCopy,file:join(directory,'other-chat','package-copy.json')};
+  const foreign=await runRuntime(open,'package.save_checkpoint','foreign-save',differentChat);
+  assert.equal(foreign.status,'NOT_APPLIED',JSON.stringify(foreign));
+  const replaced=await runRuntime(open,'package.save_checkpoint','replaced-save',packageCopy,async client=>{
+    serverHash=createHash('sha256').update('an external replacement').digest('hex');
+    const reopened=await client.callTool({name:'dock_prepare',arguments:{...open,operation_id:'reopen-in-the-same-document'}});
+    assert.equal(JSON.parse(reopened.content[0].text).workspace?.status,'READY');
+  });
+  assert.equal(replaced.status,'NOT_APPLIED',JSON.stringify(replaced));
+  assert.equal(f.saves,2);
 });
 
 // LAB-1331: Save As closes the package and reopens it in a new tab. Cleanup

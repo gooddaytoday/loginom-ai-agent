@@ -45,7 +45,7 @@ test('SDK subprocess retains native Wayland selection without DISPLAY and omits 
   try {
     const received = new Promise((resolve, reject) => {
       transport.onmessage = resolve; transport.onerror = reject;
-      timer = setTimeout(() => reject(Error('Environment probe timed out')), 5000);
+      timer = setTimeout(() => reject(Error('Environment probe timed out')), 10_000);
     });
     await transport.start();
     const message = await received;
@@ -145,12 +145,11 @@ test('observation usage is a separate bounded hint and never changes the authori
   assert.deepEqual(JSON.parse(actionReply(ambiguous, { observe: true }).content[1].text).root_read_arguments, []);
 });
 
-const testBudgetMs = 60_000;
-// Independent budgets for fixture startup/prepare, journal redaction and MCP schema compilation.
-const startupBudgetMs = 20_000;
-// Three journal children sharing one CPU took up to 46 seconds end to end.
-const journalBudgetMs = 55_000;
-const protocolBudgetMs = testBudgetMs - 5_000;
+const testBudgetMs = 480_000;
+// Round up from 1.5 times the longest run with 22 CPU stressors on mas3.
+const startupBudgetMs = 240_000;
+const journalBudgetMs = 420_000;
+const protocolBudgetMs = 300_000;
 const catalogFaults = ['initialize-one', 'list-one', 'read-one', 'list-two', 'read-two', 'list-semantic'];
 
 test('bridge child budgets fit the parent test timeout', () => {
@@ -165,15 +164,16 @@ async function runBridgeContract(scenario, timeout) {
   let result;
   try {
     result = await promisify(execFile)(process.execPath, ['--experimental-test-module-mocks', '--test',
-      '--test-isolation=none', fileURLToPath(new URL('./support/bridge-contract.mjs', import.meta.url))],
+      '--test-isolation=none', '--test-reporter=tap', fileURLToPath(new URL('./support/bridge-contract.mjs', import.meta.url))],
     { timeout, env: environment });
   } catch (error) {
     const redactor = createRedactor();
     const diagnostic = redactor.text(`stdout:\n${String(error.stdout ?? '')}\nstderr:\n${String(error.stderr ?? '')}`).slice(0, 16000);
-    assert.fail(`Bridge ${scenario} subprocess failed (${error.code ?? error.signal ?? 'unknown'}).\n${diagnostic}`);
+    const failure = error.killed ? `timed out after ${timeout} ms` : `failed (${error.signal ?? error.code ?? 'unknown'})`;
+    assert.fail(`Bridge ${scenario} subprocess ${failure}.\n${diagnostic}`);
   }
-  assert.match(result.stdout, /pass 1/);
-  assert.match(result.stdout, /fail 0/);
+  assert.match(result.stdout, /^# pass 1$/m);
+  assert.match(result.stdout, /^# fail 0$/m);
 }
 
 for (const fault of catalogFaults) {
