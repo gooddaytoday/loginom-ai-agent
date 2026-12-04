@@ -174,6 +174,86 @@ test("Host rejects new requests while preparing package-window shutdown", async 
   }
 }, 20_000)
 
+test("Host shutdown without package windows cancels Dashboard Runtime startup before fork", async () => {
+  const directory = await mkdtemp(join(fixture.directory, "close-before-fork-"))
+  const root = join(directory, "profile")
+  const resources = join(directory, "resources")
+  const origin = "http://example.test"
+  const runtime = join(root, "runtime")
+  const runtimeEntry = join(resources, "runtime/src/managed-entry.mjs")
+  const startupHeld = join(directory, "startup-held")
+  const forked = join(directory, "runtime-forked")
+  const entry = join(directory, "hold-runtime-startup.mjs")
+  const binary = process.platform === "win32" ? "bin/node.exe" : "bin/node"
+  await stageKnowledgeFixture(resources)
+  await mkdir(join(resources, "bin"))
+  await copyFile(fixture.node, join(resources, binary), constants.COPYFILE_FICLONE)
+  if (process.platform === "darwin") await buildKeychain(join(resources, "bin"))
+  await writeFile(join(resources, "resource-manifest.json"), "{}")
+  await writeFile(runtimeEntry, `
+    process.on('message', ({ id, operation }) => {
+      if (operation === 'close') process.send({ id, result: { closed: true } }, () => process.disconnect());
+    });
+  `)
+  await writeFile(entry, `
+    import fs from 'node:fs/promises';
+    import { writeFileSync } from 'node:fs';
+    import children from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+
+    // Both shutdown and startup resume from the same IPC message.
+    const closing = Promise.withResolvers();
+    process.prependListener('message', ({ method }) => {
+      if (method === 'close') closing.resolve();
+    });
+    const mkdir = fs.mkdir;
+    fs.mkdir = async (path, ...args) => {
+      const result = await mkdir(path, ...args);
+      if (path === ${JSON.stringify(runtime)}) {
+        writeFileSync(${JSON.stringify(startupHeld)}, '');
+        await closing.promise;
+      }
+      return result;
+    };
+    const fork = children.fork;
+    children.fork = (path, ...args) => {
+      if (path === ${JSON.stringify(runtimeEntry)}) writeFileSync(${JSON.stringify(forked)}, '');
+      return fork(path, ...args);
+    };
+    syncBuiltinESMExports();
+    await import(${JSON.stringify(pathToFileURL(fixture.entry).href)});
+  `)
+  const store = connectionStore(join(root, "connection"), cliCredentials(process.platform, { root, resources }))
+  await store.stage({ generation: 1, revision: 1, url: origin, username: "user", apiKey: "", password: "" })
+  await store.activate(1)
+
+  const host = await launchNodeHost({ node: fixture.node, entry, root, resources, headless: true })
+  try {
+    await host.request("connection.ready", {})
+    const pending = host.request("dashboard.read", {
+      origin,
+      generation: 1,
+      binding: {
+        packagePath: "/user/example.lgp",
+        workflowGuid: "11111111-1111-4111-8111-111111111111",
+        nodeGuid: "22222222-2222-4222-8222-222222222222",
+      },
+    }).catch((error: unknown) => error)
+    const deadline = AbortSignal.timeout(5_000)
+    while (!(await Bun.file(startupHeld).exists())) {
+      deadline.throwIfAborted()
+      await Bun.sleep(5)
+    }
+
+    await host.close()
+    expect(await Bun.file(forked).exists()).toBe(false)
+    expect(await pending).toMatchObject({ message: "DASHBOARD_CANCELLED" })
+    expect(await host.exited).toEqual({ code: 0, signal: null })
+  } finally {
+    await host.close()
+  }
+}, 15_000)
+
 test("Desktop keeps write evidence through lost replies, pending Save readback, runtime replacement and restart", async () => {
   const releaseProbe = process.env.LOGINOM_DOCK_TEST_RELEASE_OUTPUT
   const chromiumRelease = releaseProbe ? await readFile(releaseProbe, "utf8") : "null"
