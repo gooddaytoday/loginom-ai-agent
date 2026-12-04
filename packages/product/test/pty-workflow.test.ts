@@ -13,18 +13,10 @@ const job = doc.jobs.pty
 
 describe("loginom-pty workflow", () => {
   test("builds the three product platforms as separate artifacts", () => {
-    expect(JSON.parse(doc.env.ALL_TARGETS)).toEqual([
-      "x86_64-unknown-linux-gnu",
-      "aarch64-apple-darwin",
-      "x86_64-pc-windows-msvc",
-    ])
     expect(doc.on.workflow_call.inputs.targets.default).toBe("")
-    // Only targets without a cached binary are built; the plan job reads the input and falls back to all three.
-    expect(job.strategy.matrix.target).toBe("${{ fromJSON(needs.plan.outputs.missing) }}")
-    expect(workflow).toContain('echo "all=${REQUESTED_TARGETS:-$ALL_TARGETS}"')
-    expect(doc.jobs.plan.steps.find((step: any) => step.id === "targets").env.REQUESTED_TARGETS).toBe(
-      "${{ inputs.targets }}",
-    )
+    expect(job.strategy.matrix.target).toContain("fromJSON(inputs.targets ||")
+    const defaults = /'([^']+)'/.exec(job.strategy.matrix.target)?.[1] ?? ""
+    expect(JSON.parse(defaults)).toEqual(["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"])
     expect(job["runs-on"]).toContain("contains(matrix.target, 'linux') && 'ubuntu-22.04'")
     expect(job["runs-on"]).toContain("contains(matrix.target, 'apple') && 'macos-15'")
     expect(job["runs-on"]).toContain("|| 'windows-2022'")
@@ -54,6 +46,18 @@ describe("loginom-pty workflow", () => {
     expect(action).toContain("OPENCODE_REAL_ZIG")
   })
 
+  test("tag pushes use the verified Zig download and skip the Zig and Rust cache actions", () => {
+    const steps = (Bun as any).YAML.parse(action).runs.steps
+    for (const prefix of ["mlugg/setup-zig@", "Swatinem/rust-cache@"]) {
+      expect(steps.find((step: { uses?: string }) => step.uses?.startsWith(prefix)).if).toBe(
+        "github.event_name != 'push' || github.ref_type != 'tag'",
+      )
+    }
+    const download = steps.find((step: { name?: string }) => step.name === "Download verified Zig")
+    expect(download.if).toBe("github.event_name == 'push' && github.ref_type == 'tag'")
+    expect(download.run).toContain("version=0.16.0")
+  })
+
   test("the upstream process-daemon check runs on a hosted macOS runner and expects the product name", () => {
     const check = read(".github/workflows/check-process-daemon.yml")
     expect(check).not.toContain("blacksmith")
@@ -70,56 +74,44 @@ describe("loginom-pty workflow", () => {
     }
   })
 
-  test("a cached target is smoke-tested on its native runner before publishing the same artifact", () => {
-    const nonTagPush = "github.event_name != 'push' || github.ref_type != 'tag'"
-    expect(doc.jobs.plan["runs-on"]).toBe("ubuntu-24.04")
-    expect(doc.jobs.reuse["runs-on"]).toBe(job["runs-on"])
-    expect(doc.jobs.reuse.strategy.matrix.target).toBe("${{ fromJSON(needs.plan.outputs.cached) }}")
-    expect(doc.jobs.reuse.if).toBe(`(${nonTagPush}) && needs.plan.outputs.cached != '[]'`)
-    expect(job.if).toBe("needs.plan.outputs.missing != '[]'")
-    const upload = (name: string) =>
-      doc.jobs[name].steps.find((step: any) => step.uses?.startsWith("actions/upload-artifact@")).with.name
-    expect(upload("reuse")).toBe(upload("pty"))
-    expect(upload("pty")).toBe("loginom-ai-agent-pty-${{ matrix.target }}")
-    // The lookup never downloads, and a restore on a hit must not fall through to an empty artifact.
-    const lookups = doc.jobs.plan.steps.filter((step: any) => step.uses?.startsWith("actions/cache/restore@"))
-    expect(lookups).toHaveLength(3)
-    for (const step of lookups) {
-      expect(step.with["lookup-only"]).toBe(true)
-      expect(step.if).toContain(nonTagPush)
-    }
-    const restore = doc.jobs.reuse.steps.find((step: any) => step.uses?.startsWith("actions/cache/restore@"))
-    expect(restore.with["fail-on-cache-miss"]).toBe(true)
-    for (const name of ["reuse", "pty"]) {
-      const steps = doc.jobs[name].steps
-      const smokeIndex = steps.findIndex(
-        (step: { uses?: string }) => step.uses === "./.github/actions/setup-rust-pty/smoke",
-      )
-      expect(smokeIndex).toBeGreaterThan(-1)
-      expect(smokeIndex).toBeLessThan(
-        steps.findIndex((step: { uses?: string }) => step.uses?.startsWith("actions/upload-artifact@")),
+  test("a cache hit needs one runner and skips the build, but runs smoke before upload", () => {
+    expect(Object.keys(doc.jobs)).toEqual(["pty"])
+    expect(job.steps.filter((step: { uses?: string }) => step.uses?.startsWith("actions/checkout@"))).toHaveLength(1)
+    const restores = job.steps.filter((step: { uses?: string }) => step.uses?.startsWith("actions/cache/restore@"))
+    expect(restores).toHaveLength(1)
+    expect(restores[0].if).toBe("github.event_name != 'push' || github.ref_type != 'tag'")
+    expect(restores[0].with["lookup-only"]).toBeUndefined()
+    for (const name of ["Install glibc baseline linker", "Build", "Verify glibc baseline", "Collect"]) {
+      expect(job.steps.find((step: { name?: string }) => step.name === name).if).toContain(
+        "steps.pty-cache.outputs.cache-hit != 'true'",
       )
     }
+    const smokeIndex = job.steps.findIndex((step: { name?: string }) => step.name === "Smoke test")
+    const uploadIndex = job.steps.findIndex((step: { uses?: string }) =>
+      step.uses?.startsWith("actions/upload-artifact@"),
+    )
+    expect(smokeIndex).toBeGreaterThan(-1)
+    expect(smokeIndex).toBeLessThan(uploadIndex)
+    expect(job.steps[smokeIndex].if).toBeUndefined()
+    expect(job.steps[uploadIndex].with.name).toBe("loginom-ai-agent-pty-${{ matrix.target }}")
   })
 
   test("the cache key covers every input of the binary and the target, and is saved only after the smoke test", () => {
-    const hash = doc.jobs.plan.steps.find((step: any) => step.id === "hash").run
+    const restore = job.steps.find((step: { uses?: string }) => step.uses?.startsWith("actions/cache/restore@"))
+    expect(restore.with.key).toContain("pty-${{ matrix.target }}-")
     for (const input of [
       "packages/process-daemon/**",
-      "packages/process-daemon/Cargo.lock",
-      ".github/actions/setup-rust-pty/**",
+      ".github/actions/setup-rust-pty/action.yml",
       ".github/workflows/loginom-pty.yml",
     ])
-      expect(hash).toContain(`'${input}'`)
-    const targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
-    const keys = doc.jobs.plan.steps.filter((step: any) => step.with?.key).map((step: any) => step.with.key)
-    expect(keys).toEqual(targets.map((target) => `pty-${target}-` + "${{ steps.hash.outputs.value }}"))
-    const save = doc.jobs.pty.steps.findIndex((step: any) => step.uses?.startsWith("actions/cache/save@"))
-    const shared = "pty-${{ matrix.target }}-${{ needs.plan.outputs.hash }}"
-    expect(doc.jobs.pty.steps[save].with.key).toBe(shared)
-    expect(doc.jobs.reuse.steps.find((step: any) => step.with?.key).with.key).toBe(shared)
-    expect(save).toBeGreaterThan(doc.jobs.pty.steps.findIndex((step: any) => step.name === "Smoke test"))
-    for (const step of [...doc.jobs.plan.steps, ...doc.jobs.reuse.steps, doc.jobs.pty.steps[save]])
-      if (step.with?.key) expect(step.with.enableCrossOsArchive).toBe(true)
+      expect(restore.with.key).toContain(`'${input}'`)
+    const saveIndex = job.steps.findIndex((step: { uses?: string }) => step.uses?.startsWith("actions/cache/save@"))
+    const save = job.steps[saveIndex]
+    expect(save.with.key).toBe("${{ steps.pty-cache.outputs.cache-primary-key }}")
+    expect(save.if).toBe(
+      "steps.pty-cache.outputs.cache-primary-key != '' && steps.pty-cache.outputs.cache-hit != 'true'",
+    )
+    expect(saveIndex).toBeGreaterThan(job.steps.findIndex((step: { name?: string }) => step.name === "Smoke test"))
+    for (const step of [restore, save]) expect(step.with.enableCrossOsArchive).toBe(true)
   })
 })

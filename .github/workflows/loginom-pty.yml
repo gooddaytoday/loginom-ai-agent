@@ -35,138 +35,17 @@ env:
   CARGO_TERM_COLOR: always
   GNU_GLIBC_VERSION: "2.30"
   CARGO_ZIGBUILD_VERSION: 0.23.2
-  ALL_TARGETS: '["x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-pc-windows-msvc"]'
 
 jobs:
-  # A cached PTY skips compilation. It still runs the smoke test on its target runner before upload.
-  plan:
-    name: plan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      hash: ${{ steps.hash.outputs.value }}
-      missing: ${{ steps.split.outputs.missing }}
-      cached: ${{ steps.split.outputs.cached }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          sparse-checkout: |
-            packages/process-daemon
-            .github/actions/setup-rust-pty
-            .github/workflows/loginom-pty.yml
-          sparse-checkout-cone-mode: false
-
-      # Every input of the binary: the sources and lockfile, the toolchain action, this workflow (pins, glibc, zigbuild)
-      # and, per entry, the target.
-      - name: Hash inputs
-        id: hash
-        run: echo "value=${{ hashFiles('packages/process-daemon/**', 'packages/process-daemon/Cargo.lock', '.github/actions/setup-rust-pty/**', '.github/workflows/loginom-pty.yml') }}" >> "$GITHUB_OUTPUT"
-
-      - name: Targets
-        id: targets
-        env:
-          REQUESTED_TARGETS: ${{ inputs.targets }}
-        run: echo "all=${REQUESTED_TARGETS:-$ALL_TARGETS}" >> "$GITHUB_OUTPUT"
-
-      - name: Look up Linux x64
-        id: linux
-        if: (github.event_name != 'push' || github.ref_type != 'tag') && contains(steps.targets.outputs.all, 'x86_64-unknown-linux-gnu')
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: pty-out
-          key: pty-x86_64-unknown-linux-gnu-${{ steps.hash.outputs.value }}
-          lookup-only: true
-          enableCrossOsArchive: true
-
-      - name: Look up macOS arm64
-        id: macos
-        if: (github.event_name != 'push' || github.ref_type != 'tag') && contains(steps.targets.outputs.all, 'aarch64-apple-darwin')
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: pty-out
-          key: pty-aarch64-apple-darwin-${{ steps.hash.outputs.value }}
-          lookup-only: true
-          enableCrossOsArchive: true
-
-      - name: Look up Windows x64
-        id: windows
-        if: (github.event_name != 'push' || github.ref_type != 'tag') && contains(steps.targets.outputs.all, 'x86_64-pc-windows-msvc')
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: pty-out
-          key: pty-x86_64-pc-windows-msvc-${{ steps.hash.outputs.value }}
-          lookup-only: true
-          enableCrossOsArchive: true
-
-      - name: Split targets into cached and missing
-        id: split
-        env:
-          HITS: linux=${{ steps.linux.outputs.cache-hit }} macos=${{ steps.macos.outputs.cache-hit }} windows=${{ steps.windows.outputs.cache-hit }}
-          TARGETS: ${{ steps.targets.outputs.all }}
-        run: |
-          cached='[]'; missing='[]'
-          for pair in linux:x86_64-unknown-linux-gnu macos:aarch64-apple-darwin windows:x86_64-pc-windows-msvc; do
-            target="${pair#*:}"
-            echo "$TARGETS" | jq -e --arg t "$target" 'index($t)' > /dev/null || continue
-            if [[ " $HITS " == *" ${pair%%:*}=true "* ]]; then
-              cached="$(jq -c --arg t "$target" '. + [$t]' <<< "$cached")"
-            else
-              missing="$(jq -c --arg t "$target" '. + [$t]' <<< "$missing")"
-            fi
-          done
-          echo "cached=$cached" >> "$GITHUB_OUTPUT"
-          echo "missing=$missing" >> "$GITHUB_OUTPUT"
-          echo "cached: $cached, to build: $missing"
-
-  reuse:
-    name: pty (${{ matrix.target }}, cached)
-    needs: plan
-    if: (github.event_name != 'push' || github.ref_type != 'tag') && needs.plan.outputs.cached != '[]'
-    runs-on: ${{ contains(matrix.target, 'linux') && 'ubuntu-22.04' || contains(matrix.target, 'apple') && 'macos-15' || 'windows-2022' }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ${{ fromJSON(needs.plan.outputs.cached) }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          sparse-checkout: |
-            .github/actions/setup-rust-pty/smoke
-            packages/process-daemon/Cargo.toml
-            packages/process-daemon/src/protocol.rs
-          sparse-checkout-cone-mode: false
-
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        id: restore
-        with:
-          path: pty-out
-          key: pty-${{ matrix.target }}-${{ needs.plan.outputs.hash }}
-          fail-on-cache-miss: true
-          enableCrossOsArchive: true
-
-      - name: Smoke test
-        uses: ./.github/actions/setup-rust-pty/smoke
-        with:
-          binary: ${{ github.workspace }}/pty-out/loginom-ai-agent-pty
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: loginom-ai-agent-pty-${{ matrix.target }}
-          path: pty-out/*
-          if-no-files-found: error
-          retention-days: 14
-
   pty:
     name: pty (${{ matrix.target }})
-    needs: plan
-    if: needs.plan.outputs.missing != '[]'
+    if: toJSON(fromJSON(inputs.targets || 'null')) != '[]'
     runs-on: ${{ contains(matrix.target, 'linux') && 'ubuntu-22.04' || contains(matrix.target, 'apple') && 'macos-15' || 'windows-2022' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(needs.plan.outputs.missing) }}
+        target: ${{ fromJSON(inputs.targets || '["x86_64-unknown-linux-gnu","aarch64-apple-darwin","x86_64-pc-windows-msvc"]') }}
     defaults:
       run:
         shell: bash
@@ -176,16 +55,34 @@ jobs:
       TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          sparse-checkout: |
+            packages/process-daemon
+            .github/actions/setup-rust-pty
+            .github/workflows/loginom-pty.yml
+          sparse-checkout-cone-mode: false
+
+      # Restore on the target runner so a cache hit can go straight to smoke.
+      - name: Restore compiled PTY
+        id: pty-cache
+        if: github.event_name != 'push' || github.ref_type != 'tag'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: pty-out
+          key: pty-${{ matrix.target }}-${{ hashFiles('packages/process-daemon/**', '.github/actions/setup-rust-pty/action.yml', '.github/workflows/loginom-pty.yml') }}
+          enableCrossOsArchive: true
 
       - uses: ./.github/actions/setup-rust-pty
+        if: steps.pty-cache.outputs.cache-hit != 'true'
         with:
           target: ${{ matrix.target }}
 
       - name: Install glibc baseline linker
-        if: runner.os == 'Linux'
+        if: steps.pty-cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
         run: cargo install cargo-zigbuild --locked --version "$CARGO_ZIGBUILD_VERSION"
 
       - name: Build
+        if: steps.pty-cache.outputs.cache-hit != 'true'
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             cargo zigbuild --locked --release --target "$TARGET.$GNU_GLIBC_VERSION"
@@ -194,19 +91,15 @@ jobs:
           fi
 
       - name: Verify glibc baseline
-        if: runner.os == 'Linux'
+        if: steps.pty-cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
         run: |
           binary="${CARGO_TARGET_DIR:-target}/$TARGET/release/loginom-ai-agent-pty"
           required="$(readelf --version-info "$binary" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
           echo "Highest required glibc version: $required"
           test "$(printf '%s\n' "$required" "$GNU_GLIBC_VERSION" | sort -V | tail -n 1)" = "$GNU_GLIBC_VERSION"
 
-      - name: Smoke test
-        uses: ./.github/actions/setup-rust-pty/smoke
-        with:
-          binary: ${{ env.CARGO_TARGET_DIR || format('{0}/packages/process-daemon/target', github.workspace) }}/${{ matrix.target }}/release/loginom-ai-agent-pty
-
       - name: Collect
+        if: steps.pty-cache.outputs.cache-hit != 'true'
         run: |
           exe=""
           if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
@@ -220,6 +113,11 @@ jobs:
           fi
           cat "$GITHUB_WORKSPACE/pty-out/SHA256SUMS"
 
+      - name: Smoke test
+        uses: ./.github/actions/setup-rust-pty/smoke
+        with:
+          binary: ${{ github.workspace }}/pty-out/loginom-ai-agent-pty
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: loginom-ai-agent-pty-${{ matrix.target }}
@@ -229,8 +127,8 @@ jobs:
 
       # Saved only after the build, the glibc check and the smoke test passed (a failed job saves nothing).
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: github.event_name != 'push' || github.ref_type != 'tag'
+        if: steps.pty-cache.outputs.cache-primary-key != '' && steps.pty-cache.outputs.cache-hit != 'true'
         with:
           path: pty-out
-          key: pty-${{ matrix.target }}-${{ needs.plan.outputs.hash }}
+          key: ${{ steps.pty-cache.outputs.cache-primary-key }}
           enableCrossOsArchive: true
