@@ -18,6 +18,7 @@ function localizedGroup(group: JsonValue | undefined, locale: string, legacySumm
   if (!Predicate.isObject(group) || Array.isArray(group)) return
 
   const translations = group.translations
+
   if (Predicate.isObject(translations) && !Array.isArray(translations)) {
     const summary = translations[locale]
 
@@ -25,6 +26,7 @@ function localizedGroup(group: JsonValue | undefined, locale: string, legacySumm
   }
 
   if (!legacySummary || !Predicate.isString(group.formID) || !group.formID) return
+
   if (!Predicate.isString(group.summary) || !group.summary || group.summary === legacySummary) return
 
   return { ...group, summary: legacySummary }
@@ -130,8 +132,10 @@ export function createToolRenderers(
     const project = (messages: SessionMessageInfo[]) => {
       const locale = language.locale()
       const legacyRepeatSummary = locale === "en" ? language.t("session.timeline.legacyRepeatSummary") : undefined
+
       const localize = (tool: string, group: JsonValue | undefined) =>
         localizedGroup(group, locale, tool.startsWith("loginom_") ? legacyRepeatSummary : undefined)
+
       const groups = new Map<string, NonNullable<ReturnType<typeof localizedGroup>>>()
       const byRenderer = new Map<RendererEntry, ToolProjectionCall[]>()
 
