@@ -242,7 +242,7 @@ export interface MockServerConfig {
     paste?: boolean
   }
   // Answers status polls for an OAuth attempt; without it every attempt stays pending.
-  onIntegrationOAuthStatus?: (attemptID: string) => "pending" | "complete"
+  onIntegrationOAuthStatus?: (attemptID: string) => "pending" | "complete" | { status: "failed"; message: string }
   // Accepts a pasted redirect URL (POST .../connect/oauth/:attemptID/complete). Without it, pastes answer 501.
   onIntegrationOAuthComplete?: (input: { attemptID: string; body: unknown }) => void
   // Returning true fails the next `/api/mcp/resource` listing with a 500.
@@ -1217,10 +1217,12 @@ function mockHandlers(
 
             if (created === undefined) return Effect.fail(new MockNotFound({ message: "OAuth attempt not found" }))
 
+            const status = config.onIntegrationOAuthStatus?.(ctx.params.attemptID) ?? "pending"
+
             return Effect.succeed({
               location: location(config, requestDirectory(config, ctx.request)),
               data: {
-                status: config.onIntegrationOAuthStatus?.(ctx.params.attemptID) ?? "pending",
+                ...(status === "pending" || status === "complete" ? { status } : status),
                 time: { created, expires: created + 600_000 },
               },
             })

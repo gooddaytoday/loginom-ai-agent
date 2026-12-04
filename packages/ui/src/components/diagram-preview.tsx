@@ -2,6 +2,7 @@ import { Dialog as Kobalte, useDialogContext } from "@kobalte/core/dialog"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { createMemo, createSignal, onCleanup } from "solid-js"
+import { useDialogLayer } from "../context/dialog"
 import { useI18n } from "../context/i18n"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
@@ -46,6 +47,7 @@ const CENTER = { x: 0, y: 0 }
 export function DiagramPreview(props: DiagramPreviewProps) {
   const i18n = useI18n()
   const dialog = useDialogContext()
+  const layer = useDialogLayer()
   let viewport!: HTMLDivElement
   let canvas!: HTMLDivElement
   let close: HTMLButtonElement | undefined
@@ -252,7 +254,11 @@ export function DiagramPreview(props: DiagramPreviewProps) {
           close?.focus()
         }}
         onEscapeKeyDown={(event) => {
-          if (goal().scale <= 1) return
+          if (event.defaultPrevented) return
+
+          if (event.isComposing) return event.preventDefault()
+
+          if (goal().scale <= 1) return layer?.onEscapeKeyDown(event)
           event.preventDefault()
           ease(FIT_VIEW)
         }}
