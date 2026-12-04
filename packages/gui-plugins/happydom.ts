@@ -1,5 +1,6 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
+export const nativeWeb = { AbortController, Response }
 GlobalRegistrator.register()
 
 const originalGetContext = HTMLCanvasElement.prototype.getContext

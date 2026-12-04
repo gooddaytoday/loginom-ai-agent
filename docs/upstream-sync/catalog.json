@@ -144,8 +144,8 @@
         "packages/app/e2e/regression/settings-wsl.spec.ts", "packages/app/e2e/utils/settings-wsl.*"],
       "note": "LAB-3265: apply the Desktop network mode and machine feed policy to downloads of the standalone CLI for WSL.",
       "notes": {
-        "packages/gui-plugins/src/wsl/runtime.ts": "LAB-3577: Gate Windows WSL download commands, cancel the online catalog process on policy changes and retain local distro discovery.",
-        "packages/gui-plugins/src/wsl/dialog.tsx": "LAB-3577: Explain the closed-network setting and the approved local WSL options. Size the CLI installation action to fit the translated text.",
+        "packages/gui-plugins/src/wsl/runtime.ts": "LAB-3577: Download WSL packages in Desktop under the current policy and hand verified local files to Windows. Keep local distro discovery available.",
+        "packages/gui-plugins/src/wsl/dialog.tsx": "LAB-3577: Explain approved local WSL options and that Windows can finish an installation already started. Size the CLI installation action to fit the translated text.",
         "packages/app/e2e/regression/settings-wsl.spec.ts": "LAB-3372: Verify the error toast clears both header controls and has a full-size dismiss target."
       }
     },

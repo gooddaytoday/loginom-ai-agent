@@ -4,7 +4,11 @@ import { Effect, Exit, Scope } from "effect"
 import { join } from "node:path"
 import { writeFileSync } from "node:fs"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
-import { createWslReleaseDownloader } from "../../../../gui-plugins/src/loginom-gui/wsl-transport"
+import {
+  createWslPlatformTransport,
+  createWslReleaseDownloader,
+} from "../../../../gui-plugins/src/loginom-gui/wsl-transport"
+import { createWslWindowsDownloads } from "../../../../gui-plugins/src/wsl/windows-downloads"
 import { readUpdateSettings } from "../../../../gui-plugins/src/update-feed"
 import { make } from "../../../../gui-plugins/src/updater/platform"
 
@@ -24,6 +28,33 @@ const readSettings = async () =>
 
 async function exercise() {
   await app.whenReady()
+
+  if (mode?.startsWith("windows")) {
+    const online = async () => (await readSettings()).network === "online"
+    const transport = createWslPlatformTransport(online, () => false)
+    using watch = NetworkMode.watchChanges(online, AbortSignal.timeout(10_000), Error("LOGINOM_UPDATE_SOURCES_CHANGED"))
+    const downloads = createWslWindowsDownloads(
+      (url, signal) =>
+        transport.request(
+          new URL(url.hostname === "raw.githubusercontent.com" ? "catalog" : "asset", process.env.TEST_WINDOWS_FEED),
+          signal,
+        ),
+      async () => "x64",
+    )
+
+    try {
+      return await downloads
+        .installDistro("Debian", watch, async () => {
+          writeFileSync(join(root, "handoff"), "started")
+        })
+        .catch(async (error: unknown) => {
+          await watch.check()
+          throw error
+        })
+    } finally {
+      transport.close()
+    }
+  }
 
   if (mode?.startsWith("wsl")) {
     const download = createWslReleaseDownloader()

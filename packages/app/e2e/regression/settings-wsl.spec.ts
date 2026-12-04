@@ -131,6 +131,33 @@ for (const scenario of [
   })
 }
 
+for (const scenario of [
+  { width: 1280, locale: "en", section: "Servers", add: "Add server", wsl: "Add WSL server", install: "Install WSL", warning: /Windows may finish an installation it has already started/i },
+  { width: 500, locale: "ru", section: "Серверы", add: "Добавить сервер", wsl: "Добавить сервер WSL", install: "Установить WSL", warning: /Windows может завершить уже начатую установку/i },
+]) {
+  test(`WSL explains the Windows installation handoff at ${scenario.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: scenario.width, height: 900 })
+    await mockWorkspace(page, { name: "WSL" })
+    await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({
+      server: SERVER, mode: "stopped", locale: scenario.locale, "runtime-missing": "",
+    })}`)
+    const settings = page.getByTestId("settings-screen")
+    if (scenario.width === 500) {
+      await settings.getByRole("button", { name: "Общие", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: scenario.section, exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: scenario.section, exact: true }).click()
+    }
+    await settings.getByRole("button", { name: scenario.add, exact: true }).click()
+    await page.getByRole("menuitem", { name: scenario.wsl, exact: true }).click()
+
+    const dialog = page.getByRole("dialog")
+    await expect(dialog.getByText(scenario.warning)).toBeVisible()
+    await expect(dialog.getByRole("button", { name: scenario.install })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`wsl-handoff-${scenario.width}.png`) })
+  })
+}
+
 for (const viewport of narrowViewports) {
   test(`narrow layout: an update error clears the settings header at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport)

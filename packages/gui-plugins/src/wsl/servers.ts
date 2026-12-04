@@ -152,7 +152,8 @@ export function createWslServersController(options: WslServersControllerOptions)
         .catch((error) => {
           if (error instanceof WslNetworkBlockedError) return { online: [], onlineBlocked: true }
 
-          throw error
+          options.log("error", "wsl catalog unavailable", { message: message(error) })
+          return { online: [], onlineBlocked: false }
         }),
     ])
 
@@ -163,9 +164,9 @@ export function createWslServersController(options: WslServersControllerOptions)
     if (job === "probe-runtime") return { type: "runtime.probed", attempt, runtime: await runtime.probeRuntime() }
 
     if (job === "refresh-distros") return { type: "distros.listed", attempt, ...(await listDistros()) }
-    await runtime.installRuntimeElevated()
+    const restartRequired = await runtime.installRuntimeElevated()
 
-    return { type: "runtime.installed", attempt, runtime: await runtime.probeRuntime() }
+    return { type: "runtime.installed", attempt, runtime: await runtime.probeRuntime(), restartRequired }
   }
 
   const distroJob = async (
@@ -185,7 +186,10 @@ export function createWslServersController(options: WslServersControllerOptions)
       await runtime.installDistro(distro)
       const lists = await listDistros()
 
-      return { type: "distro.installed", distro, attempt, ...lists, probe: await runtime.probeDistro(distro) }
+      const probe = lists.onlineBlocked || !lists.installed.some((item) => item.name === distro)
+        ? undefined
+        : await runtime.probeDistro(distro)
+      return { type: "distro.installed", distro, attempt, ...lists, probe }
     }
 
     await options.installCli(distro, options.cli)

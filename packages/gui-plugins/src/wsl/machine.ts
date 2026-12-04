@@ -67,7 +67,7 @@ export type WslMachineEvent =
   | { readonly type: "remove"; readonly id: string; readonly attempt: string }
   | { readonly type: "close" }
   | { readonly type: "runtime.probed"; readonly attempt: string; readonly runtime: WslRuntimeCheck }
-  | { readonly type: "runtime.installed"; readonly attempt: string; readonly runtime: WslRuntimeCheck }
+  | { readonly type: "runtime.installed"; readonly attempt: string; readonly runtime: WslRuntimeCheck; readonly restartRequired?: boolean }
   | {
       readonly type: "distros.listed"
       readonly attempt: string
@@ -95,7 +95,7 @@ export type WslMachineEvent =
       readonly installed: readonly WslInstalledDistro[]
       readonly online: readonly WslOnlineDistro[]
       readonly onlineBlocked?: boolean
-      readonly probe: WslDistroProbe
+      readonly probe?: WslDistroProbe
     }
   | {
       readonly type: "cli.installed"
@@ -208,7 +208,10 @@ export function transitionWslMachine(state: WslMachineState, event: WslMachineEv
   }
 
   if (event.type === "runtime.installed") {
-    return hostSettled(state, event.attempt, { runtime: event.runtime, pendingRestart: !event.runtime.available })
+    return hostSettled(state, event.attempt, {
+      runtime: event.runtime,
+      pendingRestart: event.restartRequired === true || !event.runtime.available,
+    })
   }
 
   if (event.type === "distros.listed") {
@@ -412,7 +415,7 @@ function distroInstalled(
     installed: event.installed,
     online: event.online,
     onlineBlocked: event.onlineBlocked,
-    distroProbes: { ...state.distroProbes, [event.distro]: event.probe },
+    distroProbes: event.probe ? { ...state.distroProbes, [event.distro]: event.probe } : state.distroProbes,
   }
 
   return next(put(installed, event.distro, idleDistro()), [resolve(event.attempt)])

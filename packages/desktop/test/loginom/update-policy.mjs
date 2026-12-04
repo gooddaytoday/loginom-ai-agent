@@ -78,7 +78,7 @@ test(
       { cwd: desktop },
     )
 
-    for (const scenario of ["manifest", "redirect", "deb", "AppImage", "wsl", "wsl-redirect", "AppImage-late", "AppImage-continue", "wsl-continue"]) {
+    for (const scenario of ["manifest", "redirect", "deb", "AppImage", "wsl", "wsl-redirect", "AppImage-late", "AppImage-continue", "wsl-continue", "windows", "windows-redirect"]) {
       await t.test(scenario, { timeout: 12_000 }, async () => {
         const profile = await mkdtemp(join(root, "p-"))
         const policy = join(profile, "policy.json")
@@ -100,15 +100,18 @@ test(
         const checksum = `${createHash("sha256").update(fixture).digest("hex")}  ${archive}\n`
         const metadata = "/updates/stable/latest-linux.yml"
         const redirects = scenario.endsWith("redirect")
+        const windows = scenario.startsWith("windows")
         const wsl = scenario.startsWith("wsl")
-        const manifestPath = wsl ? release + archive + ".sha256" : metadata
+        const manifestPath = windows ? "/updates/catalog" : wsl ? release + archive + ".sha256" : metadata
         const expected =
           redirects || scenario === "manifest"
             ? [manifestPath]
-            : [manifestPath, manifestPath + ".sig", release + (wsl ? archive : installer)]
+            : windows
+              ? [manifestPath, "/updates/asset"]
+              : [manifestPath, manifestPath + ".sig", release + (wsl ? archive : installer)]
         const server = createServer({ key: await readFile(key), cert: await readFile(cert) })
         const partial =
-          scenario === "deb" ? "**/.download" : appImage ? "**/temp-*.AppImage" : "cli.tar.gz"
+          windows ? "**/distro.wsl" : scenario === "deb" ? "**/.download" : appImage ? "**/temp-*.AppImage" : "cli.tar.gz"
 
         server.on("request", (request, response) => {
           const path = request.url
@@ -120,10 +123,18 @@ test(
             )
             return
           }
+          if (windows && path === manifestPath) {
+            response.end(JSON.stringify({ ModernDistributions: { Debian: [{
+              Name: "Debian",
+              FriendlyName: "Debian",
+              Amd64Url: { Url: "https://vendor.invalid/debian.wsl", Sha256: checksum.split(" ")[0] },
+            }] } }))
+            return
+          }
           if (path === expected.at(-1) && (late || continued)) {
             if (late) return response.end(fixture)
             response.write(fixture.slice(0, 3))
-            void mutate(join(profile, "loginom-ai-agent.jsonc"), { network: "online" }).then(
+            void mutate(policy, { feedUrl: feed.replace(/\/$/, "") }).then(
               () => response.end(fixture.slice(3)),
               (error) => response.destroy(error),
             )
@@ -153,8 +164,7 @@ test(
         })
         await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
         const feed = `https://127.0.0.1:${server.address().port}/updates/`
-        await mutate(policy, { feedUrl: feed })
-        if (continued) await mutate(join(profile, "loginom-ai-agent.jsonc"), { network: "intranet" })
+        await mutate(policy, continued ? { feedUrl: feed, network: "online" } : { feedUrl: feed })
         try {
           const { stdout, stderr } = await run(
             require("electron"),
@@ -177,7 +187,9 @@ test(
                 XDG_CONFIG_HOME: profile,
                 XDG_DATA_HOME: profile,
                 XDG_STATE_HOME: profile,
+                TMPDIR: profile,
                 TEST_UPDATE_SCENARIO: scenario,
+                ...(windows && { TEST_WINDOWS_FEED: feed }),
                 ...(appImage && { APPIMAGE: join(profile, "old.AppImage") }),
               },
             },
@@ -201,6 +213,7 @@ test(
               delay(1000).then(() => assert.fail("Update connection stayed open")),
             ])
           assert.deepEqual(await Array.fromAsync(glob(partial, { cwd: profile })), [])
+          if (windows) assert.deepEqual(await Array.fromAsync(glob("handoff", { cwd: profile })), [])
           assert.deepEqual(await Array.fromAsync(glob(`**/${installer}`, { cwd: profile })), [])
           assert.deepEqual(await Array.fromAsync(glob("**/update-info.json", { cwd: profile })), [])
         } finally {

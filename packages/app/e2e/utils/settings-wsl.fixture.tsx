@@ -36,6 +36,7 @@ export function mount(input: {
   /** Comma-separated installed distributions for the add-server dialog. */
   distros?: string | null
   onlineBlocked?: boolean
+  runtimeMissing?: boolean
   /** Holds the distribution refresh job while inspecting disabled dialog controls. */
   busy?: string | null
   /** Enables the updater Ipc; check and install reject with this message, which may be empty. */
@@ -108,7 +109,9 @@ export function mount(input: {
           : [],
       },
       state: {
-        runtime: { available: true, version: "2", error: null },
+        runtime: input.runtimeMissing
+          ? { available: false, version: null, error: "WSL is not installed", downloadsBlocked: input.onlineBlocked ?? false }
+          : { available: true, version: "2", error: null },
         installed: distros.map((name) => ({ name, version: name === "Debian-WSL1" ? 1 : 2, isDefault: false })),
         onlineBlocked: input.onlineBlocked ?? false,
         online: distros.length && !input.onlineBlocked

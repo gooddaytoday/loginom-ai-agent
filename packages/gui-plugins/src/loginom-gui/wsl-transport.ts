@@ -6,7 +6,13 @@ import { Product } from "@loginom-ai-agent/product"
 import { session } from "electron"
 import { updateProxy } from "../update-proxy"
 import { updateRequest } from "../update-request"
-import { type readDesktopUpdateSettings, UpdateHttpError, UpdateTransportError, watchDesktopDownloads } from "../update-feed"
+import {
+  type readDesktopUpdateSettings,
+  UpdateHttpError,
+  UpdateTransportError,
+  watchDesktopDownloads,
+  type UpdateSource,
+} from "../update-feed"
 import { downloadWslRelease } from "./wsl-release"
 
 type DownloadWatch = ReturnType<typeof watchDesktopDownloads>
@@ -57,62 +63,7 @@ async function fetchWslRelease(input: ReleaseInput, active: Set<DownloadWatch>, 
       get: async (url, source) => {
         await watch.select(source)
 
-        return new Promise<Response>((resolve, reject) => {
-          const request = updateRequest(url, transport, source, (auth, callback) => {
-            const selected = proxy.credentials(auth)
-
-            if (selected) return callback(selected.username, selected.password)
-
-            // SAFETY: Electron's login callback accepts zero arguments to cancel authentication.
-            const cancel = callback as () => void
-            cancel()
-          })
-
-          const cancel = addAbortListener(signal, () => {
-            reject(signal.reason)
-            request.abort()
-          })
-
-          request.once("close", () => cancel[Symbol.dispose]())
-          request.on("error", (error) => {
-            reject(error)
-            request.abort()
-          })
-          request.on("response", (response) => {
-            if (response.statusCode !== 200) {
-              reject(new UpdateHttpError(response.statusCode))
-              request.abort()
-
-              return
-            }
-
-            // ClientRequest delivers a Node Readable at runtime.
-            if (!(response instanceof Readable)) {
-              reject(Error("WSL_CLI_DOWNLOAD_FAILED"))
-              request.abort()
-
-              return
-            }
-
-            // Electron can close the request while the Node response is still waiting for a body chunk.
-            const cancelBody = addAbortListener(signal, () => response.destroy(signal.reason))
-            response.once("close", () => cancelBody[Symbol.dispose]())
-            response.once("end", () => cancelBody[Symbol.dispose]())
-            response.once("aborted", () => {
-              response.destroy(new UpdateTransportError("LOGINOM_UPDATE_FEED_CONNECTION_CLOSED"))
-            })
-            const body = Readable.toWeb(response)
-
-            if (body instanceof ReadableStream) resolve(new Response(body))
-            else {
-              reject(Error("WSL_CLI_DOWNLOAD_FAILED"))
-              request.abort()
-            }
-          })
-          request.setHeader("Cache-Control", "no-cache")
-          request.setHeader("User-Agent", Product.slug)
-          request.end()
-        })
+        return requestWslResponse(url, transport, source, proxy.credentials, signal)
       },
     })
 
@@ -131,4 +82,95 @@ async function fetchWslRelease(input: ReleaseInput, active: Set<DownloadWatch>, 
 
     if (!active.size) transport.webRequest.onBeforeRequest(null)
   }
+}
+
+export function createWslPlatformTransport(readOnline: () => Promise<boolean>, systemProxyEnabled: () => boolean) {
+  const transport = session.fromPartition("loginom-wsl-platform-" + randomUUID(), { cache: false })
+  transport.webRequest.onBeforeRequest((details, callback) => {
+    const target = URL.parse(details.url)
+    if (!target || target.protocol !== "https:" || target.username || target.password) return callback({ cancel: true })
+
+    void readOnline().then(
+      (allowed) => callback({ cancel: !allowed }),
+      () => callback({ cancel: true }),
+    )
+  })
+
+  return {
+    async request(url: URL, signal: AbortSignal) {
+      const proxy = updateProxy(process.env, systemProxyEnabled())
+      await transport.setProxy(proxy.config)
+      signal.throwIfAborted()
+
+      return requestWslResponse(url.href, transport, { kind: "generic", feed: url.href }, proxy.credentials, signal)
+    },
+    close() {
+      transport.webRequest.onBeforeRequest(null)
+    },
+  }
+}
+
+function requestWslResponse(
+  url: string,
+  transport: Electron.Session,
+  source: UpdateSource,
+  credentials: ReturnType<typeof updateProxy>["credentials"],
+  signal: AbortSignal,
+) {
+  return new Promise<Response>((resolve, reject) => {
+    const request = updateRequest(url, transport, source, (auth, callback) => {
+      const selected = credentials(auth)
+
+      if (selected) return callback(selected.username, selected.password)
+
+      // SAFETY: Electron's login callback accepts zero arguments to cancel authentication.
+      const cancel = callback as () => void
+      cancel()
+    })
+
+    const cancel = addAbortListener(signal, () => {
+      reject(signal.reason)
+      request.abort()
+    })
+
+    request.once("close", () => cancel[Symbol.dispose]())
+    request.on("error", (error) => {
+      reject(error)
+      request.abort()
+    })
+    request.on("response", (response) => {
+      if (response.statusCode !== 200) {
+        reject(new UpdateHttpError(response.statusCode))
+        request.abort()
+
+        return
+      }
+
+      // ClientRequest delivers a Node Readable at runtime.
+      if (!(response instanceof Readable)) {
+        reject(Error("WSL_CLI_DOWNLOAD_FAILED"))
+        request.abort()
+
+        return
+      }
+
+      // Electron can close the request while the Node response is still waiting for a body chunk.
+      const cancelBody = addAbortListener(signal, () => response.destroy(signal.reason))
+      response.once("close", () => cancelBody[Symbol.dispose]())
+      response.once("end", () => cancelBody[Symbol.dispose]())
+      response.once("aborted", () => {
+        response.destroy(new UpdateTransportError("LOGINOM_UPDATE_FEED_CONNECTION_CLOSED"))
+      })
+      const body = Readable.toWeb(response)
+
+      if (body instanceof ReadableStream) resolve(new Response(body))
+      else {
+        reject(Error("WSL_CLI_DOWNLOAD_FAILED"))
+        request.abort()
+      }
+    })
+    request.setHeader("Cache-Control", "no-cache")
+    request.setHeader("User-Agent", Product.slug)
+    request.end()
+  })
 }

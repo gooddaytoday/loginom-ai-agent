@@ -51,6 +51,7 @@ export const WslRuntimeCheck = Schema.Struct({
   available: Schema.Boolean,
   version: Schema.NullOr(Schema.String),
   error: Schema.NullOr(Schema.String),
+  downloadsBlocked: Schema.optionalKey(Schema.Boolean),
 })
 
 export type WslRuntimeCheck = typeof WslRuntimeCheck.Type
