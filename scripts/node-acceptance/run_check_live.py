@@ -17,28 +17,35 @@ import struct
 import subprocess
 import termios
 import time
+from uuid import uuid4
 
 
-def transcript(profile):
+def transcript(profile, session, *, fresh=False, expected_created=None):
     database = profile / 'data/loginom-ai-agent.db'
     if not database.exists():
-        return [], [], {}
+        assert expected_created is None, 'LIVE_CHAIN_CHAT_CHANGED'
+        return [], [], None
     with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=0.2)) as db:
         db.execute('BEGIN')
-        messages = [dict(json.loads(data), id=id, sessionID=session, type=kind) for id, session, kind, data in
+        row = db.execute('SELECT parent_id, time_created, time_busy, time_idle, idle_outcome FROM session_v2 WHERE id = ?',
+                         (session,)).fetchone()
+        if row is None:
+            assert expected_created is None, 'LIVE_CHAIN_CHAT_CHANGED'
+            return [], [], None
+        parent, session_created, busy, idle, outcome = row
+        assert not fresh and parent is None and expected_created in (None, session_created), 'LIVE_CHAIN_CHAT_CHANGED'
+        messages = [dict(json.loads(data), id=id, sessionID=session, type=kind) for id, kind, data in
                     db.execute("""
-                        SELECT m.id, m.session_id, m.type, m.data
-                        FROM session_message m JOIN session_v2 s ON s.id = m.session_id
-                        WHERE s.parent_id IS NULL
-                        ORDER BY m.session_id, m.seq
-                    """)]
+                        SELECT id, type, data FROM session_message
+                        WHERE session_id = ?
+                        ORDER BY seq
+                    """, (session,))]
         streaming = {}
         for message, ordinal, created, updated, data in db.execute("""
-            SELECT p.message_id, p.ordinal, p.time_created, p.time_updated, p.data
-            FROM session_part p JOIN session_v2 s ON s.id = p.session_id
-            WHERE s.parent_id IS NULL
-            ORDER BY p.message_id, p.ordinal
-        """):
+            SELECT message_id, ordinal, time_created, time_updated, data FROM session_part
+            WHERE session_id = ?
+            ORDER BY message_id, ordinal
+        """, (session,)):
             streaming.setdefault(message, []).append((ordinal, created, updated, json.loads(data)))
         parts = []
         for message in messages:
@@ -63,9 +70,7 @@ def transcript(profile):
                         error = state['error']
                         state.update(error=error['message'], type=error['type'])
                 parts.append((created, updated, part))
-        activity = {id: (busy, idle, outcome) for id, busy, idle, outcome in db.execute(
-            'SELECT id, time_busy, time_idle, idle_outcome FROM session_v2 WHERE parent_id IS NULL')}
-    return messages, parts, activity
+    return messages, parts, (session_created, busy, idle, outcome)
 
 
 def posted_users(messages):
@@ -317,6 +322,8 @@ class LiveChain:
         self.model, self.variant = model, variant
         self.daemon_pid = daemon_pid
         self.browser_executable = browser_executable
+        self.session_id = 'ses_' + uuid4().hex
+        self.session_created = None
         self.child = None
         self.terminal = None
         self.master = None
@@ -371,7 +378,7 @@ class LiveChain:
         with self.turn_log.open('a') as log:
             print(json.dumps(dict(event=event, at=time.time(), cli_pid=self.child.pid, **fields)), file=log)
 
-    def start(self, executable, session, env, deadline):
+    def start(self, executable, env, deadline):
         assert not self.owner_file.parent.exists(), 'LIVE_CHAIN_PROFILE_ALREADY_OWNED'
         # Check before allocating a child, so daemon RPC failure cannot strand it at shutdown.
         self.checked_daemon_pid = self.daemon_pid()
@@ -384,11 +391,11 @@ class LiveChain:
         try:
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 160, 0, 0))
             self.terminal = self.terminal_path.open('ab', buffering=0)
-            command = [executable, self.workspace, '--standalone', '--dangerously-skip-permissions']
+            # The TUI creates a missing explicit --session ID on its first prompt.
+            command = [executable, self.workspace, '--standalone', '--dangerously-skip-permissions',
+                       '--session', self.session_id]
             environment = dict(env, TERM='xterm-256color', PWD=str(self.workspace), LOGINOM_AI_AGENT_HEADLESS='1',
                                LOGINOM_AI_AGENT_CLOSE_SAVED_PACKAGE='1')
-            if session:
-                command += ['--session', session]
             self.child = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
                                           cwd=self.workspace, env=environment)
         except BaseException:
@@ -405,7 +412,7 @@ class LiveChain:
                 return self.owner_file.read_bytes()
 
         self.owner = self.wait_for(ready, deadline, 'TERMINAL_READY')
-        self.log('started', sessionID=session)
+        self.log('started', sessionID=self.session_id)
 
     def verify_owner(self):
         try:
@@ -435,12 +442,14 @@ class LiveChain:
     def turn(self, folder, executable, env, expected_session, prompt, files, deadline):
         self.turn_saved = None
         (folder / 'model.stderr').write_text(f'Terminal transcript: {self.terminal_path}\n')
+        session = self.session_id
+        assert expected_session == (session if self.session_created is not None else None), 'LIVE_CHAIN_CHAT_CHANGED'
         if not self.child:
-            self.start(executable, expected_session, env, deadline)
+            self.start(executable, env, deadline)
         self.verify_owner()
-        before, _, activity_before = transcript(self.profile)
+        before, _, activity_before = transcript(self.profile, session, fresh=expected_session is None,
+                                               expected_created=self.session_created)
         users_before = posted_users(before)
-        assert {m['sessionID'] for m in before} == ({expected_session} if expected_session else set()), 'LIVE_CHAIN_CHAT_CHANGED'
         # Supply a regular TUI attachment using its actual file autocomplete.
         # Wait for the matching file menu before selecting it or sending Enter.
         for file in files:
@@ -461,7 +470,7 @@ class LiveChain:
         assert f'Model {self.model} is not valid'.encode() not in self.screen, 'LIVE_CHAIN_MODEL_UNAVAILABLE'
         submitted = time.time()
         self.send(b'\r')
-        self.log('submitted', case=folder.name, sessionID=expected_session, browser_pid=self.browser[0] if self.browser else None)
+        self.log('submitted', case=folder.name, sessionID=session, browser_pid=self.browser[0] if self.browser else None)
         assistants, parts = [], []
         finished_session = None
         model_failed = False
@@ -470,15 +479,17 @@ class LiveChain:
                 nonlocal assistants, parts, model_failed
                 self.verify_owner()
                 try:
-                    messages, parts, activity = transcript(self.profile)
+                    messages, parts, activity = transcript(self.profile, session, expected_created=self.session_created)
                 except sqlite3.OperationalError as error:
                     if error.sqlite_errorcode & 0xff not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                         raise
                     return
-                user, assistants = read_turn(messages, users_before, expected_session)
+                if activity is None:
+                    return
+                self.session_created, busy, idle, outcome = activity
+                user, assistants = read_turn(messages, users_before, session)
                 if user is None:
                     return
-                session = user['sessionID']
                 assert user['text'].strip().endswith(prompt.strip()), 'LIVE_CHAIN_PROMPT_MISMATCH'
                 attachments = user.get('files', [])
                 assert len(attachments) == len(files), 'LIVE_CHAIN_ATTACHMENT_MISSING'
@@ -490,8 +501,7 @@ class LiveChain:
                 assistant_ids = {message['id'] for message in assistants}
                 if any(part['messageID'] in assistant_ids and awaiting_question(part) for _, _, part in parts):
                     raise RuntimeError('LIVE_CHAIN_INTERACTION_REQUIRED: ' + str(folder / 'model.stdout'))
-                busy, idle, outcome = activity[session]
-                previous_idle = activity_before.get(session, (None, None, None))[1]
+                previous_idle = activity_before[2] if activity_before else None
                 if idle and idle > (previous_idle or 0) and idle >= (busy or 0) and idle >= user['time']['created']:
                     model_failed = outcome != 'succeeded' or any(m.get('error') for m in assistants)
                     if not model_failed:
