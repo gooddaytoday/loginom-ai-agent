@@ -41,6 +41,7 @@ class CatalogFetcher extends BaseFetcher {
   async fetch(url: string) {
     // Commit the roles tuf-js has already accepted before it starts a later download.
     await this.checkpoint?.()
+    this.signal.throwIfAborted()
     const response = await fetch(url, { signal: this.signal, redirect: "error" }).catch((error: Error) => {
       this.unavailable = true
       throw error

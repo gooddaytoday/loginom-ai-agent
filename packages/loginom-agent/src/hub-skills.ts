@@ -42,7 +42,6 @@ type Prepared =
   | { kind: "scenario"; scenario: OnlineScenario; generation: number; supported: boolean }
 type TicketEntry = Prepared & { binding: symbol; expires: number; revoked: boolean }
 type InstallError = "blocked" | "preview" | "consent" | "installed" | "invalid" | "revoked"
-type Allowed = (card: HubCard) => boolean
 const invalidPreview = {
   preview: "Open a fresh catalog preview",
   revoked: "This catalog version was withdrawn",
@@ -75,15 +74,26 @@ export function hubSkillsProfile() {
   const tickets = new Map<string, TicketEntry>()
   const listeners = new Set<() => Promise<void>>()
 
-  return function bind(
+  return async function bind(
     source: Source,
-    online: () => Promise<boolean>,
-    allowed: Allowed,
+    onlineSignal: () => Promise<AbortSignal>,
+    admit: (card: HubCard, online: boolean) => boolean,
     upload: RpcHandlers<typeof UploadRpc>["upload"],
   ) {
     const binding = Symbol()
     const directory = join(source.profile, "installed")
     const compatible = (card: HubCard) => supportsAgent(card, source.agentVersion)
+    let network = await onlineSignal()
+    // The skill registry's synchronous transform is rebuilt when a check observes a mode change.
+    let appliedOnline = !network.aborted
+    let reloadSkills: (() => Promise<void>) | undefined
+    const allowed = (card: HubCard) => admit(card, !network.aborted)
+    async function refreshNetwork() {
+      const current = await onlineSignal()
+      network = current
+      if (appliedOnline !== !current.aborted) await reloadSkills?.()
+      return current
+    }
     function revoke(origin: TicketSource, withdrawn: ReadonlySet<string>) {
       const isWithdrawn = (card: HubCard) => withdrawn.has(itemPath(card.tier, card))
       for (const entry of tickets.values()) {
@@ -94,12 +104,15 @@ export function hubSkillsProfile() {
       }
     }
 
-    const available = async (signal: AbortSignal) => ({
-      ...source,
-      signal,
-      online: await online(),
-      onRevocations: (withdrawn: ReadonlySet<string>) => revoke("online", withdrawn),
-    })
+    const available = async (signal: AbortSignal) => {
+      const current = await refreshNetwork()
+      return {
+        ...source,
+        signal: AbortSignal.any([signal, current]),
+        online: !current.aborted,
+        onRevocations: (withdrawn: ReadonlySet<string>) => revoke("online", withdrawn),
+      }
+    }
 
     function issueTicket(prepared: Prepared, expires = Infinity) {
       const ticket = crypto.randomUUID()
@@ -131,6 +144,7 @@ export function hubSkillsProfile() {
         return await Flock.withLock("installation", async (): Promise<
           { error: InstallError } | { installations: HubInstallation[] }
         > => {
+          await refreshNetwork()
           const error = ticketError(ticket, entry, accepted)
           if (error) return { error }
           const existing = installed().skills
@@ -154,6 +168,7 @@ export function hubSkillsProfile() {
               const record = StoredInstallation.make({ format: 1, tier: card.tier, size: card.size, item, accepted, files })
               await writeFile(temp, JSON.stringify(record), { mode: 0o600, flag: "wx" })
             }
+            await refreshNetwork()
             const error = ticketError(ticket, entry, accepted)
             if (error) return { error }
             signal.throwIfAborted()
@@ -229,6 +244,7 @@ export function hubSkillsProfile() {
     const handlers: RpcHandlers<typeof HubCatalogRpc> = {
       list: async (_, { signal }) => readOnlineCatalog(await available(signal)),
       installed: async () => {
+        await refreshNetwork()
         const { skills, damaged } = installed()
         return { skills, damaged }
       },
@@ -266,7 +282,8 @@ export function hubSkillsProfile() {
         try {
           if (!canonicalBase64.test(archive) || archive.length % 4 !== 0) throw new Error("Invalid Hub transport")
           const bytes = Buffer.from(archive, "base64")
-          return await inspectHubBundle(source, bytes, call.signal, (preview) => {
+          return await inspectHubBundle(source, bytes, call.signal, async (preview) => {
+            await refreshNetwork()
             revoke("offline", preview.catalog.withdrawn)
             const existing = installed().skills
             const latest = latestCards(preview.items.filter((item) => item.available).map(({ card }) => card))
@@ -295,6 +312,7 @@ export function hubSkillsProfile() {
       installBundle: async ({ ticket, accepted }, call) => {
         const entry = tickets.get(ticket)
         if (entry?.kind !== "skill" || entry.source !== "offline") return call.error("preview", errors.preview)
+        await refreshNetwork()
         const error = ticketError(ticket, entry, accepted)
         if (error) return call.error(error, errors[error])
         try {
@@ -342,7 +360,8 @@ export function hubSkillsProfile() {
           signal.throwIfAborted()
           // A lost or ambiguous upload reply must never allow the same ticket to write again.
           tickets.delete(ticket)
-          return { result: await upload({ generation, name, content: bytes.toBase64() }, call) }
+          // The upload keeps its own deadline after catalog verification.
+          return { result: await upload({ generation, name, content: bytes.toBase64() }, { ...call, signal: catalog.signal }) }
         })
         call.signal.throwIfAborted()
         if (trusted.status !== "ready") return call.error("invalid", invalidPreview.invalid)
@@ -354,6 +373,7 @@ export function hubSkillsProfile() {
     return {
       handlers,
       apply(editor: Pick<OwnSkillEditor, "add">) {
+        appliedOnline = !network.aborted
         for (const { card, files } of installed().active) {
           const id = hubSkillID(card)
           const instructions = files.find((file) => file.path === "SKILL.md")
@@ -370,15 +390,21 @@ export function hubSkillsProfile() {
           )
         }
       },
-      canInvoke(id: string) {
-        if (!isHubSkillName(id)) return true
-        if (!/^[a-z]+\.[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) return false
-        const entry = read(join(directory, `${id}.json`), id)
-        return !!entry?.valid && allowed(entry.card)
+      async canInvoke(ids: readonly string[]) {
+        const hubIDs = ids.filter(isHubSkillName)
+        if (hubIDs.length === 0) return true
+        await refreshNetwork()
+        return hubIDs.every((id) => {
+          if (!/^[a-z]+\.[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) return false
+          const entry = read(join(directory, `${id}.json`), id)
+          return !!entry?.valid && allowed(entry.card)
+        })
       },
       watch(reload: () => Promise<void>) {
+        reloadSkills = reload
         listeners.add(reload)
         return () => {
+          reloadSkills = undefined
           listeners.delete(reload)
           for (const [ticket, entry] of tickets) if (entry.binding === binding) tickets.delete(ticket)
         }
