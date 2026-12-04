@@ -1,7 +1,7 @@
 import type { ConversationSkillDraft } from "@loginom-ai-agent/loginom-agent/conversation-skill"
 import { isModelServerID } from "@loginom-ai-agent/loginom-host/model-server-id"
 import { dashboardLinkChannel } from "@loginom-ai-agent/product/dashboard-link"
-import { bindPlugin, createKeyed, SettingsPage, type Plugin } from "@opencode/plugin/gui"
+import { bindPlugin, createKeyed, SettingsPage, Slot, type Plugin } from "@opencode/plugin/gui"
 import {
   builtinContext,
   BuiltinProviderSetup,
@@ -277,6 +277,8 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
 
   const Picker = lazy(() => import("./package-picker"))
   const Packages = lazy(() => import("./packages-page"))
+  const [uploadWarning, setUploadWarning] = createSignal<"packages" | "window">()
+  let packagesMounted = false
   const history = ctx.stores.recent
   const [connectionCheck, setConnectionCheck] = createSignal(0)
   const [selected, setSelected] = createSignal<PackageSelection>()
@@ -299,7 +301,6 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     showPage?: () => void
     upload?: true
     file?: File
-    onUploadInterrupted?: () => void
     select?: (input: PackageSelection) => void
   }) {
     ctx.dialogs.open((dialog) => (
@@ -323,7 +324,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           connectionVersion={connection.version()}
           connectionCard={() => connection.pickerCard(() => open(options), dialog.close)}
           close={dialog.close}
-          onUploadInterrupted={options.onUploadInterrupted}
+          onUploadInterrupted={() => {
+            if (!ctx.signal.aborted) setUploadWarning(packagesMounted ? "packages" : "window")
+          }}
           showPage={options.showPage}
           select={(input) => {
             if (input.kind === "loginom") {
@@ -383,13 +386,27 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
   })
   registerStartScreen(ctx)
 
+  ctx.add(Slot, {
+    at: "window.bottom",
+    render: () => (
+      <Show when={uploadWarning() === "window"}>
+        <p role="alert" class="shrink-0 border-t border-border-weak-base px-4 py-2 text-13-regular text-v2-state-fg-danger">
+          {ctx.t("packages.uploadUncertain")}
+        </p>
+      </Show>
+    ),
+  })
+
   ctx.add(Page, {
     id: "packages",
     get title() {
       return ctx.t("packages.title")
     },
     render: () => {
-      const [uploadInterrupted, setUploadInterrupted] = createSignal(false)
+      packagesMounted = true
+      onCleanup(() => { packagesMounted = false })
+
+      if (uploadWarning() === "window") setUploadWarning("packages")
 
       const restored = restoreLocalPackage(() => {
         const path = selected() ? undefined : savedPath()
@@ -410,12 +427,12 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
           <Packages
             selected={guard.visible()}
             emptyHint={ctx.t(restored().emptyHint)}
-            uploadInterrupted={uploadInterrupted()}
+            uploadInterrupted={uploadWarning() === "packages"}
             actions={actions()}
             choose={() => open({ select: selectPackage })}
             upload={(file) => {
-              setUploadInterrupted(false)
-              open({ upload: true, file, select: selectPackage, onUploadInterrupted: () => setUploadInterrupted(true) })
+              setUploadWarning(undefined)
+              open({ upload: true, file, select: selectPackage })
             }}
             variables={variables}
             run={async (action, selection) => {

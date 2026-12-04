@@ -37,7 +37,7 @@ export default function Picker(props: {
   select: (selection: PackageSelection) => void
   showPage?: () => void
   close: () => void
-  onUploadInterrupted?: () => void
+  onUploadInterrupted: () => void
   connectionCard: () => JSX.Element
   connectionVersion?: number
 }) {
@@ -71,7 +71,7 @@ export default function Picker(props: {
 
     if (state.kind !== "uploading") return
     state.attempt.abort()
-    props.onUploadInterrupted?.()
+    props.onUploadInterrupted()
   })
 
   const server = createMemo(() => profileService(ctx))

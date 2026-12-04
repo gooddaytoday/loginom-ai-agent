@@ -603,7 +603,7 @@ for (const viewport of [
       })
     })
     await expect(workspace.editor).toBeEditable()
-    const draftUrl = page.url()
+    const conversationUrl = page.url()
     await page
       .locator('[data-action="composer-attach"], [data-action="composer-attach-file"]')
       .filter({ visible: true })
@@ -638,7 +638,7 @@ for (const viewport of [
     await expect(picker.getByText("Поиск остановлен.", { exact: false })).toBeVisible()
     await expect(result).toBeVisible()
     await result.click()
-    await expect(page).toHaveURL(draftUrl)
+    await expect(page).toHaveURL(conversationUrl)
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()
     const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
     const cardAction = actions.getByRole("button", { name: "Example package action" })
@@ -745,7 +745,7 @@ for (const viewport of [
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
     await expect(graph.getByRole("button", { name: "Фильтр продаж" })).toBeVisible()
     await page.goBack()
-    await expect(page).toHaveURL(draftUrl)
+    await expect(page).toHaveURL(conversationUrl)
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()
     // Another account behind the same Loginom address drops the package chosen under the first one.
     username = "another-user"
@@ -783,6 +783,10 @@ for (const viewport of [
 
     await expect(packageAction).toHaveCount(0)
     const fromComputer = page.getByRole("button", { name: "С компьютера", exact: true })
+    const copyFromPage = page.getByRole("button", { name: "Загрузить копию и открыть" })
+    const copyBounds = await copyFromPage.boundingBox()
+
+    expect(copyBounds).not.toBeNull()
     await fromComputer.click()
     const upload = page.getByRole("dialog", { name: "С компьютера" })
     await upload
@@ -790,7 +794,10 @@ for (const viewport of [
       .setInputFiles({ name: "Копия.lgp", mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
     const uploadRoute = /\/api\/rpc\/loginom\.package-upload\/upload(?:\?|$)/
     const uploadButton = upload.getByRole("button", { name: "Загрузить копию и открыть" })
+    const cancelUpload = upload.getByRole("button", { name: "Отмена" })
     const uncertainUpload = "Не удалось подтвердить загрузку или удаление временного файла."
+    const uploadWarning = `${uncertainUpload} Перед повтором проверьте «Мою папку» в Loginom.`
+    const pageWarning = page.getByRole("main").getByRole("alert").filter({ hasText: uploadWarning })
     const changed = "Подключение изменилось. Обновите его перед новой попыткой."
 
     for (const [type, message] of [
@@ -807,21 +814,43 @@ for (const viewport of [
 
     await uploadButton.click()
     await pendingUpload.arrived
-    await upload.getByRole("button", { name: "Отмена" }).click()
+    await cancelUpload.click()
     await expect(upload).toBeHidden()
-    await expect(page.getByText(uncertainUpload, { exact: false })).toBeVisible()
+    await expect(pageWarning).toBeVisible()
+    expect(await copyFromPage.boundingBox()).toEqual(copyBounds)
     pendingUpload.release()
-    const bounds = await fromComputer.boundingBox()
 
-    if (!bounds) throw new Error("The From this computer button is missing")
+    async function reopenUpload() {
+      const bounds = await fromComputer.boundingBox()
 
-    const x = bounds.x + bounds.width / 2
-    const y = bounds.y + bounds.height / 2
+      if (!bounds) throw new Error("The From this computer button is missing")
 
-    // Send one pointer action so the test cannot wait out an overlay.
-    if (viewport.width === 390) await page.touchscreen.tap(x, y)
-    else await page.mouse.click(x, y)
-    await expect(upload).toBeVisible()
+      const x = bounds.x + bounds.width / 2
+      const y = bounds.y + bounds.height / 2
+
+      // Send one pointer action so the test cannot wait out an overlay.
+      if (viewport.width === 390) await page.touchscreen.tap(x, y)
+      else await page.mouse.click(x, y)
+      await expect(upload).toBeVisible()
+    }
+
+    await reopenUpload()
+    const pendingAfterBack = await holdRoute(page, uploadRoute)
+
+    await uploadButton.click()
+    await pendingAfterBack.arrived
+    await page.goBack()
+    await expect(page).toHaveURL(conversationUrl)
+    await expect(page.getByRole("heading", { name: "Пакеты", exact: true })).toHaveCount(0)
+    await cancelUpload.click()
+    await expect(upload).toBeHidden()
+    await expect(page.getByText(uploadWarning, { exact: true })).toBeVisible()
+    pendingAfterBack.release()
+
+    await page.goForward()
+    await expect(pageWarning).toBeVisible()
+    await reopenUpload()
+    await expect(pageWarning).toHaveCount(0)
     await upload
       .locator('input[type="file"]')
       .setInputFiles({ name: "Копия.lgp", mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
