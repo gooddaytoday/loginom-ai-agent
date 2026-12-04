@@ -335,6 +335,7 @@ export function createTimelineController(input: {
 
   function DeleteDialog(props: { sessionID: string }) {
     const layer = useDialogLayer()
+
     const name = createMemo(
       () => sessionTitle(data.session.get(props.sessionID)?.title) ?? language.t("session.tab.session"),
     )

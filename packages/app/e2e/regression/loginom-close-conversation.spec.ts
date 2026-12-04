@@ -375,6 +375,7 @@ for (const width of [1440, 390]) {
 
     // Keep the package prompt's exit timer pending while DELETE and navigation complete.
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000)
+
     const result = page.waitForResponse(
       (response) =>
         response.request().method() === "DELETE" && new URL(response.url()).pathname === treePath(conversation.id),
