@@ -4346,10 +4346,12 @@ for (const [newTimeline, width] of [[false, 1440], [false, 390], [true, 1440], [
   })
 }
 
-for (const { width, locale, message, check, retry } of [
+for (const { width, locale, callID, operationId, message, check, retry } of [
   {
     width: 1440,
     locale: "ru",
+    callID: "prt_legacy_copy",
+    operationId: "interrupted-copy-prepare",
     message: "Не удалось подтвердить создание копии. Проверьте пакет перед повтором.",
     check: "Проверить состояние",
     retry: "Повторить шаг",
@@ -4357,6 +4359,7 @@ for (const { width, locale, message, check, retry } of [
   {
     width: 390,
     locale: "en",
+    callID: "call:provider/1",
     message: "Could not confirm that the copy was created. Check the package before retrying.",
     check: "Check state",
     retry: "Retry step",
@@ -4370,24 +4373,34 @@ for (const { width, locale, message, check, retry } of [
       messages: [
         userMessage(),
         assistantMessage([
-          toolPart("prt_legacy_copy", "loginom_dock_prepare", "error", {
+          toolPart(callID, "loginom_dock_prepare", "error", {
             intent: "open_package",
             copy_for_edit: true,
             package_path: "/fixture/package.lgp",
-            operation_id: "interrupted-copy-prepare",
+            ...(operationId && { operation_id: operationId }),
           }, { error: "state_check_required", metadata: { isError: true, generation: 1 } }),
         ]),
       ],
       onRpc({ rpcID, method }) {
         if (rpcID === "loginom.connection" && method === "probe") return { output: { reachable: true } }
+
+        if (rpcID === "loginom.write-outcome" && method === "check") return { output: { status: "unknown" } }
       },
     })
 
     await expect(page.getByText(message, { exact: true })).toBeVisible()
     await expect(page.getByText(/state_check_required/i)).toHaveCount(0)
-    await expect(page.getByRole("button", { name: check, exact: true })).toBeEnabled()
+    const checkState = page.getByRole("button", { name: check, exact: true })
+
+    await expect(checkState).toBeEnabled()
     await expect(page.getByRole("button", { name: retry, exact: true })).toBeDisabled()
     await page.screenshot({ path: testInfo.outputPath(`loginom-unconfirmed-copy-${width}.png`), animations: "disabled" })
+
+    const checked = page.waitForRequest((request) =>
+      new URL(request.url()).pathname === "/api/rpc/loginom.write-outcome/check")
+
+    await checkState.click()
+    expect((await checked).postDataJSON()).toEqual({ input: { sessionID, callID } })
   })
 }
 
