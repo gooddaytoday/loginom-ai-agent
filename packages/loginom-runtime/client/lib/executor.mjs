@@ -2481,7 +2481,7 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       receipt_id: reference.id, receipt_signature: reference.signature, receipt_read: true, operation_id: operation.id })})`;
     // Leave time for the original Loginom reconnect guard to return its verdict.
     const value = await execute(code, { timeout: filterReconnectPending(operation) ? 20000 : 10000,
-      ...(operation.studioOp ? {studioConnection:'observe'} : {}),
+      ...(operation.studioOp?.connectionGuard === 'in-receipt' ? {studioConnection:'observe'} : {}),
       ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) });
     assertActionOutcome(value);
     if (operation.studioOp && (value.action_key !== 'operation.inspect' || value.action_revision !== '1'
@@ -4034,7 +4034,8 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
       signal?.throwIfAborted();
       const browserOptions=(limit=35000)=>{
         signal?.throwIfAborted();const timeout=Math.min(limit,deadlineAt===undefined?limit:deadlineAt-now());
-        if(timeout<1)throw Error('Observation deadline elapsed');return {signal,timeout,...(pending?.studioOp ? {studioConnection:'observe'} : {})};
+        if(timeout<1)throw Error('Observation deadline elapsed');
+        return {signal,timeout,...(pending?.studioOp?.connectionGuard === 'in-receipt' ? {studioConnection:'observe'} : {})};
       };
       if (scope !== undefined && !['bootstrap', 'all', 'palette', 'graph', 'dialogs', 'roots', 'wizard'].includes(scope)) throw new Error('Unknown observation scope');
       if (cursor !== undefined && (typeof cursor !== 'string' || !cursor || scope !== undefined)) throw new Error('Use cursor alone to continue the original observation scope');

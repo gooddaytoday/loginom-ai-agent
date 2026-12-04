@@ -5,7 +5,7 @@ export const STUDIO_OPS = Object.freeze([storageCopyOp, moduleScenarioOp]);
 const byTool = new Map(STUDIO_OPS.map(op => [op.tool.name, op]));
 export const findStudioOp = name => byTool.get(name) ?? null;
 
-// Studio receipt reads and module navigation cannot approve a reconnect gesture.
+// Module scenario receipt reads and navigation cannot approve a reconnect gesture.
 export function withConnectedStudio(code,binding) {
   if (!binding) throw Error('Prepare the Loginom storage binding first');
   return `async page=>{

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema, ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {createArtifactStore} from '../lib/artifacts.mjs';
+import {createBridge} from '../lib/bridge.mjs';
 import {createActionRuntime} from '../lib/executor.mjs';
 import {findStudioOp} from '../lib/studio-ops/registry.mjs';
 
@@ -16,8 +25,10 @@ function fixture({occupied = false, racing = false, corrupt = false, lostReply =
   if (occupied) files.set(destination, Uint8Array.of(42));
   const calls = [];
   const streams = new Set();
-  const document = {};
-  const connection = {Connected: true, UserName: 'user', FRemoteSession: {}, Session: {get_FileStorage: () => storage}};
+  const document = {createTreeWalker: () => ({nextNode: () => null})};
+  const preparation = {id: 'doc', document};
+  const connection = {Connected: true, UserName: 'user', FRemoteSession: {}, FSession: {}, Session: {get_FileStorage: () => storage}};
+  const form = {FReconnecting: false, FMapTree: {FServerConnection: connection, PackageNodes: {Count: 0}}};
   const storage = {
     FileExists(path) { calls.push(['exists', path]); return files.has(path); },
     DirectoryExists() { return false; },
@@ -47,21 +58,26 @@ function fixture({occupied = false, racing = false, corrupt = false, lostReply =
       return true;
     },
   };
-  const binding = {origin: 'https://loginom.invalid', loginom_build: '7.4.2', document_id: 'doc', loginom_account: 'user',
+  const binding = {origin: 'https://loginom.invalid', loginom_build: '7.4.2', session_id: 'session', document_id: 'doc', loginom_account: 'user',
     directories: {inputs: '/user', packages: '/user', exports: '/user'}};
-  const page = {evaluate: (fn, input) => runInNewContext(`(${fn})(input)`, {
-    input, document, __loginomDockPreparationV1: {id: 'doc', document}, location: {origin: binding.origin},
-    bg: {app: {Version: '7.4.2', Application: {FInstance: {FMainForm: {FReconnecting: false, FMapTree: {FServerConnection: connection}}}}},
+  const page = {url: () => binding.origin, evaluate: (fn, input) => runInNewContext(`(${fn})(input)`, {
+    input, URL, document, __loginomDockPreparationV1: preparation, location: {origin: binding.origin},
+    bg: {app: {Version: '7.4.2', Application: {FInstance: {FMainForm: form}}},
       TBGFileOpenMode: {fomRead: 0}, TBGShareFileMode: {sfmShareDenyWrite: 2}},
     ReleaseObject: value => streams.delete(value),
-  })};
+  }), locator: selector => ({waitFor: async () => {}, count: async () => 1, isVisible: async () => true,
+    innerText: async () => selector.includes('p.h;p.t') ? 'Восстановление сессии'
+      : selector.includes('tlb;yes') ? 'Восстановить' : 'Обнаружен разрыв связи. Восстановить сессию?',
+    click: async () => { calls.push(['restore']); connection.Connected = true; form.FReconnecting = false; }}),
+    waitForFunction: async fn => assert.equal(await page.evaluate(fn), true)};
   const runtime = createActionRuntime({pinned: {actions: new Map(), selectors: new Map()}, getStorageBinding: () => binding,
     execute: async code => {
       const reply = await runInNewContext(code)(page);
       if (lostReply && !code.includes('"receipt_read":true')) throw Error('Browser response was lost');
       return reply;
     }});
-  return {runtime, files, contents, calls, streams};
+  return {runtime, files, contents, calls, streams, page, binding,
+    disconnect: () => { connection.Connected = false; form.FReconnecting = true; }};
 }
 
 test('FILES-01 verifies the original bytes and the new file in the same folder', async () => {
@@ -110,6 +126,52 @@ test('FILES-01 inspects a lost reply using the original receipt without dispatch
   assert.equal(inspected.output.outcome.output.destination, destination);
   assert.equal(runtime.hasUnsettledWork(), false);
   assert.equal(calls.filter(([method]) => method === 'copy').length, 1);
+});
+
+for (const observeFirst of [false, true]) test(`FILES-01 original-session restore after a lost copy reply (observe first: ${observeFirst})`, async t => {
+  const f = fixture();
+  const directory = await mkdtemp(join(tmpdir(), 'storage-copy-reconnect-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const release = JSON.parse(await readFile(new URL('../../../product/loginom-release.json', import.meta.url), 'utf8'));
+  const browser = new Server({name: 'storage-fixture', version: '1'}, {capabilities: {tools: {}}});
+  browser.setRequestHandler(ListToolsRequestSchema, async () => ({tools: [{name: 'browser_run_code_unsafe', inputSchema: {type: 'object'}}]}));
+  browser.setRequestHandler(CallToolRequestSchema, async ({params}) => {
+    const reply = await runInNewContext(params.arguments.code)(f.page);
+    if (reply.action_key === 'storage.copy') {
+      f.disconnect();
+      throw Error('Copy reply was lost');
+    }
+    return {content: [{type: 'text', text: JSON.stringify(reply)}]};
+  });
+  const [browserTransport, browserServer] = InMemoryTransport.createLinkedPair();
+  const client = new Client({name: 'storage-agent', version: '1'});
+  let bridge;
+  try {
+    await browser.connect(browserServer);
+    bridge = await createBridge({mode: 'executor-replay', resultProfile: 'user-v1', bundledCatalog: true,
+      loginomUrl: f.binding.origin, storageDirectories: f.binding.directories, stateDir: directory,
+      actionManifestUri: release.actionManifestUri, actionManifestSha256: release.actionManifestSha256},
+    {directory, metadata: {client: 'test', clientRevision: 'd'.repeat(64), sessionId: f.binding.session_id,
+      workspaceReady: true, skillRevision: 'a'.repeat(64), targetIdentity: {loginom_build: f.binding.loginom_build},
+      storageBinding: f.binding}, artifactStore: await createArtifactStore({directory: join(directory, 'input')}), save: async () => {}}, {browserTransport});
+    const [agentTransport, bridgeTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([client.connect(agentTransport), bridge.server.connect(bridgeTransport)]);
+    const call = (name, args) => client.callTool({name, arguments: args});
+    const copied = await call(copy.tool.name, request);
+    assert.equal(copied.structuredContent?.status, 'AMBIGUOUS');
+    assert.equal(bridge.hasUnsettledWork(), true);
+    if (observeFirst) {
+      const observed = await call('dock_workspace_observe', {scope: 'bootstrap'});
+      assert.equal(JSON.parse(observed.content[0].text).status, 'SUCCEEDED', observed.content[0].text);
+    }
+    const inspected = await call('dock_operation_inspect', {operation_id: request.operation_id});
+    const outcome = JSON.parse(inspected.content[0].text).output?.outcome;
+    assert.equal(outcome?.status, 'SUCCEEDED', inspected.content[0].text);
+    assert.equal(outcome.output.destination, destination);
+    assert.equal(bridge.hasUnsettledWork(), false);
+    assert.equal(f.calls.filter(([method]) => method === 'restore').length, 1);
+    assert.equal(f.calls.filter(([method]) => method === 'copy').length, 1);
+  } finally { await client.close(); await bridge?.close(); await browser.close(); }
 });
 
 test('FILES-01 does not confirm a copy with different bytes', async () => {
