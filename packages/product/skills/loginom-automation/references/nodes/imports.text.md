@@ -13,7 +13,7 @@ Download only on request or contradiction; honor bans.
 `output.server_profile`: native format/types, no Execute. Reuse `node` as `target.ref` after Close.
 If garbled, fresh `dock_storage_source` and `settings.source.encoding` CP1251.
 `columns_omitted>0`: do NOT ask names. `auto_detect_columns:"new"`, omit `columns`;
-Execute; ALL names/types/N from readback/port. Edits: SAME node.
+Execute; ALL names/types/N from readback/port.
 Report native types. Leave rare types unchecked. download/sampling: full sample settings.
 
 Rename/type edits: SAME Import's `settings.columns`, no Reform.
