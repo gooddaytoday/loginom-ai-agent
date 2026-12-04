@@ -66,6 +66,25 @@ test("checks the entire multiline quote or code block and rejects longer paths i
     expect(verifyCopy(csv, folder, files, reply)).toContain("copy path missing from final reply")
   }
   expect(verifyCopy(csv, folder, files, `${block(`${full} backup`)}\nКопия: ${full}.`)).toEqual([])
+  expect(verifyCopy(csv, folder, files, `«\n\n    ${full}\n\nbackup\n»`))
+    .toContain("copy path missing from final reply")
+  expect(verifyCopy(csv, folder, files, ["- Пример", "", "    ```", `    ${full}`].join("\n")))
+    .toContain("copy path missing from final reply")
+})
+
+test("accepts the exact path on a continued paragraph line with indentation", () => {
+  const csv = Buffer.from("order,amount\r\n1,42\r\n")
+  const folder = "/sample-user/attempt"
+  const copy = "sales — копия.csv"
+  const files = [{ name: "sales.csv", bytes: csv }, { name: copy, bytes: csv }]
+  const full = `${folder}/${copy}`
+  for (const line of [`    \`${full}\`.`, `    ${full}.`]) {
+    const reply = `Путь копии:\n${line}`
+    expect(verifyCopy(csv, folder, files, reply)).toEqual([])
+    expect(verifyCopy(csv, folder, files, `${reply}\n\n${line}\n    backup`)).toEqual([])
+  }
+  expect(verifyCopy(csv, folder, files, `Путь копии:\n    «\n    \`${full}\`\n    backup\n    »`))
+    .toContain("copy path missing from final reply")
 })
 
 test("accepts a longer closing fence of the same type", () => {
