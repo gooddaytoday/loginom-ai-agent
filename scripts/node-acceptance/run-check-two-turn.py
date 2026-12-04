@@ -18,7 +18,7 @@ import sys
 import termios
 import time
 
-from run_check_receipts import cleanup_confirmed, current_close_acks, current_runtime_paths
+from run_check_receipts import ACK_DIR_ENV, cleanup_confirmed, current_runtime_paths, invocation_close_acks
 
 
 def transcript(profile):
@@ -71,16 +71,16 @@ def pending_execution(profile):
     return None
 
 
-def shutdown_signature(profile, exit_code, complete, session, package, started_ns):
+def shutdown_signature(profile, ack_dir, exit_code, complete, session, package, started_ns):
     """Owner waiver 2026-11-16: only the known late ACK, after real cleanup."""
     if exit_code != 1 or not complete or not session: return None
     cleanups = [json.loads(p.read_text()) for p in current_runtime_paths(profile, 'package-cleanup.json', session, started_ns)]
-    acks = current_close_acks(profile, started_ns)
+    acks = invocation_close_acks(ack_dir)
     if not cleanup_confirmed(cleanups, package) or not all(
         c.get('unsaved_changes_discarded') is False for c in cleanups): return None
     def known(a):
         return a.get('closed_ack') is False and a.get('request_error') == 'LOGINOM_RUNTIME_TIMEOUT' and a.get('exit_code') == 0 and a.get('exit_signal') is None
-    if not acks or not any(known(a) for a in acks) or not all(a.get('closed_ack') is True or known(a) for a in acks): return None
+    if len(acks) < len(cleanups) or not any(known(a) for a in acks) or not all(a.get('closed_ack') is True or known(a) for a in acks): return None
     return dict(kind='known_two_turn_shutdown_ack_timeout', cleanup_confirmed=True, runtime_exit=0,
                 failed_ack_count=sum(known(a) for a in acks))
 
@@ -185,7 +185,9 @@ def run(config):
             print(json.dumps(dict(type='tool_use' if part['type'] == 'tool' else 'text',
                                   sessionID=part['sessionID'], part=part), ensure_ascii=False), flush=True)
     if error: raise error
-    signature = shutdown_signature(profile, child.returncode, completed_turn(messages, 2), session, config['package'], started_ns)
+    ack_dir = os.environ.get(ACK_DIR_ENV)
+    signature = shutdown_signature(profile, Path(ack_dir), child.returncode, completed_turn(messages, 2),
+                                   session, config['package'], started_ns) if ack_dir else None
     if signature: (folder / 'shutdown-signature.json').write_text(json.dumps(signature) + '\n')
     assert (child.returncode == 0 or signature) and completed_turn(messages, 2), 'TWO_TURN_INCOMPLETE'
 

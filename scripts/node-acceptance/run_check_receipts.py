@@ -15,13 +15,11 @@ def current_runtime_paths(profile, name, session, started_ns):
     return [path for path in paths if path.stat().st_mtime_ns >= started_ns]
 
 
-def current_close_acks(profile, started_ns):
-    # Supervisor diagnostics have no chat ID. They are emitted at shutdown.
-    runtime = profile / 'loginom/runtime'
-    if not runtime.is_dir():
-        runtime = profile
-    return [json.loads(path.read_text()) for path in runtime.glob('runtime-close-*.json')
-            if path.stat().st_mtime_ns >= started_ns]
+ACK_DIR_ENV = 'LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR'
+
+
+def invocation_close_acks(directory):
+    return [json.loads(path.read_text()) for path in directory.glob('runtime-close-*.json')]
 
 
 def cleanup_confirmed(receipts, package):

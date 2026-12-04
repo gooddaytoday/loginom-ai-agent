@@ -117,6 +117,52 @@ test("a runtime exit without requested closure cannot certify normal CLI shutdow
   }
 })
 
+test.each([true, false])("runner close ACK stays in the invocation directory (writable=%s)", async (writable) => {
+  const directory = await mkdtemp(join(fixture.directory, "runner-ack-"))
+  const acknowledgements = join(directory, "ack")
+  if (writable) await mkdir(acknowledgements)
+  const configured = await configuredRuntime(directory, `
+    process.on('message', m => {
+      if (m.operation === 'start') process.send({ id: m.id, result: {
+        protocol: 1, generation: m.input.generation, chat: m.input.chat, ready: true,
+      } });
+      if (m.operation === 'call') process.send({ id: m.id, result: {
+        result: { ok: true }, recoveryPending: false, activeWork: false,
+      } });
+      if (m.operation === 'interrupt') process.send({ id: m.id, result: { interrupted: true } });
+      if (m.operation === 'close') process.send({ id: m.id, result: { closed: true } }, () => process.disconnect());
+    });
+  `)
+  const host = await launchNodeHost({
+    node: fixture.node, entry: fixture.entry, ...configured, headless: true, closeSavedPackageOnShutdown: true,
+    environment: { ...process.env, LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR: acknowledgements },
+  })
+  try {
+    await host.request("connection.ready", {})
+    await host.request("acquire", { run: "one", session: "chat" })
+    await host.request("scope", {
+      run: "one", mode: "bind", scope: { taskMessageID: "msg_original", profile: "loginom-automation" },
+    })
+    expect(await host.request("call", {
+      run: "one", userMessage: "msg_original", name: "dock_prepare", args: {},
+    })).toEqual({ ok: true })
+    await host.request("release", { run: "one" })
+  } finally {
+    await host.close()
+  }
+  expect(await host.exited).toEqual({ code: 0, signal: null })
+  expect((await readdir(join(configured.root, "runtime"))).filter((name) => name.startsWith("runtime-close-"))).toEqual([])
+  if (writable) {
+    const files = await readdir(acknowledgements)
+    expect(files).toHaveLength(1)
+    expect(await Bun.file(join(acknowledgements, files[0])).json()).toMatchObject({
+      pid: expect.any(Number), closed_ack: true, exit_code: 0, exit_signal: null,
+    })
+  } else {
+    await expect(readdir(acknowledgements)).rejects.toMatchObject({ code: "ENOENT" })
+  }
+}, 10_000)
+
 test.each([undefined, false, true].flatMap((policy) => [false, true].map((headless) => ({ policy, headless }))))(
   "private CLI policies reach task, validation and Dashboard runtimes: %j",
   async (input) => {

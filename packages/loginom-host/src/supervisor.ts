@@ -18,6 +18,7 @@ export type Launch = {
   resources: string
   stateDir: string
   startupLogDir?: string
+  closeDiagnosticsDir?: string
   generation: number
   chat: string
   connection: { apiKey: string; password: string; url: string; username: string }
@@ -53,7 +54,7 @@ export type Launch = {
 const guardedCloseTimeout = 45_000
 const closeReplyAllowance = 3_000
 
-type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "startupLogDir" | "generation" | "environment"> & {
+type ProcessLaunch = Pick<Launch, "node" | "entry" | "stateDir" | "startupLogDir" | "closeDiagnosticsDir" | "generation" | "environment"> & {
   diagnosticSecrets?: string[]
   validationChat?: string
 }
@@ -184,7 +185,7 @@ export async function supervise(input: Launch, signal?: AbortSignal, onWindow?: 
   const runtime = await superviseProcess(
     { ...input, validationChat: input.validation ? input.chat : undefined,
       diagnosticSecrets: [input.connection.apiKey, input.connection.password, input.connection.username] },
-    { ...input, packageBrowserProfile, environment: undefined, protocol: 1,
+    { ...input, packageBrowserProfile, environment: undefined, closeDiagnosticsDir: undefined, protocol: 1,
       ...(input.validation ? { validationJournalByHost: true } : {}), ...(onWindow ? { observeWindow: true } : {}) },
     Math.max(1, Math.min(input.validation ? 210_000 : 120_000, (input.startupDeadline ?? Infinity) - Date.now())),
     signal,
@@ -372,7 +373,8 @@ async function superviseProcess(
           await publishValidationPhases(input.startupLogDir ?? input.stateDir, input.validationChat, validationChecked)
         // Private transport evidence, not a cleanup receipt. Never include the
         // remote reply or exception text; they may contain sensitive values.
-        const diagnostic = writeFile(join(input.stateDir, `runtime-close-${child.pid}-${randomUUID()}.json`), JSON.stringify({
+        const directory = input.closeDiagnosticsDir && isAbsolute(input.closeDiagnosticsDir) ? input.closeDiagnosticsDir : input.stateDir
+        const diagnostic = writeFile(join(directory, `runtime-close-${child.pid}-${randomUUID()}.json`), JSON.stringify({
           version: 1, pid: child.pid, started_at: started, completed_at: new Date().toISOString(),
           request_error: response.error,
           ...(closing.auditError ? { audit_error: closing.auditError } : {}),

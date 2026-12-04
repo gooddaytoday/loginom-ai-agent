@@ -5,9 +5,9 @@ import unittest
 from unittest.mock import patch
 
 if __package__:
-    from .test_run_check import runner
+    from .test_run_check import runner, start_model_phase
 else:
-    from test_run_check import runner
+    from test_run_check import runner, start_model_phase
 
 
 class UngroupSeasonalEdgesTests(unittest.TestCase):
@@ -81,6 +81,7 @@ class TreeOnlyTests(unittest.TestCase):
                         (profile / 'config').mkdir()
                         runner.write(folder / 'setup.stdout', dict(browser=dict(state='verified')))
                     if name == 'model':
+                        ack_dir = start_model_phase(kwargs)
                         replies = [dict(status='SUCCEEDED', action_key='package.save_as', output=dict(save_completed=True))]
                         if not missing:
                             replies.append(dict(cleanup_complete=True, node=dict(node_id='tree'),
@@ -89,7 +90,7 @@ class TreeOnlyTests(unittest.TestCase):
                             part=dict(state=dict(status='completed', output=json.dumps(reply))))) for reply in replies))
                         runner.write(profile / 'saved-package-cleanup.json', dict(status='SUCCEEDED', package_closed=True,
                             logged_out=True, package_path=runner.read(folder / 'expected.json')['package_path']))
-                        runner.write(profile / 'runtime-close-test.json', dict(closed_ack=True))
+                        runner.write(ack_dir / 'runtime-close-test.json', dict(closed_ack=True))
                     if name == 'cold':
                         self.assertNotIn('--csv', command)
                         cold_calls.append(command)
@@ -170,9 +171,10 @@ class ExecutionErrorTests(unittest.TestCase):
             instance = runner.Runner.__new__(runner.Runner)
             instance.out, instance.env, instance.current, instance.options = root, {}, {}, {}
             def phase(*args, **kwargs):
+                ack_dir = start_model_phase(kwargs)
                 runner.write(profile / 'saved-package-cleanup.json', dict(status='SUCCEEDED', package_path='/test/run.lgp',
                              package_closed=True, logged_out=fault != 'cleanup', unsaved_changes_discarded=False))
-                if fault != 'no ack': runner.write(profile / 'runtime-close-test.json', dict(closed_ack=True))
+                if fault != 'no ack': runner.write(ack_dir / 'runtime-close-test.json', dict(closed_ack=True))
                 (folder / 'model.stdout').write_text('\n'.join(json.dumps(e) for e in events))
             with patch.object(instance, 'phase', side_effect=phase):
                 result = instance.model(name, folder, profile, workspace, '/test/run.lgp',

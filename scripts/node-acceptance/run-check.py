@@ -20,7 +20,7 @@ import signal
 import socket
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, mkdtemp
 import time
 from uuid import uuid4
 from zipfile import ZipFile
@@ -2544,11 +2544,6 @@ def check_tree(port, expected):
             assert actual.get('is_null') is (kind == 'null') and (kind != 'null' or actual.get('precision') == 'exact_null'), 'TREE_NULL'
 
 
-def cli_cleanup_paths(profile):
-    return (set(profile.rglob('saved-package-cleanup.json')),
-            set((profile / 'loginom/runtime').glob('runtime-close-*.json')))
-
-
 class PackageCloseUnconfirmed(AssertionError):
     pass
 
@@ -2557,17 +2552,10 @@ class CasePortReadbackMismatch(AssertionError):
     pass
 
 
-def check_fresh_cli_close(profile, package, before):
-    cleanup_paths, ack_paths = cli_cleanup_paths(profile)
-    cleanups = [read(path) for path in cleanup_paths - before[0]]
-    acks = [read(path) for path in ack_paths - before[1]]
-    require_cli_close(cleanups, acks, package)
-
-
 def require_cli_close(cleanups, acks, package):
     if not receipts.cleanup_confirmed(cleanups, package):
         raise PackageCloseUnconfirmed('MANUAL_EDIT_CLI_PACKAGE_CLOSE_UNCONFIRMED')
-    if not acks or not all(a.get('closed_ack') is True for a in acks):
+    if len(acks) < len(cleanups) or not all(a.get('closed_ack') is True for a in acks):
         raise PackageCloseUnconfirmed('MANUAL_EDIT_CLI_CLOSE_ACK_MISSING')
 
 
@@ -2694,11 +2682,13 @@ class Runner:
             timing['duration_seconds'] = timing['finished'] - timing['started'] if timing['started'] is not None else 0
             self.save()
 
-    def phase(self, name, command, folder, timeout=1800, stdin=None, env=None, cwd=None, check_exit=True):
+    def phase(self, name, command, folder, timeout=1800, stdin=None, env=None, cwd=None, check_exit=True, on_start=None):
         child = None
         try:
             with self.timed_phase(name, folder), (folder / (name + '.stdout')).open('wb') as stdout, \
                     (folder / (name + '.stderr')).open('wb') as stderr, (folder / 'loads.jsonl').open('a') as loads:
+                if on_start is not None:
+                    on_start()
                 child = subprocess.Popen(list(map(str, command)), cwd=cwd or folder, env=env or self.env, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, stdout=stdout, stderr=stderr, start_new_session=True)
                 self.report['child_pid'] = child.pid
                 self.save()
@@ -3195,9 +3185,36 @@ class Runner:
                 attachments.append(target)
         (folder / 'task.md').write_text(prompt)
         env = dict(self.env, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile), LOGINOM_AI_AGENT_DISABLE_PROJECT_CONFIG='1', LOGINOM_AI_AGENT_DISABLE_CLAUDE_CODE='1', LOGINOM_AI_AGENT_PURE='1')
-        started_ns = cleanup_started_ns = time.time_ns()
+        started_ns = time.time_ns()
         graph_start = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
         cleanup_name = 'package-cleanup.json' if spec.get('two_turn') else 'saved-package-cleanup.json'
+
+        def cli_phase(name, args, **options):
+            # Each process owns its ACK directory, even when it reuses a chat and profile.
+            ack_dir = Path(mkdtemp(prefix=name + '-close-', dir=folder.resolve()))
+            cleanup_started_ns = None
+
+            def mark_start():
+                nonlocal cleanup_started_ns
+                cleanup_started_ns = time.time_ns()
+
+            status = self.phase(name, args, folder, env=dict(env, **{receipts.ACK_DIR_ENV: str(ack_dir)}),
+                                cwd=workspace, on_start=mark_start, **options)
+            return status, (cleanup_started_ns, ack_dir)
+
+        def current_cleanups(invocation):
+            cleanup_started_ns, _ = invocation
+            return [read(path) for path in receipts.current_runtime_paths(profile, cleanup_name, session, cleanup_started_ns)]
+
+        def check_cli_close(invocation, package, *, cleanup_error='MAIN_CLEANUP_UNCONFIRMED', known_ack=False):
+            cleanups = current_cleanups(invocation)
+            assert receipts.cleanup_confirmed(cleanups, package), cleanup_error
+            acks = receipts.invocation_close_acks(invocation[1])
+            assert len(acks) >= len(cleanups) and all(a.get('closed_ack') is True or known_ack
+                and a.get('closed_ack') is False and a.get('request_error') == 'LOGINOM_RUNTIME_TIMEOUT'
+                and a.get('exit_code') == 0 and a.get('exit_signal') is None for a in acks), 'RUNTIME_CLOSE_ACK_MISSING'
+            return cleanups
+
         exit_status = 0
         if live:
             self.current['cleanup'] = 'pending live shutdown'
@@ -3225,12 +3242,12 @@ class Runner:
             write(folder / 'two-turn.json', dict(executable=str(command[0]), workspace=str(workspace),
                   profile=str(profile), folder=str(folder), package=package, kind=spec['two_turn'],
                   prompts=[first, second], model=model_id, daemon_pid=daemon_pid()))
-            self.phase('model', [sys.executable, '-B', REPO / 'scripts/node-acceptance/run-check-two-turn.py',
-                       folder / 'two-turn.json'], folder, timeout=1800, env=env, cwd=workspace)
+            _, invocation = cli_phase('model', [sys.executable, '-B', REPO / 'scripts/node-acceptance/run-check-two-turn.py',
+                                               folder / 'two-turn.json'])
         else:
-            exit_status = self.phase('model', command + ['--', prompt], folder,
-                                     timeout=spec.get('model_timeout', 1800), env=env, cwd=workspace,
-                                     **({'check_exit': False} if port_output else {}))
+            exit_status, invocation = cli_phase('model', command + ['--', prompt],
+                                                timeout=spec.get('model_timeout', 1800),
+                                                **({'check_exit': False} if port_output else {}))
         if getattr(self, 'auth_source', None):
             try:
                 (profile / 'data/auth.json').unlink(missing_ok=True)
@@ -3248,9 +3265,6 @@ class Runner:
         session = observed_session
         events = [(line, event) for line, event in events if event.get('sessionID') in (None, session)]
 
-        def current_cleanups():
-            return [read(path) for path in receipts.current_runtime_paths(profile, cleanup_name, session, cleanup_started_ns)]
-
         if live:
             terminal = next(((line, event['error']['name']) for line, event in reversed(events)
                              if event.get('source') == 'standalone_tool_outcome'), None)
@@ -3265,7 +3279,7 @@ class Runner:
             self.current['cli_exit'] = dict(code='CLI_TOOL_FAILED', location=f'{folder / "model.stdout"}:{cli_error}')
             # A nonzero CLI exit remains a failed turn. Later checks may prove
             # the requested work and its saved, closed package are usable.
-            require_cli_close(current_cleanups(), receipts.current_close_acks(profile, started_ns), package)
+            require_cli_close(current_cleanups(invocation), receipts.invocation_close_acks(invocation[1]), package)
         replies = model_replies(events, session)
         if spec.get('attach_all') and 'graph' in expected:
             self.current['graph'] = 'FAIL'
@@ -3280,7 +3294,7 @@ class Runner:
             self.current['two-turn'] = 'PASS'
         if spec.get('fs_case') == 'paths':
             assert any(save_confirmed(spec, reply, package) for _, reply in replies), 'FS_PATH_INITIAL_SAVE_MISSING'
-            assert receipts.cleanup_confirmed(current_cleanups(), package), 'FS_PATH_INITIAL_CLEANUP_MISSING'
+            check_cli_close(invocation, package, cleanup_error='FS_PATH_INITIAL_CLEANUP_MISSING')
             saved = self.fs_files(spec, folder, login, build, 'fs-saved')
             moved = self.fs_files(spec, folder, login, build, 'fs-moved', path_action='move')
             parent = self.fs_directory('paths', login)
@@ -3288,7 +3302,6 @@ class Runner:
                 assert before.read(Path(parent).name + '/original/paths.lgp') == after.read(Path(parent).name + '/moved/paths.lgp'), 'FS_MOVE_CHANGED_PACKAGE_BYTES'
             package = parent + '/moved/paths.lgp'
             self.current['package'] = package
-            cleanup_started_ns = time.time_ns()
             for suffix, destination in [('missing', destinations[2]), ('sidecar', destinations[3])]:
                 if suffix == 'sidecar':
                     self.fs_files(spec, folder, login, build, 'fs-sidecar', path_action='sidecar')
@@ -3298,9 +3311,10 @@ class Runner:
                     + ('LGP физически перемещён; sidecar пока остался в original. Не ищи его и не копируй.' if suffix == 'missing'
                        else 'Sidecar отдельно доставлен рядом с перемещённым LGP. Файлы не изменяй.'))
                 (folder / ('task-' + suffix + '.md')).write_text(continuation)
-                self.phase('model-' + suffix, command + ['--session', session, '--', continuation], folder, timeout=1800, env=env, cwd=workspace)
+                _, continuation_run = cli_phase('model-' + suffix, command + ['--session', session, '--', continuation])
                 extra = list(records(folder / ('model-' + suffix + '.stdout')))
                 assert any(save_confirmed(spec, reply, package) for _, reply in model_replies(extra, session)), 'FS_PATH_CONTINUATION_SAVE_MISSING'
+                check_cli_close(continuation_run, package)
                 offset = events[-1][0] + 1
                 events += [(n + offset, event) for n, event in extra]
             replies = model_replies(events, session)
@@ -3325,7 +3339,7 @@ class Runner:
         if spec.get('text_mask'):
             check_text_mask(replies, self.text_mask_directory(login) + '/sales_*.csv')
             assert any(save_confirmed(spec, reply, package) for _, reply in replies), 'TEXT_MASK_INITIAL_SAVE_MISSING'
-            assert receipts.cleanup_confirmed(current_cleanups(), package), 'TEXT_MASK_INITIAL_CLEANUP_MISSING'
+            check_cli_close(invocation, package, cleanup_error='TEXT_MASK_INITIAL_CLEANUP_MISSING')
             initial_csv = downloaded_csv(profile, destinations[0])
             check_csv(initial_csv, bind_source_dir(read(src / spec['lgd_initial']), source_dir)['outputs'][0], null_marker=None,
                       export_events=events, destination=destinations[0])
@@ -3334,9 +3348,10 @@ class Runner:
             continuation = (REPO / 'scripts/node-acceptance/scenarios/text-mask/task-new-month.md').read_text()
             continuation = continuation.replace('{{PACKAGE_PATH}}', package).replace('{{SOURCE_PATH}}', books[0]['destination']).replace('{{CSV_PATH}}', destinations[1])
             (folder / 'task-new-month.md').write_text(continuation)
-            self.phase('model-new-month', command + ['--session', session, '--', continuation], folder, timeout=1800, env=env, cwd=workspace)
+            _, continuation_run = cli_phase('model-new-month', command + ['--session', session, '--', continuation])
             extra = list(records(folder / 'model-new-month.stdout'))
             assert any(save_confirmed(spec, reply, package) for _, reply in model_replies(extra, session)), 'TEXT_MASK_FINAL_SAVE_MISSING'
+            check_cli_close(continuation_run, package)
             offset = events[-1][0] + 1
             events += [(n + offset, event) for n, event in extra]
             replies = model_replies(events, session)
@@ -3441,11 +3456,8 @@ class Runner:
                        and o.get('state') == 'settled' and o.get('cleanup_complete') is True
                        and o.get('output', {}).get('bytes') == spec['local_file'].stat().st_size
                        and o.get('output', {}).get('upload_completion_verified') is True for _, o in replies), 'UPLOAD_NOT_READY'
-            cleanups = current_cleanups()
-            acks = receipts.current_close_acks(profile, started_ns)
-            assert receipts.cleanup_confirmed(cleanups, None) and all(
-                c.get('save_operation_id') is None for c in cleanups), 'MAIN_CLEANUP_UNCONFIRMED'
-            assert acks and all(a.get('closed_ack') is True for a in acks), 'RUNTIME_CLOSE_ACK_MISSING'
+            cleanups = check_cli_close(invocation, None)
+            assert all(c.get('save_operation_id') is None for c in cleanups), 'MAIN_CLEANUP_UNCONFIRMED'
             self.current.update(save='0', cleanup='main PASS', upload='ready', cold='—', csv='—')
             return session, expected, None, None
         assert any(save_confirmed(spec, o, package) for _, o in replies), 'SAVE_NOT_CONFIRMED'
@@ -3633,11 +3645,10 @@ class Runner:
             if live.child is not None:
                 self.current['cleanup'] = 'pending live shutdown'
         else:
-            assert receipts.cleanup_confirmed(current_cleanups(), package), 'MAIN_CLEANUP_UNCONFIRMED'
-            acks = receipts.current_close_acks(profile, started_ns)
-            known_ack = spec.get('two_turn') and (folder / 'shutdown-signature.json').exists() and read(folder / 'shutdown-signature.json').get('kind') == 'known_two_turn_shutdown_ack_timeout'
-            assert acks and all(a.get('closed_ack') is True or known_ack and a.get('closed_ack') is False and a.get('request_error') == 'LOGINOM_RUNTIME_TIMEOUT' and a.get('exit_code') == 0 and a.get('exit_signal') is None for a in acks), 'RUNTIME_CLOSE_ACK_MISSING'
-            if known_ack: self.current['shutdown-signature'] = 'known_two_turn_shutdown_ack_timeout; cleanup confirmed'
+            if not (spec.get('fs_case') == 'paths' or spec.get('text_mask')):
+                known_ack = spec.get('two_turn') and (folder / 'shutdown-signature.json').exists() and read(folder / 'shutdown-signature.json').get('kind') == 'known_two_turn_shutdown_ack_timeout'
+                check_cli_close(invocation, package, known_ack=known_ack)
+                if known_ack: self.current['shutdown-signature'] = 'known_two_turn_shutdown_ack_timeout; cleanup confirmed'
             self.current['cleanup'] = 'main PASS'
         if spec.get('reopened_cleanup'):
             # #986: the final cleanup must bind the package reopened by Save As.
@@ -4094,7 +4105,10 @@ class Runner:
         if live:
             self.close_live(live)
         else:
-            check_fresh_cli_close(profile, package, before)
+            cleanups = [read(path) for path in set(profile.rglob('saved-package-cleanup.json')) - before]
+            ack_dirs = list(stage.glob('model-close-*'))
+            acks = receipts.invocation_close_acks(ack_dirs[0]) if len(ack_dirs) == 1 else []
+            require_cli_close(cleanups, acks, package)
         output = stage / 'manual'
         output.mkdir()
         config = dict(login=login, packagePath=package, edit=edit)
@@ -4475,7 +4489,7 @@ class Runner:
                         stage.mkdir()
                         prior = baseline
                         manual = step_spec.get('manual_edit')
-                        cli_before = cli_cleanup_paths(profile) if manual and not live else None
+                        cli_before = set(profile.rglob('saved-package-cleanup.json')) if manual and not live else None
                         model_options = {}
                         if baseline is not None:
                             model_options['baseline'] = baseline
