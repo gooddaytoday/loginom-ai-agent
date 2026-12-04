@@ -675,6 +675,71 @@ for(const [loseReplyAt,recovery] of [
   });
 }
 
+for(const [loseReplyAt,prepareBudget] of [['copy_menu',12000],['effect',12000],['effect',4000]]){
+  test('early copy recovery after '+loseReplyAt+' with original budget '+prepareBudget,async()=>{
+    const sourcePath='/test-account/Original.lgp',copyPath='/test-account/Copies/Original copy.lgp';
+    const showAt=4500;
+    let elapsed=0,showSurface;
+    const clock={now:()=>elapsed};
+    const copyUi={};
+    const defer=show=>{showSurface=show;};
+    if(loseReplyAt==='copy_menu')copyUi.deferMenu=defer;
+    else copyUi.deferPicker=defer;
+    const workspace=pageFixture({authenticated:true,workflow:true,nativeWorkflow:true,copyUi});
+    workspace.context.Date=clock;
+    const renderSurface=()=>{
+      const show=showSurface;
+      showSurface=undefined;
+      delete copyUi.deferMenu;
+      delete copyUi.deferPicker;
+      show?.();
+    };
+    workspace.page.waitForTimeout=async ms=>{
+      elapsed+=ms;
+      if(elapsed>=showAt&&showSurface)renderSurface();
+    };
+    await workspace.page.goto('http://loginom.example/app?testable=true');
+    workspace.activeTab().workflowNode.ParentNode.PackageFileName=sourcePath;
+    const evaluate=workspace.page.evaluate;
+    let lost=false;
+    workspace.page.evaluate=async(fn,args)=>{
+      const observed=await evaluate(fn,args);
+      if(!lost&&args?.mode===loseReplyAt&&observed?.bound){
+        lost=true;
+        throw Error('fixture lost the browser reply before the window appeared');
+      }
+      return observed;
+    };
+    const options={intent:'open_package',operationId:'copy',packagePath:copyPath,copySourcePath:sourcePath,timeoutMs:prepareBudget};
+    const first=await execute(workspace,options,clock);
+    assert.equal(first.reason,'PREPARATION_INTERRUPTED');
+    const opens=()=>workspace.events.filter(event=>event==='open_package').length;
+    try {
+      const recovered=await execute(workspace,{...options,timeoutMs:12000,recoverOnly:true},clock);
+      assert.equal(recovered.status,'NOT_READY');
+      assert.equal(recovered.effect_possible,false);
+      assert.equal(opens(),0);
+      if(prepareBudget<showAt){
+        assert.equal(recovered.reason,'DEADLINE');
+        assert.equal(elapsed,prepareBudget);
+        assert.ok(!workspace.events.includes('close_picker'));
+        return;
+      }
+      assert.equal(recovered.reason,'PREVIOUS_ATTEMPT_NOT_COMPLETED');
+      assert.ok(elapsed>=showAt);
+      assert.ok(workspace.events.includes(loseReplyAt==='copy_menu'?'close_menu':'close_picker'));
+      const retry=await execute(workspace,options,clock);
+      assert.equal(retry.status,'READY',JSON.stringify(retry));
+      assert.equal(opens(),1);
+    } finally {
+      if(showSurface){
+        elapsed=Math.max(elapsed,prepareBudget);
+        renderSurface();
+      }
+    }
+  });
+}
+
 for(const surface of ['menu','picker','picker before submit']){
   test('guarded copy preparation preserves a manually reopened '+surface,async()=>{
     const sourcePath='/test-account/Original.lgp',copyPath='/test-account/Copies/Original copy.lgp';

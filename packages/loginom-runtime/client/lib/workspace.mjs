@@ -420,7 +420,7 @@ async function prepareWorkspace(page, options) {
     return value;
   };
   const waitForCopyControl = async mode => {
-    const controlDeadline=['open_submit','copy_recover'].includes(mode)?Math.min(deadline,Date.now()+3000):deadline;
+    const controlDeadline=mode==='open_submit'?Math.min(deadline,Date.now()+3000):deadline;
     for(;;){
       // Only Open can have been dispatched when its browser reply is lost.
       if(mode==='open_submit')effectPossible=packageGesture=true;
@@ -619,7 +619,10 @@ async function prepareWorkspace(page, options) {
       const competingOpen=event=>{
         if(!event.isTrusted)return;
         if(event.type==='click'&&event.target?.closest?.(competingControls)
-          ||event.type==='keydown'&&(event.key==='Escape'||(event.ctrlKey||event.metaKey)&&event.key?.toLowerCase()==='o'))stop();
+          ||event.type==='keydown'&&(event.key==='Escape'||(event.ctrlKey||event.metaKey)&&event.key?.toLowerCase()==='o')){
+          record.copyOpeningDeadline=null;
+          stop();
+        }
       };
       const stop=()=>{
         observing=false;
@@ -639,6 +642,7 @@ async function prepareWorkspace(page, options) {
       };
       const observer=new MutationObserver(capture);
       observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden','data-tid']});
+      record.copyOpeningDeadline=deadline;
       const timer=setTimeout(stop,Math.max(0,deadline-Date.now()));
       document.addEventListener('click',competingOpen,true);
       document.addEventListener('keydown',competingOpen,true);
@@ -694,8 +698,13 @@ async function prepareWorkspace(page, options) {
       const opening=recoverPicker?receipt.copyPicker:receipt.copyMenu;
       const active=recoverPicker&&pickerActive||exact(tid).some(visible);
       if(!active&&opening)return {bound:true};
-      if(Date.now()>=controlDeadline)return {error:Date.now()>=deadline?'DEADLINE':'UI_BLOCKED'};
-      if(!active)return {waiting:true};
+      if(Date.now()>=deadline)return {error:'DEADLINE'};
+      if(!active){
+        // A retry can give the original observer less time, but cannot extend its deadline.
+        if(receipt.copyOpeningDeadline===null)return {error:'UI_BLOCKED'};
+        if(Date.now()>=(receipt.copyOpeningDeadline??deadline))return {error:'DEADLINE'};
+        return {waiting:true};
+      }
       if(!opening?.tracksHide||!sameBinding(opening,recoverPicker?picker:menu)||opening.closed&&!opening.dismissed)
         return {error:'UI_BLOCKED'};
       if(!opening.dismissed){
