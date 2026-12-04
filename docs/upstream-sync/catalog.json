@@ -1020,7 +1020,8 @@
         "packages/client/src/promise/api.ts",
         "packages/app/**", "packages/ui/**", "packages/session-ui/**",
         "packages/gui-plugins/README.md",
-        "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**"
+        "packages/gui-plugins/src/main.ts", "packages/gui-plugins/src/renderer.ts", "packages/gui-plugins/src/loginom-gui/**",
+        "packages/gui-plugins/src/details/{server-panel.tsx,flyout-machine.ts,flyout-machine.test.ts}"
       ],
       "notes": {
         "packages/app/src/composer/editor/editor.css": "LAB-3372: Wrap the toolbar in narrow new conversations so the model and Loginom connection stay visible.",
@@ -1117,7 +1118,10 @@
         "packages/app/src/session/header/fit.ts": "LAB-2764: size only the project label within the location menu trigger as collapsible, measure the worktree label beside the managed project action, and measure the available width of a separate actions track. LAB-3325: Measure only labels that participate in location collapse.",
         "packages/app/src/session/session-identity-header.css": "LAB-2764: share the available width between project, ancestor trail, and active title. Fit the identity and controls in two tracks within the same height when a nested header narrows. LAB-3325: Share the two-row layout with nested conversations without a project-page action, and allow their project names to truncate.",
         "packages/app/e2e/regression/session-websearch-dock.spec.ts": "LAB-2676: Check the non-empty web-search form fields.",
-        "packages/app/e2e/regression/session-summary.spec.ts": "LAB-2676: Check the plugin, MCP, and configuration data returned to the summary. LAB-2820: Expect the Conversation diagram entry in the project menu. LAB-3401: Replay opening Session details just before Review settles and verify the popover keeps focus.",
+        "packages/app/e2e/regression/session-summary.spec.ts": "LAB-2676: Check the plugin, MCP, and configuration data returned to the summary. LAB-2820: Expect the Conversation diagram entry in the project menu. LAB-3401: Replay opening Session details just before Review settles and verify the popover keeps focus. LAB-3437: Land Review with Details autofocus pending, and exercise diagonal and vertical corrections on the way into the MCP flyout.",
+        "packages/gui-plugins/src/details/server-panel.tsx": "LAB-3437: Capture the pointer grace triangle at row departure and preserve the last nonzero horizontal direction across vertical moves.",
+        "packages/gui-plugins/src/details/flyout-machine.ts": "LAB-3437: Give each departure one 300 ms grace period and switch to the row under the pointer at expiration.",
+        "packages/gui-plugins/src/details/flyout-machine.test.ts": "LAB-3437: Cover handoff to the last row crossed within one grace period.",
         "packages/app/src/runtime/plugin/panels.tsx": "LAB-3401: Preserve a later pointer interaction when Review finishes opening and attempts to take focus.",
         "packages/app/e2e/regression/session-request-docks.spec.ts": "LAB-2676: Check the elicitation forms against the client form type.",
         "packages/app/e2e/regression/mcp-workspace-toggle.spec.ts": "LAB-2676: Supply labeled OAuth methods and valid MCP statuses.",
