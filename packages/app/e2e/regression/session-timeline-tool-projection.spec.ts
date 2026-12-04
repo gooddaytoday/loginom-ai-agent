@@ -320,6 +320,43 @@ for (const width of [1440, 390]) {
     }
   })
 
+  test(`focus after actions: restores the open button after returning to the window at ${width}px`, async ({ page }, testInfo) => {
+    const { card } = await setupPackageChanges(page, { width })
+    const button = card.getByRole("button", { name: "Посмотреть в Loginom", exact: true })
+    await expect(button).toBeEnabled()
+
+    const opened = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith("/loginom.package-copy/open"),
+    )
+
+    await button.press("Enter")
+    expect((await opened).ok()).toBe(true)
+    await expect(button).toBeFocused()
+
+    const journal = await holdRoute(page, /\/loginom\.package-copy\/status(?:\?|$)/)
+
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+      await journal.arrived
+      await expect(button).toBeDisabled()
+
+      const wrongTarget = await card.evaluate((element) =>
+        element === document.activeElement ? null : document.activeElement?.tagName,
+      )
+
+      expect.soft(wrongTarget).toBeNull()
+      expect.soft(await focusedAXNode(page)).toEqual({ role: "region", name: "Изменения пакета" })
+      await page.screenshot({ path: testInfo.outputPath(`window-journal-focus-${width}.png`), animations: "disabled" })
+
+      journal.release()
+      await expect(button).toBeEnabled()
+      await expect(button).toBeFocused()
+      expect(await focusedAXNode(page)).toEqual({ role: "button", name: "Посмотреть в Loginom" })
+    } finally {
+      journal.release()
+    }
+  })
+
   test(`focus after actions: restores the open button after a concurrent journal refresh at ${width}px`, async ({ page }, testInfo) => {
     const { card } = await setupPackageChanges(page, { width })
     const button = card.getByRole("button", { name: "Посмотреть в Loginom", exact: true })

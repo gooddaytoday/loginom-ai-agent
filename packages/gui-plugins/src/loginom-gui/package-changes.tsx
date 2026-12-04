@@ -109,6 +109,13 @@ export function PackageChangesCard(props: {
   let closeConfirmation: (() => void) | undefined
   let readGeneration = 0
   const [journal, setJournal] = createSignal<"checking" | "fresh" | "failed">("checking")
+  let cardElement: HTMLElement | undefined
+  let finishFocus: ReturnType<typeof holdActionFocus> | undefined
+
+  const holdFocus = (button?: HTMLButtonElement) => {
+    finishFocus = holdActionFocus(cardElement, button)
+  }
+
   const replacementRequest = createMemo(() => props.replacements.request(props.session, card()))
   const pendingReplacement = () => replacementRequest() !== undefined
 
@@ -136,6 +143,11 @@ export function PackageChangesCard(props: {
 
   async function readStatus(check?: Promise<JournalCheck>) {
     const generation = ++readGeneration
+    const focused = cardElement?.ownerDocument.activeElement
+
+    if (focused instanceof HTMLButtonElement && cardElement?.contains(focused) && focused.hasAttribute("data-journal-action"))
+      holdFocus(focused)
+
     setJournal("checking")
 
     const { outcome, failure } = await (check ?? readCopyOutcome(props.session, card(), controller.signal).then(
@@ -197,13 +209,6 @@ export function PackageChangesCard(props: {
 
   const ready = () => state().kind === "ready" && !pendingReplacement() && journal() !== "checking"
   const freshActions = () => journal() === "fresh" && !pendingReplacement()
-  let cardElement: HTMLElement | undefined
-  let finishFocus: ReturnType<typeof holdActionFocus> | undefined
-
-  const holdFocus = (button?: HTMLButtonElement) => {
-    finishFocus = holdActionFocus(cardElement, button)
-  }
-
   const canRestoreFocus = () => ready() && !editing() && !!session()
 
   // The action and the journal can settle independently. Wait until the card's controls render again.
@@ -479,6 +484,7 @@ export function PackageChangesCard(props: {
           size="small"
           class="justify-self-start"
           data-primary-action
+          data-journal-action
           onClick={() => {
             holdFocus()
             void readStatus()
@@ -512,22 +518,22 @@ export function PackageChangesCard(props: {
         <div class="flex flex-wrap items-center gap-2">
           <Switch>
             <Match when={outcome().kind === "draft"}>
-              <Button size="small" variant="contrast" data-primary-action disabled={disabled()} onClick={() => void act("save")}>
+              <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled()} onClick={() => void act("save")}>
                 {ctx.t("changes.save")}
               </Button>
             </Match>
             <Match when={outcome().kind === "pendingSave"}>
-              <Button size="small" variant="contrast" data-primary-action disabled={disabled("checkSave")} onClick={() => void act("checkSave")}>
+              <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled("checkSave")} onClick={() => void act("checkSave")}>
                 {ctx.t("changes.checkSave")}
               </Button>
             </Match>
             <Match when={outcome().kind === "pendingReplace" && freshActions()}>
-              <Button size="small" variant="contrast" data-primary-action disabled={disabled("replace")} onClick={() => void act("replace")}>
+              <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled("replace")} onClick={() => void act("replace")}>
                 {ctx.t("changes.resumeReplace")}
               </Button>
             </Match>
             <Match when={outcome().kind === "pendingRestore" && freshActions()}>
-              <Button size="small" variant="contrast" data-primary-action disabled={disabled("restore")} onClick={() => void act("restore")}>
+              <Button size="small" variant="contrast" data-primary-action data-journal-action disabled={disabled("restore")} onClick={() => void act("restore")}>
                 {ctx.t("changes.resumeRestore")}
               </Button>
             </Match>
@@ -558,6 +564,7 @@ export function PackageChangesCard(props: {
             <Button
               size="small"
               data-primary-action={outcome().kind === "draft" ? undefined : ""}
+              data-journal-action
               disabled={!session() || !ready()}
               onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) =>
                 void openPackage(viewedPackage(), event.currentTarget)
@@ -567,33 +574,33 @@ export function PackageChangesCard(props: {
             </Button>
           </Show>
           <Show when={outcome().kind === "draft" || saved()?.fingerprint}>
-            <Button size="small" variant="ghost" disabled={disabled("replace")} onClick={() => void act("replace")}>
+            <Button size="small" variant="ghost" data-journal-action disabled={disabled("replace")} onClick={() => void act("replace")}>
               {ctx.t("changes.replace")}
             </Button>
           </Show>
           <Switch>
             <Match when={outcome().kind === "pendingUndo"}>
-              <Button size="small" variant="ghost" disabled={disabled("undo")} onClick={() => void act("undo")}>
+              <Button size="small" variant="ghost" data-journal-action disabled={disabled("undo")} onClick={() => void act("undo")}>
                 {ctx.t("changes.resumeUndo")}
               </Button>
             </Match>
             <Match when={outcome().kind === "pendingDiscard"}>
-              <Button size="small" variant="ghost" disabled={disabled("discard")} onClick={() => void act("discard")}>
+              <Button size="small" variant="ghost" data-journal-action disabled={disabled("discard")} onClick={() => void act("discard")}>
                 {ctx.t("changes.resumeDiscard")}
               </Button>
             </Match>
             <Match when={outcome().kind === "draft"}>
-              <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("discard")}>
+              <Button size="small" variant="ghost" data-journal-action disabled={disabled()} onClick={() => void act("discard")}>
                 {ctx.t("changes.discard")}
               </Button>
             </Match>
             <Match when={outcome().kind === "saved"}>
-              <Button size="small" variant="ghost" disabled={disabled()} onClick={() => void act("undo")}>
+              <Button size="small" variant="ghost" data-journal-action disabled={disabled()} onClick={() => void act("undo")}>
                 {ctx.t("changes.undo")}
               </Button>
             </Match>
             <Match when={outcome().kind === "replaced" && freshActions()}>
-              <Button size="small" variant="ghost" disabled={disabled("restore")} onClick={() => void act("restore")}>
+              <Button size="small" variant="ghost" data-journal-action disabled={disabled("restore")} onClick={() => void act("restore")}>
                 {ctx.t("changes.restore")}
               </Button>
             </Match>
