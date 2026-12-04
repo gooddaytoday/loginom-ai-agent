@@ -70,7 +70,7 @@ async function blockUpstreamChangelog(page: Page) {
 async function start(page: Page, seed: SeedInput) {
   await mockWorkspace(page, { name: "Whats New", sessions: [], seed })
   await page.goto("/")
-  await expectAppVisible(page.getByRole("button", { name: "Settings", exact: true }))
+  await expectAppVisible(page.getByRole("main").getByRole("region", { name: "Recent sessions", exact: true }))
 }
 
 function stored(page: Page, key: string) {
