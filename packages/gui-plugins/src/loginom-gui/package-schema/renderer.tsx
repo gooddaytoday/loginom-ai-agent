@@ -70,7 +70,7 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     request: SessionRequest
     preview?: SchemaPreview
     comparison?: ComparisonVisit
-    opener?: { path: string; find: ReturnType<typeof schemaOpener> }
+    opener?: { path: string; find: ReturnType<typeof schemaOpener>; journalSelector?: string }
   }>()
 
   const visitAt = (path: string) => visits.get(new URLSearchParams(path.split("?", 2)[1]).get("visit") ?? "")
@@ -82,17 +82,35 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
 
     if (!opener || opener.path !== path) return
 
+    let stopped = false
+
     // The composer can take its default focus while the timeline reloads the card.
     const restore = () => {
+      if (stopped) return
+
       const active = document.activeElement
       const claimed = active && active !== document.body && !active.matches('[data-component="composer-editor"]')
 
-      if (router.path() !== path || claimed || focusElement(opener.find())) stop()
+      if (router.path() !== path || claimed) return stop()
+
+      if (opener.journalSelector) {
+        const initialJournal = document.querySelector(opener.journalSelector)?.getAttribute("data-loginom-initial-journal")
+
+        if (initialJournal !== "fresh" && initialJournal !== "failed") return
+
+        stop()
+        if (initialJournal === "fresh") focusElement(opener.find())
+
+        return
+      }
+
+      if (focusElement(opener.find())) stop()
     }
 
     const interaction = ["keydown", "pointerdown", "beforeinput"]
 
     const stop = () => {
+      stopped = true
       observer.disconnect()
       document.removeEventListener("focusin", restore)
 
@@ -100,7 +118,12 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
     }
 
     const observer = new MutationObserver(restore)
-    observer.observe(document.body, { childList: true, subtree: true })
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-loginom-initial-journal"],
+    })
     document.addEventListener("focusin", restore)
 
     for (const event of interaction) document.addEventListener(event, stop, true)
@@ -115,7 +138,13 @@ function setup(ctx: Parameters<Plugin.Setup<typeof definition>>[0], replacements
   } = {}) => {
     const visit = uuid()
     const { button, preview, comparison } = options
-    const opener = button && { path: router.path(), find: schemaOpener(button) }
+
+    const opener = button && {
+      path: router.path(),
+      find: schemaOpener(button),
+      journalSelector: comparison && button.id ? `[data-loginom-schema-journal="${CSS.escape(button.id)}"]` : undefined,
+    }
+
     visits.set(visit, { request: { ...sessionRequest(session), ...target }, preview, comparison, opener })
     const oldest = visits.keys().next()
 

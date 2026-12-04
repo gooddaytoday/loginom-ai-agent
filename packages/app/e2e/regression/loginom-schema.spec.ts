@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 import { openConversationDiagram, openLoginomSchemaConversation, packageFinding } from "../utils/loginom-schema"
-import { sessionHref } from "../utils/app"
+import { holdRoute, sessionHref } from "../utils/app"
 import { setupPackageChanges } from "../utils/loginom-package-changes"
 
 for (const width of [1280, 390]) {
@@ -283,36 +283,104 @@ test("selecting a node on a short phone brings its details into view", async ({ 
   await page.screenshot({ path: testInfo.outputPath("loginom-schema-390-inspector.png") })
 })
 
-for (const width of [1440, 390]) {
-  test(`focus after actions: enters the named comparison and returns to its opener at ${width}px`, async ({
-    page,
-  }, testInfo) => {
-    const { card, sessionID } = await setupPackageChanges(page, { review: "changes", width })
-    const opener = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
-    await opener.press("Enter")
-    const comparison = page.getByRole("main", { name: "Изменения в «Продажи.lgp»", exact: true })
-    await expect(comparison).toBeFocused()
-    await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
+const packageJournal = /\/loginom\.package-copy\/status(?:\?|$)/
 
-    const status = Promise.withResolvers<void>()
-    await page.route("**/api/rpc/loginom.package-copy/status*", async (route) => {
-      await status.promise
-      await route.fallback()
+for (const newTimeline of [false, true]) {
+  for (const width of [1440, 390]) {
+    const viewport = `${newTimeline ? "new" : "original"} timeline at ${width}px`
+
+    test(`focus after actions: enters the named comparison and returns to its opener in the ${viewport}`, async ({
+      page,
+    }, testInfo) => {
+      const { card, sessionID } = await setupPackageChanges(page, { review: "changes", width, newTimeline })
+      const opener = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
+      await opener.press("Enter")
+      const comparison = page.getByRole("main", { name: "Изменения в «Продажи.lgp»", exact: true })
+      await expect(comparison).toBeFocused()
+      await expect(page.getByRole("region", { name: "Схема пакета с изменениями" })).toBeVisible()
+      await expect(card).toHaveAttribute("aria-busy", "false")
+      const journal = await holdRoute(page, packageJournal)
+
+      try {
+        await page.keyboard.press("Escape")
+        await expect(page).toHaveURL(sessionHref(sessionID))
+        await journal.arrived
+        await expect(card).toHaveAttribute("aria-busy", "true")
+        await expect(page.getByRole("textbox", { name: "Промпт", exact: true })).toBeFocused()
+        journal.release()
+        await expect(opener).toBeFocused()
+        await page.screenshot({ path: testInfo.outputPath(`comparison-focus-${width}.png`), animations: "disabled" })
+      } finally {
+        journal.release()
+      }
     })
 
-    try {
+    test(`focus after actions: keeps the prompt focused after a failed comparison return in the ${viewport}`, async ({
+      page,
+    }, testInfo) => {
+      const { card, sessionID, failNextStatus } = await setupPackageChanges(page, { review: "changes", width, newTimeline })
+      const opener = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
+      await opener.press("Enter")
+      await expect(page.getByRole("main", { name: "Изменения в «Продажи.lgp»", exact: true })).toBeFocused()
+      await expect(card).toHaveAttribute("aria-busy", "false")
+      await failNextStatus()
+
       await page.keyboard.press("Escape")
       await expect(page).toHaveURL(sessionHref(sessionID))
-      await expect(card).toHaveAttribute("aria-busy", "true")
-      await expect(page.getByRole("textbox", { name: "Промпт", exact: true })).toBeFocused()
-      status.resolve()
-      await expect(opener).toBeFocused()
-      await page.screenshot({ path: testInfo.outputPath(`comparison-focus-${width}.png`), animations: "disabled" })
-    } finally {
-      status.resolve()
-    }
-  })
+      const retry = card.getByRole("button", { name: "Повторить проверку", exact: true })
+      const prompt = page.getByRole("textbox", { name: "Промпт", exact: true })
+      await expect(retry).toBeVisible()
+      await expect(prompt).toBeFocused()
+
+      const refresh = await holdRoute(page, packageJournal)
+
+      try {
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+        await refresh.arrived
+        refresh.release()
+        await expect(opener).toBeVisible()
+        await expect(card).toHaveAttribute("aria-busy", "false")
+        await expect(prompt).toBeFocused()
+        await page.screenshot({ path: testInfo.outputPath(`comparison-recheck-focus-${width}.png`), animations: "disabled" })
+      } finally {
+        refresh.release()
+      }
+    })
+  }
 }
+
+test("focus after actions: waits for the initial comparison check before restoring focus", async ({ page }) => {
+  const { card, sessionID } = await setupPackageChanges(page, { review: "changes", width: 1440 })
+  const opener = card.getByRole("button", { name: "Посмотреть на схеме", exact: true })
+  const prompt = page.getByRole("textbox", { name: "Промпт", exact: true })
+  await opener.press("Enter")
+  await expect(page.getByRole("main", { name: "Изменения в «Продажи.lgp»", exact: true })).toBeFocused()
+  await expect(card).toHaveAttribute("aria-busy", "false")
+
+  const initial = Promise.withResolvers<void>()
+  const initialStarted = Promise.withResolvers<void>()
+  await page.route(packageJournal, async (route) => {
+    initialStarted.resolve()
+    await initial.promise
+    await route.fulfill({ status: 503, json: { message: "Initial journal failure" } })
+  }, { times: 1 })
+
+  try {
+    await page.keyboard.press("Escape")
+    await expect(page).toHaveURL(sessionHref(sessionID))
+    await initialStarted.promise
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await expect(opener).toBeVisible()
+    await expect(prompt).toBeFocused()
+
+    const failure = page.waitForResponse((response) => packageJournal.test(response.url()) && response.status() === 503)
+    initial.resolve()
+    await failure
+    await expect(prompt).toBeFocused()
+  } finally {
+    initial.resolve()
+  }
+})
 
 for (const width of [1280, 390]) {
   test(`opens both diagram modes from a published Save review at ${width}px`, async ({ page }, testInfo) => {

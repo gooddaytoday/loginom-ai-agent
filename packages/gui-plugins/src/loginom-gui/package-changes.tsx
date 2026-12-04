@@ -85,6 +85,7 @@ export function PackageChangesCard(props: {
   const ctx = usePlugin<typeof definition>()
   const cardOwner = getOwner()
   const card = () => props.changes
+  const schemaOpenerID = () => `loginom-changes-schema-${card().turnID}`
   const [state, setState] = createSignal(initial)
   const send = (event: Parameters<typeof transition>[1]) => setState((value) => transition(value, event))
 
@@ -109,6 +110,7 @@ export function PackageChangesCard(props: {
   let closeConfirmation: (() => void) | undefined
   let readGeneration = 0
   const [journal, setJournal] = createSignal<"checking" | "fresh" | "failed">("checking")
+  const [initialJournal, setInitialJournal] = createSignal<"checking" | "fresh" | "failed">("checking")
   let cardElement: HTMLElement | undefined
   let actionButtons: HTMLDivElement | undefined
   let finishFocus: ReturnType<typeof holdActionFocus> | undefined
@@ -158,15 +160,21 @@ export function PackageChangesCard(props: {
       (): JournalCheck => ({ outcome: { kind: "unavailable" } }),
     ))
 
-    if (controller.signal.aborted || generation !== readGeneration) return
+    if (controller.signal.aborted) return
 
-    const current = state()
-    const confirmed = current.outcome.kind === "replaced" || current.outcome.kind === "restored"
     const failed = outcome.kind === "unavailable"
-    const next = failed && confirmed ? current.outcome : outcome
-    const unchanged = JSON.stringify(next) === JSON.stringify(current.outcome)
 
     batch(() => {
+      // Returning from comparison belongs to the initial journal request.
+      if (generation === 1) setInitialJournal(failed ? "failed" : "fresh")
+
+      if (generation !== readGeneration) return
+
+      const current = state()
+      const confirmed = current.outcome.kind === "replaced" || current.outcome.kind === "restored"
+      const next = failed && confirmed ? current.outcome : outcome
+      const unchanged = JSON.stringify(next) === JSON.stringify(current.outcome)
+
       setJournal(failed ? "failed" : "fresh")
 
       if (current.kind === "working" &&
@@ -454,6 +462,8 @@ export function PackageChangesCard(props: {
       tabIndex={-1}
       aria-label={ctx.t("changes.title")}
       aria-busy={!ready()}
+      data-loginom-schema-journal={diagram() ? schemaOpenerID() : undefined}
+      data-loginom-initial-journal={diagram() ? initialJournal() : undefined}
       class={`grid min-w-0 gap-3 rounded-lg border border-border-weak-base bg-surface-base p-4 text-13-regular ${actionCardFocusClass}`}
     >
       <Show when={!props.actionsOnly}>
@@ -548,7 +558,7 @@ export function PackageChangesCard(props: {
           </Switch>
           <Show when={!props.actionsOnly && (diagram() || webUrl(card().schemaUrl))}>
             <Button
-              id={`loginom-changes-schema-${card().turnID}`}
+              id={schemaOpenerID()}
               size="small"
               onClick={(event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
                 const current = session()
