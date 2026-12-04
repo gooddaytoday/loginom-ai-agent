@@ -482,7 +482,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
           </div>
         </div>
 
-        <div class="flex h-11 shrink-0 items-center px-2" classList={{ hidden: touch() && mode() === "shell" }}>
+        <div
+          data-slot="composer-toolbar"
+          class="flex h-11 shrink-0 items-center px-2"
+          classList={{ hidden: touch() && mode() === "shell" }}
+        >
           <Show when={!touch()}>
             <div
               class="flex shrink-0 items-center"
@@ -521,7 +525,11 @@ export function ComposerEditor(props: ComposerEditorProps) {
             inert={mode() === "shell" ? true : undefined}
             style={buttons()}
           >
-            <div ref={controlsContent} class="flex h-full w-max min-w-full items-center gap-0.5">
+            <div
+              ref={controlsContent}
+              data-slot="composer-controls-content"
+              class="flex h-full w-max min-w-full items-center gap-0.5"
+            >
               {props.toolbar}
               <Show when={view.agent} keyed>
                 {(control) => (

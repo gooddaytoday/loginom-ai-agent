@@ -14,7 +14,9 @@ import { useNavigate } from "@solidjs/router"
 import {
   createContext,
   createMemo,
+  createUniqueId,
   For,
+  onCleanup,
   Show,
   useContext,
   type ComponentProps,
@@ -38,7 +40,7 @@ import { useSettingsSurface } from "@/settings/surface"
 import { pathKey } from "@/workspaces/path-key"
 import { isProjectDirectory, workspaceDirectories } from "@/workspaces/paths"
 import { sessionHref } from "@/shell/routes/session"
-import { showToast } from "@/shell/notifications/toast"
+import { showToast, ToastHeaderContext } from "@/shell/notifications/toast"
 import { sessionTitle } from "./title"
 import { SessionHeaderSeparator } from "./header/separator"
 import { createSessionHeaderFit } from "./header/fit"
@@ -49,10 +51,16 @@ import "./session-identity-header.css"
 const SessionHeaderCollapse = createContext<() => number>(() => 0)
 
 export function SessionTitleHeader(props: ParentProps<{ extra?: JSX.Element; extraHeight?: number }>) {
+  const toastHeader = useContext(ToastHeaderContext)
+
   return (
     <>
       {/* The bottom inset reserves room for the fade without covering rows stuck below the bar. */}
-      <div data-session-title class="@container/session-header pointer-events-none sticky top-0 z-30 w-full pb-4">
+      <div
+        ref={toastHeader}
+        data-session-title
+        class="@container/session-header pointer-events-none sticky top-0 z-30 w-full pb-4"
+      >
         <div class="pointer-events-auto flex items-center bg-v2-background-bg-base pe-[var(--session-header-inset-end,12px)] ps-2.5">
           <CollapsedSidebarToggleSpace />
           <div class="min-w-0 flex-1">{props.children}</div>
@@ -120,16 +128,42 @@ export function SessionLocation(props: {
   const navigation = useShellNavigation()
   const collapse = useContext(SessionHeaderCollapse)
   const [store, setStore] = createStore({ open: false })
+  let menuTrigger: HTMLButtonElement | undefined
+  const menuContents = new Set<HTMLElement>()
+
+  const rememberMenuContent = (element: HTMLElement) => {
+    menuContents.add(element)
+    onCleanup(() => menuContents.delete(element))
+  }
 
   const projectName = createMemo(() => displayName(props.project ?? { worktree: props.directory ?? "" }))
+  const projectTooltipID = createUniqueId()
 
-  const projectPage = createMemo(
-    () =>
+  const projectPage = createMemo((previous?: boolean) => {
+    const available =
       !!props.project?.id &&
       !props.project.experimental?.hidden &&
       server.conn.type === "sidecar" &&
-      !!navigation()?.value.projectPage,
-  )
+      !!navigation()?.value.projectPage
+
+    if (previous === undefined || previous === available || !menuTrigger) return available
+
+    // Sample focus before Show disposes the old menu and its portaled submenus.
+    const oldTrigger = menuTrigger
+    const document = oldTrigger.ownerDocument
+    const active = document.activeElement
+
+    if (active === oldTrigger || [...menuContents].some((content) => content.contains(active))) {
+      queueMicrotask(() => {
+        if (menuTrigger?.isConnected && menuTrigger !== oldTrigger && document.activeElement === document.body)
+          menuTrigger.focus({ preventScroll: true })
+      })
+    }
+
+    return available
+  })
+
+  const inlineNestedProject = () => props.compact && !projectPage()
 
   const worktree = createMemo(() => {
     const directory = props.directory
@@ -227,7 +261,7 @@ export function SessionLocation(props: {
     </>
   )
 
-  const menu = (
+  const menu = () => (
     <>
       {/* The shift lines the card's icons and labels up with the trigger's: 2px card + 8px row padding vs the trigger's 6px. */}
       <Menu placement="bottom-start" gutter={4} shift={-4} modal={false} onOpenChange={onOpenChange}>
@@ -235,11 +269,17 @@ export function SessionLocation(props: {
           placement="bottom"
           value={<bdi dir="auto">{label()}</bdi>}
           class="session-location-tooltip flex min-w-0 max-w-full"
-          forceOpen={collapse() === 0 ? false : undefined}
+          focusWithin={inlineNestedProject()}
+          contentId={inlineNestedProject() ? projectTooltipID : undefined}
+          forceOpen={collapse() === 0 && !inlineNestedProject() ? false : undefined}
         >
           <Menu.Trigger
+            ref={(element) => {
+              menuTrigger = element
+            }}
             data-slot="session-location-trigger"
             aria-label={label()}
+            aria-describedby={inlineNestedProject() ? projectTooltipID : undefined}
             class="relative flex h-7 min-w-0 max-w-full shrink items-center gap-2 overflow-hidden rounded-[6px] px-1.5 text-start text-[13px] font-normal leading-[var(--line-height-compact)] tracking-[-0.04px] text-v2-text-text-muted transition-colors hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:bg-v2-overlay-simple-overlay-hover focus-visible:text-v2-text-text-base focus-visible:outline-none data-[expanded]:bg-v2-overlay-simple-overlay-hover data-[expanded]:text-v2-text-text-base"
           >
             <ProjectAvatar
@@ -251,7 +291,12 @@ export function SessionLocation(props: {
               generated={getProjectAvatarGenerated(props.project)}
             />
             <Show when={!projectPage()}>
-              <bdi dir="auto" data-slot="session-location-project" class="session-location-label min-w-0 truncate">
+              <bdi
+                dir="auto"
+                data-slot="session-location-project"
+                class="min-w-0 truncate"
+                classList={{ "session-location-label": !props.compact }}
+              >
                 {projectName()}
               </bdi>
               <Show when={inlineWorktree()}>{worktreeLabel}</Show>
@@ -260,6 +305,7 @@ export function SessionLocation(props: {
         </Tooltip>
         <Menu.Portal>
           <Menu.Content
+            ref={rememberMenuContent}
             data-slot="session-location-card"
             class="w-[320px] max-w-[calc(100vw-16px)]"
             aria-label={projectName()}
@@ -334,7 +380,11 @@ export function SessionLocation(props: {
                       </bdi>
                     </Menu.SubTrigger>
                     <Menu.Portal>
-                      <Menu.SubContent class="w-max min-w-[172px] max-w-[calc(100vw-32px)]" aria-label={name()}>
+                      <Menu.SubContent
+                        ref={rememberMenuContent}
+                        class="w-max min-w-[172px] max-w-[calc(100vw-32px)]"
+                        aria-label={name()}
+                      >
                         <Menu.Item onSelect={() => void copyText(name())}>
                           <Icon name="outline-copy" class="text-v2-icon-icon-muted" />
                           {language.t("session.location.copyBranch")}
@@ -405,7 +455,11 @@ export function SessionLocation(props: {
                     </bdi>
                   </Menu.SubTrigger>
                   <Menu.Portal>
-                    <Menu.SubContent class="w-max max-w-[calc(100vw-32px)]" aria-label={directory()}>
+                    <Menu.SubContent
+                      ref={rememberMenuContent}
+                      class="w-max max-w-[calc(100vw-32px)]"
+                      aria-label={directory()}
+                    >
                       <Menu.Item onSelect={() => void copyText(directory())}>
                         <Icon name="outline-copy" class="text-v2-icon-icon-muted" />
                         {language.t("session.location.copyPath")}
@@ -457,22 +511,32 @@ export function SessionLocation(props: {
       when={projectPage()}
       fallback={
         <>
-          {menu}
+          {menu()}
           {separator()}
         </>
       }
     >
       <div class="session-location-project-navigation flex min-w-0 max-w-full items-center">
-        {menu}
-        <button
-          type="button"
-          data-slot="session-location-project"
-          class="h-7 min-w-0 truncate rounded-[6px] px-1 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-muted hover:text-v2-text-text-base hover:underline focus-visible:underline"
-          title={projectName()}
-          onClick={openProject}
+        {menu()}
+        <Tooltip
+          placement="bottom"
+          value={<bdi dir="auto">{projectName()}</bdi>}
+          class="min-w-0"
+          focusWithin
+          contentId={projectTooltipID}
+          inactive={!props.compact}
         >
-          <bdi dir="auto">{projectName()}</bdi>
-        </button>
+          <button
+            type="button"
+            data-slot="session-location-project"
+            class="h-7 min-w-0 truncate rounded-[6px] px-1 text-[13px] leading-[var(--line-height-compact)] text-v2-text-text-muted hover:text-v2-text-text-base hover:underline focus-visible:underline"
+            aria-describedby={props.compact ? projectTooltipID : undefined}
+            title={props.compact ? undefined : projectName()}
+            onClick={openProject}
+          >
+            <bdi dir="auto">{projectName()}</bdi>
+          </button>
+        </Tooltip>
         <Show when={inlineWorktree()}>
           {(name) => (
             <span class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden pe-1.5 text-[13px] leading-[var(--line-height-compact)] tracking-[-0.04px] text-v2-text-text-muted">

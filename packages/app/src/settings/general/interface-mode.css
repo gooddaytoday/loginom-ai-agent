@@ -194,3 +194,11 @@
     color: var(--v2-text-text-base);
   }
 }
+
+@container settings-screen (max-width: 399px) {
+  [data-slot="interface-mode-name"] {
+    flex: 1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
