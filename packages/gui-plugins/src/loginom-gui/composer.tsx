@@ -5,12 +5,14 @@ import {
   ComposerFileType,
   type ComposerSlotInput,
 } from "@opencode/plugin/gui/builtin"
-import type { Plugin } from "@opencode/plugin/gui"
+import { createKeyed, type Plugin } from "@opencode/plugin/gui"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { createMemo, createSignal, For, onCleanup, Show, type Accessor, type Signal } from "solid-js"
+import { checkAction, improveAction, stageDEntriesEnabled, upcomingPackageActions } from "./catalog"
+import type { CheckConversation } from "./package-check/machine"
 import type { PackageAction, PackageSelection, RemotePackageSelection } from "./contract"
 import type definition from "./index"
 import { readPackageFile } from "./local-package"
@@ -21,9 +23,7 @@ const packageFile = {
   matches: (filename: string) => filename.toLowerCase().endsWith(".lgp"),
 } satisfies ComposerFileType
 
-const check = { label: "composerCheck", skill: "package-linter", prompt: "composerCheckPrompt" } as const
-
-const catalogActions = ["composerImprove", "composerCompare"] as const
+const legacyCatalogActions = ["composerImprove", "composerCompare"] as const
 
 export function registerComposer(
   ctx: Parameters<Plugin.Setup<typeof definition>>[0],
@@ -32,12 +32,15 @@ export function registerComposer(
     refresh: Accessor<number>
     choose(select: (selection: PackageSelection) => void, showPage: () => void): void
     selected: Accessor<PackageSelection | undefined>
+    opened: Accessor<{ server: string; sessionID: string; selection: RemotePackageSelection } | undefined>
+    clearOpened(): void
     showDiagram(selection: PackageSelection, localPath?: string): void
-    run(action: PackageAction, selection: RemotePackageSelection): void
+    run(action: PackageAction, selection: RemotePackageSelection, conversation?: CheckConversation): void
   },
 ) {
   // A package from Loginom stays with its draft only while this window runs, like the draft's other unsent state.
   const drafts = new WeakMap<object, Signal<RemotePackageSelection | undefined>>()
+  const stageD = stageDEntriesEnabled(ctx.app.channel)
 
   const draftPackage = (draft: ComposerSlotInput["draft"]) => {
     const existing = drafts.get(draft)
@@ -90,8 +93,8 @@ export function registerComposer(
     diagram?(): void
     remove(): void
   }) {
-    const available = () => props.input.hasSkill(check.skill)
-    const hint = () => ctx.t("composerSkillUnavailable", { skill: check.skill })
+    const available = () => props.input.hasSkill(checkAction.id)
+    const hint = () => ctx.t("composerSkillUnavailable", { skill: checkAction.id })
 
     return (
       <div class="flex min-w-0 flex-col gap-2 text-v2-text-text-base">
@@ -135,7 +138,7 @@ export function registerComposer(
               </Button>
             )}
           </For>
-          <Show when={props.source === "file"}>
+          <Show when={!stageD && props.source === "file"}>
             <Tooltip value={hint()} inactive={available()} triggerTabIndex={0}>
               <Button
                 type="button"
@@ -143,32 +146,47 @@ export function registerComposer(
                 size="small"
                 disabled={!available()}
                 aria-description={available() ? undefined : hint()}
-                onClick={() => props.input.appendSkillPrompt(check.skill, ctx.t(check.prompt, { name: props.name }))}
+                onClick={() => props.input.appendSkillPrompt(checkAction.id, ctx.t("composerCheckPrompt", { name: props.name }))}
               >
-                {ctx.t(check.label)}
+                {ctx.t(checkAction.packageLabel)}
               </Button>
             </Tooltip>
           </Show>
-          <For each={catalogActions}>
-            {(action) => (
-              <Button
-                type="button"
-                variant="ghost-muted"
-                size="small"
-                title={ctx.t("composerAddAction")}
-                onClick={() => catalog(props.input)}
-              >
-                <Icon name="plus" size="small" />
-                {ctx.t(action)}
-              </Button>
-            )}
-          </For>
+          <Show
+            when={stageD}
+            fallback={
+              <For each={legacyCatalogActions}>
+                {(action) => (
+                  <Button
+                    type="button"
+                    variant="ghost-muted"
+                    size="small"
+                    title={ctx.t("composerAddAction")}
+                    onClick={() => catalog(props.input)}
+                  >
+                    <Icon name="plus" size="small" />
+                    {ctx.t(action)}
+                  </Button>
+                )}
+              </For>
+            }
+          >
+            <For each={upcomingPackageActions}>
+              {(action) => (
+                <Button type="button" variant="ghost-muted" size="small" disabled>
+                  {ctx.t(action.packageLabel)} · {ctx.t("catalog.soon")}
+                </Button>
+              )}
+            </For>
+          </Show>
           <Button type="button" variant="ghost-muted" size="small" onClick={() => catalog(props.input)}>
             {ctx.t("composerMore")}
           </Button>
           <Show when={props.source === "loginom"}>
             <div class="flex w-full flex-wrap items-center gap-1">
-              <span class="text-xs text-v2-text-text-muted">{ctx.t("composerLocalPackageRequired")}</span>
+              <Show when={!stageD}>
+                <span class="text-xs text-v2-text-text-muted">{ctx.t("composerLocalPackageRequired")}</span>
+              </Show>
               <Button type="button" variant="ghost-muted" size="small" onClick={() => props.input.attach()}>
                 {ctx.t("composerChooseLocalPackage")}
               </Button>
@@ -217,6 +235,19 @@ export function registerComposer(
     at: "composer.above",
     render: (input) => {
       const [selection, setSelection] = draftPackage(input.draft)
+      createKeyed(
+        () => {
+          const opened = packages.opened()
+          const session = ctx.sessions.current()
+
+          if (opened && !input.isNewSession && session?.id === opened.sessionID && input.server === opened.server)
+            return opened.selection
+        },
+        (entry) => {
+          setSelection(entry)
+          packages.clearOpened()
+        },
+      )
       // The guard shows a Loginom package only after the current connection confirms it and drops it on another one.
       const guard = watchPackageSelection(ctx, selection, () => setSelection(undefined), packages.refresh)
 
@@ -237,8 +268,31 @@ export function registerComposer(
                 actions={packages.actions()}
                 run={async (action) => {
                   const entry = item()
+                  const current = input.isNewSession ? undefined : ctx.sessions.current()
 
-                  if ((await guard.verify(entry)) && selection() === entry) packages.run(action, entry)
+                  if (!(await guard.verify(entry)) || selection() !== entry) return
+
+                  if (current && ctx.sessions.current()?.visit !== current.visit) return
+
+                  if (action.id === improveAction.id) {
+                    const prompt = ctx.t("composerImprovePrompt", { path: JSON.stringify(entry.package.path) })
+                    const screen = !input.isNewSession && ctx.screen.current()
+
+                    if (screen) {
+                      screen.composer.insert(prompt)
+                      screen.composer.focus()
+
+                      return
+                    }
+
+                    if (input.hasSkill("loginom-automation")) {
+                      input.appendSkillPrompt("loginom-automation", prompt)
+
+                      return
+                    }
+                  }
+
+                  packages.run(action, entry, current && current.server.id === entry.connection.server ? current : undefined)
                 }}
                 diagram={() => {
                   reading?.abort()
@@ -266,7 +320,7 @@ export function registerComposer(
                   name={file.filename}
                   source="file"
                   actions={packages.actions().filter((action) => action.acceptsFile)}
-                  run={(action) => action.run({ kind: "path", name: file.filename, path: file.path })}
+                  run={(action) => action.run({ kind: "path", name: file.filename, path: file.path, server: input.server })}
                   diagram={() => void showAttached(input, file, lifetime())}
                   remove={() => input.removeFile(file.id)}
                 />

@@ -19,7 +19,11 @@ const permissions = {
   "loginom-automation": ["Файлы задания ищи только", "Не обходи отказ рантайма"],
   "loginom-dashboard": ["2. Вызови `dashboard_draft`", "4. Публикуй только", "- Вызывай `dashboard_delete` только"],
   "package-docs": ["- Не создавать, не изменять", "- Не открывать браузер", "- Не искать и не скачивать", "  `package_docs_run`."],
-  "package-linter": ["Используй обычные builtin", "Результат — один `<имя>_lint.md`"],
+  "package-linter": [
+    "Когда мастер «Проверить» предоставляет",
+    "Используй обычные builtin",
+    "Результат — один `<имя>_lint.md`",
+  ],
 } satisfies Record<(typeof bundledItems)[number]["id"], string[]>
 
 // Review source and display together when a skill's capabilities, limits or requirements change.

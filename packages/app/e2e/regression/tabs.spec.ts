@@ -221,12 +221,20 @@ for (const viewport of [
 
     const writes: string[] = []
     const packageRequests: string[] = []
+    const rpc: string[] = []
+    const prompts: string[] = []
 
     const workspace = await openSession(page, {
       name: "Packages",
       seed: { locale: "ru", storage: { "opencode.e2e.loginom-composer": "1" } },
       onFileWrite: (write) => void writes.push(write.path),
       fileContent: attachedPackage,
+      onRpc: ({ rpcID, method }) => {
+        rpc.push(`${rpcID}/${method}`)
+      },
+      onPrompt: ({ sessionID }) => {
+        prompts.push(sessionID)
+      },
     })
 
     await page.route(/\/api\/rpc\/loginom\.(?:package|package-upload)\//, (route) => {
@@ -267,9 +275,25 @@ for (const viewport of [
     await expect(graph.getByRole("button", { name: "Источник" }).locator("small")).toHaveText("Импорт из LGD-файла")
     await expect(graph.getByRole("button", { name: "Калькулятор" }).locator("small")).toHaveText("Калькулятор")
     await expect(graph).not.toContainText("TBG")
+    const actions = page.getByRole("region", { name: "Что сделать с пакетом", exact: true })
+    rpc.length = 0
+
+    const compare = actions.getByRole("button", { name: "Сравнить Скоро", exact: true })
+    await expect(compare).toBeDisabled()
+    await compare.evaluate((element: HTMLButtonElement) => element.click())
+
+    await expect(page.getByRole("heading", { name: "demo.lgp", exact: true })).toBeVisible()
+    await expect(page.getByRole("dialog")).toHaveCount(0)
+    expect(rpc).toEqual([])
+    expect(prompts).toEqual([])
     expect(writes.map((path) => path.split("/").at(-1))).toEqual(["reference.lgp", "demo.lgp"])
     expect(packageRequests).toEqual([])
+    await actions.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath("attached-package.png") })
+    await actions.getByRole("button", { name: /^Проверить / }).click()
+    await expect(page.getByRole("heading", { name: "Проверить", exact: true })).toBeVisible()
+    await expect(page.getByText("demo.lgp · С компьютера", { exact: true })).toBeVisible()
+    expect(prompts).toEqual([])
   })
 
   test(`reload restores the local package and its diagram at ${viewport.width}px`, async ({ page }, testInfo) => {
@@ -637,8 +661,8 @@ for (const viewport of [
     await expect(page.getByText("Архив.lgp", { exact: true })).toBeVisible()
     const actions = page.getByRole("group", { name: "Что сделать с пакетом" })
     const cardAction = actions.getByRole("button", { name: "Example package action" })
-    await expect(actions.getByText(/Скачайте пакет из Loginom/)).toBeVisible()
-    await expect(actions.getByRole("button", { name: "Проверить", exact: true })).toHaveCount(0)
+    await expect(actions.getByRole("button", { name: "Выбрать файл с компьютера" })).toBeEnabled()
+    await expect(actions.getByRole("button", { name: "Проверить", exact: true })).toBeEnabled()
     await expect(workspace.editor).toHaveText("")
     await page.screenshot({ path: testInfo.outputPath("composer-card.png") })
     await cardAction.click()
@@ -650,7 +674,12 @@ for (const viewport of [
     await (await chooser).setFiles({ name: localName, mimeType: "application/octet-stream", buffer: Buffer.from("demo") })
     const removeLocal = page.getByRole("button", { name: `Убрать пакет ${localName}`, exact: true })
     await expect(removeLocal).toBeVisible()
-    await expect(page.getByRole("button", { name: "Проверить", exact: true })).toBeEnabled()
+    await expect(page.getByRole("button", { name: "Проверить", exact: true })).toHaveCount(2)
+
+    for (const check of await page.getByRole("button", { name: "Проверить", exact: true }).all()) {
+      await expect(check).toBeEnabled()
+    }
+
     await expect(cardAction).toHaveCount(2)
     await removeLocal.click()
     await expect(cardAction).toHaveCount(1)
@@ -668,6 +697,8 @@ for (const viewport of [
     await graph.getByRole("button", { name: "Фильтр продаж" }).click()
     await expect(page.getByRole("heading", { name: "Фильтр продаж" })).toBeVisible()
     await expect(page.getByText("← «CSV продаж»", { exact: true })).toBeVisible()
+    const packageActions = page.getByRole("region", { name: "Что сделать с пакетом", exact: true })
+    await packageActions.scrollIntoViewIfNeeded()
     await page.screenshot({ path: testInfo.outputPath("packages.png") })
     const variableWidth = viewport.width === 390 ? 390 : 1280
     await page.setViewportSize({ ...viewport, width: variableWidth })
@@ -720,21 +751,34 @@ for (const viewport of [
     // The background connection check can consume a one-shot response before the variables read.
     statusUnavailable = true
     const failedStatus = page.waitForResponse((response) => statusRoute.test(response.url()) && response.status() === 503)
+    const error = page.getByRole("alert").filter({ hasText: "Не удалось прочитать переменные пакета." })
+    const retry = page.getByRole("button", { name: "Повторить", exact: true })
 
     await variables.click()
     await failedStatus
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
-    const error = page.getByRole("alert").filter({ hasText: "Не удалось прочитать переменные пакета." })
-
     await expect(error).toBeVisible()
     statusUnavailable = false
-    await page.getByRole("button", { name: "Повторить", exact: true }).click()
+    await retry.click()
+    await expect(table).toBeVisible()
+    await expect(error).toHaveCount(0)
+
+    await variables.click()
+    await expect(table).toHaveCount(0)
+    const variablesRoute = /\/api\/rpc\/loginom\.package-variables\/stored(?:\?|$)/
+    await page.route(variablesRoute, (route) => route.fulfill({ status: 503 }), { times: 1 })
+    const failedRead = page.waitForResponse((response) => variablesRoute.test(response.url()) && response.status() === 503)
+
+    await variables.click()
+    await failedRead
+    await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
+    await expect(error).toBeVisible()
+    await retry.click()
     await expect(table).toBeVisible()
     await expect(error).toHaveCount(0)
     await page.setViewportSize(viewport)
-    const packageActions = page.getByRole("heading", { name: "Что сделать с пакетом" })
 
-    await packageActions.locator("..").getByRole("link", { name: "Ещё действия в каталоге" }).click()
+    await packageActions.getByRole("link", { name: "Ещё действия в каталоге" }).click()
     await expect(page).toHaveURL(/\/page\/loginom-gui\/catalog$/)
     await page.goBack()
     await expect(page.getByRole("heading", { name: "Архив.lgp" })).toBeVisible()
@@ -926,6 +970,14 @@ for (const viewport of [
     await expect(picker.getByRole("button", { name: "Файл .lgp с компьютера" })).toBeVisible()
     await expect(picker.getByRole("textbox")).toHaveCount(0)
     await expect(picker.getByRole("region", { name: "Недавние" })).toHaveCount(0)
+
+    await picker.getByRole("button", { name: "Закрыть" }).click()
+    status = "ready"
+    await page.getByRole("button", { name: "Из Loginom" }).click()
+    await rows.filter({ hasText: "Продажи.lgp" }).click()
+    await packageActions.getByRole("button", { name: /^Документировать / }).click()
+    await expect(page.getByRole("heading", { name: "Документировать пакет", exact: true })).toBeVisible()
+    await expect(page.getByText("«Продажи.lgp» · Loginom · /user")).toBeVisible()
   })
 }
 
