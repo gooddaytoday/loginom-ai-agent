@@ -552,7 +552,9 @@ between phase starts, 85 minutes total per batch including builds. `--spacing`,
 `--host-load-max`, `--out` and `--build` override these where exposed by help.
 The scenario catalog sets `model_timeout=2700` only for private C1 and 5-REST
 fixtures supplied through `--cases` or `--case-root`; other scenarios, including
-node acceptance, keep 1800 seconds. The batch deadline still caps each phase.
+node acceptance, keep 1800 seconds. A JSON CLI `step_finish` with reason `stop`
+or a persistent CLI's completed second turn starts a separate 60-second
+budget for normal shutdown and CLI exit. The batch deadline caps both budgets.
 At a phase deadline, SIGINT goes to the CLI owner first, with 100 seconds for
 normal close/ACK. If it stays alive, the process group receives SIGINT and
 another 40-second wait, then SIGKILL as the final fallback.

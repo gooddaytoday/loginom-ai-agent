@@ -198,13 +198,17 @@ for(const change of [d=>{d.schema.pop();d.sample.forEach(r=>r.pop());},
     def test_real_pty_waits_for_owned_native_start_before_second_turn(self):
         self.check_pty_transport('read-wait-running')
 
-    def check_pty_transport(self, kind):
+    def test_real_pty_second_turn_can_close_after_model_deadline(self):
+        self.check_pty_transport('read-no-rerun', close_after_deadline=True)
+
+    def check_pty_transport(self, kind, close_after_deadline=False):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory); profile=root/'profile'; (profile/'data').mkdir(parents=True)
             fake=root/'fake-cli'
             fake.write_text(r'''#!/usr/bin/env python3
 import json,os,sqlite3,sys,time,tty,select,pathlib,datetime
 tty.setraw(sys.stdin.fileno())
+assert sys.argv[sys.argv.index('--model') + 1] == 'test/fake'
 db=sqlite3.connect(os.environ['LOGINOM_AI_AGENT_CLI_PROFILE']+'/data/loginom-ai-agent.db')
 db.execute('create table message(id text,session_id text,data text,time_created integer)')
 db.execute('create table part(id text,session_id text,message_id text,data text,time_created integer)')
@@ -226,12 +230,32 @@ assert b'second' in data
 turn(2)
 data=b''
 while b'\x04' not in data: data+=os.read(sys.stdin.fileno(),4096)
+time.sleep(float(os.environ.get('FAKE_CLOSE_DELAY', '0')))
 ''')
             fake.chmod(0o755)
             config=dict(executable=str(fake),workspace=str(root),folder=str(root),profile=str(profile),kind=kind,model='test/fake',package='/test/run.lgp',prompts=[kind,'second'],daemon_pid=1)
             runner.write(root/'transport.json',config)
-            result=subprocess.run([sys.executable,str(runner.REPO/'scripts/node-acceptance/run-check-two-turn.py'),str(root/'transport.json')],env=dict(os.environ,LOGINOM_AI_AGENT_CLI_PROFILE=str(profile)),capture_output=True,text=True,timeout=15)
-            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            command = [sys.executable, runner.REPO / 'scripts/node-acceptance/run-check-two-turn.py', root / 'transport.json']
+            env = dict(os.environ, LOGINOM_AI_AGENT_CLI_PROFILE=str(profile))
+            if close_after_deadline:
+                instance = self.make_runner(root)
+                instance.options.update(spacing=0, host_load_max=1000000)
+                boundaries = root / 'turns.jsonl'
+
+                def clock():
+                    if boundaries.is_file() and any(e.get('turn') == 2 and e.get('event') == 'completed'
+                                                    for _, e in runner.records(boundaries)):
+                        return instance.report['started'] + 21
+                    return time.time()
+
+                with patch.object(runner, 'time', types.SimpleNamespace(time=clock, sleep=time.sleep)), \
+                        patch.object(runner, 'daemon_pid', return_value=1):
+                    self.assertEqual(instance.phase('model', command, root, timeout=20,
+                        env=dict(env, FAKE_CLOSE_DELAY='2.2'),
+                        model_finishes=runner.model_finish_times(boundaries, two_turn=True)), 0)
+            else:
+                result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             turns=[e for _,e in runner.records(root/'turns.jsonl')]
             self.assertEqual([(t['turn'],t['event']) for t in turns],[(1,'submitted'),(1,'completed'),(2,'submitted'),(2,'completed')])
             self.assertEqual(len({t['cli_pid'] for t in turns}),1)
@@ -2102,6 +2126,97 @@ ok = status == 'SUCCEEDED'
                             instance.model(name, folder, root / 'profile', workspace, '/test/run.lgp',
                                            {'package_directory': '/test'}, root / 'build')
                     self.assertEqual(phase.call_args.kwargs.get('timeout', 1800), timeout)
+
+    def test_completed_cli_turn_can_close_after_model_deadline_and_continue(self):
+        for mode, failure in [
+                ('completed', None), ('unfinished', 'model deadline'), ('late', 'model deadline'),
+                ('stuck-closing', 'model close deadline')]:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                instance = self.make_runner(root, ('second',))
+                cases = root / 'cases'
+                instance.options.update(cases=str(cases), spacing=0, cold=False, host_load_max=1000000)
+                for name in ('first', 'second'):
+                    case = cases / name
+                    case.mkdir(parents=True)
+                    (case / 'task.md').write_text(name + ' {{PACKAGE_PATH}}\n')
+                    runner.write(case / 'expected.json', dict(graph=dict(
+                        nodes=[dict(id='sales', type='imports.text')], exact=True), outputs=[]))
+                runner.write(cases / 'second/case.json', dict(base='first'))
+                clock = root / 'clock'
+                clock.write_text(str(instance.report['started']))
+                instance.env.update(RUN_CHECK_MODEL='test/fake', TEST_CLOCK=str(clock), TEST_MODE=mode)
+                cli = root / 'bin/loginom-ai-agent-cli'
+                cli.parent.mkdir()
+                cli.write_text(f'#!{sys.executable}\n' + '''
+import json, os, signal, sys, time
+from pathlib import Path
+
+profile = Path(os.environ['LOGINOM_AI_AGENT_CLI_PROFILE'])
+if sys.argv[1:3] == ['loginom', 'setup']:
+    (profile / 'config').mkdir(parents=True)
+    print('{"browser":{"state":"verified"}}')
+    sys.exit(0)
+
+assert sys.argv[sys.argv.index('--model') + 1] == 'test/fake'
+turn, package = sys.argv[-1].splitlines()[0].split()
+if turn == 'second':
+    assert sys.argv[sys.argv.index('--session') + 1] == 'chat'
+
+def emit(kind, **fields):
+    print(json.dumps(dict(type=kind, sessionID='chat', **fields)), flush=True)
+
+def close():
+    receipt = dict(status='SUCCEEDED', session_id='runtime', package_path=package,
+                   package_closed=True, logged_out=True, unsaved_changes_discarded=False)
+    (profile / 'saved-package-cleanup.json').write_text(json.dumps(receipt))
+    ack = Path(os.environ['LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR'])
+    (ack / 'runtime-attempt-native.expected').touch()
+    (ack / 'runtime-close-native.json').write_text(json.dumps(
+        dict(attempt_id='native', session_id='runtime', closed_ack=True)))
+
+def interrupted(*args):
+    close()
+    sys.exit(130)
+
+signal.signal(signal.SIGINT, interrupted)
+clock = Path(os.environ['TEST_CLOCK'])
+start = float(clock.read_text())
+mode = os.environ['TEST_MODE']
+save = dict(status='SUCCEEDED', action_key='package.save_checkpoint', output=dict(save_completed=True))
+emit('tool_use', part=dict(state=dict(status='completed', output=json.dumps(save))))
+reason = 'tool-calls' if mode == 'unfinished' else 'stop'
+emit('step_finish', timestamp=int((start + (1801 if mode == 'late' else 1790)) * 1000),
+     part=dict(type='step-finish', reason=reason))
+if turn == 'first':
+    next_clock = clock.with_suffix('.next')
+    next_clock.write_text(str(start + (1851 if mode == 'stuck-closing' else 1802)))
+    next_clock.replace(clock)
+    time.sleep(2.2)
+graph = dict(complete=True, nodes=[dict(ref=dict(node_id='sales'), type='imports.text')], links=[])
+with (profile / 'execution-events.jsonl').open('a') as log:
+    print(json.dumps(dict(recorded_at='2099-01-01T00:00:00.000Z',
+                          phase='node_target_checkpoint', target_state=dict(final_graph=graph))), file=log)
+close()
+''')
+                cli.chmod(0o700)
+                fake_time = types.SimpleNamespace(time=lambda: float(clock.read_text()), sleep=time.sleep)
+                with patch.object(runner, 'time', fake_time), patch.object(runner, 'daemon_pid', return_value=1), \
+                        patch.object(instance, 'build', return_value=root):
+                    instance.run()
+
+                result = runner.read(root / 'results.json')['runs'][0]
+                first = root / 'second/first'
+                self.assertTrue(runner.read(next(first.glob('model-close-*/runtime-close-native.json')))['closed_ack'])
+                if failure:
+                    self.assertEqual(result['status'], 'UNKNOWN', result)
+                    self.assertEqual(result['detail'], failure)
+                    self.assertEqual([turn['status'] for turn in result['turns']], ['UNKNOWN', 'NOT_RUN'])
+                else:
+                    self.assertEqual(result['status'], 'PASS', result)
+                    for turn in result['turns']:
+                        self.assertEqual((turn['status'], turn['graph'], turn['cleanup']),
+                                         ('PASS', 'PASS', 'main PASS'))
 
     def test_deadline_interrupts_cli_before_emergency_group_signals(self):
         for exits_on in ['owner', 'group', 'kill']:

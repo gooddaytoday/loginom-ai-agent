@@ -27,6 +27,7 @@ from zipfile import ZipFile
 REPO = Path(__file__).resolve().parents[2]
 DATA = REPO / 'docs/testing/loginom-ai-agent'
 ACK_DIR_ENV = 'LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR'
+MODEL_CLOSE_TIMEOUT = 60
 SCENARIOS = {
     'C1': dict(model_timeout=2700),
     '5-REST': dict(model_timeout=2700),
@@ -2106,6 +2107,39 @@ def records(path):
         except ValueError: continue
 
 
+def model_finish_times(path, session=None, *, two_turn=False):
+    """Poll new complete JSON lines for the CLI's final turn boundary."""
+    offset = 0
+    scale = 1 if two_turn else 1000
+    while True:
+        finished = None
+        if path.is_file():
+            with path.open('rb') as log:
+                log.seek(offset)
+                for line in log:
+                    if not line.endswith(b'\n'):
+                        break
+                    offset += len(line)
+                    try: event = json.loads(line)
+                    except ValueError: continue
+                    if not isinstance(event, dict):
+                        continue
+                    timestamp = None
+                    if two_turn:
+                        if event.get('event') == 'completed' and event.get('turn') == 2:
+                            timestamp = event.get('at')
+                    else:
+                        session = session or event.get('sessionID')
+                        part = event.get('part')
+                        if (session and event.get('sessionID') == session and event.get('type') == 'step_finish'
+                                and isinstance(part, dict) and part.get('reason') == 'stop'):
+                            timestamp = event.get('timestamp')
+                    if type(timestamp) in (int, float):
+                        finished = timestamp / scale
+                        break
+        yield finished
+
+
 def node_journal_refused(path):
     with path.open(encoding='utf-8', errors='replace') as lines:
         for line in lines:
@@ -2736,13 +2770,15 @@ class Runner:
             timing['duration_seconds'] = timing['finished'] - timing['started'] if timing['started'] is not None else 0
             self.save()
 
-    def phase(self, name, command, folder, timeout=1800, stdin=None, env=None, cwd=None, check_exit=True, on_start=None):
+    def phase(self, name, command, folder, timeout=1800, stdin=None, env=None, cwd=None, check_exit=True,
+              on_start=None, model_finishes=None):
         child = None
         try:
             with self.timed_phase(name, folder), (folder / (name + '.stdout')).open('wb') as stdout, \
                     (folder / (name + '.stderr')).open('wb') as stderr, (folder / 'loads.jsonl').open('a') as loads:
                 if on_start is not None:
                     on_start()
+                launched = time.time()
                 child = subprocess.Popen(list(map(str, command)), cwd=cwd or folder, env=env or self.env, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, stdout=stdout, stderr=stderr, start_new_session=True)
                 self.report['child_pid'] = child.pid
                 self.save()
@@ -2752,16 +2788,22 @@ class Runner:
                             child.stdin.write(stdin.encode())
                     except BrokenPipeError:
                         pass  # Read the command exit status and masked stderr below.
-                end = min(self.deadline, time.time() + timeout)
+                end = min(self.deadline, (launched if model_finishes is not None else time.time()) + timeout)
+                closing = False
                 while child.poll() is None:
                     loads.write(json.dumps({'at': time.time(), 'phase': name, 'load': os.getloadavg(), 'rss_bytes': self.memory(child.pid)}) + '\n')
                     loads.flush()
-                    if time.time() >= end:
+                    finished = next(model_finishes) if model_finishes is not None and not closing else None
+                    now = time.time()
+                    if finished is not None and int(launched * 1000) / 1000 <= finished <= min(now, end):
+                        end = min(self.deadline, finished + MODEL_CLOSE_TIMEOUT)
+                        closing = True
+                    if now >= end:
                         # The CLI owns runtime close/ACK. Let it close children
                         # before interrupting the whole process group.
                         stop_phase(child)
-                        raise TimeoutError(name + ' deadline')
-                    try: child.wait(timeout=1)
+                        raise TimeoutError(name + (' close deadline' if closing else ' deadline'))
+                    try: child.wait(timeout=min(1, end - now))
                     except subprocess.TimeoutExpired: pass
                 if check_exit:
                     assert child.returncode == 0, f'{name} exit={child.returncode}: {folder / (name + ".stderr")}:1'
@@ -3251,8 +3293,11 @@ class Runner:
                 nonlocal cleanup_started_ns
                 cleanup_started_ns = receipt_start_mtime(profile)
 
+            two_turn = bool(spec.get('two_turn'))
+            finish_log = folder / ('turns.jsonl' if two_turn else name + '.stdout')
             status = self.phase(name, args, folder, env=dict(env, **{ACK_DIR_ENV: str(ack_dir)}),
-                                cwd=workspace, on_start=mark_start, **options)
+                                cwd=workspace, on_start=mark_start,
+                                model_finishes=model_finish_times(finish_log, session, two_turn=two_turn), **options)
             return status, (cleanup_started_ns, ack_dir)
 
         def current_close_evidence(invocation):
