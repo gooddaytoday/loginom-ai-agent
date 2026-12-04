@@ -1009,14 +1009,16 @@ test('D78 cold helper runs the production post-OK settlement without changing th
  const source=await readFile(new URL('../../../../scripts/node-acceptance/cold-check.mjs',import.meta.url),'utf8');
  const body=source.slice(source.indexOf('} finally {\n  // Cold teardown:')+11,source.indexOf('\nasync function loadSaved'));
  const run=new (Object.getPrototypeOf(async function(){}).constructor)('f',
-  `const {state,saved,session,config,makePackageCleanupCode,makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode,rawExecute,record,page,writeFile,join,args,context}=f;const signals=[],handlers=[];const process={off(){}};${body.slice(0,body.lastIndexOf('}'))}`);
+  `const {state,saved,session,config,build,makePackageCleanupCode,makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode,rawExecute,record,page,writeFile,join,args,context}=f;const signals=[],handlers=[];const process={off(){}};${body.slice(0,body.lastIndexOf('}'))}`);
  const {makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode}=await import('../lib/package-cleanup.mjs');
  const f=failedOpenFixture('unclosable tab'),prep=f.context.__loginomDockPreparationV1;
+ const build='7.5.0-beta+build.8672';
+ f.context.bg.app.Version=build;
  f.state.timeoutMs=8000;
  prep.receipts.set('cold-open',prep.receipts.get('prepare'));prep.receipts.delete('prepare');
  const writes=new Map(),state={prepared:{status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED',effect_possible:true},
   openFailure:{status:'NOT_READY',reason:'PACKAGE_OPEN_REJECTED'},failure:'COLD_PACKAGE_OPEN_NOT_READY'};
- await run({state,saved:{path:options.packagePath},session:options.sessionId,config:{loginom_url:options.loginomUrl,workflow_profile:{loginom_user:options.account}},
+ await run({state,build,saved:{path:options.packagePath},session:options.sessionId,config:{loginom_url:options.loginomUrl,workflow_profile:{loginom_user:options.account}},
   makePackageCleanupCode,makeFailedOpenCleanupCode,makeColdOpenDiagnosticCode,page:f.page,
   rawExecute:async code=>{
    const deadline=code.match(/deadline=(\d+)/)?.[1];
