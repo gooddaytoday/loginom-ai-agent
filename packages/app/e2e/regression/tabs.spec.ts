@@ -947,9 +947,28 @@ for (const viewport of [
     await expect(packageAction).toHaveCount(0)
     const fromComputer = page.getByRole("button", { name: "С компьютера", exact: true })
     const copyFromPage = page.getByRole("button", { name: "Загрузить копию и открыть" })
-    const copyBounds = await copyFromPage.boundingBox()
 
-    expect(copyBounds).not.toBeNull()
+    // Opening the upload dialog can scroll Packages back to its header.
+    const copyBoundsInContent = () =>
+      copyFromPage.evaluate((button) => {
+        const packages = button.closest("main")
+
+        if (!packages) throw new Error("Missing Packages scroll container")
+
+        const bounds = button.getBoundingClientRect()
+        const viewport = packages.getBoundingClientRect()
+
+        return {
+          x: bounds.x - viewport.x + packages.scrollLeft,
+          y: bounds.y - viewport.y + packages.scrollTop,
+          width: bounds.width,
+          height: bounds.height,
+        }
+      })
+
+    await expect(copyFromPage).toBeVisible()
+    const copyBounds = await copyBoundsInContent()
+
     await fromComputer.click()
     const upload = page.getByRole("dialog", { name: "С компьютера" })
     await upload
@@ -980,7 +999,7 @@ for (const viewport of [
     await cancelUpload.click()
     await expect(upload).toBeHidden()
     await expect(pageWarning).toBeVisible()
-    expect(await copyFromPage.boundingBox()).toEqual(copyBounds)
+    expect(await copyBoundsInContent()).toEqual(copyBounds)
     pendingUpload.release()
 
     async function reopenUpload() {
