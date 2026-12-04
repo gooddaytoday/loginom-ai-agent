@@ -5,7 +5,7 @@ import { Checkbox } from "@opencode/ui/checkbox"
 import { Icon } from "@opencode/ui/icon"
 import { createMemo, createSignal, For, Show } from "solid-js"
 import type definition from "./index"
-import { bundledItems, catalogItems, checkAction, isReady, kinds, stageDEntriesEnabled, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
+import { catalogItems, checkAction, isReady, kinds, stageDEntriesEnabled, tabs, tiers, type Kind, type Tab, type Tier } from "./catalog"
 import { catalogFilters, type CatalogOperation, type SkillAction } from "./catalog-machine"
 import { useCatalogProfile } from "./catalog-profile"
 
@@ -105,11 +105,11 @@ export default function CatalogPage() {
   const setKind = (kind?: Kind) => setFilters({ ...filters(), kind })
   const setQuery = (query: string) => setFilters({ ...filters(), query })
 
-  const stageD = stageDEntriesEnabled(ctx.app.channel)
+  const stageD = stageDEntriesEnabled()
 
   const entries = stageD
     ? catalogItems
-    : bundledItems.map((item) => ({ ...item, readiness: "ready" as const }))
+    : catalogItems.filter((item) => item.installed || item.kind === "connection")
 
   const source = createMemo(() => {
     if (tab() === "mine") return []

@@ -6,6 +6,7 @@ import { Collapsible } from "@opencode/ui/collapsible"
 import { Option } from "effect"
 import { For, Match, Show, Switch, batch, createMemo, createRoot, createSignal, getOwner, onCleanup, onMount, runWithOwner } from "solid-js"
 import type definition from "./index"
+import { stageDEntriesEnabled } from "./catalog"
 import { PackageViewButton, type PackageViewConnection } from "./package-view"
 import type { PackageSchemaNavigation } from "./package-schema/renderer"
 import { canRecover, loadedOutcome, transition, type Action, type Outcome, type Replacement } from "./package-changes-machine"
@@ -460,6 +461,10 @@ export function PackageChangesCard(props: {
     try {
       if (actionState.kind === "confirming") {
         const restoring = actionState.action === "restore"
+        const detail = ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName })
+        const description = !restoring && stageDEntriesEnabled()
+          ? `${detail} ${ctx.t("changes.dependencyReport")} · ${ctx.t("catalog.soon")}`
+          : detail
 
         // The click has no Solid owner. Open under the card so its cleanup also closes the dialog.
         const confirmed = await runWithOwner(cardOwner, () => createRoot((dispose) => {
@@ -467,7 +472,7 @@ export function PackageChangesCard(props: {
 
           return ctx.dialogs.confirm({
             title: ctx.t(restoring ? "changes.restoreTitle" : "changes.confirmTitle"),
-            description: ctx.t(restoring ? "changes.restoreDetail" : "changes.confirmDetail", { name: card().packageName }),
+            description,
             confirm: ctx.t(restoring ? "changes.restore" : "changes.confirmReplace"),
             danger: true,
           }).finally(() => {

@@ -1,5 +1,3 @@
-import type { Context } from "@opencode/plugin/gui"
-
 export const tiers = ["loginom", "verified", "community", "own"] as const
 
 export const kinds = ["action", "skill", "scenario", "connection"] as const
@@ -36,16 +34,13 @@ export const catalogItems = [
   { id: "regression-studio", tier: "loginom", kind: "action", installed: false, readiness: "soon" },
   { id: "scenario-tournament", tier: "loginom", kind: "action", installed: false, readiness: "soon", packageLabel: "composerCompare" },
   { id: "migration-bridge", tier: "loginom", kind: "action", installed: false, readiness: "soon" },
+  { id: "data-enrichment", tier: "loginom", kind: "connection", installed: false, readiness: "soon" },
 ] as const satisfies readonly Item[]
 
 export const bundledItems = catalogItems.filter((item) => item.installed)
 
-export function stageDEntriesEnabled(channel: Context["app"]["channel"]) {
-  const override = import.meta.env.VITE_LOGINOM_STAGE_D_ENTRIES
-
-  if (override === "0") return false
-
-  return override === "1" || channel === "local" || channel === "dev"
+export function stageDEntriesEnabled() {
+  return import.meta.env.VITE_LOGINOM_STAGE_D_ENTRIES !== "0"
 }
 
 export function isReady<T extends Item>(item: T): item is T & { readiness: "ready" } {
