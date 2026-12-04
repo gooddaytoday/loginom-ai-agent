@@ -3,7 +3,7 @@ import path from "node:path"
 import { randomBytes } from "node:crypto"
 import type { GraphObservation } from "./scn-02"
 
-type WindowObservation = {
+export type WindowObservation = {
   baseline: GraphObservation | null
   graph: GraphObservation | null
   wizardOpened: boolean

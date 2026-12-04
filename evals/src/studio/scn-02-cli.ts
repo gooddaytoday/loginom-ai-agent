@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite"
 import path from "node:path"
-import { beginStudioObservation, openStudioDisplay } from "./scn-02-observer"
+import { beginStudioObservation, openStudioDisplay, type WindowObservation } from "./scn-02-observer"
 import { sameScenarioFixture, type GraphObservation } from "./scn-02"
 
 type Display = Awaited<ReturnType<typeof openStudioDisplay>>
@@ -38,6 +38,7 @@ export function inspectScenarioTurn(messages: Message[], turn: number, model: st
 type TuiResult = { exitCode: number }
 export async function runScenarioTui<Result extends TuiResult>(input: {
   root: string; profile: string; model: string; variant: string; prompt: string; limitMs: number; fixture: GraphObservation
+  onObservation: (snapshot: WindowObservation) => void
   start: (display: Display, stdin: ReadableStream<Uint8Array>, stdout: WritableStream<Uint8Array>, signal: AbortSignal) => Promise<Result>
 }) {
   const display = await openStudioDisplay(input.root)
@@ -90,6 +91,7 @@ export async function runScenarioTui<Result extends TuiResult>(input: {
     send("\r")
     await awaitTurn(2)
     observation = await witness.finish()
+    input.onObservation(observation)
     send("\u001b")
     await Bun.sleep(300)
     send("\u0004")
@@ -129,12 +131,10 @@ export function withScenarioTerminal(boundary: { cmd: string[]; env: Record<stri
   if (cutoff < 0) throw Error("Studio observer: invalid sandbox command")
   const socket = "/tmp/.X11-unix/X" + display.number
   const auth = "/tmp/studio-display.xauth"
-  const quote = (argument: string) => "'" + argument.replaceAll("'", "'\\''") + "'"
-  const cli = boundary.cmd.slice(cutoff + 1).map(quote).join(" ")
   return {
     ...boundary,
     cmd: [...boundary.cmd.slice(0, cutoff), "--dir", "/tmp/.X11-unix", "--ro-bind", socket, socket,
-      "--ro-bind", display.auth, auth, "--", "/usr/bin/script", "-qefc", "stty rows 40 cols 140; exec " + cli, "/dev/null"],
+      "--ro-bind", display.auth, auth, ...boundary.cmd.slice(cutoff)],
     env: { ...boundary.env, DISPLAY: ":" + display.number, XAUTHORITY: auth, TERM: "xterm-256color" },
   }
 }
