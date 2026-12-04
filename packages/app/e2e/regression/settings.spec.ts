@@ -124,9 +124,9 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
           model: { id: "test/test-model", available: true },
           help: true,
           catalog: { bundled: true, source: "notConnected" },
-          policy: { state: "absent" },
+          policy: { state: "present" },
           policyFile: "policy.json",
-          network: "online",
+          network: "intranet",
         },
       }
     },
@@ -157,7 +157,9 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
   const hint = loginom.getByText("Проверьте адрес и данные для входа.", { exact: true })
   const openLoginom = loginom.getByRole("button", { name: "Открыть «Loginom»" })
   const openCatalog = catalog.getByRole("button", { name: "Открыть «Каталог»" })
+  const networkMode = settings.getByText("Режим «Сеть организации».", { exact: true })
 
+  await expect(networkMode).toBeVisible()
   await expect(starting).toBeVisible()
   await expect(attention).toHaveCount(0)
   await expect(hint).toHaveCount(0)
@@ -178,7 +180,8 @@ test("diagnostics flags a disconnected catalog but treats a starting Loginom Hos
   await page.screenshot({ path: testInfo.outputPath("diagnostics-catalog-desktop.png") })
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(openCatalog).toBeVisible()
-  await openCatalog.scrollIntoViewIfNeeded()
+  await networkMode.scrollIntoViewIfNeeded()
+  await expect(networkMode).toBeInViewport()
   await page.screenshot({ path: testInfo.outputPath("diagnostics-catalog-narrow.png") })
   await openCatalog.click()
   await expect(page.getByRole("heading", { name: "Каталог", exact: true })).toBeVisible()

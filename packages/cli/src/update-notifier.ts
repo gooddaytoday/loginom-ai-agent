@@ -2,17 +2,14 @@ export * as UpdateNotifier from "./update-notifier"
 
 import fs from "node:fs/promises"
 import path from "node:path"
-import { policyPath } from "@loginom-ai-agent/loginom-host/admin-policy"
+import { policyPath, readAdminPolicy } from "@loginom-ai-agent/loginom-host/admin-policy"
 import { Product } from "@loginom-ai-agent/product"
+import { policyFeedTargetAllowed, resolveUpdateSettings } from "@loginom-ai-agent/product/update-policy"
 import { verifyUpdateSignature } from "@loginom-ai-agent/product/update-signature"
 import { LOGINOM_AI_AGENT_VERSION } from "./version"
 import { NetworkMode } from "./network-mode"
 
-// Loginom AI Agent (B2.7d): the update notice of the product CLI, as in 0.4 (`v0.4.0:packages/opencode/src/cli/
-// update-notifier.ts`). It asks only the product feed of the build (`Product.updateFeed`, the define
-// `LOGINOM_AI_AGENT_UPDATE_FEED`); without one it is silent and asks nobody, and a runtime environment variable cannot
-// redirect it. The machine `policy.json` turns notices off (`updates`) and picks the channel; `feedUrl` belongs to
-// Desktop's updater, as in 0.4. It never installs anything: `upgrade` refuses (`services/product-updater.ts`).
+// Loginom AI Agent (B2.7d): the CLI announces signed updates from the machine feed or the build's product feed.
 // Nothing here may import `@opencode/util/global`: the entry calls this right after applying the profile.
 
 const day = 24 * 60 * 60 * 1000
@@ -39,7 +36,6 @@ export async function notify(input: {
   const env = input.env ?? process.env
   const feed = input.feed ?? Product.updateFeed
   if (
-    !feed ||
     !(input.isTTY ?? process.stderr.isTTY) ||
     input.signal?.aborted ||
     env.LOGINOM_AI_AGENT_NO_UPDATE_NOTIFIER === "1" ||
@@ -67,15 +63,15 @@ export async function notify(input: {
     const current = input.current ?? LOGINOM_AI_AGENT_VERSION
     if (!releaseVersion(current)) return
     const platform = input.platform ?? process.platform
-    const policy = await readSettings(input.policyFile ?? policyPath(platform, env), signal)
+    const policy = await readAdminPolicy(input.policyFile ?? policyPath(platform, env), signal) ?? {}
     if (policy.updates === "off") return
-    // Loginom AI Agent (B2.8): «Только этот компьютер» checks for no updates.
-    if ((await NetworkMode.read(input.config)) === "device") return
+    const network = await NetworkMode.read(input.config)
     const config = await readSettings(path.join(input.config, "updates.json"), signal)
-    const channel = policy.channel ?? config.channel ?? "stable"
-    if (channel !== "stable" && channel !== "unstable") return
-    const base = new URL(`${feed.replace(/\/+$/, "")}/${channel}/`)
-    if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) return
+    const preference = policy.channel ?? config.channel ?? "stable"
+    if (preference !== "stable" && preference !== "unstable") return
+    const { source } = resolveUpdateSettings({ network, policy, feed, preference })
+    if (!source) return
+    const base = source.feed
 
     const marker = path.join(input.data, "update-notifier.json")
     const previous = await readSettings(marker, signal).catch(() => ({ checkedAt: undefined }))
@@ -108,6 +104,7 @@ export async function notify(input: {
       return
     const url = new URL(download.url, base)
     if (url.protocol !== "https:" || url.username || url.password) return
+    if (source.kind === "policy" && !policyFeedTargetAllowed(url, source.base)) return
     signal.throwIfAborted()
     const warning =
       Bun.semver.order(current, manifest.minSupportedVersion) < 0

@@ -573,6 +573,7 @@ export default {
   "diagnostics.policyAbsent": "No policy file. You manage your settings.",
   "diagnostics.unknown": "No data. Check whether the agent service is running.",
   "diagnostics.online": "Internet mode.",
+  "diagnostics.intranet": "Organization network mode.",
   "diagnostics.device": "This computer only.",
   "diagnostics.serviceReady": "The service is responding.",
   "diagnostics.serviceStarting": "The service is starting",

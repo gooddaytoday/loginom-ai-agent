@@ -579,6 +579,7 @@ export default {
   "diagnostics.policyAbsent": "Файла политики нет — настройки задаёте вы.",
   "diagnostics.unknown": "Нет данных. Проверьте, работает ли служба агента.",
   "diagnostics.online": "Режим «Интернет».",
+  "diagnostics.intranet": "Режим «Сеть организации».",
   "diagnostics.device": "Режим «Только этот компьютер».",
   "diagnostics.serviceReady": "Служба отвечает.",
   "diagnostics.serviceStarting": "Служба запускается",

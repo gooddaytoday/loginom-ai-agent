@@ -37,14 +37,14 @@ describe("network mode in the global config", () => {
     expect(await NetworkMode.read(config)).toBe("device")
     await write("loginom-ai-agent.jsonc", `{\n  // «Интернет»\n  "network": "online",\n}\n`)
     expect(await NetworkMode.read(config)).toBe("online")
-    for (const network of ["intranet", "organization"]) {
-      await write("loginom-ai-agent.json", JSON.stringify({ network: "online" }))
-      await write("loginom-ai-agent.jsonc", JSON.stringify({ network }))
-      expect(await NetworkMode.read(config)).toBe("online")
-      await write("loginom-ai-agent.json", JSON.stringify({ network: "device" }))
-      expect(await NetworkMode.read(config)).toBe("device")
-    }
+    await write("loginom-ai-agent.jsonc", '{"network":"organization"}')
+    expect(await NetworkMode.read(config)).toBe("device")
+    await write("loginom-ai-agent.json", '{"network":"online"}')
+    expect(await NetworkMode.read(config)).toBe("online")
 
+    // A profile may restrict downloads to the intranet. Only machine policy can authorize its feed.
+    await write("loginom-ai-agent.jsonc", '{"network":"intranet"}')
+    expect(await NetworkMode.read(config)).toBe("intranet")
     await write("loginom-ai-agent.jsonc", `{ "network": "online"`)
     expect(await NetworkMode.read(config)).toBe("device")
   })

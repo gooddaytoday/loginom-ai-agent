@@ -318,6 +318,60 @@ describe("signed CLI update notifier", () => {
     expect(f.output).toHaveLength(1)
   })
 
+  test.each(["online", "intranet"])("machine %s policy uses its feed only, even without a built-in feed", async (network) => {
+    await using builtIn = await fixture()
+    await using managed = await fixture()
+    await Bun.write(builtIn.input.policyFile, JSON.stringify({ network, feedUrl: managed.input.feed }))
+
+    for (const feed of [builtIn.input.feed, ""]) {
+      await UpdateNotifier.notify({ ...builtIn.input, feed })
+      expect(builtIn.requests).toEqual([])
+      expect(managed.requests.splice(0).toSorted()).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
+      expect(builtIn.output.splice(0)).toEqual([
+        `Доступна версия 0.4.0 — скачать: ${managed.input.feed}stable/0.4.0/cli-linux.tar.gz\n`,
+      ])
+      await fs.unlink(path.join(builtIn.input.data, "update-notifier.json"))
+    }
+  })
+
+  test.each([
+    { name: "device", network: "device", feedUrl: true },
+    { name: "profile device with a machine feed", profile: "device", network: "intranet", feedUrl: true },
+    { name: "profile intranet without a machine feed", profile: "intranet", network: "online" },
+    { name: "intranet without a feed", network: "intranet" },
+    { name: "intranet with a non-HTTPS feed", network: "intranet", feedUrl: "http://example.test/updates/" },
+    { name: "invalid mode", network: "organization", feedUrl: true },
+  ])("effective policy makes no requests ($name)", async ({ network, feedUrl, profile }) => {
+    await using f = await fixture()
+    if (profile) await Bun.write(path.join(f.input.config, "loginom-ai-agent.json"), JSON.stringify({ network: profile }))
+    await Bun.write(f.input.policyFile, JSON.stringify({ network, feedUrl: feedUrl === true ? f.input.feed : feedUrl }))
+    await UpdateNotifier.notify(f.input)
+    expect(f.asked).toEqual([])
+    expect(f.output).toEqual([])
+    expect(await fs.readdir(f.input.data)).toEqual([])
+  })
+
+  test.each(["origin", "directory"])("a signed machine-feed notice drops an installer outside its %s", async (boundary) => {
+    await using other = await fixture()
+    await using f = await fixture({
+      value: {
+        ...manifest,
+        downloads: {
+          "linux-x64": {
+            ...manifest.downloads["linux-x64"],
+            url:
+              boundary === "origin" ? new URL("installer.tar.gz", other.input.feed).href : "/feed-outside/install.tar.gz",
+          },
+        },
+      },
+    })
+    await Bun.write(f.input.policyFile, JSON.stringify({ network: "intranet", feedUrl: f.input.feed }))
+    await UpdateNotifier.notify(f.input)
+    expect(f.requests.toSorted()).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
+    expect(other.requests).toEqual([])
+    expect(f.output).toEqual([])
+  })
+
   test("policy channel overrides CLI channel", async () => {
     await using f = await fixture()
     await Bun.write(f.input.policyFile, JSON.stringify({ channel: "unstable" }))

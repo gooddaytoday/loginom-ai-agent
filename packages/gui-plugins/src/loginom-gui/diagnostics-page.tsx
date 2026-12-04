@@ -65,6 +65,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
     if (selected?.model) input.model = selected.model
 
     const headers = input.sessionID ? { "x-opencode-session": input.sessionID } : undefined
+
     const timeout = AbortSignal.any([
       signal,
       AbortSignal.timeout(effect.type === "status" && effect.check ? 245_000 : 12_000),
@@ -159,7 +160,7 @@ export default function DiagnosticsPage(props: Pick<Parameters<SettingsPage["ren
       case "network": {
         if (!item?.network) return ctx.t("diagnostics.unknown")
 
-        return ctx.t(item.network === "device" ? "diagnostics.device" : "diagnostics.online")
+        return ctx.t(`diagnostics.${item.network}`)
       }
 
       case "service":
