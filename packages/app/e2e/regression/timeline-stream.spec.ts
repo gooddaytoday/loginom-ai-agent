@@ -2223,40 +2223,17 @@ test.describe("background work", () => {
     expect(gap).toBe(8)
 
     const title = header.getByRole("heading")
-    const before = await title.boundingBox()
-    const exit = await pauseExitAnimations(working)
+    const before = await title.evaluate((element) => element.getBoundingClientRect().x)
+    const exit = await sampleIndicatorExit(working)
 
     await timeline.transport.send(status("idle", 1, childID))
-    await expect
-      .poll(() =>
-        exit.evaluate((animations) => ({
-          exit: animations.some((animation) => animation instanceof CSSAnimation && animation.animationName === "exit"),
-          width: animations.some(
-            (animation) => animation instanceof CSSTransition && animation.transitionProperty === "width",
-          ),
-        })),
-      )
-      .toEqual({ exit: true, width: true })
-    await exit.evaluate(async (animations) => {
-      await Promise.all(animations.map((animation) => animation.ready))
-      for (const animation of animations) {
-        const duration = animation.effect?.getComputedTiming().activeDuration
-
-        if (typeof duration === "number") animation.currentTime = duration / 2
-      }
-    })
-    await expect(working).toBeAttached()
-
-    const midway = await title.boundingBox()
-
-    expect(midway!.x).toBeLessThan(before!.x)
-    await exit.evaluate((animations) => animations.forEach((animation) => animation.finish()))
+    await expect.poll(() => exit.evaluate(({ titleX }) => titleX)).toBeLessThan(before)
+    const { titleX: midway } = await exit.jsonValue()
     await expect(working).toHaveCount(0)
 
-    const after = await title.boundingBox()
-
-    expect(after!.x).toBeLessThan(midway!.x)
-    expect(after!.x).toBeCloseTo(before!.x - 24, 0)
+    const after = await title.evaluate((element) => element.getBoundingClientRect().x)
+    expect(after).toBeLessThan(midway)
+    expect(after).toBeCloseTo(before - 24, 0)
     await exit.dispose()
     await header.locator('[data-slot="session-title-parent"]').click()
     await expect(page).toHaveURL(new RegExp(`/session/${sessionID}$`))
@@ -4078,22 +4055,30 @@ test("reaches the quote action from the keyboard and blocks a selection over the
   await page.mouse.up()
 })
 
-function pauseExitAnimations(locator: Locator) {
+function sampleIndicatorExit(locator: Locator) {
   return locator.evaluateHandle((element) => {
-    const animations: Animation[] = []
+    const sample = { titleX: NaN }
 
-    // Pause on the state change, before a delayed paint can finish the width transition.
     const observer = new MutationObserver(() => {
       if (element.getAttribute("data-visible") !== "false") return
-
-      animations.push(...element.getAnimations())
-      animations.forEach((animation) => animation.pause())
       observer.disconnect()
+
+      const animations = element.getAnimations()
+      const fade = animations.some((animation) => animation instanceof CSSAnimation && animation.animationName === "exit")
+      const transitions = animations.filter((animation) => animation instanceof CSSTransition)
+      const width = transitions.find((transition) => transition.transitionProperty === "width")
+      const duration = Number(width?.effect?.getComputedTiming().activeDuration)
+
+      if (!fade || !Number.isFinite(duration)) return
+
+      // Sample the layout in the same browser task as the seek, before the presence timer can unmount the indicator.
+      for (const transition of transitions) transition.currentTime = duration / 2
+      sample.titleX = element.nextElementSibling?.getBoundingClientRect().x ?? NaN
     })
 
     observer.observe(element, { attributeFilter: ["data-visible"] })
 
-    return animations
+    return sample
   })
 }
 

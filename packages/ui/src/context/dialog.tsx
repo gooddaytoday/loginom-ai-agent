@@ -19,6 +19,7 @@ import {
 import { Dialog as Kobalte } from "@kobalte/core/dialog"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { uuid } from "@opencode/util/uuid"
+import { focusElement, focusFallbacks } from "../actions/focus"
 import {
   createDialogStackState,
   selectLayerClosing,
@@ -32,7 +33,7 @@ import {
 
 type DialogElement = () => JSX.Element
 
-export type FocusReturn = { element: HTMLElement; visible: boolean; range?: Range }
+export type FocusReturn = { element: HTMLElement; visible: boolean; fallbacks: HTMLElement[]; range?: Range }
 
 /** What an open mounts: its content, the owner it renders under, and who hears that it closed. */
 type DialogRequest = { element: DialogElement; owner: Owner; onClose?: () => void }
@@ -217,7 +218,9 @@ function init(container: () => HTMLElement | undefined) {
     if (effect.type === "focus.return") {
       const ref = layer?.ref()
       const fallback = focusFallback ?? container()
-      const restore = () => returnFocus(effect.focus, ref, topDialogElement() ?? fallback, escapeFocus)
+
+      const restore = () =>
+        returnFocus(effect.focus, ref, [topDialogElement(), ...(effect.focus?.fallbacks ?? []), fallback], escapeFocus)
 
       // A close inside a reactive update unmounts the dialog, and its focus trap, only when the update ends.
       if (ref?.contains(document.activeElement)) return queueMicrotask(restore)
@@ -399,19 +402,20 @@ function captureFocus(): FocusReturn | undefined {
   const selection = document.getSelection()
   // Closing with Escape counts as keyboard use, so Chromium would ring a control the pointer had focused.
   const visible = element.matches(":focus-visible")
+  const fallbacks = focusFallbacks(element)
 
   if (!element.isContentEditable || !selection?.rangeCount || !element.contains(selection.anchorNode)) {
-    return { element, visible }
+    return { element, visible, fallbacks }
   }
 
-  return { element, visible, range: selection.getRangeAt(0).cloneRange() }
+  return { element, visible, fallbacks, range: selection.getRangeAt(0).cloneRange() }
 }
 
 /** Kobalte only returns focus to a dialog trigger, and these dialogs open without one. */
 function returnFocus(
   focus: FocusReturn | undefined,
   layer: HTMLElement | undefined,
-  fallback: HTMLElement | undefined,
+  fallbacks: readonly (HTMLElement | null | undefined)[],
   escapeFocus?: Element | null,
 ) {
   const active = document.activeElement
@@ -421,15 +425,13 @@ function returnFocus(
   if (active && active !== opener && active !== document.body && active !== escapeFocus && !layer?.contains(active))
     return
 
-  if (focus && opener?.isConnected) opener.focus({ preventScroll: true, focusVisible: focus.visible })
-
-  if (!opener || document.activeElement !== opener) {
-    if (fallback?.isConnected) fallback.focus({ preventScroll: true })
+  if (!focus || !focusElement(focus.element, { focusVisible: focus.visible })) {
+    fallbacks.some((fallback) => focusElement(fallback))
 
     return
   }
 
-  if (!focus?.range || !opener.contains(focus.range.commonAncestorContainer)) return
+  if (!focus.range || !focus.element.contains(focus.range.commonAncestorContainer)) return
 
   const selection = document.getSelection()
   selection?.removeAllRanges()

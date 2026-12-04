@@ -256,6 +256,8 @@ for (const [title, scenarios] of [
       'release stalled','dispose stalled','reload stalled','existing',...noStream]],
   ['historical step reads from a manually opened tab of the same package and restores it',
     ['manual tab','dirty before read','dirty during read','different package','different session']],
+  ['confirmed Save returns bytes and version when the Files toolbar is unavailable',
+    ['files toolbar unavailable']],
 ]) test(title, async () => {
   const origin='https://loginom.invalid', path='/account/saved.lgp', tabTid='fixture-workflow';
   const browser=await chromium.launch({chromiumSandbox, executablePath:process.env.LOGINOM_DOCK_TEST_BROWSER, args:['--no-proxy-server']});
@@ -268,6 +270,7 @@ for (const [title, scenarios] of [
     const execute=Function('return '+makeSavedPackageGraphCode(options))();
     const executeTarget=Function('return '+makeSavedPackageGraphCode({...options,tabTid:undefined,
       target:{preparationId:'current',workflowId:'historical'}}))();
+    const executeAfterSave=Function('return '+makeSavedPackageGraphCode({...options,afterSave:true}))();
     const releaseStatus=Function('return '+makeSavedPackageReleaseCode(token))();
     const historical = scenarios.includes('manual tab');
     for (const scenario of scenarios) {
@@ -298,7 +301,9 @@ for (const [title, scenarios] of [
         if(scenario==='existing')mount();
         filesTab.querySelector('button').onclick=()=>{cards.splice(cards.indexOf(files),1);filesTab.remove();active=card;};
         workflow.onclick=()=>{if(scenario!=='return failed')active=card;};
-        document.querySelector('[data-tid$="btnFilestorage"]').onclick=()=>{mount();active=files;};
+        const toolbar=document.querySelector('[data-tid$="btnFilestorage"]');
+        toolbar.onclick=()=>{mount();active=files;};
+        if(scenario==='files toolbar unavailable')toolbar.disabled=true;
         class FileDownloader {
           constructor(name,dir){this.FullFilename=dir+name;}
           GetFileSize(){return 1;}
@@ -323,10 +328,13 @@ for (const [title, scenarios] of [
           }
           IsStreamReleased(){return !this.stream;}
         }
-        const session={IsPackageModified:async proxy=>{
-          if(proxy!==pack.Package)throw Error('Incorrect native package');
-          return scenario==='dirty before read'||scenario==='dirty during read'&&readStarted;
-        }};
+        const session={
+          get_FileStorage:async()=>files.Controller.FController.FFileStorage,
+          IsPackageModified:async proxy=>{
+            if(proxy!==pack.Package)throw Error('Incorrect native package');
+            return scenario==='dirty before read'||scenario==='dirty during read'&&readStarted;
+          },
+        };
         const connection={Connected:true,UserName:'account',Session:session};
         const FMapTree={FServerConnection:connection,PackageNodes:{Count:1,Items:()=>pack}};
         const Workspace={getActiveTab(){
@@ -350,6 +358,12 @@ for (const [title, scenarios] of [
         globalThis.finishRelease=()=>{finishRelease();};
         globalThis.finishDisposal=()=>{finishDisposal();};
       },{scenario,path,tabTid});
+      if (scenario==='files toolbar unavailable') {
+        assert.deepEqual(await executeAfterSave(page), {fileExists:true,mtime,size:1,base64:'Kg=='});
+        assert.deepEqual(await releaseStatus(page),{state:'released'});
+        assert.deepEqual(await page.evaluate(()=>globalThis.observedTabs()),{active:'workflow',files:false,readStarted:true});
+        continue;
+      }
       if (historical) {
         if (scenario.startsWith('different')) await assert.rejects(executeTarget(page), /Saved package owner changed/);
         else if (scenario.startsWith('dirty')) {
