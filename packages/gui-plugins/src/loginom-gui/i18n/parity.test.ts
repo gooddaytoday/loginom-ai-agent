@@ -39,8 +39,6 @@ const hubFallbacks = [
   "catalog.hub.updateConsent",
   "catalog.hub.updateTo",
   "catalog.hub.updated",
-  "catalog.tab.history",
-  "catalog.tab.updates",
 
   "catalog.scenario.checking",
   "catalog.scenario.compatible",

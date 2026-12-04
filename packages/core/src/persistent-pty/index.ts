@@ -218,7 +218,7 @@ const makeLayer = (options: Options = {}) =>
             binary = undefined
             throw error
           })),
-        options.handoff,
+        options.handoff && { ...options.handoff, listTerminals: inheritedOnline !== undefined },
       ).pipe(Effect.mapError(unavailable))
       const terminalRequest = (value: object, start = false) =>
         daemon.request(value, start, terminalAllowed).pipe(
@@ -431,16 +431,7 @@ const makeLayer = (options: Options = {}) =>
         return true
       })
 
-      if (inheritedOnline)
-        yield* list().pipe(
-          Effect.flatMap((terminals) => trackOnline(inheritedOnline, terminals.map(({ id }) => id))),
-          Effect.catchTag("PersistentPty.UnavailableError", (error) =>
-            Effect.logWarning("Discarding inherited PTYs that could not be tracked", { error: error.message }).pipe(
-              Effect.andThen(shutdown()),
-              Effect.ignore,
-            ),
-          ),
-        )
+      if (inheritedOnline) yield* trackOnline(inheritedOnline, daemon.inheritedTerminalIDs.map(toID))
 
       const removeVisibleExit = (id: Pty.ID) => {
         if (removing.has(id)) return

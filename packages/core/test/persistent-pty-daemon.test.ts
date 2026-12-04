@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { spawn } from "node:child_process"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import net from "node:net"
 import path from "node:path"
 import { Effect, Fiber } from "effect"
@@ -321,6 +321,35 @@ it.live("stops a discovered inherited daemon when adoption fails", () =>
     expect(shutdowns).toBe(1)
   }),
 )
+
+if (process.platform !== "win32")
+  it.live("waits for inherited daemon cleanup when the PTY list connection fails", () =>
+    Effect.gen(function* () {
+      const { root, directory } = yield* temporaryRuntime()
+      const socketPath = path.join(directory, "daemon.sock")
+      const registration = path.join(directory, "service.json")
+      yield* listen(socketPath, () => pong, async (owner) => {
+        owner.once("close", async () => {
+          await Bun.sleep(100)
+          await rm(registration, { force: true })
+        })
+        // Existing connections survive, but the post-handoff list cannot connect.
+        await rename(socketPath, path.join(directory, "unreachable.sock"))
+      })
+      yield* Effect.promise(() => writeRegistration(directory, socketPath))
+
+      const daemon = yield* makeDaemonTransport(root, "fresh", undefined, {
+        directory,
+        instanceID: "test",
+        ticket: "ticket",
+        expiresAt: Date.now() + 60_000,
+        listTerminals: true,
+      })
+
+      expect(yield* Effect.promise(() => Bun.file(registration).exists())).toBeFalse()
+      expect(yield* daemon.requestIfRunning({ op: "list" })).toBeUndefined()
+    }),
+  )
 
 function poll(ready: () => boolean) {
   return Effect.gen(function* () {

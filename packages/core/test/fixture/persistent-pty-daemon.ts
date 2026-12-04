@@ -21,6 +21,7 @@ export function listen(
     request: Record<string, unknown>,
     token: string,
   ) => object | undefined | Promise<object | undefined>,
+  onOwn?: (socket: net.Socket) => void | Promise<void>,
 ) {
   return Effect.acquireRelease(
     Effect.promise(async () => {
@@ -33,9 +34,12 @@ export function listen(
         // The ownership connection stays open for later requests, such as handoff preparation, like the real daemon's.
         let owner = false
         const serve = (): Promise<void> =>
-          readRequest(socket).then((envelope) => {
+          readRequest(socket).then(async (envelope) => {
             const owning = envelope.request.op === "own"
-            if (owning) owner = true
+            if (owning) {
+              owner = true
+              await onOwn?.(socket)
+            }
             const response = owning ? { type: "owned" } : handle(socket, envelope.request, envelope.token)
             return Promise.resolve(response).then((response) => {
               if (response) socket.write(frame(response))
