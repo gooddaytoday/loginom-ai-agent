@@ -89,6 +89,12 @@ test("diagnostics distinguishes missing, readable and invalid administrator poli
   expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "feedUrl" })
   expect(await policyStatus(dirname(file))).toEqual({ state: "invalid", issue: "unreadable" })
 })
+test("diagnostics rejects the reserved machine intranet mode in this release", async () => {
+  const file = join(profile().root, "policy.json")
+  put(file, '{"network":"intranet","feedUrl":"https://updates.example.test/feed/"}')
+  expect(await policyStatus(file)).toEqual({ state: "invalid", issue: "network" })
+})
+
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex")
 function attemptDir(runtime: string, sessionID: string, attempt: string) {
   return join(runtime, "generations", "1", "chats", sha(sessionID), "attempts", attempt)
@@ -209,6 +215,17 @@ test("the archive and its residual scan protect 22 browser credential forms", as
   const bytes = Buffer.concat([...files.values()])
   expect(bytes.includes(secret)).toBe(false)
   expect(bytes.includes(Buffer.from(secret).toString("base64"))).toBe(false)
+})
+
+test("chat archives keep shutdown status without runtime session or attempt IDs", async () => {
+  const { runtime } = profile()
+  const sessionId = "726f4cc4-58f8-4250-9268-823c83cc2eb7"
+  const attemptId = "32cff042-e902-4fff-9b51-7b09acac551b"
+  const ack = "runtime-close-42-fixture.json"
+  put(join(runtime, ack), JSON.stringify({ closed_ack: true, exit_code: 0, session_id: sessionId, attempt_id: attemptId }))
+  const { files, text } = await unpack((await buildDiagnosticsArchive({ runtime, sessionID: "different-chat" })).zip)
+  expect(files.has("runtime/" + ack)).toBe(true)
+  expect(JSON.parse(text("runtime/" + ack))).toEqual({ closed_ack: true, exit_code: 0 })
 })
 
 test("archives mask cookie arrays and URL sessions while retaining Dock session IDs", async () => {

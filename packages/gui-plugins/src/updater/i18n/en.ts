@@ -27,6 +27,7 @@ export default {
   "check.signature": "The update signature was rejected.",
   "check.hash": "The installer checksum did not match. Download it again.",
   "check.changed": "The installer version has changed. Check for updates again before downloading.",
+  "check.sourceChanged": "The update source changed. Download canceled. Check for updates again.",
   "check.blocked.device": "In This computer only mode, your administrator downloads updates.",
   "check.blocked.policy": "Updates are disabled by your administrator.",
   "check.blocked.invalid": "Updates are blocked because the policy file is invalid.",

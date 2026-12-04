@@ -71,7 +71,7 @@ test.each([
   { name: "device mode disables even the policy feed", network: "device", policy: { feedUrl: override } },
   { name: "retired organization value leaves the default feed usable", network: "organization", path: "/updates/stable", offered: nextVersion },
   {
-    name: "the policy source takes precedence with a retired user config value",
+    name: "the reserved profile value leaves the machine feed usable",
     network: "intranet",
     githubStatus: 200,
     policy: { updates: "on", channel: "unstable", feedUrl: override },
@@ -90,9 +90,14 @@ test.each([
     error: "POLICY_INVALID",
   },
   {
-    name: "intranet mode in policy denies all update requests",
+    name: "reserved machine intranet policy with a feed fails closed",
     policy: { network: "intranet", feedUrl: override },
     error: "POLICY_INVALID",
+  },
+  {
+    name: "device profile prevents using the online machine feed",
+    network: "device",
+    policy: { network: "online", feedUrl: override },
   },
   { name: "the imported preference is used", preference: "unstable", path: "/updates/unstable", offered: nextVersion },
   {
@@ -317,6 +322,7 @@ test.each(["matching", "different version", "different digest", "managed"] as co
     const sources = policySources(scenario === "managed" ? { feedUrl: policyFeed } : undefined)
     const mirror = "updates.s3.example.test"
     const requests: string[] = []
+
     const load = (candidates: typeof sources) =>
       loadSignedUpdate({
         sources: candidates,
@@ -326,13 +332,16 @@ test.each(["matching", "different version", "different digest", "managed"] as co
         read: async (target) => {
           const url = new URL(target)
           requests.push(url.hostname)
+
           if (url.pathname === "/releases/latest")
             return Buffer.from(JSON.stringify({ tag_name: `v${nextVersion}`, draft: false, prerelease: false }))
 
           const version = url.hostname === mirror && scenario === "different version" ? "0.5.1" : nextVersion
+
           const digest = url.hostname === mirror && scenario === "different digest"
             ? createHash("sha512").update("different installer").digest("base64")
             : hash
+
           const yaml = Buffer.from(
             manifest(`releases/${version}/loginom-ai-agent-probe.deb`, version).replaceAll(hash, digest),
           )
@@ -342,19 +351,24 @@ test.each(["matching", "different version", "different digest", "managed"] as co
       })
 
     const selected = await load(sources)
+
     if (!selected) throw Error("Expected an update offer")
 
     requests.length = 0
+
     const download = downloadSignedUpdate({
       selected,
       fallback: () => load(sources.filter((source) => source.kind !== "github")),
       download: async (release) => {
         const url = new URL(release.url("releases/" + nextVersion + "/loginom-ai-agent-probe.deb"))
         requests.push(url.hostname)
+
         if (url.hostname !== mirror) throw new UpdateHttpError(503)
+
         return "fixture installer"
       },
     })
+
     if (scenario === "matching") {
       expect(await download).toBe("fixture installer")
       expect(requests).toEqual(["download.example.test", mirror, mirror, mirror])

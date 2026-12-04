@@ -585,7 +585,10 @@ export async function buildDiagnosticsArchive(input: DiagnosticsInput) {
         for (const row of rows) redactor.prime(row)
         prepared.push({ source, record, text, rows })
       } else if (/\.(?:json|netlog)$/i.test(entry.path)) {
-        const json: unknown = JSON.parse(text)
+        const parsed: unknown = JSON.parse(text)
+        const json = entry.name.startsWith("runtime/runtime-close-") && parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? Object.fromEntries(Object.entries(parsed).filter(([key]) => key !== "session_id" && key !== "attempt_id"))
+          : parsed
         redactor.prime(json)
         prepared.push({ source, record, text, json })
       } else {

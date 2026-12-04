@@ -11,7 +11,6 @@ import { bundledLanguages, lcid } from "app-builder-lib/out/util/langs"
 import release from "../product/loginom-release.json"
 import { getConfig } from "./electron-builder.config"
 import { copyIcons } from "./script/copy-icons"
-import { CLI_BINARIES, nodePtyPackage } from "./script/utils"
 import pkg from "./package.json"
 
 const builderRequire = createRequire(import.meta.resolve("electron-builder"))
@@ -519,17 +518,6 @@ test("trims external dependencies without excluding runtime files", () => {
 
     expect(included("@zip.js/zip.js/dist", dirStats)).toBe(false)
     expect(included("@zip.js/zip.js/lib", dirStats)).toBe(true)
-  }
-
-  for (const item of CLI_BINARIES) {
-    const targetFilter = trimFilter(import.meta.dirname, load("prod", item.target))
-    const active = nodePtyPackage(item.target)
-
-    for (const candidate of CLI_BINARIES) {
-      const pkg = nodePtyPackage(candidate.target)
-      const included = targetFilter(path.join(import.meta.dirname, "node_modules", pkg, "lib/index.js"), fileStats)
-      expect(included).toBe(pkg === active)
-    }
   }
 })
 

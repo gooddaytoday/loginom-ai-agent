@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
+import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import type { MainContext } from "@opencode/plugin/gui/main"
-import type { RunWslOptions, WslCommandResult, WslDistroProbe, WslInstalledDistro, WslOnlineDistro, WslRuntimeCheck } from "./contract"
+import type { RunWslOptions, WslCommandResult, WslDistroProbe, WslInstalledDistro, WslRuntimeCheck } from "./contract"
 import { discoverScript, parseVersion, versionScript } from "./remote-cli"
 import { shellEscape } from "../shell-escape"
+import { WslImageUnsupportedError, type WslWindowsDownloads } from "./windows-downloads"
 
 export { shellEscape } from "../shell-escape"
 
@@ -37,19 +39,52 @@ export function summarize(value: string) {
     .join("\n")
 }
 
+export class WslNetworkBlockedError extends Error {}
+
 /** WSL commands; `t` resolves the plugin's copy for errors the user sees. */
-export function createWslRuntime(t: MainContext["t"], cli = { discover: discoverScript }) {
-  const runWsl = (args: string[], opts: RunWslOptions = {}) => runCommand("wsl", args, opts)
+export function createWslRuntime(
+  t: MainContext["t"],
+  cli: {
+    discover: () => string
+    allowWindowsDownloads?: () => Promise<boolean>
+    windowsDownloads?: WslWindowsDownloads
+    signal?: AbortSignal
+  } = { discover: discoverScript },
+) {
+  const windowsDownloadsAllowed = async () => (await cli.allowWindowsDownloads?.().catch(() => false)) === true
+
+  const withWindowsDownloads = async <A>(
+    opts: RunWslOptions | undefined,
+    run: (downloads: WslWindowsDownloads, watch: ReturnType<typeof NetworkMode.watchChanges>) => Promise<A>,
+  ) => {
+    const signals = [opts?.signal, cli.signal].filter((signal) => signal !== undefined)
+    using watch = NetworkMode.watchChanges(
+      windowsDownloadsAllowed,
+      AbortSignal.any([...signals, AbortSignal.timeout(opts?.timeoutMs ?? DEFAULT_WSL_INSTALL_TIMEOUT_MS)]),
+      new WslNetworkBlockedError(t("error.networkBlocked")),
+    )
+    await watch.check()
+    if (!cli.windowsDownloads) throw Error(t("error.unavailable"))
+
+    return await run(cli.windowsDownloads, watch).catch(async (error: unknown) => {
+      await watch.check()
+      throw error
+    })
+  }
+
+  const runWsl = (args: string[], opts: RunWslOptions = {}) => runCommand(system32("wsl.exe", "wsl"), args, opts)
 
   const runPowerShell = (command: string, opts: RunWslOptions = {}) =>
     runCommand(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+      system32(join("WindowsPowerShell", "v1.0", "powershell.exe"), "powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", powershellEncoded(command)],
       opts,
     )
 
   const runCommand = (command: string, args: string[], opts: RunWslOptions = {}) =>
     new Promise<WslCommandResult>((resolve, reject) => {
+      opts.signal?.throwIfAborted()
+
       const child = spawn(command, args, {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
@@ -104,89 +139,19 @@ export function createWslRuntime(t: MainContext["t"], cli = { discover: discover
       })
 
       child.once("error", (error) => {
+        // spawn emits its abort error before it confirms that the process has closed.
+        if (error.name === "AbortError" && opts.signal?.aborted) return
+
         clearTimeout(timeoutId)
         reject(error)
       })
       child.once("close", (code, signal) => {
         clearTimeout(timeoutId)
+        if (opts.signal?.aborted) return reject(opts.signal.reason)
+
         resolve({ code, signal, stdout, stderr })
       })
     })
-
-  const runInteractiveCommand = async (
-    command: string,
-    args: string[],
-    opts: RunWslOptions = {},
-    defaultTimeoutMs: number,
-  ) => {
-    // The native addon is only needed for interactive installs; loading it here keeps it out of startup.
-    const pty = await import("@lydell/node-pty")
-
-    return new Promise<WslCommandResult>((resolve, reject) => {
-      const child = pty.spawn(command, args, {
-        name: "xterm-color",
-        cols: 80,
-        rows: 24,
-        cwd: process.cwd(),
-        env: process.env,
-        useConpty: true,
-      })
-
-      let settled = false
-      let stdout = ""
-
-      const cleanup = () => {
-        clearTimeout(timeoutId)
-        abortCleanup?.()
-      }
-
-      const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs
-
-      const timeoutId = setTimeout(() => {
-        try {
-          child.kill()
-        } catch {
-          /* ignore */
-        }
-
-        if (settled) return
-        settled = true
-        cleanup()
-        reject(new Error(t("error.commandTimeout", { command, args: args.join(" "), timeout: timeoutMs })))
-      }, timeoutMs)
-
-      const abortHandler = () => {
-        try {
-          child.kill()
-        } catch {
-          /* ignore */
-        }
-
-        if (settled) return
-        settled = true
-        cleanup()
-        reject(new DOMException("Aborted", "AbortError"))
-      }
-
-      const abortCleanup = opts.signal
-        ? (() => {
-            opts.signal?.addEventListener("abort", abortHandler, { once: true })
-
-            return () => opts.signal?.removeEventListener("abort", abortHandler)
-          })()
-        : undefined
-
-      child.onData((data: string) => {
-        stdout += data
-      })
-      child.onExit((event: { exitCode: number }) => {
-        if (settled) return
-        settled = true
-        cleanup()
-        resolve({ code: event.exitCode, signal: null, stdout, stderr: "" })
-      })
-    })
-  }
 
   const runWslInDistro = (args: string[], distro?: string | null, opts?: RunWslOptions) =>
     runWsl(wslArgs(args, distro), opts)
@@ -197,6 +162,17 @@ export function createWslRuntime(t: MainContext["t"], cli = { discover: discover
   const requireSuccess = (result: WslCommandResult, fallback: string) => {
     if (result.code === 0) return
     throw new Error(summarize(result.stderr || result.stdout) || fallback)
+  }
+
+  const supportsWslImage = async (signal: AbortSignal) => {
+    const version = await runWsl(["--version"], { signal }).catch(() => undefined)
+    if (version?.code !== 0) return false
+
+    // The .wsl format and --install --from-file arrived in WSL 2.4.4.
+    const match = firstLine(version.stdout)?.match(/\b(\d+)\.(\d+)\.(\d+)(?:\.\d+)?$/)
+    if (!match) return false
+    const [major, minor, patch] = match.slice(1).map(Number)
+    return major > 2 || (major === 2 && (minor > 4 || (minor === 4 && patch >= 4)))
   }
 
   return {
@@ -215,6 +191,7 @@ export function createWslRuntime(t: MainContext["t"], cli = { discover: discover
           available: false,
           version: null,
           error: summarize(version.stderr || version.stdout) || t("error.unavailable"),
+          downloadsBlocked: !(await windowsDownloadsAllowed()),
         }
       }
 
@@ -229,42 +206,60 @@ export function createWslRuntime(t: MainContext["t"], cli = { discover: discover
       const result = await runWsl(["--list", "--verbose"], opts)
 
       if (result.code !== 0) {
+        const names = await runWsl(["--list", "--quiet"], opts)
+        if (names.code === 0 && !summarize(names.stdout)) return []
+
         throw new Error(summarize(result.stderr || result.stdout) || t("error.listInstalled"))
       }
 
       return parseInstalledDistros(result.stdout)
     },
 
-    async listOnline(opts?: RunWslOptions) {
-      const result = await runWsl(["--list", "--online"], opts)
-
-      if (result.code !== 0) {
-        throw new Error(summarize(result.stderr || result.stdout) || t("error.listOnline"))
-      }
-
-      return parseOnlineDistros(result.stdout)
-    },
-
-    async installRuntimeElevated(opts?: RunWslOptions) {
-      const script = [
-        "$ErrorActionPreference = 'Stop'",
-        "$process = Start-Process -FilePath 'wsl.exe' -Verb RunAs -ArgumentList @('--install','--no-distribution') -Wait -PassThru",
-        "if ($null -ne $process.ExitCode) { exit $process.ExitCode }",
-      ].join("; ")
-
-      const result = await runPowerShell(script, withTimeout(opts, DEFAULT_WSL_INSTALL_TIMEOUT_MS))
-      requireSuccess(result, t("error.installWsl"))
-    },
-
-    async installDistro(distro: string, opts?: RunWslOptions) {
-      const result = await runInteractiveCommand(
-        system32("wsl.exe"),
-        ["--install", "-d", distro, "--web-download", "--no-launch"],
-        withTimeout(opts, DEFAULT_WSL_INSTALL_TIMEOUT_MS),
-        DEFAULT_WSL_INSTALL_TIMEOUT_MS,
+    listOnline(opts?: RunWslOptions) {
+      return withWindowsDownloads(
+        { ...opts, timeoutMs: opts?.timeoutMs ?? DEFAULT_WSL_TIMEOUT_MS },
+        async (downloads, watch) => downloads.list(watch, await supportsWslImage(watch.signal)),
       )
+    },
 
-      requireSuccess(result, t("error.installDistro", { distro }))
+    installRuntimeElevated(opts?: RunWslOptions) {
+      return withWindowsDownloads(opts, (downloads, watch) =>
+        downloads.installRuntime(watch, async (packageFile) => {
+          const install = powershellEncoded(windowsRuntimeInstallScript(packageFile))
+          const result = await runPowerShell(
+            [
+              "$ErrorActionPreference = 'Stop'",
+              `$process = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','${install}') -Wait -PassThru`,
+              "exit $process.ExitCode",
+            ].join("\n"),
+            { timeoutMs: DEFAULT_WSL_INSTALL_TIMEOUT_MS },
+          )
+          if (result.code === 3010) return true
+          requireSuccess(result, t("error.installWsl"))
+          return false
+        }),
+      )
+    },
+
+    installDistro(distro: string, opts?: RunWslOptions) {
+      return withWindowsDownloads(opts, async (downloads, watch) => {
+        const supportsImage = await supportsWslImage(watch.signal)
+        return downloads
+          .installDistro(distro, watch, supportsImage, async (file) => {
+            const command = file.endsWith(".wsl")
+              ? runWsl(["--install", "--from-file", file, "--name", distro, "--no-launch"], {
+                  timeoutMs: DEFAULT_WSL_INSTALL_TIMEOUT_MS,
+                })
+              : runPowerShell("$ErrorActionPreference = 'Stop'; Add-AppxPackage -Path " + powershellLiteral(file), {
+                  timeoutMs: DEFAULT_WSL_INSTALL_TIMEOUT_MS,
+                })
+            requireSuccess(await command, t("error.installDistro", { distro }))
+          })
+          .catch((error: unknown) => {
+            if (error instanceof WslImageUnsupportedError) throw Error(t("onboarding.updateWslForDistro"))
+            throw error
+          })
+      })
     },
 
     async probeDistro(name: string, opts?: RunWslOptions): Promise<WslDistroProbe> {
@@ -363,22 +358,6 @@ function parseInstalledDistros(output: string) {
   })
 }
 
-function parseOnlineDistros(output: string) {
-  return output.split(/\r?\n/g).flatMap((line) => {
-    const trimmed = line.trim()
-
-    if (!trimmed) return []
-    const match = trimmed.match(/^([A-Za-z0-9._-]+)\s{2,}(.+)$/)
-
-    if (!match) return []
-    const [, name, label] = match
-
-    if (/^name$/i.test(name)) return []
-
-    return [{ name, label: label.trim() } satisfies WslOnlineDistro]
-  })
-}
-
 function firstLine(value: string) {
   return (
     value
@@ -388,18 +367,65 @@ function firstLine(value: string) {
   )
 }
 
-function system32(command: string) {
+function system32(command: string, fallback = command) {
   const root = process.env.SystemRoot ?? process.env.windir
+  if (!root) return fallback
 
-  if (!root) return command
   const resolved = join(root, "System32", command)
-
-  return existsSync(resolved) ? resolved : command
+  return existsSync(resolved) ? resolved : fallback
 }
 
-function withTimeout(opts: RunWslOptions | undefined, timeoutMs: number): RunWslOptions {
-  return {
-    ...opts,
-    timeoutMs: opts?.timeoutMs ?? timeoutMs,
+function powershellEncoded(script: string) {
+  return Buffer.from(script, "utf16le").toString("base64")
+}
+
+function powershellLiteral(value: string) {
+  return "'" + value.replaceAll("'", "''") + "'"
+}
+
+function windowsRuntimeInstallScript(packageFile: { path: string; sha256: string }) {
+  return `
+$ErrorActionPreference = 'Stop'
+$source = ${powershellLiteral(packageFile.path)}
+$expectedHash = ${powershellLiteral(packageFile.sha256)}
+$administrators = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+$system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+function Set-InstallerSecurity($security) {
+  $security.SetAccessRuleProtection($true, $false)
+  $security.SetOwner($administrators)
+  foreach ($trustee in @($administrators, $system)) {
+    $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($trustee, 'FullControl', 'Allow'))
   }
+}
+
+$programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+if (!$programFiles) { throw 'Cannot locate Program Files for WSL installer staging' }
+$stagePath = [IO.Path]::Combine($programFiles, ('Loginom-WSL-' + [Guid]::NewGuid().ToString('N')))
+$directorySecurity = [Security.AccessControl.DirectorySecurity]::new()
+Set-InstallerSecurity $directorySecurity
+$stage = [IO.Directory]::CreateDirectory($stagePath, $directorySecurity)
+
+try {
+  # Create a new file with its own owner and DACL instead of copying the caller's security descriptor.
+  $file = [IO.Path]::Combine($stage.FullName, 'wsl.msi')
+  $fileSecurity = [Security.AccessControl.FileSecurity]::new()
+  Set-InstallerSecurity $fileSecurity
+  $incoming = [IO.File]::OpenRead($source)
+  try {
+    $staged = [IO.FileStream]::new($file, 'CreateNew', [Security.AccessControl.FileSystemRights]::Write, 'None', 65536, 'None', $fileSecurity)
+    try { $incoming.CopyTo($staged) } finally { $staged.Dispose() }
+  } finally { $incoming.Dispose() }
+
+  if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expectedHash) { throw 'WSL installer checksum mismatch' }
+  $signature = Get-AuthenticodeSignature -LiteralPath $file
+  if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Corporation') { throw 'WSL installer signature invalid' }
+  $feature = Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart -LimitAccess
+  $process = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'msiexec.exe') -ArgumentList @('/i', ('"' + $file + '"'), '/passive','/norestart') -Wait -PassThru
+  $exitCode = $process.ExitCode
+  if ($exitCode -eq 0 -and $feature.RestartNeeded) { $exitCode = 3010 }
+} finally {
+  $stage.Delete($true)
+}
+exit $exitCode
+`
 }

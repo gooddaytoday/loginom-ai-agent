@@ -13,8 +13,8 @@
 Выше описан выпуск 0.1.x через `release.yml`; для ветки переноса `oc2-migration` кандидат собирает
 [loginom-release.yml](../../../.github/workflows/loginom-release.yml). `release.yml` upstream выключен и не правится.
 
-- Запуск: `workflow_dispatch` (кандидат любого ref с каналом `dev`, `beta` или `prod`), push в `oc2-migration` при изменении самого workflow, трёх платформенных
-  workflow или `packages/desktop/scripts/release/**`, push тега `v*` (тег обязан быть `v<версия packages/desktop/package.json>`).
+- Запуск: `workflow_dispatch` (кандидат любого ref с каналом `dev` или `beta`), push в `oc2-migration` при изменении самого workflow, трёх платформенных
+  workflow или `packages/desktop/scripts/release/**`. Канал `prod` требует push тега `v<версия packages/desktop/package.json>`.
   Доставка в GitHub Releases и зеркало S3 выполняется отдельно по команде владельца.
 - `plan` читает версию Desktop; `linux`, `windows`, `macos` вызывают `loginom-linux.yml`, `loginom-windows.yml`,
   `loginom-macos.yml` через `workflow_call`. Linux и macOS собираются один раз внутри этого запуска.
@@ -33,14 +33,7 @@
   (`script/release-notes.ts` вызывает этап G и по-прежнему требует её).
 - Штатный переход по ленте рассчитан на 0.4.4 и 0.4.5. Для более ранних 0.4.x требуется ручная установка. Для внутренней доставки администратор задаёт `feedUrl` в машинной политике. Значение `network: "device"` в профиле или машинной политике отключает сетевую проверку и загрузку.
 
-Для доказательства доставки нужны артефакт `loginom-signed-<sha>` из защищённого запуска, доступный на чтение GitHub-каталог ассетов и выделенный S3-префикс с `unstable/latest*.yml{,.sig}` и `releases/0.5.0/`. У читателя S3 должен быть отдельный GET-ключ на этот префикс. После размещения комплекта по разрешению владельца сверка выполняется без записи.
-
-```sh
-bun script/update-feed.ts verify-public --assets "$SIGNED_KIT" --version 0.5.0 \
-  --channel unstable --github-base "$GITHUB_ASSETS_URL" --feed-base "$ISOLATED_S3_URL"
-```
-
-Команда сверяет байты YAML и подписи с локальным комплектом, SHA-512 скачанных установщиков и SHA-256 blockmap. Локальный прогон с тестовым ключом воспроизводит эту схему командой `bun test ./scripts/release/candidate.test.ts` из `packages/desktop`.
+[Приёмка доставки 0.4.4 и 0.4.5 → 0.5.0](acceptance-050.md) использует артефакт `loginom-signed-<sha>`, закрытый GitHub draft pre-release и внутренний HTTPS-хост сквада с тестовым CA. Проверки публичного зеркала выполняются отдельно при разрешённом выпуске.
 
 ## Последний проверенный выпуск
 
@@ -115,6 +108,10 @@ Native CI и offline smoke не заменяют установленную GUI-
 - `desktop`: Bun tests, кроме `draft-store.test.ts`, использующего отсутствующий в Bun 1.3.14 `node:sqlite`.
 - `e2e`: Node 24.15 и отдельный Playwright browser cache; отчёты выгружаются в workflow artifacts.
 - [typecheck.yml](../../../.github/workflows/typecheck.yml): push/PR для `dev`/`main`, dispatch. Локально проверки типов и тесты запускать из каталогов пакетов.
+
+[Loginom e2e](../../../.github/workflows/loginom-e2e.yml) запускается на готовых к ревью PR в `oc2-migration`, а также на push в `oc2-migration` и `ci-gate-e2e`. Полный проект `chromium` делится на `1/3`, `2/3`, `3/3`; jobs `Browser (chromium-1)`, `Browser (chromium-2)` и `Browser (chromium-3)` используют по два workers, без повторов и с лимитом 35 минут на job. Целевое время каждой job с учётом подготовки — не более 21 минуты (40% запаса).
+
+Подготовка Bun для шардов идёт на раннере через общий `setup-bun`: кеш зависимостей восстанавливается на PR и push, сохраняется только вне PR при промахе. Только сами тесты запускаются в закреплённом по digest образе Playwright на Ubuntu 24.04 с готовыми браузером и системными зависимостями, без `apt` на шардах. При обновлении `@playwright/test` в `bun.lock` обновляйте тег и digest образа на ту же версию. `Browser (gate)`, `Browser (gate-b)`, `Browser (chromium-touch-scroll)` и `Desktop (Electron)` остаются отдельными jobs. Существующие имена checks не меняются; если защита ветки требует все Chromium-шарды, в неё надо добавить `Browser (chromium-3)`.
 
 Процессные Host-тесты требуют `LOGINOM_AI_AGENT_TEST_NODE` с абсолютным путём к pinned Node. Нативные проверки другой ОС помечаются skip, не PASS.
 

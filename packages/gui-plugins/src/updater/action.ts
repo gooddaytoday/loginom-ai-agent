@@ -65,6 +65,8 @@ export function updateErrorKey(message: string | undefined) {
       return "check.hash"
     case "LOGINOM_UPDATE_INSTALLER_CHANGED":
       return "check.changed"
+    case "LOGINOM_UPDATE_SOURCES_CHANGED":
+      return "check.sourceChanged"
     default:
       return "check.failed"
   }

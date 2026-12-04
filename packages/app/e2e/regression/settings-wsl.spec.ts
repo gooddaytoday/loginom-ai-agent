@@ -91,6 +91,126 @@ test("a narrow WSL row unlocks the setup command after stopping and lets the use
   await expect(page.getByLabel("WSL actions")).toHaveText("update:Ubuntu,stop:wsl:Ubuntu,start:wsl:Ubuntu")
 })
 
+for (const scenario of [
+  { width: 1280, locale: "en", section: "Servers", add: "Add server", wsl: "Add WSL server", hint: /approved offline installer/ },
+  { width: 500, locale: "ru", section: "Серверы", add: "Добавить сервер", wsl: "Добавить сервер WSL", hint: /разрешённый автономный установщик/ },
+]) {
+  test(`WSL shows local options under a closed network policy at ${scenario.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: scenario.width, height: 900 })
+    await mockWorkspace(page, { name: "WSL" })
+    await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({
+      server: SERVER, mode: "stopped", locale: scenario.locale, distros: "Debian", offline: "",
+    })}`)
+    const settings = page.getByTestId("settings-screen")
+
+    if (scenario.width === 500) {
+      await settings.getByRole("button", { name: "Общие", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: scenario.section, exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: scenario.section, exact: true }).click()
+    }
+
+    await settings.getByRole("button", { name: scenario.add, exact: true }).click()
+    await page.getByRole("menuitem", { name: scenario.wsl, exact: true }).click()
+    const dialog = page.getByRole("dialog")
+    await expect(dialog.getByText(scenario.hint)).toBeVisible()
+    await expect(dialog.getByRole("radio", { name: /Debian/ })).toBeVisible()
+    await expect(dialog.getByRole("button", { name: /another distro|другой дистрибутив/i })).toHaveCount(0)
+    const installer = dialog.getByRole("button", { name: /(?:Install|Установить) Loginom AI Agent CLI/ })
+    await expect(installer).toBeVisible()
+    expect(await installer.evaluate((button) => {
+      const range = document.createRange()
+      range.selectNodeContents(button)
+      const content = range.getBoundingClientRect()
+      const bounds = button.getBoundingClientRect()
+
+      return content.left >= bounds.left && content.right <= bounds.right &&
+        content.top >= bounds.top && content.bottom <= bounds.bottom
+    })).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath(`wsl-${scenario.width}.png`) })
+  })
+}
+
+for (const scenario of [
+  { width: 1280, locale: "en", section: "Servers", add: "Add server", wsl: "Add WSL server", install: "Install WSL", warning: /Windows may finish an installation it has already started/i },
+  { width: 500, locale: "ru", section: "Серверы", add: "Добавить сервер", wsl: "Добавить сервер WSL", install: "Установить WSL", warning: "Если режим сети изменится, Windows может закончить уже начатую установку." },
+]) {
+  test(`WSL explains the Windows installation handoff at ${scenario.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: scenario.width, height: 900 })
+    await mockWorkspace(page, { name: "WSL" })
+    await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({
+      server: SERVER, mode: "stopped", locale: scenario.locale, "runtime-missing": "",
+    })}`)
+    const settings = page.getByTestId("settings-screen")
+
+    if (scenario.width === 500) {
+      await settings.getByRole("button", { name: "Общие", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: scenario.section, exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: scenario.section, exact: true }).click()
+    }
+
+    await settings.getByRole("button", { name: scenario.add, exact: true }).click()
+    await page.getByRole("menuitem", { name: scenario.wsl, exact: true }).click()
+
+    const dialog = page.getByRole("dialog")
+    await expect(dialog.getByText(scenario.warning)).toBeVisible()
+    await expect(dialog.getByRole("button", { name: scenario.install })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`wsl-handoff-${scenario.width}.png`) })
+  })
+}
+
+for (const scenario of [
+  { width: 1280, locale: "en", section: "Servers", add: "Add server", wsl: "Add WSL server", catalog: /Need another distro/, heading: "Install distro", install: "Install distro", reason: "Requires WSL 2.4.4 or later.", firstRun: /open Ubuntu from the Windows Start menu/ },
+  ...[1440, 390].map((width) => ({
+    width, locale: "ru", section: "Серверы", add: "Добавить сервер", wsl: "Добавить сервер WSL",
+    catalog: /другой дистрибутив/i, heading: "Установить дистрибутив", install: "Установить",
+    reason: "Требуется WSL 2.4.4 или новее.", firstRun: /откройте Ubuntu через меню «Пуск»/,
+  })),
+]) {
+  test(`WSL offers a compatible Ubuntu package and explains the update at ${scenario.width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: scenario.width, height: 900 })
+    await mockWorkspace(page, { name: "WSL" })
+    await page.goto(`/e2e/utils/settings-wsl.html?${new URLSearchParams({
+      server: SERVER, mode: "stopped", locale: scenario.locale, distros: "Debian", "legacy-wsl": "",
+    })}`)
+    const settings = page.getByTestId("settings-screen")
+
+    if (scenario.width === 390) {
+      await settings.getByRole("button", { name: "Общие", exact: true }).click()
+      await page.getByRole("menuitemradio", { name: scenario.section, exact: true }).click()
+    } else {
+      await settings.getByRole("tab", { name: scenario.section, exact: true }).click()
+    }
+
+    await settings.getByRole("button", { name: scenario.add, exact: true }).click()
+    await page.getByRole("menuitem", { name: scenario.wsl, exact: true }).click()
+
+    const dialog = page.getByRole("dialog")
+    await dialog.getByRole("button", { name: scenario.catalog }).click()
+    await expect(dialog.getByRole("heading", { name: scenario.heading, exact: true })).toBeVisible()
+    await expect(dialog.getByRole("radiogroup", { name: scenario.heading, exact: true })).toBeVisible()
+    const search = dialog.getByRole("textbox")
+    const install = dialog.getByRole("button", { name: scenario.install, exact: true })
+    await expect(dialog.getByRole("radio", { name: "Ubuntu", exact: true })).toBeChecked()
+    await expect(dialog.getByRole("radio", { name: /Ubuntu 24\.04/ })).toBeDisabled()
+    await expect(dialog.getByText(scenario.reason)).toBeVisible()
+    await expect(dialog.getByText(scenario.firstRun)).toBeVisible()
+    await expect(install).toBeEnabled()
+    expect(await install.evaluate((button) => {
+      const label = document.createRange()
+      label.selectNodeContents(button)
+      const content = label.getBoundingClientRect()
+      const bounds = button.getBoundingClientRect()
+
+      return content.top > bounds.top && content.bottom < bounds.bottom
+    })).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath(`wsl-legacy-${scenario.width}.png`) })
+    await search.fill("24.04")
+    await expect(install).toBeDisabled()
+  })
+}
+
 for (const viewport of narrowViewports) {
   test(`narrow layout: an update error clears the settings header at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport)
