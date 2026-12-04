@@ -18,6 +18,7 @@
 | Интерфейс и события | #1781 → #1813, #1815, #1819 вместе с #1820. |
 | CLI и живые узлы | #1796 (чат цепочки), #1821 (квитанции отдельного вызова), #1822/#1823 (П2), #1752 (Host/Runtime). |
 | Уже в базе | #1712 (дочитка Save), #1728 (драйвер DEB), #1797 (правило остатка), #1807 (метаданные порта после Save). |
+| П3 · `partition-random` | Перед бронированием согласовать текст навыка и порядок разбора по [правилу строки 44](#допуск-partition-random-к-повторам). |
 
 Из чистого checkout на `CANDIDATE_SHA`, с уже заданными переменными и абсолютным каталогом `EVIDENCE` вне checkout. Блоки CI исполнять как новые Bash-скрипты. Dispatch выполнить один раз, затем получить ID обоих прогонов.
 
@@ -40,17 +41,90 @@ gh workflow run loginom-release.yml --ref "$CANDIDATE_REF"
 gh workflow run loginom-client-full.yml --ref "$CANDIDATE_REF"
 ```
 
-После завершения прогонов задать `RUN` (сборка) и `CLIENT_RUN` (полный клиент). При отказе любой проверки остановить выдачу проверяемых доказательств.
+Задать `RUN` и `RUN_ATTEMPT` для `loginom-release.yml`, `CLIENT_RUN` и `CLIENT_ATTEMPT` для `loginom-client-full.yml`. Сохранить следующий блок как `ci-evidence.sh` и запустить `bash ci-evidence.sh final` после завершения обоих прогонов. При повторном запуске workflow выбрать полный повтор, чтобы все обязательные jobs и их архивы относились к одной попытке.
+
+Пока сборка идёт, `bash ci-evidence.sh linux` или `bash ci-evidence.sh windows` выдаёт отдельный комплект после успешной проверки платформы. Для Windows нужен также успешный `windows / build-package-test` той же попытки. Полный комплект требует успешных macOS и `SHA256SUMS`. Для итога шлюза также нужны четыре успешных шарда клиента или принятый локальный прогон строки 41. Для локального пути использовать `bash ci-evidence.sh release` для комплекта и приложить отдельные результаты клиента. При отказе остановить выдачу по этой процедуре и сохранить журналы CI. Номер артефакта берётся из журнала загрузки job выбранной попытки. Скачать ZIP по этому ID и сохранить сведения о попытке, job и артефакте. [API попыток GitHub Actions](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
 
 ```bash
 set -euo pipefail
-test "$RUN" != "$CLIENT_RUN"
-for run in "$RUN" "$CLIENT_RUN"; do
-  gh run view "$run" --json headSha,conclusion,jobs,url |
-    jq -e --arg sha "$CANDIDATE_SHA" 'select(.headSha == $sha and .conclusion == "success")'
-done
-gh run download "$RUN" --name "loginom-candidate-$CANDIDATE_SHA" --dir "$EVIDENCE/ci/candidate"
-(cd "$EVIDENCE/ci/candidate" && sha256sum --strict -c SHA256SUMS.txt)
+mode=${1:?linux, windows, release or final}
+case "$mode" in linux|windows|release|final) ;; *) exit 2 ;; esac
+api=repos/gooddaytoday/loginom-ai-agent/actions
+out="$EVIDENCE/ci/release-$RUN-$RUN_ATTEMPT/$mode"
+mkdir -p "$(dirname "$out")"
+mkdir "$out"
+
+ci_attempt() {
+  local run="$1" attempt="$2" workflow="$3" requirement="$4" directory="$5"
+  local endpoint="$api/runs/$run/attempts/$attempt"
+  gh api "$endpoint" | jq -e --arg sha "$CANDIDATE_SHA" --arg file ".github/workflows/$workflow" \
+    --argjson run "$run" --argjson attempt "$attempt" --arg requirement "$requirement" '
+    select(.id == $run and .run_attempt == $attempt and .head_sha == $sha and
+      .path == $file and .event == "workflow_dispatch" and
+      ((.status == "completed" and .conclusion == "success") or
+       ($requirement == "platform" and .status == "in_progress")))
+  ' > "$directory/run.json"
+  gh api --paginate "$endpoint/jobs?per_page=100" | jq -es '[.[].jobs[]]' > "$directory/jobs.json"
+}
+ci_job() {
+  local directory="$1" name="$2"
+  jq -er --slurpfile run "$directory/run.json" --arg name "$name" '
+    map(select(.name == $name and .run_id == $run[0].id and
+      .run_attempt == $run[0].run_attempt and .head_sha == $run[0].head_sha and
+      .status == "completed" and .conclusion == "success")) |
+    select(length == 1) | .[0].id
+  ' "$directory/jobs.json"
+}
+ci_download() {
+  local directory="$1" job="$2" name="$3" id endpoint digest
+  id=$(gh api "$api/jobs/$job/logs" | tr -d '\r' |
+    awk -v text="Artifact $name has been successfully uploaded! " '
+      index($0, text) && $NF ~ /^[0-9]+$/ { print $NF; count++ }
+      END { if (count != 1) exit 1 }
+    ')
+  endpoint="$api/artifacts/$id"
+  gh api "$endpoint" | jq -e --slurpfile run "$directory/run.json" \
+    --arg name "$name" --argjson id "$id" --argjson job "$job" '
+    select(.id == $id and .name == $name and .expired == false and
+      .workflow_run.id == $run[0].id and .workflow_run.head_sha == $run[0].head_sha) |
+    . + {upload_job_id: $job, run_attempt: $run[0].run_attempt}
+  ' > "$directory/$name.json"
+  digest=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$")) | ltrimstr("sha256:")' "$directory/$name.json")
+  gh api "$endpoint/zip" > "$directory/$name.zip"
+  printf '%s  %s\n' "$digest" "$directory/$name.zip" | sha256sum --strict -c -
+  mkdir "$directory/$name"
+  unzip -q "$directory/$name.zip" -d "$directory/$name"
+}
+
+if [[ $mode == final || $mode == release ]]; then
+  ci_attempt "$RUN" "$RUN_ATTEMPT" loginom-release.yml final "$out"
+  for job in 'verify linux' 'verify windows' 'verify macos' 'windows / build-package-test'; do
+    ci_job "$out" "$job"
+  done
+  collect=$(ci_job "$out" SHA256SUMS)
+  if [[ $mode == final ]]; then
+    test "$RUN" != "$CLIENT_RUN"
+    client="$out/client-$CLIENT_RUN-$CLIENT_ATTEMPT"
+    mkdir "$client"
+    ci_attempt "$CLIENT_RUN" "$CLIENT_ATTEMPT" loginom-client-full.yml final "$client"
+    for shard in 1 2 3 4; do
+      shard_job[$shard]=$(ci_job "$client" "client-full ($shard/4)")
+    done
+  fi
+  candidate="loginom-candidate-$CANDIDATE_SHA"
+  ci_download "$out" "$collect" "$candidate"
+  (cd "$out/$candidate" && sha256sum --strict -c SHA256SUMS.txt)
+  if [[ $mode == final ]]; then
+    for shard in 1 2 3 4; do
+      ci_download "$client" "${shard_job[$shard]}" "client-full-$shard-$CLIENT_ATTEMPT"
+    done
+  fi
+else
+  ci_attempt "$RUN" "$RUN_ATTEMPT" loginom-release.yml platform "$out"
+  if [[ $mode == windows ]]; then ci_job "$out" 'windows / build-package-test'; fi
+  job=$(ci_job "$out" "verify $mode")
+  ci_download "$out" "$job" "loginom-release-$mode"
+fi
 ```
 
 На Windows из checkout того же SHA, задав абсолютные пути к новому выходу, Bun, Node, каталогу Chromium и проверенному артефакту PTY. В `$ProdNsis` указать собранный NSIS из `$ProdOut`:
@@ -62,22 +136,22 @@ if ((git rev-parse HEAD) -ne $CandidateSha) { throw 'Candidate SHA mismatch' }
 Get-FileHash -LiteralPath $ProdNsis -Algorithm SHA256
 ```
 
-Пока `collect` идёт, Linux и Windows можно начать по успешным `verify linux`/`verify windows`. Сначала подтвердить `headSha == CANDIDATE_SHA` у `RUN`, затем взять `loginom-release-linux`/`loginom-release-windows` того же запуска. Перед запуском сверить байты по манифесту платформы и остановиться при несовпадении. На Windows выполнить `Get-FileHash -LiteralPath $Installer -Algorithm SHA256` и `Get-AuthenticodeSignature -LiteralPath $Installer`. Полная процедура CI — в [ci-release.md](ci-release.md#кандидат-выпуска-v2-loginom-releaseyml-b52b).
+После доставки сверить байты каждого используемого файла по манифесту платформы и остановиться при несовпадении. Если полная попытка CI изменилась, заново привязать выданные платформенные комплекты к итоговым манифестам по SHA-256. При разнице байтов повторить затронутые прогоны на итоговых артефактах. На Windows выполнить `Get-FileHash -LiteralPath $Installer -Algorithm SHA256` и `Get-AuthenticodeSignature -LiteralPath $Installer`. Полная процедура CI — в [ci-release.md](ci-release.md#кандидат-выпуска-v2-loginom-releaseyml-b52b).
 
 ## Что взять из CI и что запустить одновременно
 
 - **CI на SHA кандидата.** Из `loginom-release.yml` взять сборку и проверку DEB/AppImage/CLI/NSIS, проверку ресурсов и артефактные мутации G5, G12 для установленного CLI и Windows `build-package-test` (NSIS и CLI install/run/remove, DPAPI smoke). Это машинные доказательства для соответствующих частей строк G5, B3.3, PKG-01/02 и упаковки Windows. Нативные проверки из матрицы выполнить в их заявленной среде.
 - **Браузерные A/B.** По три полных прогона каждой части на SHA кандидата, A на mas и B на mas3. Предлагаемые пороги на один прогон — A **8/8**, B **16/16**, итог по каждой части **3/3** с `--retries=0`. Перед серией сверить `--list` с перечнем кандидата и записать явные пропуски с основанием. При изменении состава зафиксировать новый знаменатель до первого зачётного запуска. Подходящий CI job на том же SHA с теми же условиями можно зачесть как один прогон при сохранённых результатах всех кейсов. В таком случае в локальном цикле выполнить оставшиеся два прогона и свести общий счётчик. Открытый отказ остаётся в серии.
 - **Полный клиент.** Принять строку 41 по четырём shard jobs `loginom-client-full.yml` на SHA кандидата. Из `client-full-*` сохранить TAP, перечни файлов и счётчики. Сверить, что файлы образуют полный список без повторов и что пропуски объяснены. Локальный запасной вариант приведён ниже.
-- **lg-pc.** Начать с PKG-01/02 и D1 на *только что доставленном* dev NSIS, затем Windows пп. 6–7, SEC-01, сосуществование и B3.3. UPDATE-01 с 0.4.4 выполнить в отдельном снимке с `prod` NSIS. CI macOS идёт параллельно, нативный Mac нужен на этапе G.
+- **lg-pc.** Первым выполнить D1 на *только что доставленном* dev NSIS в чистом снимке. Первый запуск должен попасть в журнал Defender. Затем PKG-01/02, Windows пп. 6–7, SEC-01, сосуществование и B3.3. Для раннего PKG-01/02 нужен другой чистый снимок. UPDATE-01 с 0.4.4 выполнить в отдельном снимке с `prod` NSIS. CI macOS идёт параллельно, нативный Mac нужен на этапе G.
 
 | Ресурс | Порядок внутри хоста после подготовки и доставки | Активное время |
 | --- | --- | --- |
-| CI и подготовка | Сборки и четыре шарда полного клиента параллельно. Пока идут сборки, подготовить LXD, образы, профили, оракулы, доступы и эталон 0.4.3. Тестовые DEB и лента UPDATE-01 готовятся заранее. | Резерв **2–4 ч** до выдачи комплектов, уточнить после первого прохода CI. |
+| CI и подготовка | Сборки и четыре шарда полного клиента параллельно. Пока идут сборки, подготовить LXD, образы, профили, оракулы, доступы и эталон 0.4.3. Тестовые DEB и лента UPDATE-01 готовятся заранее. | **2–4 ч** до выдачи комплектов при успешной сборке и доступном macOS CI. Очередь и повтор CI считаются отдельно. |
 | mas | A ×3 → DEB-драйвер ×6 → UI-02 и CON-01…08 → SEC-01 и B3.3 → Ubuntu-матрица. Для CON-05/06 выделить отдельный логин и окно Loginom. | **7–11 ч** |
 | mas3 | B ×3 → AppImage-драйвер ×6 → Debian-матрица → UPDATE-01 0.4.3 → дополнения сценариев 4/8/9, LOG-01, сценарий 2 на фикстуре и G1–G6. Серверную дочитку сценария 2 выполнить вне Terra с разрешённым Loginom. | **8–12 ч** |
 | mas2, один слот Terra | До фиксации снять эталон 0.4.3. На кандидате Desktop 1 → 2 → 10, затем CLI `bh-w401` ×3, П3 и П2. Живой `partition-random` входит в П3. | **~20–26 ч** после фиксации, **~41–42 ч** с резервом на полные серии. |
-| lg-pc и сведение | Windows параллельно Linux и Terra. Интегратор сводит результаты по мере поступления, подписывает итог после последнего доказательства. | **4–6 ч** консоли, **1–2 ч** на финальную сверку. |
+| lg-pc и сведение | D1 → PKG-01/02 → остальная Windows-матрица параллельно Linux и Terra. Интегратор сводит результаты по мере поступления, подписывает итог после последнего доказательства. | **4–6 ч** консоли, **1–2 ч** на финальную сверку. |
 
 При готовых доступах, непрерывных окнах и параллельной работе после доставки календарный план составляет **~23–32 ч** от начала сборки до вердикта, **~44–48 ч** при полных сериях Terra. Время предварительного эталона можно перекрыть подготовкой. Очередь общего слота, недоступность стенда и исправление дефектов считаются отдельно. На одном хосте вести одну тяжёлую проверку за раз и запускать её при `load1 ≤ число ядер`. Полный клиент при отказе CI переносится на mas в свободное окно.
 
@@ -144,7 +218,7 @@ Get-FileHash -LiteralPath $ProdNsis -Algorithm SHA256
 | 20. Windows п. 6 · MODEL/FLOW/ISO/REC/LOG | lg-pc | Л + тестовая модель | [Чек-лист п. 6](windows-release-coverage.md#4-проект-чек-листа-выпуска-на-windows), [windows.md](windows.md#5-сквозной-сценарий-и-жизненный-цикл), LAB-2983: MODEL-01, FLOW-01, ISO-01, REC-01/02 и LOG-01, затем остаток нативного чек-листа сценариев 1, 2, 4, 7–10. | **6/6 пунктов п. 6 и 7/7 нативных сценариев Windows.** Модель даёт ответ; FLOW после Save/открытия даёт 55, ISO даёт 55/101 в своих чатах; оба восстановления без дублей; ZIP без тестовых секретов с корреляцией и стадиями. Пройдены видимые шаги сценариев Windows. | `windows/check6/`, квитанции, ZIP-аудит, снимки и чек-лист. |
 | 21. Windows п. 7 · WinINET | lg-pc | Тестовая модель + OAuth, Loginom не нужен | По п. 7 настроить разрешённый WinINET-прокси в одноразовом профиле, пройти OAuth и ход модели, сверить сетевой журнал и восстановить исходные настройки. | **3/3: OAuth, запрос модели, отказ прокси.** Журнал подтверждает два отдельных прохода через настроенный прокси, для OAuth и для запроса модели. При имитации отказа прокси с сохранённой конфигурацией видна ошибка, сетевая трасса исключает прямой fallback. | `windows/check7/`, очищенные отметки хода, OAuth и прокси, настройки до/после. |
 | 22. UPDATE-01 · Windows с 0.4.4 (объём В-86) | lg-pc | Ф | По LAB-2914 поверх копии 0.4.4 поставить `prod` NSIS, открыть, проверить подключение, удалить и переустановить. При наличии доверенной тестовой ленты проверить updater отдельно. | **3/3: установка поверх, удаление, повторная установка.** Сохранились подключение и пароль DPAPI, чат и состояние окна, мастер не повторяется, uninstall/reinstall работают. Вердикт ленты и отдельный п. 9 со старыми версиями фиксируются в своих границах. | `windows/update01/`, хеши обеих версий, коды NSIS, DPAPI/профиль, снимки. |
-| 23. Windows П5 · D1, первый запуск | lg-pc | — | LAB-2817: пять холодных запусков только что доставленного dev NSIS, каждый в чистом профиле в видимом сеансе; наблюдать ≥45 с, снять `Get-MpComputerStatus`. | **5/5 холодных стартов** с видимым окном и готовой службой, 0 ошибок плагинов и Ipc / `did not answer the subscribe`. Время готовности записано для каждого. | `windows/d1/`, пять журналов, скриншоты, времена, Defender. |
+| 23. Windows П5 · D1, первый запуск | lg-pc | — | LAB-2817: пять холодных запусков только что доставленного dev NSIS, каждый в чистом профиле в видимом сеансе; наблюдать ≥45 с. До любого запуска Desktop в снимке начать запись, на первом снять журнал Defender и `Get-MpComputerStatus`. | **5/5 холодных стартов** с видимым окном и готовой службой, 0 ошибок плагинов и Ipc / `did not answer the subscribe`. Время готовности записано для каждого. | `windows/d1/`, пять журналов, скриншоты, времена, Defender. |
 | 24. SEC-01 · Windows Desktop | lg-pc | Ф | [README, SEC-01](README.md#обязательные-сценарии): другая обычная учётная запись, форма, холодный старт, проверка ACL через `Get-Acl`, DPAPI и аудит экспорта. | **4/4: холодное чтение, ACL, изоляция DPAPI, аудит.** Тестовый пароль принят после рестарта без ввода; ACL защищает записи и поколения, другая учётка не читает DPAPI; в профиле, API, логах и ZIP 0 совпадений plaintext. | `windows/sec01/`, ACL, результат расшифровки и поиска, снимки формы. |
 | 25. Windows · установка рядом с 0.4.4 и удаление dev | lg-pc | — | LAB-2983/LAB-2918: зафиксировать URI, кэш и `Get-FileHash` EXE 0.4.4, установить → запустить → удалить dev, повторить сверку и запустить 0.4.4. | **1/1 цикл сосуществования и удаления.** Удалены URI и кэш dev, URI/кэш и SHA-256 EXE 0.4.4 сохранены, установленная 0.4.4 запускается. | `windows/side-by-side/`, состояния реестра/кэша до и после, хеш и коды. |
 | 26. G1 · исходники | mas3 | Ф | Драйвер G с `G1-permits,G1-permits-server`. | **2/2 мутаций.** Доступ к файлам и инструментам: обе чувствительные мутации дают 0 → 1 → 0. | `source/guarantees/`, строки G1 и логи. |
@@ -158,14 +232,14 @@ Get-FileHash -LiteralPath $ProdNsis -Algorithm SHA256
 | 34. Установка DEB: режим `chrome-sandbox` | mas и mas3 | — | Выполнить [четыре пути установки DEB](#права-sandbox-после-установки-deb), включая upgrade поверх 0.4.3. | **4/4 путей.** После каждого из четырёх путей оба помощника имеют `4755 root:root`. Desktop открывается от обычного UID, renderer `Seccomp: 2` и без `--no-sandbox`, SIGTRAP нет. Проверить оба состояния user namespaces по LAB-3383. | `linux/install/`, коды dpkg/apt, stat, UID и результат проверки namespaces/renderer по каждому пути, снимки. |
 | 35. PKG-01 · Linux | mas3 и mas | — | Linux-процедура ниже, LAB-3123/LAB-3346; запуск установленного DEB и извлечённого AppImage с отключённой сетью в пяти чистых образах. | **10/10 сочетаний.** Окно под обычным UID, `/api/info` → 200, без системных Node/Bun/Python/npm/Chromium и обращения во внешнюю сеть. | `linux/matrix/`, ОС, журналы запуска и скриншоты. |
 | 36. PKG-02 · Linux | mas3 и mas | Ф | В тех же образах проверить Loginom через форму, снять `readlink -f "/proc/$PID/exe"`, `file` и `sha256sum` для поставляемых runtime по манифесту. | **10/10 сочетаний.** HTTP 200 и успешный вход с комплектными Node/Chromium/CLI, ELF x64 и SHA-256 совпали; Python не требуется. | `linux/matrix/`, таблица PID, версии, хеши и журнал фикстуры. |
-| 37. PKG-01/02 · Windows | CI и lg-pc | Ф | Взять `build-package-test`; пройти [windows.md, пп. 2–3](windows.md#2-подтверждение-окружения-и-артефакта): чистая Windows 11, NSIS offline и запуск Loginom на фикстуре. | **2/2: автономный запуск и комплектность.** Автономное открытие и комплектность ресурсов, при подключении запущен именно поставляемый Chromium с ожидаемым путём, версией и архитектурой. | `windows/pkg/`, хеши, процессное дерево и снимки, ссылка на CI. |
+| 37. PKG-01/02 · Windows | CI и lg-pc | Ф | Взять `build-package-test`; после D1 либо в независимом чистом снимке пройти [windows.md, пп. 2–3](windows.md#2-подтверждение-окружения-и-артефакта): чистая Windows 11, NSIS offline и запуск Loginom на фикстуре. | **2/2: автономный запуск и комплектность.** Автономное открытие и комплектность ресурсов, при подключении запущен именно поставляемый Chromium с ожидаемым путём, версией и архитектурой. | `windows/pkg/`, хеши, процессное дерево и снимки, ссылка на CI. |
 | 38. BRAND-01 · Linux | mas3 и mas | — | LAB-3123/LAB-3346: ярлык/иконка, About, XDG и URI в обоих форматах. Для комплектного и standalone `"$CLI" --version`, `"$CLI" --help`, `"$CLI" --unknown-flag`. | **10/10 сочетаний и 3/3 команды в каждом варианте CLI.** Название `loginom-ai-agent-cli`, коды 0/0/1, имена/пути/URI из manifest, ярлыки и About корректны во всей Linux-матрице. | `linux/matrix/`, вывод CLI, имена и пути, снимки. |
 | 39. LIFE-01 · Linux | mas3 и mas | Ф | LAB-3123/LAB-3346, [LIFE-01](linux.md#life-01-в-xvfbfluxbox): три закрытия Alt+F4 в каждой связке под Xvfb/Fluxbox; проверить только свои PID через 5 с. | **30/30 закрытий: 15 DEB и 15 AppImage.** Коды 0, собственных процессов 0, тема и размер окна сохранились. Отдельно в сценарии 8 подтверждён выход без проверки. | `linux/matrix/`, времена/коды, PID до и после, снимки окна. |
 | 40. REMOVE-01 · Linux | mas3 и mas | — | Для каждого DEB из матрицы — install → `dpkg -r "$DEB_PACKAGE"` → reinstall; для AppImage — удалить свою копию и регистрацию ярлыка, скопировать и извлечь снова (LAB-3346). | **10/10 циклов удаления и переустановки.** Коды установки/удаления 0, обработчик URI снимается, после переустановки восстановлен профиль и мастер не повторяется. | `linux/matrix/`, состояние пакета/URI, коды и снимки. |
-| 41. `node --test` клиента `loginom-runtime` | CI или mas | Ф | `loginom-client-full.yml`, четыре шарда, или локальная команда ниже. | **N/N тестовых файлов, 0 FAIL.** Каждый тестовый файл учтён, 0 FAIL, коды 0, пропуски обоснованы; Node 24.19.0 и pinned Chromium, обычный пользователь. | `ci/client-full-*/` или `source/client-full.tap` и перечень файлов. |
+| 41. `node --test` клиента `loginom-runtime` | CI или mas | Ф | `loginom-client-full.yml`, четыре шарда, или локальная команда ниже. | **N/N тестовых файлов, 0 FAIL.** Каждый тестовый файл учтён, 0 FAIL, коды 0, пропуски обоснованы; Node 24.19.0 и pinned Chromium, обычный пользователь. | `ci/release-*/final/client-*/client-full-*/` или `source/client-full.tap` и перечень файлов. |
 | 42. Узлы · П2, повторная приёмка | mas2 | Т/Л | Раннер CLI, все 18 сценариев для 21 узла из LAB-2819, отдельно исполнитель и независимый проверяющий. | **21/21 узлов в каждой роли.** По каждому узлу исполнитель 2 из максимум 3, проверяющий 1 из максимум 3 на том же SHA. Подтверждены CSV/граф, Save, холодная дочитка, закрытие и выход. | `live/p2/`, таблица соответствия 18 кейсов 21 узлу с ID совмещённых попыток, `results.json`, cold/receipts и журналы. |
 | 43. Узел · П3, `exports-excel` | mas2 | Т/Л | Раннер CLI: `node_case p3 executor exports-excel 1`; сравнение с 0.4.3 и разбор холодного открытия LAB-2923. | **≥2/3 живых попыток** с XLSX-оракулом, Save и холодным повторным открытием, закрытием/выходом. Отказ продукта классифицирован и устранён до зачёта. | `live/p3/exports-excel/`, XLSX-оракул, Save, холодный журнал, сравнение с 0.4.3. |
-| 44. Узел · П3, `preprocessing-datapartition` | mas2 | Т/Л | Раннер CLI: `node_case p3 executor partition-random 1`; тот же ввод и задание на 0.4.3 по В-122. | **≥2/3 живых попыток** с обоими выходами и холодной проверкой. При остановке на уточнении фиксировать фактическую причину; ограничение модели требует воспроизведения на 0.4.3 или независимого подтверждения по П3. | `live/p3/partition-random/`, результат, cold, очищенный фрагмент ответа и сравнение. |
+| 44. Узел · П3, `preprocessing-datapartition` | mas2 | Т/Л | Раннер CLI: `node_case p3 executor partition-random 1`; тот же ввод и задание на 0.4.3 по В-122. | **≥2/3 живых попыток** с обоими выходами и холодной проверкой. Допуск к повторам и классификацию остановки на уточнении согласовать с владельцем по [правилу строки 44](#допуск-partition-random-к-повторам). | `live/p3/partition-random/`, результат, cold, очищенный фрагмент ответа и сравнение. |
 | 45. Узел · П3, `preprocessing-sampling` | mas2 | Т/Л | Раннер CLI: `node_case p3 executor sampling-random 1`; сравнение с 0.4.3. | **≥2/3 живых попыток.** Проверены размеры групп, значения и сохранённые параметры по оракулу, Save, холодное чтение, закрытие и выход. | `live/p3/sampling-random/`, CSV/cold, receipts, сравнение с 0.4.3. |
 
 ## Что закрывает восемь незачтённых строк #1643
@@ -179,7 +253,7 @@ Get-FileHash -LiteralPath $ProdNsis -Algorithm SHA256
 | 21 · Windows п. 7 · BLOCKED | Владелец даёт тестовые OAuth и модель, разрешённый WinINET-прокси. Подтвердить маршруты обоих запросов и управляемый отказ, восстановить настройки. | Исполнитель Windows на `lg-pc`. |
 | 24 · SEC-01 Windows · BLOCKED | Владелец даёт вторую обычную учётную запись с доступной формой. Проверить холодный вход, ACL, изоляцию DPAPI и ZIP-аудит. | Исполнитель Windows на `lg-pc`. |
 | 42 · П2 · FAIL | Свести #1822/#1823. Сначала повторить `r1` и `r3`; #1822 добавляет квитанцию готовности, поэтому повторный `DEADLINE` требует разбора `entry_readiness` по LAB-3530. Затем 21/21 узлов по правилу В-112. Владелец даёт отдельные учётные записи в обеих ролях. | Исполнитель и независимый проверяющий на mas2. |
-| 44 · П3 `partition-random` · FAIL | #1797 уже в базе. Пройти с правилом «сначала `describe`» по LAB-3455, затем ≥2/3 на неизменных задании и оракулах. Зафиксировать одинаковый контроль на 0.4.3. Классификацию ограничения Terra подтверждает владелец по П3/В-122 при наличии доказательств. | Исполнитель П3 на mas2, независимый проверяющий для подтверждения по П3. |
+| 44 · П3 `partition-random` · FAIL | #1797 уже в базе. Владелец фиксирует версию навыка и принимает доказательство причины по П3/В-122. Для PASS нужны ≥2/3 на неизменных задании и оракуле; см. [правило строки 44](#допуск-partition-random-к-повторам). | Исполнитель П3 на mas2, независимый проверяющий для подтверждения по П3. |
 
 ## Команды для Linux
 
@@ -512,7 +586,7 @@ printf '%s\n' test/*.test.mjs | LC_ALL=C sort | tee "$EVIDENCE/source/client-fil
 
 До фиксации кандидата снять эталон установленной 0.4.3 с Terra. Повторить задания Desktop 1/2/10 и сценарии трёх узлов П3 в отдельном Desktop-профиле 0.4.3 с теми же входами и оракулами. Записать версию, model ID, шаг, результаты портов/файлов, расхождения и время. Общий профиль CLI создан сборкой 2.3.0. Для эталона со старым Desktop используется отдельный вход владельца. При недоступной Terra на старой версии отметить сравнение `BLOCKED`. На эталон заложить 1–2 часа до фиксации.
 
-После фиксации проверить `df -h "$EVIDENCE"`, доступность Loginom для выделенных аккаунтов, `load1 ≤ min(10, число ядер)` и модель `openai/gpt-6.1-terra`. Каждая серия Terra на mas2 проходит под общим замком из LAB-3415/LAB-3444. Под замок попадают также живые прогоны Desktop. Запуски ведутся последовательно. Ожидание занятого слота считать отдельно. [LAB-3415](mention://issue/01a23e27-e98b-7afc-9e9c-776a2767a99b), [LAB-3444](mention://issue/01a23eac-6451-790e-a895-b6ec4c9b4f22)
+После фиксации проверить `df -h "$EVIDENCE"`, доступность Loginom для выделенных аккаунтов, `load1 ≤ min(10, число ядер)` и модель `openai/gpt-6.1-terra`. Для каждого выделенного окна использовать один [запускатель Terra](#общий-замок-и-команды-серии) под общим замком из LAB-3415/LAB-3444. Эталон 0.4.3 и Desktop кандидата запускаются этим же скриптом, каждый в своём окне. Ожидание занятого слота считать отдельно. [LAB-3415](mention://issue/01a23e27-e98b-7afc-9e9c-776a2767a99b), [LAB-3444](mention://issue/01a23eac-6451-790e-a895-b6ec4c9b4f22)
 
 1. **Desktop 1 → 2 → 10 на кандидате.** Первый вход в отдельном профиле по [инструкции драйверов](gate-c/README.md#terra-в-desktop-для-разрешённого-живого-прогона). Перед CLI подтвердить закрытие пакета и выход, закрыть Desktop и дождаться остановки его службы.
 2. **CLI `bh-w401`**, затем **три П3** в порядке `exports-excel` → `partition-random` → `sampling-random`. CLI и П3 запускать после проверки вхождения #1796, #1821, #1807 и #1797 в SHA кандидата. Для цепочки забронировать **1,5–3 ч** на три отдельных прогона. Исторический успех занял около 13 минут модельных фаз, то есть около 39 минут на три прогона при том же темпе. Остальное время отведено на подготовку, Save, холодную дочитку, остановку служб, сверку и резерв. После первого прогона пересчитать прогноз на два оставшихся. По П3 повторять узел до 2 PASS, пока они достижимы в пределах трёх попыток. Для каждого отказа сохранить основание «наш код / стенд / модель». [Условия повтора из отчёта C](https://github.com/gooddaytoday/loginom-ai-agent/blob/3baa813f5def77546a0861f3ce4c520bc721d227/docs/testing/loginom-ai-agent/reports/2026-12-01-gate-c.md#осталось-до-итогового-кандидата)
@@ -520,11 +594,17 @@ printf '%s\n' test/*.test.mjs | LC_ALL=C sort | tee "$EVIDENCE/source/client-fil
 
 **Активный слот Terra.** Вся работа с эталоном и кандидатом занимает **21,5–26,5 ч** при раннем PASS (Desktop и сравнение **1,5–3 ч**, CLI **1,5–3 ч**, П3 и сравнение **2–4 ч**, П2 **16,5 ч**) и до **43 ч** при полных сериях повторов. После переноса 1–2 ч эталона до фиксации остаётся **~20–26 ч** или **~41–42 ч** соответственно. Это оценка без ожидания доступа и замка, недоступности стенда и исправления дефектов. CON-05, CON-06, WinINET, проверки сценария 2 на фикстуре и отдельная серверная дочитка Save, управляемые сбои и остальная нативная матрица идут вне Terra.
 
+### Допуск partition-random к повторам
+
+До бронирования владелец подтверждает, с каким текстом `loginom-automation/SKILL.md` запускать строку 44. Интегратор записывает решение о #1808, SHA исходников и SHA-256 навыка из комплекта кандидата. Если #1808 включён, сверить упакованный текст с изменением «сначала карточка» из PR. Если #1808 остаётся вне кандидата, использовать штатный текст зафиксированного SHA по решению владельца. Оба варианта уже давали **0/3** с вопросом до `prepare`/`describe`. Новую серию бронировать после решения владельца о повторе на кандидате и наличии эталона или независимого проверяющего. До решения строка остаётся открытой. [LAB-3455](mention://issue/01a23ede-5718-70a1-8c82-868699ad1dcd), [PR #1808](https://github.com/gooddaytoday/loginom-ai-agent/pull/1808)
+
+Исполнитель сохраняет трассу с первым вопросом, версию навыка, модель и результат `prepare`/`describe`, если они вызывались. При повторении остановки владелец принимает классификацию ограничения модели по П3/В-122 на основании воспроизведения на 0.4.3 с теми же заданием и входами либо отдельного повтора независимого проверяющего на SHA кандидата. При расхождении или недостающем доказательстве отказ остаётся открытым. Классификация сохраняет фактический счётчик. Для PASS нужны **≥2/3** живых попыток на кандидате с обоими портами, остатком восьми строк, Save и холодной проверкой. Задание, входы и оракул остаются исходными.
+
 ### Подготовка раннера CLI
 
 Из checkout кандидата с Bun 1.4.4 и Node 24.19.0 в `PATH`. `CLI_ARCHIVE` — Linux TAR.GZ, `CLI_ARCHIVE_SHA256` — его SHA-256 из проверенного манифеста, `CLI_BUILD` — новый абсолютный каталог распаковки. `W401_CASES` — приватный каталог из LAB-2289 с цепочкой до `bh-w401`, входными CSV и ожиданиями. `CLI_EXECUTOR_PAIR` и `CLI_REVIEWER_PAIR` — разные каталоги с `worker.json` и `reviewer.json` по [run-check.md](../../../scripts/node-acceptance/run-check.md) и [RUNBOOK](../../node-development/RUNBOOK.md). Перед попыткой назначить нужный каталог в `PAIR`. У независимого прогона `worker.json` содержит запись проверяющего в Loginom.
 
-Временная обвязка ниже передаёт штатному раннеру общий авторизованный профиль на месте и удерживает FD 9 у worker. `start` дожидается выхода worker перед возвратом пути. Изменения кончаются на передаче профиля, настройках и удержании замка. Раннер кандидата применяет собственные оракулы, обработку квитанций и два механизма изоляции.
+Временная обвязка ниже передаёт штатному раннеру общий авторизованный профиль на месте и удерживает FD 9 у worker. `start` работает на переднем плане до выхода worker. Лимит ожидания worker в `start` — 5400 с. При тайм-ауте или прерывании worker получает SIGTERM для штатного закрытия, затем даётся до 150 с на завершение. После этого оставшийся worker принудительно завершается по его PID. Раннер кандидата применяет собственные оракулы, обработку квитанций и два механизма изоляции.
 
 - `--live-chain` запускает `bh-w401` через #1796. Раннер сам выделяет новый ID `ses_…`, передаёт его в `--session` и на перезапусках в рамках той же попытки сверяет тот же чат. ID запишите из события `started`. Три попытки должны иметь три разных ID. Закрытие сегмента проверяется по `cleanup_verified` и его собственным квитанциям.
 - Для одиночных сценариев П2/П3 #1821 создаёт `<каталог хода>/model-close-*` на вызов и сам передаёт его через `LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR`. Квитанции пакета выбираются по ID чата, времени вызова и ожидаемому пути пакета. В доказательстве приложить каталог ACK конкретного вызова, статус выхода и соответствующую квитанцию закрытия. Окружение серии оставляет выбор ACK-каталога раннеру.
@@ -577,11 +657,42 @@ edits = [
             write(profile / 'state/model.json', dict(recent=[], favorite=[], variant={}))""",
      "raise ValueError('Two-turn TUI requires a separate clean profile')"),
     ("if auth or not live_chain:", "if auth:"),
-    ("stdout=log, stderr=log, start_new_session=True)",
-     "stdout=log, stderr=log, start_new_session=True, pass_fds=(9,))"),
-    ("write(out / 'worker.json', {'pid': child.pid})\n    print(out)",
-     "write(out / 'worker.json', {'pid': child.pid})\n"
-     "    if child.wait() != 0:\n        return 3\n    print(out)"),
+    ("""with (out / 'worker.log').open('wb') as log:
+        child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '_worker', str(out)], env=env, stdin=subprocess.PIPE if auth else subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        if auth:
+            with child.stdin as channel: channel.write(os.fsencode(auth_path))
+    write(out / 'worker.json', {'pid': child.pid})
+    print(out)
+    return 0""",
+     """def interrupt_start(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, interrupt_start)
+    child = None
+    try:
+        with (out / 'worker.log').open('wb') as log:
+            child = subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), '_worker', str(out)],
+                env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                start_new_session=True, pass_fds=(9,),
+            )
+        write(out / 'worker.json', {'pid': child.pid})
+        return child.wait(timeout=5400)
+    except subprocess.TimeoutExpired:
+        print('Worker exceeded the 5400 s wait limit', file=sys.stderr)
+        return 124
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        if child is not None and child.poll() is None:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            child.terminate()
+            try:
+                child.wait(timeout=150)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()"""),
 ]
 for old, new in edits:
     if source.count(old) != 1:
@@ -596,62 +707,87 @@ PYTHON
 
 ### Общий замок и команды серии
 
-В одной оболочке Bash на mas2 под пользователем `user` вызвать `take_terra_slot` перед первым живым запуском, включая Desktop и эталон, и держать замок до конца окна. `$HOME` этого пользователя указывает на каталог, общий для обоих запусков, а не на временный корень профиля. CLI использует существующий OAuth в `LOGINOM_AI_AGENT_CLI_PROFILE`. Перед серией проверить, что штатная конфигурация общего профиля выбирает Terra для чата и заголовка. При необходимости согласовать изменение выбора модели с владельцем. Участники ждут замка и не прерывают чужую работу.
+Сохранить блок ниже как `terra-window.sh`. В интерактивном графическом сеансе mas2 под пользователем `user` запустить **одну** команду на окно:
+
+- Эталон до фиксации: `DESKTOP="$BASELINE_DESKTOP" bash terra-window.sh baseline`. Пройти Desktop 1/2/10 и три задания П3. Достаточно установленного Desktop 0.4.3 и отдельного входа. После подтверждения остановки его службы скрипт завершится и освободит замок.
+- Кандидат: `DESKTOP="$CANDIDATE_DESKTOP" bash terra-window.sh candidate`. Сначала пройти Desktop 1/2/10. Затем скрипт выполнит `bh-w401` три раза и откроет последовательные приглашения П3 и П2.
+
+Сам скрипт открывает FD 9 и берёт эксклюзивный замок. Все запуски серии идут в нём на переднем плане. Во втором терминале можно провести только вспомогательный [вход Desktop](gate-c/README.md#terra-в-desktop-для-разрешённого-живого-прогона) по порту этого окна. Перед подтверждением `closed` проверить закрытие пакета и logout, завершить Desktop, дождаться выхода его процессов и службы по собственным PID. После этого удалить его одноразовый профиль по инструкции драйвера. Записать `load1` из `/proc/loadavg` перед каждой ручной попыткой и начинать при `load1 ≤ min(10, число ядер)`.
+
+В кандидате перед CLI проверить отсутствие чужого процесса с общим профилем (`pgrep -af '[l]oginom-terra-live'` и проверка владельца `.writer`, если файл есть). Скрипт проверяет выбор Terra для чата и заголовка в штатной конфигурации перед попыткой. Для строки 44 задать `PARTITION_DECISION` с путём к записи согласования. При занятом профиле дождаться освобождения. Участники ждут замка и сохраняют чужие процессы.
 
 ```bash
+set -euo pipefail
 umask 077
+mode=${1:?baseline or candidate}
+case "$mode" in baseline|candidate) ;; *) exit 2 ;; esac
+test "$(id -un)" = user
+test -t 0
+test -x "$DESKTOP"
+
 terra_home=~user
-export LOGINOM_AI_AGENT_CLI_PROFILE="$terra_home/.local/state/loginom-terra-live/profile"
-export RUN_CHECK_MODEL=openai/gpt-6.1-terra
-unset RUN_CHECK_AUTH RUN_CHECK_VARIANT LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR
-RUNNER="$EVIDENCE/live/run-check-shared.py"
-CLI="$CLI_BUILD/bin/loginom-ai-agent-cli"
 LIVE_LOAD_MAX=$(nproc)
 if (( LIVE_LOAD_MAX > 10 )); then LIVE_LOAD_MAX=10; fi
+window_interrupted=0
+trap 'window_interrupted=1' INT TERM
+exec 9>"$terra_home/.terra-slot.lock"
+flock -x 9
 
-take_terra_slot() {
-  test "$(id -un)" = user || return 3
-  exec 9>"$terra_home/.terra-slot.lock" || return 3
-  flock 9 || { exec 9>&-; return 3; }
+desktop_series() {
+  local profile lang=${TERRA_DESKTOP_LANG:-ru} port=${TERRA_DESKTOP_PORT:-28943} status=0 closed
+  awk -v max="$LIVE_LOAD_MAX" '$1 <= max { ok=1 } END { exit !ok }' /proc/loadavg || return 3
+  profile=$(mktemp -d) || return 3
+  printf 'Terra %s Desktop profile %s, CDP port %s\n' "$mode" "$profile" "$port"
+  (
+    unset LOGINOM_AI_AGENT_CLI_PROFILE
+    export HOME="$profile/home" XDG_CONFIG_HOME="$profile/config"
+    export XDG_DATA_HOME="$profile/data" XDG_STATE_HOME="$profile/state"
+    export XDG_CACHE_HOME="$profile/cache" XDG_RUNTIME_DIR="$profile/runtime"
+    mkdir -m 0700 "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" \
+      "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" || exit 3
+    LANGUAGE="$lang" exec "$DESKTOP" --lang="$lang" \
+      --remote-debugging-address=127.0.0.1 --remote-debugging-port="$port"
+  ) 9>&- || status=$?
+  until read -r -p 'После остановки Desktop и его службы введите closed: ' closed &&
+    [[ $closed == closed ]]; do
+    sleep 1
+  done
+  return "$status"
 }
+
 writer_free() {
   test ! -e "$LOGINOM_AI_AGENT_CLI_PROFILE/.writer" &&
     test ! -L "$LOGINOM_AI_AGENT_CLI_PROFILE/.writer"
 }
 terra_ready() {
-  flock -n 9 && test -d "$LOGINOM_AI_AGENT_CLI_PROFILE" && writer_free &&
+  test -d "$LOGINOM_AI_AGENT_CLI_PROFILE" && writer_free &&
     test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA" &&
     jq -e --arg model "$RUN_CHECK_MODEL" '.model == $model and .agents.title.model == $model' \
       "$LOGINOM_AI_AGENT_CLI_PROFILE/config/loginom-ai-agent.json" >/dev/null &&
     bun packages/loginom-host/script/verify-cli-candidate.ts "$CLI_BUILD" "$PWD"
 }
 stop_terra_cli() {
-  "$CLI" service stop && writer_free
+  timeout --kill-after=5s 30s "$CLI" service stop 9>&- && writer_free
 }
 run_terra_case() {
-  local out="$1" result rc=0
+  local out="$1" start_rc=0 wait_rc=0 io_rc=0
   shift
-  terra_ready || return 3
-  result=$(python3 -E -B "$RUNNER" start --head "$CANDIDATE_SHA" --build "$CLI_BUILD" \
-    --pair "$PAIR" --cold --host-load-max "$LIVE_LOAD_MAX" --out "$out" "$@") || return 3
-  python3 -E -B "$RUNNER" wait "$result" --timeout 5400 > "$out/wait.log" || rc=$?
-  test "$result" = "$out" && (( rc <= 1 )) &&
+  terra_ready && test ! -e "$out" && test ! -L "$out" || return 3
+  python3 -E -B "$RUNNER" start --head "$CANDIDATE_SHA" --build "$CLI_BUILD" \
+    --pair "$PAIR" --cold --host-load-max "$LIVE_LOAD_MAX" --out "$out" "$@" || start_rc=$?
+  mkdir -p "$out" || io_rc=3
+  python3 -E -B "$RUNNER" wait "$out" --timeout 0 > "$out/wait.log" 2>&1 || wait_rc=$?
+  printf '%s\n' "$start_rc" > "$out/start.exit" || io_rc=3
+  printf '%s\n' "$wait_rc" > "$out/wait.exit" || io_rc=3
+  until stop_terra_cli; do
+    printf 'CLI ещё не остановлен. Удерживаем слот, проверьте свою службу и .writer.\n' >&2
+    sleep 5
+  done
+  (( start_rc == 0 && wait_rc <= 1 && io_rc == 0 && window_interrupted == 0 )) &&
     jq -e '(.finished | type) == "number"' "$out/results.json" >/dev/null || return 3
-  stop_terra_cli || return 3
-  printf '%s\n' "$rc" > "$out/wait.exit"
-  return "$rc"
+  return "$wait_rc"
 }
-release_terra_slot() {
-  flock -n 9 && stop_terra_cli || return 3
-  exec 9>&-
-}
-```
 
-После получения замка дополнительно проверить отсутствие чужого CLI с этим профилем (`pgrep -af '[l]oginom-terra-live'` и проверка владельца `.writer`, если файл есть). Защёлка должна штатно исчезнуть. При занятом профиле дождаться освобождения, при ошибке остановить новые запуски и разбираться под замком. После каждой попытки нужен успешный `service stop` и свободная `.writer`. При коде 3 новые попытки не запускать. Если worker ещё жив, дождаться его по `worker.json` и собрать итог через `wait` того же каталога перед остановкой службы. `release_terra_slot` выполнить только после окончания всей серии и выхода всех её процессов. Она повторяет `service stop` и проверку `.writer` перед закрытием FD 9. При отказе остановки держать оболочку и замок, пока состояние не подтверждено.
-
-Для зачёта `bh-w401` выполнить ровно три отдельных запуска `start → wait`, с новым пакетом и чатом в каждом. Итог **3/3 прогонов**, в каждом **3/3 ходов**, Save каждого хода, независимая дочитка Join 24/24 после холодного открытия, подтверждённые закрытие пакета и logout у CLI и читающего runtime. При сравнении промежуточного порта с финальным Save сохранять доказательство совпадения GUID и настроек по правилу `intermediate-port-readback`.
-
-```bash
 verify_chain_case() {
   local out="$1" scenario="$1/bh-w401"
   jq -e --arg sha "$CANDIDATE_SHA" '
@@ -699,29 +835,63 @@ chain_series() {
 }
 node_case() {
   local series="$1" role="$2" scenario="$3" attempt="$4"
-  [[ $series == p2 || $series == p3 ]] || return 3
-  [[ $role == executor || $role == reviewer ]] || return 3
-  [[ $attempt =~ ^[1-3]$ ]] || return 3
   RUN_CHECK_VARIANT=medium run_terra_case "$EVIDENCE/live/$series/$scenario/$role-$attempt" --scenarios "$scenario"
 }
 P2_CASES='r1 r3 regex-replace excel-import-sheet s1 s3 s5 date-time-iso missing-zero text-export-cp1251 outlier-sd corr-pairs n21 tree-repeat tree-no-repeat logreg-forward rest-get-plain smoothing-hp'
 P3_CASES='exports-excel partition-random sampling-random'
-# После take_terra_slot с кодом 0 и проверки процессов и профиля:
-# PAIR="$CLI_EXECUTOR_PAIR"
-# chain_series
-# node_case p3 executor exports-excel 1
-# node_case p3 executor partition-random 1
-# node_case p3 executor sampling-random 1
-# node_case p2 executor r1 1
-# node_case p2 executor r3 1
-# Перед независимым кругом: PAIR="$CLI_REVIEWER_PAIR"
-# node_case p2 reviewer r1 1
-# После конца серии, при свободном профиле: release_terra_slot
+
+desktop_series
+(( window_interrupted == 0 )) || exit 3
+if [[ $mode == baseline ]]; then exit 0; fi
+
+export LOGINOM_AI_AGENT_CLI_PROFILE="$terra_home/.local/state/loginom-terra-live/profile"
+export RUN_CHECK_MODEL=openai/gpt-6.1-terra
+unset RUN_CHECK_AUTH RUN_CHECK_VARIANT LOGINOM_AI_AGENT_RUN_CHECK_ACK_DIR
+RUNNER="$EVIDENCE/live/run-check-shared.py"
+CLI="$CLI_BUILD/bin/loginom-ai-agent-cli"
+read -r -p 'После проверки общего профиля CLI введите ready: ' ready
+[[ $ready == ready ]] && (( window_interrupted == 0 )) || exit 3
+
+PAIR="$CLI_EXECUTOR_PAIR"
+chain_rc=0
+chain_series || chain_rc=$?
+(( chain_rc <= 1 )) || exit "$chain_rc"
+for series in p3 p2; do
+  cases=$P3_CASES
+  if [[ $series == p2 ]]; then cases=$P2_CASES; fi
+  while true; do
+    read -r -p "$series [роль сценарий попытка | done]: " role scenario attempt || exit 3
+    (( window_interrupted == 0 )) || exit 3
+    if [[ $role == done ]]; then break; fi
+    if [[ ! $attempt =~ ^[1-3]$ || " $cases " != *" $scenario "* ]]; then
+      printf 'Допустимые кейсы: %s. Номер попытки 1–3.\n' "$cases" >&2
+      continue
+    fi
+    case "$role/$series" in
+      executor/*) PAIR="$CLI_EXECUTOR_PAIR" ;;
+      reviewer/p2) PAIR="$CLI_REVIEWER_PAIR" ;;
+      *) printf 'П3: executor. П2: executor или reviewer.\n' >&2; continue ;;
+    esac
+    if [[ $scenario == partition-random && ! -s ${PARTITION_DECISION:-} ]]; then
+      printf 'Для partition-random требуется запись согласования.\n' >&2
+      continue
+    fi
+    rc=0
+    node_case "$series" "$role" "$scenario" "$attempt" || rc=$?
+    (( rc <= 1 )) || exit "$rc"
+    printf '%s %s %s: %s\n' "$role" "$scenario" "$attempt" "$rc"
+  done
+done
+exit "$chain_rc"
 ```
 
-Сохранить для каждого прогона `results.json`, `summary.md`, `wait.exit`, Save/ACK, свидетельство версии файла и протокол холодной проверки. Для цепочки приложить очищенный `live-turns.jsonl` и `chat.id`. Из общего профиля брать только очищенные квитанции и журналы по ID текущего пакета и чата. Сырые каталоги остаются закрытыми. Для файлов узлов записать хеш ID чата, окно запуска и связь имени каталога `model-close-*` со стадией. Сверить отрицательные результаты, включая тип `BLOCKED`, с финальным `results.json`. Это самостоятельная серия CLI. Строку 7 закрывает полный сценарий в установленном Desktop.
+Для зачёта `bh-w401` нужны **3/3 прогонов**, в каждом **3/3 ходов**, Save каждого хода, независимая дочитка Join 24/24 после холодного открытия, подтверждённые закрытие пакета и logout у CLI и читающего runtime. Три старта получают новые пакеты и чаты. При сравнении промежуточного порта с финальным Save сохранять доказательство совпадения GUID и настроек по правилу `intermediate-port-readback`.
 
-Для всех перечисленных кейсов П2/П3 команда `node_case` задаёт `medium` как в LAB-2818. Для каждого узла и роли повторять явной командой с номером 2 или 3 до порога или пока он достижим. Зачёт требует подтверждения холодной дочитки свежего пакета, совпадения графа и данных, `package_closed=true` и `logged_out=true`. Целевые XLSX/CSV проверять независимым оракулом. Код 1 означает итоговый незачёт, инфраструктурный старт без модельной попытки отмечается отдельно с основанием. Для `partition-random` сверить `describe` до действий, оба порта и остаток восьми строк в исходнике, с неизменными заданием и ожиданиями. В случае прежнего уточнения сохранить фрагмент ответа и сравнение с 0.4.3. Для `r3` при `DEADLINE` приложить `entry_readiness`, для `r1` — `retained_draft_check` при отказе восстановления.
+В приглашении П3 вводить, например, `executor exports-excel 1`. При достижении порога или исчерпании попыток перейти к следующему кейсу. После П3 ввести `done` и выполнить П2, начиная с `executor r1 1`, затем `executor r3 1`, `executor regex-replace 1` и `executor excel-import-sheet 1`. Для независимого круга вводить `reviewer r1 1` и аналогичные строки. После П2 ввести `done`. При инфраструктурном коде 3 новые попытки в этом окне прекращаются после остановки службы. Код 1 цепочки сохраняется при завершении окна. Зачёт П2/П3 определяется по результатам всех кейсов, ролей и независимых проверок.
+
+Для каждого запуска сохранить `results.json`, `summary.md`, `start.exit` (код worker или запуска), `wait.exit` и `wait.log` (одно чтение отчёта после выхода worker), Save/ACK, свидетельство версии файла и протокол холодной проверки. Код 2 у `wait` означает, что worker оставил незавершённый результат. Для цепочки приложить очищенный `live-turns.jsonl` и `chat.id`. Из общего профиля брать только очищенные квитанции и журналы по ID текущего пакета и чата. Сырые каталоги остаются закрытыми. Для файлов узлов записать хеш ID чата, окно запуска и связь имени каталога `model-close-*` со стадией. Сверить отрицательные результаты, включая тип `BLOCKED`, с финальным `results.json`. Строку 7 закрывает полный сценарий в установленном Desktop вместе с серией CLI.
+
+Для всех перечисленных кейсов П2/П3 команда `node_case` задаёт `medium` как в LAB-2818. Для каждого узла и роли повторять явной командой с номером 2 или 3 до порога или пока он достижим. Зачёт требует подтверждения холодной дочитки свежего пакета, совпадения графа и данных, `package_closed=true` и `logged_out=true`. Целевые XLSX/CSV проверять независимым оракулом. Код 1 означает итоговый незачёт, инфраструктурный старт без модельной попытки отмечается отдельно с основанием. Для `partition-random` сверить `describe` до действий, оба порта и остаток восьми строк в исходнике, с неизменными заданием и ожиданиями. Повторное уточнение разобрать по правилу допуска строки 44. Для `r3` при `DEADLINE` приложить `entry_readiness`, для `r1` — `retained_draft_check` при отказе восстановления.
 
 В П2 приложить соответствие всех 18 кейсов 21 узлу. Совмещённые кейсы `s1` — `calculator`, `sorting`, `grouping`, а `s3` — `row-filter` и `join`. Для каждого узла приложить его результат проверки промежуточного графа/порта с ID общей попытки. В одиночных кейсах записать `r1` → `datamining-clustering`, `r3` → `datamining-linregression`, `regex-replace` → `replacement`, `excel-import-sheet` → `imports-excel`, `s5` → `transform-crosstable`, `date-time-iso` → `date-time`, `missing-zero` → `missing-values`, `text-export-cp1251` → `text-export`, `outlier-sd` → `preprocessing-elimoutlier`, `corr-pairs` → `research-corranalysis`, `n21` → `transform-slidingwindow`, `tree-repeat` → `trees-jsontotree`, `tree-no-repeat` → `trees-treetodata`, `logreg-forward` → `datamining-logregression`, `rest-get-plain` → `integration-restrequest`, `smoothing-hp` → `preprocessing-smoothing`.
 
