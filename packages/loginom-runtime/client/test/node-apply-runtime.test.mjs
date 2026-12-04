@@ -415,6 +415,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
   ['wizard','cli','output_mapping_native_port_clean'],
   ['wizard','rpc','input_mapping_native_port_save'],
   ['wizard','rpc','input_mapping_native_port_discard'],
+  ['wizard','rpc','input_mapping_native_port_lost_reply_save'],
+  ['wizard','rpc','input_mapping_native_port_lost_reply_discard'],
   ['wizard','rpc','input_mapping_native_port_closed'],
   ['wizard','cli','unchanged_recovery'],['wizard','cli','focused_cancel_recovery'],
   ['wizard','cli','reopened_after_check'],['wizard','rpc','reopened_after_check'],
@@ -431,7 +433,9 @@ test('step guard reads the original retained node window through CLI and RPC', {
   const uncaptured=fault==='password_before_recover'||fault==='large_grid_before_recover';
   const outputMapping=fault?.startsWith('output_mapping_');
   const inputMapping=fault?.startsWith('input_mapping_native_port');
-  const discardInput=fault==='input_mapping_native_port_discard';
+  const lostOpening=fault?.startsWith('input_mapping_native_port_lost_reply_');
+  const discardInput=inputMapping&&fault.endsWith('_discard');
+  const stoppedOpening=discardInput&&!lostOpening;
   const closedInput=fault==='input_mapping_native_port_closed';
   const mappingPhase=inputMapping?'input_mapping':outputMapping?'output_mapping':null;
   const observeOnly=inputMapping||fault==='output_mapping_while_journal_pending';
@@ -667,12 +671,17 @@ test('step guard reads the original retained node window through CLI and RPC', {
      wizard:{status:'observed',root_ref:'wizard'},ui:{dialogs:surface==='dialog'?[{ref:'dialog'}]:[],masks:[]},
      ...(surface==='nested'?{observation_root:{ref:'screen'}}:{})};
     openReceipt={operation_id:ref.id,action_key:ref.action_key,action_revision:'1',phase:portDirection?'port_open':'observed',
-     status:discardInput?'AMBIGUOUS':'SUCCEEDED',cleanup_complete:!discardInput,effect_possible:true,
-     output:discardInput?{verified:false,effect_possible:true,cleanup_complete:false}:output,
-     error:discardInput?{code:'OUTPUT_PORT_OPEN_UNCONFIRMED',message:'Port opening response interrupted'}:null,
-     trace:discardInput?[{event:'input_port_reserved',native_index:0,port:0,port_guid:output.port_guid},
+     status:stoppedOpening?'AMBIGUOUS':'SUCCEEDED',cleanup_complete:!stoppedOpening,effect_possible:true,
+     output:stoppedOpening?{verified:false,effect_possible:true,cleanup_complete:false}:output,
+     error:stoppedOpening?{code:'OUTPUT_PORT_OPEN_UNCONFIRMED',message:'Port opening response interrupted'}:null,
+     trace:stoppedOpening?[{event:'input_port_reserved',native_index:0,port:0,port_guid:output.port_guid},
       {event:'input_port_open_issued'},{event:'input_port_open_returned'}]:[]};
     await runCode(withBrowserReceipt('('+JSON.stringify(openReceipt)+')',options));
+    if(lostOpening){
+     ctx.operation.transportUncertain=true;
+     ctx.operation.cleanupConfirmed=false;
+     throw Error('MCP error -32001: Request timed out');
+    }
     const error=Error(inputMapping?'Export input has missing fields':outputMapping?'Required output field Cluster cannot be excluded':'UI_EPOCH_CHANGED');
     error.receipt={error:{code:inputMapping?'MISSING_EXPORT_INPUT':outputMapping?'REQUIRED_OUTPUT_FIELD':'UI_EPOCH_CHANGED'}};throw error;
    };
@@ -718,7 +727,8 @@ test('step guard reads the original retained node window through CLI and RPC', {
   f.runtime.startNodeApply(r);
   const {outcome:stopped}=await f.runtime.waitNodeApply(r.operation_id,{timeoutMs:1000});
   assert.equal(stopped.output.pending_phase,mappingPhase??'open',JSON.stringify(stopped));
-  assert.equal(stopped.error.message,inputMapping?'Export input has missing fields':outputMapping?'Required output field Cluster cannot be excluded':'UI_EPOCH_CHANGED');
+  assert.equal(stopped.error.message,lostOpening?'MCP error -32001: Request timed out'
+   :inputMapping?'Export input has missing fields':outputMapping?'Required output field Cluster cannot be excluded':'UI_EPOCH_CHANGED');
   await guard.finish('dock_node_apply',r,reply(stopped),admitted.step,signal);
   if(deletedBeforeCheck){
    await page.locator('#condition').fill('42');
@@ -742,7 +752,7 @@ test('step guard reads the original retained node window through CLI and RPC', {
      assert.equal(mappingInspections,0);
      assert.equal(output.state,'pending');
     }
-    await assert.rejects(recover,/save or discard.*Loginom wizard/);
+    if(!lostOpening)await assert.rejects(recover,/save or discard.*Loginom wizard/);
     assert.deepEqual(output.recovery_options,[]);
     assert.deepEqual(output.next_steps,[]);
     assert.match(output.next_step.instruction,/save or discard.*Loginom wizard.*Wait.*dock_operation_inspect.*same operation_id/);

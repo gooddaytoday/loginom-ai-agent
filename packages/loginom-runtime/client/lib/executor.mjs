@@ -2853,12 +2853,12 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     return onRecord(record);
   };
-  const readReceipt = async (operation,reference=operation.lastReceipt) => {
+  const readReceipt = async (operation,reference=operation.lastReceipt,signal) => {
     if (!reference) return { state: 'missing' };
     const code = `async (page) => (${browserReceipt.toString()})(page, ${JSON.stringify({ receipt_namespace: receiptNamespace,
       receipt_id: reference.id, receipt_signature: reference.signature, receipt_read: true, operation_id: operation.id })})`;
     // Leave time for the original Loginom reconnect guard to return its verdict.
-    const value = await execute(code, { timeout: filterReconnectPending(operation) ? 20000 : 10000,
+    const value = await execute(code, { timeout: filterReconnectPending(operation) ? 20000 : 10000, ...(signal?{signal}:{}),
       ...(['package.save_as','package.save_checkpoint'].includes(operation.action.action_key) ? { storageSession: 'save-reconcile' } : {}) });
     assertActionOutcome(value);
     const state = value.output;
@@ -3019,14 +3019,15 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     phase:result.status==='SUCCEEDED'?'node_ready':result.checkpoint_kind==='local_node_released'?'node_released':result.pending_phase??'node_incomplete',
     effect_possible:result.effect_possible,cleanup_complete:result.cleanup_complete,
     output:structuredClone(result),error:result.error??null,trace:[]});
-  const inspectInputPortOpening=async operation=>{
+  const inspectInputPortOpening=async(operation,signal)=>{
     if(!operation.transportUncertain||!isRecoverableInputOpening(operation))return;
     running=true;
     try{
       // A lost MCP reply can leave a completed browser receipt. Inspection
       // settles transport only; release still has to prove the quiet graph and
       // rebind and close the port wizard if it is open.
-      const state=await readReceipt(operation).catch(()=>null);
+      const state=await readReceipt(operation,operation.lastReceipt,signal).catch(()=>null);
+      signal?.throwIfAborted();
       if(state?.state!=='completed'||!settledRecoverableInputOpening(operation,state.receipt))return;
       await remember(operation,'receipt_recovered',state.receipt);
       operation.transportUncertain=false;
@@ -3839,6 +3840,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     }
     if (operationId && !operation) throw new Error('Operation is not known in this session');
     if (!operation || pending !== operation) return view(operation);
+    // The browser receipt can settle transport while the host write is still pending.
+    if(observeOnly&&operation.transportUncertain&&!running&&!leased&&!nodeJobs.busy)
+      await inspectInputPortOpening(operation,signal);
     const outcome=observeOnly?undefined:await reconcilePending(signal);
     let draftCheckUnavailable=false;
     if(retainedWorkspace&&pending===operation&&operation.action.capability==='node.apply'&&!operation.transportUncertain

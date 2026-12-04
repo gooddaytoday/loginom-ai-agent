@@ -216,7 +216,7 @@ async function stoppedRuntime(phase,{browserRecovery=false,blocked=false,record=
 
 for(const lostOpening of ['completed','wizard','running','foreign'])test('public export recovery after a lost input-port reply: '+lostOpening,async()=>{
  const f=await stoppedRuntime('input_mapping',{lostOpening});
- const advice=(await f.runtime.inspect({operationId:'apply-export'})).output;
+ const advice=(await f.runtime.inspect({operationId:'apply-export',observeOnly:true})).output;
  assert.equal(advice.state,'pending');
  if(['completed','wizard'].includes(lostOpening)){
   assert.deepEqual(advice.recovery_options,['abandon_operation']);
@@ -227,6 +227,7 @@ for(const lostOpening of ['completed','wizard','running','foreign'])test('public
   assert.equal(f.runtime.hasUnsettledWork(),false);
   f.runtime.assertPreparationAllowed();
  }else{
+  assert.equal(advice.effect_state,'unknown');
   assert.deepEqual(advice.recovery_options,[]);
   await assert.rejects(f.runtime.recover('apply-export',{strategy:'abandon_operation',recoveryOperationId:'release-export'}),/unconfirmed/);
   assert.equal(f.runtime.hasUnsettledWork(),true);
@@ -263,7 +264,7 @@ const recoverClosedExport=async f=>{
 for(const missingDraft of [false,true])test('LAB-2875 keeps the edited input wizard after a lost opening reply, missing snapshot='+missingDraft,async()=>{
  const f=await stoppedRuntime('input_mapping',{lostOpening:'opened',missingDraft,browserRecovery:true});
  f.state.draft='manual value';
- const {output}=await f.runtime.inspect({operationId:'apply-export'});
+ const {output}=await f.runtime.inspect({operationId:'apply-export',observeOnly:true});
  assert.deepEqual(output.recovery_options,[]);
  assert.deepEqual(output.retained_draft_check,{status:'changed',check:missingDraft?'snapshot_missing':'wizard_input_event'});
  await assert.rejects(abandonExport(f,'keep-edited-draft'),/save or discard.*Loginom wizard/);
