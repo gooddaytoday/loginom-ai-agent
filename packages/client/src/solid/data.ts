@@ -53,7 +53,7 @@ import {
 } from "../promise"
 import { createStore, produce, reconcile, unwrap } from "solid-js/store"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
-import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
 
 export type DataSessionStatus = "idle" | "running"
 /**
@@ -377,11 +377,19 @@ const DELETED_SESSION_LIMIT = 512
 
 export function createData(config: CreateDataInput) {
   const api = config.api
+  const deferredRefreshes: (() => Promise<unknown>)[] = []
   let disposed = false
-  onCleanup(() => (disposed = true))
+  onCleanup(() => {
+    disposed = true
+    deferredRefreshes.length = 0
+  })
 
   function refresh(load: () => Promise<unknown>) {
-    if (disposed || (config.connection && config.connection.status() !== "connected")) return
+    if (disposed) return
+    if (config.connection && config.connection.status() !== "connected") {
+      deferredRefreshes.push(load)
+      return
+    }
     void load().catch(refreshFailed)
   }
 
@@ -923,6 +931,8 @@ export function createData(config: CreateDataInput) {
   function handleEvent(event: OpenCodeEvent) {
     switch (event.type) {
       case "server.connected": {
+        // The handshake can still be queued when its stream disconnects.
+        if (config.connection && config.connection.status() !== "connected") return
         const updates = new Map<string, DataSessionStatus | undefined>()
         activeUpdates = updates
         refresh(() =>
@@ -2509,8 +2519,12 @@ export function createData(config: CreateDataInput) {
   }
 
   createEffect(() => {
-    if (config.connection?.status() === "connected") return
-    sync.invalidate()
+    if (config.connection?.status() !== "connected") {
+      sync.invalidate()
+      return
+    }
+    // Old stream events can invalidate data before the next connection is ready to read it.
+    untrack(() => deferredRefreshes.splice(0).forEach(refresh))
   })
 
   onCleanup(
