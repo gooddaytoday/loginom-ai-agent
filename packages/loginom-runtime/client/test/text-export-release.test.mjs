@@ -142,9 +142,11 @@ async function stoppedRuntime(phase,{browserRecovery=false,blocked=false,record=
   targetOrigin:'http://test',targetBuild:'7.4.2',onRecord:async e=>{events.push(e);return record(e);},
   retainedWorkspace:{origin:'http://test',pathname:'/app',expectedBuild:'7.4.2',sessionId:'session'},
   execute:async code=>{
-   if(code.includes("action_key:'workspace.step'")&&code.includes('verifyRetainedDraft'))
-    return {status:'SUCCEEDED',output:{draft:state.open&&state.capturedDraft!==undefined
-     ?state.draft===state.capturedDraft||'RETAINED_DRAFT_CHANGED':false}};
+   if(code.includes("action_key:'workspace.step'")&&code.includes('verifyRetainedDraft')){
+    const draft=!state.open?false:state.capturedDraft===undefined?'snapshot_missing'
+     :state.draft===state.capturedDraft||'wizard_input_event';
+    return {status:'SUCCEEDED',output:{draft}};
+   }
    if(state.blocked)throw Error('Blocking dialog');
    const step=events.find(e=>e.phase==='node_step_prepared'&&e.action.verb==='open_input_port');
    const port={...node,direction:'input',port:0,native_index:0,port_guid:'input',opening_operation_id:step?.internal_operation_id};
@@ -261,15 +263,17 @@ const recoverClosedExport=async f=>{
 for(const missingDraft of [false,true])test('LAB-2875 keeps the edited input wizard after a lost opening reply, missing snapshot='+missingDraft,async()=>{
  const f=await stoppedRuntime('input_mapping',{lostOpening:'opened',missingDraft,browserRecovery:true});
  f.state.draft='manual value';
- assert.deepEqual((await f.runtime.inspect({operationId:'apply-export'})).output.recovery_options,['abandon_operation']);
- const refused=await abandonExport(f,'keep-edited-draft');
- assert.equal(refused.error?.code,'NODE_RELEASE_REFUSED',JSON.stringify(refused));
+ const {output}=await f.runtime.inspect({operationId:'apply-export'});
+ assert.deepEqual(output.recovery_options,[]);
+ assert.deepEqual(output.retained_draft_check,{status:'changed',check:missingDraft?'snapshot_missing':'wizard_input_event'});
+ await assert.rejects(abandonExport(f,'keep-edited-draft'),/save or discard.*Loginom wizard/);
  assert.equal(f.state.open,true);
  assert.equal(f.state.draft,'manual value');
  assert.equal(f.runtime.hasUnsettledWork(),true);
  assert.equal((await f.runtime.browserRecoveryHandoff('apply-export')).stopped,false);
  f.state.open=false;
- assert.equal((await abandonExport(f,'after-user-close')).status,'SUCCEEDED');
+ assert.equal(await f.runtime.settleEditedDraft('apply-export',f.graph,AbortSignal.timeout(1000),async()=>true),'partial_effect');
+ assert.equal((await f.runtime.inspect({operationId:'apply-export',observeOnly:true})).output.state,'resolved');
  assert.equal(f.runtime.hasUnsettledWork(),false);
  assert.deepEqual(f.calls,['open_input_port']);
 });

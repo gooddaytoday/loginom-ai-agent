@@ -3315,14 +3315,18 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     if(operation)operation.retainedDraftChanged??=check;
   };
   const draftReceiptKey=reference=>receiptNamespace+'/'+reference.id;
-  const readRetainedDraft=(key,signal,state)=>{
+  const readRetainedDraft=(key,signal,state,inputOpening)=>{
     const binding=state?.node?{document_id:state.request.document_id,workflow_ref:state.request.workflow_ref,node:state.node}:null;
     const code=`async page=>{
       let draft=await page.evaluate(${verifyRetainedDraft.toString()},${JSON.stringify({key})});
       const binding=${JSON.stringify(binding)};
-      if(draft===false&&binding){
+      if(binding&&(draft===false||draft==='window_identity'&&${inputOpening})){
         const node=await (${readPreparedNodeContext.toString()})(page,binding);
-        if(node?.verified===true&&node.surface==='wizard')draft='snapshot_missing';
+        if(node?.verified===true){
+          if(draft===false&&node.surface==='wizard')draft='snapshot_missing';
+          // A manual Close can leave the original input opening ready for graph-only release.
+          if(draft==='window_identity'&&node.surface==='graph'&&node.locked===false)draft=false;
+        }
       }
       return {status:'SUCCEEDED',action_key:'workspace.step',action_revision:'1',
         phase:'observed',effect_possible:false,error:null,trace:[],output:{draft}};
@@ -3330,18 +3334,11 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     return execute(code,{timeout:6000,signal}).catch(()=>null);
   };
   const checkDraftBeforeRelease=async(operation,signal)=>{
-    const opening=operation.inputOpeningRelease?.reference??operation.lastReceipt;
-    if(!operation.retainedDraftChanged&&opening?.action_key==='node.input_port.open.internal'){
-      if(!retainedWorkspace)return;
-      const key=draftReceiptKey(opening),checked=await readRetainedDraft(key,signal);
-      signal?.throwIfAborted();
-      // The input release driver may still verify a graph after manual Close.
-      if(checked?.status==='SUCCEEDED'&&checked.output?.draft===true)return key;
-      return;
-    }
-    if(!operation.retainedDraftChanged&&retainedWorkspace&&['ui.act','node.output_port.open.internal'].includes(operation.lastReceipt?.action_key)){
-      const key=draftReceiptKey(operation.lastReceipt);
-      const checked=await readRetainedDraft(key,signal,operation.nodeApply);
+    const reference=operation.inputOpeningRelease?.reference??operation.lastReceipt;
+    const inputOpening=reference?.action_key==='node.input_port.open.internal';
+    if(!operation.retainedDraftChanged&&retainedWorkspace&&(inputOpening||['ui.act','node.output_port.open.internal'].includes(reference?.action_key))){
+      const key=draftReceiptKey(reference);
+      const checked=await readRetainedDraft(key,signal,operation.nodeApply,inputOpening);
       signal?.throwIfAborted();
       const draft=checked?.output?.draft;
       if(checked?.status!=='SUCCEEDED'||draft===undefined)throw Error('The retained Loginom draft could not be checked before release');
@@ -3363,7 +3360,9 @@ export function createActionRuntime({ pinned, execute, artifactStore, allowCandi
     running=true;
     try{
       const browser=await readReceipt(operation);
-      if(browser?.state!=='completed'||browser.receipt.cleanup_complete!==true||!await verifyWindow()||signal.aborted)return false;
+      if(browser?.state!=='completed'
+        ||browser.receipt.cleanup_complete!==true&&!settledRecoverableInputOpening(operation,browser.receipt)
+        ||!await verifyWindow()||signal.aborted)return false;
       const releasePending=operation.inputOpeningRelease||isRecoverableInputOpening(operation)
         ?operation.nodeApplyDrivers?.recoveryReleasePending
         :()=>({verified:true,cleanup_complete:true,node_context:node,cleanup:{},
