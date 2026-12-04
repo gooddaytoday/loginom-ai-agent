@@ -2,6 +2,7 @@ import { app } from "electron"
 import updater from "electron-updater"
 import { Effect, Exit, Scope } from "effect"
 import { join } from "node:path"
+import { writeFileSync } from "node:fs"
 import { NetworkMode } from "@loginom-ai-agent/product/network-mode"
 import { createWslReleaseDownloader } from "../../../../gui-plugins/src/loginom-gui/wsl-transport"
 import { readUpdateSettings } from "../../../../gui-plugins/src/update-feed"
@@ -38,6 +39,11 @@ async function exercise() {
 
   app.setPath("downloads", join(root, "downloads"))
   updater.autoUpdater.forceDevUpdateConfig = true
+
+  if (mode === "AppImage-late")
+    updater.autoUpdater.once("update-downloaded", () =>
+      writeFileSync(join(root, "loginom-ai-agent.jsonc"), '{"network":"device"}'),
+    )
   const scope = Scope.makeUnsafe()
 
   try {
@@ -57,6 +63,12 @@ async function exercise() {
 
 void exercise().then(
   () => {
+    if (mode?.endsWith("-continue")) {
+      console.log("Update completed")
+
+      return app.exit(0)
+    }
+
     console.error("Update unexpectedly completed")
     app.exit(1)
   },

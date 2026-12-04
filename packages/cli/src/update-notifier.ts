@@ -1,7 +1,6 @@
 export * as UpdateNotifier from "./update-notifier"
 
 import { addAbortListener } from "node:events"
-import { isDeepStrictEqual } from "node:util"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { policyPath } from "@loginom-ai-agent/loginom-host/admin-policy"
@@ -65,14 +64,17 @@ export async function notify(input: {
     AbortSignal.timeout(input.timeout ?? 2500),
     ...(input.signal ? [input.signal] : []),
   ])
+  let attempt: { marker: string; now: number; signal: AbortSignal; changed: Error } | undefined
   try {
     const current = input.current ?? LOGINOM_AI_AGENT_VERSION
     if (!releaseVersion(current)) return
     const platform = input.platform ?? process.platform
-    const policy = await readSettings(input.policyFile ?? policyPath(platform, env), signal)
+    const file = input.policyFile ?? policyPath(platform, env)
+    const profileSettings = path.join(input.config, "updates.json")
+    const policy = await readSettings(file, signal)
     if (policy.updates === "off") return
     const network = await NetworkMode.read(input.config)
-    const config = await readSettings(path.join(input.config, "updates.json"), signal)
+    const config = await readSettings(profileSettings, signal)
     const channel = policy.channel ?? config.channel ?? "stable"
     if (channel !== "stable" && channel !== "unstable") return
     const base = new URL(`${feed.replace(/\/+$/, "")}/${channel}/`)
@@ -82,15 +84,22 @@ export async function notify(input: {
     const previous = await readSettings(marker, signal).catch(() => ({ checkedAt: undefined }))
     const now = input.now ?? Date.now()
     if (typeof previous.checkedAt === "number" && now - previous.checkedAt < day) return
-    const { parseUpdateAdminPolicy } = await import("@loginom-ai-agent/product/update-policy")
+    const { parseUpdateAdminPolicy, parseUpdateFeed } = await import("@loginom-ai-agent/product/update-policy")
     const selectedPolicy = parseUpdateAdminPolicy(policy)
     if (network === "device" || selectedPolicy.network === "device") return
 
-    const file = input.policyFile ?? policyPath(platform, env)
+    const policyFeed = (url: string | undefined) => url && parseUpdateFeed(url).href
+    const selectedFeed = policyFeed(selectedPolicy.feedUrl)
     const changed = Error("LOGINOM_UPDATE_SOURCES_CHANGED")
     using watch = NetworkMode.watchChanges(async () => {
       const current = parseUpdateAdminPolicy(await readSettings(file, signal))
-      return isDeepStrictEqual(current, selectedPolicy) && (await NetworkMode.read(input.config)) === network
+      const mode = await NetworkMode.read(input.config)
+      if (mode === "device" || current.network === "device" || current.updates === "off") return false
+
+      const currentChannel = current.channel ?? (await readSettings(profileSettings, signal)).channel ?? "stable"
+      const currentFeed = policyFeed(current.feedUrl)
+      return currentChannel === channel && (currentFeed === selectedFeed ||
+        (currentFeed !== undefined && new URL(channel + "/", currentFeed).href === base.href))
     }, signal, changed)
 
     const get = async (name: string, limit: number) => {
@@ -99,19 +108,11 @@ export async function notify(input: {
     }
 
     await watch.check()
-    const { bytes, signature } = await (async () => {
-      try {
-        // Bun fetch uses the same HTTP(S)_PROXY / NO_PROXY environment as the rest of the CLI.
-        const bytes = await get("cli.json", 64 * 1024)
-        const signature = await get("cli.json.sig", 1024)
-        await watch.check()
-        return { bytes, signature }
-      } finally {
-        // Throttle genuine attempts, including transport failures. A policy cancellation leaves no marker.
-        if (watch.signal.reason !== changed)
-          await fs.writeFile(marker, JSON.stringify({ checkedAt: now }), { mode: 0o600 })
-      }
-    })()
+    attempt = { marker, now, signal: watch.signal, changed }
+    // Bun fetch uses the same HTTP(S)_PROXY / NO_PROXY environment as the rest of the CLI.
+    const bytes = await get("cli.json", 64 * 1024)
+    const signature = await get("cli.json.sig", 1024)
+    await watch.check()
     if (!verifyUpdateSignature(bytes, signature.toString("utf8"), input.publicKeys)) return
 
     const manifest: unknown = JSON.parse(bytes.toString("utf8"))
@@ -143,6 +144,9 @@ export async function notify(input: {
   } catch {
     // Network, signature, policy, and storage failures never affect the command or its output.
   } finally {
+    // Record completed checks and transport failures. A policy cancellation leaves no marker.
+    if (attempt && attempt.signal.reason !== attempt.changed)
+      await fs.writeFile(attempt.marker, JSON.stringify({ checkedAt: attempt.now }), { mode: 0o600 }).catch(() => undefined)
     controller.abort()
   }
 }

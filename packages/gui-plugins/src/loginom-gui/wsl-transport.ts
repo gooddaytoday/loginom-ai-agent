@@ -55,7 +55,7 @@ async function fetchWslRelease(input: ReleaseInput, active: Set<DownloadWatch>, 
       signal,
       sources,
       get: async (url, source) => {
-        await watch.check()
+        await watch.select(source)
 
         return new Promise<Response>((resolve, reject) => {
           const request = updateRequest(url, transport, source, (auth, callback) => {

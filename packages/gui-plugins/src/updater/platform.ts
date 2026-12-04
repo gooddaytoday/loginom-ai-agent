@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process"
 import { addAbortListener } from "node:events"
+import { rm } from "node:fs/promises"
 import { promisify } from "node:util"
 import { app, autoUpdater, shell, type AuthInfo } from "electron"
 import pkg from "electron-updater"
+import { DownloadedUpdateHelper } from "electron-updater/out/DownloadedUpdateHelper.js"
 import { Effect, Match } from "effect"
 import { Product } from "@loginom-ai-agent/product"
 import { redactUpdateMessage } from "@loginom-ai-agent/product/update-signature"
@@ -125,7 +127,7 @@ export const make = Effect.fn("Updater.platform")(function* (
       file,
       currentVersion,
       read: async (url, timeout, source) => {
-        await watch.check()
+        await watch.select(source)
 
         return readUpdateBytes(
           url,
@@ -210,6 +212,7 @@ export const make = Effect.fn("Updater.platform")(function* (
               selected,
               fallback: () => load(settings.sources.filter((source) => source.kind !== "github"), watch),
               download: async (target) => {
+                await watch.select(target.source)
                 const next = target === selected ? candidate : await checkAutomaticUpdate(updateClient, target, preferArm64)
 
                 if (!next?.cancellationToken) throw Error("LOGINOM_UPDATE_MANIFEST_MISMATCH")
@@ -224,7 +227,11 @@ export const make = Effect.fn("Updater.platform")(function* (
 
                   return files
                 } catch (error) {
-                  watch.signal.throwIfAborted()
+                  if (watch.signal.aborted) {
+                    await discardPendingUpdate()
+                    watch.signal.throwIfAborted()
+                  }
+
                   throw error
                 } finally {
                   cancel[Symbol.dispose]()
@@ -249,8 +256,10 @@ export const make = Effect.fn("Updater.platform")(function* (
                   const installer = await downloadSignedUpdate({
                     selected: target.selected,
                     fallback: () => load(settings.sources.filter((source) => source.kind !== "github"), watch),
-                    download: (release) =>
-                      downloadInstaller({
+                    download: async (release) => {
+                      await watch.select(release.source)
+
+                      return downloadInstaller({
                         directory: app.getPath("downloads"),
                         url: release.url(target.file.url),
                         sha512: target.file.sha512,
@@ -259,7 +268,8 @@ export const make = Effect.fn("Updater.platform")(function* (
                         login,
                         signal: watch.signal,
                         check: watch.check,
-                      }),
+                      })
+                    },
                   })
 
                   shell.showItemInFolder(installer)
@@ -271,6 +281,15 @@ export const make = Effect.fn("Updater.platform")(function* (
     installAndRestart,
   } satisfies Platform
 })
+
+async function discardPendingUpdate() {
+  // electron-updater 6.8.9 can resolve after publishing the pending file and metadata.
+  const helper = Object.getOwnPropertyDescriptor(updateClient, "downloadedUpdateHelper")?.value
+
+  if (!(helper instanceof DownloadedUpdateHelper)) return
+  await helper.clear()
+  await rm(helper.cacheDirForPendingUpdate, { recursive: true, force: true, maxRetries: 3 })
+}
 
 // The NSIS installer unpacks the update beside the install directory while the app keeps running, so the
 // install after the restart moves one directory into place instead of decompressing the whole app. When this

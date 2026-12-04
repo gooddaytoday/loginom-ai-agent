@@ -85,14 +85,27 @@ export function watchDesktopDownloads(
   signal: AbortSignal,
   automatic: boolean,
 ) {
-  return NetworkMode.watchChanges(async () => {
+  let source: UpdateSource | undefined
+
+  const allowed = (current: DesktopUpdateSettings, candidate: UpdateSource) =>
+    current.sources.some((item) => isDeepStrictEqual(item, candidate))
+
+  const watch = NetworkMode.watchChanges(async () => {
     const current = await read()
 
     return current !== undefined &&
       (!automatic || current.enabled) &&
-      current.network === selected.network &&
-      isDeepStrictEqual(current.sources, selected.sources)
+      (source ? allowed(current, source) : selected.sources.some((candidate) => allowed(current, candidate)))
   }, signal, Error("LOGINOM_UPDATE_SOURCES_CHANGED"))
+
+  return {
+    ...watch,
+    select(candidate: UpdateSource) {
+      source = candidate
+
+      return watch.check()
+    },
+  }
 }
 
 export function readUpdateSettings(input: {

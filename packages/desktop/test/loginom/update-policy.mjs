@@ -78,7 +78,7 @@ test(
       { cwd: desktop },
     )
 
-    for (const scenario of ["manifest", "redirect", "deb", "AppImage", "wsl", "wsl-redirect"]) {
+    for (const scenario of ["manifest", "redirect", "deb", "AppImage", "wsl", "wsl-redirect", "AppImage-late", "AppImage-continue", "wsl-continue"]) {
       await t.test(scenario, { timeout: 12_000 }, async () => {
         const profile = await mkdtemp(join(root, "p-"))
         const policy = join(profile, "policy.json")
@@ -90,7 +90,10 @@ test(
           await rename(file + ".new", file)
         }
 
-        const installer = `loginom-ai-agent-${version}-linux-x64.${scenario}`
+        const appImage = scenario.startsWith("AppImage")
+        const continued = scenario.endsWith("-continue")
+        const late = scenario === "AppImage-late"
+        const installer = `loginom-ai-agent-${version}-linux-x64.${appImage ? "AppImage" : scenario}`
         const release = `/updates/releases/${version}/`
         const asset = `releases/${version}/${installer}`
         const manifest = `version: ${version}\nminSupportedVersion: 2.0.0\nfiles:\n  - url: ${asset}\n    sha512: ${digest}\npath: ${asset}\nsha512: ${digest}\n`
@@ -105,7 +108,7 @@ test(
             : [manifestPath, manifestPath + ".sig", release + (wsl ? archive : installer)]
         const server = createServer({ key: await readFile(key), cert: await readFile(cert) })
         const partial =
-          scenario === "deb" ? "**/.download" : scenario === "AppImage" ? "**/temp-*.AppImage" : "cli.tar.gz"
+          scenario === "deb" ? "**/.download" : appImage ? "**/temp-*.AppImage" : "cli.tar.gz"
 
         server.on("request", (request, response) => {
           const path = request.url
@@ -113,6 +116,15 @@ test(
           if (path === manifestPath && redirects) {
             void mutate(policy, { network: "device" }).then(
               () => response.writeHead(302, { Location: manifestPath + ".redirect" }).end(),
+              (error) => response.destroy(error),
+            )
+            return
+          }
+          if (path === expected.at(-1) && (late || continued)) {
+            if (late) return response.end(fixture)
+            response.write(fixture.slice(0, 3))
+            void mutate(join(profile, "loginom-ai-agent.jsonc"), { network: "online" }).then(
+              () => response.end(fixture.slice(3)),
               (error) => response.destroy(error),
             )
             return
@@ -142,6 +154,7 @@ test(
         await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
         const feed = `https://127.0.0.1:${server.address().port}/updates/`
         await mutate(policy, { feedUrl: feed })
+        if (continued) await mutate(join(profile, "loginom-ai-agent.jsonc"), { network: "intranet" })
         try {
           const { stdout, stderr } = await run(
             require("electron"),
@@ -165,23 +178,31 @@ test(
                 XDG_DATA_HOME: profile,
                 XDG_STATE_HOME: profile,
                 TEST_UPDATE_SCENARIO: scenario,
-                ...(scenario === "AppImage" && { APPIMAGE: join(profile, "old.AppImage") }),
+                ...(appImage && { APPIMAGE: join(profile, "old.AppImage") }),
               },
             },
           )
+          assert.deepEqual(paths, expected)
+          if (continued) {
+            assert.match(stdout, /Update completed/, stderr)
+            const file = wsl ? "cli.tar.gz" : `**/${installer}`
+            const [downloaded] = await Array.fromAsync(glob(file, { cwd: profile }))
+            assert.equal(await readFile(join(profile, downloaded), "utf8"), fixture)
+            return
+          }
           assert.match(
             stdout,
             /LOGINOM_UPDATE_SOURCES_CHANGED/,
             `Policy changed during the body: ${changed}\nRequests: ${paths.join(", ")}\n${stdout}\n${stderr}`,
           )
-          if (!redirects)
+          if (!redirects && !late)
             await Promise.race([
               disconnected.promise,
               delay(1000).then(() => assert.fail("Update connection stayed open")),
             ])
-          assert.deepEqual(paths, expected)
           assert.deepEqual(await Array.fromAsync(glob(partial, { cwd: profile })), [])
           assert.deepEqual(await Array.fromAsync(glob(`**/${installer}`, { cwd: profile })), [])
+          assert.deepEqual(await Array.fromAsync(glob("**/update-info.json", { cwd: profile })), [])
         } finally {
           server.closeAllConnections()
           await new Promise((resolve) => server.close(resolve))

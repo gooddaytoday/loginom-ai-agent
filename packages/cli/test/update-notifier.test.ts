@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { generateKeyPairSync, sign } from "node:crypto"
+import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -427,6 +428,44 @@ describe("signed CLI update notifier", () => {
     } finally {
       await server.stop(true)
     }
+  })
+
+  test.each(["profile", "policy"])("continues from the same feed after a permitted %s change", async (change) => {
+    await using f = await fixture()
+    const profile = path.join(f.input.config, "loginom-ai-agent.jsonc")
+    const feed = { feedUrl: f.input.feed }
+    await fs.writeFile(profile, JSON.stringify({ network: change === "profile" ? "intranet" : "online" }))
+    await fs.writeFile(f.input.policyFile, JSON.stringify(change === "policy" ? { ...feed, network: "online" } : feed))
+
+    await UpdateNotifier.notify({
+      ...f.input,
+      request: async (url, init) => {
+        const response = await f.input.request(url, init)
+        if (url.pathname.endsWith("/cli.json")) {
+          if (change === "profile") await fs.writeFile(profile, '{"network":"online"}')
+          else await fs.writeFile(f.input.policyFile, JSON.stringify(feed))
+        }
+        return response
+      },
+    })
+    expect(f.requests).toEqual(["/feed/stable/cli.json", "/feed/stable/cli.json.sig"])
+    expect(f.output).toHaveLength(1)
+  })
+
+  test("publishes a permitted notice before storing its daily marker", async () => {
+    await using f = await fixture()
+    const marker = path.join(f.input.data, "update-notifier.json")
+    const markerDuringNotice: boolean[] = []
+
+    await UpdateNotifier.notify({
+      ...f.input,
+      write: (text) => {
+        markerDuringNotice.push(existsSync(marker))
+        f.input.write(text)
+      },
+    })
+    expect(markerDuringNotice).toEqual([false])
+    expect(existsSync(marker)).toBe(true)
   })
 
   test("an already aborted invocation does not start a check", async () => {
