@@ -124,11 +124,13 @@ for (const scenario of scenarios) {
         settings: { general: { newTimeline: scenario.newTimeline, timelineDetail: timelinePresets[2].value } },
       },
     })
+
     const stale = await holdRoute(
       page,
       ({ origin, pathname }) => origin === SERVER && pathname === `/api/session/${sessionID}/form`,
       { method: "GET" },
     )
+
     await page.goto(sessionHref(sessionID))
     const formRequest = await stale.arrived
     await transport.waitForConnection()
