@@ -68,7 +68,14 @@ test("checks the entire multiline quote or code block and rejects longer paths i
   expect(verifyCopy(csv, folder, files, `${block(`${full} backup`)}\nКопия: ${full}.`)).toEqual([])
   expect(verifyCopy(csv, folder, files, `«\n\n    ${full}\n\nbackup\n»`))
     .toContain("copy path missing from final reply")
-  expect(verifyCopy(csv, folder, files, ["- Пример", "", "    ```", `    ${full}`].join("\n")))
+  const nested = ["- Пример", "", "    ```", `    ${full}`]
+  expect(verifyCopy(csv, folder, files, [...nested, "    ```"].join("\n"))).toEqual([])
+  expect(verifyCopy(csv, folder, files, [...nested, "```"].join("\n")))
+    .toContain("copy path missing from final reply")
+  expect(verifyCopy(csv, folder, files, nested.join("\n")))
+    .toContain("copy path missing from final reply")
+  const listBlock = ["- Готово", "", "- Результат", "    ### Путь копии", `        ${full}`, "        backup"]
+  expect(verifyCopy(csv, folder, files, listBlock.join("\n")))
     .toContain("copy path missing from final reply")
 })
 
