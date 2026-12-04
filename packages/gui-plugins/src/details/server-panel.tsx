@@ -48,6 +48,7 @@ import {
   type FlyoutAnchor,
   type FlyoutEvent,
   type FlyoutState,
+  type Point,
   type Service,
 } from "./flyout-machine"
 import {
@@ -178,11 +179,8 @@ function ServiceMenu(props: ServiceProps & { mobile?: boolean; name: string; mcp
   const scrollers: Partial<Record<Service, HTMLElement>> = {}
   let flyout: HTMLDivElement | undefined
   let surface: HTMLDivElement | undefined
-  // The flyout's containing block in the viewport, measured when a list opens and on scroll or resize, so pointer
-  // moves never read layout.
-  const bounds = { left: 0, right: 0, top: 0 }
-  // The two latest pointer positions at least 2px apart, which give the pointer's heading.
-  const trail = { x: 0, y: 0, px: 0, py: 0 }
+  let pointerX: number | undefined
+  let pointerDirection: "left" | "right" | undefined
   let aimTimer: ReturnType<typeof setTimeout> | undefined
 
   // Places the flyout beside a row: where the row sits in the containing block, and the room around it. Undefined
@@ -193,10 +191,6 @@ function ServiceMenu(props: ServiceProps & { mobile?: boolean; name: string; mcp
 
     if (!row || !box || !surface) return
     const base = box.getBoundingClientRect()
-
-    bounds.left = base.left
-    bounds.right = base.right
-    bounds.top = base.top
 
     return {
       row: row.getBoundingClientRect().top - base.top,
@@ -223,10 +217,17 @@ function ServiceMenu(props: ServiceProps & { mobile?: boolean; name: string; mcp
     next.effects.forEach((effect) => {
       if (effect.type === "schedule-aim") {
         clearTimeout(aimTimer)
-        aimTimer = setTimeout(
-          () => dispatch({ type: "aim.due", attempt: effect.attempt, anchor: measure(effect.target) }),
-          effect.delayMs,
-        )
+        aimTimer = setTimeout(() => {
+          const current = untrack(flyoutState)
+
+          if (current.status !== "aiming" || current.attempt !== effect.attempt) return
+
+          dispatch({
+            type: "aim.due",
+            attempt: effect.attempt,
+            anchor: current.target ? measure(current.target) : undefined,
+          })
+        }, effect.delayMs)
       }
 
       if (effect.type === "cancel-aim") clearTimeout(aimTimer)
@@ -252,49 +253,59 @@ function ServiceMenu(props: ServiceProps & { mobile?: boolean; name: string; mcp
     surface.style.removeProperty("transition")
   }
 
+  const trackPointerX = (x: number) => {
+    // A vertical movement preserves the last horizontal direction, as in Kobalte submenus.
+    if (pointerX !== undefined && x !== pointerX) pointerDirection = x < pointerX ? "left" : "right"
+    pointerX = x
+  }
+
   // Moving between rows switches at once, except while the pointer heads for the open flyout across other rows.
   const hover = (event: PointerEvent) => {
     if (event.pointerType === "touch") return
 
-    if (Math.hypot(event.clientX - trail.x, event.clientY - trail.y) >= 2) {
-      trail.px = trail.x
-      trail.py = trail.y
-      trail.x = event.clientX
-      trail.y = event.clientY
-    }
-
-    const current = active()
+    trackPointerX(event.clientX)
+    const state = flyoutState()
 
     // A closed flyout opens when the pointer enters a row, so a pointer resting where Escape closed it stays put.
-    if (!current) return
+    if (state.status !== "open" && state.status !== "aiming") return
     const target = event.target
 
     const service =
       target instanceof Node ? services.find((item) => rows[item.type]?.contains(target))?.type : undefined
 
-    const heading = !!service && service !== current && aiming(event)
+    const aiming = state.status === "aiming" && insideTriangle({ x: event.clientX, y: event.clientY }, ...state.area)
 
     dispatch({
       type: "row.moved",
       service,
-      aiming: heading,
-      anchor: service && service !== current && !heading ? measure(service) : undefined,
+      aiming,
+      anchor: service && service !== state.service && !aiming ? measure(service) : undefined,
     })
   }
 
-  // Whether the pointer's last step points into the open flyout: inside the triangle from its previous position to
-  // the flyout's near edge.
-  const aiming = (event: PointerEvent) => {
-    // The flyout sits against the containing block's inline start, where it is heading rather than where it is.
-    const edge = ctx.locale.direction() === "rtl" ? bounds.right : bounds.left
-    const top = bounds.top + offset()
+  const leaveRow = (service: Service, event: PointerEvent) => {
+    if (event.pointerType === "touch" || active() !== service || !surface) return
 
-    return insideTriangle(
-      { x: event.clientX, y: event.clientY },
-      { x: trail.px, y: trail.py },
-      { x: edge, y: top - 8 },
-      { x: edge, y: top + height() + 8 },
-    )
+    // pointerleave arrives before the corresponding pointermove.
+    trackPointerX(event.clientX)
+    const rtl = ctx.locale.direction() === "rtl"
+    if (pointerDirection !== (rtl ? "right" : "left")) return
+
+    // Keep the departure point and near edge fixed so small corrections can stay in the same corridor.
+    const rect = surface.getBoundingClientRect()
+    const edge = rtl ? rect.left : rect.right
+    const departureX = event.clientX + (rtl ? -5 : 5)
+    if (rtl ? departureX >= edge : departureX <= edge) return
+
+    dispatch({
+      type: "row.left",
+      service,
+      area: [
+        { x: departureX, y: event.clientY },
+        { x: edge, y: rect.top - 8 },
+        { x: edge, y: rect.bottom + 8 },
+      ],
+    })
   }
 
   const keydown = (event: KeyboardEvent) => {
@@ -359,7 +370,10 @@ function ServiceMenu(props: ServiceProps & { mobile?: boolean; name: string; mcp
       const remeasure = () => {
         const service = active()
 
-        if (service) dispatch({ type: "remeasured", anchor: measure(service) })
+        if (!service) return
+
+        dispatch({ type: "aim.cancelled" })
+        dispatch({ type: "remeasured", anchor: measure(service) })
       }
 
       const escape = (event: KeyboardEvent) => {
@@ -467,6 +481,7 @@ function ServiceMenu(props: ServiceProps & { mobile?: boolean; name: string; mcp
                       anchor: measure(service.type),
                     })
                   }}
+                  onPointerLeave={(event) => leaveRow(service.type, event)}
                   onClick={(event) =>
                     dispatch({
                       type: "row.activated",
@@ -1214,8 +1229,6 @@ function focusables(root: HTMLElement) {
     ),
   ]
 }
-
-type Point = { x: number; y: number }
 
 function insideTriangle(point: Point, a: Point, b: Point, c: Point) {
   const side = (p: Point, q: Point) => (q.x - p.x) * (point.y - p.y) - (q.y - p.y) * (point.x - p.x)

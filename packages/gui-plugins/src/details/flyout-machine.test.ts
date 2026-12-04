@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
 import {
-  AIM_TIMEOUT_MS,
   flyoutActive,
   flyoutPane,
   initialFlyoutState,
@@ -21,7 +20,19 @@ const replay = (events: readonly FlyoutEvent[], state: FlyoutState = initialFlyo
 
 const enterMcp: FlyoutEvent = { type: "row.entered", service: "mcp", shown: true, anchor: mcpRow }
 
+const leaveMcp: FlyoutEvent = {
+  type: "row.left",
+  service: "mcp",
+  area: [
+    { x: 200, y: 80 },
+    { x: 100, y: 60 },
+    { x: 100, y: 140 },
+  ],
+}
+
 const aimPlugins: FlyoutEvent = { type: "row.moved", service: "plugins", aiming: true, anchor: undefined }
+
+const departForPlugins = [enterMcp, leaveMcp, aimPlugins]
 
 describe("transitionFlyout", () => {
   test("a row that cannot be measured leaves the flyout closed, so the next open still snaps and refreshes", () => {
@@ -48,10 +59,9 @@ describe("transitionFlyout", () => {
   })
 
   test("hiding the details cancels a pending aim, fences its timer and refreshes each list on the next open", () => {
-    const aimed = replay([enterMcp, aimPlugins])
+    const aimed = replay(departForPlugins)
 
     expect(aimed.state).toMatchObject({ status: "aiming", service: "mcp", target: "plugins", attempt: 1 })
-    expect(aimed.effects).toEqual([{ type: "schedule-aim", attempt: 1, target: "plugins", delayMs: AIM_TIMEOUT_MS }])
 
     const hidden = transitionFlyout(aimed.state, { type: "hidden" })
 
@@ -70,7 +80,7 @@ describe("transitionFlyout", () => {
   })
 
   test("a pointer resting inside the safe triangle hands over to the row it aimed across", () => {
-    const aimed = replay([enterMcp, aimPlugins])
+    const aimed = replay(departForPlugins)
     const due = transitionFlyout(aimed.state, { type: "aim.due", attempt: 1, anchor: pluginsRow })
 
     expect(due.state).toEqual({
@@ -83,25 +93,23 @@ describe("transitionFlyout", () => {
     expect(flyoutActive(due.state)).toBe("plugins")
   })
 
-  test("each move across the same row restarts the aim timer without replacing the state", () => {
-    const aimed = replay([enterMcp, aimPlugins])
-    const again = transitionFlyout(aimed.state, aimPlugins)
+  test("the grace period starts on departure and hands over to the last row crossed", () => {
+    const departed = replay([enterMcp, leaveMcp])
+    expect(departed.effects).toEqual([{ type: "schedule-aim", attempt: 1, delayMs: 300 }])
 
-    expect(again.state).toBe(aimed.state)
-    expect(again.effects).toEqual([{ type: "schedule-aim", attempt: 1, target: "plugins", delayMs: AIM_TIMEOUT_MS }])
+    const overPlugins = transitionFlyout(departed.state, aimPlugins)
+    const corrected = transitionFlyout(overPlugins.state, aimPlugins)
+    const betweenRows = transitionFlyout(corrected.state, { ...aimPlugins, service: undefined })
+    const overSkills = transitionFlyout(betweenRows.state, { ...aimPlugins, service: "skills" })
 
-    const other = transitionFlyout(aimed.state, { ...aimPlugins, service: "skills" })
-
-    expect(other.state).toMatchObject({ status: "aiming", target: "skills", attempt: 2 })
-
-    // The first target's timer is stale.
-    const stale = transitionFlyout(other.state, { type: "aim.due", attempt: 1, anchor: pluginsRow })
-
-    expect(stale.state).toBe(other.state)
+    expect([overPlugins.effects, corrected.effects, betweenRows.effects, overSkills.effects]).toEqual([[], [], [], []])
+    expect(flyoutActive(overSkills.state)).toBe("mcp")
+    const expired = transitionFlyout(overSkills.state, { type: "aim.due", attempt: 1, anchor: pluginsRow })
+    expect(flyoutActive(expired.state)).toBe("skills")
   })
 
   test("leaving the rows or reaching the flyout keeps the list on show", () => {
-    const aimed = replay([enterMcp, aimPlugins])
+    const aimed = replay(departForPlugins)
 
     for (const event of [
       { type: "aim.cancelled" },
@@ -208,7 +216,7 @@ describe("transitionFlyout", () => {
   })
 
   test("disposal cancels a pending aim and ignores everything after", () => {
-    const aimed = replay([enterMcp, aimPlugins])
+    const aimed = replay(departForPlugins)
     const disposed = transitionFlyout(aimed.state, { type: "disposed" })
 
     expect(disposed).toEqual({ state: { status: "disposed" }, effects: [{ type: "cancel-aim" }] })
