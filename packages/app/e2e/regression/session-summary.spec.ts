@@ -506,12 +506,39 @@ test("session details stays open when review finishes opening", async ({ page })
       })
     })
     .toBe(true)
+
+  // Keep the click's deferred autofocus pending while Review lands.
+  const deferred = await page.evaluateHandle(() => {
+    const browser: Window = window
+    const original = browser.setTimeout
+    const pending: (() => void)[] = []
+    browser.setTimeout = (handler, delay, ...args: unknown[]) => {
+      if (typeof handler !== "function" || (delay ?? 0) !== 0) return original(handler, delay, ...args)
+      return original(() => {
+        pending.push(() => handler(...args))
+      }, delay)
+    }
+
+    return {
+      restore: () => {
+        browser.setTimeout = original
+      },
+      release: () => {
+        for (const run of pending) run()
+      },
+    }
+  })
   await trigger.click()
+  await deferred.evaluate((timers) => timers.restore())
   await expect(trigger).toHaveAttribute("aria-expanded", "true")
   await expect(details).toBeVisible()
+  await expect(editor).toBeFocused()
   await page.clock.resume()
 
   await expect.poll(() => panel.evaluate((element) => element.style.opacity)).toBe("")
+  await expect(details).toBeVisible()
+  await expect(editor).toBeFocused()
+  await deferred.evaluate((timers) => timers.release())
   await expect(details).toBeFocused()
   await expect(details.getByRole("button", { name: "MCP", exact: true })).toBeVisible()
 })
@@ -817,30 +844,56 @@ test("Extensions lists open on hover, hold course into the open list, and follow
   await row("MCP").hover()
   await expect(list("MCP")).toBeVisible()
 
-  // Cross Plugins and correct the approach downwards before reaching the near edge of the MCP action.
   const from = (await row("MCP").boundingBox())!
   const plugins = (await row("Plugins").boundingBox())!
   const manage = list("MCP").getByRole("button", { name: "Manage MCP servers", exact: true })
   await expect(manage).toBeVisible()
   const into = (await manage.boundingBox())!
+  const enterMcpFlyout = async () => {
+    await page.clock.runFor(90)
+    await page.mouse.move(into.x + into.width - 8, into.y + into.height / 2, { steps: 3 })
+    await expect(row("MCP")).toHaveAttribute("aria-expanded", "true")
+    await expect(row("Plugins")).toHaveAttribute("aria-expanded", "false")
+    await expect(manage.and(page.locator(":hover"))).toBeVisible()
+  }
+  const leaveAtBoundary = async (offset: number) => {
+    await row("MCP").hover()
+    await page.mouse.move(plugins.x + 70, from.y + from.height - 1, { steps: 3 })
+    await page.clock.runFor(30)
+    await page.mouse.move(plugins.x + 70 + offset, plugins.y + 1)
+  }
+
   // Give the gesture a fixed cadence even when Chromium takes longer to acknowledge a mouse command.
   const time = Date.UTC(2026, 0, 1)
   await page.clock.install({ time })
   await page.clock.pauseAt(time + 10_000)
+
+  // Cross Plugins and correct the approach before reaching the near edge of the MCP action.
   await page.mouse.move(plugins.x + 72, plugins.y + 13, { steps: 3 })
   await page.clock.runFor(30)
   await page.mouse.move(plugins.x + 70, plugins.y + 17)
-  await page.clock.runFor(90)
-  await page.mouse.move(into.x + into.width - 8, into.y + into.height / 2, { steps: 3 })
-  await page.clock.resume()
-  await expect(row("MCP")).toHaveAttribute("aria-expanded", "true")
-  await expect(row("Plugins")).toHaveAttribute("aria-expanded", "false")
-  await expect(list("MCP")).toBeVisible()
-  await expect(manage.and(page.locator(":hover"))).toBeVisible()
+  await enterMcpFlyout()
 
-  // A pointer that comes to rest on Plugins while still heading for the list switches to Plugins.
-  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
-  await page.mouse.move(plugins.x + 12, plugins.y + plugins.height / 2, { steps: 6 })
+  // At the row boundary, a vertical step and a one-pixel step towards the flyout both keep MCP open.
+  for (const offset of [0, -1]) {
+    await leaveAtBoundary(offset)
+    await enterMcpFlyout()
+  }
+
+  // A vertical step after moving away from the flyout switches rows immediately.
+  await row("MCP").hover()
+  await page.mouse.move(plugins.x + 68, from.y + from.height - 1, { steps: 3 })
+  await page.mouse.move(plugins.x + 70, from.y + from.height - 1)
+  await page.mouse.move(plugins.x + 70, plugins.y + 1)
+  await expect(row("Plugins")).toHaveAttribute("aria-expanded", "true")
+
+  // Coming to rest inside the grace area hands over to Plugins at the original deadline.
+  await leaveAtBoundary(0)
+  await page.clock.runFor(299)
+  await expect(row("MCP")).toHaveAttribute("aria-expanded", "true")
+  await page.clock.runFor(1)
+  await expect(row("Plugins")).toHaveAttribute("aria-expanded", "true")
+  await page.clock.resume()
   await expect(list("Plugins")).toBeVisible()
 
   // The keyboard opens a list into its first control and closes it back to its row; Escape closes only the list.

@@ -180,6 +180,7 @@ function ServiceMenu(props: ServiceProps & { mobile?: boolean; name: string; mcp
   let flyout: HTMLDivElement | undefined
   let surface: HTMLDivElement | undefined
   let pointerX: number | undefined
+  let pointerDirection: "left" | "right" | undefined
   let aimTimer: ReturnType<typeof setTimeout> | undefined
 
   // Places the flyout beside a row: where the row sits in the containing block, and the room around it. Undefined
@@ -252,11 +253,17 @@ function ServiceMenu(props: ServiceProps & { mobile?: boolean; name: string; mcp
     surface.style.removeProperty("transition")
   }
 
+  const trackPointerX = (x: number) => {
+    // A vertical movement preserves the last horizontal direction, as in Kobalte submenus.
+    if (pointerX !== undefined && x !== pointerX) pointerDirection = x < pointerX ? "left" : "right"
+    pointerX = x
+  }
+
   // Moving between rows switches at once, except while the pointer heads for the open flyout across other rows.
   const hover = (event: PointerEvent) => {
     if (event.pointerType === "touch") return
 
-    pointerX = event.clientX
+    trackPointerX(event.clientX)
     const state = flyoutState()
 
     // A closed flyout opens when the pointer enters a row, so a pointer resting where Escape closed it stays put.
@@ -277,10 +284,12 @@ function ServiceMenu(props: ServiceProps & { mobile?: boolean; name: string; mcp
   }
 
   const leaveRow = (service: Service, event: PointerEvent) => {
-    if (event.pointerType === "touch" || active() !== service || !surface || pointerX === undefined) return
+    if (event.pointerType === "touch" || active() !== service || !surface) return
 
+    // pointerleave arrives before the corresponding pointermove.
+    trackPointerX(event.clientX)
     const rtl = ctx.locale.direction() === "rtl"
-    if (rtl ? event.clientX <= pointerX : event.clientX >= pointerX) return
+    if (pointerDirection !== (rtl ? "right" : "left")) return
 
     // Keep the departure point and near edge fixed so small corrections can stay in the same corridor.
     const rect = surface.getBoundingClientRect()
